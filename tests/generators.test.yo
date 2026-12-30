@@ -488,15 +488,8 @@ _push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
     yield(i32(buf.len()));
   })
 );
-/// The same generator inside an `Option`.
-_maybe_push_len :: (fn(buf : &mut ArrayList(i32)) -> Option(Impl(Iterator(Item := i32))))(
-  .Some(
-    gen({ buf }() => {
-      buf.push(i32(42));
-      yield(i32(buf.len()));
-    })
-  )
-);
+/// A value inside an `Option`: a type variable may be a generator's type.
+_held :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
 /// A generator that reads the list it borrows.
 _read_all :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
   gen({ xs }() => {
@@ -525,7 +518,7 @@ test("a generator inside an Option result keeps its `&mut` argument's loan (G7, 
   comptime_expect_error({
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    q := _maybe_push_len(&mut xs);
+    q := _held(_push_len(&mut xs));
     ys := xs;
     drop(ys);
     match(

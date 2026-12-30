@@ -1,0 +1,318 @@
+// `Impl(...)` in a result is the one type that the function's body gives. A caller
+// learns it only where the result is `Impl(...)` itself, so a result type that holds
+// it inside another type is E0644
+// (issues/fixed/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i64));
+N :: struct(k : i64);
+impl(N, Num(get : (fn(self : &Self) -> i64)(self.k)));
+Named :: trait(name : (fn(self : &Self) -> String));
+impl(N, Named(name : (fn(self : &Self) -> String)(`N${self.k}`)));
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+Either :: (fn(comptime(A) : Type) -> comptime(Type))(enum(Here(v : A), Nothing));
+Adder :: Impl(Fn() -> i64);
+Maybe :: Option(Impl(Num));
+test("a closure inside a result", {
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Option(Impl(Fn() -> i64)))(.Some({ a }() => a));
+  }, "The result type `Option(Impl(Fn() -> i64))` holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn() -> Option(Impl(Fn() -> i64)))(.Some(() => i64(7)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Option(Impl(FnMut() -> i64)))(
+      .Some({ a }() => {
+        a = (a + i64(1));
+        a
+      })
+    );
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(s : String) -> Option(Impl(FnOnce() -> String)))(.Some({ s }() => s));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Result(Impl(Fn() -> i64), i32))(.Ok({ a }() => a));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Tuple(Impl(Fn() -> i64), i32))(({ a }() => a, i32(1)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Either(Impl(Fn() -> i64)))(.Here({ a }() => a));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Option(Tuple(i32, Impl(Fn() -> i64))))(.Some((i32(1), { a }() => a)));
+  }, "holds an `Impl(...)` inside another type");
+});
+test("an iterator, a value of a trait and a future inside a result", {
+  comptime_expect_error({
+    f :: (fn(n : i32) -> Option(Impl(Iterator(Item := i32))))(
+      .Some(
+        gen(() => {
+          yield(n);
+        })
+      )
+    );
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> Option(Impl(Num)))(.Some(N(k : k)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> ArrayList(Impl(Num, Named)))({
+      mut(xs) := ArrayList(N).new();
+      xs.push(N(k : k));
+      xs
+    });
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> Pair(i32, Impl(Num)))(Pair(i32, N)(a : i32(1), b : N(k : k)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> Array(Impl(Num), 1))(Array(N, 1)(N(k : k)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> Box(Impl(Num)))(Box.new(N(k : k)));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64, io : Io) -> Option(Impl(Future(i64))))(.Some(io.async({ k }(io : Io) => k)));
+  }, "holds an `Impl(...)` inside another type");
+});
+test("the name of such a type says no more", {
+  comptime_expect_error({
+    f :: (fn(a : i64) -> Option(Adder))(.Some({ a }() => a));
+  }, "The result type `Option(Adder)` holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(k : i64) -> Maybe)(.Some(N(k : k)));
+  }, "The result type `Maybe` holds an `Impl(...)` inside another type");
+});
+test("a method's result", {
+  comptime_expect_error({
+    T :: trait(make : (fn(self : &Self) -> Option(Impl(Fn() -> i64))));
+  }, "holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    S :: struct(k : i64);
+    impl(
+      S,
+      make : (fn(self : &Self) -> Option(Impl(Fn() -> i64)))({
+        k := self.k;
+        .Some({ k }() => k)
+      })
+    );
+  }, "holds an `Impl(...)` inside another type");
+});
+/// What the message names instead.
+_thin :: (fn() -> Option(fn() -> i64))(.Some(() -> i64(7)));
+_boxed :: (fn(s : String, a : i64) -> Option(Box(Dyn(Fn() -> i64))))(.Some(dyn(Box.new({ s, a }() => (a + i64(s.len()))))));
+_boxed_mut :: (fn(a : i64) -> Option(Box(Dyn(FnMut() -> i64))))(
+  .Some(
+    dyn(
+      Box.new({ a }() => {
+        a = (a + i64(1));
+        a
+      })
+    )
+  )
+);
+_boxed_iter :: (fn(n : i32) -> Option(Box(Dyn(Iterator(Item := i32)))))(
+  .Some(
+    dyn(
+      Box.new(
+        gen({ n }() => {
+          yield(n);
+          yield(n + i32(1));
+        })
+      )
+    )
+  )
+);
+_boxed_num :: (fn(k : i64) -> Option(Box(Dyn(Num))))(.Some(dyn(Box.new(N(k : k)))));
+test("the replacements run", {
+  match(_thin(), .Some(f) => assert(f() == i64(7), "a function pointer"), .None => assert(false, "a value"));
+  match(_boxed(String.from("abc"), i64(4)), .Some(f) => assert(f() == i64(7), "a boxed closure"), .None => assert(false, "a value"));
+  match(
+    _boxed_mut(i64(4)),
+    .Some(f) => {
+      mut(g) := f;
+      assert(g() == i64(5), "first");
+      assert(g() == i64(6), "second");
+    },
+    .None => assert(false, "a value")
+  );
+  (mut(sum) : i32) = i32(0);
+  match(
+    _boxed_iter(i32(4)),
+    .Some(it) => for(it, x => {
+      sum = (sum + x);
+    }),
+    .None => assert(false, "a value")
+  );
+  assert(sum == i32(9), "a boxed iterator");
+  match(_boxed_num(i64(3)), .Some(n) => assert(n.*.get() == i64(3), "a boxed value"), .None => assert(false, "a value"));
+});
+/// A type variable that a call sets to such a type, whose one type the call knows.
+_wrap :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
+_twice :: (fn(generic(T : Type), a : T, b : T) -> Tuple(T, T))((a, b));
+_keep :: (fn(v : Impl(Num)) -> i64)(match(_wrap(v), .Some(x) => x.get(), .None => i64(0)));
+_call :: (fn(f : Impl(Fn() -> i64)) -> i64)(match(_wrap(f), .Some(g) => g(), .None => i64(0)));
+_same :: (fn(v : Impl(Num)) -> Option(type_of(v)))(.Some(v));
+_num :: (fn(k : i64) -> Impl(Num, Named))(N(k : k));
+_make :: (fn(a : i64) -> Impl(Fn() -> Option(i64)))({ a }() => .Some(a));
+_first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Cell(T),
+  maybe : (fn(self : Self) -> Option(T))({
+    { v } := self;
+    .Some(v)
+  }),
+  itself : (fn(self : Self) -> Option(Self))(.Some(self))
+);
+test("a type variable may be such a type", {
+  assert(_keep(N(k : i64(1))) == i64(1), "a value of a trait");
+  a := i64(2);
+  assert(_call({ a }() => a) == i64(2), "a closure");
+  match(_wrap(_num(i64(3))), .Some(x) => assert(x.name() == "N3", "the caller knows the type"), .None => assert(false, "a value"));
+  match(_same(N(k : i64(4))), .Some(x) => assert(x.get() == i64(4), "`type_of` a parameter"), .None => assert(false, "a value"));
+  assert(_make(i64(5))().unwrap() == i64(5), "an `Option` inside the closure's type");
+  match(Cell(type_of(_num(i64(0))))(v : _num(i64(6))).maybe(), .Some(x) => assert(x.get() == i64(6), "a method's type variable"), .None => assert(false, "a value"));
+  match(Cell(type_of(_num(i64(0))))(v : _num(i64(7))).itself(), .Some(c) => assert(c.v.get() == i64(7), "`Self`"), .None => assert(false, "a value"));
+  match(
+    _first(
+      gen(() => {
+        yield(_num(i64(8)));
+      })
+    ),
+    .Some(x) => assert(x.get() == i64(8), "a member of a type variable"),
+    .None => assert(false, "a value")
+  );
+  (p, q) := _twice(i64(1), i64(2));
+  assert((p + q) == i64(3), "a tuple");
+});
+/// A parameter whose type names what is inside with a type variable.
+_get_in :: (fn(generic(T : Type), q : &Option(T), where(T <: Num)) -> i64)(match(q, .Some(x) => x.get(), .None => i64(0)));
+_call_in :: (fn(generic(F : Type), q : Option(F), where(F <: (Fn() -> i64))) -> i64)(match(q, .Some(f) => f(), .None => i64(0)));
+test("a parameter", {
+  comptime_expect_error({
+    f :: (fn(q : Option(Impl(Num))) -> bool)(q.is_some());
+  }, "The type `Option(Impl(Num))` of parameter \"q\" holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(q : &Option(Impl(Fn() -> i64))) -> bool)(q.is_some());
+  }, "of parameter \"q\" holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(q : Tuple(Adder, i32)) -> i32)(q.1);
+  }, "of parameter \"q\" holds an `Impl(...)` inside another type");
+  w := _num(i64(3));
+  assert(_get_in(&Option(type_of(w)).Some(w)) == i64(3), "a value of a trait");
+  a := i64(4);
+  (g : Impl(Fn() -> i64)) = ({ a }() => a);
+  assert(_call_in(Option(type_of(g)).Some(g)) == i64(4), "a closure");
+});
+/// A value's own type may stand inside another type, under any name: what a
+/// function's `Impl(...)` result gives, a closure's type, a future's.
+_W :: type_of(_num(i64(0)));
+_WCell :: Cell(_W);
+_get_w :: (fn(x : Option(_W)) -> i64)(match(x, .Some(v) => v.get(), .None => i64(0)));
+_get_direct :: (fn(x : &Option(type_of(_num(i64(0))))) -> i64)(match(x, .Some(v) => v.get(), .None => i64(0)));
+_make_w :: (fn(k : i64) -> Option(_W))(.Some(_num(k)));
+_get_cell :: (fn(c : &_WCell) -> i64)(c.v.get());
+impl(_WCell, only_w : (fn(self : &Self, other : Self) -> Option(Self))(if(self.v.get() == other.v.get(), .Some(other), .None)));
+test("a value's type may be inside, under any name", {
+  assert(_get_w(.Some(_num(i64(3)))) == i64(3), "a name for the type, a parameter");
+  held := Option(_W).Some(_num(i64(4)));
+  assert(_get_direct(&held) == i64(4), "`type_of` in the signature");
+  assert(_get_w(_make_w(i64(5))) == i64(5), "a name for the type, a result");
+  c := _WCell(v : _num(i64(6)));
+  assert(_get_cell(&c) == i64(6), "a type that holds it");
+  assert(c.only_w(_WCell(v : _num(i64(6)))).is_some(), "`Self` of an impl for that type");
+  a := i64(7);
+  (f : Impl(Fn() -> i64)) = ({ a }() => a);
+  F :: type_of(f);
+  call :: (fn(q : Option(F)) -> i64)(match(q, .Some(g) => g(), .None => i64(0)));
+  assert(call(.Some(f)) == i64(7), "a closure's type");
+});
+_fut :: (fn(n : i64, io : Io) -> Impl(Future(i64)))(io.async({ n }(_io : Io) => n));
+_Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T), n : i64));
+impl(generic(T : Type), _Tagged(T), Eq(_Tagged(T))((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.n == rhs.n)));
+test("a future's type may be inside, under any name", {
+  f := io.async((_io : Io) => i64(5));
+  F :: type_of(f);
+  wrap :: (fn(q : F) -> Option(F))(.Some(q));
+  run :: (fn(q : Option(F), io : Io) -> i64)(match(q, .Some(g) => io.await(g), .None => i64(0)));
+  assert(run(wrap(f), io) == i64(5), "a name for the type");
+  g := _fut(i64(6), io);
+  run_direct :: (fn(q : Option(type_of(g)), io : Io) -> i64)(match(q, .Some(h) => io.await(h), .None => i64(0)));
+  assert(run_direct(.Some(g), io) == i64(6), "`type_of` in the signature");
+  h := io.async((_io : Io) => i64(7));
+  C :: Cell(type_of(h));
+  open :: (fn(c : C, io : Io) -> i64)({
+    { v } := c;
+    io.await(v)
+  });
+  assert(open(C(v : h), io) == i64(7), "a type that holds it");
+  k := _fut(i64(8), io);
+  T :: _Tagged(type_of(k));
+  a := T(v : .Some(k), n : i64(1));
+  b := T(v : .None, n : i64(1));
+  assert(a == b, "an operator of a type that holds it");
+});
+/// A type with methods and a `Drop` impl, which its drop glue calls through `Self`.
+_Guard :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i64));
+(mut(g_seen) : i64) = i64(0);
+impl(
+  generic(T : Type),
+  _Guard(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_seen = (g_seen + self.n);
+    })
+  )
+);
+impl(generic(T : Type), _Guard(T), see : (fn(self : &Self) -> i64)(self.n), itself : (fn(self : Self) -> Option(Self))(.Some(self)));
+test("`Self` is a type that holds a closure, an opaque value or a future", {
+  g_seen = i64(0);
+  {
+    a := i64(2);
+    (f : Impl(Fn() -> i64)) = ({ a }() => a);
+    g := _Guard(type_of(f))(v : f, n : i64(1));
+    assert(g.see() == i64(1), "a closure: a method through a borrow");
+    match(g.itself(), .Some(back) => assert((back.v)() == i64(2), "a closure: a method that gives `Self`"), .None => assert(false, "a value"));
+  };
+  assert(g_seen == i64(1), "a closure: `drop` runs");
+  {
+    g := _Guard(_W)(v : _num(i64(3)), n : i64(10));
+    assert(g.see() == i64(10), "an opaque value");
+  };
+  assert(g_seen == i64(11), "an opaque value: `drop` runs");
+  {
+    f := io.async((io : Io) => i64(5));
+    g := _Guard(type_of(f))(v : f, n : i64(100));
+    assert(g.see() == i64(100), "a future");
+  };
+  assert(g_seen == i64(111), "a future: `drop` runs");
+});
+/// A type argument that no field holds: the generated drop's `Self` still has it.
+_Mark :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i64));
+impl(
+  generic(T : Type),
+  _Mark(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_seen = (g_seen + self.n);
+    })
+  )
+);
+_marked :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)({
+  _g := _Mark(T)(n : i64(1));
+  f()
+});
+test("a type argument that is a future, in a type with a `Drop` impl", {
+  g_seen = i64(0);
+  task := _marked(() => io.async((_io : Io) => i64(8)));
+  assert(io.await(task) == i64(8), "the future's value");
+  assert(g_seen == i64(1), "`drop` ran");
+});

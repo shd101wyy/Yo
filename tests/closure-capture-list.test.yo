@@ -561,8 +561,9 @@ _cl_take_string :: (fn(s : String) -> usize)(s.len());
 _cl_fwd_sink :: (fn(f : &Impl(Fn() -> i32)) -> i32)(_cl_keep(f.*));
 _cl_ret_imm :: (fn(f : &Impl(Fn() -> i32)) -> Impl(Fn() -> i32))(f.*);
 _cl_fwd_capture :: (fn(f : &Impl(Fn() -> i32)) -> i32)(_cl_keep(() => f()));
-// Returns: `return(f)`, a tuple, an array, a closure capturing `f` (listed or
-// implicit) and a `Dyn` made from `f` all carry the borrow out.
+// Returns: `return(f)`, a closure capturing `f` (listed or implicit) and a `Dyn`
+// made from `f` all carry the borrow out. A tuple or an array of `Impl(...)` is
+// no result type (E0644).
 comptime_expect_error(
   _cl_esc_return :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
@@ -575,14 +576,14 @@ comptime_expect_error(
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     (f, i32(1))
   }),
-  "Cannot return a value holding `x`"
+  "holds an `Impl(...)` inside another type"
 );
 comptime_expect_error(
   _cl_esc_array :: (fn(x : i32) -> Array(Impl(Fn() -> i32), 1))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     Array(type_of(f), 1)(f)
   }),
-  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
+  "holds an `Impl(...)` inside another type"
 );
 comptime_expect_error(
   _cl_esc_listed :: (fn(x : i32) -> Impl(Fn() -> i32))({

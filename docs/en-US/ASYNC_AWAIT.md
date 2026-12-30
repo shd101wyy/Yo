@@ -307,6 +307,7 @@ different blocks is an error, with the erased future as its repair:
 - two arms of a `cond` or `match`, a reassigned local, or two `return`s of one function that
   give one slot two different futures (E0630);
 - a struct field typed `Impl(Future(T))` (E0631);
+- a result that holds one inside another type, `-> Option(Impl(Future(T)))` (E0644, [TRAITS.md](./TRAITS.md#impl-as-return-type));
 - a `Dyn(Fn(...))`, or a `Dyn` method, that returns `Impl(Future(T))`, and a function-pointer
   type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a
   type argument (E0632). An `Impl(Fn(...) -> Impl(Future(T)))` parameter is one closure or
