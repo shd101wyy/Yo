@@ -119,9 +119,7 @@ if [ "${1:-}" = --inside ]; then
     $T lld-link -subsystem:console -entry:entry -nodefaultlib -out:free-$a.exe free-$a.obj
     ran "PE $a, linked by lld-link"
   done
-  $T clang --target=arm64-apple-macos11 -O2 -ffreestanding -c /p/free.c -o free-macos.o
-  $T ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -e _entry -lSystem -L/p -o free-macos free-macos.o
-  ran "Mach-O arm64, linked by ld64.lld"
+  # Mach-O is gate-macos.sh's: a program for macOS needs Apple's SDK, which stays on Apple's machines.
   exit 0
 fi
 

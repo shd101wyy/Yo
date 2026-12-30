@@ -8,11 +8,16 @@ of toolchain.lock, for their licence texts. Writes the tree and its .tar.xz into
 files alone: no time, no owner, names in order.
 
 For a macOS host <sysroots> is the output of sysroots-of-archive.sh with that of build-runtimes-macos.sh copied over it.
-Nothing of Apple's SDK may be in it: `origin` knows no such file, and an unknown file stops the script.
+
+  python3 -I scripts/toolchain/assemble.py --check <tree>
+
+Only checks a tree. Both ways refuse one with anything of Apple's SDK (`apple_sdk`), or with a file whose origin and
+licence nobody has written down (`origin`).
 """
 import hashlib
 import lzma
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -39,14 +44,45 @@ MACOS_NOTICES = {
     "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
     "libcxxabi.txt": "llvm/libcxxabi/LICENSE.TXT",
 }
+# Code of others inside LLVM that is linked into yo-cc: a licence file, or a source file whose first comments are one.
+LLVM_THIRD_PARTY = [
+    "llvm/llvm/lib/Support/xxhash.cpp",
+    "llvm/llvm/lib/Support/BLAKE3/LICENSE",
+    "llvm/llvm/lib/Support/COPYRIGHT.regex",
+    "llvm/llvm/lib/Support/regcomp.c",
+    "llvm/llvm/lib/Support/ConvertUTF.cpp",
+    "llvm/llvm/lib/Support/UnicodeNameToCodepointGenerated.cpp",
+    "llvm/llvm/lib/Support/MD5.cpp",
+    "llvm/llvm/include/llvm/WindowsDriver/MSVCSetupApi.h",
+    "llvm/libcxx/src/ryu/d2s.cpp",
+]
 LLVM = "Apache-2.0 WITH LLVM-exception"
 
 
+TOOLS = {"yo-cc", "ld.lld", "ld64.lld", "lld-link", "wasm-ld", "llvm-symbolizer", "dsymutil"}
+
+
+def apple_sdk(path, data):
+    """Why a file is one of Apple's SDK, which nobody but Apple may give away, or None (BUNDLED_TOOLCHAIN.md §5.5)."""
+    parts = path.lower().split("/")
+    if path.lower().endswith(".tbd"):
+        return "a .tbd file"
+    if any(p.endswith((".sdk", ".framework", ".xctoolchain", ".platform")) or p in ("sdks", "frameworks") for p in parts):
+        return "a path of an Apple SDK"
+    if parts[0] == "sysroot" and ("apple" in parts[1] or "darwin" in parts[1] or "macos" in parts[1]):
+        return "a sysroot of a macOS target"
+    if b"@APPLE_" in data and b"LICENSE_HEADER" in data:
+        return "a header under Apple's licence"
+    return None
+
+
 def origin(path, macos):
-    """(the pin of toolchain.lock, the licence) of a file of the tree."""
+    """(the pin of toolchain.lock, the licence) of a file of the tree. A file it does not know stops the script."""
     parts = path.split("/")
+    if (parts[0] == "bin" and (len(parts) != 2 or parts[1] not in TOOLS)) or (parts[0] == "lib" and parts[1] != "clang"):
+        raise SystemExit(f"no origin for {path}")
     if parts[0] == "bin" and macos:
-        return "llvm, with its libc++, zlib and zstd", f"{LLVM}; Zlib; BSD-3-Clause"
+        return "llvm, with its libc++ and compiler-rt, zlib and zstd (NOTICES/yo-cc.txt)", f"{LLVM}; Zlib; BSD-3-Clause"
     if parts[0] == "bin":
         return "llvm, with musl, mimalloc, zlib, zstd and gcc's libstdc++", (
             f"{LLVM}; MIT; Zlib; BSD-3-Clause; GPL-3.0 WITH GCC-exception-3.1"
@@ -55,6 +91,8 @@ def origin(path, macos):
         return "llvm", LLVM
     if parts[0] == "runtime":
         return "mimalloc", "MIT"
+    if path == "manifest.tsv":
+        return "scripts/toolchain/assemble.py", "-"
     if parts[0] == "NOTICES":
         return "the licence texts", "-"
     if parts[1].endswith("-musl"):
@@ -70,7 +108,61 @@ def origin(path, macos):
     raise SystemExit(f"no origin for {path}")
 
 
+def entries(tree, macos):
+    """The lines of the manifest: every file with its hash, its origin and its licence. Stops at a file that may not be here."""
+    files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if not p.is_dir() or p.is_symlink())
+    for path in files:
+        file = tree / path
+        data = b"" if file.is_symlink() else file.read_bytes()
+        why = apple_sdk(path, data)
+        if why:
+            raise SystemExit(f"{path} may not be in the archive: {why}")
+        what = f"-> {os.readlink(file)}" if file.is_symlink() else hashlib.sha256(data).hexdigest()
+        where, licence = origin(path, macos)
+        if not where or not licence:
+            raise SystemExit(f"{path} has no origin or no licence")
+        yield path, what, where, licence
+
+
+def third_party(sources):
+    """The licence texts of LLVM_THIRD_PARTY, one after the other."""
+    out = "Code of others inside LLVM and libc++ that is linked into bin/yo-cc, with its licence.\n"
+    for name in LLVM_THIRD_PARTY:
+        text = (sources / name).read_text(encoding="utf-8")
+        if name.endswith((".c", ".cpp", ".h")):
+            text = re.split(r"^(?:#|namespace|static|extern)", text, maxsplit=1, flags=re.M)[0].strip() + "\n"
+        if len(text) < 200:
+            raise SystemExit(f"{name}: no licence at its top")
+        out += f"\n{'=' * 100}\n{name.removeprefix('llvm/')}\n{'=' * 100}\n{text}"
+    return out
+
+
+def linked_into(pins):
+    """What the macOS executable is made of, for a reader."""
+    version = {p[0]: p[1] for p in pins if len(p) > 1}
+    llvm = f"LLVM {version['llvm']}"
+    rows = [
+        ("clang, lld and LLVM's tools", llvm, "Apache-2.0 WITH LLVM-exception", "clang.txt, lld.txt, llvm.txt"),
+        ("code of others inside them", llvm, "see the file", "llvm-third-party.txt"),
+        ("libc++ and libc++abi", llvm, "Apache-2.0 WITH LLVM-exception", "libcxx.txt, libcxxabi.txt"),
+        ("compiler-rt's builtins", llvm, "Apache-2.0 WITH LLVM-exception", "compiler-rt.txt"),
+        ("zlib", version["zlib"], "Zlib", "zlib.txt"),
+        ("zstd", version["zstd"], "BSD-3-Clause", "zstd.txt"),
+    ]
+    out = "bin/yo-cc is one executable. This is linked into it, from the sources that manifest.tsv names:\n\n"
+    out += "".join(f"  {what:<30} {which:<14} {licence:<32} {file}\n" for what, which, licence, file in rows)
+    return out + (
+        "\nIt loads two libraries of macOS, which are not here: libSystem and CoreFoundation.\n"
+        "Nothing of Apple's SDK is here. A program for macOS is built with the SDK of the machine.\n"
+    )
+
+
 def main():
+    if sys.argv[1] == "--check":
+        tree = Path(sys.argv[2])
+        count = sum(1 for _ in entries(tree, "-apple-darwin" in tree.resolve().name))
+        print(f"{tree}: {count} files, each with an origin and a licence, and none of Apple's SDK")
+        return
     triple, yo_cc, sysroots, sources, out = sys.argv[1], *(Path(a) for a in sys.argv[2:6])
     pins = [line.split() for line in open("toolchain.lock") if line.strip() and not line.startswith("#")]
     ident = next(p[1] for p in pins if p[0] == "toolchain-id")
@@ -94,6 +186,9 @@ def main():
             shutil.copyfile(text, notices / f"{text.name}.txt")
     for to, source in (MACOS_NOTICES if macos else NOTICES).items():
         shutil.copyfile(sources / source, notices / to)
+    if macos:
+        (notices / "llvm-third-party.txt").write_text(third_party(sources), encoding="utf-8")
+        (notices / "yo-cc.txt").write_text(linked_into(pins), encoding="utf-8")
 
     if macos:
         # A Mac's disk keeps one of two names that differ in case alone. Linux's netfilter headers have such pairs, and
@@ -108,7 +203,8 @@ def main():
                 print(f"left out: {path.relative_to(tree)}")
                 path.unlink()
 
-    files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if not p.is_dir() or p.is_symlink())
+    # Before the manifest is there: it does not name itself.
+    lines = list(entries(tree, macos))
     # The lines `*-macos` are tools; zlib and zstd are Alpine's in the Linux executable (`apk`).
     skip = ("cmake-macos", "ninja-macos") if macos else ("cmake-macos", "ninja-macos", "zlib", "zstd")
     urls = {p[0]: p[3] for p in pins if len(p) > 3 and p[3].startswith("http") and p[0] not in skip}
@@ -116,13 +212,8 @@ def main():
         manifest.write(f"# {name}\n# file, SHA-256 (or -> the file a link names), origin, licence\n")
         for pin, url in urls.items():
             manifest.write(f"# {pin}: {url}\n")
-        for path in files:
-            file = tree / path
-            if file.is_symlink():
-                what = f"-> {os.readlink(file)}"
-            else:
-                what = hashlib.sha256(file.read_bytes()).hexdigest()
-            manifest.write("\t".join((path, what, *origin(path, macos))) + "\n")
+        for line in lines:
+            manifest.write("\t".join(line) + "\n")
 
     archive = out / f"{name}.tar.xz"
 
@@ -140,7 +231,7 @@ def main():
                 tar.add(path, arcname=f"{name}/{path.relative_to(tree).as_posix()}", recursive=False, filter=plain)
     size, digest = archive.stat().st_size, hashlib.sha256(archive.read_bytes()).hexdigest()
     raw = sum(p.stat().st_size for p in tree.rglob("*") if p.is_file() and not p.is_symlink())
-    print(f"{archive.name}: {size} bytes, {raw} unpacked, {len(files)} files\n{digest}")
+    print(f"{archive.name}: {size} bytes, {raw} unpacked, {len(lines)} files\n{digest}")
 
 
 main()
