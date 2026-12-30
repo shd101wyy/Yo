@@ -39,7 +39,6 @@ QUESTIONS = {
     "stddoc-str-regex-split-emits-the-literal-string-undefined.md": "`Regex.split`: Rust's shape (pieces only) vs Python's shape (`ArrayList(Option(String))`)",
     "stddoc-sys-signal-handler-data-always-null.md": "carry the `SignalHandler` user data (the `events.yo` precedent) or drop the parameter",
     "with-lock-and-with-permit-cannot-see-an-unwind.md": "correct the unlock-on-unwind comment only, or make with_lock/with_permit effect-transparent",
-    "yo-doc-document-private-flag-is-a-no-op.md": "implement or remove the inert `--document-private` flag",
     "yoself-accepts-await-in-cond-that-ts-rejects.md": "is an await nested in a `cond` condition legal, and is it lowered correctly",
     "impl-future-struct-field-emits-incompatible-pointer.md": "support `Impl(Future(T, E))` struct fields (the `Impl(Fn(...), Send)` precedent) or reject them at check with alternatives",
 }

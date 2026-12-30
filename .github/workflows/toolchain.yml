@@ -1,15 +1,22 @@
 name: Bundled toolchain
+run-name: ${{ (github.event_name == 'schedule' || inputs.archives_run == 'published') && 'G-T with the published archives' || 'Bundled toolchain' }}
 
 # Builds the toolchain that Yo will ship so that nobody installs a C compiler (plans/backlog/BUNDLED_TOOLCHAIN.md), for
 # the Linux hosts (stage S1), from the sources that toolchain.lock pins: `yo-cc`, which is clang and lld, on a runner of
 # each architecture, then once the C library of every target, then one archive for each host.
 #
-# Run by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
+# Building it is started by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
+#
+# Every night the gate G-T runs with the published archives and the `yo` of develop's tip, unless a run of that commit is
+# green already. By hand: `gh workflow run toolchain.yml --ref <branch> -f archives_run=published`.
 # It publishes nothing: the archives are artifacts of the run.
 #
 # No Actions cache: the repository's 10 GB hold the compiler binaries that every battery restores.
 
 on:
+  schedule:
+    # Nightly, 19:23 UTC.
+    - cron: "23 19 * * *"
   workflow_dispatch:
     inputs:
       yo_cc_run:
@@ -17,7 +24,7 @@ on:
         required: false
         default: ""
       archives_run:
-        description: "With the gate: take the archives from this earlier run (its id) and build none"
+        description: "With the gate: take the archives from this earlier run (its id), or `published` for those of toolchain.lock, and build none"
         required: false
         default: ""
       gate:
@@ -39,9 +46,31 @@ defaults:
     shell: bash
 
 jobs:
+  tip:
+    name: Does the gate run
+    if: github.event_name == 'schedule' || inputs.archives_run == 'published'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      gate: ${{ steps.tip.outputs.gate }}
+    steps:
+      - id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run list --workflow toolchain.yml --branch develop --status success --limit 100 --json displayTitle,headSha \
+            --jq '.[] | select(.displayTitle == "G-T with the published archives") | .headSha' | sort -u > green
+          gate=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && grep -qx "$GITHUB_SHA" green; then
+            gate=false
+            echo "G-T is green on $GITHUB_SHA already: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
+
   yo-cc:
     name: yo-cc for ${{ matrix.triple }}
-    if: inputs.yo_cc_run == '' && inputs.archives_run == ''
+    if: github.event_name != 'schedule' && inputs.yo_cc_run == '' && inputs.archives_run == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     strategy:
@@ -220,7 +249,8 @@ jobs:
 
   yo:
     name: A static yo of this commit (${{ matrix.arch }})
-    if: inputs.gate
+    needs: tip
+    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -266,7 +296,7 @@ jobs:
   gate:
     name: G-T ${{ matrix.part }} (${{ matrix.image }}, ${{ matrix.host.arch }})
     needs: [archives, yo]
-    if: ${{ !cancelled() && (needs.archives.result == 'success' || inputs.archives_run != '') && needs.yo.result == 'success' }}
+    if: ${{ !cancelled() && (needs.archives.result == 'success' || github.event_name == 'schedule' || inputs.archives_run != '') && needs.yo.result == 'success' }}
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 240
     strategy:
@@ -277,17 +307,27 @@ jobs:
           - { os: ubuntu-latest, arch: x86_64 }
           - { os: ubuntu-24.04-arm, arch: aarch64 }
         image: ["debian:stable-slim", alpine]
-        part: [smoke, self, "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
+        part: [smoke, self, "again 3", "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - uses: actions/download-artifact@v8
+        if: github.event_name != 'schedule' && inputs.archives_run != 'published'
         with:
           name: toolchain-archives
           path: ${{ runner.temp }}/archives
           run-id: ${{ inputs.archives_run || github.run_id }}
           github-token: ${{ github.token }}
+      - name: The published archive
+        if: github.event_name == 'schedule' || inputs.archives_run == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r _ triple sha _ < <(grep '^host ${{ matrix.host.arch }}-unknown-linux-musl ' toolchain.lock)
+          id=$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)
+          gh release download "toolchain-$id" -p "yo-toolchain-$id-$triple.tar.xz" -D "$RUNNER_TEMP/archives"
+          echo "$sha  $RUNNER_TEMP/archives/yo-toolchain-$id-$triple.tar.xz" | sha256sum -c -
       - uses: actions/download-artifact@v8
         with:
           name: yo-bundle-${{ matrix.host.arch }}

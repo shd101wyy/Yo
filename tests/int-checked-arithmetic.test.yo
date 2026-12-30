@@ -463,6 +463,17 @@ test("every integer shifts by a u32 count, and Integer carries MIN, MAX and BITS
   assert(i64.MIN == i64(-9223372036854775808), "the constants read off the type");
   assert(isize.MIN < isize(0), "isize.MIN is negative at the target width");
 });
+/// The shift is an operand here: a binding of its own would narrow it.
+test("a left shift has the width of its operand", {
+  one := runtime(u32(1));
+  seven := runtime(u32(7));
+  assert(usize(runtime(i8(127)) << one) == usize(0).wrapping_sub(usize(2)), "i8: 127 << 1 is -2");
+  assert(u8(62) > (runtime(u8(2)) << seven), "u8: 2 << 7 is 0");
+  assert(i32(runtime(u8(255)) << one) == i32(254), "u8: 255 << 1 is 254");
+  assert(u64(runtime(u16(65535)) << seven) == u64(65408), "u16: the high bits are gone");
+  assert(i64(runtime(i16(16384)) << one) == i64(-32768), "i16: 16384 << 1 is its MIN");
+  assert(i64(runtime(u32(4294967295)) << one) == i64(4294967294), "u32 has no narrower C type");
+});
 test("wrapping_pow and overflowing_pow", {
   assert(i32(2).wrapping_pow(u32(10)) == i32(1024), "2^10");
   assert(i32(7).wrapping_pow(u32(0)) == i32(1), "anything^0 is 1");
@@ -506,6 +517,37 @@ test("checked_div_euclid and checked_rem_euclid", {
   assert(_none_i32(i32(1).checked_rem_euclid(i32(0))), "for both");
   assert(_none_i32(i32.MIN.checked_div_euclid(_M1)), "MIN / -1 does not fit");
   assert(_none_i32(i32.MIN.checked_rem_euclid(_M1)), "and is rejected by the pair");
+});
+/// Every pair of `i8`, against the same division in `i32`, where nothing overflows.
+/// `T.MIN` as the DIVISOR is the pair that used to panic (`0 - rhs`).
+test("the division family is total over every pair of i8", {
+  mut(wrong) := i32(0);
+  for(
+    i32(-128) .. i32(128),
+    a => for(i32(-128) .. i32(128), b => {
+      x := i8(a);
+      y := i8(b);
+      if(b == i32(0), {
+        if(x.checked_div(y).is_some() || x.checked_rem(y).is_some(), {
+          wrong = (wrong + i32(1));
+        });
+      }, {
+        q := (a / b);
+        r := (a % b);
+        fits := (q <= i32(127));
+        eq := x.checked_div_euclid(y);
+        er := x.checked_rem_euclid(y);
+        right := cond(
+          fits => ((x.checked_div(y) == .Some(i8(q))) && (x.checked_rem(y) == .Some(i8(r))) && (x.wrapping_div(y) == i8(q)) && (x.saturating_div(&y) == i8(q)) && (eq == .Some(i8(a.div_euclid(b)))) && (er == .Some(i8(a.rem_euclid(b))))),
+          true => (x.checked_div(y).is_none() && x.checked_rem(y).is_none() && (x.wrapping_div(y) == i8.MIN) && (x.saturating_div(&y) == i8.MAX) && eq.is_none() && er.is_none())
+        );
+        if(!right || (x.wrapping_rem(&y) != i8(r)), {
+          wrong = (wrong + i32(1));
+        });
+      });
+    })
+  );
+  assert(wrong == i32(0), "a pair of i8 divides wrongly");
 });
 test("ilog2, ilog10 and ilog", {
   assert(i32(1).ilog2() == u32(0), "log2(1) = 0");
