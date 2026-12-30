@@ -2307,14 +2307,15 @@ _one_type_behind_impl :: (
   .Ok(())
 });
 /// `_one_type_behind_impl` for the value at the end of `body`, when a `return`
-/// before it gave one: a body that always leaves by its `return`s has none.
+/// before it gave one: a body that always leaves by its `return`s has none. The
+/// body itself is marked by a `return` in any arm, so the last value is asked.
 _end_has_the_returned_type :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ctx.function_return_impl_concrete_type.is_some()))) -> (r : Result(unit, AnyError)))({
   returned := match(&ctx.function_return_impl_concrete_type, .Some(list) => !list.is_empty(), .None => false);
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(i) => i, .None => return(.Ok(())));
+  tail := match(body, Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && !args.is_empty(), Rc.clone(&args(args.len() - usize(1))), Rc.clone(body.*)), Rc(.Atom(..)) => Rc.clone(body.*));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&tail)), .Some(i) => i, .None => return(.Ok(())));
   if(!returned || has_any_control_flow(info.control_flow()) || is_unit_type(&info.ty()) || is_never_type(&info.ty()), {
     return(.Ok(()));
   });
-  tail := match(body, Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && !args.is_empty(), Rc.clone(&args(args.len() - usize(1))), Rc.clone(body.*)), Rc(.Atom(..)) => Rc.clone(body.*));
   _one_type_behind_impl(&tail, &info.ty(), env, ctx)
 });
 _evaluate_begin_expression_impl :: (
