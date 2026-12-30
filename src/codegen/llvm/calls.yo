@@ -24,7 +24,7 @@
 { CNames, CSymbol } :: import("../yir/names.yo");
 { pointee_of } :: import("../yir/constants.yo");
 { starts_or_waits } :: import("../yir/starts.yo");
-{ may_return_twice } :: import("./probe.yo");
+{ stays_in_c } :: import("./probe.yo");
 { _held_by } :: import("../yir/casts.yo");
 { Carries, CParam } :: import("../shared/prototype.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
@@ -284,16 +284,18 @@ _known_to_return_twice :: (fn(name : &String, ensures(!known || !name.is_empty()
     _ => false
   )
 );
-/// The C function that `body` names and that may return twice. IR calls it
-/// through a function of the C unit, which has returned by the second time, or
-/// without the mark that such a call needs.
-_returning_twice :: (fn(body : &Body, ensures(match(&found, .Some(name) => !name.is_empty(), .None => true))) -> (found : Option(String)))({
+/// The C function that `body` names and that IR may not call, with the reason.
+/// IR calls a function through one of the C unit, which has returned by the
+/// second time, or without the mark that such a call needs.
+_left_to_c :: (fn(body : &Body, ensures(match(&found, .Some(text) => !text.is_empty(), .None => true))) -> (found : Option(String)))({
   for(&body.fns, f => {
     match(
       &f.linkage,
-      (.CSymbol(name) | .CHeader(name, _)) => if(may_return_twice(name) || _known_to_return_twice(name), {
-        return(.Some(name.clone()));
-      }),
+      (.CSymbol(name) | .CHeader(name, _)) => match(
+        if(_known_to_return_twice(name), .Some(String.from("which may return twice")), stays_in_c(name)),
+        .Some(why) => return(.Some(`${name.*}, ${why}`)),
+        .None => ()
+      ),
       _ => ()
     );
   });
@@ -303,7 +305,7 @@ _returning_twice :: (fn(body : &Body, ensures(match(&found, .Some(name) => !name
 /// function being written. One without an address is met again where it is used.
 /// A body that names a function which may return twice is C's.
 name_functions :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || (p.addresses.len() == body.fns.len()))) -> (r : Result(unit, Unprinted)))({
-  match(_returning_twice(body), .Some(name) => return(.Err(unprinted(Why.Extern, `${name}, which may return twice`))), .None => ());
+  match(_left_to_c(body), .Some(text) => return(.Err(unprinted(Why.Extern, text))), .None => ());
   mut(taken) := ArrayList(bool).new();
   for(body.fns.indices(), _i => taken.push(false));
   note := (fn(o : Operand, list : &mut ArrayList(bool)) -> unit)(

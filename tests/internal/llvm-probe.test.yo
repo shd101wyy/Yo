@@ -10,7 +10,7 @@
 { type_shape, foreign_is_signed, register_foreign_shape } :: import("../../src/layout/shape.yo");
 { shape_layout } :: import("../../src/layout/layout.yo");
 { type_key } :: import("../../src/types/type-key.yo");
-{ ForeignType, HeaderCall, foreign_shape, _Asked, _facts, _answer_lines, _refused_in, _unit_text } :: import("../../src/codegen/llvm/probe.yo");
+{ ForeignType, HeaderCall, foreign_shape, stays_in_c, _Asked, _facts, _answer_lines, _refused_in, _unit_text, _learn_calls } :: import("../../src/codegen/llvm/probe.yo");
 _target :: (fn(triple : &str) -> TargetInfo)(
   match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
 );
@@ -59,9 +59,10 @@ test("llvm probe: the lines of a refused type are found and left out", {
   said := `u.c:3:1: error: something else\nyo-probe:2:22: error: field has incomplete type 'DIR'\nyo-probe:2:86: error: invalid application of 'sizeof'\nyo-probe:4:1: note: declared here\nyo-probe:4:1: error: unknown type name\n`;
   refused := _refused_in(&said);
   assert(refused.len() == usize(3), `${refused.len()}`);
-  assert((refused(usize(0)) == usize(1)) && (refused(usize(2)) == usize(3)), "the numbers of the types");
+  assert((refused(usize(0)).number == usize(1)) && (refused(usize(2)).number == usize(3)), "the numbers of the types");
+  _is(refused(usize(0)).said.clone(), "field has incomplete type 'DIR'");
   types := ArrayList(ForeignType).from([_type("FILE"), _type("DIR")]);
-  left_out := refused.into_iter().collect(HashSet(usize));
+  left_out := refused.iter().map(r => r.number).collect(HashSet(usize));
   calls := ArrayList(HeaderCall).from([HeaderCall(name : `getc`, text : `(FILE* a0) { int r = getc(a0); (void)r; }`), HeaderCall(name : `odd`, text : `(void) { odd(); }`)]);
   text := _unit_text(&`#include <stdio.h>`, &_Asked(types : types, calls : calls), &left_out);
   assert(text.starts_with("#include <stdio.h>") && text.contains("sizeof(FILE)") && !text.contains("DIR"), &text);
@@ -72,6 +73,17 @@ test("llvm probe: the lines of a refused type are found and left out", {
 test("llvm probe: a call that returns twice is told by its attribute", {
   ir := `define dso_local void @__yo_probe_c0(ptr noundef %0) #0 {\n  %5 = call i32 @_setjmp(ptr noundef %4) #3\n  ret void\n}\ndeclare i32 @_setjmp(ptr noundef) #1\ndefine internal i32 @hidden(ptr noundef %0) #0 {\n  %5 = call i32 @_setjmp(ptr noundef %4) #3\n  ret i32 %5\n}\ndefine dso_local void @__yo_probe_c1(i32 noundef %0) #0 {\n  %3 = call i32 @toupper(i32 noundef %2) #31\n  ret void\n}\nattributes #1 = { nounwind returns_twice "frame-pointer"="all" }\nattributes #3 = { nounwind returns_twice }\nattributes #31 = { nounwind }\n`;
   _is(_answer_lines(&ir), "@__yo_probe_c0 = twice\n@__yo_probe_c1 = once\n");
+});
+test("llvm probe: only a function that is said to return once is called from IR, and each other one has its reason", {
+  calls := ArrayList(String).from([`mark`, `toupper`, `strlen`, `odd`]).into_iter().map(name => HeaderCall(name : name, text : String.new())).collect(ArrayList(HeaderCall));
+  mut(why) := ArrayList(String).new();
+  _learn_calls(&calls, &_lines("@__yo_probe_c0 = twice\n@__yo_probe_c1 = once\n@__yo_probe_c2 = refused incompatible pointer types\n"), &mut why);
+  _is(stays_in_c(&`mark`).unwrap(), "which may return twice");
+  assert(stays_in_c(&`toupper`).is_none() && stays_in_c(&`never_asked`).is_none(), "nothing keeps these");
+  _is(stays_in_c(&`strlen`).unwrap(), "which the C compiler refuses as it is declared: incompatible pointer types");
+  _is(stays_in_c(&`odd`).unwrap(), "of which the C compiler does not say that it returns once");
+  // What it does say is no news for the report.
+  assert(why.len() == usize(2), why.join("; "));
 });
 test("llvm probe: a recorded type has a shape and a sign", {
   int_like := _type("sig_atomic_probe");
