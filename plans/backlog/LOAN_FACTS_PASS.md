@@ -476,6 +476,8 @@ once, by `relate`. There is no table of "what a payload holds".
   `associated-type-of-a-bound-*`.
 - **An origin of the signature that a bound names (added 2026-12-30)**: with `where(S <: Sink(Option(&(str, q))))` a member takes what has the origin `q`, and may keep it
   in the `S` that the callee is lent. So `q` goes into each position of `S` that can be written through, and of a parameter `Impl(Sink(...))` (`named_stores`, `loans/ties.yo`).
+  The other way too: with `S <: Give(Option(&(str, q)))` a member gives what the `S` holds as a `q`, so all that `S` holds goes into `q` (`_names_given`), as it does into a
+  type variable that the bound writes there. At the call of the member itself its `Self` goes into the origins that the trait's arguments name (`_named_gives`, `derive.yo`).
   Body and call read the one answer, and in the `where` of an impl it ties the origin parameter with the parts of the type. Rows: `origin-of-a-bound-*`.
 - **Two opaque types (added 2026-12-29)**: an `Impl(...)`, a future, a generator's frame or a `Dyn` that is moved shares its cells with
   what it was moved from, so the pair of the two is an equality. Not where the hidden type is known and has no cell (`may_hide_a_cell`), and not where the source is an
