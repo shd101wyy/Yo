@@ -14,7 +14,7 @@ spells it, `static`. So the result is used after the local is changed: a use aft
 | an `Impl(...)` parameter | `tests/origins/unsound/static-trait-argument-of-an-impl-parameter.yo` | E0923 of the tree checker |
 | a supertrait | `tests/origins/unsound/static-trait-argument-of-a-supertrait.yo` | E0923 of the tree checker |
 | an associated type | `tests/origins/unsound/static-trait-argument-of-an-associated-type.yo` | E0923 of the tree checker |
-| an `Impl(...)` result | `issues/fixed/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 3 | **accepted** |
+| an `Impl(...)` result | `issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 3 | **accepted** |
 
 The first four were refused only because a program must pass both checkers (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item
 2a). The fifth was accepted by both.
