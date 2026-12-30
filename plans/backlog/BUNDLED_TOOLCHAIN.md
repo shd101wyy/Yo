@@ -267,7 +267,7 @@ glibc's is a later addition with its own row.
 | musl | MIT | headers, start files, `libc.a` |
 | glibc | LGPL-2.1-or-later; start files with the linking exception | headers, start files, `libc_nonshared.a`; stubs hold no code |
 | Linux user headers | GPL-2.0 with the syscall note | headers |
-| mingw-w64 | ZPL-2.1, with public-domain and BSD parts | headers, CRT, import libraries |
+| mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
 | darwin set | APSL-2.0 and BSD on the headers; Zig's arrangement MIT | `libSystem.tbd`, headers |
 | wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
 | mimalloc | MIT | objects |
@@ -405,6 +405,32 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 
 Linux is first because its libraries are the simplest, its gate is a container, and it is where the installer runs a
 package manager with `sudo` today.
+
+### 10.1 Open points of S3 (Windows)
+
+**Tried on 2026-12-30, on Linux, with the published `yo-cc`** (mingw-w64 14.0.0, SHA-256
+`6eaf921d9eb987d3820b364ea9775bc19b965ec81490b6fdd716526c28e1995c`): it builds the headers and the CRT over UCRT for
+both architectures with no other compiler, 9 minutes each with two jobs; compiler-rt's builtins too. The C that Yo emits
+for `hello.yo` links for x86_64 and arm64, and `hello-mimalloc.yo` for x86_64. The programs load `KERNEL32.dll` and UCRT's
+`api-ms-win-crt-*` names alone. ThinLTO with lld's cache and a PDB (`-gcodeview -Wl,--pdb=`) work for x86_64. **None of
+these programs was run.** The headers of the two architectures are the same files; with one copy of them, both
+architectures' libraries are 9.5 MB packed, and 16.7 MB with two.
+
+| | Question | Recommendation |
+| --- | --- | --- |
+| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. Not tried; the Windows runner is the way back |
+| W2 | When the default target of a Windows host changes (BT-D5) | In the PR that changes the default compiler there, and not before: a system clang has no mingw-w64, so `-gnullvm` with it cannot link. Until then `--cc bundled` needs `--target <arch>-pc-windows-gnullvm`, and without one the error names it |
+| W3 | Links: the archive holds `ld.lld` and four others as symbolic links, which Windows makes for an administrator or in developer mode only | The Windows archive holds `yo-cc.exe` alone, and `yo` makes hard links after unpacking (NTFS). A disk without them gets copies of 100 MB each, so there `yo` stops with an error |
+| W4 | Header names that differ in case alone: 32 pairs, all in Linux's netfilter headers | Left out of both names, as in the macOS archive (`assemble.py` does it) |
+| W5 | Where clang looks: `<sysroot>/<arch>-w64-mingw32/{include,lib}`, and `lib/clang/<major>/lib/<arch>-w64-windows-gnu/` for the builtins | The sysroot directory `sysroot/windows-gnullvm/` with one set of headers. Whether clang takes the common one from `<sysroot>/include` is to be tried; if not, two sets cost 7 MB |
+| W6 | Debug information: DWARF, as MinGW has it, or CodeView in a PDB, which Visual Studio's and Windows' debuggers read | CodeView and a PDB, what a build for `-msvc` gives today |
+| W7 | ASan and UBSan for x64 (BT-D6): the runtime is C++ and needs a C++ library and libunwind for mingw-w64 | From W1's libc++, linked into the runtime's DLL. `yo test` finds a DLL by `PATH`, as it does for LLVM's own clang |
+| W8 | Program and library names: `lib<name>.a`, `-l` and `--extern` for a target where `.lib` was usual | `.a` for `-gnullvm`; lld reads a `.lib` that is named in full |
+| W9 | The clean machine of G-T: the runner has Visual Studio, LLVM, MinGW, Strawberry Perl's gcc and Git's own tools | Rename Visual Studio, the Windows Kits and `C:\\Program Files\\LLVM`, and set `PATH` to `System32` and Git alone |
+| W10 | `x86_64-pc-windows-gnu` with `--cc bundled` | An error that names `-gnullvm`: the first means gcc's runtime |
+
+Order: the two triples in `src/target.yo` and the tests on them first (a cross build from Linux and an artifact that a
+Windows runner runs), then W1, then the driver on a Windows host, then G-T.
 
 **The gate G-T, per host.** A machine with no `cc`, `gcc`, `clang`, `ld`, `as` and no C headers; the job fails if
 any is found.
