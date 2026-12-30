@@ -16,8 +16,6 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
-{ env } :: import("std/env");
-{ eprintln } :: import("std/fmt");
 { AstExpr, ExprId } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { YoError, TokenAndError, format_error_message, format_error_messages } :: import("../../error.yo");
@@ -63,18 +61,6 @@ _answered :: (fn(at : &Token) -> unit)({
   });
   _before := g_answered.with_mut({ place }(m) => m.insert(place, true));
 });
-// To measure: every answer, with the first line of each error.
-(g_log : bool) = env.var("YO_CEE_LOG").is_ok();
-log_answer :: (fn(at : &Token, raised : &ArrayList(String)) -> unit)(
-  if(g_log, {
-    mut(line) := String.new();
-    for(raised, r => {
-      line.push_str(" | ");
-      line.push_str(r.substring(usize(0), if(r.len() < usize(140), r.len(), usize(140))).replace("\n", " ").as_str());
-    });
-    eprintln(`[cee] ${at.*.*.module_path.*}:${(at.*.*.row + u32(1)).to_string()}:${(at.*.*.column + u32(1)).to_string()}${line}`);
-  })
-);
 /// How many calls wait for their answer.
 unanswered_mark :: (fn(ensures(n == g_unanswered.with(xs => xs.len()))) -> (n : usize))(g_unanswered.with(xs => xs.len()));
 /// The calls that wait since `mark` are in code that is no part of the program:
@@ -138,7 +124,6 @@ holds_text :: (fn(raised : &ArrayList(String), text : &String, ensures(!found ||
 /// what is wrong with it, `.None` when they are what it expects.
 unexpected :: (fn(expected : &ExpectedError, raised : &ArrayList(String), ensures(err.is_some() || !raised.is_empty())) -> (err : Option(YoError)))({
   _answered(&expected.at);
-  log_answer(&expected.at, raised);
   if(raised.is_empty(), {
     return(.Some(expected.otherwise.clone()));
   });
@@ -148,4 +133,4 @@ unexpected :: (fn(expected : &ExpectedError, raised : &ArrayList(String), ensure
     .None => .None
   )
 });
-export(log_answer, ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, wrong_error, holds_text, unexpected, unanswered_mark, drop_unanswered_since, unanswered_error);
+export(ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, wrong_error, holds_text, unexpected, unanswered_mark, drop_unanswered_since, unanswered_error);

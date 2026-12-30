@@ -12,9 +12,10 @@
 //!
 //! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
 //! alone, every rejection is raised and the pass does not run. `errors`: as
-//! with the knob unset. `pass`: the pass alone, whose accept drops the
-//! checker's rejections. Any other value: neither decides, and each body that
-//! one of them refuses has a `[loan-facts]` line with both verdicts.
+//! with the knob unset. `pass`: the pass alone. The checker refuses nothing, so a
+//! body that the pass has no verdict on is accepted. Any other value: neither
+//! decides, and each body that one of them refuses has a `[loan-facts]` line with
+//! both verdicts.
 //!
 //! The raise sites come here through `raise_flow_violation` and
 //! `raise_rejection` (types/flowability.yo) and `_raise` (builtins/gen.yo).
@@ -40,12 +41,9 @@
 /// The loan-facts pass runs: always, but under `YO_BORROW_FACTS=off`.
 borrow_facts_on :: (fn(ensures(on == g_borrow_facts)) -> (on : bool))(g_borrow_facts);
 (g_both_decide : bool) = (g_knob == "errors");
-// To measure what the checker still refuses alone: it refuses nothing, and says where it would.
-(g_alone : bool) = (g_knob == "alone");
-(g_pass_decides : bool) = ((g_knob == "errors") || (g_knob == "pass") || g_alone);
-_alone :: (fn(why : &str, err : &YoError) -> unit)(
-  match(_first_rejection(err), .Some(r) => eprintln(`[alone] ${why} ${r.code} at ${_rejection_site(&r)}`), .None => ())
-);
+// The pass alone: the checker refuses nothing, in a body, outside of one and in an argument.
+(g_alone : bool) = (g_knob == "pass");
+(g_pass_decides : bool) = (g_both_decide || g_alone);
 /// The pass's rejections are the program's errors: with the knob unset,
 /// `errors` or `pass`.
 pass_decides :: (fn(ensures(on == g_pass_decides)) -> (on : bool))(g_pass_decides);
@@ -251,16 +249,14 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
 /// the body's error where the pass has no verdict on it, so that such a body is
 /// never accepted in silence, and where the pass accepts it and both decide.
 loan_body_checker_error :: (fn(root : ExprId, instance : &String, ensures(err.is_none() || g_borrow_facts)) -> (err : Option(YoError)))({
-  if(!g_borrow_facts, {
+  if(!g_borrow_facts || g_alone, {
     return(.None);
   });
   ended := g_ended_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance));
-  found := if(ended.is_some(), ended, g_open_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance)));
-  if(g_alone, {
-    match(&found, .Some(e) => _alone("body", e), .None => ());
-    return(.None);
+  if(ended.is_some(), {
+    return(ended);
   });
-  found
+  g_open_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance))
 });
 _first_error_in :: (fn(bodies : &ArrayList(_LoanBody), root : ExprId, instance : &String, ensures(err.is_none() || !bodies.is_empty())) -> (err : Option(YoError)))({
   (i : usize) = bodies.len();
@@ -314,7 +310,7 @@ _settle_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance : 
 /// once no body is open, since a literal is judged when the body around it
 /// ends; the bodies it answers for are settled.
 loan_bodies_unsettled :: (fn(ensures(errors.is_empty() || g_pass_decides)) -> (errors : ArrayList(YoError)))({
-  if(!g_pass_decides || !g_open_bodies.with(xs => xs.is_empty()), {
+  if(!g_both_decide || !g_open_bodies.with(xs => xs.is_empty()), {
     return(ArrayList(YoError).new());
   });
   g_ended_bodies.with_mut(xs => {
@@ -323,7 +319,7 @@ loan_bodies_unsettled :: (fn(ensures(errors.is_empty() || g_pass_decides)) -> (e
     while(i < xs.len(), i = (i + usize(1)), {
       judged := match(xs(i).kind, .Executed => false, _ => true);
       if(judged && !xs(i).settled && xs(i).failure.is_none(), {
-        match(xs(i).rejections.get(usize(0)), .Some(r) => if(g_alone, _alone("unsettled", &r.err), found.push(r.err.clone())), .None => if(g_alone, eprintln(`[alone] unreached ${match(xs(i).kind, .Abstract => "abstract", _ => "judged")} ${body_key(&xs(i).root)} instance=${xs(i).instance}`)));
+        match(xs(i).rejections.get(usize(0)), .Some(r) => found.push(r.err.clone()), .None => ());
         xs(i).settled = true;
       });
     });
@@ -352,7 +348,7 @@ loan_argument_begin :: (fn(arg : &AstExpr, ensures(mark.open <= g_open_bodies.wi
 /// `mark` are answered for too.
 loan_argument_end :: (fn(mark : LoanMark, failed : bool, ensures(err.is_none() || (!failed && g_pass_decides))) -> (err : Option(YoError)))({
   g_open_bodies.with_mut({ kept : mark.open }(xs) => xs.truncate(kept));
-  found := if(failed || !g_pass_decides, Option(YoError).None, g_ended_bodies.with({ from : mark.ended }(xs) => _unsettled_from(xs, from)));
+  found := if(failed || !g_both_decide, Option(YoError).None, g_ended_bodies.with({ from : mark.ended }(xs) => _unsettled_from(xs, from)));
   if(failed || found.is_some(), {
     kept := if(mark.open == usize(0), usize(0), mark.ended);
     g_ended_bodies.with_mut({ kept }(xs) => xs.truncate(kept));
@@ -366,17 +362,17 @@ _unsettled_from :: (fn(bodies : &ArrayList(_LoanBody), from : usize, ensures(err
   (i : usize) = from;
   while(i < bodies.len(), i = (i + usize(1)), {
     if(match(bodies(i).kind, .Executed => false, _ => true) && !bodies(i).settled, {
-      match(bodies(i).rejections.get(usize(0)), .Some(r) => if(g_alone, _alone("argument", &r.err), return(.Some(r.err.clone()))), .None => ());
+      match(bodies(i).rejections.get(usize(0)), .Some(r) => return(.Some(r.err.clone())), .None => ());
     });
   });
   .None
 });
 /// The evaluator drops `err` because the pass asks the same question of the
 /// body being evaluated: it is kept in case the pass has no verdict there.
-/// False when no body is evaluated that the pass judges: then it is not kept.
+/// False when no body is evaluated that the pass judges: then it is not kept, and
+/// raised unless the pass decides alone.
 note_dropped_rejection :: (fn(err : &YoError, in_trial : bool, ensures(!kept || g_alone || !g_open_bodies.with(xs => xs.is_empty()))) -> (kept : bool))({
   if(!_in_recorded_body(), {
-    if(g_alone, _alone("dropped", err));
     return(g_alone);
   });
   match(_first_rejection(err), .Some(r) => _record_rejection(r, in_trial), .None => ());
@@ -451,7 +447,8 @@ _record_rejection :: (fn(rejection : LoanRejection, in_trial : bool) -> unit)(
 );
 /// What every rejection of the checker asks before it is raised: whether
 /// evaluation goes on past it. True only under the knob, for a code the pass
-/// owns, inside a body: `err` is then recorded for the innermost one. An
+/// owns, inside a body: `err` is then recorded for the innermost one; where the
+/// pass decides alone, outside of one too. An
 /// overload trial (`in_trial`) goes on and records nothing, since the call
 /// that follows it evaluates the same operands.
 rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_borrow_facts)) -> (goes_on : bool))({
@@ -469,7 +466,6 @@ rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_
       true => {
         if(!in_trial, {
           _report_raised(if(g_open_bodies.with(xs => xs.is_empty()), "signature", "executed"), &r);
-          if(g_alone, _alone(if(g_open_bodies.with(xs => xs.is_empty()), "outside", "executed"), err));
         });
         g_alone
       }
