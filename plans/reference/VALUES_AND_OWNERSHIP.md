@@ -273,6 +273,8 @@ There are three kinds of type:
   opts a type out, and an API may bound on it, though nothing in std does.
 - **`RefCell(T)` is the one spelling of the dynamic exclusivity check** (decision 41); outside it the check is static.
   It holds the borrow marks and exposes closures (`with`, `with_mut`, `replace_with`), never a guard value. It is `Send` iff `T <: Send` and never `Sync`.
+  The marks and the value lie in the cell's own storage (`refcell-inline`), so a cell allocates nothing, and a struct that
+  contains itself needs a `Box` or an `Rc` on the way.
 - **`std/sync` types are move-only values shared as `Arc(...)`** (VERDICTS-70): a `Mutex(T)`, `RwLock(T)`, a latch or
   an atomic is a value, and tasks or threads share it as `Arc(Mutex(T))`. The channel endpoints are handles over an
   `Arc`: a `Sender` implements `Clone`, a `Receiver` does not.

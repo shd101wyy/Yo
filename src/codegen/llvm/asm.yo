@@ -19,10 +19,12 @@
 { Body, ConstId, Operand, OperandList, PlaceList, AsmBlock, AsmDirection, AsmOperand, asm_of } :: import("../../yir/body.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { asm_constraint, asm_digits } :: import("../yir/asm.yo");
+{ CNames } :: import("../yir/names.yo");
 { I1, I8, I32, AsmRow, FnAttr, IrType, IrValue } :: import("./writer.yo");
 { Held, Hold, Kept, Printer, kept_of, load, spot_of, store } :: import("./places.yo");
 { operand_value, type_of_operand } :: import("./ops.yo");
-{ convention } :: import("./calls.yo");
+{ convention, convention_of, known_fn } :: import("./calls.yo");
+{ stand_in } :: import("./boundary.yo");
 _asm :: (fn(detail : String, ensures(u.why == Why.Asm)) -> (u : Unprinted))(unprinted(Why.Asm, detail));
 // ---------------------------------------------------------------------------
 // Constraints
@@ -215,7 +217,7 @@ _input :: (fn(p : &mut Printer, body : &Body, o : Operand, letters : &_Letters, 
 });
 /// The address of the function `o` as a constant: a `sym` is a name in the
 /// text, and the address that C's unit gives at run time has none.
-_symbol :: (fn(p : &mut Printer, body : &Body, o : Operand, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+_symbol :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
   f := match(o, .Func(f) => f, _ => return(.Err(_asm(String.from("a sym that is no function")))));
   row := body.fns.index(usize(f));
   match(
@@ -230,8 +232,12 @@ _symbol :: (fn(p : &mut Printer, body : &Body, o : Operand, ensures(p.w.current 
       known := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
       .Ok(p.w.fn_address(known))
     },
-    // It may be a macro, or a function that the header keeps `static`.
-    .CHeader(name, _) => .Err(_asm(`the sym ${name} of a header`))
+    .CHeader(name, _) => {
+      through := try(stand_in(p, n, name, &row.sig));
+      way := try(convention_of(p, &through.proto));
+      known := try(known_fn(p, &through.name, way.abi.sig));
+      .Ok(p.w.fn_address(known))
+    }
   )
 });
 // ---------------------------------------------------------------------------
@@ -305,7 +311,7 @@ _take_outputs :: (fn(p : &mut Printer, body : &Body, outs : &ArrayList(_Out), re
 });
 /// Write the `asm` whose row `template` names. What follows one that does not
 /// return is the caller's.
-asm_statement :: (fn(p : &mut Printer, body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
   arch := get_current_target().arch;
   row := match(asm_of(body, template), .Some(found) => found, .None => return(.Err(_asm(String.from("an asm without its row")))));
   block := body.asms.index(row);
@@ -328,7 +334,7 @@ asm_statement :: (fn(p : &mut Printer, body : &Body, template : ConstId, ins : O
         given := match(op.input, .Some(at) => body.operands(usize(ins.first + at)), .None => return(.Err(_asm(String.from("an input without a value")))));
         if(op.direction == AsmDirection.Sym, {
           all.constraints.push(letters.text.clone());
-          all.args.push(try(_symbol(p, body, given)));
+          all.args.push(try(_symbol(p, n, body, given)));
           all.elements.push(.None);
         }, try(_input(p, body, given, &letters, &mut all)));
       });
