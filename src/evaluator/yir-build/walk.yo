@@ -80,8 +80,8 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, t_slot_pointee, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, t_origin_static, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, VariableFlow, variables_of_signature, variables_in, one_with, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, ShapeError, shape_error_text } :: import("../loans/relate.yo");
-{ impl_bounds, named_stores, own_ties, member_ties, ties_of } :: import("../loans/ties.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, VariableFlow, variables_of_signature, variables_in, one_with, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, is_captured_closure, inside_pairs, PositionPair, type_walk_take, type_view, positions, ShapeError, shape_error_text } :: import("../loans/relate.yo");
+{ impl_bounds, named_stores, impl_stores, own_ties, member_ties, ties_of } :: import("../loans/ties.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
@@ -1408,6 +1408,7 @@ impl(
     while(k < params.*.items.len(), k = (k + usize(1)), {
       slots.push(Rc.clone(&params.*.items(k)));
     });
+    mut(of_params) := slots.clone();
     slots.push(fn_result_slot(&self.spec.fn_ty));
     mut(results) := ArrayList(TypeValue).new();
     results.push(fn_result_slot(&self.spec.fn_ty));
@@ -1420,6 +1421,7 @@ impl(
         (mut(d) : usize) = usize(0);
         while(d < declared.*.items.len(), d = (d + usize(1)), {
           slots.push(Rc.clone(&declared.*.items(d)));
+          of_params.push(Rc.clone(&declared.*.items(d)));
         });
         match(
           sig_result(&definition),
@@ -1443,7 +1445,7 @@ impl(
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
     self.bound_flows = match(
-      bound_flows(&slots, &results, &self.bindings),
+      bound_flows(&slots, &of_params, &results, &self.bindings),
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
@@ -1891,6 +1893,16 @@ impl(
     ) -> unit
   )({
     self._grant(l, &capture_stores(table), true);
+    // A captured closure may keep what the body gives it of an origin that the body names.
+    (mut(k) : usize) = usize(0);
+    while(k < table.positions.len(), k = (k + usize(1)), {
+      held := match(self._row_of(l, k), .Some(.Named(o)) => o, _ => continue);
+      if(!is_captured_closure(&table.positions(k)) || (self.b.body.signature.origins(usize(held)).kind == OriginKind.Static), {
+        continue;
+      });
+      (mut(o) : usize) = usize(0);
+      while(o < self.b.body.signature.origins.len(), o = (o + usize(1)), if((self.b.body.signature.origins(o).kind == OriginKind.Declared) && (u32(o) != held), self._know(u32(o), held, true)));
+    });
   }),
   /// For each of `pairs`, positions of the local `l`: the origin at `a` is known
   /// to be held at `b`. `by_literal`: `Known.by_literal`.
@@ -1983,7 +1995,8 @@ impl(
   /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
   /// what `s` leads to, and each call of the function makes that true.
   _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
-    pairs := self._ties_known(bound_stores(&self.param_tables, &self.bound_flows, &self.said));
+    stores := bound_stores(&mut self.types, &self.param_tables, &self.bound_flows, &self.said);
+    pairs := self._ties_known(stores);
     (mut(i) : usize) = usize(0);
     while(i < pairs.len(), i = (i + usize(1)), {
       // A position that is `'static` in this instance has no origin here.
@@ -2018,6 +2031,20 @@ impl(
           (sub, sup) := if(s.*.is_given, (row, name), (name, row));
           if((sub != sup) && (self.b.body.signature.origins(usize(row)).kind != OriginKind.Static), self._know(sub, sup, false));
         },
+        _ => ()
+      )
+    );
+    // The function behind an `Impl(Fn(a : T))` may keep what a `T` holds.
+    kept := match(
+      impl_stores(&slots, &slots, &self.bindings, &self.param_tables),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
+    for(
+      &kept,
+      s => match(
+        (self.origin_ids.get(&_variable_key(&s.*.from)).copied(), self._row_of(self.param_locals(s.*.param), s.*.position)),
+        (.Some(sub), .Some(.Named(sup))) => if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static), self._know(sub, sup, false)),
         _ => ()
       )
     );

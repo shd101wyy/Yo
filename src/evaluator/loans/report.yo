@@ -46,7 +46,7 @@
 { eprint } :: import("std/fmt");
 { Body, Known, OriginId, OriginKind, Phase, token_position } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
-{ OriginParamsFn, PositionPair, StoresAsked, type_walk_new, type_view, positions, capture_stores } :: import("./relate.yo");
+{ OriginParamsFn, PositionPair, StoresAsked, OriginAsked, type_walk_new, type_view, positions, capture_stores } :: import("./relate.yo");
 { facts_text } :: import("./facts.yo");
 { DeriveFault, Given, derive_error_text, derive_facts } :: import("./derive.yo");
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
@@ -341,7 +341,15 @@ stores_asked :: (
       pairs.push(every(i));
     });
   });
-  .Some(StoresAsked(positions : record.positions.len(), pairs : pairs))
+  mut(held) := ArrayList(OriginAsked).new();
+  for(asked, row => {
+    sub := body.signature.origins(usize(row.*.sub)).clone();
+    if(sub.kind == OriginKind.Declared, {
+      (mut(k) : usize) = usize(0);
+      while(k < origins.len(), k = (k + usize(1)), if(origins(k) == Option(OriginId).Some(row.*.sup), held.push(OriginAsked(name : sub.name.clone(), at : k))));
+    });
+  });
+  .Some(StoresAsked(positions : record.positions.len(), pairs : pairs, origins : held))
 });
 /// The pass's half for `body`, as the hook asks for it under
 /// `YO_BORROW_FACTS`: every rule on but those `YO_BORROW_FACTS_OFF` names

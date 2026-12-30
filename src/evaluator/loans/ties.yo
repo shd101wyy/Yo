@@ -16,7 +16,7 @@
 { TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { sig_params, sig_result } :: import("../../yir/place-type.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ PositionKind, TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, AssociatedOrigin, ShapeError, type_view, positions, relate, bind_from_instance, bindings_by_instance, associated_origins, said_of, taken_associated, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
+{ PositionKind, TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, BoundFlow, bound_flows, AssociatedOrigin, ShapeError, type_view, positions, relate, bind_from_instance, bindings_by_instance, associated_origins, said_of, taken_associated, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
 /// An impl of a trait for a type, as it is written: the type it is for and the trait,
 /// over its binders, and its `where`: `bounded(i)` has the trait `traits(i)`.
 ImplWritten :: struct(self_ : TypeValue, trait_ : TypeValue, bounded : ArrayList(TypeValue), traits : ArrayList(TypeValue));
@@ -456,6 +456,51 @@ named_stores :: (
   });
   .Ok(stores)
 });
+/// What the variable's position `from` holds goes to position `position` of the
+/// parameter `param`.
+ImplStore :: struct(from : VariableSlot, param : usize, position : usize);
+/// Where a parameter written `Impl(Fn(a : T))` lets a body put what a `T` holds: the
+/// function behind it may keep it. A bound `F <: Fn(a : T)` says the same of the variable
+/// `F` (`bound_flows`). What flows into a `T` that no parameter has goes there too.
+/// `slots` and `params` are those of the signature, `tables` the positions of its
+/// parameters.
+impl_stores :: (
+  fn(slots : &ArrayList(TypeValue), params : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), tables : &ArrayList(TypePositions), ensures(match(&r, .Ok(stores) => (!tables.is_empty() || stores.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(ImplStore), ShapeError))
+)({
+  stores := ArrayList(ImplStore).new();
+  if(bindings.is_empty(), {
+    return(.Ok(stores));
+  });
+  met := try(variables_of_signature(slots));
+  (i : usize) = usize(0);
+  while(i < tables.len(), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < tables(i).positions.len(), k = (k + usize(1)), {
+      p := tables(i).positions(k).clone();
+      // A closure whose captures are all `static` keeps nothing.
+      if(p.variable.is_some() || p.per_call || (p.kind != PositionKind.Opaque) || is_static_origin(&p.origin), {
+        continue;
+      });
+      given := ArrayList(TypeValue).new();
+      for(&impl_bounds(&p.of), b => match(b, Rc(.FnTraitT({ base_name : _ })) => for(&sig_params(b), t => given.push(Rc.clone(t.*))), _ => ()));
+      if(given.is_empty(), {
+        continue;
+      });
+      names := ArrayList(String).new();
+      for(&try(variables_in(&given)), v => match(one_with(v, &met, bindings), .Some(as_) => if(!names.contains(&as_), names.push(as_)), .None => ()));
+      // What flows into one of them, by the bounds of the signature.
+      flows := if(names.is_empty(), ArrayList(BoundFlow).new(), try(bound_flows(slots, params, &ArrayList(TypeValue).new(), bindings)));
+      (n : usize) = usize(0);
+      while(n < names.len(), n = (n + usize(1)), {
+        for(&flows, f => if((f.*.into == names(n)) && !names.contains(&f.*.from), names.push(f.*.from.clone())));
+      });
+      read := ArrayList(VariableSlot).new();
+      for(tables, t => for(&t.*.positions, q => match(&q.*.variable, .Some(v) => if(names.contains(&v.*.id) && !q.*.per_call && !read.contains(v), read.push(v.clone())), .None => ())));
+      for(&read, v => stores.push(ImplStore(from : v.clone(), param : i, position : k)));
+    });
+  });
+  .Ok(stores)
+});
 /// The origins that the bounds `bounds` name in what a member is given.
 _names_taken :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!bounds.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
   names := ArrayList(String).new();
@@ -777,4 +822,4 @@ _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
+export(NamedStore, named_stores, ImplStore, impl_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
