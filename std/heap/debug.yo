@@ -174,17 +174,10 @@ _format_size :: (fn(buf : *char, bytes : usize) -> unit)({
     true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
   );
 });
-// The report line, on stderr. Nothing here allocates. The label is written
-// into a local buffer: under the seed a literal is not a `*char` value
-// outside an extern call's own argument, until it carries the fix
-// (issues/fixed/2026-12-12-a-string-literal-passed-to-a-char-pointer-parameter-emits-c-that-does-not-compile.md).
+// The report line, on stderr. Nothing here allocates.
 _print_report :: (fn(c : *_DebugCounts, at_exit : bool) -> unit)({
   mut(peak) := Array(u8, 32).fill(u8(0));
-  mut(label) := Array(u8, 16).fill(u8(0));
-  _ := cond(
-    at_exit => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live at exit")),
-    true => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live"))
-  );
+  (label : *char) = cond(at_exit => "live at exit", true => "live");
   unsafe(_lock(c));
   unsafe(_format_size((*char)(addr_of(peak(usize(0)))), unsafe(c.*.peak_bytes)));
   _ := unsafe(fflush(.Some(stdout)));
@@ -194,7 +187,7 @@ _print_report :: (fn(c : *_DebugCounts, at_exit : bool) -> unit)({
       "heap: peak %s, %zu allocations, %s: %zu blocks / %zu bytes\n",
       (*char)(addr_of(peak(usize(0)))),
       unsafe(c.*.allocations),
-      (*char)(addr_of(label(usize(0)))),
+      label,
       unsafe(c.*.live_blocks),
       unsafe(c.*.live_bytes)
     )
