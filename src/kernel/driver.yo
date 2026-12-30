@@ -128,8 +128,7 @@ _header :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || (ck.env.find
 });
 /// Checks that `value` has the type `h` states.
 _value :: (fn(ck : &mut Checker, h : Header, value : u32, ensures(r.is_err() || (ck.st.term(value).lbr == u32(0)))) -> (r : Result(unit, KernelError)))({
-  ty := try(ck.check(value));
-  if(try(ck.def_eq(ty, h.ty)), .Ok(()), .Err(.DeclTypeMismatch))
+  if(try(ck.has_type(value, h.ty)), .Ok(()), .Err(.DeclTypeMismatch))
 });
 _const :: (fn(kind : u8, h : Header, value : u32, hint : u32, ensures(r.name == h.name)) -> (r : Const))(
   Const(kind : kind, name : h.name, params : h.params, ty : h.ty, value : value, hint : hint, data : NONE)
@@ -251,6 +250,14 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
     .Inductives(b) => if(b.types.is_empty(), String.from("an empty block"), name_text(st, b.types(usize(0)).head.name))
   )
 );
+/// How many terms of the file are read before what they state is judged. The terms that
+/// judging builds lie after them, and what is known of both is kept until all these are
+/// judged.
+_BATCH :: usize(1048576);
+/// How many terms may be built before what is known is dropped.
+_ROOM :: usize(1048576);
+/// What a line states, and the number of the line.
+_Stated :: struct(line : usize, decl : Decl);
 /// A check that is under way: what the lines so far have built.
 _Run :: struct(
   ck : Checker,
@@ -262,12 +269,19 @@ _Run :: struct(
   names : Option(ArrayList(u32)),
   bound : _Bound,
   /// How many lines were read.
-  count : usize
+  count : usize,
+  /// What was read and not judged yet, and the terms the store had before it.
+  waiting : ArrayList(_Stated),
+  before : usize,
+  /// `_BATCH` and `_ROOM`, or what `Stream.tables` set.
+  batch : usize,
+  room : usize
 );
 impl(
   _Run,
   /// `st` may hold terms already: the export's are the same ones where they are equal.
   start : (fn(st : Store, allowed : &Option(ArrayList(String)), bound : _Bound, ensures((r.count == usize(0)) && r.rep.error.is_none())) -> (r : Self))({
+    before := st.term_count();
     mut(ck) := Checker.new(st);
     nat := Native.new(&mut ck);
     // Names are compared part by part, and these outlive every check.
@@ -284,40 +298,72 @@ impl(
       },
       .None => ()
     );
-    Self(ck : ck, rep : Report.new(), rd : Reader.new(), nat : nat, use_ : AxiomUse.new(), names : names, bound : bound, count : usize(0))
+    Self(ck : ck, rep : Report.new(), rd : Reader.new(), nat : nat, use_ : AxiomUse.new(), names : names, bound : bound, count : usize(0), waiting : ArrayList(_Stated).new(), before : before, batch : _BATCH, room : _ROOM)
   }),
-  /// Reads the line `src(from .. stop)` and judges what it states.
+  /// Reads the line `src(from .. stop)`. What it states is judged with the lines after
+  /// it, or before an error in one of them is reported: the first fault is the answer.
   line : (fn(self : &mut Self, src : &ArrayList(u8), from : usize, stop : usize, requires((from <= stop) && (stop <= src.len())), ensures(self.count == (old(self.count) + usize(1)))) -> unit)({
     self.count = (self.count + usize(1));
     match(
       self.rd.line(&mut self.ck.st, src, from, stop),
       .Err(e) => {
-        self.rep.error = .Some(e);
-        self.rep.line = self.count;
+        self.settle();
+        if(self.rep.error.is_none(), {
+          self.rep.error = .Some(e);
+          self.rep.line = self.count;
+        });
       },
       .Ok(.None) => (),
       .Ok(.Some(d)) => {
-        // What the check builds is dropped; the file's own terms stay.
-        m := self.ck.st.mark();
-        bad := if((self.bound == _Bound.Stated) || _is_unsafe(&d), NONE, self.use_.of(&self.ck, &d));
-        (r : Result(unit, KernelError)) = if(
-          bad == NONE,
-          _declare(&mut self.ck, &self.nat, &mut self.rep, &mut self.use_, &d, &self.names, self.bound),
-          .Err(.AxiomUsed(self.use_.axioms(usize(bad)).text.clone()))
-        );
+        self.waiting.push(_Stated(line : self.count, decl : d));
+        if((self.ck.st.term_count() - self.before) >= self.batch, self.settle());
+      }
+    );
+  }),
+  /// Judges what waits, in its order, until one is refused.
+  settle : (fn(self : &mut Self, ensures(self.waiting.is_empty())) -> unit)({
+    waiting := replace(&mut self.waiting, ArrayList(_Stated).new());
+    // What the check builds is dropped; the file's own terms stay.
+    m := self.ck.st.mark();
+    self.ck.forget(m);
+    for(&waiting, w => {
+      if(self.rep.error.is_none(), {
+        d := &w.decl;
+        // The check of a block takes constants back out of the environment, and the others
+        // here are more than a name: they bring a way to reduce. Nothing known is used for
+        // them, and nothing that they leave is used after them.
+        alone := match(d, (.Inductives(_) | .Quot(..)) => true, .Def(h, _, _, _) => self.nat.watches(&self.ck, h.name), _ => false);
+        if(self.ck.full(self.room), self.ck.forget(m));
+        self.ck.keep = !alone;
+        warm := (!alone && self.ck.warm());
+        // Asked once: the walk does not look at a term again that it has seen.
+        axiom := if((self.bound == _Bound.Stated) || _is_unsafe(d), NONE, self.use_.of(&self.ck, d));
+        (r : Result(unit, KernelError)) = if(axiom == NONE, self._judge(d), .Err(.AxiomUsed(self.use_.axioms(usize(axiom)).text.clone())));
+        if(r.is_err() && warm && (axiom == NONE), {
+          // Only empty tables say no. The constant is not in the environment: that is the last
+          // step of such a declaration.
+          self.ck.forget(m);
+          r = self._judge(d);
+        });
+        if(alone, self.ck.forget(m));
         match(
           r,
           .Ok(_) => (),
           .Err(e) => {
             self.rep.error = .Some(e);
-            self.rep.line = self.count;
-            self.rep.decl = _decl_name(&self.ck.st, &d);
+            self.rep.line = w.line;
+            self.rep.decl = _decl_name(&self.ck.st, d);
           }
         );
-        self.ck.st.release(m);
-      }
-    );
+      });
+    });
+    self.ck.keep = false;
+    self.ck.forget(m);
+    self.before = self.ck.st.term_count();
   }),
+  _judge : (fn(self : &mut Self, d : &Decl, ensures(r.is_err() || (self.ck.env.consts.len() >= old(self.ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
+    _declare(&mut self.ck, &self.nat, &mut self.rep, &mut self.use_, d, &self.names, self.bound)
+  ),
   /// Reads the lines of `src` that end in a line break, until one is refused. The
   /// first starts at 0, and no line break is before `seen`. The answer is where the
   /// rest starts, a line that has no end yet.
@@ -336,6 +382,7 @@ impl(
   /// the last line break is no line.
   finish : (fn(self : &mut Self, src : &ArrayList(u8), from : usize, requires(from <= src.len()), ensures(!(self.rd.format.is_empty() && self.rep.error.is_none()))) -> unit)({
     if(self.rep.error.is_none() && (from < src.len()), self.line(src, from, src.len()));
+    if(self.rep.error.is_none(), self.settle());
     // An export without a header states nothing, which is not the same as
     // stating nothing false.
     if(self.rep.error.is_none() && self.rd.format.is_empty(), {
@@ -378,6 +425,13 @@ impl(
   new : (fn(allowed : &Option(ArrayList(String)), ensures(r._seen == usize(0))) -> (r : Self))(
     Self(_run : _Run.start(Store.new(), allowed, _Bound.Used), _seen : usize(0), _spare : ArrayList(u8).new())
   ),
+  /// Judges when `batch` terms were read, drops what is known when `room` were built, and
+  /// allows a declaration `terms`. The report is the same for any two numbers and one limit.
+  tables : (fn(self : &mut Self, batch : usize, room : usize, terms : usize, ensures(self._run.batch == batch)) -> unit)({
+    self._run.batch = batch;
+    self._run.room = room;
+    self._run.ck.max_terms = terms;
+  }),
   /// Checks the lines that end in `buf`, which holds what the last call left there and the
   /// bytes that have come since. It leaves the line that has no end yet, however long that
   /// is. The answer is `false` when the check is over: a line was refused.
@@ -427,8 +481,7 @@ impl(
     if(!level_is_zero(&self.ck.st, l), {
       return(.Err(.TheoremNotProp));
     });
-    ty := try(self.ck.check(proof));
-    if(try(self.ck.def_eq(ty, prop)), .Ok(()), .Err(.DeclTypeMismatch))
+    if(try(self.ck.has_type(proof, prop)), .Ok(()), .Err(.DeclTypeMismatch))
   }),
   /// Checks the export `src` and compares it with this one: `.None` when each of its
   /// constants is this session's constant of that name, with the same type, value and

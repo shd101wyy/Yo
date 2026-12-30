@@ -1,8 +1,8 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-1`, 2026-12-28) and pinned in `yo`. G-T passed on them. What is left
-of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
+Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
+those of 22.1.8-1, which have the same `yo-cc`. What is left of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -133,7 +133,20 @@ the exact version of each Alpine package are pinned, and the content of every pa
 that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
 moved on purpose.
 
-**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
+**The next Linux build has nothing of Alpine in it** (decided 2026-12-31, for the next LLVM version). Our own published `yo-cc`
+builds it, as it builds the Windows one, against the musl of §5.1 with our patches and LLVM's libc++, zlib and zstd from pinned
+sources; Alpine gives tools alone. The reasons:
+
+- Alpine takes a replaced package out of its index at once and deletes the file later. On 2026-12-31 `musl-dev` 1.2.6-r7, which
+  this build pins, had left the index one day after its successor came, and no build from the pins worked; r6, replaced on
+  2026-11-30, was deleted. A copy of our own would have to hold GCC's packages as well.
+- GCC's libstdc++ and libgcc leave the executable. With them go the one GPL part of it (under GCC's exception) and the
+  source of GCC, 100 MB, that has to be published beside every archive today.
+- musl's security fixes reach `yo-cc` and the programs it builds at the same time, from one place.
+
+**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host). Alpine gives this job tools
+alone, none of whose files are in the output, so their versions are not pinned: they are in the log. Before an archive is
+published, its `manifest.tsv` is compared with that of the last one, and every file whose hash changed needs a reason:
 
 - `scripts/toolchain/build-glibc.sh`, in a Debian 11 image with the packages of one day of Debian's archive: glibc with
   gcc, for both architectures, and the kernel's user headers. gcc makes the start files and `libc_nonshared.a` alone.
@@ -154,8 +167,9 @@ packed (M).
 
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
-headers beside them. Output is static. MIT. musl 1.2.6 has three known security faults with a fix and no release: the
-fixes are in `scripts/toolchain/musl/`, as Alpine carries them, and leave with the next musl.
+headers beside them. Output is static. MIT. musl 1.2.6 has four known security faults with a fix and no release: the
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl. **Open:** nothing
+tells of the next fix. The nightly job could compare the patches with those in Alpine's recipe.
 
 ### 5.2 Linux, glibc
 

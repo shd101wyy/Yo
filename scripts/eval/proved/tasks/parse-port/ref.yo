@@ -1,0 +1,21 @@
+{ ArrayList } :: import("std/collections/array-list");
+PortError :: enum(Empty, BadByte(at : usize), OutOfRange);
+parse_port :: (
+  fn(
+    text : &ArrayList(u8),
+    ensures(match(&r, .Ok(port) => (port.* > u16(0)), .Err(.BadByte(at)) => (at.* < text.len()), .Err(_) => true))
+  ) -> (r : Result(u16, PortError))
+)({
+  if(text.len() == usize(0), return(.Err(.Empty)));
+  mut(value) := u32(0);
+  mut(i) := usize(0);
+  while(i < text.len(), i = (i + usize(1)), invariant(value <= u32(65535)), {
+    c := text(i);
+    if((c < u8(48)) || (c > u8(57)), return(.Err(.BadByte(at : i))));
+    value = ((value * u32(10)) + u32(c - u8(48)));
+    if(value > u32(65535), return(.Err(.OutOfRange)));
+  });
+  if(value == u32(0), return(.Err(.OutOfRange)));
+  .Ok(u16(value))
+});
+export(PortError, parse_port);

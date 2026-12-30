@@ -38,7 +38,7 @@ readings of licence texts, not legal advice.
 
 | Piece | Where | Origin | Licence | State |
 | --- | --- | --- | --- | --- |
-| Security patches of musl | `scripts/toolchain/musl/` | musl's git | MIT | met: the authors are in the patches, the text in notices §1 |
+| Security patches of musl | `scripts/toolchain/musl/` | musl's git | MIT | met: `origins` there names the commit and the author of each, the text is in notices §1 |
 | Exports for the kernel's tests | `tests/cli-cases/kernel-check-*` | written for the tests; some state declarations of Lean's core | Apache-2.0 for those | met: notices §6 |
 | Rust twins of the borrow tests | `tests/origins/rust/` | written for the tests | ours | met |
 | Coding guidelines | `AGENTS.md`, last section | andrej-karpathy-skills | "MIT" in its README, with no licence file | unclear: credited by link, [issue](../../issues/2026-12-30-the-guidelines-in-agents-md-do-not-name-their-licence.md) |
@@ -54,7 +54,7 @@ written by hand.
 
 | Piece | Where | Licence | State |
 | --- | --- | --- | --- |
-| Bundled C toolchain | release `toolchain-22.1.8-1` | LLVM's, GPL-3.0 with the exception, LGPL-2.1, GPL-2.0 with the syscall note, MIT, BSD, Zlib | `NOTICES/`, `manifest.tsv` and the sources of glibc and GCC are there. The texts of the work by others inside LLVM and GCC's C++ library were missing, [issue](../../issues/2026-12-30-the-toolchain-archives-lack-the-licences-inside-llvm.md) |
+| Bundled C toolchain | releases `toolchain-22.1.8-1`, `-2` and `-3` | LLVM's, GPL-3.0 with the exception, LGPL-2.1, GPL-2.0 with the syscall note, MIT, BSD, Zlib; from -3 on ZPL-2.1 (mingw-w64) | `NOTICES/`, `manifest.tsv` and the sources of glibc and GCC are there. The texts of the work by others inside LLVM and GCC's C++ library are inside from -2 on and beside the archives of -1, [issue](../../issues/fixed/2026-12-30-the-toolchain-archives-lack-the-licences-inside-llvm.md) |
 | Exports of Lean's core | release `lean-slice` | Apache-2.0 | met: `LICENSE.txt`, `ATTRIBUTION.txt` |
 | Lean Kernel Arena, a part | release `kernel-arena-2026-12-21` | Apache-2.0 | met: `LICENSE.txt`, `ATTRIBUTION.txt`; eleven tests that transcribe a paper are left out |
 

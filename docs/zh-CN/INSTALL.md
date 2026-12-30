@@ -32,6 +32,12 @@ clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
 
+发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
+标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
+几分之一秒，而不是大约十秒。只有编译器、目标平台和 `std/` 都与生成它时相同才会使用
+它；其他情况下，或者该文件不存在时，编译器自行求值标准库，结果相同。
+`YO_IMAGE_VERBOSE=1` 会打印是否使用了它，`YO_IMAGE=off` 则不使用它。
+
 本页其余部分用于手动配置 C 工具链或排查安装失败。
 
 ## C 工具链
@@ -68,7 +74,7 @@ $ sudo pacman -S clang pkgconf
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
 ```bash
-$ yo toolchain install                  # 下载（约 33 MB）
+$ yo toolchain install                  # 下载（约 45 MB）
 $ yo toolchain install <file>           # 或者取自文件，不需要网络
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app

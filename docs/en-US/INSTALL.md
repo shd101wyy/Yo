@@ -34,6 +34,14 @@ its options:
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
 
+The largest file of a release is `std.img`, about 230 MB (32 MB of the download):
+the standard library as the compiler holds it after evaluating it. A run that finds
+it beside `std/` starts from there, so a small program is checked in a fraction of
+a second instead of about ten. It is used only for the compiler, the target and
+the `std/` it was made from; in every other case, and when it is missing, the
+compiler evaluates the standard library itself, with the same result.
+`YO_IMAGE_VERBOSE=1` prints whether it was used, and `YO_IMAGE=off` leaves it out.
+
 The rest of this page is for setting the C toolchain up by hand, or for
 diagnosing a failed install.
 
@@ -77,7 +85,7 @@ hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
 
 ```bash
-$ yo toolchain install                  # fetch it (about 33 MB)
+$ yo toolchain install                  # fetch it (about 45 MB)
 $ yo toolchain install <file>           # or take it from a file, with no network
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app

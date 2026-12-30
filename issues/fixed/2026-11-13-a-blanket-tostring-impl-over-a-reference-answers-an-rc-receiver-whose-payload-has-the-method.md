@@ -75,7 +75,7 @@ clash check has nothing to report.
 A clause whose trait mentions a binder (`Eq(&T)`'s `where(T <: Eq(T))`, `Ord(&T)`'s) stays unjudged: the stored trait is
 `Eq(SomeT(T))`, and asked as-is even `i32 <: Eq(SomeT(T))` is false (measured with this change judging every clause:
 `rx == ry` on two `&i32` became E0926). Closing that half needs the clause's source expression re-evaluated against the
-bindings; it is `issues/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md`.
+bindings; it is `issues/fixed/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md`.
 
 ## Test
 

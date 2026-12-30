@@ -21,6 +21,7 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
     ```
 
     Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
+- **Read the warnings of the six bundle jobs.** A bundle whose image of std could not be written or is not used ships all the same, and every run of it evaluates std (`COMPILE_TIME.md` §5.4): that is a bug to file, not a reason to stop the release.
 - **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
   - Remove the release's row from the "Now" table, and its "piece by piece" list, and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
   - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
@@ -56,6 +57,13 @@ to count what it runs, runs 21 programs with it, and builds the same C with the 
 - To release without it, dispatch with `profile=false`. A legacy `musl_recipe` needs that.
 - A program added to the training must not be one that the gain is measured on (the list is in the script).
 
+## The musl of the shipped Linux `yo`
+
+- `release.yml` builds it in `alpine:3.20`, whose musl lacks two security fixes (read on 2026-12-31). `src/`, `std/` and the libraries
+  linked into `yo` must therefore not call `getifaddrs`, `if_nameindex` (OVE-20261229-0001) or `regcomp` (CVE-2026-107891, second
+  part) before the image moves to 3.24 or later. v0.2.97 has none of them; `nm <bundle>/bin/yo | grep -E ' (getifaddrs|if_nameindex|regcomp)$'`
+  must print nothing.
+
 ## Notices of the work by others
 
 Every archive holds `THIRD-PARTY-NOTICES.txt`, and the portable C has it as a comment on top. `scripts/assemble-bundle.sh` stops the
@@ -69,6 +77,7 @@ release does not change it. `.github/workflows/toolchain.yml` builds it and publ
 
 1. Run the workflow by hand on the commit that has the pins (`gh workflow run toolchain.yml --ref <branch>`, about three
    hours) and read its summary: the `archives` and `prove` jobs are green on both architectures.
+   Compare each `manifest.tsv` with that of the last published archive: every file whose hash changed needs a reason.
 2. Create the release from that run's artifact, as a pre-release so that it never becomes "latest":
    `gh run download <run> -n toolchain-archives -D out`, then
    `gh release create toolchain-<id> out/*.tar.xz --prerelease --target <commit> --title "C toolchain <id>"`.
