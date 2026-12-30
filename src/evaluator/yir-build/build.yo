@@ -51,11 +51,11 @@
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
-{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ t_unit, t_with_resolution } :: import("../../types/creators.yo");
+{ t_unit, t_ptr, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
@@ -1793,8 +1793,16 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 /// once the body has ended: the root's type is not the declared result's
 /// (E0604). The test is the one a specialization is given
 /// (calls/helper.yo), with its skips: a root that exits or is `never`, a
-/// `void` or type-level result, an open type variable on either side, and
-/// a reference result, whose tail is rewritten. The trial of an instance
+/// `void` or type-level result and an open type variable on either side.
+///
+/// A reference result's tail is the place's address
+/// (`rewrite_projection_tails`), so such a body is typed `*(T)`, unless it
+/// is the unsize of a lent place (decision 49). A bare name that is no
+/// reference binding is evaluated as the name alone: the body is typed `T`,
+/// it is refused ("a projection: its result is a reference"), and the node
+/// the rewrite built around the name has no record.
+///
+/// The trial of an instance
 /// can drop that error (`Box(T)`'s `==` at `T := Dyn(Error)`: the operator
 /// has no callee and the body is typed `unit` for a `bool`), and what such
 /// a body recorded is not what a typed body records.
@@ -1814,12 +1822,14 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
   // What an opaque `Impl(...)` hides, when that is known.
   declared := resolution_chain_end(&written);
   given := resolution_chain_end(&info.ty());
+  is_ref := fn_result_is_ref(fn_ty);
+  lent_as_it_is := (is_ref && unsize_reference_mode(ast_expr_id(root)).is_some());
   hides_its_own := (is_opaque_impl_type(&written) && !is_unit_type(&given));
   skip := (
-    hides_its_own ||
-      has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (kept_some_types(&declared).len() > usize(0)) || (kept_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
+    hides_its_own || lent_as_it_is ||
+      has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (kept_some_types(&declared).len() > usize(0)) || (kept_some_types(&given).len() > usize(0))
   );
-  mistyped := (!skip && !are_types_compatible(&given, &declared));
+  mistyped := (!skip && !are_types_compatible(&given, &if(is_ref, t_ptr(&declared), Rc.clone(declared))));
   if(mistyped && g_survey, {
     eprintln(`[yir] mistyped, ${type_to_string(&given)} for ${type_to_string(&declared)}: body ${_key_text(root)}`);
   });
