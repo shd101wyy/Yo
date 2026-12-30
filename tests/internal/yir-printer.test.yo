@@ -9,6 +9,7 @@
 { FuncId } :: import("../../src/func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
 { assert } :: import("std/assert");
 { println } :: import("std/fmt");
 { env } :: import("std/env");
@@ -28,7 +29,7 @@ fs_file :: import("std/fs/file");
 { CNames, CSymbol, CFuture, CAwait, CAwaited } :: import("../../src/codegen/yir/names.yo");
 { CLine } :: import("../../src/codegen/yir/core.yo");
 { CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
-{ reached_functions } :: import("../../src/codegen/yir/collect.yo");
+{ reached_functions, Calls, all_called } :: import("../../src/codegen/yir/collect.yo");
 // ---------------------------------------------------------------------------
 // The C program around a body
 // ---------------------------------------------------------------------------
@@ -828,4 +829,26 @@ test("yir printer: the functions a body reaches, each once", {
   reached := reached_functions(&_calls());
   assert(reached.len() == usize(2), `${reached.len()} functions`);
   assert((reached(usize(0)).text().* == "poke") && (reached(usize(1)).text().* == "lent"), "in the order the body names them");
+});
+/// The ids named `names`.
+_ids :: (fn(names : ArrayList(String), ensures(ids.len() <= old(names.len()))) -> (ids : HashSet(FuncId)))({
+  mut(ids) := HashSet(FuncId).new();
+  for(names, name => {
+    _new := ids.insert(FuncId.new(name));
+  });
+  ids
+});
+test("yir printer: the functions a program calls, through bodies in any order", {
+  calls := ArrayList(Calls).from(
+    [
+      Calls(by : FuncId.new(`helper`), names : _ids(ArrayList(String).from([`leaf`,]))),
+      Calls(by : FuncId.new(`trial`), names : _ids(ArrayList(String).from([`only_the_trial`, `trial`]))),
+      Calls(by : FuncId.new(`main`), names : _ids(ArrayList(String).from([`helper`, `main`])))
+    ]
+  );
+  called := all_called(_ids(ArrayList(String).from([`main`,])), &calls);
+  for(ArrayList(String).from([`main`, `helper`, `leaf`]), name => {
+    assert(called.contains(&FuncId.new(name.clone())), `${name} is called`);
+  });
+  assert(called.len() == usize(3), "a function that names itself has no caller by that");
 });

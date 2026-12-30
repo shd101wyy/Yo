@@ -113,6 +113,8 @@ _one :: (fn(lx : &mut Lower, operand : Operand, ensures(list.count == u32(1))) -
 // ---------------------------------------------------------------------------
 // Components
 // ---------------------------------------------------------------------------
+/// Whether `ty` is a type of compile time alone.
+_is_untyped :: (fn(ty : &TypeValue, ensures(!untyped || !is_struct_type(ty))) -> (untyped : bool))(is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty));
 /// A constant the evaluator typed at compile time takes the type `slot` of
 /// the field it fills.
 _type_const :: (fn(lx : &mut Lower, operand : Operand, slot : &TypeValue, ensures(lx.b.body.consts.len() == old(lx.b.body.consts.len()))) -> unit)(
@@ -120,7 +122,7 @@ _type_const :: (fn(lx : &mut Lower, operand : Operand, slot : &TypeValue, ensure
     operand,
     .Const(id) => {
       ty := Rc.clone(lx.b.body.consts(usize(id)).ty);
-      if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty), {
+      if(_is_untyped(&ty), {
         lx.b.body.consts(usize(id)).ty = Rc.clone(slot);
       });
     },
@@ -311,6 +313,15 @@ _slot_operand :: (
   slot_ty := step_base(slot);
   if(t_slot_is_borrow(&slot_ty), {
     return(_reference_operand(lx, nodes, at, &slot_ty));
+  });
+  // Only a compile-time field has such a type. Its value is the type's, and no
+  // step makes it: `"text"` has no address here.
+  if(_is_untyped(&slot_ty), {
+    match(
+      try(lx.info(&nodes(at))).value(),
+      .Some(value) => return(.Ok(Operand.Const(id : lx.enter_const(ast_expr_id(&nodes(at)), &slot_ty, value_to_string(&value), &value)))),
+      .None => ()
+    );
   });
   operand := try(lower_operand_before(lx, &nodes(at), nodes, at + usize(1)));
   _type_const(lx, operand, slot);
