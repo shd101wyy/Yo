@@ -66,6 +66,17 @@ called :: (fn(f : &Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> 
 /// A lent closure with a result that is a future only in the instance: the
 /// call passes the closure as the definition takes it.
 answered :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
+/// A result that names an associated type of a type variable, which hides one.
+Num :: trait(get : (fn(self : &Self) -> i32));
+impl(i32, Num(get : (self -> self.*)));
+num :: (fn(k : i32) -> Impl(Num))(k);
+first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+/// A field that holds a function with a compile-time type parameter.
+Typed :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
+typed :: (fn(comptime(T) : Type, x : T) -> T)(x);
 main :: (fn(io : Io) -> unit)({
   println(`c ${apply(unsafe(C.tolower), i32(65))}`);
   two(());
@@ -96,5 +107,16 @@ main :: (fn(io : Io) -> unit)({
   double := id(doubling);
   println(`async ${io.await(double(n, io))} ${called(doubling, io)}`);
   println(`answered ${io.await(answered({ io, n }() => io.async({ n }(io : Io) => (n + i32(1)))))}`);
+  match(
+    first(
+      gen({ n }() => {
+        yield(num(n));
+      })
+    ),
+    .Some(x) => println(`item ${x.get()}`),
+    .None => ()
+  );
+  by_field :: Typed(f : typed);
+  println(`field ${by_field.f(i32, n)}`);
 });
 export(main);
