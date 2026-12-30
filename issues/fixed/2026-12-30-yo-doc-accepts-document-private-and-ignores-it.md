@@ -1,10 +1,13 @@
 # `yo doc --document-private` is parsed, threaded, and never read
 
-**Kind:** design question — an open decision, not a defect. Moved from `issues/` root in the 2026-09-28 severity triage.
+**Severity:** S3 — a documented option is accepted and changes nothing, so a user believes private items are in the output.
 
-**Status:** OPEN — found 2026-09-14 while fixing
-`issues/fixed/yo-doc-publishes-compiler-temporaries-as-api.md`. Not the cause
-of that bug, and deliberately not fixed with it.
+**Status:** fixed 2026-12-30 (v0.2.98): the option and `build.doc`'s field `include_private` are removed. Found 2026-09-14 and kept as a
+design question until 2026-12-30, when it was ruled a bug: it works, or it goes. Making it work is not small: a definition that is not
+exported never reaches the documentation builder, and what "private" covers (methods, trait members) is not decided. `yo doc
+--document-private` is now `doc: unknown option '--document-private'`, and `tests/cli-cases/doc-document-private-is-unknown` holds that.
+
+The rest of this record is as it was written; the paths in it are of 2026-09.
 
 ## The flag does nothing
 
@@ -63,7 +66,7 @@ five files.
 
 ---
 
-## Recommendation (agent triage, 2026-09-28 — awaiting maintainer verdict)
+## Recommendation (agent triage, 2026-09-28; adopted 2026-12-30)
 
 Remove the flag — delete `--document-private` and its bilingual help text —
 rather than implement it. Today's output already omits underscore-private items
