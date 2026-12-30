@@ -1368,7 +1368,6 @@ yo doc --format json        # 机器可读的 JSON
 # 其他选项
 yo doc -o docs/api          # 自定义输出目录
 yo doc --title "My Library" # 站点标题
-yo doc --document-private   # 包含非导出项
 yo doc --version v1.0.0     # 设置版本号（未指定时自动从 git 检测）
 yo doc --allow-token-only   # 对求值器无法加载的模块接受仅词法（token-only）文档
 ```
@@ -1439,8 +1438,6 @@ DocConfig :: struct(
   // 输出目录
   (format : DocFormat) ?= DocFormat.Html,
   // 输出格式
-  (include_private : bool) ?= false,
-  // 文档化非导出项
   (title : comptime_str) ?= "",
   // 自定义站点标题
   (version : comptime_str) ?= "",
@@ -1486,7 +1483,6 @@ yo doc [path]
   --version <v>          发布版本（省略时从 git 检测）
   --logo <path>          侧边栏顶部显示的图片
   --favicon <path>       站点图标
-  --document-private     包含非导出声明
   --allow-token-only     求值器无法加载的模块只按词法记号生成文档
   --std-path <dir>       指定 std 库目录
   -v, --verbose          详细输出
