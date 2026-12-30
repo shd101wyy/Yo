@@ -1105,6 +1105,37 @@ them:
 2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
    slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
+> **The second one, measured 2026-12-30: fast enough, with a checker of our own.** Every figure is of `scripts/kernel-trial/lrat/run.sh`
+> on Linux, Lean 4.38.0-rc1, the kernel of v0.2.98 with its kept tables and straight matches.
+>
+> - **Lean's own LRAT checker cannot be evaluated by a kernel, whatever its speed.** It keeps the assignment in a `Std.HashMap`,
+>   whose index goes through `USize`, and the width of a `USize` is an opaque constant of Lean. A certificate with 72
+>   learned clauses is refused by Lean's kernel and by ours. `bv_decide` runs the checker as compiled code and adds an axiom for it. Its
+>   bit-blaster uses the same maps (read from its source, not run).
+> - **A checker for a kernel is 250 lines of Lean with its proof** (`scripts/kernel-trial/lrat/Rup.lean`; axioms `propext`,
+>   `Classical.choice`, `Quot.sound`). A clause is one natural number with a bit for each literal, so a step of unit propagation is
+>   a few operations that the kernel computes on big naturals. All clauses are in one tree, and nothing is inserted during the check.
+> - **The cost follows the hints**, 0.13 to 0.17 M instructions each, and 0.28 M where a clause has 2,200 bits (`x + y + z`, 32 bits). It is
+>   no more for the largest certificate than for a small one. Our kernel needs 6 to 21% less than Lean's, except on that goal, where the two are equal.
+>
+> | Goal | Clauses given | Clauses learned | Hints | Yo's kernel | Lean's kernel | Yo: CPU, memory |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | `(x + y) + z = x + (y + z)`, 8 bits | 522 | 806 | 9,038 | 1.6 G | 2.0 G | 2 s, 81 MB |
+> | the same, 32 bits | 2,322 | 5,842 | 44,047 | 12.5 G | 12.6 G | 8 s, 343 MB |
+> | `x * y = y * x`, 5 bits | 420 | 1,079 | 32,719 | 4.3 G | 5.0 G | 4 s, 180 MB |
+> | the same, 6 bits | 645 | 2,837 | 141,991 | 18.7 G | 20.0 G | 15 s, 551 MB |
+> | the same, 7 bits | 920 | 10,583 | 458,485 | 67.6 G | not run | 50 s, 1.7 GB |
+> | `x * (y + z) = x * y + x * z`, 4 bits | 457 | 2,686 | 96,699 | 12.2 G | 14.2 G | 10 s, 332 MB |
+> | the same, 5 bits | 750 | 12,933 | 475,444 | 69.2 G | not run | 56 s, 1.9 GB |
+>
+>   Instructions are those of the certificate alone; CPU and memory are of the whole command, which first checks the soundness proof (2.2 G), on
+>   a loaded machine. Ten certificates with one numeral altered were all refused.
+> - **What it does not measure:** that the given clauses say what the obligation says. That is a second function in Lean with its own proof, over
+>   the nodes of `Yo/Lia.lean`. *Estimate:* its evaluation costs less than the hints, because it looks at each given clause once.
+> - **What it means for §8's question 2:** the first answer holds. No trusted checker in Yo is needed, and the limit is the SAT solver and the
+>   memory for a proof, not the kernel's speed: a product of two unknown values of 7 bits is near the edge, and one of 64 bits is out of reach for any
+>   of this.
+
 | # | Pass | What it closes | Share it addresses |
 | --- | --- | --- | --- |
 | 1 | Evaluate and split: KY's own substitution and simplification, then a case split on booleans and on constructors (`is_ok` is a test of the discriminant) | a clause that is true by what the path returned; the `!r || …` and `r.is_err() || …` forms; a `match` on the result | classes 2 and 3: 22.2% of `src/`'s `ensures`, 7.5% of std's; needed inside every other class |
