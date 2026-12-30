@@ -62,8 +62,12 @@ Not measured: closure and `io.async` bodies.
 
 ## Root cause
 
-A temporary is registered in the nearest block's frame and its drop is scheduled for the block's end. Since 2026-11-06 only the temporaries a statement lends (`note_lent_temporary`) are also released right after the statement (`_flush_stmt_lent_temp_drops`, `src/codegen/exprs/begin.yo`). A discarded value, the receiver of a discarded method result, and a temporary whose field is lent are not marked. v0.2.95's never-released rows were fixed by #2870.
+A temporary is registered in the nearest block's frame and its drop is scheduled for the block's end. Since 2026-11-06 only the temporaries a statement lends were also released right after the statement. A discarded value, the receiver of a discarded method result, and a temporary whose field is lent were not marked. v0.2.95's never-released rows were fixed by #2870.
 
-## Recommendation
+## Fix
 
-Release every temporary that no binding holds at the end of its statement, as Rust does, and keep the block-end drop for exits inside the statement, as the 2026-11-06 fix does. The test is the table above with a `Drop` counter.
+Decided 2026-12-30 (`TEMPORARIES.statement-end`): a temporary lives to the end of its statement, or as long as something borrows from it. The lent-temporary table is gone: every temporary of a statement ends with it, by one predicate (`temporary_of_statement`, `src/expr-info.yo`) that both emitters and the loan pass ask. A statement is measured from the earlier of its head token and its first one (`statement_start_token`): the head of `mk().get()` stands after `mk`.
+
+A breaking change: a `Drop` runs earlier than before for a temporary that was not lent. A borrow of a temporary past its statement was already E0911.
+
+Test: `tests/temporary-statement-end.test.yo`; `tests/origins/unsound/tmp-end-*.yo`.

@@ -33,7 +33,7 @@ error[E0602]: Type i64 does not implement required trait (same : fn(self : &Self
   correctly not met for a type without the trait. Every parameterized bound naming the binder fails:
   `where(T <: Eq(T))`, `where(T <: Ord(T))`, `where(T <: (Eq(T), Hash))`.
 - Without the `where`, the blanket is selected and the body evaluates per instantiation.
-- Related, not the same: `issues/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md`
+- Related, not the same: `issues/fixed/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md`
   (a blanket over `&T`, where the clause is never judged at all and the impl answers too often).
 
 ## Root cause

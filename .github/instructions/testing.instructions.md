@@ -96,7 +96,9 @@ both numbers are equal.
 
 ## Building a stage-1, and the C compiler
 
-- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
+- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std -Dunits=1`.** Without `-Dunits=1`
+  Linux and macOS build the C in 512 units: sooner on many cores, and a compiler that runs 3.8% more instructions, so
+  never measure that one (`plans/backlog/COMPILE_TIME.md` §7.3). Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
   codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports

@@ -85,7 +85,7 @@ hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
 
 ```bash
-$ yo toolchain install                  # fetch it (about 33 MB)
+$ yo toolchain install                  # fetch it (about 45 MB)
 $ yo toolchain install <file>           # or take it from a file, with no network
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
@@ -181,6 +181,10 @@ toolchain and imply `--from-source`:
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+The compiler links OpenSSL, so its development files must be there (Debian and Ubuntu: `libssl-dev`; Fedora:
+`openssl-devel`; macOS: `brew install openssl@3`). On Linux the script installs them with the other
+dependencies; it asks `pkg-config` where they are, and knows Homebrew's place for them.
 
 An install built this way has no `vendor/` directory, so a root that declares
 `Mimalloc` does not build there ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#the-heap)).

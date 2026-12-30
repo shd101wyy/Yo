@@ -51,7 +51,7 @@
 { emit_async_future_completion } :: import("../exprs/async-completion.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
 { trace_body_begin, trace_body_end, trace_drop_at, trace_scope_end, trace_slots } :: import("../utils/drop-trace.yo");
-{ _flush_stmt_lent_temp_drops, late_frame_entry_before } :: import("../exprs/begin.yo");
+{ _flush_stmt_temp_drops, late_frame_entry_before } :: import("../exprs/begin.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 CLEANUP_SEGMENT :: usize.MAX;
@@ -2435,7 +2435,7 @@ emit_frame_step_body :: (
   match(context.base.get_expr_info(body_expr), .Some(ei) => match(&ei.deferred_drop_expressions(), .Some(d) => _append_exprs(&mut pdd, &d.*), .None => ()), .None => ());
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(pdd);
   // The body's OWN scope-end drops: the only ones a statement-end flush may
-  // release (`_flush_stmt_lent_temp_drops`).
+  // release (`_flush_stmt_temp_drops`).
   body_own_drops := match(context.base.get_expr_info(body_expr), .Some(bod_ei) => bod_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
   // Nothing after a statement that always exits runs, and the evaluator left
   // it untyped (`live_block_statements`).
@@ -2474,7 +2474,7 @@ emit_frame_step_body :: (
               context.base.get_expr_info(&bexpr),
               .Some(bei) => {
                 nxt := body_exprs.get(bi + usize(1)).cloned();
-                _flush_stmt_lent_temp_drops(&bexpr, &nxt, &body_own_drops, &bei, &String.from("  "), context);
+                _flush_stmt_temp_drops(&bexpr, &nxt, &body_own_drops, &bei, &String.from("  "), context);
               },
               .None => ()
             );
@@ -2501,7 +2501,7 @@ emit_frame_step_body :: (
             // An owned capture list's drops belong to the dispose. The
             // emitted-once guard skips a drop a statement-end flush already
             // released (a lent temporary's drop, flushed right after its
-            // statement — `_flush_stmt_lent_temp_drops` above); this
+            // statement — `_flush_stmt_temp_drops` above); this
             // end-of-body flush is the scope channel and only consults the
             // set.
             .Some(d) => if(!(sm_owns_fnonce_captures(context) && is_fnonce_capture_drop(ast_expr_id(&d))) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)), {
