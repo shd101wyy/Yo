@@ -95,12 +95,12 @@
 { t_ptr } :: import("../../types/creators.yo");
 { is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
-{ are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
+{ are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { raise_flow_violation, raise_pass_errors } :: import("../../types/flowability.yo");
-{ opaque_types_text, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
+{ opaque_types_text, resolution_chain_end, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob, module_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -2249,6 +2249,8 @@ evaluate_begin_expression :: (
   });
   .Ok(lb_r)
 });
+/// A value of type `ty` is a closure with a capture record of its own.
+_is_closure :: (fn(ty : &TypeValue, ensures(!yes || !is_unit_type(ty))) -> (yes : bool))(match(resolution_chain_end(ty), Rc(.Struct({ id })) => id.starts_with("capture_"), _ => false));
 /// Validate Impl return types across multiple return statements: a fn whose
 /// declared return is an `Impl(...)` SomeType uses STATIC dispatch, so every
 /// `return(...)`, and the value at the end of the body, must have the same
@@ -2285,7 +2287,8 @@ _one_type_behind_impl :: (
       if(futures_differ(&first.concrete_type, ty), {
         try(raise_two_futures_in_one_slot(ast_expr_token(value), ty));
       });
-      if(!are_types_compatible(&first.concrete_type, ty), {
+      // Two closures are two types, also when they capture the same.
+      if(!are_types_compatible(&first.concrete_type, ty) || (_is_closure(ty) && !are_types_compatible_exact(&resolution_chain_end(&first.concrete_type), &resolution_chain_end(ty))), {
         mut(entries) := ArrayList(TokenAndError).new();
         entries.push(
           TokenAndError(
