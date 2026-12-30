@@ -691,39 +691,6 @@ _result_type_rejects :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!r || !
     _ => false
   )
 });
-/// The value of an assignment is the old value of its target. When that value
-/// can hold a borrow, reading it is E0923: the store has replaced the target's
-/// loans by then, so nothing says what the old value borrows
-/// (issues/fixed/2026-12-23-the-value-of-an-assignment-holds-no-loan.md).
-/// `body` is an evaluated function, closure, async or test body, `ids` the
-/// assignments recorded while it was evaluated (`note_loan_assignment`). A body
-/// whose value has the wrong type is not a use of that value: its error is
-/// E0604.
-reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_ok() || !ids.is_empty())) -> (r : Result(unit, AnyError)))({
-  if(ids.is_empty(), {
-    return(.Ok(()));
-  });
-  is_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(fb.kind, .TestBlock => true, _ => false), .None => false);
-  lowered := ArrayList(ExprId).new();
-  match(
-    _used_assignment_in(body, !is_test && !_result_type_rejects(body, ctx), ids, &mut lowered, ctx),
-    .Some(a) => {
-      target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(..)) => String.new());
-      raise_flow_violation(
-        with_code(
-          format_error_message_with_help(
-            ast_expr_token(&a),
-            `Cannot use the value of this assignment: it is the old value of \`${target}\`, whose type can hold a borrow, and what it borrows is not known once \`${target}\` holds the new value.`,
-            Option(String).Some(`\`replace(&mut ${target}, value)\` (\`std/mem\`) stores \`value\` and returns the old one`)
-          ),
-          E_ORIGIN_MISMATCH
-        ),
-        ctx
-      )
-    },
-    .None => .Ok(())
-  )
-});
 /// A local that CAN need a scope-end drop, ignoring consumed status.
 _variable_can_need_drop_ignoring_consumed :: (fn(v : &Variable) -> bool)({
   if(!v.*.*.is_owning_the_rc_value(), {
@@ -2100,21 +2067,7 @@ evaluate_begin_expression :: (
   // re-reads them); CTFE bodies are never released (their caller adopts the
   // body env right after, and the executed clone is purged anyway). The depth
   // is restored, not decremented, so a throw past this frame cannot pin it.
-  // The local borrows a block declares are listed while it evaluates
-  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
-  lb_mark := local_borrows_mark();
   try(_reject_brace_block_for_struct(expr, Option(TypeValue).None, ctx));
-  // A function body runs on the paths that call it (cluster 4's regions),
-  // and its end drops the flow state it pushed (`local_borrow_flow_restore`).
-  if(is_evaluating_function_body_begin_block, {
-    _ := local_borrow_flow_region_begin();
-    local_borrow_body_begin(expr);
-  });
-  la_mark := loan_assignments_mark();
-  // The block's bindings read their live ranges from its statements (decision
-  // 18): it is on the block stack while they evaluate, and leaves it on every
-  // path out, an error included (a definition-time trial swallows one).
-  local_borrow_block_begin(expr);
   // The checker's rejections are recorded for this body under the knob
   // (evaluator/loans/rejections.yo).
   lf_body := (is_evaluating_function_body_begin_block && borrow_facts_on());
@@ -2128,28 +2081,15 @@ evaluate_begin_expression :: (
     scope_release_set_depth(sr_saved_depth + usize(1));
     // The body's end is popped on every path out of it, an error included.
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
-    local_borrow_block_end(lb_mark);
-    local_borrow_body_end(lb_mark);
-    // The rule that judges the value of an assignment is a rejection of
-    // this body: it runs before the body's record closes, and the record
-    // ends with its error when it has one.
-    sr_used := match(
-      &sr_res,
-      .Ok(sr_done) => reject_used_assignment_loan(sr_done, &take_loan_assignments(la_mark), ctx),
-      .Err(_) => {
-        _dropped := take_loan_assignments(la_mark);
-        Result(unit, AnyError).Ok(())
-      }
-    );
     if(lf_body, {
-      match(&sr_used, .Ok(_) => loan_body_end(&sr_res), .Err(_) => loan_body_end(&sr_used));
+      loan_body_end(&sr_res);
     });
     // The body is evaluated and its recorded scopes are still held: the
     // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
     // of the knob when it is off. It stands between the end of the body's
     // record of rejections and its report: the pass's half of the body's
     // line is written by the hook.
-    if(yir_on() && sr_used.is_ok(), {
+    if(yir_on(), {
       match(&sr_res, .Ok(sr_done) => yir_body_evaluated(sr_done, ctx), .Err(_) => ());
     });
     if(lf_body, {
@@ -2162,52 +2102,26 @@ evaluate_begin_expression :: (
       scope_release_body(sr_mark, &sr_entry);
     });
     sr_r := try(sr_res);
-    try(sr_used);
     try(raise_pass_errors(ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
-    local_borrows_truncate(lb_mark);
-    // The flow sets (O-2 §7) die with the function body, not the block.
-    local_borrow_joins_truncate(lb_mark);
-    local_borrow_flow_restore(lb_mark);
     return(.Ok(sr_r));
   });
-  lb_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
-  local_borrow_block_end(lb_mark);
-  if(is_evaluating_function_body_begin_block, {
-    local_borrow_body_end(lb_mark);
-  });
-  lb_used := cond(
-    !is_evaluating_function_body_begin_block => Result(unit, AnyError).Ok(()),
-    true => match(
-      &lb_res,
-      .Ok(lb_done) => reject_used_assignment_loan(lb_done, &take_loan_assignments(la_mark), ctx),
-      .Err(_) => {
-        _dropped := take_loan_assignments(la_mark);
-        Result(unit, AnyError).Ok(())
-      }
-    )
-  );
+  body_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
   if(lf_body, {
-    match(&lb_used, .Ok(_) => loan_body_end(&lb_res), .Err(_) => loan_body_end(&lb_used));
+    loan_body_end(&body_res);
   });
-  if(is_evaluating_function_body_begin_block && yir_on() && lb_used.is_ok(), {
-    match(&lb_res, .Ok(lb_done) => yir_body_evaluated(lb_done, ctx), .Err(_) => ());
+  if(is_evaluating_function_body_begin_block && yir_on(), {
+    match(&body_res, .Ok(body_done) => yir_body_evaluated(body_done, ctx), .Err(_) => ());
   });
   if(lf_body, {
     loan_bodies_report();
   });
-  lb_r := try(lb_res);
-  try(lb_used);
+  body_r := try(body_res);
   if(is_evaluating_function_body_begin_block, {
     try(raise_pass_errors(ctx));
   });
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
-  local_borrows_truncate(lb_mark);
-  if(is_evaluating_function_body_begin_block, {
-    local_borrow_joins_truncate(lb_mark);
-    local_borrow_flow_restore(lb_mark);
-  });
-  .Ok(lb_r)
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
+  .Ok(body_r)
 });
 _evaluate_begin_expression_impl :: (
   fn(
@@ -2246,7 +2160,7 @@ _evaluate_begin_expression_impl :: (
   // decision 38 A): this block is the enclosing function body's own block
   // (every body site passes `is_evaluating_function_body_begin_block` =
   // true), or a nested begin block the body's tail ends in
-  // (`ctx.local_borrow_result_chain_tail` carries its id, armed by the
+  // (`ctx.result_chain_tail` carries its id, armed by the
   // enclosing chain block around evaluating its begin-shaped tail). A
   // test block's result is discarded, so it never joins the chain. The
   // chain flag is consumed here: one arming names one block.
@@ -2261,9 +2175,9 @@ _evaluate_begin_expression_impl :: (
     },
     true => {
       match(
-        ctx.local_borrow_result_chain_tail,
+        ctx.result_chain_tail,
         .Some(chain_id) => {
-          ctx.local_borrow_result_chain_tail = Option(ExprId).None;
+          ctx.result_chain_tail = Option(ExprId).None;
           is_result_chain_block = (
             (ast_expr_id(expr) == chain_id) && match(
               &ctx.is_evaluating_function_body_or_async_block,
@@ -2359,10 +2273,6 @@ _evaluate_begin_expression_impl :: (
     );
     is_break_atom := (ast_expr_is_atom(&expr_to_eval) && ast_expr_is_atom_of(&expr_to_eval, "break"));
     is_continue_atom := (ast_expr_is_atom(&expr_to_eval) && ast_expr_is_atom_of(&expr_to_eval, "continue"));
-    // An exit: an entry GEN'd before it may leave on it (cluster 4's kill).
-    if(is_return_expr || is_break_atom || is_continue_atom, {
-      local_borrow_flow_note_exit();
-    });
     cond(
       // -------------------------------------------------------------------
       // return / return(val)
@@ -2397,25 +2307,6 @@ _evaluate_begin_expression_impl :: (
             Rc.clone(expr_to_eval),
             Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
             Rc(.Atom(..)) => make_err_expr()
-          );
-          // Decision 18 rule 1 (decision 38 A): a local borrow is
-          // second-class and never crosses the function boundary.
-          // `return(<borrow>)` — the bare binding, or a place reached from
-          // it — names the BORROW as the function's result, not the value it
-          // reads through, so it is rejected even where reading through the
-          // borrow produces a copy today: once borrows stop copying, the
-          // same spelling would have to move the borrowed place or escape
-          // the borrow itself. The way out is to copy the value into an
-          // owned local first (`v := y; return(v);`).
-          // A FIELD place (`y.m`) is judged after the argument is evaluated:
-          // the field's value is a copy unless its type is itself second-class.
-          ret_lb_deferred := local_borrow_result_borrow_of(&ret_arg, &env, ctx);
-          match(
-            &ret_lb_deferred,
-            .Some(lb_info) => if(ast_expr_is_atom(&ast_expr_strip_borrow_marker(&ret_arg)), {
-              try(local_borrow_reject_result_borrow(lb_info, ast_expr_token(&ret_arg), ctx));
-            }),
-            .None => ()
           );
           // Pass the function-body's return type as the expected type for the
           // return argument: for a
@@ -2454,19 +2345,6 @@ _evaluate_begin_expression_impl :: (
           evaluated_ret_arg := try(evaluate_expression_raw(&ret_arg, &env, ctx));
           deref_exempt_clear();
           ctx.expected_type = old_expected.clone();
-          // N2b's return rule over composite results (decision 43, O3): an
-          // origin-carrying result may name origin parameters or reference
-          // parameters' places, never a local's. Judged AFTER the argument
-          // is evaluated (the check reads its type), not gated on
-          // `local_borrows_active()` (the first holder in a body must be
-          // checked too).
-          match(
-            &ret_lb_deferred,
-            .Some(lb_info) => if(_result_reads_second_class(&evaluated_ret_arg, ctx), {
-              try(local_borrow_reject_result_borrow(lb_info, ast_expr_token(&ret_arg), ctx));
-            }),
-            .None => ()
-          );
           _ := note_returned_origins(&evaluated_ret_arg, &env, ctx);
           try(_result_function_flow(&evaluated_ret_arg, ctx));
           audit_origin_totality("return", &evaluated_ret_arg, ctx);
@@ -2693,44 +2571,12 @@ _evaluate_begin_expression_impl :: (
         // function's result type as a one-shot hint
         // (plans/archive/LLM_AUTHORING_AUDIT_2026-09-19.md §2.2).
         ctx.local_variant_hint = _variant_local_hint(&expr_to_eval, &begin_args, loop_i, is_evaluating_function_body_begin_block, &env, ctx);
-        // The result chain's tail (decision 18 rule 1, decision 38 A): when
-        // a chain block's last statement names a local borrow as the body's
-        // result expression — the bare binding or a place reached from it —
-        // the borrow would cross the function boundary, and is rejected (a
-        // borrow is second-class; the value may be read out and copied into
-        // an owned local, `v := y;`). A begin-shaped tail JOINS the chain
-        // instead: `ctx.local_borrow_result_chain_tail` names it, and its own
-        // block runs this check at its tail, while the borrows it declares
-        // inside itself are still registered (a `return(...)` inside it is
-        // checked by the return branch above).
-        (chain_tail_armed : bool) = false;
-        (chain_lb_deferred : Option(LocalBorrowInfo)) = Option(LocalBorrowInfo).None;
-        if(is_result_chain_block && is_last_in_loop, {
-          // The arming cannot be gated on `local_borrows_active()`: the
-          // borrow the tail block yields may be DECLARED inside it (its own
-          // statements register it before its tail is judged), so a body
-          // with no borrow in scope yet still arms the chain.
-          chain_tail := ast_expr_strip_borrow_marker(&expr_to_eval);
-          cond(
-            ast_expr_is_fn_call_of(&chain_tail, BK_BEGIN, Option(usize).None) => {
-              ctx.local_borrow_result_chain_tail = Option(ExprId).Some(ast_expr_id(&chain_tail));
-              chain_tail_armed = true;
-            },
-            true => {
-              // A bare borrow is rejected now; a FIELD place (`y.m`) after
-              // the tail is evaluated, when its value's type is known.
-              chain_lb := local_borrow_result_borrow_of(&chain_tail, &env, ctx);
-              match(
-                &chain_lb,
-                .Some(lb_info) => if(ast_expr_is_atom(&chain_tail), {
-                  try(local_borrow_reject_result_borrow(lb_info, ast_expr_token(&chain_tail), ctx));
-                }, {
-                  chain_lb_deferred = chain_lb.clone();
-                }),
-                .None => ()
-              );
-            }
-          );
+        // A begin-shaped tail of a body's result joins the result chain: its own
+        // block notes what it returns at its tail.
+        chain_tail := ast_expr_strip_borrow_marker(&expr_to_eval);
+        chain_tail_armed := (is_result_chain_block && is_last_in_loop && ast_expr_is_fn_call_of(&chain_tail, BK_BEGIN, Option(usize).None));
+        if(chain_tail_armed, {
+          ctx.result_chain_tail = Option(ExprId).Some(ast_expr_id(&chain_tail));
         });
         if(is_result_chain_block && is_last_in_loop && _enclosing_fn_returns_reference(ctx), {
           deref_exempt_mark(&expr_to_eval);
@@ -2753,24 +2599,13 @@ _evaluate_begin_expression_impl :: (
           try(consume_moved_chain_leaves(&ast_rewritten_node(&evaluated), &env, ctx));
         });
         deref_exempt_clear();
-        // N2b's return rule over composite results (decision 43, O3), the
-        // body-tail form: judged AFTER the tail is evaluated (the check
-        // reads its type), not gated on `local_borrows_active()` (the first
-        // holder in a body must be checked too).
-        match(
-          &chain_lb_deferred,
-          .Some(lb_info) => if(_result_reads_second_class(&evaluated, ctx), {
-            try(local_borrow_reject_result_borrow(lb_info, ast_expr_token(&expr_to_eval), ctx));
-          }),
-          .None => ()
-        );
         if(is_result_chain_block && is_last_in_loop, {
           _ := note_returned_origins(&evaluated, &env, ctx);
           try(_result_function_flow(&evaluated, ctx));
           audit_origin_totality("result", &evaluated, ctx);
         });
         if(chain_tail_armed, {
-          ctx.local_borrow_result_chain_tail = Option(ExprId).None;
+          ctx.result_chain_tail = Option(ExprId).None;
         });
         ctx.local_variant_hint = Option(ExpectedTypeCtx).None;
         ctx.expected_type = old_expected.clone();

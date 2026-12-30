@@ -57,9 +57,6 @@ evaluate_identifier_and_operator :: (
   ) -> Result(AstExpr, AnyError)
 )({
   token := ast_expr_token(expr);
-  // The receiver of an enclosing `.` place chain reports no access of its
-  // own: the chain reports the whole place (local borrows, decision 18).
-  lb_is_receiver := local_borrow_take_receiver(expr);
   // A bare reference binding here is not a whole-value read: an auto-deref
   // receiver, a lend to a reference slot, a re-point (E0926 below).
   deref_is_exempt := deref_exempt_take(expr);
@@ -529,11 +526,6 @@ evaluate_identifier_and_operator :: (
     if(!reads_reference && !is_self_place && !deref_is_exempt && !is_reference_deref_site(&token), {
       try(reject_reference_without_deref(&variable, &token, u8(0), ctx));
     });
-  });
-  // A read of the whole variable: E0911 while a `mut` borrow of a place
-  // overlapping it is live (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
-  if(!lb_is_receiver && local_borrows_active(), {
-    try(local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx));
   });
   // A `::` definition is forced by its first use, so a value it reads from a
   // module binding that statements reassign would be whatever the statements

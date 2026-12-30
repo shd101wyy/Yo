@@ -10161,74 +10161,37 @@ local_borrow_root_is_shared_reference :: (fn(place : &LocalBorrowPlace, env : &E
     match(
       vars.get(i).cloned(),
       .Some(v) => if(_lb_same_decl(v.*.name.clone(), &v.*.token, place.root_name.clone(), &place.root_decl), {
-        return(match(variable_slot_type(&v), Rc(.Reference(_, rs_mut, _)) => !rs_mut, _ => false));
+        return(!v.*.is_parameter() && match(variable_slot_type(&v), Rc(.Reference(_, rs_mut, _)) => !rs_mut, _ => false));
       }),
       .None => ()
     );
   });
   false
 });
-/// A write of `place` at `tok` that goes through an `imm` local borrow is
-/// E0908: the borrow is read-only (decision 18). `what` names the write.
-/// Read-only is the ROOT BINDING's own property — its slot is a shared
-/// reference (`variable_slot_type`, decision 43 step 2 N1e-2b) — not the
-/// mode of a record carrying its name: the record of a value holding a `&`
-/// lend (N2b's binding freeze) freezes the lent place and says nothing about
-/// the holder, which its own `mut(...)` governs
-/// (issues/fixed/2026-11-05-a-mut-holder-of-a-shared-lend-is-read-only.md).
-/// `root_read_only` is `local_borrow_root_is_shared_reference` of `place`,
-/// taken where the write is found.
-local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
-  match(
-    local_borrow_info_of(place.root_name.clone(), &place.root_decl),
-    .Some(info) => {
-      if(root_read_only, {
-        entries := ArrayList(TokenAndError).new();
-        entries.push(
-          TokenAndError(
-            token : Rc.clone(tok.*),
-            error_message : `Cannot ${what}: \`${info.name}\` is a \`&\` borrow, which is read-only.`
-          )
-        );
-        entries.push(TokenAndError(token : Rc.clone(info.decl), error_message : `\`${info.name}\` is declared \`${info.name} := &...\` here:`));
-        try(
-          raise_flow_violation(
-            with_code(
-              format_error_messages_with_help(&entries, Option(String).Some(`declare it \`${info.name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${info.name};\`) and write the copy`)),
-              E_WRITE_THROUGH_BORROW
-            ),
-            ctx
-          )
-        );
-      });
-      .Ok(())
-    },
-    .None => .Ok(())
-  )
-);
-/// A write (an assignment target, a `mut` argument the callee writes) of the
-/// place `e`: E0908 through an `imm` borrow, E0911 against a live borrow.
-local_borrow_write_expr :: (fn(e : &AstExpr, what : &String, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
-    eprintln(`[n2b] write_expr ${ast_expr_to_string(e)} active=${local_borrows_active()} entries=${g_local_borrows.with({e : &e.*}(xs) => xs.len()).to_string()}`);
+/// A write of `place` at `tok` that goes through a `&` local borrow is E0908:
+/// the borrow is read-only (decision 18). `what` names the write. Read-only is
+/// the ROOT BINDING's own property: its slot is a shared reference
+/// (`variable_slot_type`, decision 43 step 2 N1e-2b). `root_read_only` is
+/// `local_borrow_root_is_shared_reference` of `place`, taken where the write is
+/// found.
+local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, ctx : &EvalContext, ensures(r.is_ok() || root_read_only)) -> (r : Result(unit, AnyError)))({
+  if(!root_read_only, {
+    return(.Ok(()));
   });
-  {
-    if(local_borrows_active(), {
-      match(
-        local_borrow_place_of(e, env, ctx),
-        .Some(p) => {
-          if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
-            eprintln(`[n2b] write ${p.root_name} at=${tok.*.*.character} entries=${g_local_borrows.with({tok : &tok.*}(xs) => xs.len()).to_string()}`);
-          });
-          try(local_borrow_require_writable(&p, local_borrow_root_is_shared_reference(&p, env), what, tok, ctx));
-          try(local_borrow_access(&p, LocalBorrowAccess.Write, tok, ctx));
-        },
-        .None => ()
-      );
-    });
-    .Ok(())
-  }
+  name := place.root_name.clone();
+  entries := ArrayList(TokenAndError).new();
+  entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${what}: \`${name}\` is a \`&\` borrow, which is read-only.`));
+  entries.push(TokenAndError(token : Rc.clone(place.root_decl), error_message : `\`${name}\` is declared \`${name} := &...\` here:`));
+  raise_flow_violation(
+    with_code(format_error_messages_with_help(&entries, Option(String).Some(`declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`)), E_WRITE_THROUGH_BORROW),
+    ctx
+  )
 });
+/// A write (an assignment target, a `&mut` argument the callee writes) of the
+/// place `e`: E0908 through a `&` borrow.
+local_borrow_write_expr :: (fn(e : &AstExpr, what : &String, tok : &Token, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || !what.is_empty())) -> (r : Result(unit, AnyError)))(
+  match(local_borrow_place_of(e, env, ctx), .Some(p) => local_borrow_require_writable(&p, local_borrow_root_is_shared_reference(&p, env), what, tok, ctx), .None => .Ok(()))
+);
 /// Does `e` NAME STORAGE — the result expression is a place: an identifier
 /// atom, or a field-access chain (a `.field` step whose field is a name atom)
 /// rooted at one? A call or an index on the place (`y.len()`, `xs(i)`)

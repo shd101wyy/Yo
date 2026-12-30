@@ -755,7 +755,6 @@ _evaluate_inout_local_binding :: (
         // `&mut r` of a reference binding (§7 P3) writes `r` itself (a
         // re-point through the `&mut &T`), never its referent.
         try(local_borrow_require_writable(&lp.*, local_borrow_root_is_shared_reference(&lp.*, env) && !is_reference_self_place(ast_expr_id(&evaluated_rhs)), `borrow \`${local_borrow_place_text(rhs)}\` with \`&mut\``, ast_expr_token(rhs), ctx));
-        try(access_place(&lp.*, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
       },
       .None => ()
     );
@@ -1525,11 +1524,8 @@ _bind_projection_result :: (
       if(!match(held_places.get(pi).copied(), .Some(h) => h, .None => false), {
         lp := places(pi).clone();
         // A cell-lent receiver is lent `&`, as its parameter declares.
-        if(cell_lent_places.contains(&pi), {
-          try(access_place(&lp, LocalBorrowAccess.Read, ast_expr_token(rhs), env, ctx));
-        }, {
+        if(!cell_lent_places.contains(&pi), {
           try(local_borrow_require_writable(&lp, local_borrow_root_is_shared_reference(&lp, env), `borrow \`${lp.text}\` with \`&mut\` through \`${call_text}\``, ast_expr_token(rhs), ctx));
-          try(access_place(&lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
         });
       });
       pi = (pi + usize(1));
@@ -1843,9 +1839,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
     .None => ()
   );
   deref_exempt_mark(&name_expr);
-  local_borrow_mark_receiver(&name_expr);
   _evaluated_name := try(evaluate_expression_raw(&name_expr, &env, ctx));
-  local_borrow_clear_receiver();
   deref_exempt_clear();
   // The new target: a field chain rooted at a variable.
   not_reached := `A re-point names a field path rooted at a variable: a field of \`${name}\`'s target (\`${name} = ${sig}${name}.next\`), a field of a binding of a bare \`match\` over \`${name}\` (\`match(${name}, .Some(n) => { ${name} = ${sig}n.next; }, .None => ())\`), or another variable's place (\`${name} = ${sig}other.field\`).`;
@@ -1925,19 +1919,12 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
     }
   );
   is_self := ((root_var.*.name == info.name) && ((root_var.*.token.*.character == info.decl.*.character) && (root_var.*.token.*.module_path == info.decl.*.module_path)));
-  via_pattern := (
-    !is_self && match(
-      local_borrow_pattern_source(root_var.*.name.clone(), &root_var.*.token),
-      .Some(src) => ((src.name == info.name) && ((src.decl.*.character == info.decl.*.character) && (src.decl.*.module_path == info.decl.*.module_path))),
-      .None => false
-    )
-  );
   // P1 (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §4): a place rooted
   // at another variable is a new loan. It gets a declaration's checks (the
   // root's `mut`, a `&T` parameter's read-only referent, exclusivity against
   // the borrows live here), and the join below records it in `cur`'s flow
   // set.
-  unrelated := (!is_self && !via_pattern);
+  unrelated := !is_self;
   if(unrelated && is_mut, {
     rp_what := `re-point \`${name}\` with \`&mut\` to`;
     try(place_require_mut(&evaluated_rhs, ast_expr_token(&rhs), &rp_what, true, true, &env, ctx));
@@ -1953,32 +1940,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
     );
     try(call_promote_index_places_for_write(&evaluated_rhs, &env, ctx));
     try(local_borrow_require_writable(&place, local_borrow_root_is_shared_reference(&place, &env), `borrow \`${local_borrow_place_text(&rhs)}\` with \`&mut\``, ast_expr_token(&rhs), ctx));
-    try(access_place(&place, LocalBorrowAccess.Exclusive, ast_expr_token(&rhs), &env, ctx));
   });
-  // A binding of a bare `match` over `cur` is a reference into `cur`'s
-  // target (VERDICTS-13 §14), so every place below it is reached; a binding
-  // of a by-value `match` is a copy, which reaches `cur`'s target only
-  // through a cell it points to (VERDICTS-24).
-  if(via_pattern && !(place.through_cell || variable_is_reference_binding(&root_var)), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message_with_help(
-              ast_expr_token(&rhs),
-              `Cannot re-point \`${name}\` to \`${local_borrow_place_text(&rhs)}\`: \`${root_var.*.name}\` is a binding of a by-value \`match\`, and a by-value \`match\` copies or moves the payload, so this place would die with the arm.`,
-              Option(String).Some(`match \`${name}\` bare to bind its place (\`match(${name}, .Some(${root_var.*.name}) => { ${name} = ${sig}${root_var.*.name}.next; }, .None => ())\`)`)
-            )
-          )
-        )
-      )
-    );
-  });
-  // Decision 38 A: no borrow derived from the current target may be live,
-  // except the binding this re-point goes through, when the right-hand side
-  // is its last mention (VERDICTS-71 rule (c)).
-  (rp_through : Option(Variable)) = if(via_pattern, Option(Variable).Some(root_var.clone()), Option(Variable).None);
-  try(local_borrow_require_no_live_derived(&info, &lhs_tok, &rp_through, &_last_token_of(&rhs, &ast_expr_token(&rhs)), ctx));
   // The step's cell: the innermost reference cell on the chain.
   (pin_expr : Option(AstExpr)) = Option(AstExpr).None;
   (pin_type : TypeValue) = t_unit();
@@ -2049,7 +2011,6 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   // `info` is a copy of the registry entry (`LocalBorrowInfo` is a value):
   // the re-point's facts reach the rules through the registry.
   local_borrow_update(&info);
-  lb_loop_note_repoint(&cur_var, &place, ast_expr_token(&rhs));
   if(unrelated, {
     // The join (BCC §3 `bind`): `cur`'s loans are the reaching
     // definitions'. This one KILLs what an earlier re-point on every path to
@@ -2180,17 +2141,13 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   // The re-point writes the binding: its name is evaluated as the
   // `a = &place` re-point's is (codegen reads the pointer from it).
   deref_exempt_mark(&lhs);
-  local_borrow_mark_receiver(&lhs);
   evaluated_lhs := try(evaluate_expression_raw(&lhs, &env, ctx));
-  local_borrow_clear_receiver();
   deref_exempt_clear();
   // `m` is read as the reference itself (the move of `a := m`).
   chain_ref_leaf_register(&rhs_tok);
   evaluated_rhs := try(evaluate_expression_raw(&rhs, &env, ctx));
   chain_ref_leaf_forget(&rhs_tok);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_rhs)), .Some(ri) => env_adopt(&env, &ri.env()), .None => ());
-  // No borrow derived from `a`'s current target may be live (decision 38 A).
-  try(local_borrow_require_no_live_derived(&info, &lhs_tok, &Option(Variable).None, &rhs_tok, ctx));
   roots := variable_holder_roots(&src_var);
   if(info.is_mut, {
     try(set_expr_as_consumed(&evaluated_rhs, &env, false, ctx));
@@ -2337,8 +2294,7 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
     return(.Err(dyn(Box.new(format_error_message(&rhs_tok, `Cannot re-point \`${name}\` to \`${rhs_text}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${rhs_text}\` refers to ${type_to_string(&place_ty)}.`)))));
   });
   // `t := e; r = t`. `t` sits at `r`'s position, so it is live where the
-  // re-point names `r`, as the two-statement spelling's `t` is (decision 38 A
-  // judges a `t` derived from `r`'s target); the statements at the `=`'s.
+  // re-point names `r`; the statements stand at the `=`'s.
   // `e` keeps its evaluation.
   eq_tok := ast_expr_token(expr);
   lhs_tok := ast_expr_token(&lhs);
@@ -2370,14 +2326,6 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
     }
   );
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&init_ev)), .Some(ii) => env_adopt(&env, &ii.env()), .None => ());
-  match(
-    reject_repoint_to_derived_result(&info, &hidden, &lhs_tok, &rhs_text, &lhs_tok, ctx),
-    .Ok(_) => (),
-    .Err(e) => {
-      note_repoint_hidden(&Option(RepointHidden).None);
-      return(.Err(e));
-    }
-  );
   ra_repoint := evaluate_expression_raw(&repoint, &env, ctx);
   note_repoint_hidden(&Option(RepointHidden).None);
   repoint_ev := try(ra_repoint);
@@ -2546,9 +2494,6 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
     },
     .None => Option(Tuple(AstExpr, ArrayList(String))).None
   );
-  // The binding's live range is the written statement's: its name's last
-  // use after the `=`.
-  local_borrow_alias_statement(ast_expr_id(&init), ast_expr_id(expr));
   init_ev := try(_bind_projection_result(&init, &name, &rhs_ev, false, &env, ctx, .None, annotation_origin));
   expr_info := new_expr_info(&env, t_unit());
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -2689,7 +2634,6 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
       place := _lend_field(&src_place, &rd.label, &ntok);
       note_pattern_field_lend(ast_expr_id(&place));
       b_bind := _lend_binding(expr, ls.is_mut, &name_atom, &place);
-      local_borrow_alias_statement(ast_expr_id(&b_bind), ast_expr_id(expr));
       b_done := try(evaluate_initialization_assignment(&b_bind, env, ctx));
       match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&b_done)), .Some(bi) => env_adopt(env, &bi.env()), .None => ());
       binds.push(b_done);

@@ -904,7 +904,7 @@ evaluate_property_access :: (
 /// resolve (R-PROBE reads through the reference itself), so only a field is
 /// read through there. `.None` when the object's value is no reference.
 _read_through_reference_value :: (
-  fn(expr : &AstExpr, object : &AstExpr, property : &AstExpr, lb_is_receiver : bool, deref_exempt : bool, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
+  fn(expr : &AstExpr, object : &AstExpr, property : &AstExpr, deref_exempt : bool, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
 )({
   if(!ast_expr_is_atom(property) || ast_expr_is_atom_of(property, "*"), {
     return(.Ok(.None));
@@ -942,7 +942,6 @@ _read_through_reference_value :: (
   );
   note_rewritten_node(&read);
   // The marks the node's own evaluation took at its entry.
-  if(lb_is_receiver, local_borrow_mark_receiver(&read));
   if(deref_exempt, deref_exempt_mark(&read));
   obj_id := ast_expr_id(object);
   mark_node_preevaluated(obj_id);
@@ -1017,9 +1016,6 @@ _evaluate_property_access_node :: (
   ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
-  // The receiver of an enclosing `.` place chain reports no access of its
-  // own (local borrows, plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
-  lb_is_receiver := local_borrow_take_receiver(expr);
   // A reference-field read in a receiver or reference-slot position is not a
   // whole-value read (N1e-2): taken here, before the object's own mark
   // replaces it.
@@ -1264,23 +1260,15 @@ _evaluate_property_access_node :: (
   // property result, not the object itself).
   old_expected_type := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
   // RAW — see the comment at the `is_kind` early-return above.
-  local_borrow_mark_receiver(&object_expr);
   deref_exempt_mark(&object_expr);
   object_expr = try(evaluate_expression_raw(&object_expr, &env, ctx));
   deref_exempt_clear();
-  local_borrow_clear_receiver();
   ctx.expected_type = old_expected_type;
   match(
-    try(_read_through_reference_value(expr, &object_expr, &property_expr, lb_is_receiver, pa_deref_exempt, &env, ctx)),
+    try(_read_through_reference_value(expr, &object_expr, &property_expr, pa_deref_exempt, &env, ctx)),
     .Some(rt_read) => return(.Ok(rt_read)),
     .None => ()
   );
-  // The outermost node of a place chain reads the whole place: E0911 while a
-  // `mut` borrow of an overlapping place is live (decision 18; siblings stay
-  // free).
-  if(!lb_is_receiver && local_borrows_active(), {
-    try(local_borrow_access_expr(expr, LocalBorrowAccess.Read, ast_expr_token(&property_expr), &env, ctx));
-  });
   // Update env from the evaluated object's ExprInfo.
   obj_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object_expr));
   match(

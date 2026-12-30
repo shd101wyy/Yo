@@ -767,14 +767,12 @@ require_mut_lend :: (fn(place : &AstExpr, tok : &Token, form : &str, env : &Envi
     .Some(param) => try(reject_write_through_shared_borrow_param(&param, &what, tok, ctx)),
     .None => ()
   );
-  if(local_borrows_active(), {
-    match(
-      local_borrow_place_of(place, env, ctx),
-      // `&mut r` of a reference binding lends `r` itself (§7 P3).
-      .Some(lent) => try(local_borrow_require_writable(&lent, local_borrow_root_is_shared_reference(&lent, env) && !is_reference_self_place(ast_expr_id(place)), &what, tok, ctx)),
-      .None => ()
-    );
-  });
+  match(
+    local_borrow_place_of(place, env, ctx),
+    // `&mut r` of a reference binding lends `r` itself (§7 P3).
+    .Some(lent) => try(local_borrow_require_writable(&lent, local_borrow_root_is_shared_reference(&lent, env) && !is_reference_self_place(ast_expr_id(place)), &what, tok, ctx)),
+    .None => ()
+  );
   // A module-level binding too, as `y := &mut place` has it.
   match(
     place_root_binding(place, env, ctx),
@@ -831,13 +829,6 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
   if(is_mut, {
     try(place_require_mut(&evaluated, &ast_expr_token(&operand), &String.from("lend `&mut` (a store into a reference field)"), true, true, env, ctx));
     try(judge_mut_lend_value(&evaluated, env, ctx));
-    if(loans_active(), {
-      match(
-        local_borrow_place_of(&evaluated, env, ctx),
-        .Some(ml_lp) => try(access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx)),
-        .None => ()
-      );
-    });
   });
   // VERDICTS-57 §3.1: a `&mut` lend makes a `&mut` reference value of the
   // place, which a callee's mutation summary reads.
@@ -890,9 +881,8 @@ require_no_inout_write_through_borrow :: (
     if(match(param_is_ref.get(i).copied(), .Some(b) => b, .None => false), {
       arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
       arg_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)), .Some(ai) => Rc.clone(ai.ty()), .None => t_unit());
-      // A local borrow may be watching the place: judged once the callee's
-      // mutation mask is known (`d3_check_pending`).
-      if(loans_active(), {
+      // Is the place writable? Judged with the other entries (`d3_check_pending`).
+      {
         match(
           local_borrow_place_of(&arg, env, ctx),
           .Some(lbp) => {
@@ -920,7 +910,7 @@ require_no_inout_write_through_borrow :: (
           },
           .None => ()
         );
-      });
+      };
       (is_judged : bool) = (type_needs_drop(&arg_ty) && _is_value_aggregate_type(&arg_ty));
       // A plain-data place inside a `&T` parameter's borrowed value: the
       // borrow is read-only (plans/archive/VALUES_BY_DEFAULT.md §3.1). A judged place
@@ -1011,7 +1001,7 @@ require_no_inout_write_through_borrow :: (
       // `&mut` reference; a `&mut` binding read into such a slot) is a write
       // of the place whatever the callee's body does. Two-phase, as a `&mut`
       // argument the callee writes (`d3_check_pending`).
-      if(loans_active(), {
+      {
         ml_arg := _d3_unlabeled_arg(match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr()));
         if(is_mut_lend_value(ast_expr_id(&ml_arg)), {
           match(
@@ -1037,7 +1027,7 @@ require_no_inout_write_through_borrow :: (
             .None => ()
           );
         });
-      });
+      };
     });
     i = (i + usize(1));
   });
@@ -1391,8 +1381,6 @@ _d3_judge_borrow_errors :: (
 _d3_judge_local_borrows :: (
   fn(pending : &ArrayList(D3PendingInout), borrow_mask : &Option(ParamMutationMask), call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  (carriers : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
-  (carriers_ready : bool) = false;
   (li : usize) = usize(0);
   while(li < pending.len(), {
     match(
@@ -1402,21 +1390,6 @@ _d3_judge_local_borrows :: (
         .Some(lbp) => {
           {
             try(local_borrow_require_writable(&lbp.*, entry.lb_read_only, entry.how.clone(), ast_expr_token(&entry.place), ctx));
-            if(!carriers_ready, {
-              carriers = call_origin_operands(call, ctx);
-              carriers_ready = true;
-            });
-            try(
-              local_borrow_access_at(
-                &lbp.*,
-                if(entry.lends_mut, LocalBorrowAccess.Exclusive, LocalBorrowAccess.Write),
-                ast_expr_token(&entry.place),
-                &call_activation_token(call, ast_expr_token(&entry.place)),
-                &carriers,
-                ctx
-              )
-            );
-            try(local_borrow_access(&lbp.*, LocalBorrowAccess.Read, ast_expr_token(&entry.place), ctx));
           }
         },
         .None => ()
@@ -1766,16 +1739,6 @@ _assigned_value_is_reference :: (fn(rhs : &AstExpr, env : &Environment, ctx : &E
     true => false
   )
 );
-/// The value of the assignment `expr` is the old value of its target, of type
-/// `ty`. One that can hold a borrow is recorded: the store has already
-/// replaced the target's loans when anything reads the value, so its origin is
-/// not computed, and the enclosing body rejects a use of it
-/// (`reject_used_assignment_loan`, exprs/begin.yo).
-_note_assignment_value :: (fn(expr : &AstExpr, ty : &TypeValue) -> unit)({
-  if(type_carries_origin(ty) || is_future_value_type(ty) || type_holds_scoped_handle(ty) || type_holds_closure_loans(ty), {
-    note_loan_assignment(ast_expr_id(expr));
-  });
-});
 /// The type of the run-time variable `v` once a value of type `given` is stored
 /// in it, by the expression `value`: `given`, with the origins of `v`. A
 /// declaration says them (`(v : T) = e`, a parameter, a module-level place). A
@@ -1948,14 +1911,12 @@ evaluate_assignment :: (
     saved_is_lhs := ctx.is_lhs_of_assignment;
     ctx.is_lhs_of_assignment = true;
     // The target's place is judged as a write below, not as a read.
-    local_borrow_mark_receiver(&lhs);
     // `h.r = e` on a reference field `r` stores a reference: the target is
     // the field itself, of its reference type (`reference_field_store_mark`,
     // VERDICTS-78 Q1).
     rfs_label := reference_field_store_mark(&lhs);
     evaluated_lhs := try(evaluate_expression_raw(&lhs, &env, ctx));
     match(&rfs_label, .Some(rfs_tok) => reference_field_store_clear(rfs_tok), .None => ());
-    local_borrow_clear_receiver();
     // D3 past the root: an inner hop may pass through an atomic object
     // (`s.a.* = v`, `t.0.*.n = v`), which the root check above cannot see.
     try(_throw_if_write_through_atomic_hop(&evaluated_lhs, String.from("write to field of"), ctx));
@@ -2101,9 +2062,8 @@ evaluate_assignment :: (
     // compile-time binding).
     pw_how := if(ast_expr_is_fn_call_of(&lhs, BF_DOT, Option(usize).Some(usize(2))), String.from("write a field of"), String.from("write an element of"));
     try(place_require_mut(&evaluated_lhs, &ast_expr_token(&lhs), &pw_how, false, false, &env, ctx));
-    // A write of the place: E0908 through an `imm` local borrow, E0911 while a
-    // borrow of an overlapping place is live (plans/reference/VALUES_AND_OWNERSHIP.md
-    // decision 18).
+    // A write of the place through a `&` local borrow is E0908
+    // (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
     try(local_borrow_write_expr(&evaluated_lhs, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), &env, ctx));
     try(throw_expr_is_implicit_variable_error(&prop_rhs, &env, ctx));
     // Decision 44: a callable into a `Dyn(Fn(...))` field or element is `dyn(f)`.
@@ -2536,7 +2496,6 @@ evaluate_assignment :: (
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &prop_ei);
     // Step 9 — Attach temp variable (no-op stub in Phase 2x; full impl in Phase 3).
     if(!is_comptime_only_prop, {
-      _note_assignment_value(expr, &lhs_info.ty());
       attach_temp_variable_to_expr(expr, true, ctx);
     });
     return(.Ok(Rc.clone(expr.*)));
@@ -2967,13 +2926,11 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   if(!is_typed_binding_lhs && type_holds_scoped_handle(&rhs_info.ty()), {
     try(reject_scoped_handle_escape(&String.from("assigned to an existing place (a scoped task is bound once, with `:=`)"), ast_expr_token(&rhs), ctx));
   });
-  // A write of the whole variable (decision 18): through an `imm` local
-  // borrow it is E0908; against a live borrow of the variable, E0911. A
-  // `mut` borrow's own assignment writes its target, which it holds.
-  if(local_borrows_active() && !is_typed_binding_lhs, {
+  // A write of the whole variable through a `&` local borrow is E0908
+  // (decision 18).
+  if(!is_typed_binding_lhs, {
     lb_target := local_borrow_place_of_variable(&variable);
     try(local_borrow_require_writable(&lb_target, local_borrow_root_is_shared_reference(&lb_target, &env), `assign to \`${variable_name}\``, ast_expr_token(&lhs_resolved), ctx));
-    try(local_borrow_access(&lb_target, LocalBorrowAccess.Write, ast_expr_token(&lhs_resolved), ctx));
   });
   // O-1's `=` join (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3): a
   // whole-holder assignment whose target's type carries an origin makes the
@@ -3424,7 +3381,6 @@ comptime(${variable_name}) : ${dgc_ty_str}`
     expr_info_set_is_compile_time_only_assignment(&expr_info, .Some(variable.*.is_compile_time_only()));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
     if(!variable.*.is_compile_time_only(), {
-      _note_assignment_value(expr, &variable_value_type(&variable));
     });
     // This temp variable is used to hold the old value of lhs.
     // (attach_temp_variable_to_expr takes no
