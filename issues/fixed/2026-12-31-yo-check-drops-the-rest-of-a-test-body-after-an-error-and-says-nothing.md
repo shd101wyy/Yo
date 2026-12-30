@@ -42,23 +42,18 @@ the silence. The borrow checker's findings for the body are dropped with the err
 It hid real failures on the day it was filed: four sweeps of the language tests with `check`, made to learn whether the
 loan-facts pass alone gives a verdict on every body, reported bodies as judged that had been dropped.
 
-## Proposal
+## Fix
 
-Count the bodies that the guard dropped, and say so at the end of the run, on the line that already says how many files
-passed:
+`yo check` names the bodies it stopped in, at the end of the run:
 
 ```text
-check: 2 test bodies in 1 file were not judged past an error that their trial evaluation met; `yo test` compiles them,
-and `yo check --test-bodies` shows the errors
+tests: 1 test body not judged past an error that `check` met. `yo test` compiles the whole body, and `yo check --test-bodies` shows the error
+  bad.test.yo:1:37
 ```
 
-- The exit code stays 0: with the known false alarms an error would refuse right files. The number is on the output, so a
+- The exit code stays 0: with the known false alarms an error would refuse right files. The line is on the output, so a
   reader, a script and a language model see that "OK" does not cover these bodies.
 - `yo compile` and `yo build` say nothing: a test body is not part of what they make.
-- One counter beside `g_strict_test_bodies`, raised where the guard returns `.None`, read by `run_check`. The goldens of
-  the CLI cases that check a test file with such a body change by one line.
 - When the 18 false alarms are repaired, `--test-bodies` becomes the default and the option goes.
 
-## Test
-
-A CLI case with the reproducer: today's golden would say `evaluator OK` alone; the repaired one has the count.
+Test: the CLI case `check-names-the-test-bodies-it-did-not-judge`.
