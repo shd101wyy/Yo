@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generated programs whose proved checks run (PROOF_KERNEL section 11.6, net N4).
 
-Each program has functions with random bodies (integers of five types, references, fields, loops, calls of the
-earlier ones) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
+Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
+options, loops, calls of the earlier ones) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
 compiled with `--report`, and each function is run on many inputs, most of them values at the ends of a type. A claim that
 is not proved may fail; the run goes on with the next input. A check that is proved and fails is a fault of the
 prover, and the script ends with 1 and names the program.
@@ -17,6 +17,7 @@ BITS = {'u8': 8, 'i8': 8, 'u32': 32, 'i32': 32, 'usize': 64}
 HEAD = '''{ args } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
 Rec :: struct(f : i32, g : u8);
 derive(Rec, Copy, Clone);
 _edge :: (fn(h : u64) -> u64)({
@@ -41,6 +42,7 @@ class Fn:
         self.params = []  # (name, type), a type of INTS, '&mut <int>' or '&mut Rec'
         self.vars = {t: [] for t in INTS}  # places to read
         self.mut = {t: [] for t in INTS}  # places to write
+        self.held = []  # (name, 'array' of 3, 'list' or 'option', type of what it holds)
         self.budget = rnd.randint(2, 9)
         for _ in range(rnd.randint(1, 3)):
             t = rnd.choice(INTS)
@@ -147,9 +149,9 @@ class Fn:
         return f'assert({a} {self.rel()} {self.expr(t, self.rnd.randint(0, 1))}, "claimed")'
 
     def scoped(self, make):
-        keep = {t: list(v) for t, v in self.vars.items()}, {t: list(v) for t, v in self.mut.items()}
+        keep = {t: list(v) for t, v in self.vars.items()}, {t: list(v) for t, v in self.mut.items()}, list(self.held)
         out = make()
-        self.vars, self.mut = keep
+        self.vars, self.mut, self.held = keep
         return out
 
     def block(self, depth):
@@ -192,6 +194,43 @@ class Fn:
         self.mut[f.ret].append(v)
         return ';\n  '.join(out)
 
+    def holder(self, depth):
+        """A statement about an array, a list or an option."""
+        rnd = self.rnd
+        if not self.held or rnd.random() < 0.3:
+            v, t, kind = self.name(), rnd.choice(INTS), rnd.choice(['array', 'list', 'option'])
+            self.held.append((v, kind, t))
+            if kind == 'array':
+                return f'(mut({v}) : [{t} ; 3]) = [{", ".join(self.expr(t, 1) for _ in range(3))}]'
+            if kind == 'option':
+                return f'(mut({v}) : Option({t})) = if({self.cond()}, .Some({self.expr(t, 1)}), .None)'
+            return ';\n  '.join([f'mut({v}) := ArrayList({t}).new()'] + [f'{v}.push({self.expr(t, 1)})' for _ in range(rnd.randint(0, 3))])
+        v, kind, t = rnd.choice(self.held)
+        k = rnd.random()
+        if kind == 'option':
+            if k < 0.3:
+                return f'{v} = {rnd.choice([f".Some({self.expr(t, 1)})", ".None"])}'
+            if k < 0.6:
+                return self.local(t, f'match({v}, .Some(x) => x, .None => {self.expr(t, 1)})')
+            w = self.name()
+            def some():
+                self.vars[t].append(w)
+                return self.inner(depth)
+            return f'match({v}, .Some({w}) => {self.scoped(some)}, .None => {self.inner(depth)})'
+        at = rnd.choice(['usize(0)', 'usize(1)', f'({self.var("usize")} % {"usize(3)" if kind == "array" else v + ".len()"})', self.var('usize')])
+        if k < 0.35:
+            return self.local(t, f'{v}({at})')
+        if k < 0.7:
+            e = self.name()
+            return f'{e} := {self.expr(t, 1)};\n  {v}({at}) = {e}'
+        if kind == 'array':
+            return f'assert({v}({at}) {self.rel()} {self.expr(t, 0)}, "claimed")'
+        if k < 0.8:
+            return f'{v}.push({self.expr(t, 1)})'
+        if k < 0.9:
+            return self.local(t, f'{v}.pop().unwrap_or({self.expr(t, 0)})')
+        return self.local('usize', f'{v}.len()')
+
     def loop(self, depth):
         i, t = self.name(), self.rnd.choice(['u8', 'usize', 'u32', 'i32'])
         end = self.rnd.choice([f'({self.var(t)} % {t}(9))', f'{t}({self.rnd.randint(0, 9)})'])
@@ -233,8 +272,10 @@ class Fn:
             return f'if({self.cond()}, {{ return({self.expr(self.ret, 1)}); }})'
         if k < 0.8 and depth < 3:
             return self.loop(depth)
-        if k < 0.88 and self.earlier:
+        if k < 0.87 and self.earlier:
             return self.call()
+        if k < 0.95:
+            return self.holder(depth)
         return self.claim_stmt()
 
     def run(self):
@@ -309,6 +350,9 @@ def judge(opts, seed, where):
                 faults.append(f'{name}: f{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
                 break
             failed.add(m.group(1))
+            if m.group(1).startswith(name + '.yo:') and m.group(1) not in proved | open_:
+                faults.append(f'{name}: the check at {m.group(1)} failed and is not in the report: {path}')
+                break
             if m.group(1) in watched:
                 faults.append(f'{name}: f{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
