@@ -2737,7 +2737,7 @@ derive(BoundCall, Clone);
 /// stands for, and one for each parameter written `Impl(Fn…)`, or a reference to
 /// one. `slots` are the definition's slots, `params` its parameters and `insts`
 /// the same at the call. `bindings` gets the variables that a bound has under
-/// another id than the slots (`one_with`).
+/// another id than the slots (`one_with`), and the type of one that no slot has.
 bound_calls :: (
   fn(
     slots : &ArrayList(TypeValue),
@@ -2803,12 +2803,21 @@ _calls_by_bound :: (
     match(
       &bounds(b),
       Rc(.FnTraitT({ call_param_types, call_result })) => {
-        parts := call_param_types.*.*.items.clone();
+        mut(parts) := call_param_types.*.*.items.clone();
         parts.push(Rc.clone(call_result));
         named := try(variables_in(&parts));
         (v : usize) = usize(0);
         while(v < named.len(), v = (v + usize(1)), {
           _bind_as_named(&named(v), met, bindings);
+        });
+        // A variable that no slot has, as the `A` of `where(I <: Iterator(Item :=
+        // A), F <: (FnMut(item : A) -> B))` in a method of `IterMap(I, B, F)`:
+        // the function given for `F` says what it is.
+        mut(given) := sig_params(callee);
+        match(sig_result(callee), .Some(r) => given.push(r), .None => ());
+        if(given.len() == parts.len(), {
+          read := try(bind_from_instance(bindings.clone(), &parts, &given));
+          bindings.* = read;
         });
         calls.push(BoundCall(as_ : as_.clone(), param : param, bound : Rc.clone(bounds(b)), callee : Rc.clone(callee.*)));
       },

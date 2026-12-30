@@ -165,6 +165,7 @@
   extern_function_name,
   create_type_value,
   create_unknown_val,
+  is_runtime_only_unknown_val,
   is_unknown_val,
   is_type_val,
   is_func_val,
@@ -274,7 +275,7 @@
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_TYPE_MISMATCH, Diagnostic, Span, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
+{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_COMPTIME_ARGUMENT, E_TYPE_MISMATCH, Diagnostic, Span, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   get_closure_body_type,
@@ -8779,11 +8780,24 @@ bound_types_conflict :: (fn(a : &TypeValue, b : &TypeValue, ensures(!conflict ||
     true => (!are_types_compatible(a, b) && !are_types_compatible(b, a))
   )
 );
+/// Whether `e` reads a compile-time binding that has no value yet: `N` in the
+/// definition-time trial of a function with `generic(N : usize)`.
+_reads_open_binding :: (fn(e : &AstExpr, env : &Environment) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, &tok.*.*.value.*).last(),
+      .Some(v) => (v.*.*.is_compile_time_only() && match(v.*.*.value().get(usize(0)), .Some(value) => is_unknown_val(&value), .None => false)),
+      .None => false
+    ),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => (recur(f, env) || args.iter().any({ env }(a) => _reads_open_binding(a, env)))
+  )
+);
 /// The type arguments written at a call, `args` of its `generic(...)`,
 /// evaluated in the caller's `env` and paired by position with the callee's
 /// `binders`, whose kinds are `kinds`. `_` leaves its binder to inference and
-/// is not in the result. More arguments than binders, and a value where a
-/// type stands, are errors: no written argument is dropped.
+/// is not in the result. More arguments than binders, a value where a type
+/// stands, and a value of run time are errors: no written argument is dropped.
 evaluate_written_type_args :: (
   fn(
     args : &ArrayList(AstExpr),
@@ -8833,7 +8847,34 @@ evaluate_written_type_args :: (
               )
             );
           });
-          match(info.value(), .Some(v) => out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : v, ty : info.ty())), .None => ());
+          // `generic(N + usize(1))` in the definition-time trial, where `N`
+          // has no value: the sum is an unknown of run time, and a binder
+          // holds one of compile time, as `N` itself does there.
+          held := match(
+            info.value(),
+            .Some(v) => if(wants_type || !is_runtime_only_unknown_val(&v), Option(EvalValue).Some(v), .None),
+            .None => .None
+          );
+          match(
+            held,
+            .Some(v) => out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : v, ty : info.ty())),
+            .None => cond(
+              wants_type => (),
+              _reads_open_binding(&args(i), env) => out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : create_unknown_val(&info.ty()), ty : info.ty())),
+              true => return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message(ast_expr_token(&args(i)), `The parameter \`${binders(i)}\` takes a value known at compile time, and \`${ast_expr_to_string(&args(i))}\` has one only at run time.`),
+                        E_COMPTIME_ARGUMENT
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          );
         },
         .None => ()
       );

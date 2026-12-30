@@ -1494,12 +1494,13 @@ _statement_spec :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(spec.kind ==
 );
 /// The texts of what the pass refuses in the body `spec` when the arguments of
 /// `calls` stand where the calls do (`argument_to_lower`). An argument inside of
-/// one of them that is not refused in its turn is such an error.
+/// one of them that is not refused in its turn is such an error. `beside` are the
+/// other calls of the body, which are none of theirs.
 ///
 /// Nothing is kept of this lowering, and it is not validated: the evaluator took
 /// back what the argument moves, so the drops after it are those of the body
 /// without it.
-_refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList(ExprId), ensures((texts.is_empty() || yir_on()) && (loan_errors_kept() <= old(loan_errors_kept())))) -> (texts : ArrayList(String)))({
+_refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList(ExprId), beside : &ArrayList(ExprId), ensures((texts.is_empty() || yir_on()) && (loan_errors_kept() <= old(loan_errors_kept())))) -> (texts : ArrayList(String)))({
   kept := loan_errors_kept();
   keeps := g_keep;
   g_keep = false;
@@ -1528,14 +1529,16 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
   mut(texts) := ArrayList(String).new();
   for(&loan_errors_past(kept), err => texts.push(error_message_text(&dyn(Box.new(err.clone())))));
   // An argument inside of this one has its answer with it.
+  mut(known) := beside.*.clone();
+  known.extend_from_slice(inner.as_slice());
   for(&inner, call => {
-    if(!calls.contains(call), {
+    if(!calls.contains(call) && !beside.*.contains(call), {
       mut(both) := calls.clone();
       both.push(call.*);
       match(
         expected_error_at(call.*),
         .Some(expected) => {
-          raised := if(texts.is_empty(), _refused_with(spec, infos, both), ArrayList(String).new());
+          raised := if(texts.is_empty(), _refused_with(spec, infos, both, &known), ArrayList(String).new());
           wrong := unexpected(&expected, &raised);
           if(texts.is_empty(), {
             match(wrong, .Some(err) => texts.push(error_message_text(&dyn(Box.new(err)))), .None => ());
@@ -1557,7 +1560,7 @@ _judge_arguments :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : &Array
     match(
       expected_error_at(call.*),
       .Some(expected) => match(
-        unexpected(&expected, &_refused_with(spec, infos, one)),
+        unexpected(&expected, &_refused_with(spec, infos, one, calls)),
         .Some(err) => {
           mut(errors) := ArrayList(YoError).new();
           errors.push(err);
@@ -1585,7 +1588,7 @@ yir_expected_error :: (fn(call : ExprId, expected : ExpectedError, ctx : &EvalCo
     return(.None);
   });
   spec := _statement_spec(&expected.arg, ctx);
-  unexpected(&expected, &_refused_with(&spec, &ctx.expr_info_table, ArrayList(ExprId).new()))
+  unexpected(&expected, &_refused_with(&spec, &ctx.expr_info_table, ArrayList(ExprId).new(), &ArrayList(ExprId).new()))
 });
 _log_body :: (fn(spec : &BodySpec, what : &str, abstract : bool) -> unit)(
   if(g_log_bodies, eprintln(`[body] ${what} abstract=${abstract} swallowed=${loan_errors_are_swallowed()} ${token_position(&site_token(&spec.root))} ${spec.name}`))

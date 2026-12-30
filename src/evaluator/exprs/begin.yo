@@ -17,11 +17,11 @@
 { t_ptr } :: import("../../types/creators.yo");
 { is_some_type, is_struct_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
-{ are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
+{ are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { raise_pass_errors } :: import("../../types/flowability.yo");
-{ opaque_types_text, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
+{ opaque_types_text, resolution_chain_end, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob, module_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -1938,6 +1938,8 @@ evaluate_begin_expression :: (
   local_borrows_truncate(lb_mark);
   .Ok(body_r)
 });
+/// A value of type `ty` is a closure with a capture record of its own.
+_is_closure :: (fn(ty : &TypeValue, ensures(!yes || !is_unit_type(ty))) -> (yes : bool))(match(resolution_chain_end(ty), Rc(.Struct({ id })) => id.starts_with("capture_"), _ => false));
 /// Validate Impl return types across multiple return statements: a fn whose
 /// declared return is an `Impl(...)` SomeType uses STATIC dispatch, so every
 /// `return(...)`, and the value at the end of the body, must have the same
@@ -1974,7 +1976,8 @@ _one_type_behind_impl :: (
       if(futures_differ(&first.concrete_type, ty), {
         try(raise_two_futures_in_one_slot(ast_expr_token(value), ty));
       });
-      if(!are_types_compatible(&first.concrete_type, ty), {
+      // Two closures are two types, also when they capture the same.
+      if(!are_types_compatible(&first.concrete_type, ty) || (_is_closure(ty) && !are_types_compatible_exact(&resolution_chain_end(&first.concrete_type), &resolution_chain_end(ty))), {
         mut(entries) := ArrayList(TokenAndError).new();
         entries.push(
           TokenAndError(
@@ -1996,14 +1999,15 @@ _one_type_behind_impl :: (
   .Ok(())
 });
 /// `_one_type_behind_impl` for the value at the end of `body`, when a `return`
-/// before it gave one: a body that always leaves by its `return`s has none.
+/// before it gave one: a body that always leaves by its `return`s has none. The
+/// body itself is marked by a `return` in any arm, so the last value is asked.
 _end_has_the_returned_type :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ctx.function_return_impl_concrete_type.is_some()))) -> (r : Result(unit, AnyError)))({
   returned := match(&ctx.function_return_impl_concrete_type, .Some(list) => !list.is_empty(), .None => false);
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(i) => i, .None => return(.Ok(())));
+  tail := match(body, Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && !args.is_empty(), Rc.clone(&args(args.len() - usize(1))), Rc.clone(body.*)), Rc(.Atom(..)) => Rc.clone(body.*));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&tail)), .Some(i) => i, .None => return(.Ok(())));
   if(!returned || has_any_control_flow(info.control_flow()) || is_unit_type(&info.ty()) || is_never_type(&info.ty()), {
     return(.Ok(()));
   });
-  tail := match(body, Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && !args.is_empty(), Rc.clone(&args(args.len() - usize(1))), Rc.clone(body.*)), Rc(.Atom(..)) => Rc.clone(body.*));
   _one_type_behind_impl(&tail, &info.ty(), env, ctx)
 });
 _evaluate_begin_expression_impl :: (

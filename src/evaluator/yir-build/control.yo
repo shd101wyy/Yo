@@ -44,6 +44,7 @@
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
+{ type_carries_origin } :: import("../../types/utils.yo");
 { PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId, Step } :: import("../../yir/body.yo");
 { operand_type, step_base } :: import("../../yir/place-type.yo");
 { StmtForm } :: import("./kinds.yo");
@@ -199,8 +200,9 @@ lower_cond :: (
   lx.patch(end);
   .Ok(answer(lx, node, home, want))
 });
-/// Lower `node` for its effect on a path beside the one the body goes on with:
-/// it may run, and the statements after it follow both.
+/// Lower `node` on a path beside the one the body goes on with: it may run, and the
+/// statements after it follow both. A value that can hold a borrow is read once where
+/// `node` ends, so that `{ y := i32(1); &y }` hands out what ends with its block.
 lower_beside :: (
   fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
 )({
@@ -209,7 +211,19 @@ lower_beside :: (
   tested := _bool_const(lx, node, true);
   branch_bool(lx, node, tested, entry, past);
   lx.patch(entry);
-  _got := try(lower_scoped(lx, node, RegionKind.Arm, Want.Effect));
+  if(type_carries_origin(&try(lx.type_of(node))), {
+    _r := lx.open_region(RegionKind.Arm, node);
+    match(
+      try(lower_scoped(lx, node, RegionKind.Block, Want.Value)),
+      .At(value) => {
+        _s := lx.eval(Rvalue.Use(Operand.Copy(value)), lx.node_prov(node));
+      },
+      _ => ()
+    );
+    _c := lx.close_region();
+  }, {
+    _got := try(lower_scoped(lx, node, RegionKind.Arm, Want.Effect));
+  });
   lx.patch(past);
   .Ok(())
 });

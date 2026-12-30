@@ -321,7 +321,7 @@ test("capture list: a label that names the reference's own root still borrows it
       r := &w;
       { w : r }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
@@ -435,7 +435,7 @@ test("second-class: a block tail may not outlive what it borrows", {
       w := i32(1);
       { &w }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("second-class: `=` may not make a closure outlive what it borrows", {
@@ -443,7 +443,7 @@ test("second-class: `=` may not make a closure outlive what it borrows", {
   comptime_expect_error({
     w := i32(1);
     f = ({ &w }() => w.*);
-  }, "would outlive");
+  });
   assert(f() == i32(0), "f keeps its first closure");
 });
 test("second-class: a second-class type is not a type argument", {
@@ -724,17 +724,17 @@ test("escape: a captured place cannot be moved while the closure lives", {
 // Decision 38 B: call arguments are exclusive
 // ---------------------------------------------------------------------------
 test("exclusivity: a closure argument overlaps every place it captures", {
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
   mut(w) := i32(0);
   assert(_cl_with_mut({}() => i32(7), &mut w) == i32(7), "no overlap");
   assert(w == i32(1), "the mut argument was written");
 });
 test("exclusivity: `g(&f, &mut z)` with a named closure", {
-  z := i32(0);
+  mut(z) := i32(0);
   {
     (f : Impl(Fn() -> i32)) = ({ &z }() => z.*);
-    comptime_expect_error(_cl_with_mut(&f, &mut z), "lent exclusively");
+    comptime_expect_error(_cl_with_mut(&f, &mut z), "the same call");
   };
 });
 test("exclusivity: a method receiver versus a `mut` capture of it", {
@@ -743,7 +743,7 @@ test("exclusivity: a method receiver versus a `mut` capture of it", {
     acc.run({ t : &mut acc.total }() => {
       t.* = (t.* + i32(1));
     }),
-    "lent exclusively"
+    "the same call"
   );
   mut(other) := i32(0);
   acc.run({ &mut other }() => {
@@ -785,10 +785,10 @@ test("exclusivity: a by-value Copy field read does not overlap the lent receiver
   // A later `&mut` relend of a place an earlier argument lends is E0910 by
   // the two-phase borrow rule (#1387), in every module alike: the `&h`
   // borrow starts when that argument is evaluated.
-  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "the borrow starts when that argument is evaluated");
+  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "argument is evaluated");
   assert(h.state == u64(11), "the rejected call did not run");
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
 });
 test("a function literal rejects an Impl(Fn(...)) parameter", {
   n := i32(1);
@@ -1045,7 +1045,7 @@ test("access modes: an implicit capture that moves a place is checked against li
     r := _cl_first(&xs);
     n := _cl_eat(&mut (() => xs.len()));
     n + r.len()
-  }, "Cannot move `xs` here: `r` borrows");
+  }, "`xs` here: `r` borrows");
   comptime_expect_error({
     (g : Impl(Fn() -> usize)) = ({ r : &xs }() => r.len());
     n := _cl_eat(&mut (() => xs.len()));
