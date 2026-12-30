@@ -1428,6 +1428,15 @@ _given_back_at :: (fn(body : &Body, facts : &Facts, s : StmtId, by : Fixed, requ
   joined := match(_join_of(body, facts, local, facts.named(usize(origin))), .Some(j) => j, .None => return(.None));
   match(_sink(body, joined), .Result => .Some(joined), _ => .None)
 });
+/// The path of `p` goes through a reference.
+_crosses_ref :: (fn(body : &Body, p : PlaceId, requires(usize(p) < body.places.len()), ensures(!crosses || (body.places(usize(p)).step_count > u32(0)))) -> (crosses : bool))({
+  place := body.places(usize(p));
+  (mut(k) : u32) = u32(0);
+  while(k < place.step_count, k = (k + u32(1)), {
+    match(body.steps(usize(place.first_step + k)), .DerefRef(_) => return(true), _ => ());
+  });
+  false
+});
 /// E0912: a loan of the frame's own storage goes where it outlives the frame.
 _escapes :: (
   fn(body : &Body, facts : &Facts, entry : &Entry, loan : LoanId, by : Fixed, requires((usize(entry.stmt) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
@@ -1439,7 +1448,10 @@ _escapes :: (
   whole := (body.places(usize(l.place)).step_count == u32(0));
   is_ref := match(&step_base(&body.locals(usize(root)).ty), Rc(.Reference(..)) => true, _ => false);
   who := _who(body, root);
+  // What is reached through a captured `&mut` ends with no call (`_of_mut_capture`, `solve.yo`).
+  through_capture := ((role == LocalRole.Captures) && _crosses_ref(body, l.place));
   why := cond(
+    through_capture => String.from("this is reached through a `&mut` that the closure captured, and the closure can be called again while the reference lives, so two calls would hand out the same place"),
     ((role == LocalRole.Param) && whole && is_ref) => `this borrows the parameter ${who} itself, the slot that holds the reference, which ends with the call, and not the place ${who} refers to`,
     (role == LocalRole.Param) => `${who} is a by-value parameter, whose storage is this function's own and ends with the call`,
     (role == LocalRole.Captures) => String.from("this is a by-value capture, stored in the closure, which may end before the reference does"),
@@ -1476,6 +1488,7 @@ _escapes :: (
   is_result := match(&sink, .Result => true, _ => false);
   d.repair(
     cond(
+      through_capture => String.from("return an owned value (`.clone()` what the reference points at), or take the place as a parameter of the closure and give that back; a closure that is called once (`FnOnce`) and has a capture list may return it"),
       ((role == LocalRole.Param) && whole && is_ref) => `return ${who} itself, the reference, or take the parameter as a reference to a reference and pass that on`,
       ((role == LocalRole.Param) && is_result) => `take it by reference, \`${_name(body, root).unwrap_or(String.from("x"))} : &T\`, and name it in the result's origin (\`-> &(T, ${_name(body, root).unwrap_or(String.from("x"))})\`), or return an owned value`,
       match(&sink, .Place(p) => (local_role(body, body.places(usize(p.*)).local) == LocalRole.Global), _ => false) => String.from("store an owned value (`.clone()`), or a reference to an immutable module-level binding (`&G`), which lives as long"),

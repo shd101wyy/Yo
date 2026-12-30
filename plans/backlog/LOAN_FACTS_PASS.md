@@ -887,6 +887,15 @@ the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro
 names. **The call rule for `Fn` rests on this rejection**, and on E0913: a closure that returns a reference made from a
 `&mut` capture is an `FnMut`. Rows: `closure-call-*` and `future-of-a-captured-closure-*` in `tests/origins/facts/review/`.
 
+**A closure that can be called again does not hand out what its `&mut` capture refers to** (2026-12-30; `_of_mut_capture`,
+`solve.yo`): a loan of a place reached from the capture record through `&mut` only is refused by N2 as the frame's own
+storage is, for every named origin; past a `&` no call can write, and an `FnOnce` literal that owns its captures runs once.
+Rust has the same rule. Until then the literal was accepted, and the loan of the receiver was to keep two results apart.
+That holds for a call whose slot writes the reference itself. Where the callee has a type variable there
+(`fn(generic(U : Type), f : &mut Impl(FnMut() -> U)) -> U`) the result holds what the closure holds and not the loan of
+one call, which `U` cannot name, so two results were live side by side and one freed what the other read. The tree checker
+refused the literal, so no program lost anything. Rows: `fnmut-gives-*`, `fnonce-gives-its-mut-capture-pos`.
+
 What stays in the evaluator: a `&mut` capture's place must be writable (decision 38 D), `Escapable`/`Send` at the
 no-origin positions (E0909), and how O2 reads a slot's `Fn` type.
 
