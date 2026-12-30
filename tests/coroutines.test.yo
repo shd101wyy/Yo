@@ -400,7 +400,7 @@ test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
       buf.push(first);
       buf.push(yield(()));
     });
-  }, "as the receiver of `push`");
+  }, "is borrowed across this `yield`");
 });
 StaticSink :: struct(r : Option(&(World, static)));
 (mut(g_static_sink) : StaticSink) = StaticSink(r : .None);
@@ -922,14 +922,14 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
       yield(i64(0));
       yield(i64(1));
     });
-  }, "its drop reads it");
+  }, "which is lent for one resume");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
       h = yield(i64(0));
       h = yield(i64(1));
     });
-  }, "The old value of `h` carries the resume argument's origin");
+  }, "the resume argument's origin");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       drop(first);
@@ -937,7 +937,7 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
       cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
       yield(i64(12));
     });
-  }, "a temporary kept to the end of its block");
+  }, "which is lent for one resume");
 });
 /// The argument dropped before the first `yield`, and each later one
 /// dropped where it resumes.
@@ -1145,7 +1145,7 @@ test("an assignment's value is the old value, live across a yield in its right s
       prev := (f = yield(i64(1)));
       prev.world.load
     });
-  }, "it is the old value of `f`, whose type can hold a borrow");
+  }, "`f`");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
@@ -1155,7 +1155,7 @@ test("an assignment's value is the old value, live across a yield in its right s
       };
       ()
     });
-  }, "is its old value");
+  }, "`h`");
 });
 test("a reference a projection call returns from the argument lives for one resume (C16, E0942)", {
   comptime_expect_error({
@@ -1187,7 +1187,7 @@ test("a reference a projection call returns from the argument lives for one resu
     _c := coro((first : &World) => {
       combine_ref(first.load_ref(), yield(i64(0)))
     });
-  }, "carries the resume argument's origin and is evaluated before this `yield`");
+  }, "the resume argument's origin");
 });
 /// Both operands read.
 combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);

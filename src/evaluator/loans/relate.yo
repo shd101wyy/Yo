@@ -2809,10 +2809,17 @@ _calls_by_bound :: (
         (v : usize) = usize(0);
         while(v < named.len(), v = (v + usize(1)), {
           _bind_as_named(&named(v), met, bindings);
+          // One that no slot has, as the `A` of `where(I <: Iterator(Item := A),
+          // F <: (FnMut(item : A) -> B))` in a method of `IterMap(I, B, F)`: the
+          // function given for `F` says what it is.
+          match(
+            _id_and_name(&named(v)),
+            .Some((id, _)) => if(_binding_of(&id, &bindings.*).is_none(), {
+              bindings.push(TypeBinding(id : id.clone(), ty : .None, as_ : id, whole : false));
+            }),
+            .None => ()
+          );
         });
-        // A variable that no slot has, as the `A` of `where(I <: Iterator(Item :=
-        // A), F <: (FnMut(item : A) -> B))` in a method of `IterMap(I, B, F)`:
-        // the function given for `F` says what it is.
         mut(given) := sig_params(callee);
         match(sig_result(callee), .Some(r) => given.push(r), .None => ());
         if(given.len() == parts.len(), {

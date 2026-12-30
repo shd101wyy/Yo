@@ -147,6 +147,9 @@ _is_returned :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.l
   });
   false
 });
+/// `who` (`_who`) where a sentence begins: `The result`, `This value`. A name
+/// stays as it is written.
+_at_start :: (fn(who : &String, ensures(text.len() == who.len())) -> (text : String))(if(who.starts_with("th"), `T${who.substring(usize(1), who.len())}`, who.clone()));
 /// Local `l` in a sentence: its name in backquotes, or what it is. A value
 /// with no name is named by the call that made it, and a reference with no
 /// name by the place it borrows.
@@ -1071,7 +1074,7 @@ _across :: (
     (entry.rule == Rule.Rule4) => {
       why := "is a `mut` module-level place";
       place := if(held.starts_with("`"), `the place it borrows, ${held}, ${why}`, `the place it borrows ${why}`);
-      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and ${place}: another task can reach that place while this one is suspended.`);
+      mut(r4) := _Draft.new(&at, `${_at_start(&who)} is live across this \`await\`, and ${place}: another task can reach that place while this one is suspended.`);
       r4.repair(if(by_loop, String.from("make the `await` outside the loop, or walk a place the task owns (a local value)"), String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)")));
       r4
     },
@@ -1107,7 +1110,7 @@ _carried :: (
   chosen := _holder(body, graph, holders, s);
   who := match(chosen, .Some(h) => _who(body, h.local), .None => String.from("this value"));
   by_drop := match(chosen, .Some(h) => match(h.use, .Some(u) => u.by_drop, .None => false), .None => false);
-  mut(d) := _Draft.new(&_at(body, s), `${who} is live across this \`yield\`: it carries the resume argument's origin, which is lent for one resume, and it is used after the \`yield\`${if(by_drop, " (its `drop` reads it)", "")}.`);
+  mut(d) := _Draft.new(&_at(body, s), `${_at_start(&who)} is live across this \`yield\`: it carries the resume argument's origin, which is lent for one resume, and it is used after the \`yield\`${if(by_drop, " (its `drop` reads it)", "")}.`);
   match(chosen, .Some(h) => _note_use(&mut d, body, &h, s, ""), .None => ());
   d.repair(if(by_drop, `move ${who} into the operand, or \`drop\` it before the \`yield\``, String.from("read what you need before the `yield`, or bind the next argument and read that: `w := yield(...)`")));
   d

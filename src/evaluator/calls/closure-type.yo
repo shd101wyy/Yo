@@ -8,6 +8,8 @@
 //! call: codegen and the lowering read the closure's record there.
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, AstExprNode, ast_expr_token, name_atom_at, synthesized_call, BK_TUPLE } :: import("../../expr.yo");
+{ expr_info_table_get, expr_info_set_closure_function_value } :: import("../../expr-info.yo");
+{ EvalValue } :: import("../../value.yo");
 { Environment } :: import("../../env.yo");
 { TypeValue, TypeValueNode, no_labels } :: import("../../types/definitions.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
@@ -23,8 +25,9 @@ evaluate_closure_of_type :: (
     fn_module_type : &TypeValue,
     wrapper_type : &TypeValue,
     env : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(AstExpr, AnyError)
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(e) => Rc.ptr_eq(e, expr), .Err(_) => true))
+  ) -> (r : Result(AstExpr, AnyError))
 )({
   tok := ast_expr_token(expr);
   (id, args) := match(expr, Rc(.FnCall(id, _, Rc(args), _, _)) => (id.*, args.clone()), Rc(.Atom(id, _)) => (id.*, ArrayList(AstExpr).new()));
@@ -47,6 +50,16 @@ evaluate_closure_of_type :: (
   leave_anonymous_body(depth);
   ctx.expected_type = saved;
   _ := try(evaluated);
+  // A node with a function's value is the function. This one is a record,
+  // built by a call, and has the function beside it.
+  match(
+    expr_info_table_get(&ctx.expr_info_table, id),
+    .Some(info) => {
+      expr_info_set_closure_function_value(&info, info.value());
+      info.set_value(Option(EvalValue).None);
+    },
+    .None => ()
+  );
   .Ok(Rc.clone(expr.*))
 });
 export(evaluate_closure_of_type);

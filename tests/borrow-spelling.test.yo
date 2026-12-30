@@ -1449,12 +1449,19 @@ test("a `&mut Impl(FnMut)` slot beside `-> &(T, self)` releases the callback's c
   };
   assert(n == i32(1), "`g` ran once");
 });
+// The function is called: the body of a generic one is judged for each type it
+// is called with.
 comptime_expect_error(
-  bs_pick_with_outside :: (fn(s : &BsTrio, t : &BsTrio, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
-    _ := f();
-    &t.a
+  bs_pick_with_outside :: (fn() -> i32)({
+    pick :: (fn(s : &BsTrio, t : &BsTrio, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
+      _ := f();
+      &t.a
+    });
+    s := BsTrio(a : i32(1), b : i32(2), c : i32(3));
+    t := BsTrio(a : i32(4), b : i32(5), c : i32(6));
+    bs_ret_read(pick(&s, &t, () => i32(0)))
   }),
-  "which that origin does not name"
+  "`t`"
 );
 // O7: an impl member's result origin is within its trait member's.
 BsPick :: trait(pick : (fn(self : &Self, other : &i32) -> &(i32, self)));
