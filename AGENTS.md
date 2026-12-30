@@ -84,6 +84,7 @@ The linked doc is authoritative.
 yo check ./src --std-path ./std    # run FIRST: evaluates and counts the clauses nothing checks, no codegen. --std-path: without it the seed resolves its BUNDLED std
 yo check ./std --std-path ./std
 yo build --std-path ./std          # → yo-out/<target>/bin/yo; --std-path is load-bearing (CI builds stage 1 with the tree's std)
+yo build --std-path ./std -Dunits=512  # the same on many cores: the C in 512 units, about five times sooner, 3.8% slower compiler; one file where the linker cannot
 yo compile src/main.yo --skip-c-compiler --std-path ./std   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
 nix develop . --command bash -c 'yo build --std-path ./std --cc clang'   # CI's C compiler; run the built binary inside the same wrapper
 

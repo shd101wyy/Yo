@@ -107,7 +107,7 @@ test_step.depend_on(tests);
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
-| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件 |
+| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
 
 ### `StaticLibrary`
 
@@ -748,7 +748,7 @@ Copied the same build from the shared cache
 `yo compile` 默认只输出一个 C 文件。`--emit-chunks <n|auto>` 把输出的 C 切成 `n` 个
 翻译单元并行编译（`--jobs <n>`；`auto` 根据输出大小和核心数选择数量，`YO_JOBS`
 可以覆盖）。没有显式给出 `--jobs` 时，任务数还会被限制，使同时运行的 C 编译器
-占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准）；
+占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准），在 Linux 上也不超过当前空闲的内存；
 `YO_ASSUME_MEMORY_MB=<n>` 设置这个上限所用的内存数值。目标文件保存在 `<cache>/objects/`，供所有检出使用，
 所以再次编译一个改动过的程序时，只有 C 发生变化的单元会重新编译；改变 C 头文件、标志或 C 编译器则全部重新编译：
 
@@ -759,7 +759,12 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 单元默认按 C 名称分组；`--chunk-by module` 把一个模块的函数放进同一个单元，这样
 一处函数体改动只弄脏一个单元。`--emit-chunks` 在任何高于 0 的 `--optimize` 级别下与 LTO 配对
 （clang 用 `-flto=thin`，gcc 用 `-flto`）；`--no-chunk-lto` 可以退出。在 `-O0` 下分块并行编译比单文件快约三倍，运行时行为
-完全一致；在 `-O2` 下 LTO 链接是下限，分块收益很小。`--no-cache` 同样会禁用对象缓存。
+完全一致。在 `-O2` 下，ThinLTO 链接占了大部分工作：clang 能找到 `lld` 时就使用它，在内存允许的所有核心上运行，
+并把结果保存在 `<cache>/objects/`；如果改动的单元有许多其他单元从中取用函数，链接就要重新做一遍。所以分块适合
+在多核机器上构建大程序，对小程序收益很小。`--no-cache` 同样会禁用这些缓存。
+
+`--chunk-fallback` 让分块变成一种意愿：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
+文件，并有一行说明原因。`yo build` 对设置了 `emit_chunks` 的产物会传递它。
 
 ### 读取环境变量：`build.env`
 

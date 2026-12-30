@@ -109,7 +109,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
-| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file |
+| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
 
 ### `StaticLibrary`
 
@@ -780,8 +780,8 @@ emitted C into `n` translation units and compiles them in parallel
 (`--jobs <n>`; `auto` picks the count from the emitted size and the core
 count, `YO_JOBS` overrides). When `--jobs` is not given, the job count is
 also capped so the concurrent C compilers fit in half of physical memory (the
-cgroup limit on Linux when that is lower); `YO_ASSUME_MEMORY_MB=<n>` sets the
-memory figure the cap uses. The objects are kept in `<cache>/objects/`, for
+cgroup limit on Linux when that is lower) and, on Linux, in what is free now;
+`YO_ASSUME_MEMORY_MB=<n>` sets the memory figure the cap uses. The objects are kept in `<cache>/objects/`, for
 every checkout, so a later compile of an edited program recompiles only the
 units whose C changed, or all of them after a change of a C header, of the
 flags or of the C compiler:
@@ -794,8 +794,16 @@ Units are grouped by C name by default; `--chunk-by module` groups a module's
 functions into one unit, so a body edit in one module dirties one unit.
 `--emit-chunks` pairs the units with LTO at any `--optimize` level above
 0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` chunked parallel compilation is about three times faster than a
-single file with identical runtime behaviour; at `-O2` the LTO link is the
-floor and chunking buys little. `--no-cache` disables the object cache as well.
+single file with identical runtime behaviour. At `-O2` the ThinLTO link is most of
+the work. It uses `lld` where clang finds one, runs on every core that memory
+allows, and keeps what it made in `<cache>/objects/`; an edit of a unit that many
+others take functions from makes it work again. So units pay for a large program on
+a machine with many cores, and little for a small one. `--no-cache` disables these
+caches as well.
+
+`--chunk-fallback` turns units into a wish: with gcc, or where no linker of clang
+reads LLVM's bitcode, the program is one C file, and one line says why. `yo build`
+passes it for an artifact with `emit_chunks`.
 
 ### Reading the environment: `build.env`
 
