@@ -119,8 +119,9 @@ derive(Occurrence, Copy, Clone);
 TypePositions :: struct(positions : ArrayList(Position), order : ArrayList(Occurrence));
 derive(TypePositions, Clone);
 /// Position `a` of the first type goes to position `b` of the second: a flow,
-/// or an equality when `invariant`.
-PositionPair :: struct(a : usize, b : usize, invariant : bool, (by_cell : bool) ?= false);
+/// or an equality when `invariant`. `hidden`: both are opaque and the types alone ask for
+/// a flow, so an equality is there for a cell that both may hide (`may_hide_a_cell`).
+PositionPair :: struct(a : usize, b : usize, invariant : bool, (hidden : bool) ?= false);
 derive(PositionPair, Copy, Clone, Eq(PositionPair));
 /// A step from a value to a part of it.
 TypeStep :: enum(
@@ -2349,31 +2350,6 @@ _has_no_cell :: (
   });
   .Ok(true)
 });
-/// Whether what an opaque type at `p` hides holds the same borrows for good. Its hidden type
-/// is known: it has no place for a borrow, or it is a closure whose captures have no cell and
-/// lead to nothing by a `&mut` that could take one. Such a closure keeps nothing that a call
-/// gives it, as the literal is refused then, unless its type names the origin.
-hides_what_stays :: (fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(yes) => (!yes.* || (p.kind == PositionKind.Opaque)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))(
-  if(p.kind == PositionKind.Opaque, _hides_what_stays(w, p, bindings, usize(0)), .Ok(false))
-);
-_hides_what_stays :: (fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(8))), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
-  hidden := match(&p.of, Rc(.SomeT({ resolution : .Some(t) })) => Rc.clone(t), _ => return(.Ok(false)));
-  if(depth > usize(8), {
-    return(.Ok(false));
-  });
-  closure := is_closure_capture_struct(&hidden);
-  // A wrapper hides what the type below it does.
-  keeps := ((closure || is_some_type(&hidden)) && t_origin_spelled_names(&p.origin).is_none());
-  inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
-  (i : usize) = usize(0);
-  while(i < inner.positions.len(), i = (i + usize(1)), {
-    q := inner.positions(i).clone();
-    if(!q.per_call && (!keeps || q.shared || q.invariant || if(q.kind == PositionKind.Opaque, !try(recur(w, &q, bindings, depth + usize(1))), !closure)), {
-      return(.Ok(false));
-    });
-  });
-  .Ok(true)
-});
 _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
@@ -3852,18 +3828,20 @@ relate :: (
     oa := a_table.order(ps(i).a);
     ob := b_table.order(ps(i).b);
     forced := (equal || oa.invariant || ob.invariant);
-    by_cell := (!forced && (b_table.positions(ob.position).kind == PositionKind.Opaque) && try(may_hide_a_cell(w, &a_table.positions(oa.position), &a.bindings)));
+    from := a_table.positions(oa.position).clone();
+    hidden := (!forced && (b_table.positions(ob.position).kind == PositionKind.Opaque) && (from.kind == PositionKind.Opaque) && !is_static_origin(&from.origin));
+    one := (forced || (hidden && try(may_hide_a_cell(w, &from, &a.bindings))));
     (known : bool) = false;
     (k : usize) = usize(0);
     while(k < out.len(), k = (k + usize(1)), {
       if((out(k).a == oa.position) && (out(k).b == ob.position), {
         known = true;
-        out(k).by_cell = ((by_cell && !out(k).invariant) || (out(k).by_cell && !forced));
-        out(k).invariant = (out(k).invariant || forced || by_cell);
+        out(k).hidden = (out(k).hidden && hidden);
+        out(k).invariant = (out(k).invariant || one);
       });
     });
     if(!known, {
-      out.push(PositionPair(a : oa.position, b : ob.position, invariant : (forced || by_cell), by_cell : by_cell));
+      out.push(PositionPair(a : oa.position, b : ob.position, invariant : one, hidden : hidden));
     });
   });
   .Ok(out)
@@ -4028,4 +4006,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
 export(variables_of_signature, variables_in, written_by, function_of, one_with);
-export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, hides_what_stays, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
+export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);

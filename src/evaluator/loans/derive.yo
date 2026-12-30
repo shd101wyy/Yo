@@ -23,7 +23,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, hides_what_stays, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -106,9 +106,11 @@ _OfVariable :: struct(slot : VariableSlot, is_ : VarId);
 derive(_OfVariable, Clone);
 /// The state of one derivation. `shared` has the pairs of positions that may have one
 /// hidden cell: each is an equality or a flow by all the others (`_settle_shared`).
+/// `handed` has the flows from one hidden value to another that have none: what is written in
+/// the second is in the first (`_written_back`).
 /// `writes` has the flows made while `writing`: what a callee, or a literal, may store in
 /// what it is lent. Any other flow says what a value holds.
-_Derive :: struct(walk : TypeWalk, impls : Option(ImplsFn), facts : Facts, variables : ArrayList(_OfVariable), literals : ArrayList(LiteralStores), shared : ArrayList(Equality), writes : ArrayList(Flow), writing : bool);
+_Derive :: struct(walk : TypeWalk, impls : Option(ImplsFn), facts : Facts, variables : ArrayList(_OfVariable), literals : ArrayList(LiteralStores), shared : ArrayList(Equality), handed : ArrayList(Flow), writes : ArrayList(Flow), writing : bool);
 _fault :: (fn(stmt : StmtId, why : DeriveFault, ensures(e.stmt.is_some())) -> (e : DeriveError))(DeriveError(stmt : .Some(stmt), why : why));
 _add_var :: (fn(vars : &mut _Vars, v : VarId, ensures(vars.len() >= old(vars.len()))) -> unit)(
   if(!vars.contains(&v), vars.push(v))
@@ -279,11 +281,18 @@ _pair_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, equal : bool, s
 });
 /// `_pair_all` for the pair `p` of `relate`.
 _pair_of :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, p : PositionPair, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)(
-  if(p.by_cell, for(from, a => _share(d, a.*, into, stmt)), _pair_all(d, from, into, p.invariant, stmt))
+  if(p.hidden && p.invariant, for(from, a => _share(d, a.*, into, stmt)), {
+    _pair_all(d, from, into, p.invariant, stmt);
+    if(p.hidden, for(from, a => _hand(d, a.*, into, stmt)));
+  })
 );
 /// `from` goes to each of `into`, and may have a hidden cell that they have then.
 _share :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.len() == (old(d.shared.len()) + into.len()))) -> unit)(
   for(into, b => d.shared.push(Equality(a : from, b : b.*, stmt : stmt)))
+);
+/// `from` went to each of `into`, and they have no cell in common.
+_hand :: (fn(d : &mut _Derive, from : VarId, into : &_Vars, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.handed.len() == (old(d.handed.len()) + into.len()))) -> unit)(
+  for(into, b => d.handed.push(Flow(sub : from, sup : b.*, stmt : stmt)))
 );
 /// Whether `v` is an origin of the body's signature, or `static`.
 _is_fixed :: (fn(facts : &Facts, v : VarId, ensures(match(facts.vars.get(usize(v)), .Some(x) => (fixed || (x.*.owner != VarOwner.Static)), .None => true))) -> (fixed : bool))(match(facts.vars(usize(v)).owner, .Static => true, .Named(_) => true, _ => false));
@@ -306,7 +315,7 @@ _class_of :: (fn(classes : &mut _Vars, v : VarId, requires(usize(v) < classes.le
 /// alone say which is which, each pair by all of them, so the order of the statements does
 /// not matter.
 _settle_shared :: (fn(d : &mut _Derive, ensures(d.facts.vars.len() == old(d.facts.vars.len()), d.shared.is_empty())) -> unit)({
-  if(d.shared.is_empty(), {
+  if(d.shared.is_empty() && (d.handed.is_empty() || d.writes.is_empty()), {
     return(());
   });
   mut(classes) := _Vars.with_capacity(d.facts.vars.len());
@@ -346,19 +355,38 @@ _join :: (fn(facts : &Facts, classes : &mut _Vars, a : VarId, b : VarId, ensures
     classes(usize(x)) = y;
   });
 });
-/// The writes to what shares a cell with an origin that stays what it is: they are in
-/// that origin's cell as well. In the order of their statements.
+/// What a call writes into a hidden value is in each one that this was made from by a flow
+/// (`handed`, and what `_settle_shared` does not make one), and in what that was made from. In
+/// the order of the statements.
 _written_back :: (fn(d : &_Derive, classes : &mut _Vars, shared : &ArrayList(Equality), equal : &ArrayList(bool), requires(shared.len() == equal.len()), ensures(!d.writes.is_empty() || back.is_empty())) -> (back : ArrayList(Flow)))({
   mut(back) := ArrayList(Flow).new();
+  if(d.writes.is_empty(), {
+    return(back);
+  });
+  mut(made) := d.handed.clone();
+  (mut(k) : usize) = usize(0);
+  while(k < shared.len(), k = (k + usize(1)), if(!equal(k), made.push(Flow(sub : shared(k).a, sup : shared(k).b, stmt : shared(k).stmt))));
+  mut(subs) := _Vars.with_capacity(made.len());
+  mut(sups) := _Vars.with_capacity(made.len());
+  for(&made, m => {
+    subs.push(_class_of(classes, m.*.sub));
+    sups.push(_class_of(classes, m.*.sup));
+  });
   for(&d.writes, w => {
     from := _class_of(classes, w.*.sub);
-    into := _class_of(classes, w.*.sup);
-    (mut(k) : usize) = usize(0);
-    while(k < shared.len(), k = (k + usize(1)), {
-      if(!equal(k) && (_class_of(classes, shared(k).b) == into) && (_class_of(classes, shared(k).a) != from) && (into != from), {
-        flow := Flow(sub : w.*.sub, sup : shared(k).a, stmt : w.*.stmt);
-        if(!back.contains(&flow), back.push(flow));
-      });
+    mut(reached) := _Vars.new();
+    reached.push(_class_of(classes, w.*.sup));
+    (mut(r) : usize) = usize(0);
+    while((reached(usize(0)) != from) && (r < reached.len()), r = (r + usize(1)), {
+      (mut(m) : usize) = usize(0);
+      while(
+        m < made.len(),
+        m = (m + usize(1)),
+        if((sups(m) == reached(r)) && !reached.contains(&subs(m)), {
+          reached.push(subs(m));
+          if(subs(m) != from, back.push(Flow(sub : w.*.sub, sup : made(m).sub, stmt : w.*.stmt)));
+        })
+      );
     });
   });
   back
@@ -917,20 +945,20 @@ _names_of :: (fn(c : &_Call, p : &Position, is_result : bool, ensures(names.is_s
   });
   spelled
 });
-/// What the parameter `param` is given at its position `at` is known to hold the same borrows
-/// for good (`hides_what_stays`). The positions of the two are the same ones where they are as many.
-_given_stays :: (fn(d : &mut _Derive, c : &_Call, param : usize, at : usize, requires(param < c.tables.len()), ensures(match(&r, .Ok(yes) => (!yes.* || (param < c.given.len())), .Err(_) => true))) -> (r : Result(bool, DeriveError)))({
-  v := match(c.given.get(param).cloned(), .Some(.Some(found)) => found, _ => return(.Ok(false)));
+/// Whether what the parameter `param` is given at its position `at` may hide a cell, by the
+/// type that the argument has. The positions of the two are the same ones where they are as many.
+_given_may_hide :: (fn(d : &mut _Derive, c : &_Call, param : usize, at : usize, requires(param < c.tables.len()), ensures(match(&r, .Ok(yes) => (yes.* || (param < c.given.len())), .Err(_) => true))) -> (r : Result(bool, DeriveError)))({
+  v := match(c.given.get(param).cloned(), .Some(.Some(found)) => found, _ => return(.Ok(true)));
   table := match(positions(&mut d.walk, &v.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
-  if((table.positions.len() != c.tables(param).positions.len()) || (at >= table.positions.len()), {
-    return(.Ok(false));
+  if((table.positions.len() != c.tables(param).positions.len()) || (at >= table.positions.len()) || (table.positions(at).kind != PositionKind.Opaque), {
+    return(.Ok(true));
   });
-  match(hides_what_stays(&mut d.walk, &table.positions(at), &v.view.bindings), .Ok(yes) => .Ok(yes), .Err(e) => .Err(_fault(c.stmt, .Shape(e))))
+  match(may_hide_a_cell(&mut d.walk, &table.positions(at), &v.view.bindings), .Ok(yes) => .Ok(yes), .Err(e) => .Err(_fault(c.stmt, .Shape(e))))
 });
 /// An opaque result may hide the cells of an opaque argument that it holds, so what comes
 /// to be in one later is in the other: `vars`, the variables of the result's position `p`, are
-/// one with the argument's (`_share`). Not where what is given is known to hold the same
-/// borrows for good.
+/// one with the argument's (`_share`). Where the argument is known to have no cell, nothing
+/// but the result reaches what it holds, and the flow that the body told is enough (`_hand`).
 _same_cells :: (fn(d : &mut _Derive, c : &_Call, p : &Position, vars : &_Vars, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   if((p.kind != PositionKind.Opaque) || p.per_call || p.variable.is_some() || is_static_origin(&p.origin), {
     return(.Ok(()));
@@ -948,9 +976,10 @@ _same_cells :: (fn(d : &mut _Derive, c : &_Call, p : &Position, vars : &_Vars, e
           ns.*.*.items.iter().any(n => (_label_at(&c.labels, n) == Option(usize).Some(i))) || match(t_origin_spelled_names(&q.origin), .Some(own) => own.*.items.iter().any(o => ns.*.*.items.contains(o)), .None => false)
         )
       );
-      if(held && !q.per_call && match(may_hide_a_cell(&mut d.walk, &q, &c.bindings), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e))))) && !try(_given_stays(d, c, i, k)), {
+      if(held && !q.per_call && (q.kind == PositionKind.Opaque) && !is_static_origin(&q.origin), {
+        cell := (match(may_hide_a_cell(&mut d.walk, &q, &c.bindings), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e))))) && try(_given_may_hide(d, c, i, k)));
         theirs := c.params(i)(k).clone();
-        for(&theirs, v => _share(d, v.*, vars, c.stmt));
+        for(&theirs, v => if(cell, _share(d, v.*, vars, c.stmt), _hand(d, v.*, vars, c.stmt)));
       });
     });
   });
@@ -1947,7 +1976,7 @@ Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(Asso
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone(), shared : ArrayList(Equality).new(), writes : ArrayList(Flow).new(), writing : false);
+  mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone(), shared : ArrayList(Equality).new(), handed : ArrayList(Flow).new(), writes : ArrayList(Flow).new(), writing : false);
   derived := _derive_all(&mut d, body, given);
   { walk, facts } := d;
   // What the body's types taught the walk serves the next body.
