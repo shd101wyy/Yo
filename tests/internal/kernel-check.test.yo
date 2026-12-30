@@ -11,7 +11,7 @@
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
 { Const, C_AXIOM, C_DEF, C_THEOREM, C_OPAQUE, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
 { Checker } :: import("../../src/kernel/check.yo");
-{ check_export } :: import("../../src/kernel/driver.yo");
+{ Session, check_export } :: import("../../src/kernel/driver.yo");
 ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
 /// A checker with a few constants, all without universe parameters:
 /// `A : Type`, `a b : A`, `P Q : Prop`, `p q : P`, `f : A → A`,
@@ -326,23 +326,67 @@ test("a file with a declaration that was not looked at is accepted in part", {
   ck(r.0 == Verdict.InPart, r.1.clone());
   _refuse(`${bad}\n{"axiom":{"name":2,"levelParams":[],"type":5,"isUnsafe":false}}`.as_str(), "type was expected");
 });
-test("axioms: any by default, else only the allowed ones", {
-  ax := "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  one := _run(ax, "a");
+/// `axiom a : Prop`.
+_AXIOM :: "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n";
+/// Term 6 is `a`, and `def b : Prop := a`.
+_USE_A :: "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}\n";
+/// The verdict on `body` when only the axiom `b` is allowed is `ok`, or a refusal that says `why`.
+_with_list :: (fn(body : &str, why : &str) -> unit)({
+  r := _run(body, "b");
+  if(why.len() == usize(0), ck(r.0 == Verdict.Accepted, r.1.clone()), ck((r.0 == Verdict.Refused) && r.1.contains(why), `"${r.1}", not "${why}"`));
+});
+test("axioms: any by default, else only the allowed ones are used", {
+  _accept(`${_AXIOM}${_USE_A}`.as_str());
+  one := _run(`${_AXIOM}${_USE_A}`.as_str(), "a");
   ck(one.0 == Verdict.Accepted, one.1.clone());
-  two := _run(ax, "b");
-  ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
+  // Stated and used by nothing: no claim rests on it.
+  _with_list(_AXIOM, "");
+  _with_list(`${_AXIOM}{"def":{"name":2,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"safe","all":[2]}}`.as_str(), "");
+  // Used in a value.
+  _with_list(`${_AXIOM}${_USE_A}`.as_str(), "uses the axiom a,");
+  // Used by an opaque constant, and only in the type of another: `opaque b : a → a`.
+  imp := "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"ie\":7,\"forallE\":{\"name\":0,\"type\":6,\"body\":6,\"binderInfo\":\"default\"}}\n{\"ie\":8,\"lam\":{\"name\":0,\"type\":6,\"body\":4,\"binderInfo\":\"default\"}}\n";
+  _with_list(`${_AXIOM}${imp}{"opaque":{"name":2,"levelParams":[],"type":7,"value":8,"isUnsafe":false,"all":[2]}}`.as_str(), "uses the axiom a,");
+  // Named by the statement of another axiom, allowed itself, and by nothing else.
+  _with_list(`${_AXIOM}${imp}{"axiom":{"name":2,"levelParams":[],"type":7,"isUnsafe":false}}`.as_str(), "uses the axiom a,");
+  // The term that names it stands in the file before the axiom does, and nothing uses the term.
+  _with_list(`{"ie":6,"const":{"name":1,"us":[]}}\n${_AXIOM}`.as_str(), "");
+  _with_list(`{"ie":6,"const":{"name":1,"us":[]}}\n${_AXIOM}{"def":{"name":2,"levelParams":[],"type":1,"value":6,"hints":"abbrev","safety":"safe","all":[2]}}`.as_str(), "uses the axiom a,");
+});
+test("a theorem that uses a theorem over an axiom that is not allowed never comes up", {
+  // `theorem b : ∀ p : Prop, p → p` needs none; `theorem x : a := y` is where the check stops, before `z : a := x`.
+  body := `${_AXIOM}{"ie":6,"const":{"name":1,"us":[]}}\n{"in":4,"str":{"pre":0,"str":"y"}}\n{"in":5,"str":{"pre":0,"str":"x"}}\n{"in":6,"str":{"pre":0,"str":"z"}}\n{"axiom":{"name":4,"levelParams":[],"type":6,"isUnsafe":false}}\n{"ie":7,"const":{"name":4,"us":[]}}\n{"thm":{"name":5,"levelParams":[],"type":6,"value":7,"all":[5]}}\n{"ie":8,"const":{"name":5,"us":[]}}\n{"thm":{"name":6,"levelParams":[],"type":6,"value":8,"all":[6]}}`;
+  text := `${_HEADER}${_BASE}${body}`;
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(text.as_str().as_bytes());
+  only_a := check_export(&src, &(.Some(ArrayList(String).from([String.from("a"),]))));
+  ck((only_a.verdict() == Verdict.Refused) && (only_a.decl == "x"), only_a.decl.clone());
+  all_ := check_export(&src, &(.None));
+  ck((all_.verdict() == Verdict.Accepted) && (all_.theorems == usize(2)), `${all_.theorems}`);
+  ck((all_.axioms.len() == usize(2)) && all_.unused.is_empty(), all_.axioms.join(", "));
+});
+test("the report tells the axioms that nothing uses from the others", {
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${_AXIOM}{"in":4,"str":{"pre":0,"str":"c"}}\n{"axiom":{"name":4,"levelParams":[],"type":1,"isUnsafe":false}}\n${_USE_A}`.as_str().as_bytes());
+  r := check_export(&src, &(.Some(ArrayList(String).from([String.from("a"),]))));
+  ck(r.verdict() == Verdict.Accepted, r.decl.clone());
+  ck((r.axioms.join(",") == "a") && (r.unused.join(",") == "c"), `${r.axioms.join(",")} / ${r.unused.join(",")}`);
+  // A session answers questions about terms that come later, so there an axiom outside
+  // the list is refused where it is stated.
+  match(
+    Session.open(&src, &(.Some(ArrayList(String).from([String.from("a"),])))),
+    .Ok(_) => ck(false, "a session took an axiom that is not in its list"),
+    .Err(rep) => ck(rep.decl == "c", rep.decl.clone())
+  );
 });
 test("an axiom is allowed by its name, not by the text of its name", {
   // One part `a.b`, and the parts `a` and 1: neither is `a.b` or `a.1`.
-  dot := "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"a.b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  one := _run(dot, "a.b");
+  use_ := "{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"ie\":6,\"const\":{\"name\":4,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
+  one := _run(`{"in":4,"str":{"pre":0,"str":"a.b"}}\n${use_}`.as_str(), "a.b");
   ck((one.0 == Verdict.Refused) && one.1.contains("allowed"), one.1.clone());
-  number := "{\"in\":4,\"num\":{\"pre\":1,\"i\":1}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  two := _run(number, "a.1");
+  two := _run(`{"in":4,"num":{"pre":1,"i":1}}\n${use_}`.as_str(), "a.1");
   ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
-  parts := "{\"in\":4,\"str\":{\"pre\":1,\"str\":\"b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  three := _run(parts, "a.b");
+  three := _run(`{"in":4,"str":{"pre":1,"str":"b"}}\n${use_}`.as_str(), "a.b");
   ck(three.0 == Verdict.Accepted, three.1.clone());
 });
 test("an empty file is no accepted export", {
