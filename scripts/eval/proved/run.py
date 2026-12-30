@@ -26,8 +26,9 @@ sys.path.insert(0, str(HERE))
 import sandbox  # noqa: E402
 
 KINDS = {"midpoint": "arithmetic", "to-clock": "arithmetic", "weekday": "arithmetic", "at-or": "index", "rotated": "index",
-         "days-in-month": "option", "divide": "option", "withdraw": "option", "longest-run": "loop", "parse-port": "loop", "search": "loop", "window-sum": "loop"}
-TASKS = os.environ.get("TASKS", " ".join(KINDS)).split()
+         "days-in-month": "option", "divide": "option", "withdraw": "option", "longest-run": "loop", "parse-port": "loop", "search": "loop", "window-sum": "loop",
+         **dict.fromkeys(("common", "count-words", "fit-budget", "max-gain", "parse-time", "ring-pop"), "second set")}
+TASKS = os.environ.get("TASKS", " ".join(t for t in KINDS if KINDS[t] != "second set")).split()
 ARMS = os.environ.get("ARMS", "lenient proved").split()
 MODEL = os.environ.get("MODEL", "deepseek-v4.1-flash")
 SAMPLES = int(os.environ.get("SAMPLES", "5"))

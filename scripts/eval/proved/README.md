@@ -2,10 +2,10 @@
 
 Can a model that has the language pack and the manual write code whose every check the prover of `yo check --report` proves, and what does it cost against code that only
 has to work? The question is [`the pilot`](../../../issues/questions/2026-12-29-may-a-pilot-measure-whether-a-model-can-satisfy-the-prover.md).
-This file, the tasks and the grader are fixed before the first measured sample.
+This file, the first twelve tasks and the grader were fixed before the first measured sample.
 
 **Tasks.** Twelve, one function each; `tasks/<task>/` has the text, the given signature with its clauses (`start.txt`), the hidden test with its output, and a
-reference that passes both arms. `run.py selftest` checks that, and that four changed references fail as they must.
+reference that passes both arms. `run.py selftest` checks that, and that some changed references fail as they must.
 
 | Kind | Tasks |
 | --- | --- |
@@ -13,6 +13,10 @@ reference that passes both arms. `run.py selftest` checks that, and that four ch
 | index | `at-or`, `rotated` |
 | option | `days-in-month`, `divide`, `withdraw` (`Option`, `Result`, a field written through `&mut`) |
 | loop | `longest-run`, `window-sum`, `parse-port`, `search` (three of the four references need an `invariant`) |
+
+**The second set** was added while the first ran, because its first answers all passed: `common`, `count-words`, `fit-budget`, `max-gain`, `parse-time`, `ring-pop`. They are
+longer (two lists walked together, a queue in a list, a text with a fixed form). They were fixed before their own first sample, and are run with
+`TASKS="common count-words fit-budget max-gain parse-time ring-pop"` and counted apart.
 
 **Arms.** Both get the same text up to the last page: `intro.md`, the pack and `FORMAL_VERIFICATION.md` of the release, the task. The last page is `arm-<arm>.md`.
 
