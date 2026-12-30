@@ -39,5 +39,14 @@ name", though the parameter's type names `p`.
 In the pass: the `q` of a closure trait's parameter in a result `Impl(FnMut(a : &(str, q)) -> unit)` is not known to be
 the `q` of the function, so the call of `hand` ties what is behind `f` to an origin that nothing declares.
 
+## What to write instead
+
+Lend the closure to a literal where it is called, `({ &mut k }(a : &(str, p)) => k(a))`, instead of to a function that
+returns one: the pass accepts that. As long as the tree checker decides too, the state has to be an owned value
+(`Option(String)`), because it refuses `last = .Some(a)` in every form.
+
+`mut(h) := hand(&mut k)`, without `view`, is refused by the pass as well, at `k("end")` (E0911, "`k` borrows `k` with
+`&mut`"): the call puts the loan of `k` into the origin that the closure's parameter names, which outlives `h`.
+
 Its wrong twin, where a view that has ended is kept by the closure's state, is
 `tests/origins/unsound/closure-state-behind-two-lends.yo` and has to stay refused.
