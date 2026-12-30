@@ -1,7 +1,7 @@
 # Instances by substitution
 
-**Status: PROPOSED 2026-12-30, not adopted. Nothing is built. For v0.2.99 at the earliest: the emission half needs the tree emitter
-gone ([`LOWERED_IR`](LOWERED_IR.md)).**
+**Status: PROPOSED 2026-12-30, not adopted. Of §6, step 1 is measured (§4.1) and nothing else is built. For v0.2.99 at the
+earliest: the emission half needs the tree emitter gone ([`LOWERED_IR`](LOWERED_IR.md)).**
 
 Touches: LOWERED_IR.L-D2, EVALUATOR_PERFORMANCE.D3
 
@@ -98,7 +98,8 @@ the example programs first.
 
 - **Loans.** The pass judges each instance and skips open bodies. It would judge the open body once. A position of a
   type variable then stands for whatever references `T` holds. The lowering already gives an open body such positions
-  (`'T.0`, with what is known of it), and nothing has judged one yet. The open verdict must be at least as strict as each
+  (`'T.0`, with what is known of it). §4.1 is the first count of the verdicts. The open verdict must be at least as
+  strict as each
   instance's. The proof by experiment: run both over the corpus, and every instance that is rejected while its open body
   is accepted is a bug of the open verdict (an S1 if it shipped).
 - **What a caller reads of a callee's body.** Three facts are kept per function (`summarize_function_bodies`):
@@ -108,6 +109,42 @@ the example programs first.
   resolve, and the instance's fact is the join over that list.
 - **A closure literal in a generic body** has a capture record per instance. Its fields are substituted, and its name is
   made from the instance's id as now, or the C changes.
+
+### 4.1 The verdict on the open body against those on its instances
+
+Measured 2026-12-30 on tree `2beaca03e6` (**M**): the pass judged each open body that is lowered, its literals first, and
+printed the verdict beside that of each instance. Nothing was enforced. Bodies are counted by their place in the source; a
+body of `std` is counted in each of the three runs that load it.
+
+| Open body | Its instances | `./std` | `./src` | 1,956 programs of `tests/origins/unsound` |
+| --- | --- | ---: | ---: | ---: |
+| accepted | all accepted | 220 | 348 | 518 |
+| accepted | none judged | 607 | 370 | 629 |
+| **accepted** | **one refused** | 0 | 0 | **14** |
+| refused | the same refusal | 0 | 0 | 13 |
+| refused | all accepted | 1 | 4 | 1 |
+| refused | none judged | 26 | 18 | 29 |
+| no verdict: not lowered, refused by the validator, or its shape has no facts | all accepted | 35 | 60 | 116 |
+| no verdict | one refused | 0 | 0 | 4 |
+| no verdict | none judged | 289 | 210 | 276 |
+| differs between two evaluations of one body | any | 3 | 0 | 3 |
+
+By time, 84% of the instances of `./src` are of a body whose open verdict is ACCEPT, and no instance of `./src` or
+`./std` is refused. **But of the 31 generic bodies in the unsound programs that an instance refuses, the open verdict
+refuses 13.** So it cannot stand in for the instances' as it is. The 14 that it accepts have three causes:
+
+| Cause | Programs | What is missing |
+| --- | ---: | --- |
+| a `static` origin, or any origin, that a bound names (`where(S <: Give(&(str, static)))`) is not kept by the impl that meets it | 10 | a check of the impl against the bound at the call, which only the instance's body makes today |
+| a `T` that is moved while it is borrowed | 3 | the open body has a copy where an instance that owns has a move, and no drop at the scope's end (point 2 of §2) |
+| the drop of a future that a bound's member returns | 1 | what the hidden type reads when it is dropped |
+
+The open verdict also refuses 27 bodies in `std` and one more in `src/`, all of them sound. Nine call `v.hash(hasher)` with
+`v : T` and `hasher : &mut H`: the pass takes it that `T`'s references may be stored in `H`. Nine are an `io.async` block
+that borrows a parameter and is the `Impl(Future(…))` a member returns. The rest are closures that capture a callable by
+`&mut` and items of an inner iterator.
+
+"None judged" is no instance, or one that holds no loan: the pass skips those.
 
 ## 5. What it would give
 
@@ -126,12 +163,11 @@ needs every reader of an instance's evaluated tree to read YIR instead.
 
 ## 6. Order, if it is taken up
 
-1. **The loan verdict on the open bodies, reported and not enforced.** A debug mode judges each open body and prints where
-   its verdict and an instance's differ. This is the unknown that decides, and it changes no output.
-2. **`check` stops making the instances that a generic definition's own evaluation asks for** with a `T` still open: 2,708
-   of them, 12% of the instances' time, about 3% of the check (**E**). Their errors are dropped or kept today, not
-   reported, and the generic function they are made of has its own evaluation. The smallest slice, and it needs none of
-   §2.
+1. **The loan verdict on the open bodies, reported and not enforced.** Done, §4.1. Next to it: close its three causes, and
+   count again.
+2. **`check` stops evaluating the instances that a generic definition's own evaluation asks for** with a `T` still open:
+   1,466 of them in `check ./src`, 6% of the instances' time. Their errors are dropped or kept today, not reported, and
+   the generic function they are made of has its own evaluation. The smallest slice, and it needs none of §2.
 3. **`check` stops evaluating instances** of the bodies whose open body is complete and whose two verdicts agree.
 4. **Compare.** A debug mode substitutes into the open body and compares the result with the evaluated instance, over
    `./src`, `./std` and the example programs.
