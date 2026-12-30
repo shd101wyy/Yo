@@ -2,7 +2,7 @@
 //! judged in the environment of the ones before it and added when it passes.
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
-{ replace } :: import("std/mem");
+{ replace, swap } :: import("std/mem");
 { KernelError, Verdict } :: import("./error.yo");
 { NONE } :: import("./tables.yo");
 { Store, ANONYMOUS, EMPTY } :: import("./store.yo");
@@ -251,87 +251,157 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
     .Inductives(b) => if(b.types.is_empty(), String.from("an empty block"), name_text(st, b.types(usize(0)).head.name))
   )
 );
-/// A checked environment, with what was said of the file it came from.
-_Checked :: struct(ck : Checker, rep : Report);
-/// Checks the export `src`. `allowed` lists the axioms it may use, each as its
-/// parts with dots between them, or is `.None` for any. A part with a dot in it,
-/// or a number, cannot be listed: such an axiom is not one a list can mean. An
-/// axiom that is not listed may be stated when no declaration uses it.
-check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
-  { ck : _, rep } := _check(Store.new(), src, allowed, _Bound.Used);
-  rep
-});
-/// `st` may hold terms already: the export's are the same ones where they are equal.
-_check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(String)), bound : _Bound, ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
-  mut(rep) := Report.new();
-  mut(ck) := Checker.new(st);
-  nat := Native.new(&mut ck);
-  // Names are compared part by part, and these outlive every check.
-  (mut(names) : Option(ArrayList(u32))) = .None;
-  match(
-    allowed,
-    .Some(xs) => {
-      mut(ids) := ArrayList(u32).new();
-      for(xs, x => {
-        id := dotted(&mut ck.st, x.as_str());
-        ids.push(id);
-      });
-      names = .Some(ids);
-    },
-    .None => ()
-  );
-  mut(use_) := AxiomUse.new();
-  mut(rd) := Reader.new();
-  (mut(from) : usize) = usize(0);
-  (mut(line) : usize) = usize(0);
-  while((from < src.len()) && rep.error.is_none(), {
-    (mut(stop) : usize) = from;
-    while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
-    line = (line + usize(1));
+/// A check that is under way: what the lines so far have built.
+_Run :: struct(
+  ck : Checker,
+  rep : Report,
+  rd : Reader,
+  nat : Native,
+  use_ : AxiomUse,
+  /// The names of the allowed axioms, or `.None` for any.
+  names : Option(ArrayList(u32)),
+  bound : _Bound,
+  /// How many lines were read.
+  count : usize
+);
+impl(
+  _Run,
+  /// `st` may hold terms already: the export's are the same ones where they are equal.
+  start : (fn(st : Store, allowed : &Option(ArrayList(String)), bound : _Bound, ensures((r.count == usize(0)) && r.rep.error.is_none())) -> (r : Self))({
+    mut(ck) := Checker.new(st);
+    nat := Native.new(&mut ck);
+    // Names are compared part by part, and these outlive every check.
+    (mut(names) : Option(ArrayList(u32))) = .None;
     match(
-      rd.line(&mut ck.st, src, from, stop),
+      allowed,
+      .Some(xs) => {
+        mut(ids) := ArrayList(u32).new();
+        for(xs, x => {
+          id := dotted(&mut ck.st, x.as_str());
+          ids.push(id);
+        });
+        names = .Some(ids);
+      },
+      .None => ()
+    );
+    Self(ck : ck, rep : Report.new(), rd : Reader.new(), nat : nat, use_ : AxiomUse.new(), names : names, bound : bound, count : usize(0))
+  }),
+  /// Reads the line `src(from .. stop)` and judges what it states.
+  line : (fn(self : &mut Self, src : &ArrayList(u8), from : usize, stop : usize, requires((from <= stop) && (stop <= src.len())), ensures(self.count == (old(self.count) + usize(1)))) -> unit)({
+    self.count = (self.count + usize(1));
+    match(
+      self.rd.line(&mut self.ck.st, src, from, stop),
       .Err(e) => {
-        rep.error = .Some(e);
-        rep.line = line;
+        self.rep.error = .Some(e);
+        self.rep.line = self.count;
       },
       .Ok(.None) => (),
       .Ok(.Some(d)) => {
         // What the check builds is dropped; the file's own terms stay.
-        m := ck.st.mark();
-        bad := if((bound == _Bound.Stated) || _is_unsafe(&d), NONE, use_.of(&ck, &d));
+        m := self.ck.st.mark();
+        bad := if((self.bound == _Bound.Stated) || _is_unsafe(&d), NONE, self.use_.of(&self.ck, &d));
         (r : Result(unit, KernelError)) = if(
           bad == NONE,
-          _declare(&mut ck, &nat, &mut rep, &mut use_, &d, &names, bound),
-          .Err(.AxiomUsed(use_.axioms(usize(bad)).text.clone()))
+          _declare(&mut self.ck, &self.nat, &mut self.rep, &mut self.use_, &d, &self.names, self.bound),
+          .Err(.AxiomUsed(self.use_.axioms(usize(bad)).text.clone()))
         );
         match(
           r,
           .Ok(_) => (),
           .Err(e) => {
-            rep.error = .Some(e);
-            rep.line = line;
-            rep.decl = _decl_name(&ck.st, &d);
+            self.rep.error = .Some(e);
+            self.rep.line = self.count;
+            self.rep.decl = _decl_name(&self.ck.st, &d);
           }
         );
-        ck.st.release(m);
+        self.ck.st.release(m);
       }
     );
-    from = (stop + usize(1));
-  });
-  // An export without a header states nothing, which is not the same as
-  // stating nothing false.
-  if(rep.error.is_none() && rd.format.is_empty(), {
-    rep.error = .Some(.NoHeader);
-  });
-  for(&use_.axioms, a => {
-    if(a.used || (bound == _Bound.Stated), rep.axioms.push(a.text.clone()), rep.unused.push(a.text.clone()));
-  });
-  rep.native = nat.granted(&ck);
-  rep.exporter = rd.exporter.clone();
-  rep.lean = rd.lean.clone();
-  rep.format = rd.format.clone();
-  _Checked(ck : ck, rep : rep)
+  }),
+  /// Reads the lines of `src` that end in a line break, until one is refused. The
+  /// first starts at 0, and no line break is before `seen`. The answer is where the
+  /// rest starts, a line that has no end yet.
+  lines : (fn(self : &mut Self, src : &ArrayList(u8), seen : usize, requires(seen <= src.len()), ensures(rest <= src.len())) -> (rest : usize))({
+    (mut(from) : usize) = usize(0);
+    (mut(at) : usize) = seen;
+    while((at < src.len()) && self.rep.error.is_none(), at = (at + usize(1)), {
+      if(src(at) == u8(10), {
+        self.line(src, from, at);
+        from = (at + usize(1));
+      });
+    });
+    from
+  }),
+  /// Reads the last line, `src(from ..)`. It needs no line break, and nothing after
+  /// the last line break is no line.
+  finish : (fn(self : &mut Self, src : &ArrayList(u8), from : usize, requires(from <= src.len()), ensures(!(self.rd.format.is_empty() && self.rep.error.is_none()))) -> unit)({
+    if(self.rep.error.is_none() && (from < src.len()), self.line(src, from, src.len()));
+    // An export without a header states nothing, which is not the same as
+    // stating nothing false.
+    if(self.rep.error.is_none() && self.rd.format.is_empty(), {
+      self.rep.error = .Some(.NoHeader);
+    });
+    for(&self.use_.axioms, a => {
+      if(a.used || (self.bound == _Bound.Stated), self.rep.axioms.push(a.text.clone()), self.rep.unused.push(a.text.clone()));
+    });
+    self.rep.native = self.nat.granted(&self.ck);
+    self.rep.exporter = self.rd.exporter.clone();
+    self.rep.lean = self.rd.lean.clone();
+    self.rep.format = self.rd.format.clone();
+  })
+);
+_check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(String)), bound : _Bound, ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Run))({
+  mut(run) := _Run.start(st, allowed, bound);
+  rest := run.lines(src, usize(0));
+  run.finish(src, rest);
+  run
 });
+/// Checks the export `src`. `allowed` lists the axioms it may use, each as its
+/// parts with dots between them, or is `.None` for any. A part with a dot in it,
+/// or a number, cannot be listed: such an axiom is not one a list can mean. An
+/// axiom that is not listed may be stated when no declaration uses it.
+check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
+  { rep } := _check(Store.new(), src, allowed, _Bound.Used);
+  rep
+});
+/// The check of an export whose text arrives in blocks and is not kept: `feed` for each
+/// block, then `end`.
+Stream :: struct(
+  _run : _Run,
+  /// Where the line starts that the text ends in: no line break is before it.
+  _seen : usize,
+  _spare : ArrayList(u8)
+);
+impl(
+  Stream,
+  /// `allowed` is `check_export`'s.
+  new : (fn(allowed : &Option(ArrayList(String)), ensures(r._seen == usize(0))) -> (r : Self))(
+    Self(_run : _Run.start(Store.new(), allowed, _Bound.Used), _seen : usize(0), _spare : ArrayList(u8).new())
+  ),
+  /// Checks the lines that end in `buf`, which holds what the last call left there and the
+  /// bytes that have come since. It leaves the line that has no end yet, however long that
+  /// is. The answer is `false` when the check is over: a line was refused.
+  feed : (fn(self : &mut Self, buf : &mut ArrayList(u8), ensures(r == self._run.rep.error.is_none())) -> (r : bool))({
+    from := self._run.lines(&buf.*, self._seen);
+    // The rest moves to the front once for its line, not once for each block.
+    if(from > usize(0), {
+      self._spare.clear();
+      (mut(i) : usize) = from;
+      while(i < buf.len(), i = (i + usize(1)), self._spare.push(buf(i)));
+      swap(buf, &mut self._spare);
+    });
+    self._seen = buf.len();
+    self._run.rep.error.is_none()
+  }),
+  /// Checks the last line, `rest`, which `feed` has left, and gives the report.
+  end : (fn(self : Self, rest : &ArrayList(u8), ensures((r.line > usize(0)) || r.error.is_none() || r.format.is_empty())) -> (r : Report))({
+    { _run : started } := self;
+    mut(run) := started;
+    run.finish(rest, usize(0));
+    { rep } := run;
+    rep
+  })
+);
 /// An export that was checked and stays in memory, so that further
 /// propositions about its constants can be judged.
 Session :: struct(ck : Checker, rep : Report);
@@ -392,4 +462,4 @@ impl(
   /// How many judgements the last `judge` took: the same on every machine.
   steps : (fn(self : &Self, ensures(r == self.ck._steps)) -> (r : u64))(self.ck._steps)
 );
-export(name_text, Report, Session, check_export);
+export(name_text, Report, Session, Stream, check_export);

@@ -160,7 +160,7 @@ Needed before the nightly job can pass:
 
 | | Change | Gain |
 | --- | --- | --- |
-| 1 | Read the export as a stream ([issue](../../issues/2026-12-30-yo-kernel-check-holds-the-whole-export-in-memory.md)) | *Estimate:* 6.7 GB less memory. It also saves 5% of the instructions (M, `Init`) |
+| 1 | Read the export as a stream ([issue](../../issues/fixed/2026-12-30-yo-kernel-check-holds-the-whole-export-in-memory.md)) | *Estimate:* 6.7 GB less memory. **Done in v0.2.98** (M): `Lean` 2.15 GB → 1.21 GB, `Init` 0.83 GB → 0.43 GB, and 4 to 5% fewer instructions |
 | 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/fixed/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refused every export of core. **Done in v0.2.98** |
 
 After that, by gain. Each measured row is an experiment on a copy of the kernel, with every declaration still
