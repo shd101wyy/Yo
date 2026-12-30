@@ -1006,15 +1006,15 @@ _named_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
 /// What a member of a trait gives out of its `Self` as what has an origin that the
 /// trait's arguments name: `give` of `S <: Give(Option(&(str, q)))`, called in a body
 /// that declares `q`. `sig` is the trait's own signature of the member, whose `Self` is
-/// a variable, and `own` the origins that the member declares itself, each of which is
-/// another one at every call. The signature that an impl writes says it of its own type.
-_named_gives :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, own : &SharedList(String), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+/// a variable. An origin that the member declares itself is another one at every call. The signature that an impl writes says it of its own type.
+_named_gives :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  (own, generic_) := match(sig, Rc(.Func({ meta })) => (match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), Rc.clone(meta.*.*.forall_labels)), _ => (no_labels(), no_labels()));
   names := match(names_in(&mut d.walk, &types_given_by(sig)), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
   for(
     &names,
     n => match(
       _label_at(&c.declared, n),
-      .Some(k) => if(_label_at(own, n).is_none(), for(&c.variables, v => if(v.*.slot.name == "Self", _one_into(d, v.*.is_, c.declared_vars(k), c.stmt)))),
+      .Some(k) => if(_label_at(&own, n).is_none() && _label_at(&generic_, n).is_none(), for(&c.variables, v => if(v.*.slot.name == "Self", _one_into(d, v.*.is_, c.declared_vars(k), c.stmt)))),
       .None => ()
     )
   );
@@ -1170,7 +1170,7 @@ _call_by :: (
   _cell_stores(d, &c, &params);
   try(_bound_stores(d, &c, sig));
   try(_named_stores(d, &c, sig));
-  if(of_trait.is_some(), try(_named_gives(d, &c, sig, &own)));
+  if(of_trait.is_some(), try(_named_gives(d, &c, sig)));
   try(_impl_ties(d, &c, sig, &of_trait));
   match(
     into,
