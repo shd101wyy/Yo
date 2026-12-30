@@ -3209,8 +3209,18 @@ parse :: (
     input_string : &String,
     module_path : &String
   ) -> Result(ArrayList(AstExpr), AnyError)
+)(parse_from_row(input_string, module_path, usize(0)));
+/// `parse`, with `first_row` for the row of the text's first line
+/// (`rows_of_next_parse`, utils.yo).
+parse_from_row :: (
+  fn(
+    input_string : &String,
+    module_path : &String,
+    first_row : usize,
+    ensures(match(&r, .Ok(exprs) => match(exprs.last(), .Some(e) => (usize(ast_expr_token(e).*.row) >= first_row), .None => true), .Err(_) => true))
+  ) -> (r : Result(ArrayList(AstExpr), AnyError))
 )({
-  p := try(Parser.new(input_string, module_path));
+  p := try(Parser.new_span(Rc.new(input_string.clone()), Rc.new(module_path.clone()), usize(0), input_string.len(), first_row, usize(0), usize(0)));
   // Desugar `if(...)` calls to `cond(...)` on the fresh parse — every
   // consumer of `parse` (module loads, compile entries, the test runner)
   // gets a macro-head-free tree. The formatter only runs `parse` as a
@@ -3297,7 +3307,7 @@ _generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExp
     }
   )
 });
-export(ParseResult, FnArgsResult, Parser, parse);
+export(ParseResult, FnArgsResult, Parser, parse, parse_from_row);
 export(extract_source_line, make_parse_error, make_parse_error_raw, _TemplateScan, _template_scan);
 /// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
 /// as `auto-generated://` code: every drop the evaluator schedules is built
