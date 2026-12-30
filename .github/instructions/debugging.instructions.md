@@ -148,6 +148,8 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
 
+A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py --yo <binary> --std-path ./std --seed <n> --seconds 600`. It writes random `match` programs (or-patterns at any depth, guards, ranges, owned and lent values, values known at compile time), computes each answer itself and runs them through the tree printer, the YIR printer and LLVM with the address sanitizer. `--seed <seed> --programs 1` makes a failing program again.
+
 ### The LLVM backend: `YO_BACKEND`
 
 `YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
