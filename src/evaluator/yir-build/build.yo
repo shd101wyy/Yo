@@ -113,9 +113,9 @@ _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
     )
   )
 );
-/// Whether codegen prints functions from their lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or `YO_BACKEND`
-/// is, and to something other than `c`: a printer of lowered bodies is asked.
+/// Whether a knob asks for a printer of lowered bodies: `YO_EMIT_VIA` is set,
+/// and to something other than `tree`, or `YO_BACKEND` is, and to something
+/// other than `c`. Without a knob `yo compile` asks for it (`yir_emit_c`).
 _emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || debug_knob(`YO_BACKEND`).is_some())) -> (on : bool))(
   match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || match(debug_knob(`YO_BACKEND`), .Some(v) => (v != "c"), .None => false)
 );
@@ -162,7 +162,7 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
 /// Whether codegen prints functions from what is kept.
-(g_emits : bool) = _emit_via_yir();
+(mut(g_emits) : bool) = _emit_via_yir();
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -206,8 +206,20 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
 });
 /// Set the mode the process began with (`_level_at_start`).
 yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
-  g_level = _level_at_start();
+  g_level = if(g_emits, u8(2), _level_at_start());
 });
+/// Whether codegen prints functions from their lowered bodies.
+yir_emits :: (fn(ensures(on == g_emits)) -> (on : bool))(g_emits);
+/// The command writes C (`yo compile`), so every body is lowered and kept for
+/// the printer, unless `YO_EMIT_VIA=tree` asks for the tree emitter. A `check`
+/// lowers what the loans pass judges and no more.
+yir_emit_c :: (fn(ensures(g_emits || debug_knob(`YO_EMIT_VIA`).is_some())) -> unit)(
+  if(debug_knob(`YO_EMIT_VIA`).is_none(), {
+    g_emits = true;
+    g_keep = true;
+    g_level = u8(2);
+  })
+);
 /// The mode in force.
 yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : YirMode))(
   cond(
@@ -220,8 +232,8 @@ yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : Y
 /// body, and for a test that compares its dump with a golden. While bodies are
 /// kept a fault does not end the process: its line is kept too
 /// (`yir_take_faults`), and the body is counted "refused".
-yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
-  g_keep = keep;
+yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == (keep || g_emits))) -> unit)({
+  g_keep = (keep || g_emits);
 });
 /// What became of each body since the last call, one entry for each body
 /// (`same_body`): the evaluation that came last is the one codegen reads. The list
@@ -233,9 +245,15 @@ yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_k
   entries
 });
 /// The lowered bodies among the entries of `yir_take_kept`; the rest are
-/// dropped.
-yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() <= old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
+/// dropped. Copies where codegen prints from the entries: they stay.
+yir_take_bodies :: (fn(ensures((g_emits || (g_kept_n == usize(0))) && (bodies.len() <= old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   mut(bodies) := ArrayList(Body).new();
+  if(g_emits, {
+    g_kept.with(
+      &mut ({ bodies : &mut bodies }(kept) => for(kept, entry => match(entry, .Lowered(body, _) => bodies.push(body.clone()), .Not(..) => ())))
+    );
+    return(bodies);
+  });
   for(yir_take_kept(), entry => {
     match(entry, .Lowered(body, _) => bodies.push(body), .Not(..) => ());
   });
@@ -1939,5 +1957,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_emits, yir_emit_c, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);

@@ -1163,7 +1163,9 @@ Decided with the cut:
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
-**Step 4, the flip.** 4a: one PR makes `yir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
+**Step 4, the flip.** 4a: one PR makes the lowered form the default (gate G-b): `YO_EMIT_VIA=auto`, so that a
+function the printer leaves is written by the tree emitter and stops nobody's build, while CI runs `yir`. `yo compile`
+lowers every body for it (`yir_emit_c`); a `check` lowers what the loans pass judges, as before. 4b: one PR deletes what §8.1's L7 row lists
 and moves the shared leaf functions (gate G-c). Each is one commit, so each can be reverted as one.
 
 ### 14.5 The gates that replace G
