@@ -1,21 +1,44 @@
-//! The large tables of a lowered body as a string of bytes.
+//! A lowered body as a string of bytes.
 //!
 //! Codegen prints a program after the whole of it is evaluated, so the lowered
 //! bodies of all its functions wait in memory at once, and they are what a compile
 //! that prints from them holds more than one that prints from the trees. A
-//! statement is 72 bytes in its table and 6 to 8 here. `pack` takes the tables out
-//! of a body and `unpack` puts back what they were.
+//! statement is 72 bytes in its table and 6 to 8 here. `pack` makes the short
+//! form of a body and `unpack` the body again.
 //!
 //! A number is written seven bits to a byte, lowest first. What has no short form
-//! goes whole into `Packed.stmts` or `Packed.consts`: a form nobody wrote
-//! here is held as large as it is, and never lost.
+//! goes whole into a list of its own: a form nobody wrote here is held as
+//! large as it is, and never lost.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
+{ FuncId } :: import("../func-id.yo");
 { Token } :: import("../token.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ fit, AggregateKind, Body, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, DropWhy, Local, LocalKind, Operand, OperandList, OwnKind, Packed, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
+{ empty_body, fit, AggregateKind, Body, BodyKey, BodyKind, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, Data, DataId, DataKind, DataList, DropWhy, FnRef, Local, LocalId, LocalKind, Operand, OperandList, OwnKind, Phase, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Signature, Static, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
+/// A body that waits for the printer (`for_printing`). `bytes` has everything
+/// that has a short form, in the order in which `pack` writes it; a type, a
+/// position or an id it names is in `types`, `tokens` or `ids`. The first
+/// `named` of `types` are those of the locals and the constants. `rare` holds
+/// the tables that few bodies have, when this one has any of them.
+Packed :: struct(
+  key : BodyKey,
+  name : String,
+  kind : BodyKind,
+  bytes : ArrayList(u8),
+  named : usize,
+  types : ArrayList(TypeValue),
+  tokens : ArrayList(Token),
+  ids : ArrayList(FuncId),
+  stmts : ArrayList(Stmt),
+  consts : ArrayList(Const),
+  fns : ArrayList(FnRef),
+  data : ArrayList(Data),
+  rare : Option(Box(Body))
+);
+derive(Packed, Clone);
 // The names whose place in a list is the number written.
+_PHASES :: [Phase.Built, Phase.Checked, Phase.Emit];
 _LOCALS :: [LocalKind.Param, LocalKind.Named, LocalKind.Temp, LocalKind.Hidden, LocalKind.Old, LocalKind.Captures, LocalKind.Result, LocalKind.Global, LocalKind.GlobalMut, LocalKind.Frame];
 _REGIONS :: [RegionKind.Body, RegionKind.Block, RegionKind.Arm, RegionKind.Loop];
 _OWNERS :: [OwnKind.Box, OwnKind.Rc, OwnKind.Arc];
@@ -90,6 +113,30 @@ _DIVERGE :: u8(21);
 // The first byte of a constant. `_WHOLE` is the next one of `Packed.consts`.
 _VALUE :: u8(1);
 _MADE :: u8(2);
+// The first byte of a callee. `_WHOLE` is the next one of `Packed.fns`.
+_NO_INSTANCE :: u8(1);
+_ITSELF :: u8(2);
+_INSTANCE :: u8(3);
+// The first byte of a known value. `_WHOLE` is the next one of `Packed.data`.
+_SCALAR :: u8(1);
+_BYTES :: u8(2);
+_PARTS :: u8(3);
+_VARIANT_PARTS :: u8(4);
+_FUNCTION :: u8(5);
+_ZEROED :: u8(6);
+/// How far back a type or a position is looked for: the way fits one byte.
+_BACK :: usize(127);
+/// How many entries before the end of `list` the last one that is `x` stands,
+/// 0 when none of the last `_BACK` is.
+_way_back :: (fn(generic(T : Type), list : &ArrayList(Rc(T)), x : &Rc(T), ensures(way <= list.len())) -> (way : usize))({
+  (mut(way) : usize) = usize(1);
+  while((way <= list.len()) && (way <= _BACK), way = (way + usize(1)), {
+    if(Rc.ptr_eq(list.index(list.len() - way), x), {
+      return(way);
+    });
+  });
+  usize(0)
+});
 impl(
   Packed,
   _byte : (fn(self : &mut Self, b : u8, ensures(self.bytes.len() == (old(self.bytes.len()) + usize(1)))) -> unit)(self.bytes.push(b)),
@@ -129,17 +176,17 @@ impl(
     self._num(text.len());
     self.bytes.extend_from_slice(text.as_bytes());
   }),
-  /// A type, or that it is the one before.
+  /// A type: how far back it stands in `types`, or 0 and it is the next one.
   _type : (fn(self : &mut Self, ty : &TypeValue, ensures(self.types.len() > usize(0))) -> unit)({
-    same := match(self.types.last(), .Some(before) => Rc.ptr_eq(before, ty), .None => false);
-    self._byte(if(same, u8(0), u8(1)));
-    if(!same, self.types.push(Rc.clone(ty)));
+    way := _way_back(&self.types, ty);
+    self._byte(u8(way));
+    if(way == usize(0), self.types.push(Rc.clone(ty)));
   }),
-  /// A position, or that it is the one before.
+  /// A position, as `_type`.
   _token : (fn(self : &mut Self, token : &Token, ensures(self.tokens.len() > usize(0))) -> unit)({
-    same := match(self.tokens.last(), .Some(before) => Rc.ptr_eq(before, token), .None => false);
-    self._byte(if(same, u8(0), u8(1)));
-    if(!same, self.tokens.push(Rc.clone(token)));
+    way := _way_back(&self.tokens, token);
+    self._byte(u8(way));
+    if(way == usize(0), self.tokens.push(Rc.clone(token)));
   }),
   _local : (fn(self : &mut Self, l : Local, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
     self._num((_code(&_LOCALS, l.kind) * usize(2)) + if(l.name.is_some(), usize(1), usize(0)));
@@ -182,6 +229,60 @@ impl(
     self._num((_opt(&c.value) * usize(2)) + if(c.text.is_empty(), usize(0), usize(1)));
     if(!c.text.is_empty(), self._text(&c.text));
   }),
+  _fn : (fn(self : &mut Self, f : FnRef, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    in_yo := match(&f.linkage, .Yo => true, _ => false);
+    short := (in_yo && (f.type_arg_count == u32(0)) && f.result_holds.is_none() && f.of_trait.is_none());
+    if(!short, {
+      self._byte(_WHOLE);
+      self.fns.push(f);
+      return(());
+    });
+    self._byte(match(&f.instance, .None => _NO_INSTANCE, .Some(id) => if(id.* == f.def, _ITSELF, _INSTANCE)));
+    self._text(&f.name);
+    self._type(&f.def_sig);
+    self._type(&f.sig);
+    match(&f.instance, .Some(id) => if(id.* != f.def, self.ids.push(id.clone())), .None => ());
+    self.ids.push(f.def.clone());
+  }),
+  _datum : (fn(self : &mut Self, d : Data, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    tag := match(
+      &d.kind,
+      .Scalar(_) => _SCALAR,
+      .Bytes(_) => _BYTES,
+      .Parts(.Struct, _) => _PARTS,
+      .Parts(.Variant(_), _) => _VARIANT_PARTS,
+      .Func(_) => _FUNCTION,
+      .Zeroed => _ZEROED,
+      _ => _WHOLE
+    );
+    self._byte(tag);
+    if(tag == _WHOLE, {
+      self.data.push(d);
+      return(());
+    });
+    self._type(&d.ty);
+    match(
+      &d.kind,
+      .Scalar(text) => self._text(text),
+      .Bytes(bytes) => self._text(bytes),
+      .Parts(kind, parts) => {
+        match(kind, .Variant(v) => self._num(usize(v.*)), _ => ());
+        self._num(usize(parts.first));
+        self._num(usize(parts.count));
+      },
+      .Func(f) => self._num(usize(f.*)),
+      _ => ()
+    );
+  }),
+  _signature : (fn(self : &mut Self, of : &Signature, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    self._num(of.params.len());
+    for(&of.params, l => self._num(usize(l.*)));
+    self._num(usize(of.result));
+    self._num(_opt(&of.captures));
+    self._flag(of.captures_owned);
+    self._flag(of.assumed);
+  }),
+  _flag : (fn(self : &mut Self, on : bool, ensures(self.bytes.len() == (old(self.bytes.len()) + usize(1)))) -> unit)(self._byte(if(on, u8(1), u8(0)))),
   _assign : (fn(self : &mut Self, dest : PlaceId, rv : &Rvalue, ensures(!written || (self.bytes.len() > old(self.bytes.len())))) -> (written : bool))({
     (tag : u8) = match(
       rv,
@@ -308,7 +409,8 @@ impl(
   )
 );
 /// Reads what `Packed`'s methods wrote, in the same order.
-_Reader :: struct(at : usize, types : usize, tokens : usize, stmts : usize, consts : usize);
+/// The rest of its fields count the entries of `Packed`'s lists that are read.
+_Reader :: struct(at : usize, types : usize, tokens : usize, ids : usize, stmts : usize, consts : usize, fns : usize, data : usize);
 impl(
   _Reader,
   _byte : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at == (old(self.at) + usize(1)))) -> (b : u8))({
@@ -349,13 +451,27 @@ impl(
     if(self._byte(p) == u8(0), Option(Operand).None, Option(Operand).Some(self._operand(p)))
   ),
   _type : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.types >= old(self.types))) -> (ty : TypeValue))({
-    self.types = (self.types + usize(self._byte(p)));
+    way := usize(self._byte(p));
+    if(way > usize(0), {
+      return(Rc.clone(p.types(self.types - way)));
+    });
+    self.types = (self.types + usize(1));
     Rc.clone(p.types(self.types - usize(1)))
   }),
   _token : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.tokens >= old(self.tokens))) -> (token : Token))({
-    self.tokens = (self.tokens + usize(self._byte(p)));
+    way := usize(self._byte(p));
+    if(way > usize(0), {
+      return(Rc.clone(p.tokens(self.tokens - way)));
+    });
+    self.tokens = (self.tokens + usize(1));
     Rc.clone(p.tokens(self.tokens - usize(1)))
   }),
+  _func_id : (fn(self : &mut Self, p : &Packed, requires(self.ids < p.ids.len()), ensures(self.ids == (old(self.ids) + usize(1)))) -> (id : FuncId))({
+    id := p.ids(self.ids).clone();
+    self.ids = (self.ids + usize(1));
+    id
+  }),
+  _flag : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at == (old(self.at) + usize(1)))) -> (on : bool))(self._byte(p) != u8(0)),
   _text : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > (old(self.at) + text.len()))) -> (text : String))({
     n := self._num(p);
     mut(text) := String.with_capacity(n);
@@ -399,6 +515,53 @@ impl(
     n := self._num(p);
     text := if((n % usize(2)) == usize(1), self._text(p), String.new());
     Const(kind : if(tag == _VALUE, ConstKind.Value, ConstKind.Made), node : node, ty : ty, text : text, value : _opt_back(n / usize(2)))
+  }),
+  _fn : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (f : FnRef))({
+    tag := self._byte(p);
+    if(tag == _WHOLE, {
+      f := p.fns(self.fns).clone();
+      self.fns = (self.fns + usize(1));
+      return(f);
+    });
+    name := self._text(p);
+    def_sig := self._type(p);
+    sig := self._type(p);
+    other := if(tag == _INSTANCE, Option(FuncId).Some(self._func_id(p)), Option(FuncId).None);
+    def := self._func_id(p);
+    instance := if(tag == _ITSELF, Option(FuncId).Some(def.clone()), other);
+    FnRef(name : name, def : def, def_sig : def_sig, sig : sig, first_type_arg : u32(0), type_arg_count : u32(0), instance : instance)
+  }),
+  _datum : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (d : Data))({
+    tag := self._byte(p);
+    if(tag == _WHOLE, {
+      d := p.data(self.data).clone();
+      self.data = (self.data + usize(1));
+      return(d);
+    });
+    ty := self._type(p);
+    kind := match(
+      tag,
+      _SCALAR => DataKind.Scalar(text : self._text(p)),
+      _BYTES => DataKind.Bytes(bytes : self._text(p)),
+      _FUNCTION => DataKind.Func(f : self._id(p)),
+      _ZEROED => DataKind.Zeroed,
+      // `_PARTS` and `_VARIANT_PARTS`
+      _ => {
+        built := if(tag == _PARTS, AggregateKind.Struct, AggregateKind.Variant(v : self._id(p)));
+        first := self._id(p);
+        DataKind.Parts(kind : built, parts : DataList(first : first, count : self._id(p)))
+      }
+    );
+    Data(ty : ty, kind : kind)
+  }),
+  _signature : (fn(self : &mut Self, p : &Packed, of : &mut Signature, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> unit)({
+    params := self._num(p);
+    of.params = ArrayList(LocalId).with_capacity(params);
+    for(usize(0) .. params, _ => of.params.push(self._id(p)));
+    of.result = self._id(p);
+    of.captures = _opt_back(self._num(p));
+    of.captures_owned = self._flag(p);
+    of.assumed = self._flag(p);
   }),
   /// What an `assign` whose first byte is `tag` computes.
   _rvalue : (fn(self : &mut Self, p : &Packed, tag : u8, requires((self.at < p.bytes.len()) && (tag >= _USE) && (tag <= _CAST)), ensures(self.at > old(self.at))) -> (rv : Rvalue))(
@@ -482,24 +645,53 @@ impl(
     )
   })
 );
-/// Move the locals, places, steps, constants, regions, targets, operands,
-/// statements and positions of `body` into `body.packed`. Whoever reads one of
-/// them calls `unpack` first. The types of the locals and the constants are the
-/// first `named` of `Packed.types`.
-pack :: (fn(body : &mut Body, requires(body.packed.is_none()), ensures(body.packed.is_some() && body.stmts.is_empty())) -> unit)({
+/// Whether `body` has a table that `pack` has no short form for.
+_has_rare :: (fn(body : &Body, ensures(rare || body.frame.is_none())) -> (rare : bool))(
+  !body.place_lists.is_empty() || !body.members.is_empty() || !body.rejections.is_empty() || !body.future_instances.is_empty() || !body.headers.is_empty() || !body.c_objects.is_empty() || !body.asms.is_empty() || !body.file_asms.is_empty() || body.frame.is_some()
+);
+/// The short form of `whole`, which `for_printing` has left with what a printer
+/// reads.
+pack :: (fn(whole : Body, requires(whole.provenance.is_empty() && whole.signature.clauses.is_empty()), ensures(p.named <= p.types.len())) -> (p : Packed))({
+  mut(body) := whole;
   mut(p) := Packed(
+    key : body.key.clone(),
+    name : body.name.clone(),
+    kind : body.kind,
     bytes : ArrayList(u8).with_capacity(body.stmts.len() * usize(12)),
     named : usize(0),
     types : ArrayList(TypeValue).new(),
     tokens : ArrayList(Token).new(),
+    ids : ArrayList(FuncId).new(),
     stmts : ArrayList(Stmt).new(),
-    consts : ArrayList(Const).new()
+    consts : ArrayList(Const).new(),
+    fns : ArrayList(FnRef).new(),
+    data : ArrayList(Data).new(),
+    rare : .None
   );
+  p._num(_code(&_PHASES, body.phase));
+  p._flag(body.closed);
+  p._flag(body.complete);
+  p._flag(body.externs_named);
+  p._flag(body.consts_valued);
+  p._signature(&body.signature);
   p._num(body.locals.len());
   for(replace(&mut body.locals, ArrayList(Local).new()), l => p._local(l));
   p._num(body.consts.len());
   for(replace(&mut body.consts, ArrayList(Const).new()), c => p._const(c));
   p.named = p.types.len();
+  p._num(body.fns.len());
+  for(replace(&mut body.fns, ArrayList(FnRef).new()), f => p._fn(f));
+  p._num(body.statics.len());
+  for(replace(&mut body.statics, ArrayList(Static).new()), held => {
+    p._text(&held.id);
+    p._type(&held.ty);
+    p._text(&held.text);
+    p._num(_opt(&held.value));
+  });
+  p._num(body.data.len());
+  for(replace(&mut body.data, ArrayList(Data).new()), d => p._datum(d));
+  p._num(body.data_items.len());
+  for(replace(&mut body.data_items, ArrayList(DataId).new()), d => p._num(usize(d)));
   p._num(body.places.len());
   for(replace(&mut body.places, ArrayList(Place).new()), place => {
     p._num(usize(place.local));
@@ -526,21 +718,50 @@ pack :: (fn(body : &mut Body, requires(body.packed.is_none()), ensures(body.pack
   _bytes := fit(&mut p.bytes);
   _types := fit(&mut p.types);
   _tokens := fit(&mut p.tokens);
+  _ids := fit(&mut p.ids);
   _stmts := fit(&mut p.stmts);
   _consts := fit(&mut p.consts);
-  body.packed = .Some(Box.new(p));
+  _fns := fit(&mut p.fns);
+  _data := fit(&mut p.data);
+  if(_has_rare(&body), {
+    p.rare = .Some(Box.new(body));
+  });
+  p
 });
-/// Put back what `pack` took out of `body`.
-unpack :: (fn(body : &mut Body, ensures(body.packed.is_none())) -> unit)({
-  held := match(body.packed.take(), .Some(held) => held, .None => return(()));
-  p := held.into_inner();
-  mut(r) := _Reader(at : usize(0), types : usize(0), tokens : usize(0), stmts : usize(0), consts : usize(0));
+/// The body `pack` made `packed` of.
+unpack :: (fn(packed : Packed, ensures(body.tokens.len() == body.stmts.len())) -> (body : Body))({
+  mut(p) := packed;
+  mut(body) := match(p.rare.take(), .Some(rest) => rest.into_inner(), .None => empty_body(p.key.clone(), p.name.clone(), p.kind));
+  mut(r) := _Reader(at : usize(0), types : usize(0), tokens : usize(0), ids : usize(0), stmts : usize(0), consts : usize(0), fns : usize(0), data : usize(0));
+  body.phase = _PHASES(r._num(&p));
+  body.closed = r._flag(&p);
+  body.complete = r._flag(&p);
+  body.externs_named = r._flag(&p);
+  body.consts_valued = r._flag(&p);
+  r._signature(&p, &mut body.signature);
   locals := r._num(&p);
   body.locals = ArrayList(Local).with_capacity(locals);
   for(usize(0) .. locals, _ => body.locals.push(r._local(&p)));
   consts := r._num(&p);
   body.consts = ArrayList(Const).with_capacity(consts);
   for(usize(0) .. consts, _ => body.consts.push(r._const(&p)));
+  fns := r._num(&p);
+  body.fns = ArrayList(FnRef).with_capacity(fns);
+  for(usize(0) .. fns, _ => body.fns.push(r._fn(&p)));
+  statics := r._num(&p);
+  body.statics = ArrayList(Static).with_capacity(statics);
+  for(usize(0) .. statics, _ => {
+    id := r._text(&p);
+    ty := r._type(&p);
+    text := r._text(&p);
+    body.statics.push(Static(id : id, ty : ty, text : text, value : _opt_back(r._num(&p))));
+  });
+  data := r._num(&p);
+  body.data = ArrayList(Data).with_capacity(data);
+  for(usize(0) .. data, _ => body.data.push(r._datum(&p)));
+  items := r._num(&p);
+  body.data_items = ArrayList(DataId).with_capacity(items);
+  for(usize(0) .. items, _ => body.data_items.push(r._id(&p)));
   places := r._num(&p);
   body.places = ArrayList(Place).with_capacity(places);
   for(usize(0) .. places, _ => {
@@ -572,5 +793,6 @@ unpack :: (fn(body : &mut Body, ensures(body.packed.is_none())) -> unit)({
   stmts := r._num(&p);
   body.stmts = ArrayList(Stmt).with_capacity(stmts);
   for(usize(0) .. stmts, _ => body.stmts.push(r._stmt(&p)));
+  body
 });
-export(pack, unpack);
+export(Packed, pack, unpack);

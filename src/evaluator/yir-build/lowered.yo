@@ -73,13 +73,14 @@
 { Token } :: import("../../token.yo");
 { is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
 { TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ is_function_type, is_source_location_type } :: import("../../types/guards.yo");
+{ is_function_type, is_source_location_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { BodyKind, CheckFail, CheckKind, ClauseId, Label, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt, StmtId } :: import("../../yir/body.yo");
 { operand_type, step_base } :: import("../../yir/place-type.yo");
 { ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
 { get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
+{ reference_to } :: import("./builtins.yo");
 { branch_bool, drops_before_exit_check, lower_scoped } :: import("./drops.yo");
 /// What a recorded lowering is, by the node as written and the node it
 /// became.
@@ -539,11 +540,19 @@ _check_fail :: (
   (mut(detail) : Option(Operand)) = .None;
   for(usize(1) .. says.len(), i => {
     said := try(lower_value(lx, &says(i)));
-    if(match(operand_type(&lx.b.body, said), .Ok(ty) => is_source_location_type(&step_base(&ty)), .Err(_) => false), {
+    held := operand_type(&lx.b.body, said).ok();
+    if(match(&held, .Some(ty) => is_source_location_type(&step_base(ty)), .None => false), {
       location = .Some(said);
-    }, {
-      detail = .Some(said);
+      continue;
     });
+    // `name.as_str()` in no slot is the place behind the reference it returns.
+    detail = .Some(
+      match(
+        said,
+        .Copy(place) => if(match(&held, .Some(ty) => is_unsized_str_type(&step_base(ty)), .None => false), try(reference_to(lx, &says(i), place)), said),
+        _ => said
+      )
+    );
   });
   .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause, &ast_expr_token(guard)), detail : detail, from : from))
 });

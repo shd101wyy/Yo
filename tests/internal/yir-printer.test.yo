@@ -597,18 +597,18 @@ _print :: (fn(body : &Body) -> Result(ArrayList(CLine), ArrayList(Unprinted)))({
   mut(names) := _Names(symbols : _symbols());
   print_body(dyn(&mut names), body, &_frame(body))
 });
-/// `body` is the same after a stay in the form it waits for the printer in, its
-/// positions too (`src/yir/pack.yo`).
+/// What a printer reads of `body` is the same after a stay in the form it waits
+/// for the printer in, its positions too (`src/yir/pack.yo`).
 _waits_whole :: (fn(body : &Body) -> unit)({
   mut(kept) := body.clone();
   for_printing(&mut kept);
-  pack(&mut kept);
-  assert(kept.stmts.is_empty() && kept.locals.is_empty(), "the tables are in the short form");
-  unpack(&mut kept);
-  assert(kept.tokens.len() == body.stmts.len(), "each statement has its position again");
-  for(body.stmts.indices(), i => assert(Rc.ptr_eq(&stmt_token(&kept, u32(i)), &body.provenance(i).token), "a position is another one"));
+  mut(back) := unpack(pack(kept.clone()));
+  assert(back.tokens.len() == body.stmts.len(), "each statement has its position again");
+  for(body.stmts.indices(), i => assert(Rc.ptr_eq(&stmt_token(&back, u32(i)), &body.provenance(i).token), "a position is another one"));
+  // The dump reads the provenance.
   kept.provenance = body.provenance.clone();
-  assert(dump_body(&kept) == dump_body(body), `${body.name} comes back changed`);
+  back.provenance = body.provenance.clone();
+  assert(dump_body(&back) == dump_body(&kept), `${body.name} comes back changed`);
 });
 /// The definition of `body`, each line with the row of its statement.
 _definition :: (fn(body : &Body) -> String)({

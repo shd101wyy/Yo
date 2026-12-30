@@ -1052,10 +1052,6 @@ derive(FrameState, Clone);
 /// a loop that suspends. The frame has them too.
 Frame :: struct(locals : ArrayList(LocalId), states : ArrayList(FrameState), param_ends : bool, kept : ArrayList(PlaceId));
 derive(Frame, Clone);
-/// The large tables of a body that waits for the printer, as `pack.yo` writes
-/// them. The first `named` of `types` are those of the locals and the constants.
-Packed :: struct(bytes : ArrayList(u8), named : usize, types : ArrayList(TypeValue), tokens : ArrayList(Token), stmts : ArrayList(Stmt), consts : ArrayList(Const));
-derive(Packed, Clone);
 /// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
 /// `closed`: no local's type names an open type variable. `complete`: no
 /// `opaque` rvalue is left. `future_instances` holds the ids of the type
@@ -1126,10 +1122,7 @@ Body :: struct(
   (frame : Option(Frame)) ?= .None,
   /// The position of each statement, in a body that is kept for a printer
   /// alone (`for_printing`): it has no `provenance`.
-  tokens : ArrayList(Token),
-  /// Where the large tables are while the body waits for the printer
-  /// (`pack.yo`): they are empty then.
-  packed : Option(Box(Packed))
+  tokens : ArrayList(Token)
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -1147,14 +1140,34 @@ derive(Body, Clone);
 stmt_token :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!body.tokens.is_empty() || Rc.ptr_eq(&token, &body.provenance.index(usize(s)).token))) -> (token : Token))(
   if(body.tokens.is_empty(), Rc.clone(body.provenance.index(usize(s)).token), Rc.clone(body.tokens.index(usize(s))))
 );
-/// Leave `body` with what a printer reads: of the provenance the positions.
-/// Codegen holds the bodies of the whole program at once, and a provenance row
-/// is six times a position.
+/// Leave `body` with what a printer reads. Of the provenance that is the
+/// positions; the clauses, the origins and what is known between them, the
+/// loops, the type arguments and the texts of the statics are for the readers
+/// that judge or show a body. Codegen holds the bodies of the whole program at
+/// once.
 for_printing :: (fn(body : &mut Body, ensures((body.provenance.len() == usize(0)) && (body.tokens.len() == old(body.provenance.len())))) -> unit)({
   mut(tokens) := ArrayList(Token).with_capacity(body.provenance.len());
   for(&body.provenance, p => tokens.push(Rc.clone(p.token)));
   body.tokens = tokens;
   body.provenance = ArrayList(Provenance).new();
+  body.signature.origins = ArrayList(NamedOrigin).new();
+  body.signature.known = ArrayList(Known).new();
+  body.signature.clauses = ArrayList(Clause).new();
+  body.signature.clauses_recorded = false;
+  body.positions = ArrayList(PositionRow).new();
+  body.loops = ArrayList(LoopRow).new();
+  body.slot_literals = ArrayList(LocalId).new();
+  body.type_args = ArrayList(TypeArg).new();
+  for(body.fns.indices(), i => {
+    row := body.fns.index_mut(i);
+    row.first_type_arg = u32(0);
+    row.type_arg_count = u32(0);
+    row.result_holds = .None;
+    row.of_trait = .None;
+  });
+  for(body.statics.indices(), i => {
+    body.statics.index_mut(i).text = String.new();
+  });
 });
 /// The row of `Body.asms` of the `asm` statement whose template constant is
 /// `template`: its index, `.None` when the body has none for it.
@@ -1519,23 +1532,9 @@ _place_key :: (fn(local : LocalId, steps : &ArrayList(Step), ensures(key.len() >
   });
   key
 });
-impl(
-  BodyBuilder,
-  /// Start the body `name` with key `key`: region `r0` (the body) is open
-  /// and local `_0` is the result, of type `result_ty`, declared at
-  /// `result_decl`.
-  new : (
-    fn(
-      key : BodyKey,
-      name : String,
-      kind : BodyKind,
-      result_ty : &TypeValue,
-      result_decl : &Token,
-      ensures((b.body.locals.len() == usize(1)) && (b.body.regions.len() == usize(1)) && (b.open.len() == usize(1)) && (b.body.signature.result == u32(0)))
-    ) -> (b : Self)
-  )({
-    mut(b) := Self(
-      body : Body(
+/// A body with no table filled.
+empty_body :: (fn(key : BodyKey, name : String, kind : BodyKind, ensures(body.stmts.is_empty() && body.locals.is_empty())) -> (body : Body))(
+Body(
         key : key,
         name : name,
         kind : kind,
@@ -1570,7 +1569,6 @@ impl(
         rejections : ArrayList(Rejection).new(),
         future_instances : ArrayList(String).new(),
         tokens : ArrayList(Token).new(),
-        packed : .None,
         loops : ArrayList(LoopRow).new(),
         headers : ArrayList(String).new(),
         c_objects : ArrayList(CObject).new(),
@@ -1579,7 +1577,25 @@ impl(
         slot_literals : ArrayList(LocalId).new(),
         data : ArrayList(Data).new(),
         data_items : ArrayList(DataId).new()
-      ),
+      )
+);
+impl(
+  BodyBuilder,
+  /// Start the body `name` with key `key`: region `r0` (the body) is open
+  /// and local `_0` is the result, of type `result_ty`, declared at
+  /// `result_decl`.
+  new : (
+    fn(
+      key : BodyKey,
+      name : String,
+      kind : BodyKind,
+      result_ty : &TypeValue,
+      result_decl : &Token,
+      ensures((b.body.locals.len() == usize(1)) && (b.body.regions.len() == usize(1)) && (b.open.len() == usize(1)) && (b.body.signature.result == u32(0)))
+    ) -> (b : Self)
+  )({
+    mut(b) := Self(
+      body : empty_body(key, name, kind),
       open : ArrayList(RegionId).new(),
       interned : HashMap(String, PlaceId).new(),
       labels : ArrayList(StmtId).new()
@@ -2393,7 +2409,7 @@ export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, Asm
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(FrameState, Frame);
-export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Packed, fit, Body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
+export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, fit, Body, empty_body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);

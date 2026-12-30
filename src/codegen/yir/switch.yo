@@ -403,15 +403,10 @@ types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_
         entry => match(
           entry,
           .Lowered(body, _) => {
-            match(
-              &body.*.*.packed,
-              .Some(p) => for(usize(0) .. p.*.*.named, i => if(wanted(&p.*.*.types(i)), found.push(Rc.clone(p.*.*.types(i))))),
-              .None => {
-                for(&body.*.*.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
-                for(&body.*.*.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
-              }
-            );
+            for(&body.*.*.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
+            for(&body.*.*.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
           },
+          .Packed(p, _) => for(usize(0) .. p.*.*.named, i => if(wanted(&p.*.*.types(i)), found.push(Rc.clone(p.*.*.types(i))))),
           .Not(..) => ()
         )
       )
@@ -433,7 +428,7 @@ _own_entry :: (fn(found : &ArrayList(Kept), func_id : &FuncId, ensures(match(at,
     key := kept_key(entry);
     if(match(&key.function, .Some(id) => (id.* == func_id.*), .None => false), {
       own.push(i);
-      kind := match(entry, .Lowered(body, _) => body.*.*.kind, .Not(_, _, kept, _) => kept.*);
+      kind := match(entry, .Lowered(body, _) => body.*.*.kind, .Packed(body, _) => body.*.*.kind, .Not(_, _, kept, _) => kept.*);
       if((kind != BodyKind.Async) && (kind != BodyKind.Generator) && (kind != BodyKind.Coroutine), {
         functions.push(i);
       });
@@ -468,16 +463,13 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
       _none := bodies.by_root.insert(under, found);
     });
   });
+  if(match(&mine, .Lowered(_, leaks) => leaks.*, .Packed(_, leaks) => leaks.*, .Not(..) => false), {
+    return(.Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))));
+  });
   match(
     mine,
-    .Lowered(boxed, leaks) => {
-      if(leaks, {
-        return(.Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))));
-      });
-      mut(body) := boxed.into_inner();
-      unpack(&mut body);
-      .Ok(body)
-    },
+    .Lowered(body, _) => .Ok(body.into_inner()),
+    .Packed(body, _) => .Ok(unpack(body.into_inner())),
     .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine), Why.Suspend, Why.Unlowered), why))
   )
 });
