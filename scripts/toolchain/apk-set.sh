@@ -2,7 +2,7 @@
 # Checks that this Alpine container has exactly the packages that toolchain.lock pins for a build, by content: every
 # installed package counts, those that came with the image or as a dependency too. It installs and changes nothing.
 #
-#   sh scripts/toolchain/apk-set.sh <build>     yo-cc or sysroots, after its `apk add`
+#   sh scripts/toolchain/apk-set.sh <build>     yo-cc, after its `apk add`
 #
 # The set is one line for each package: its name, its version and the checksum apk recorded for it. toolchain.lock holds
 # the SHA-256 of the sorted lines (`apk-set <build> <architecture> <SHA-256>`). When it differs, the lines are printed:

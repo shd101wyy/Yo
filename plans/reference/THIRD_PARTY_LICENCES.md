@@ -37,7 +37,7 @@ readings of licence texts, not legal advice.
 
 | Piece | Where | Origin | Licence | State |
 | --- | --- | --- | --- | --- |
-| Security patches of musl | `scripts/toolchain/musl/` | musl's git | MIT | met: the authors are in the patches, the text in notices §1 |
+| Security patches of musl | `scripts/toolchain/musl/` | musl's git | MIT | met: `origins` there names the commit and the author of each, the text is in notices §1 |
 | Exports for the kernel's tests | `tests/cli-cases/kernel-check-*` | written for the tests; some state declarations of Lean's core | Apache-2.0 for those | met: notices §6 |
 | Rust twins of the borrow tests | `tests/origins/rust/` | written for the tests | ours | met |
 | Coding guidelines | `AGENTS.md`, last section | andrej-karpathy-skills | "MIT" in its README, with no licence file | unclear: credited by link, [issue](../../issues/2026-12-30-the-guidelines-in-agents-md-do-not-name-their-licence.md) |

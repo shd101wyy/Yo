@@ -118,7 +118,8 @@ The 2026-12-16 backlog audit moved three finished plans to `reference/`
 `REMOVE_MACROS`, its RM-5) and `AGENT_ONLY_A1_RESULTS` (stage A1's results).
 
 `ERROR_ENUM_EVAL` (2026-12-28) is the result of COMPOSABLE_EFFECTS' eval of how
-models combine failures.
+models combine failures. `PROVED_ARM_PILOT` (2026-12-31) is the result of
+PROVED_BY_DEFAULT's pilot (PD6): whether a model can write what the prover accepts.
 
 `AGENT_LOOP_NEXT` was folded into `BEND_LAWS_AND_AGENT_LOOP_LESSONS`, and the
 backlog copy of `ASYNC_ITERATION_STREAM` was deleted in favour of the

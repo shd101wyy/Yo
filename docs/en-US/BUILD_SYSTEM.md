@@ -1444,7 +1444,6 @@ yo doc --format json        # Machine-readable JSON
 # Other options
 yo doc -o docs/api          # Custom output directory
 yo doc --title "My Library" # Site title
-yo doc --document-private   # Include non-exported items
 yo doc --version v1.0.0     # Set version (auto-detects from git if omitted)
 yo doc --allow-token-only   # Accept token-only docs for modules the
                             # evaluator cannot load
@@ -1518,8 +1517,6 @@ DocConfig :: struct(
   // Output directory
   (format : DocFormat) ?= DocFormat.Html,
   // Output format
-  (include_private : bool) ?= false,
-  // Document non-exported items
   (title : comptime_str) ?= "",
   // Custom site title
   (version : comptime_str) ?= "",
@@ -1567,7 +1564,6 @@ Options:
   --version <v>          Release version (auto-detects from git if omitted)
   --logo <path>          Image shown in the sidebar header
   --favicon <path>       Site icon
-  --document-private     Include non-exported declarations
   --allow-token-only     Document modules the evaluator cannot load from
                          their tokens only
   --std-path <dir>       Override the std library directory

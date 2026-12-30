@@ -127,6 +127,17 @@ _ffi_field_checker :: (
     }
   )
 });
+/// The functions of headers that the program declares and uses: the C name of
+/// each, and the parameter list and the body of a C function that calls it.
+header_calls :: (fn(context : &mut CodeGenContext, ensures(calls.is_empty() || !context.ffi_checks.is_empty())) -> (calls : ArrayList(Tuple(String, String))))({
+  checks := context.ffi_checks.clone();
+  mut(calls) := ArrayList(Tuple(String, String)).new();
+  for(&checks, check => {
+    is_call := match(&check.form, .Field(_) => false, .Global => false, _ => is_function_type(&check.ty));
+    if(is_call, calls.push((check.c_name.clone(), _ffi_function_checker(check, context))));
+  });
+  calls
+});
 /// The E0638 the driver reports when the C compiler refuses `check`.
 _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (refusal : Diagnostic))({
   headline := match(
@@ -196,4 +207,4 @@ emit_ffi_header_checkers :: (
 /// in it.
 _FFI_CHECK_PRAGMAS ::
   "/// Header checkers\n#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wconversion\"\n#pragma GCC diagnostic error \"-Wsign-conversion\"\n#pragma GCC diagnostic error \"-Wfloat-conversion\"\n#pragma GCC diagnostic error \"-Woverflow\"\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic error \"-Wincompatible-pointer-types\"\n#if defined(__clang__)\n#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types-discards-qualifiers\"\n#else\n#pragma GCC diagnostic ignored \"-Wdiscarded-qualifiers\"\n#endif\n#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n#pragma GCC diagnostic ignored \"-Wdeprecated-declarations\"\n#pragma GCC diagnostic ignored \"-Wunused-result\"\n#pragma GCC diagnostic ignored \"-Wformat-security\"\n#pragma GCC diagnostic ignored \"-Wformat-nonliteral\"\n";
-export(emit_ffi_header_checkers);
+export(emit_ffi_header_checkers, header_calls);

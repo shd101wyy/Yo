@@ -5,9 +5,10 @@
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
-{ Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
+{ Mark, Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
-{ Flags } :: import("../../src/kernel/env.yo");
+{ Const, Flags, C_AXIOM, C_DEF, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
+{ NONE } :: import("../../src/kernel/tables.yo");
 { Checker } :: import("../../src/kernel/check.yo");
 { BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
 { Outcome, judge_block } :: import("../../src/kernel/nested.yo");
@@ -313,4 +314,117 @@ test("a refused block leaves nothing behind", {
   _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> (-> B Nat) B)", "arrow");
   _yes(&mut k, "", usize(0), "B : Type !l\n| B.mk : B");
   ck(k.env.consts.len() == (before + usize(3)), "the type, the constructor and the recursor");
+});
+// ── What is known from another judgement ───────────────────────────────────
+//
+// With `keep` the tables of the checker outlive a judgement. Each judgement below has the
+// answer that empty tables give, and it must be the answer after any other one, both when
+// the terms of that one stay and when they are released and their ids are used again.
+/// A constant that is no inductive one: `value` is "" for an axiom.
+_const :: (fn(k : &mut Checker, params : &str, name : &str, ty : &str, value : &str) -> unit)({
+  mut(ps) := ArrayList(u32).new();
+  for(params.split(" "), p => {
+    if(!p.is_empty(), {
+      n := dotted(&mut k.st, p);
+      ps.push(n);
+    });
+  });
+  us := k.st.list(&ps);
+  t := read_term(k, ty);
+  v := if(value.is_empty(), NONE, read_term(k, value));
+  n := dotted(&mut k.st, name);
+  k.start(us);
+  ck(k.universe(t).is_ok(), String.from(name));
+  ck((v == NONE) || match(k.has_type(v, t), .Ok(b) => b, .Err(_) => false), String.from(name));
+  k.env.add(Const(kind : if(v == NONE, C_AXIOM, C_DEF), name : n, params : us, ty : t, value : v, hint : if(v == NONE, HINT_OPAQUE, u32(1)), data : NONE));
+});
+/// `A B : Type` with values, and a relation on `A` of which only `R x x` is known. `Uses`
+/// asks for a proof in the middle of a term. `Any` and `any` have a universe parameter.
+_related :: (fn() -> Checker)({
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "Unit : Type !pel\n| Unit.mk : Unit");
+  _yes(&mut k, "", usize(0), "Two : Type !l\n| Two.a : Two\n| Two.b : Two");
+  _const(&mut k, "", "A", "Type", "");
+  _const(&mut k, "", "B", "Type", "");
+  _const(&mut k, "", "AA", "Type", "A");
+  _const(&mut k, "", "a", "A", "");
+  _const(&mut k, "", "b", "A", "");
+  _const(&mut k, "", "c", "B", "");
+  _const(&mut k, "", "R", "(-> A (-> A Prop))", "");
+  _const(&mut k, "", "same", "(all x A (R x x))", "");
+  _const(&mut k, "", "S", "(-> A (-> B Prop))", "");
+  _const(&mut k, "", "Uses", "(all x A (all y A (-> (R x y) Prop)))", "");
+  _const(&mut k, "", "PP", "(-> Prop Prop)", "");
+  _const(&mut k, "", "pp", "(all f Prop (PP f))", "");
+  _const(&mut k, "", "every", "(all x A (PP (all y A (R y y))))", "");
+  _const(&mut k, "", "P1", "(-> (-> A Prop) Prop)", "");
+  _const(&mut k, "", "p1", "(all f (-> A Prop) (P1 f))", "");
+  _const(&mut k, "", "P2", "(-> (-> A (-> A Prop)) Prop)", "");
+  _const(&mut k, "", "p2", "(all f (-> A (-> A Prop)) (P2 f))", "");
+  _const(&mut k, "", "P3", "(-> (-> A (-> B Prop)) Prop)", "");
+  _const(&mut k, "", "p3", "(all f (-> A (-> B Prop)) (P3 f))", "");
+  _const(&mut k, "u", "T", "Sort{u}", "");
+  _const(&mut k, "u", "Any", "(-> Sort{u} Prop)", "");
+  _const(&mut k, "u", "any", "(all x Sort{u} (Any{u} x))", "");
+  _const(&mut k, "u", "id", "(all t Sort{u} (-> t t))", "(fun t Sort{u} (fun x t x))");
+  _const(&mut k, "", "swap", "(-> Two Two)", "(fun t Two (Two.rec{1} (fun x Two Two) Two.b Two.a t))");
+  _const(&mut k, "", "next", "(-> Nat Nat)", "(fun n Nat (Nat.succ n))");
+  k.start(EMPTY);
+  k
+});
+/// A line for each: whether it holds, universe parameters, a proposition, its proof.
+_CLAIMS :: "yes||(R a a)|(same a)\nyes||(R b b)|(same b)\nno||(R a a)|((fun h (R b b) (same a)) (same a))\nno||(R a a)|((fun x B (fun y A (same a))) a a)\nyes||(R a a)|((fun x B (fun y A (same a))) c a)\nno||(R a b)|(same a)\nno||(R a c)|(same a)\nyes||(all x A (R x x))|(fun x A (same x))\nno||(all x A (all y A (R x y)))|(fun x A (fun y A (same x)))\nno||(all x A (all y A (R x y)))|(fun x A (fun y A (same y)))\nno||(all x A (all y A (R x y)))|(fun x A same)\nyes||(all x A (all y A (R y y)))|(fun x A same)\nyes||(all x A (all y A (-> (R x y) (R x y))))|(fun x A (fun y A (fun h (R x y) h)))\nno||(all x A (all y A (-> (R x y) (R y x))))|(fun x A (fun y A (fun h (R x y) h)))\nno||(P2 (fun x A (fun y A (Uses x y (same x)))))|(p2 (fun x A (fun y A (Uses x y (same x)))))\nno||(PP (all x A (all y A (Uses x y (same x)))))|(pp (all x A (all y A (Uses x y (same x)))))\nno||(P1 (fun x A (P1 (fun y A (Uses x y (same x))))))|(p1 (fun x A (P1 (fun y A (Uses x y (same x))))))\nno||(PP (all x A (PP (all y A (Uses x y (same x))))))|(pp (all x A (PP (all y A (Uses x y (same x))))))\nyes||(P2 (fun x A (fun y A (Uses x x (same x)))))|(p2 (fun x A (fun y A (Uses x x (same x)))))\nyes||(PP (all x A (all y A (Uses x x (same x)))))|(pp (all x A (all y A (Uses x x (same x)))))\nyes||(P1 (fun x A (P1 (fun y A (Uses x x (same x))))))|(p1 (fun x A (P1 (fun y A (Uses x x (same x))))))\nyes||(PP (all x A (PP (all y A (Uses x x (same x))))))|(pp (all x A (PP (all y A (Uses x x (same x))))))\nno||(all x A (PP (all y A (R x y))))|every\nyes||(all x A (PP (all y A (R y y))))|every\nno||(all x A (PP (all y A (R x y))))|(fun x A (pp (all y A (R y y))))\nyes||(P3 (fun x A (fun y B (S x y))))|(p3 (fun x A (fun y B (S x y))))\nyes||(PP (all x A (all y B (S x y))))|(pp (all x A (all y B (S x y))))\nyes||(-> A A)|(fun x A a)\nno||(-> A A)|(fun x B a)\nyes||(-> A A)|(fun x AA x)\nno||(-> A A)|(fun x B x)\nno||(-> A A)|(fun x A c)\nyes|v|(Any{v} T{v})|(any{v} T{v})\nno||(Any{v} T{v})|(any{v} T{v})\nno|u|(Any{v} T{v})|(any{v} T{v})\nyes|u v|(Any{v} T{v})|(any{v} T{v})\nyes|u|(Any{u} T{u})|(any{u} T{u})\nyes|u|(Any{u} T{u})|(id{0} (Any{u} T{u}) (any{u} T{u}))\nno|v|(Any{u} T{u})|(id{0} (Any{u} T{u}) (any{u} T{u}))\nyes||(R a a)|(id{0} (R a a) (same a))\nyes||(R (id{1} A a) a)|(same a)\nno||(R (id{1} A b) a)|(same a)\nyes||(Eq{1} Two (swap Two.a) Two.b)|(Eq.refl{1} Two Two.b)\nno||(Eq{1} Two (swap Two.a) Two.a)|(Eq.refl{1} Two Two.a)\nyes||(Eq{1} Two (swap (swap Two.a)) Two.a)|(Eq.refl{1} Two Two.a)\nyes||(Eq{1} Nat (next Nat.zero) (Nat.succ Nat.zero))|(Eq.refl{1} Nat (Nat.succ Nat.zero))\nno||(Eq{1} Nat (next Nat.zero) Nat.zero)|(Eq.refl{1} Nat Nat.zero)\nyes||(all h (Eq{1} Nat Nat.zero Nat.zero) (Eq{1} Nat (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero Nat.zero h) Nat.zero))|(fun h (Eq{1} Nat Nat.zero Nat.zero) (Eq.refl{1} Nat Nat.zero))\nno||(all b Nat (all h (Eq{1} Nat Nat.zero b) (Eq{1} Nat (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero b h) Nat.zero)))|(fun b Nat (fun h (Eq{1} Nat Nat.zero b) (Eq.refl{1} Nat Nat.zero)))\nyes||(all x Unit (all y Unit (Eq{1} Unit x y)))|(fun x Unit (fun y Unit (Eq.refl{1} Unit x)))\nno||(all x Two (all y Two (Eq{1} Two x y)))|(fun x Two (fun y Two (Eq.refl{1} Two x)))\nyes||(all x (-> Nat Unit) (all y (-> Nat Unit) (Eq{1} (-> Nat Unit) x y)))|(fun x (-> Nat Unit) (fun y (-> Nat Unit) (Eq.refl{1} (-> Nat Unit) x)))\nno||(all x (-> Nat Two) (all y (-> Nat Two) (Eq{1} (-> Nat Two) x y)))|(fun x (-> Nat Two) (fun y (-> Nat Two) (Eq.refl{1} (-> Nat Two) x)))\nno||(all x A (all y A (Eq{1} A x y)))|(fun x A (fun y A (Eq.refl{1} A x)))\nyes||(all p Prop (all x p (all y p (Eq{0} p x y))))|(fun p Prop (fun x p (fun y p (Eq.refl{0} p x))))\nno||(all p Type (all x p (all y p (Eq{1} p x y))))|(fun p Type (fun x p (fun y p (Eq.refl{1} p x))))";
+_Claim :: struct(text : String, holds : bool, params : u32, prop : String, proof : String);
+_claims :: (fn(k : &mut Checker) -> ArrayList(_Claim))({
+  mut(out) := ArrayList(_Claim).new();
+  for(_CLAIMS.split("\n"), line => {
+    mut(parts) := ArrayList(String).new();
+    for(line.split("|"), p => parts.push(String.from(p)));
+    mut(ps) := ArrayList(u32).new();
+    for(parts(usize(1)).as_str().split(" "), p => {
+      if(!p.is_empty(), {
+        n := dotted(&mut k.st, p);
+        ps.push(n);
+      });
+    });
+    us := k.st.list(&ps);
+    out.push(_Claim(text : String.from(line), holds : (parts(usize(0)) == "yes"), params : us, prop : parts(usize(2)).clone(), proof : parts(usize(3)).clone()));
+  });
+  out
+});
+/// Whether the kernel accepts `c`.
+_accepts :: (fn(k : &mut Checker, c : &_Claim) -> bool)({
+  prop := read_term(k, c.prop.as_str());
+  proof := read_term(k, c.proof.as_str());
+  k.start(c.params);
+  match(k.universe(prop), .Ok(_) => match(k.has_type(proof, prop), .Ok(b) => b, .Err(_) => false), .Err(_) => false)
+});
+test("each claim has its answer when nothing is known", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  for(&claims, c => ck(_accepts(&mut k, c) == c.holds, c.text.clone()));
+});
+test("each claim has its answer after each other one", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  base := k.st.mark();
+  k.keep = true;
+  for(&claims, first => {
+    for(&claims, c => {
+      for([false, true], released => {
+        k.forget(base);
+        _accepts(&mut k, first);
+        if(released, k.forget(base));
+        ck(_accepts(&mut k, c) == c.holds, `${c.text} after ${first.text}, released: ${released}`);
+      });
+    });
+  });
+});
+test("each claim has its answer after all the others", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  k.keep = true;
+  for([false, true], _ => {
+    for(&claims, c => ck(_accepts(&mut k, c) == c.holds, c.text.clone()));
+  });
 });
