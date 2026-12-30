@@ -2,7 +2,8 @@
 """Generated programs whose proved checks run (PROOF_KERNEL section 11.6, net N4).
 
 Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
-options, loops, calls of the earlier ones) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
+options, loops, calls of the earlier ones, places written by an address
+that a destructor, a callee, a struct, a cell or a closure kept) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
 compiled with `--report`, and each function is run on many inputs, most of them values at the ends of a type. A claim that
 is not proved may fail; the run goes on with the next input. A check that is proved and fails is a fault of the
 prover, and the script ends with 1 and names the program.
@@ -18,8 +19,29 @@ HEAD = '''{ args } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
 Rec :: struct(f : i32, g : u8);
 derive(Rec, Copy, Clone);
+(mut(kept_at) : ?*u32) = .None;
+Leaver :: struct(n : u32);
+impl(
+  Leaver,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      kept_at = .Some(unsafe(addr_of(self.n)));
+    })
+  )
+);
+Holder :: struct(d : Leaver, m : u32);
+Keeper :: struct(_p : *u32);
+eat :: (fn(d : Leaver) -> unit)(());
+eat_holder :: (fn(h : Holder) -> unit)(());
+keep :: (fn(p : &mut u32) -> unit)({
+  kept_at = .Some(unsafe(addr_of(p.*)));
+});
+poke :: (fn(v : u32) -> unit)(match(kept_at, .Some(p) => unsafe({ p.* = v; }), .None => ()));
+call_it :: (fn(f : &mut Impl(FnMut(w : u32) -> unit), v : u32) -> unit)(f(v));
+poke_kept :: (fn(k : &Keeper, v : u32) -> unit)(unsafe({ k._p.* = v; }));
 _edge :: (fn(h : u64) -> u64)({
   k := (h % u64(16));
   v := (h / u64(16));
@@ -42,6 +64,8 @@ class Fn:
         self.params = []  # (name, type), a type of INTS, '&mut <int>' or '&mut Rec'
         self.vars = {t: [] for t in INTS}  # places to read
         self.mut = {t: [] for t in INTS}  # places to write
+        self.keeps = False  # whether it, or one it calls, leaves an address in the global
+        self.apart = 0  # inside, no way out of the block and no other address in the global
         self.held = []  # (name, 'array' of 3, 'list' or 'option', type of what it holds)
         self.budget = rnd.randint(2, 9)
         for _ in range(rnd.randint(1, 3)):
@@ -167,7 +191,11 @@ class Fn:
         return '{ ' + '; '.join(list(before) + self.scoped(lambda: self.block(depth + 1))) + '; }'
 
     def call(self):
-        f = self.rnd.choice(self.earlier)
+        able = [f for f in self.earlier if not (self.apart and f.keeps)]
+        if not able:
+            return self.claim_stmt()
+        f = self.rnd.choice(able)
+        self.keeps = self.keeps or f.keeps
         out, args, taken = [], [], set()
         for _, t in f.params:
             if t == '&mut Rec':
@@ -231,6 +259,72 @@ class Fn:
             return self.local(t, f'{v}.pop().unwrap_or({self.expr(t, 0)})')
         return self.local('usize', f'{v}.len()')
 
+    def straight(self, depth):
+        """Statements with one way out, during which the global keeps its address."""
+        self.apart += 1
+        out = [self.stmt(3) for _ in range(self.rnd.randint(0, 2))]
+        self.apart -= 1
+        return out
+
+    def two_names(self, depth):
+        """A write of a place by an address that something kept, and claims about the place.
+
+        The storage of the place is there at each write: what a destructor or a callee left in the global is used in the
+        same block, and nothing in between leaves the block or keeps another address."""
+        rnd, e = self.rnd, lambda: self.expr('u32', 1)
+        k = rnd.choice(['drop', 'way', 'part', 'lent', 'keeper', 'cell', 'closure'])
+        out, x = [], self.name()
+        write = f'poke({e()})'
+        if k in ('drop', 'way', 'part', 'lent'):
+            if self.apart:
+                return self.claim_stmt()
+            self.keeps = True
+        if k == 'cell':
+            y = self.name()
+            out += [f'{x} := Rc.new(Cell(u32).new({e()}))', f'{y} := Rc.clone({x})']
+            before = self.name()
+            out.append(f'{before} := {x}.*.get()')
+            self.vars['u32'].append(before)
+            out += self.straight(depth)
+            out.append(f'{rnd.choice([x, y])}.*.set({e()})')
+            out.append(f'assert({rnd.choice([x, y])}.*.get() {self.rel()} {before}, "claimed")')
+            out.append(self.local('u32', f'{x}.*.get()'))
+            return ';\n  '.join(out)
+        if k in ('lent', 'keeper', 'closure'):
+            if not self.mut['u32']:
+                out.append(self.local('u32', e()))
+            place = rnd.choice(self.mut['u32'])
+            if k == 'lent':
+                out.append(f'keep(&mut {place})')
+            elif k == 'keeper':
+                out.append(f'{x} := Keeper(_p : unsafe(addr_of({place})))')
+                write = f'poke_kept(&{x}, {e()})'
+            else:
+                v = self.name()
+                out.append(f'{v} := {e()}')
+                write = f'call_it(&mut ({{ y : &mut {place} }}(w) => {{ y.* = w; }}), {v})'
+        else:
+            whole = (lambda: f'Holder(d : Leaver(n : {e()}), m : {e()})') if k == 'part' else (lambda: f'Leaver(n : {e()})')
+            place = f'{x}.d.n' if k == 'part' else f'{x}.n'
+            out.append(f'mut({x}) := {whole()}')
+            if k == 'way' or (k == 'part' and rnd.random() < 0.5):
+                c = self.name()
+                out += [f'{c} := {self.cond()}', f'if({c}, {"eat_holder" if k == "part" else "eat"}({x}))']
+                write = f'if(!{c}, poke({e()}))'
+            else:
+                out.append(f'consume({x})')
+            out.append(f'{x} = {whole()}')
+            self.vars['u32'].append(place)
+            self.mut['u32'].append(place)
+        before = self.name()
+        if k != 'closure':
+            out.append(f'{before} := {place}')
+            self.vars['u32'].append(before)
+            out += self.straight(depth)
+        out.append(write)
+        out.append(f'assert({place} {self.rel()} {rnd.choice([before if k != "closure" else self.lit("u32"), self.expr("u32", 0)])}, "claimed")')
+        return ';\n  '.join(out)
+
     def loop(self, depth):
         i, t = self.name(), self.rnd.choice(['u8', 'usize', 'u32', 'i32'])
         end = self.rnd.choice([f'({self.var(t)} % {t}(9))', f'{t}({self.rnd.randint(0, 9)})'])
@@ -238,7 +332,7 @@ class Fn:
         def make():
             self.vars[t] += [i, n]
             before = []
-            if self.rnd.random() < 0.3:
+            if self.rnd.random() < 0.3 and not self.apart:
                 before.append(f'if({self.cond()}, {{ {self.rnd.choice(["break", "continue"])}; }})')
             if self.rnd.random() < 0.4:
                 before.append(self.claim_stmt())
@@ -268,13 +362,15 @@ class Fn:
             if self.rnd.random() < 0.5:
                 return f'if({c}, {self.inner(depth)})'
             return f'if({c}, {self.inner(depth)}, {self.inner(depth)})'
-        if k < 0.68:
+        if k < 0.68 and not self.apart:
             return f'if({self.cond()}, {{ return({self.expr(self.ret, 1)}); }})'
         if k < 0.8 and depth < 3:
             return self.loop(depth)
-        if k < 0.87 and self.earlier:
+        if k < 0.85 and self.earlier:
             return self.call()
-        if k < 0.95:
+        if k < 0.92:
+            return self.two_names(depth)
+        if k < 0.97:
             return self.holder(depth)
         return self.claim_stmt()
 

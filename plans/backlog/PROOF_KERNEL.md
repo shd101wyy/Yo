@@ -730,7 +730,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >    with every check. Still to write: the field in `std/build.yo`'s configs, which comes with the manual when the setting is public
 >    ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)); and `assert`, a call of a std function and no `check` statement, whose
 >    proved ones all stay so far.
->    **It is refused with a message of its own until the coordinator opens it**, under every printer; `YO_ERASE_PROVED_CHECKS=1` is for the
+>    **It is refused with a message of its own until it is opened**, under every printer; `YO_ERASE_PROVED_CHECKS=1` is for the
 >    tests and for the runs of the gate (the CLI case `compile-refuses-to-erase-proved-checks`).
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
@@ -1044,7 +1044,7 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
 
 - *The kernel and the encoder* have one: Lean's own kernel is given the same theorems every night (N5). K3 adds a
   larger corpus and is not a condition. But N5 has to run: the nights of 2026-12-28 and 29 ended red before Lean saw a
-  proof, over fixtures that `yo check` refuses. 2026-12-30 was the first green one, which KE waited for. **K6 waits for ten in a row.**
+  proof, over fixtures that `yo check` refuses. 2026-12-30 was the first green one, which KE waited for. **K6 needs one on its own commit** (`AGENTS.no-soak-time`).
 - *The generator* has none that reads its rules. So Z3 leaves on two conditions. Every rule of the generator has, in
   `tests/prove-yir`, programs whose marked checks fail in a run, and Z3 has judged that none of these is provable. And from
   then on a new rule comes with such programs, which Yo's own search, at parity by then, must not prove, and with
