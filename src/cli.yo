@@ -242,6 +242,7 @@
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
+{ sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
@@ -6964,9 +6965,11 @@ run_compile :: (
   if((optimize != "") && (optimize != "0") && (optimize != "1") && (optimize != "2") && (optimize != "3") && (optimize != "s"), {
     return(.Err(dyn(Box.new(`compile: invalid --optimize "${optimize}". Choices: 0, 1, 2, 3, s`))));
   });
-  if((sanitize != "") && (sanitize != "address") && (sanitize != "leak") && (sanitize != "thread") && (sanitize != "undefined"), {
-    return(.Err(dyn(Box.new(`compile: invalid --sanitize "${sanitize}". Choices: address, leak, thread, undefined`))));
-  });
+  match(
+    sanitizer_of(&sanitize),
+    .Some(sanitizer) => set_sanitizer(sanitizer),
+    .None => return(.Err(dyn(Box.new(`compile: invalid --sanitize "${sanitize}". Choices: address, leak, thread, undefined`))))
+  );
   if((emcc_environment != "") && (emcc_environment != "web") && (emcc_environment != "node"), {
     return(.Err(dyn(Box.new(`compile: invalid --emcc-environment "${emcc_environment}". Choices: web, node`))));
   });
