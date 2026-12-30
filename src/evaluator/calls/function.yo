@@ -9337,6 +9337,30 @@ _rre_binder_ids :: (
   });
   out
 });
+/// The ids of the type variables that stand in `env` for those of `names` that nothing bound
+/// (`bound`), appended to `ids`. The return type evaluated in `env` names these, and not the
+/// ones of the declared type (`_rre_binder_ids`).
+_open_binder_ids :: (fn(names : &ArrayList(String), bound : &ArrayList(String), env : &Environment, ids : &mut ArrayList(String), ensures(ids.len() >= old(ids.len()))) -> unit)(
+  for(
+    names,
+    name => if(
+      !bound.contains(name),
+      match(
+        get_variables_from_env(env, name).last().cloned(),
+        .Some(v) => match(
+          v.*.value().get(usize(0)),
+          .Some(Rc(.TypeVal(t))) => match(
+            &t,
+            Rc(.SomeT({ id, name : own })) => if((own.* == name.*) && some_resolution(&t).is_none(), ids.push(id.clone())),
+            _ => ()
+          ),
+          _ => ()
+        ),
+        .None => ()
+      )
+    )
+  )
+);
 /// Does `t` still mention one of `ids` — this callee's own forall binders?
 ///
 /// `get_all_some_types` stops AT a `SomeT` — it pushes the wrapper and does not
@@ -10303,8 +10327,10 @@ _evaluate_funcval_runtime_call :: (
   // E0613 (issues/fixed/uninferable-generic-result-passes-check-and-ices-in-compile.md).
   // A binder bound to a generic CALLER's type variable is a different SomeT,
   // so a call inside a generic body is not judged here.
+  own_binder_ids := rre_binder_ids.clone();
+  _open_binder_ids(forall_names, fa_bound_names, fresh_env, &mut own_binder_ids);
   match(
-    unresolved_own_binder(&resolved_ret, &rre_binder_ids, fa_bound_names),
+    unresolved_own_binder(&resolved_ret, &own_binder_ids, fa_bound_names),
     .Some(ubn_label) => {
       return(
         .Err(
