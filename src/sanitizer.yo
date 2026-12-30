@@ -1,0 +1,30 @@
+//! The sanitizer of the current compilation (`--sanitize`), for what writes
+//! code: C gets one from a flag of the C compiler, and a function printed as
+//! LLVM IR only from an attribute of its own.
+{ String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
+Sanitizer :: enum(None, Address, Leak, Thread, Undefined);
+derive(Sanitizer, Copy, Clone, Eq(Sanitizer));
+/// The sanitizer that `--sanitize <value>` names, where empty is none of them.
+/// `.None` for a value the option does not have.
+sanitizer_of :: (fn(value : &String, ensures(value.is_empty() == (found == .Some(Sanitizer.None)))) -> (found : Option(Sanitizer)))(
+  match(
+    value.as_str(),
+    "" => .Some(Sanitizer.None),
+    "address" => .Some(Sanitizer.Address),
+    "leak" => .Some(Sanitizer.Leak),
+    "thread" => .Some(Sanitizer.Thread),
+    "undefined" => .Some(Sanitizer.Undefined),
+    _ => .None
+  )
+);
+(g_sanitizer : RefCell(Sanitizer)) = RefCell(Sanitizer).new(Sanitizer.None);
+/// Set the sanitizer of the current compilation.
+set_sanitizer :: (fn(sanitizer : Sanitizer) -> unit)(
+  g_sanitizer.with_mut({ sanitizer }(asked) => {
+    asked.* = sanitizer;
+  })
+);
+/// The sanitizer the current compilation asked for.
+sanitizer_asked :: (fn() -> Sanitizer)(g_sanitizer.with(asked => asked.*));
+export(Sanitizer, sanitizer_of, set_sanitizer, sanitizer_asked);

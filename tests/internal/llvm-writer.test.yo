@@ -43,6 +43,7 @@ import("std/math");
   f64_bits,
   Writer
 } :: import("../../src/codegen/llvm/writer.yo");
+{ Sanitizer } :: import("../../src/sanitizer.yo");
 { CLANG_FLOOR, SPELLINGS, Construct, spelling, write_text } :: import("../../src/codegen/llvm/text.yo");
 { TypeValue } :: import("../../src/types/definitions.yo");
 { t_u8, t_u32, t_i64, t_u64 } :: import("../../src/types/creators.yo");
@@ -142,6 +143,26 @@ b0:
 declare i32 @outside(i32, i32) nounwind
 `
   );
+});
+test("llvm writer: each definition asks for the module's sanitizer when it instruments functions, a declaration never does", {
+  for(ArrayList(Tuple(Sanitizer, &(str, static))).from([(Sanitizer.Address, " sanitize_address"), (Sanitizer.Thread, " sanitize_thread"), (Sanitizer.Leak, ""), (Sanitizer.None, "")]), row => {
+    mut(w) := Writer.new();
+    w.sanitizer = row.0;
+    f := _declare(&mut w, "instrumented", I32);
+    _outside := _declare(&mut w, "outside", I32);
+    w.begin_fn(f);
+    w.emit_ret(w.param(u32(0)));
+    w.end_fn();
+    assert_eq(
+      &write_text(&w, CLANG_FLOOR),
+      &`define i32 @instrumented(i32 %v0, i32 %v1) nounwind${row.1} {
+b0:
+  ret i32 %v0
+}
+declare i32 @outside(i32, i32) nounwind
+`
+    );
+  });
 });
 test("llvm writer: an integer constant is in the signed range of its type, and a type or a signature is one id", {
   mut(w) := Writer.new();

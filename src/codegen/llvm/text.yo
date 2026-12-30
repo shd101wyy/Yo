@@ -12,6 +12,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { panic } :: import("std/assert");
+{ Sanitizer } :: import("../../sanitizer.yo");
 {
   IrType,
   I1,
@@ -63,7 +64,9 @@ Construct :: enum(
   UwTable,
   NoReturn,
   AlwaysInline,
-  Cold
+  Cold,
+  SanitizeAddress,
+  SanitizeThread
 );
 derive(Construct, Copy, Clone, Eq(Construct));
 /// How `what` is spelled for clang `since` and newer, until the next row of
@@ -96,7 +99,9 @@ SPELLINGS :: Array(Spelling, usize(21))(
   Spelling(what : Construct.UwTable, since : CLANG_FLOOR, text : "uwtable"),
   Spelling(what : Construct.NoReturn, since : CLANG_FLOOR, text : "noreturn"),
   Spelling(what : Construct.AlwaysInline, since : CLANG_FLOOR, text : "alwaysinline"),
-  Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold")
+  Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold"),
+  Spelling(what : Construct.SanitizeAddress, since : CLANG_FLOOR, text : "sanitize_address"),
+  Spelling(what : Construct.SanitizeThread, since : CLANG_FLOOR, text : "sanitize_thread")
 );
 /// The spelling of `what` for clang `clang`: the row with the highest `since`
 /// that is not above it.
@@ -454,8 +459,16 @@ _fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize
   });
   text.push_str(")");
   text.push_str(_fn_attrs(f, clang).as_str());
-  if(w.unwind_tables && f.body.is_some(), {
-    text.push_str(` ${spelling(Construct.UwTable, clang)}`.as_str());
+  if(f.body.is_some(), {
+    if(w.unwind_tables, text.push_str(` ${spelling(Construct.UwTable, clang)}`.as_str()));
+    // The leak sanitizer replaces the allocator and instruments no function,
+    // and LLVM has no pass for the undefined behaviour of C (§3.8).
+    match(
+      w.sanitizer,
+      .Address => text.push_str(` ${spelling(Construct.SanitizeAddress, clang)}`.as_str()),
+      .Thread => text.push_str(` ${spelling(Construct.SanitizeThread, clang)}`.as_str()),
+      (.None | .Leak | .Undefined) => ()
+    );
   });
   text
 });
