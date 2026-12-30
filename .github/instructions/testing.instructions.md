@@ -698,6 +698,10 @@ export is about.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 
+The checker keeps what it knows from one declaration to the next (`Checker.keep`, `PROOF_KERNEL.kept-tables`). A table, or a
+new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
+one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
+
 ## CLI cases (`tests/cli-cases/`)
 
 `scripts/cli-diff-test.sh` runs each case in a sandbox and compares rc, stdout and trees; `--record`
@@ -795,6 +799,10 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   cross-emits use the seed-built stage 1, the route release.yml ships. PRs do not run it: a change to a
   platform runtime (`src/codegen/async/runtime-io-*.yo`, Windows or macOS std paths) dispatches it on
   its branch with `gh workflow run native.yml --ref <branch>` before merging.
+- **`backend-llvm.yml`** (by hand; in no gate) is the gate of the LLVM backend, `YO_BACKEND`, as one run: the suites on
+  every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
+  hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
+  `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
 - A release needs both workflows green on the exact tip (release.yml checks both).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The

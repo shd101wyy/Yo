@@ -175,6 +175,13 @@ were not run on the suite, so whether each still refuses what it must is not tes
 | 6 | The terms of the running declaration in a small table of their own | +2.2% | +4.1% |
 | | Rows 3 to 6 together | −29.8% | −36.8% |
 
+**Also done in v0.2.98:** what the kernel knows of the terms is kept from one declaration to the next, and from one proof of the
+prover to the next. A binder's variable has the same name when its binder is met again, an application is checked along its whole
+list of arguments, and a value against its stated type under the binders that the two share. The tables are emptied when
+1,048,576 terms were built. What is known may only save work: only empty tables give a refusal. The prover takes a "yes" of full
+ones only while all of the work since they were empty is at most half of each limit, so a report does not depend on the order of the
+proofs. The check of a file empties them at places that the file fixes.
+
 The whole of `Init` with rows 3 to 6 together: 311 G instructions become 215 G (−30.8%), and all 68,493 declarations are
 accepted. Row 6 is in the list for the time, which the instructions do not show. It took 6 to 7% less time with
 the larger stores of §3, but as much with the small one, and that is within the noise. What it is needed for is threads.

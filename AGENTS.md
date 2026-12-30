@@ -109,6 +109,7 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 
 ### Every change
 
+- **Make sure it is legal before you act** (maintainer, 2026-12-30). Before you copy, vendor, port, ship, publish or upload something that others made (code, headers, tables, test data, binaries), or use a service or an SDK, read its licence or terms. Do it only when they allow it, and keep what they ask for: the notice, the licence text, the source. When they do not clearly allow it, leave it out, take a way that avoids the question, and ask the maintainer; your reading of a licence is not legal advice.
 - Run `yo check ./src` before any longer command, and `yo compile src/main.yo --skip-c-compiler --std-path ./std` when async code changed.
 - Run commands yourself instead of asking the user to. When one fails, fix the cause and run it again; if something outside the task blocks it, report the command and its error. If you have not modified code, do not re-run commands.
 - No hardcoding, shortcuts or simplifications in the evaluator or codegen. A refactor covers everything: no placeholders, no TODOs.
@@ -149,7 +150,7 @@ A PR is admin-merged as soon as its Tier 1 passes; develop's battery is the full
   - fmt and `scripts/check-issue-refs.sh`, on the final rebased head.
   - Not Tier 1: the full language suite, `yo test ./std`, the fixpoint. **Never run the whole `tests/internal` directory locally**, for any purpose.
 - **Tier 2, the PR's battery**: not waited for; cancel it once the PR merges.
-- **Tier 3, develop's battery**: two workflows on every develop push, together the full check: `test.yml` (the core battery, `merge-gate`) and `native.yml` (macOS, Windows and Linux arm64 legs, `native-gate`; PRs do not run it, `gh workflow run native.yml --ref <branch>` does). They cover every merge since their last run. Watch both by run ID; on red, find the causing PR and fix forward in a `fix(develop): …` PR (merged on its own Tier 1).
+- **Tier 3, develop's battery**: two workflows on every develop push, together the full check: `test.yml` (the core battery, `merge-gate`) and `native.yml` (macOS, Windows and Linux arm64 legs, `native-gate`; PRs do not run it, `gh workflow run native.yml --ref <branch>` does). `gh workflow run test.yml --ref <branch>` runs the core battery on a branch without a PR. They cover every merge since their last run. Watch both by run ID; on red, find the causing PR and fix forward in a `fix(develop): …` PR (merged on its own Tier 1).
 - **A flaky job gets one rerun** (`gh run rerun <run-id> --failed`). A second failure is real: investigate and file an `issues/` doc, even if the job looks unrelated.
 
 ### Stacking

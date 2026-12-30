@@ -5403,14 +5403,14 @@ impl(
   ),
   /// `self / rhs`, or `.None` on divide-by-zero and on `MIN / -1`.
   ///
-  /// `rhs == -1` is spelled `0 - rhs == 1` rather than
+  /// `rhs == -1` is spelled `rhs + 1 == 0` rather than
   /// `T.from_int_literal(-1)`: a negative literal is out of range at the
-  /// unsigned specializations, and the `rhs < 0` guard short-circuits before
-  /// the subtraction there.
+  /// unsigned specializations. `rhs < 0` goes first, so the sum always fits;
+  /// `0 - rhs` would not for `rhs == T.MIN`.
   checked_div : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self / rhs)
     )
   ),
@@ -5418,7 +5418,7 @@ impl(
   checked_rem : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self % rhs)
     )
   ),
@@ -5634,13 +5634,13 @@ impl(
   /// ONLY input where it differs from `/` is `T.MIN / -1`, whose true
   /// quotient does not fit; that wraps back to `T.MIN`.
   ///
-  /// The `-1` test is spelled `rhs < 0 && 0 - rhs == 1`, not `rhs == 0 - 1`:
+  /// The `-1` test is spelled `rhs < 0 && rhs + 1 == 0`, not `rhs == 0 - 1`:
   /// on an unsigned instantiation `0 - 1` is a comptime overflow and a
-  /// HARD ERROR, while `rhs < 0` short-circuits before the subtraction is
-  /// ever evaluated. `checked_div` above already uses that idiom.
+  /// HARD ERROR. `checked_div` above already uses that idiom. `0 - rhs`
+  /// would overflow where `rhs` is `T.MIN` itself.
   wrapping_div : (fn(self : T, rhs : T) -> T)(
     cond(
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => T.MIN,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => T.MIN,
       true => (self / rhs)
     )
   ),
@@ -5649,7 +5649,7 @@ impl(
   /// mathematical remainder is `0`.
   wrapping_rem : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.from_int_literal(0),
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((rhs.* + T.from_int_literal(1)) == T.from_int_literal(0))) => T.from_int_literal(0),
       true => (self.* % rhs.*)
     )
   ),
@@ -5657,7 +5657,7 @@ impl(
   /// `T.MIN / -1` saturates to `T.MAX`; every other quotient already fits.
   saturating_div : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.MAX,
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((rhs.* + T.from_int_literal(1)) == T.from_int_literal(0))) => T.MAX,
       true => (self.* / rhs.*)
     )
   ),
@@ -5673,7 +5673,7 @@ impl(
   checked_div_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self.div_euclid(rhs))
     )
   ),
@@ -5683,7 +5683,7 @@ impl(
   checked_rem_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self.rem_euclid(rhs))
     )
   ),

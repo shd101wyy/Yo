@@ -1417,17 +1417,6 @@ _into_static :: (fn(body : &Body, at : &Token, store : &_StaticStore, held : &St
   d.repair(`write the type of ${over} without \`static\`, or store an owned value (\`.clone()\`) or a reference to an immutable module-level binding (\`&G\`)`);
   d
 });
-/// The statement that gives back the binding that statement `s` fills, where that made it
-/// one with the origin `by` of the result: a closure over a cell, bound and then returned.
-_given_back_at :: (fn(body : &Body, facts : &Facts, s : StmtId, by : Fixed, requires(usize(s) < body.stmts.len()), ensures(match(at, .Some(j) => (usize(j) < body.stmts.len()), .None => true))) -> (at : Option(StmtId)))({
-  local := match(_sink(body, s), .Binding(b) => b, _ => return(.None));
-  origin := match(by, .Named(o) => o, _ => return(.None));
-  if(((usize(local) + usize(1)) >= facts.first_position.len()) || (usize(origin) >= facts.named.len()), {
-    return(.None);
-  });
-  joined := match(_join_of(body, facts, local, facts.named(usize(origin))), .Some(j) => j, .None => return(.None));
-  match(_sink(body, joined), .Result => .Some(joined), _ => .None)
-});
 /// E0912: a loan of the frame's own storage goes where it outlives the frame.
 _escapes :: (
   fn(body : &Body, facts : &Facts, entry : &Entry, loan : LoanId, by : Fixed, requires((usize(entry.stmt) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
@@ -1446,9 +1435,7 @@ _escapes :: (
     _name(body, root).is_none() => `${who} is a temporary, dropped before the reference is read`,
     true => `${who} is a local of this function, whose storage ends with the call`
   );
-  // What is in a binding that the function gives back is told where it does.
-  told := _given_back_at(body, facts, entry.stmt, by).unwrap_or(entry.stmt);
-  at := _at(body, told);
+  at := _at(body, entry.stmt);
   is_static := match(by, .Static => true, _ => false);
   if(is_static, {
     match(
@@ -1460,7 +1447,7 @@ _escapes :: (
     );
   });
   lives := if(is_static, "is declared over `static`, so it takes only references that live as long as the program", "belongs to the caller and outlives this call");
-  sink := _sink(body, told);
+  sink := _sink(body, entry.stmt);
   mut(d) := match(
     &sink,
     .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and ${if(is_static, "this result is declared over `static`: it may hold only references that live as long as the program", "a result may point only into what the caller passed in")}.`),
