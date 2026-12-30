@@ -5737,8 +5737,8 @@ _names_list_contains :: (fn(names : &ArrayList(String), n : &String) -> bool)({
 /// spelled through the operand parameters (§3.13 A4), beside the parameters
 /// its callee's return rule recorded (R-CALL, decision 43 step 4) — both are
 /// facts about one future, and dropping either would hide the operand's
-/// places from every reader of the origin (decision 38 B's overlap check
-/// `_check_future_operand_lends`, the binding freeze, the spawn rejection).
+/// places from every reader of the origin (the loan-facts pass, the spawn
+/// rejection).
 /// The stamped bound SHADOWS the resolution's origin
 /// (`_future_origin_names_inner` reads the bound first), so the resolution's
 /// names are carried into the stamped bound, not left behind it.
@@ -5789,10 +5789,7 @@ _stamp_future_origin :: (fn(t : &TypeValue, names : &ArrayList(String)) -> TypeV
   )
 });
 /// §3.13 at an io builtin call: `io.async` registers its body's borrows on
-/// the future it returns (A2, `_register_borrowing_future`), and `io.await`
-/// checks that the future it is given was checked where it was made and that
-/// its `Io` cannot touch what that future borrows (A2,
-/// `_check_awaited_future`).
+/// the future it returns (A2, `_register_borrowing_future`).
 _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(ArrayList(String), AnyError))({
   // G13 (plans/backlog/GENERATORS.md): a `gen` body is stepped by `next`,
   // which cannot wait.
@@ -6420,8 +6417,7 @@ _callee_node_type :: (fn(callee : &AstExpr, ctx : &EvalContext, ensures(match(&r
 /// combinator's future operand, every place the operand's own call lends.
 /// `via` is the argument that lends it.
 /// `text` names a place whose root is no binding (an R-TEMP or R-ARM entry
-/// of an argument's origin, `origin_temporary_root`) for the binding's
-/// rejection; empty otherwise.
+/// of an argument's origin); empty otherwise.
 _FutureLend :: struct(place : _LentPlace, is_mut : bool, via : AstExpr, text : String);
 /// Some borrow in `bs` rooted at the parameter `name` is `&mut`.
 _borrows_root_named_mut :: (fn(bs : &ArrayList(CaptureBorrow), name : &String) -> bool)({
@@ -12202,10 +12198,8 @@ _method_declared_result :: (fn(call : &AstExpr, ensures(r.is_none() || !ast_expr
   )
 );
 /// What every evaluated call `call` (`evaluated` its node after evaluation) is
-/// judged by: its arguments' lends against each other and, in the user's code,
-/// against the origins the callee's parameters spell (`lend_through`).
-/// `moved_before` is `_lent_roots_moved_before`'s answer from before the
-/// arguments ran.
+/// judged by here: its lends of module-level places. The loan-facts pass judges
+/// the others.
 check_call_loans :: (
   fn(
     call : &AstExpr,

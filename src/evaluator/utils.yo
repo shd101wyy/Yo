@@ -126,17 +126,15 @@ _c_len_9 :: (fn(xs : &ArrayList(RefPayloadSource)) -> usize)(xs.len());
 (g_ref_payload_held : RefCell(HashMap(usize, ArrayList(OriginRootPlace)))) = RefCell(HashMap(usize, ArrayList(OriginRootPlace))).new(HashMap(usize, ArrayList(OriginRootPlace)).new());
 /// A `match` pattern binding of a reference payload (decision 43 step 3):
 /// the binding's variable id and the scrutinee its reference came out of.
-/// The projection root rule follows a returned payload binding to that
-/// scrutinee's own roots (`builtins/ptr-fns.yo`, `_projection_root_error`).
+/// `origin_of` follows a payload binding to that scrutinee's own roots.
 RefPayloadSource :: struct(var_id : usize, scrutinee : AstExpr);
 derive(RefPayloadSource, Clone);
 (g_ref_payload_sources : RefCell(ArrayList(RefPayloadSource))) = RefCell(ArrayList(RefPayloadSource)).new(ArrayList(RefPayloadSource).new());
-/// The borrowed-`match` bindings' scrutinees (`note_borrow_match_source`). Declared above
-/// `return_check`, whose body reaches it: a runtime binding is bound in order.
+/// The borrowed-`match` bindings' scrutinees (`note_borrow_match_source`).
 (g_borrow_match_sources : RefCell(ArrayList(RefPayloadSource))) = RefCell(ArrayList(RefPayloadSource)).new(ArrayList(RefPayloadSource).new());
 /// The same sources keyed by the binding's declaration token: the binding's
-/// frame has ended where a late origin is computed (P2's chain leaves,
-/// `_chain_leaf_origins`), so the name resolves in no env there, but the
+/// frame has ended where a late origin is computed, so the name resolves in
+/// no env there, but the
 /// root still carries the token of its declaration (`borrow_match_source_decl`).
 BorrowMatchSourceDecl :: struct(decl : Token, scrutinee : AstExpr);
 derive(BorrowMatchSourceDecl, Clone);
@@ -168,7 +166,7 @@ derive(BorrowMatchSourceDecl, Clone);
 (g_borrow_capture_outer : RefCell(HashMap(usize, BorrowCaptureOuter))) = RefCell(HashMap(usize, BorrowCaptureOuter)).new(HashMap(usize, BorrowCaptureOuter).new());
 /// `f := _Slot(a).put`: the DEFINITION's function type of a fn value bound to a local, by the binding's
 /// `Variable.id`. A fn VALUE's own type is the specialized one, whose reference origins are elided
-/// (`v : &i32` for `v : &(i32, p)`), so `lend_through` reads a call through `f` off the definition.
+/// (`v : &i32` for `v : &(i32, p)`), so a call through `f` is read off the definition.
 (g_fn_value_defs : RefCell(HashMap(usize, TypeValue))) = RefCell(HashMap(usize, TypeValue)).new(HashMap(usize, TypeValue).new());
 /// The atom whose identifier evaluation is exempt from E0926 (decision 43
 /// step 2 N1e-1): an auto-deref receiver (`r.f`, `r.m()`, `r(i)`), a lend
@@ -262,8 +260,7 @@ derive(_LbScope, Clone);
 /// The scopes being evaluated, outermost first: `evaluate_begin_expression`
 /// pushes a block before its first statement and `evaluate_match` an arm
 /// before its pattern, and each pops what it pushed on every path out, an
-/// error included (`local_borrow_block_begin`, `local_borrow_arm_begin`,
-/// `local_borrow_block_end`). A binding's live range and its scope's end are
+/// error included (`local_borrow_block_begin`, `local_borrow_block_end`). A binding's live range and its scope's end are
 /// read from the statements of its scope (`_lb_block_stmt_of`,
 /// `_lb_binding_site_of`), so every binding in scope finds them, however many
 /// statements or nested bodies were evaluated since. A scope is held by its
@@ -4018,13 +4015,13 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
   });
   // P4-1 (VERDICTS-93 §4.2): a closure that holds capture-list borrows is an
   // origin-carrying value under the return rule, not a blanket second-class
-  // rejection: `return_check` judges its roots (a local or by-value
+  // rejection: the loan-facts pass judges its roots (a local or by-value
   // parameter is E0912; a reference parameter's place is a legal result).
   if(type_holds_closure_loans(ty), {
     return(.Ok(()));
   });
   // A borrowing future (decision 43 step 4, VERDICTS-18 §B) is returned
-  // under the return rule over its origin: `return_check`
+  // under the return rule over its origin: the loan-facts pass
   // rejects a local in it (E0912) where the result is written.
   if(is_future_value_type(ty), {
     // A `&T` parameter is copied into the future only through the body's
@@ -9242,7 +9239,8 @@ _lb_fn_literal_binds :: (fn(callee : &AstExpr, name : &String) -> bool)(
     Rc(.Atom(..)) => false
   )
 );
-/// The last token of a mention of `name` in `e` (scope-aware as `_lb_mentions`).
+/// The last token of a mention of `name` in `e`. Scope-aware: a shadowing
+/// closure parameter or a block rebinding of the spelling is no mention.
 _lb_last_mention :: (fn(e : &AstExpr, name : &String, best : &Option(Token), (in_cond_arm : bool) ?= false) -> Option(Token))(
   match(
     e,
@@ -9280,7 +9278,7 @@ _lb_last_mention :: (fn(e : &AstExpr, name : &String, best : &Option(Token), (in
   )
 );
 /// `e` re-points the borrow `name` somewhere (`name = &p`, `name = &mut p`).
-/// Scope-aware as `_lb_mentions`: a shadowing closure parameter or a block
+/// Scope-aware: a shadowing closure parameter or a block
 /// rebinding of the same spelling is not a re-point of the outer borrow.
 _lb_has_repoint :: (fn(e : &AstExpr, name : &String, (in_cond_arm : bool) ?= false) -> bool)(
   match(
@@ -10485,12 +10483,8 @@ _note_origin_computed :: (
 /// O-1 (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3): the origin of the
 /// expression `e` — the ground places a value of `e`'s type freezes, each
 /// with the mode of the reference that put the place in — computed bottom-up
-/// per node by the R-* rules and memoized in `ExprInfo.origin`. `bind` (at
-/// `:=`/`=`/arm/element bindings), `lend_through` (at a call) and
-/// `return_check` (at a result) read THIS, never the syntax: every route
-/// that made a value's origins depend on something other than the four
-/// binding shapes the old syntactic walk saw (VERDICTS-30's H3/H5/H7/H8)
-/// loses its holes here. An expression whose type carries no origin has the
+/// per node by the R-* rules and memoized in `ExprInfo.origin`. Its readers read THIS,
+/// never the syntax. An expression whose type carries no origin has the
 /// empty set; an untyped node contributes nothing.
 origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
@@ -12852,8 +12846,7 @@ _lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token, ensures(!r
   )
 });
 /// The origin names a type names, at every origin position (a reference's
-/// origin, a type constructor's origin argument), spelled ones only — for
-/// `bind_join`'s subset check and `lend_through`'s flow solve.
+/// origin, a type constructor's origin argument), spelled ones only.
 origin_param_names_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
@@ -13392,8 +13385,8 @@ _pos_unslot :: (fn(ty : &TypeValue) -> TypeValue)(match(ty, Rc(.ValueSlot(pu_in)
 /// when `v` is no body parameter, or when the path leaves its declared type.
 _PosPlaceNames :: struct(names : ArrayList(String), crossed : bool);
 derive(_PosPlaceNames, Clone);
-/// `_pos_place_names`' walk from the type `start` of the binding a place
-/// path is rooted at: the names of the part `steps` reaches, a constructor
+/// The walk from the type `start` of the binding a place path is rooted at:
+/// the names of the part `steps` reaches, a constructor
 /// parameter resolved to the instance's argument at every field step, an
 /// elided origin named by its position under `pname`.
 _pos_type_path_names :: (
@@ -13537,13 +13530,6 @@ instance_field_origin_names :: (fn(inst : &TypeValue, label : &String, pointee :
   });
   Option(ArrayList(String)).None
 });
-/// `bind_join`'s subset check (O3's place writes; O-3's rigid binder,
-/// VERDICTS-37): every origin the value's roots carry — a reference
-/// parameter's declared origins (rigid when elided), a local's own place
-/// name — must be named by the holder's. A root AT the holder carries what
-/// the holder already holds. Q2: a body local stored into a PARAMETER's
-/// pointee escapes the body (E0912); any other entry outside the holder's
-/// origin is E0923. The first offending entry in root order is reported.
 /// `ty` has an origin left to elision (a `&T` or a type constructor's
 /// origin argument nobody spelled).
 _type_has_elided_origin :: (fn(ty : &TypeValue, depth : u32) -> bool)(
@@ -14320,8 +14306,7 @@ _value_field_type :: (fn(ty : &TypeValue, label : &String, ensures(r.is_none() |
 );
 /// A value on the way to the reference stored at `crossed` (its root, of type
 /// `root_ty`, then each field stepped into) has a `Drop` that uses its roots,
-/// so the destructor may write through that reference. `_check_drop_param_yield`
-/// asks the same of a result's lends. A path that is not a chain of fields
+/// so the destructor may write through that reference. A path that is not a chain of fields
 /// asks the whole root.
 _place_path_drops :: (
   fn(
@@ -14968,9 +14953,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
 export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, result_chain_names, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
-/// id and the scrutinee place it is a place inside. The projection root rule
-/// follows a yielded binding to that place's own root
-/// (`builtins/ptr-fns.yo`, `_projection_root_error`).
+/// id and the scrutinee place it is a place inside.
 /// Record that the binding `var_id` of a borrowed `match`, declared at
 /// `decl`, is a place inside `scrutinee`.
 note_borrow_match_source :: (fn(var_id : usize, decl : &Token, scrutinee : &AstExpr) -> unit)({
