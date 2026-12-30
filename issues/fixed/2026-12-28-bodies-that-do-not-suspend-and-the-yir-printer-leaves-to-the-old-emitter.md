@@ -2,6 +2,8 @@
 
 **Severity:** S3: the program is right, because the old emitter writes these functions; the fallback cannot be deleted before they are gone.
 
+**Status:** fixed 2026-12-29 (v0.2.97). What fixed each kind is under "Fixed".
+
 `plans/backlog/LOWERED_IR.md` §14.4, step 2, wants "the body suspends" to be the only reason left in `./src`, `./std` and the tests. The CI leg that enforces it (branch `v0296/yir-print-ci`) moves to v0.2.97 and waits for this list.
 
 ## What is left
@@ -19,7 +21,7 @@ The PR that files this fixes these kinds, which the count before it had (`f731d4
 - `const_val(0o17)`, an untyped literal (`tests/asm-operands.test.yo`);
 - `u32(i32(-1))`, a constant that was not cut to its type (`tests/type-soundness.test.yo`).
 
-Open:
+Open when this was filed:
 
 1. `(a : str) = s.slice(1, 3)` with `s :: "abc"`: the lowering gives a `&str` to a slot of type `str`, and rule V4 refuses the body (`tests/s2-triage.test.yo`, "a comptime_str method result binds as str").
 2. `check_bounded(i32(50), i32(0), i32(100))`: "nothing binds `ctfe_result_1` of `check_bounded` at this call", so the body is refused (`tests/spec/refine-types.test.yo`, "Bounded(T, lo, hi) gates both ends at runtime").
@@ -34,6 +36,23 @@ Open:
 10. `(&v.*.*, usize(6))` with `v : &ArrayList(i32)`: "unlowered: `.`" (`tests/unsized-places.test.yo`).
 
 A body refused by the lowering prints its rule only without the knob: `YO_YIR=survey <binary> test <file>` writes `[yir] fault <rule>: …`.
+
+## Fixed
+
+The test of all of them is the CLI case `emit-via-yir-lowers-every-instance`: a function of each kind, compiled under `YO_EMIT_VIA=yir`, which refuses a body that is left.
+
+1. The program is refused: a variable whose written type is `str` is E0619.
+2. The name that stands for a compile-time result nobody knows (`ctfe_result_<n>`) binds no type argument.
+3. The constant is the value of a compile-time field (`struct(header :: 1, n : i32)`). The type of the struct says so, and the printer writes no member for it.
+4. A type variable that a function type binds itself does not keep the body open.
+5. `s :: size_of(int)`, a value that only the C compiler knows, is a local of the lowered body.
+6. An instance whose result type names a declared type variable takes the variable from the scope of the instance.
+7. A function whose result type is a name for an `Impl(...)` takes the hidden type of what it yields.
+8. A method that the call of a type constructor defines is lowered. The write through `addr_of` of a constant is lowered as well.
+9. A raw pointer read as an owning handle in place is a place behind the pointer.
+10. `v.*` on an owner is the call of its `deref`, inside a tuple, a struct and a payload too.
+
+Two more came up on the way: a body that is `{ ... }`, and a compile-time function that is declared before its value is given.
 
 ## Expected
 

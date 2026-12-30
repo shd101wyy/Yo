@@ -16,7 +16,7 @@
 { CNames, CHECK_REPORT } :: import("./names.yo");
 { CValue, CPlace, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
 { is_its_part, place, address_of } :: import("./places.yo");
-{ constant, static_operand, function_address, aggregate_init, stored_parts, expression_of, pointee_of } :: import("./constants.yo");
+{ constant, static_operand, function_address, aggregate_init, is_compile_time_field, expression_of, pointee_of } :: import("./constants.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// The value of `o`. A move reads as a copy does: what it leaves behind is
 /// not read again (rule V7).
@@ -110,11 +110,15 @@ aggregate :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : Ag
   for(operands.first .. (operands.first + operands.count), i => {
     // A field spells `&T` as `T*`, as a prototype does.
     given := body.operands(usize(i));
+    if(is_compile_time_field(&base, usize(i - operands.first)), {
+      parts.push(.None);
+      continue;
+    });
     parts.push(match(try(operand(p, n, body, given)), .Code(code) => Option(String).Some(as_passed(n, &try(type_of_operand(body, given)), &code)), _ => Option(String).None));
   });
   is_ref := match(&base, Rc(.Struct({ is_reference_semantics })) => is_reference_semantics.*, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false);
   if(is_ref, {
-    return(.Ok(CValue.Code(code : try(_counted(n, &base, kind, &stored_parts(&base, &parts))))));
+    return(.Ok(CValue.Code(code : try(_counted(n, &base, kind, &parts)))));
   });
   .Ok(CValue.Code(code : expression_of(&c_type, &try(aggregate_init(n, kind, ty, &parts)))))
 });

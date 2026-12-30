@@ -618,7 +618,7 @@ type of a header too. The third column counts the step of a generator and of a c
 one the step of a task too. A type variable was open, and a closure's record no result, only in the signature the
 printers were handed: an instance's result is the type of its body.
 
-What is left to C: a body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)),
+What is left to C: a body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/fixed/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)),
 and 35 of the 44 are trials of a generic definition. The two with an open type variable are trials too,
 `MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
 through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
