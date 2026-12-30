@@ -1,0 +1,26 @@
+// expect: accept
+// A closure that writes into a list of borrows is lent twice, and each time the result keeps what it is lent
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+view :: (fn(f : &mut Impl(FnMut() -> i32)) -> Impl(FnMut() -> i32))({ f : &mut f.* }() => f());
+over :: (fn(f : &mut Impl(FnMut() -> i32)) -> Impl(FnMut() -> i32))(view(f));
+main :: (fn() -> unit)({
+  t := String.from("a text on the heap");
+  mut(xs) := ArrayList(&str).new();
+  xs.push(t.as_str());
+  (mut(k) : Impl(FnMut() -> i32)) = ({ &mut xs }() => {
+    xs.push("y");
+    i32(xs.len())
+  });
+  {
+    mut(a) := view(&mut k);
+    println(a());
+  };
+  {
+    mut(b) := over(&mut k);
+    println(b());
+  };
+  println(k());
+});
+export(main);

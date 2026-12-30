@@ -119,8 +119,9 @@ derive(Occurrence, Copy, Clone);
 TypePositions :: struct(positions : ArrayList(Position), order : ArrayList(Occurrence));
 derive(TypePositions, Clone);
 /// Position `a` of the first type goes to position `b` of the second: a flow,
-/// or an equality when `invariant`.
-PositionPair :: struct(a : usize, b : usize, invariant : bool);
+/// or an equality when `invariant`. `hidden`: both are opaque and the types alone ask for
+/// a flow, so an equality is there for a cell that both may hide (`may_hide_a_cell`).
+PositionPair :: struct(a : usize, b : usize, invariant : bool, (hidden : bool) ?= false);
 derive(PositionPair, Copy, Clone, Eq(PositionPair));
 /// A step from a value to a part of it.
 TypeStep :: enum(
@@ -2590,9 +2591,11 @@ _join :: (fn(bindings : &mut ArrayList(TypeBinding), a : &String, b : &String, w
 /// What a value of the type variable `from` holds may be in one of `into` after
 /// the call, each named as its positions name it (`TypeBinding.as_`). `by_said`:
 /// for no other reason than that an associated type of `from` is said to be `into`,
-/// so `associated_origins` tells which of its positions. `is_handed`: a member of
-/// the bound's trait hands out an `into`, and the signature's result has one.
-BoundFlow :: struct(from : String, into : String, by_said : bool, is_handed : bool);
+/// so `associated_origins` tells which of its positions. `is_taken`: for no other
+/// reason than that a member takes a `from`, said to be an associated type of `into`.
+/// `is_handed`: a member of the bound's trait hands out an `into`, and the signature's
+/// result has one.
+BoundFlow :: struct(from : String, into : String, by_said : bool, is_taken : bool, is_handed : bool);
 derive(BoundFlow, Clone, Eq(BoundFlow));
 /// What the `where` bounds of a signature say of its type variables. The types of
 /// the slots relate `S` and `R` of `fn(s : &mut S, r : R, where(S <: Sink(R)))` by
@@ -2604,7 +2607,8 @@ derive(BoundFlow, Clone, Eq(BoundFlow));
 ///   out what the value has through it.
 /// - One in a function trait's result, or that an associated type is said to be,
 ///   takes what the bounded one has. A function trait's result also takes what the
-///   function was given.
+///   function was given. Where a member takes the associated type (`put(self : &mut
+///   Self, v : Self.Item)`), the bounded one takes what it has (`taken_associated`).
 /// - A variable that no slot has passes on what flows into it (`_flow_through`):
 ///   what `I` holds goes into the `B` of `where(I <: Iterator(Item := A), F <:
 ///   (FnMut(a : A) -> B))`.
@@ -2650,6 +2654,10 @@ bound_flows :: (
           });
           try(_bound_by(&of_, &body.field_types(), true, false, &met, bindings, &mut flows));
           try(_bound_by(&of_, &assoc_constraint_types.*.*.items, false, true, &met, bindings, &mut flows));
+          taken := try(taken_associated(&bound));
+          try(_bound_by(&of_, &taken, true, true, &met, bindings, &mut flows));
+          // A bounded value that the signature gives back has what a member kept in it.
+          if(returned.contains(&of_), for(&try(_named_among(&taken, &of_, &met, bindings)), one => if(one.* != of_, flows.push(BoundFlow(from : one.clone(), into : of_.clone(), by_said : false, is_taken : true, is_handed : true)))));
           members := body.field_types();
           (m : usize) = usize(0);
           while(!returned.is_empty() && (m < members.len()), m = (m + usize(1)), {
@@ -2710,7 +2718,7 @@ _through :: (fn(into : &BoundFlow, out_of : &BoundFlow, of_slots : &ArrayList(St
   if((into.into != out_of.from) || (into.from == out_of.into) || of_slots.contains(&into.into), {
     return(());
   });
-  whole := BoundFlow(from : into.from.clone(), into : out_of.into.clone(), by_said : false, is_handed : out_of.is_handed);
+  whole := BoundFlow(from : into.from.clone(), into : out_of.into.clone(), by_said : false, is_taken : false, is_handed : out_of.is_handed);
   if(!flows.contains(&whole), flows.push(whole));
 });
 /// A function trait that a parameter of a signature is taken by, and what the
@@ -2889,8 +2897,40 @@ one_with :: (fn(v : &TypeValue, met : &ArrayList(TypeValue), bindings : &ArrayLi
   });
   .None
 });
+/// What the bound `bound` says the associated types are that a member of its trait
+/// takes: `R` for `S <: Bag(Item := R)` where `put` has a parameter `v : Self.Item`. A
+/// function that a member takes gives it what its result has.
+taken_associated :: (
+  fn(
+    bound : &TypeValue,
+    ensures(match(bound, Rc(.TraitT({ id : _ })) => true, _ => match(&r, .Ok(types) => types.is_empty(), .Err(_) => true)))
+  ) -> (r : Result(ArrayList(TypeValue), ShapeError))
+)({
+  types := ArrayList(TypeValue).new();
+  (members, labels, said) := match(
+    bound,
+    Rc(.TraitT({ body, assoc_constraint_labels, assoc_constraint_types })) => (body.field_types(), assoc_constraint_labels.*.*.items.clone(), assoc_constraint_types.*.*.items.clone()),
+    _ => return(.Ok(types))
+  );
+  if(labels.is_empty(), {
+    return(.Ok(types));
+  });
+  slots := ArrayList(TypeValue).new();
+  for(&members, member => for(&sig_params(member), p => slots.push(Rc.clone(p.*))));
+  mut(given) := try(variables_in(&slots));
+  results := ArrayList(TypeValue).new();
+  for(&given, v => match(function_of(v), .Some(f) => match(sig_result(&f), .Some(result) => results.push(result), .None => ()), .None => ()));
+  mut(more) := try(variables_in(&results));
+  given.append(&mut more);
+  (k : usize) = usize(0);
+  while((k < labels.len()) && (k < said.len()), k = (k + usize(1)), {
+    label := labels(k).clone();
+    if(given.iter().any({ &label }(v) => match(&v.*, Rc(.SomeT({ name })) => (name.* == label.*), _ => false)), types.push(Rc.clone(said(k))));
+  });
+  .Ok(types)
+});
 /// Enter the flows between `of_` and each variable in `types`; those into `of_`
-/// only when `both`. `by_said`: `BoundFlow.by_said`.
+/// only when `both`. `by_said`: `BoundFlow.by_said`, and `is_taken` for those into it.
 _bound_by :: (
   fn(of_ : &String, types : &ArrayList(TypeValue), both : bool, by_said : bool, met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), flows : &mut ArrayList(BoundFlow), ensures(flows.len() >= old(flows.len()))) -> Result(unit, ShapeError)
 )({
@@ -2899,9 +2939,9 @@ _bound_by :: (
   while(i < named.len(), i = (i + usize(1)), {
     other := match(one_with(&named(i), met, bindings), .Some(as_) => as_, .None => continue);
     if(other != of_.*, {
-      out_of := BoundFlow(from : of_.clone(), into : other.clone(), by_said : by_said, is_handed : false);
+      out_of := BoundFlow(from : of_.clone(), into : other.clone(), by_said : by_said, is_taken : false, is_handed : false);
       if(!flows.contains(&out_of), flows.push(out_of));
-      back := BoundFlow(from : other, into : of_.clone(), by_said : by_said, is_handed : false);
+      back := BoundFlow(from : other, into : of_.clone(), by_said : false, is_taken : by_said, is_handed : false);
       if(both && !flows.contains(&back), flows.push(back));
     });
   });
@@ -2944,7 +2984,7 @@ _handed_by :: (
   while(i < gives.len(), i = (i + usize(1)), {
     (k : usize) = usize(0);
     while(returned.contains(&gives(i)) && (k < takes.len()), k = (k + usize(1)), {
-      handed := BoundFlow(from : takes(k).clone(), into : gives(i).clone(), by_said : by_said, is_handed : is_handed);
+      handed := BoundFlow(from : takes(k).clone(), into : gives(i).clone(), by_said : by_said, is_taken : false, is_handed : is_handed);
       if((takes(k) != gives(i)) && !flows.contains(&handed), flows.push(handed));
     });
   });
@@ -2989,8 +3029,13 @@ bound_stores :: (
       into := if(flows(f).is_handed, held.clone(), stored.clone());
       (b : usize) = usize(0);
       while((held(a).id == flows(f).from) && (b < into.len()), b = (b + usize(1)), {
-        named := if(flows(f).by_said, said_of(said, &into(b)), Option(ArrayList(VariableSlot)).None);
-        if((into(b).id == flows(f).into) && match(&named, .Some(from) => from.contains(&held(a)), .None => true), {
+        named := cond(
+          flows(f).by_said => said_of(said, &into(b)),
+          flows(f).is_taken => said_of(said, &held(a)),
+          true => Option(ArrayList(VariableSlot)).None
+        );
+        other := if(flows(f).is_taken, into(b).clone(), held(a).clone());
+        if((into(b).id == flows(f).into) && match(&named, .Some(ones) => ones.contains(&other), .None => true), {
           pairs.push(VariableFlow(from : held(a).clone(), into : into(b).clone()));
         });
       });
@@ -3750,10 +3795,20 @@ _covered :: (fn(slots : &ArrayList(_Slot), ps : &ArrayList(_Pair), first : bool,
 });
 /// Every pair is an equality.
 _all_invariant :: (fn(ps : &ArrayList(PositionPair)) -> bool)(ps.iter().all(p => p.invariant));
+/// Whether an opaque type at `p` may hide a cell: what comes to be in the cell after a
+/// move is in what was moved as well. Nothing that ends can come to be in one that is
+/// `static`.
+may_hide_a_cell :: (fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(yes) => (!yes.* || (p.kind == PositionKind.Opaque)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  if((p.kind != PositionKind.Opaque) || is_static_origin(&p.origin), {
+    return(.Ok(false));
+  });
+  .Ok(!try(_has_no_cell(w, p, bindings, usize(0))))
+});
 /// The pairs of the positions of `a` and of `b`, where a value of type `a`
-/// goes to a place of type `b`; all of them equalities when `equal`.
+/// goes to a place of type `b`; all of them equalities when `equal`. What an
+/// opaque type hides is an equality too, but where it is known and has no cell.
 relate :: (
-  fn(w : &mut TypeWalk, a : &TypeView, b : &TypeView, equal : bool, ensures(!equal || match(&r, .Ok(ps) => _all_invariant(ps), .Err(_) => true))) -> (r : Result(ArrayList(PositionPair), ShapeError))
+  fn(w : &mut TypeWalk, a : &TypeView, b : &TypeView, equal : bool, ensures(!equal || match(&r, .Ok(pairs) => _all_invariant(pairs), .Err(_) => true))) -> (r : Result(ArrayList(PositionPair), ShapeError))
 )({
   _refresh(w);
   a_node := try(_node(&a.ty, &_top(&a.bindings)));
@@ -3772,17 +3827,21 @@ relate :: (
   while(i < ps.len(), i = (i + usize(1)), {
     oa := a_table.order(ps(i).a);
     ob := b_table.order(ps(i).b);
-    exact := (equal || oa.invariant || ob.invariant);
+    forced := (equal || oa.invariant || ob.invariant);
+    from := a_table.positions(oa.position).clone();
+    hidden := (!forced && (b_table.positions(ob.position).kind == PositionKind.Opaque) && (from.kind == PositionKind.Opaque) && !is_static_origin(&from.origin));
+    one := (forced || (hidden && try(may_hide_a_cell(w, &from, &a.bindings))));
     (known : bool) = false;
     (k : usize) = usize(0);
     while(k < out.len(), k = (k + usize(1)), {
       if((out(k).a == oa.position) && (out(k).b == ob.position), {
         known = true;
-        out(k).invariant = (out(k).invariant || exact);
+        out(k).hidden = (out(k).hidden && hidden);
+        out(k).invariant = (out(k).invariant || one);
       });
     });
     if(!known, {
-      out.push(PositionPair(a : oa.position, b : ob.position, invariant : exact));
+      out.push(PositionPair(a : oa.position, b : ob.position, invariant : one, hidden : hidden));
     });
   });
   .Ok(out)
@@ -3947,4 +4006,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
 export(variables_of_signature, variables_in, written_by, function_of, one_with);
-export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
+export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
