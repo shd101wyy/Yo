@@ -68,6 +68,22 @@ test("llvm body: every definition of a module for Windows has an unwind table", 
     assert(with_a_table == if(triple.contains("windows"), defined, usize(0)), `the tables of ${triple.*}: ${with_a_table}`);
   });
 });
+// Microsoft's C gives a struct of a zero-length array four bytes: x64 passes
+// them, and arm64 passes nothing.
+test("llvm body: a zero-length array is taken and returned by value on every target", {
+  none := t_array(&t_i32(), usize(0));
+  for(&ArrayList(Tuple(String, String)).from([(`aarch64-pc-windows-msvc`, `define void @hands_on(i32 %v0)`), (`x86_64-pc-windows-msvc`, `define i32 @hands_on(i32 %v0, i32 %v1)`), (`aarch64-unknown-linux-gnu`, `define void @hands_on(i32 %v0)`)]), row => {
+    _target(row.0.as_str());
+    mut(p) := new_printer();
+    b := start("hands_on", &ArrayList(TypeValue).from([Rc.clone(none), t_i32()]), &none);
+    given := copy_of(&b, u32(1));
+    body := give(b, Rvalue.Use(operand : given));
+    left := match(print_as(&mut p, &body, "hands_on"), .Ok(_) => String.new(), .Err(why) => why.detail.clone());
+    assert(left.is_empty(), `left on ${row.0}: ${left}`);
+    text := write_text(&p.w, CLANG_FLOOR);
+    assert(text.contains(row.1.as_str()), `${row.0}: ${text}`);
+  });
+});
 // ---------------------------------------------------------------------------
 // What is left to another printer
 // ---------------------------------------------------------------------------

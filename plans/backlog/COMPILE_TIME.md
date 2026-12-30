@@ -511,6 +511,30 @@ another order in silence. Today there is none.
 compiles the unit of `array-list.yo` again, and that of the prelude for the drops. At `-O0` these two cost clang 0.8 G
 and 1.2 G of the 4.0 G in the small program, and 30 G and 19 G of the 92 G in `src/main.yo`. In v0.2.97 this stays.
 
+### 5.7 A round of `yo build --watch` begins with std evaluated
+
+Built for v0.2.98, on Linux and macOS. The watch evaluates the modules of std that the last round used, and nothing of
+the project. A round is a copy of the watch (`fork`), evaluates `build.yo`, and gives each compile to a copy of itself.
+What a round evaluated ends with its process, so no later round sees anything of it. A change in std starts the watch
+anew. On Windows a round is a new `yo build`, as before.
+
+Wall time on a loaded machine, a round after an edit against a build of the same tree by a new process (M):
+
+| Program | A round | A new process |
+| --- | ---: | ---: |
+| The cases of `tests/rebuild`, one to five files | 1.5 to 2.1 s | 14 to 22 s |
+| markdown-it-yo, two artifacts | 47 to 48 s | 86 to 88 s |
+
+The watch holds about 250 MB with markdown-it-yo (M). The project is evaluated as a whole in each round: that is
+what A5 is about. When A1's image gives the state "std evaluated" to any process, the watch takes it from there
+(`_hold_std`, `src/cli.yo`).
+
+`scripts/bootstrap/rebuild_gate.py` compares each round with a clean build of the same tree: the C byte for byte, the
+messages in their order, and the input lists.
+
+A temporary's name counts how often its place in the source was evaluated, so a compile that starts from evaluated std
+goes on from std's counts instead of 0 (`emission_occurrence_reset`). A stored image (A1) has to keep them too.
+
 ## 6. Disk
 
 | | Yo | Rust |
@@ -686,48 +710,90 @@ What follows from it:
   the same machine: 140 KB of C (`println`) take 1.8 s as one file and 2.4 s in 8 units, 3.7 MB (a program that reads `src/parser.yo`)
   27 s and 13.5 s, in 32 units 19 s. So it pays from about 1 MB of C, with few units for a small program.
 
-### 7.4 A compiler built with a profile (proposal for the release build)
+### 7.4 A released compiler is compiled with a profile (v0.2.98)
 
-clang can lay out and inline a program by the counts of an earlier run (`-fprofile-instr-generate`, a training run,
-`-fprofile-instr-use`). The training run is the self-emission. On the M4, 2026-12-28, compilers built from one C file (M):
+clang can inline and lay out a program by the counts of an earlier run: build the C to count (`-fprofile-generate`), run some
+programs with it (the training), and build the same C again with the counts (`-fprofile-use`). The C stays the same, and so does
+what the compiler emits; only its machine code changes. `scripts/release-profile.sh` does it, in the job that ships the binary.
 
-| The compiler | `src/main.yo` for Linux: instructions | Cycles | `check src/token.yo`: instructions | Cycles |
+**What it brings, on programs that were not in the training** (M, 2026-12-30: the C of v0.2.97's third batch in one file at `-O2`,
+clang 21, Linux, mimalloc; the two compilers run at the same time on two pinned cores, then change places; every pair is
+listed; the last three programs were paired with another setting, in the next table):
+
+| The program | Instructions | Cycles |
+| --- | ---: | ---: |
+| `check ./src` | 2,075 G to 1,510 G (-27.2%) | -27.7%, -23.8% |
+| The emission of `src/main.yo` | 2,405 G to 1,781 G (-26.0%) | -23.4%, -20.8% |
+| The emission of markdown-yo | 174.3 G to 132.8 G (-23.8%) | not paired |
+| `check ./std` | 104.2 G to 73.9 G (-29.1%) | not paired |
+| The emission of a hello | 14.7 G to 10.3 G (-29.9%) | not paired |
+
+**The settings that were compared** (M; G instructions, and G cycles of two runs. The plain compiler ran in a pair with "frontend
+counts", which ran in a second pair, an hour later, with "IR counts": compare cycles within a pair only):
+
+| | Plain `-O2` | `-O3` | Frontend counts (`-fprofile-instr-generate`) | IR counts (`-fprofile-generate`) |
 | --- | ---: | ---: | ---: | ---: |
-| Apple's clang, `-O2`: as released | 5,126 G | 1,878 G | 42.0 G | 16.4 G |
-| clang 21, `-O2` | | | 42.6 G | 17.0 G |
-| clang 21, with the profile | 4,611 G (-10%) | 1,815 G (-3%) | 37.8 G (-10%) | 15.0 G (-9%) |
-| clang 21, built to count (the training run) | 15,161 G | 4,124 G | | |
+| markdown-yo | 174.3 | 172.7 | 151.9 | **132.8** |
+| `check ./std` | 104.2 | 103.3 | 79.8 | **73.9** |
+| A hello | 14.7 | 14.6 | 11.2 | **10.3** |
+| markdown-yo, cycles, pair 1 | 209, 205 | | 171, 170 | |
+| markdown-yo, cycles, pair 2 | | | 182, 162 | 152, 150 |
+| The binary | 26.9 MB | 27.6 MB | 25.4 MB | 35.9 MB |
 
-Other jobs ran beside every run; the last two columns are the mean of two runs. The machine was swapping during the
-emission with the profile, so its -3% is probably too small. The three emissions wrote the same C, byte for byte. The program shrinks from 30.0 MB to 17.1 MB. The C compiler took 344 s for
-the counting build, 189 s for the build with the profile and 390 s for the plain one, at different loads.
+- **Counts in LLVM's IR are the fastest; the binary is a third larger.** Speed decides (maintainer, 2026-12-30). `-O3` brings
+  less than 1%, with counts nothing.
+- **The training**: `yo check` of nine files of the language suite (async-await, rc, comptime, move-only, basic, dyn, coroutines,
+  iterator-combinators, closure-capture-list) and the emission of twelve programs of `tests/codegen-bootstrap`. Closures, `async`
+  and `Dyn` are among them. No program of the first table is, and no source of the compiler. All of them read the prelude and
+  parts of std, as every program does. `yo test` cannot train: its children end with `_exit`, which writes no counts.
+- **The output is the same** (M): the compiler with the profile emits `src/main.yo` byte for byte as the plain builder does, and
+  markdown-yo, the hello and the 146 programs of the codegen corpus as the plain compiler of the same C does.
 
-**What a release would pay.** The jobs of `release.yml` in the run of v0.2.95 (M, run 52140007430) take 94 minutes at most,
-the two static Linux bundles:
+**A profile fits only the C it was made from.** It finds a function by its C name, and it checks the shape of the function: of its
+source for frontend counts, of its LLVM IR for IR counts. clang drops the counts that do not fit and says so only when asked.
 
-- **linux-x64-musl (90 min) and linux-arm64-musl (94 min)** can train without an extra emission. Their stage-1 binary already
-  emits the tree natively. Built to count, that emission is the training run: 14 to 15 minutes become about 30 to 32
-  (1,186 s of CPU time against 552 s on the M4), and the counting build costs some minutes more (E). The shipped binary is then compiled with the profile, and the existing gate (it
-  re-emits itself byte for byte) covers it. Alpine needs `compiler-rt` and `llvm`. Together about 20 to 25 minutes on the slowest job (E).
-- **macos-arm64, macos-x64, windows-x64 and windows-arm64** compile C that a Linux job emitted, in 5 to 18 minutes, and run
-  nothing long. Each runner can run its own binary, so each could train, at the price of a counting build, an
-  emission of 6.6 GB of memory and a second build: about an hour on macos-x64, whose C alone takes 17 minutes (E).
+- Counts of the C that the stage before had written gained 2% on a hello where the C's own gained 24%: the names of the functions differ
+  between the two (M). So the training runs on the C that ships.
+- IR counts of one architecture on the other of the same system do not fit 2,460 functions of linux-arm64, 3,246 of macos-x64 and
+  1,671 of windows-arm64 (M, run 52678049202). So each target counts for itself.
+- Frontend counts are the opposite: those of linux-x64 fitted on the four other targets where it was counted (not
+  macos-x64) but for 0 to 11 functions (M, runs 52641092258 and 52644711176). They gain less.
 
-**One profile for all of them** would avoid that, and does not work yet. A profile finds a function by its C name, and the
-name holds a hash of the module's absolute path (`stable_func_id`, `src/utils.yo`). Two checkouts of trees one day apart share 2,412 of
-17,000 `yo_id_` names, by a compiler from before std's modules were named `std:/<path>` (M), and the profile of the macOS C, taken from a second directory, gave the Linux C 3% fewer
-instructions and no fewer cycles in `check src/token.yo` (M). A `static` function is also looked up under the name of its C file. The jobs of a release check
-out to one path, so there the names could agree for every function that is the same on two platforms; that is not checked.
+**What the release does.** `musl-bundle` (both architectures) compiles its stage-2 C this way inside Alpine, and
+`seed-bundles-cross` the C of macos-arm64, macos-x64 and windows-x64. The script fails the job when a training program writes no
+counts, when more than 1% of the functions have no counts that fit, and when the finished compiler emits other C for the twelve
+programs than the counting build. The Linux jobs keep their own gate: the shipped binary emits the tree again and must give the C it
+was made from. `profile=false` at the dispatch gives the plain builds back.
 
-The order, if it is taken up:
+**The five targets on GitHub's runners** (M, 2026-12-30: the C of v0.2.96, two or three runs each on shared machines; Linux and macOS
+are user time, Windows wall time; the times of the script are its counting build, training, and build with the counts; the plain
+compile on Linux includes the installation of Alpine's packages):
 
-1. A package's modules named by their path inside the package, as std's are since A1 step 1. That is worth it without a profile: two worktrees then emit
-   the same C, and one cached object or one profile serves all of them.
-2. The two Linux bundles train in their stage-2 emission.
-3. The profile of linux-x64 is given to the other bundles, if a count shows that most functions find theirs (`-Wprofile-instr-unprofiled`,
-   `-Wprofile-instr-out-of-date`). Otherwise only the platforms that train have one.
+| Target, clang | `check ./std` | A hello | The plain compile | The script |
+| --- | ---: | ---: | ---: | ---: |
+| linux-x64 musl, 17 | 18.4, 18.0 s to 13.9, 13.8 s | 2.7, 2.7, 2.7 s to 2.0, 2.0, 2.0 s | 398 s | 603 + 40 + 705 s |
+| linux-arm64 musl, 17 | 32.6, 33.3 s to 28.7, 28.8 s | 4.7, 4.9, 4.7 s to 4.3, 4.2, 4.4 s | 641 s | 1,210 + 69 + 1,099 s |
+| macos-arm64, Apple 21 | 29.5, 34.1 s to 21.4, 21.7 s | 3.7, 5.4, 3.8 s to 3.4, 3.6, 3.5 s | 528 s | 787 + 71 + 933 s |
+| macos-x64, Apple 21 | 61.4, 60.1 s to 51.4, 50.7 s | 8.6, 8.7, 8.9 s to 7.1, 7.8, 7.6 s | 931 s | 1,312 + 152 + 1,142 s |
+| windows-x64, 20 | 28.1, 28.5 s to 22.4, 22.3 s | 4.0, 3.9, 3.9 s to 3.1, 3.0, 3.1 s | 226 s | 327 + 55 + 358 s |
 
-Ten percent is what one of §7's own items gives, so 1 comes first, and 2 waits for a release with room for 25 minutes.
+In all five every function has counts that fit, and the finished compiler emits the twelve programs as the counting build does. On the
+four targets where it was tried (all but macos-x64) it also emits `src/main.yo` as the C it was made from.
+
+The emission of `src/main.yo` on the two Linux targets, one run each: 519 s to 462 s and 891 s to 800 s.
+
+**The time.** The release of v0.2.96 took 88 minutes, and linux-arm64-musl was its longest job with 83. The script adds 29 minutes
+there, 16 to linux-x64-musl, 28 to macos-x64, 21 to macos-arm64 and 9 to windows-x64 (M). The other four still end before
+linux-arm64-musl, whose two later emissions get about 3 minutes shorter. So a release takes about 115 minutes (E).
+
+**What stays as it is:**
+
+- **windows-arm64 is compiled plain.** LLVM's installer has no counting runtime for arm64. Frontend counts of windows-x64 gained
+  20% there (M); that costs a second counting build in the windows-x64 job and a job that waits for it.
+- **`yo.c`** is published as before, and whoever builds from it gets the plain compiler.
+- **A development build** has no profile. In units it would gain (`check src/build-runner.yo`: 2,660 G to 2,030 G with counts of
+  `check src/token.yo` and a small emission, M), but its clean link costs 3,298 G where it cost about 2,240 G, and the profile
+  ages with each edit.
 
 ## 8. Targets
 
