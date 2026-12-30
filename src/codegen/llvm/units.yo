@@ -1,0 +1,201 @@
+//! The LLVM module of a program as several files (plans/backlog/LLVM_BACKEND.md
+//! §3.8), for the reasons the C has its units: clang compiles them side by side,
+//! and an edit compiles again the files it changes.
+//!
+//! A function is in the file that its name says, or its Yo module, as in
+//! `assemble_chunks`, so no edit moves another one. A file has nothing in it that
+//! counts across the files: its functions are in the order of their names, an
+//! object is named by what it holds, and the debug information is numbered from
+//! the file's own first use.
+//!
+//! **Whose an object is.** A constant is private to each file that names it. A
+//! static is one object with one address, which a program may write: the file of
+//! its name defines it, `hidden`, and the others name it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ hash_one } :: import("std/hash");
+{ panic } :: import("std/assert");
+{ replace } :: import("std/mem");
+{ IrValue, Rows, DataRow, Inst, CallTarget, FnRow, NO_FN, Writer } :: import("./writer.yo");
+{ CLANG_FLOOR, Out, new_out, object_says, write_object, write_object_elsewhere, write_fn, write_declaration, write_intrinsics, write_metas } :: import("./text.yo");
+/// A file of less text than this is not worth its own clang: twice
+/// `MIN_CHUNK_BYTES`, since a function is about twice as long as in C.
+_MIN_UNIT_BYTES :: usize(8388608);
+/// The mean length of an instruction's or a slot's line, over the compiler's own
+/// module (45,313 functions, 290 MB).
+_BYTES_PER_LINE :: usize(38);
+/// The file of a function or an object that no file defines.
+_NO_UNIT :: u32(4294967295);
+/// How many files the module of `w` is: `asked`, or when that is 0, what its
+/// length needs and at most `most`.
+unit_count :: (fn(w : &Writer, asked : usize, most : usize, ensures(n >= usize(1))) -> (n : usize))({
+  by_length := (((w.insts.len() + w.allocas.len()) * _BYTES_PER_LINE) / _MIN_UNIT_BYTES);
+  wanted := if(asked > usize(0), asked, if(by_length < most, by_length, most));
+  if(wanted > usize(0), wanted, usize(1))
+});
+/// A module and the file of each of its functions and statics.
+IrUnits :: struct(
+  w : Writer,
+  /// The functions each file defines, in the order of their names.
+  fns : ArrayList(ArrayList(u32)),
+  /// The statics each file defines.
+  statics : ArrayList(ArrayList(u32)),
+  /// The file that defines each of `w.data`, `_NO_UNIT` for what is no static.
+  home : ArrayList(u32)
+);
+/// Give each object of `w` a name of its own that says what it holds. `ids` has
+/// the id of each static by its row.
+_name_objects :: (fn(w : &mut Writer, ids : &HashMap(u32, String), ensures(w.data_names.len() == w.data.len())) -> unit)({
+  w.data_names.clear();
+  mut(taken) := HashSet(String).new();
+  // A part of an object is a row before it, so its name is there.
+  for(w.data.indices(), i => {
+    mut(name) := match(
+      ids.get(&u32(i)),
+      .Some(id) => `__yo_ir_d${hash_one(id)}`,
+      .None => `.d${hash_one(&object_says(w, u32(i)))}`
+    );
+    while(!taken.insert(name.clone()), {
+      name.push_str("_");
+    });
+    w.data_names.push(name);
+  });
+});
+/// `w` in `n` files, by the module of each function when `by_module` says so.
+/// `ids` has the id of each static by its row of `w.data`.
+split_module :: (fn(w : Writer, ids : &HashMap(u32, String), n : usize, by_module : bool, requires(n >= usize(1)), ensures((units.fns.len() == n) && (units.home.len() == units.w.data.len()))) -> (units : IrUnits))({
+  if(w.current != NO_FN, {
+    panic(`LLVM units: the function @${w.fns(usize(w.current)).name} is not ended`);
+  });
+  mut(own) := w;
+  _name_objects(&mut own, ids);
+  mut(units) := IrUnits(w : own, fns : ArrayList(ArrayList(u32)).new(), statics : ArrayList(ArrayList(u32)).new(), home : ArrayList(u32).new());
+  for(usize(0) .. n, _u => {
+    units.fns.push(ArrayList(u32).new());
+    units.statics.push(ArrayList(u32).new());
+  });
+  mut(by_name) := ArrayList(Tuple(String, u32)).new();
+  for(units.w.fns.indices(), i => if(units.w.fns(i).body.is_some(), by_name.push((units.w.fns(i).name.clone(), u32(i)))));
+  by_name.sort_by((a, b) => a.0.cmp(&b.0));
+  for(&by_name, row => {
+    f := units.w.fns.index(usize(row.1));
+    from := if(by_module && !f.module.is_empty(), f.module.clone(), f.name.clone());
+    u := usize(hash_one(&from) % u64(n));
+    units.fns(u).push(row.1);
+  });
+  for(units.w.data.indices(), i => {
+    // What is a static of the C unit now is defined there.
+    here := (ids.contains_key(&u32(i)) && match(&units.w.data(i), .Extern(_) => false, _ => true));
+    u := if(here, u32(hash_one(&units.w.data_names(i)) % u64(n)), _NO_UNIT);
+    units.home.push(u);
+    if(here, units.statics(usize(u)).push(u32(i)));
+  });
+  units
+});
+/// What the text of one file names, each once, in the order of the first uses.
+_Named :: struct(unit : u32, data : ArrayList(u32), fns : ArrayList(u32), seen_data : HashSet(u32), seen_fns : HashSet(u32));
+/// `v` is named. What a private object holds the address of is named with it.
+_name_value :: (fn(units : &IrUnits, named : &mut _Named, v : IrValue, ensures(named.data.len() >= old(named.data.len()))) -> unit)(
+  match(
+    &units.w.values(usize(v.id)).def,
+    .FnAddr(f) => _name_fn(named, f.id),
+    .DataAddr(id) => _name_object(units, named, id.*),
+    (.Param(_) | .Result | .Int(_) | .Float(_) | .Zero) => ()
+  )
+);
+_name_fn :: (fn(named : &mut _Named, id : u32, ensures(named.seen_fns.contains(&id))) -> unit)(
+  if(named.seen_fns.insert(id), {
+    named.fns.push(id);
+  })
+);
+_name_object :: (fn(units : &IrUnits, named : &mut _Named, id : u32, ensures(named.seen_data.contains(&id))) -> unit)({
+  if(!named.seen_data.insert(id), {
+    return(());
+  });
+  named.data.push(id);
+  home := units.home(usize(id));
+  if((home == _NO_UNIT) || (home == named.unit), {
+    match(
+      &units.w.data(usize(id)),
+      .Object(parts, _, _) => for(
+        parts,
+        part => match(part, .Address(of, _) => _name_value(units, named, of.*), .Bytes(_) => ())
+      ),
+      (.Extern(_) | .Bytes(..)) => ()
+    );
+  });
+});
+_name_args :: (fn(units : &IrUnits, named : &mut _Named, args : Rows, ensures(named.fns.len() >= old(named.fns.len()))) -> unit)(
+  for(args.first .. (args.first + args.count), i => _name_value(units, named, units.w.args(usize(i))))
+);
+/// The operands of `inst` are named.
+_name_operands :: (fn(units : &IrUnits, named : &mut _Named, inst : Inst, ensures(named.fns.len() >= old(named.fns.len()))) -> unit)(
+  match(
+    inst,
+    (.Load(a, _) | .FNeg(a) | .Cast(_, a) | .Extract(a, _) | .CondBr(a, _, _) | .Switch(a, _, _)) => _name_value(units, named, a),
+    (.Store(a, b, _) | .Offset(a, b) | .Binary(_, a, b) | .CompareInt(_, a, b) | .CompareFloat(_, a, b) | .CheckedOp(_, _, a, b)) => {
+      _name_value(units, named, a);
+      _name_value(units, named, b);
+    },
+    .Call(target, _, args) => {
+      match(target, .Direct(f) => _name_fn(named, f.id), .Indirect(address) => _name_value(units, named, address));
+      _name_args(units, named, args);
+    },
+    .Asm(_, args) => _name_args(units, named, args),
+    .MemCpy(dest, _, src, _, len) => {
+      _name_value(units, named, dest);
+      _name_value(units, named, src);
+      _name_value(units, named, len);
+    },
+    .MemSet(dest, _, byte, len) => {
+      _name_value(units, named, dest);
+      _name_value(units, named, byte);
+      _name_value(units, named, len);
+    },
+    .Ret(value) => match(value, .Some(v) => _name_value(units, named, v), .None => ()),
+    (.Trap | .Br(_) | .Unreachable) => ()
+  )
+);
+_name_body :: (fn(units : &IrUnits, named : &mut _Named, f : &FnRow, ensures(named.fns.len() >= old(named.fns.len()))) -> unit)(
+  match(
+    &f.body,
+    .Some(body) => for(body.blocks.first .. (body.blocks.first + body.blocks.count), b => {
+      block := units.w.blocks(usize(units.w.order(usize(b)).id));
+      for(block.first .. block.end, i => _name_operands(units, named, units.w.insts(usize(i)).inst));
+    }),
+    .None => ()
+  )
+);
+/// The file `u` of the module as text, empty when it defines nothing.
+unit_text :: (fn(units : &IrUnits, u : usize, requires(u < units.fns.len()), ensures(text.is_empty() == (units.fns(u).is_empty() && units.statics(u).is_empty()))) -> (text : String))({
+  if(units.fns(u).is_empty() && units.statics(u).is_empty(), {
+    return(String.new());
+  });
+  w := &units.w;
+  statics := units.statics.index(u);
+  fns := units.fns.index(u);
+  mut(named) := _Named(unit : u32(u), data : ArrayList(u32).new(), fns : ArrayList(u32).new(), seen_data : HashSet(u32).new(), seen_fns : HashSet(u32).new());
+  for(statics, id => _name_object(units, &mut named, id.*));
+  for(fns, f => _name_body(units, &mut named, w.fns.index(usize(f.*))));
+  mut(o) := new_out(CLANG_FLOOR, false);
+  for(&named.data, id => {
+    home := units.home(usize(id.*));
+    cond(
+      (home == _NO_UNIT) => write_object(w, &mut o, id.*, "private"),
+      (home == u32(u)) => write_object(w, &mut o, id.*, "hidden"),
+      true => write_object_elsewhere(w, &mut o, id.*)
+    );
+  });
+  for(fns, f => write_fn(w, &mut o, w.fns.index(usize(f.*))));
+  mut(here) := HashSet(u32).new();
+  for(fns, f => {
+    here.insert(f.*);
+  });
+  for(&named.fns, f => if(!here.contains(f), write_declaration(w, &mut o, w.fns.index(usize(f.*)))));
+  write_intrinsics(&mut o);
+  write_metas(w, &mut o);
+  replace(&mut o.text, String.new())
+});
+export(IrUnits, unit_count, split_module, unit_text);

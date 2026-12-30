@@ -270,8 +270,8 @@ derive(BlockRow, Copy, Clone);
 BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : Rows);
 derive(BodyRow, Copy, Clone);
 /// A function: a declaration until `end_fn` gives it a body. `described` is its
-/// `MetaRow.Function`.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId));
+/// `MetaRow.Function`. The source of the body is in the Yo module `module`.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String);
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -325,6 +325,9 @@ Writer :: struct(
   sigs : ArrayList(Signature),
   fns : ArrayList(FnRow),
   data : ArrayList(DataRow),
+  /// The symbol of each object of `data` in a program of several files
+  /// (`units.yo`), made of what it holds. Empty in one file, where a number does.
+  data_names : ArrayList(String),
   symbols : HashMap(String, Symbol),
   values : ArrayList(ValueRow),
   blocks : ArrayList(BlockRow),
@@ -339,6 +342,8 @@ Writer :: struct(
   order : ArrayList(IrBlock),
   /// The function being written, `NO_FN` between two.
   current : u32,
+  /// The Yo module of the bodies that `begin_fn` starts.
+  module : String,
   /// Each definition gets an unwind table (`uwtable`). Windows finds the caller
   /// of a frame through it: a function with none is taken for one that has no
   /// frame, and a debugger or a crash report stops there.
@@ -382,6 +387,7 @@ impl(
       sigs : ArrayList(Signature).new(),
       fns : ArrayList(FnRow).new(),
       data : ArrayList(DataRow).new(),
+      data_names : ArrayList(String).new(),
       symbols : HashMap(String, Symbol).new(),
       values : ArrayList(ValueRow).new(),
       blocks : ArrayList(BlockRow).new(),
@@ -394,6 +400,7 @@ impl(
       variables : ArrayList(VariableRow).new(),
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
+      module : String.new(),
       unwind_tables : false,
       sanitizer : Sanitizer.None,
       self_check : false,
@@ -637,7 +644,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new()));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -820,6 +827,7 @@ impl(
       _refuse(self, op, `@${self.fns(usize(f.id)).name} is variadic; its body stays C`);
     });
     self.current = f.id;
+    self.fns(usize(f.id)).module = self.module.clone();
     self._location = .None;
     self._call_location = .None;
     self._value_count = u32(0);

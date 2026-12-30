@@ -47,7 +47,7 @@ emit "$OUT/ll3.log" "$L" "$B" --cc "$CC" --skip-c-compiler -o "$OUT/ll3/yo" || r
 wait $c3 || red=1
 same "C of the compiler, by the two twins (OL5)" "$OUT/c2/yo.c" "$OUT/c3/yo.c"
 n=0
-for f in "$OUT"/ll2/*_ir.ll "$OUT"/ll2/*_chunk[0-9]*.c "$OUT"/ll2/*_shared.h; do
+for f in "$OUT"/ll2/*_ir*.ll "$OUT"/ll2/*_chunk[0-9]*.c "$OUT"/ll2/*_shared.h; do
   [ -e "$f" ] || continue
   n=$((n + 1))
   same "$(basename "$f") of stages 2 and 3 (OL6)" "$f" "$OUT/ll3/$(basename "$f")"

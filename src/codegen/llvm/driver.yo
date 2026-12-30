@@ -35,7 +35,7 @@
 { DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
-{ write_text, CLANG_FLOOR } :: import("./text.yo");
+{ IrUnits, unit_count, split_module, unit_text } :: import("./units.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
 /// The three answers of `YO_BACKEND`.
 Backend :: enum(C, Auto, Llvm);
@@ -167,8 +167,24 @@ name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len(
   });
   g_module.with_mut({ names }(m) => match(m, .None => (), .Some(p) => p.w.rename_symbols(&names)));
 });
-/// The module as text, and a new one is begun. `.None` when nothing was
-/// printed.
-take_ir_module :: (fn() -> Option(String))(match(g_module.with_mut(m => m.take()), .Some(p) => .Some(write_text(&p.w, CLANG_FLOOR)), .None => .None));
+/// The module in the files it is written as, and a new one is begun: `asked` of
+/// them, or when that is 0, what its length needs and at most `most`. `.None`
+/// when nothing was printed. `unit_text` writes one.
+take_ir_units :: (fn(asked : usize, most : usize, by_module : bool) -> Option(IrUnits))({
+  p := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => return(.None));
+  mut(ids) := HashMap(u32, String).new();
+  for(
+    &p.objects,
+    (id, object) => match(
+      &p.w.values(usize(object.at.id)).def,
+      .DataAddr(row) => {
+        ids.insert(row.*, id.clone());
+      },
+      _ => ()
+    )
+  );
+  n := unit_count(&p.w, asked, most);
+  .Some(split_module(p.w, &ids, n, by_module))
+});
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
-export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_module);
+export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_units, unit_text);
