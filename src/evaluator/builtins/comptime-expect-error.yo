@@ -31,7 +31,7 @@
   rollback_module_level_globals_to
 } :: import("../../expr-info.yo");
 { local_borrows_mark, local_borrows_truncate, local_borrow_block_end } :: import("../utils.yo");
-{ loan_argument_begin, loan_argument_end } :: import("../loans/rejections.yo");
+{ loan_errors_kept, loan_errors_past, no_verdict_mark, drop_no_verdict_since } :: import("../loans/verdicts.yo");
 { log_answer, ExpectedError, holds_text, wrong_error, unanswered_mark, drop_unanswered_since } :: import("../loans/expected.yo");
 { yir_expected_error } :: import("../yir-build/build.yo");
 { ArgumentFn, argument_fns_mark, argument_fns_take, mark_fn_rejected, is_fn_rejected } :: import("../../function-value.yo");
@@ -312,26 +312,20 @@ evaluate_comptime_expect_error :: (
   // abandoned impl (issues/fixed/abandoned-impl-members-survive-the-error.md).
   saved_depths := forcing_depths();
   sites_mark := unsafe_wrap_sites_mark();
-  loans_mark := loan_argument_begin(&arg_expr);
+  errors_mark := loan_errors_kept();
+  faults_mark := no_verdict_mark();
   fns_mark := argument_fns_mark();
   waits_mark := unanswered_mark();
   arg_result := _evaluated_without_error(arg_expr.clone(), env, ctx);
-  (arg_threw : bool) = arg_result.is_none();
-  refusal := loan_argument_end(loans_mark, arg_threw);
-  // A body that threw has marked its own definition. The borrow checker's
-  // refusal comes when the argument has evaluated, with every definition in it
-  // registered (issues/fixed/2026-12-28-check-report-lists-a-definition-that-comptime-expect-error-rejected.md).
+  arg_threw := arg_result.is_none();
+  // A body that threw has marked its own definition.
   evaluated := argument_fns_take(fns_mark);
-  if(refusal.is_some(), _mark_written_in(&arg_expr, &evaluated));
-  match(
-    refusal,
-    .Some(refused) => {
-      record_cee_error_message(error_message_text(&dyn(Box.new(refused))));
-      arg_threw = true;
-    },
-    .None => ()
-  );
-  if(arg_threw, drop_unanswered_since(waits_mark));
+  // What failed as it was expected to is no part of the program.
+  if(arg_threw, {
+    drop_unanswered_since(waits_mark);
+    drop_no_verdict_since(faults_mark);
+    _dropped := loan_errors_past(errors_mark);
+  });
   observed_msgs := cee_observed_messages();
   clear_cee_observed_error();
   if(saved_observed, {
@@ -498,6 +492,9 @@ evaluate_comptime_expect_error :: (
         yir_expected_error(ast_expr_id(expr), expected, ctx),
         .Some(refused) => .Err(dyn(Box.new(refused))),
         .None => {
+          // The refusal comes when the argument has evaluated, with every
+          // definition in it registered
+          // (issues/fixed/2026-12-28-check-report-lists-a-definition-that-comptime-expect-error-rejected.md).
           _mark_written_in(&arg_expr, &evaluated);
           .Ok(_unit_call(expr, env, ctx))
         }

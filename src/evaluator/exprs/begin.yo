@@ -12,7 +12,6 @@
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, mark_node_preevaluated, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, ImplConcreteTypeInfo } :: import("../context.yo");
-{ enclosing_instance, in_def_time_trial } :: import("../context.yo");
 { EvalValue, create_unknown_val, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
@@ -21,9 +20,8 @@
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { raise_pass_errors } :: import("../../types/flowability.yo");
-{ opaque_types_text, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types, type_has_no_open_some } :: import("../../types/utils.yo");
+{ opaque_types_text, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob, module_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -31,7 +29,7 @@
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ attach_temp_variable_to_expr, throw_expr_is_implicit_variable_error, transfer_value_into, snapshot_loop_flow, ImplicitCopyPending, audit_take_implicit_copy_pending, reject_second_class_return, reject_second_class_result_outliving, local_borrows_mark, local_borrows_truncate, local_borrow_block_begin, local_borrow_block_end, audit_origin_totality, note_returned_origins, origin_of, origin_scope_close, reject_bare_callable_into_dyn_fn, deref_exempt_mark, deref_exempt_clear, audit_copies_enabled, audit_print_implicit_copy, reject_unjoined_scoped_handle, scoped_handle_exit_phrase, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, deref_rule_applies, consume_moved_chain_leaves } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, throw_expr_is_implicit_variable_error, transfer_value_into, snapshot_loop_flow, ImplicitCopyPending, audit_take_implicit_copy_pending, reject_second_class_return, local_borrows_mark, local_borrows_truncate, local_borrow_block_begin, local_borrow_block_end, note_returned_origins, origin_of, origin_scope_close, reject_bare_callable_into_dyn_fn, deref_exempt_mark, deref_exempt_clear, audit_copies_enabled, audit_print_implicit_copy, reject_unjoined_scoped_handle, scoped_handle_exit_phrase, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, deref_rule_applies, consume_moved_chain_leaves } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 { Token, tokens_of_one_source } :: import("../../token.yo");
@@ -1879,17 +1877,6 @@ _reject_brace_block_for_struct :: (fn(expr : &AstExpr, result : Option(TypeValue
     .None => .Ok(())
   )
 );
-/// Whether the loan-facts pass judges the body `ctx` evaluates. A generic
-/// body's definition-time trial is abstract, and so is a trait default's check
-/// over an open `Self` (`_check_defaults_as_bounded`); a specialization is when
-/// its call left a type variable open.
-_loan_body_kind :: (fn(ctx : &EvalContext, ensures(match(&kind, .Executed => true, _ => (ctx.ctfe_depth == usize(0))))) -> (kind : LoanBodyKind))(
-  cond(
-    (ctx.ctfe_depth > usize(0)) => .Executed,
-    match(&ctx.currently_specializing_function, .Some(si) => !si.is_concrete, .None => (in_def_time_trial() || match(&ctx.self_type, .Some(st) => !type_has_no_open_some(st), .None => false))) => .Abstract,
-    true => .Judged
-  )
-);
 evaluate_begin_expression :: (
   fn(
     expr : &AstExpr,
@@ -1911,12 +1898,6 @@ evaluate_begin_expression :: (
   // they evaluate, and leaves it on every path out, an error included.
   lb_mark := local_borrows_mark();
   local_borrow_block_begin(expr);
-  // The checker's rejections are recorded for this body under the knob
-  // (evaluator/loans/rejections.yo).
-  lf_body := (is_evaluating_function_body_begin_block && borrow_facts_on());
-  if(lf_body, {
-    loan_body_begin(expr, enclosing_instance(ctx), _loan_body_kind(ctx));
-  });
   if(scope_release_active() && is_evaluating_function_body_begin_block && (ctx.ctfe_depth == usize(0)), {
     sr_saved_depth := scope_release_depth();
     sr_mark := scope_release_mark();
@@ -1925,19 +1906,10 @@ evaluate_begin_expression :: (
     // The body's end is popped on every path out of it, an error included.
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
     local_borrow_block_end(lb_mark);
-    if(lf_body, {
-      loan_body_end(&sr_res);
-    });
     // The body is evaluated and its recorded scopes are still held: the
-    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). One test
-    // of the knob when it is off. It stands between the end of the body's
-    // record of rejections and its report: the pass's half of the body's
-    // line is written by the hook.
+    // YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2).
     if(yir_on(), {
       match(&sr_res, .Ok(sr_done) => yir_body_evaluated(sr_done, ctx), .Err(_) => ());
-    });
-    if(lf_body, {
-      loan_bodies_report();
     });
     // Before an error leaves: a definition-time trial swallows it, and a depth
     // that stayed up would keep the scopes of every later body to the end.
@@ -1954,14 +1926,8 @@ evaluate_begin_expression :: (
   });
   body_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
   local_borrow_block_end(lb_mark);
-  if(lf_body, {
-    loan_body_end(&body_res);
-  });
   if(is_evaluating_function_body_begin_block && yir_on(), {
     match(&body_res, .Ok(body_done) => yir_body_evaluated(body_done, ctx), .Err(_) => ());
-  });
-  if(lf_body, {
-    loan_bodies_report();
   });
   body_r := try(body_res);
   if(is_evaluating_function_body_begin_block, {
@@ -2264,7 +2230,6 @@ _evaluate_begin_expression_impl :: (
           ctx.expected_type = old_expected.clone();
           _ := note_returned_origins(&evaluated_ret_arg, &env, ctx);
           try(_result_function_flow(&evaluated_ret_arg, ctx));
-          audit_origin_totality("return", &evaluated_ret_arg, ctx);
           ret_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ret_arg));
           if(ret_info_opt.is_none(), {
             return(
@@ -2436,7 +2401,6 @@ _evaluate_begin_expression_impl :: (
         if(is_result_chain_block && is_last_in_loop, {
           _ := note_returned_origins(&evaluated, &env, ctx);
           try(_result_function_flow(&evaluated, ctx));
-          audit_origin_totality("result", &evaluated, ctx);
         });
         if(chain_tail_armed, {
           ctx.result_chain_tail = Option(ExprId).None;
@@ -2582,11 +2546,6 @@ _evaluate_begin_expression_impl :: (
   });
   last_info := match(last_info_opt, .Some(li) => Rc.clone(li), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
   return_type := Rc.clone(last_info.ty());
-  // Decision 38 A: the block's result may not carry a borrow of a binding the
-  // block declares (this block's own frame is the innermost one).
-  if(env.frames_len() > usize(0), {
-    try(reject_second_class_result_outliving(&return_type, env.frames_len() - usize(1), ast_expr_token(&last_expr), &env, ctx, result_expr : Option(AstExpr).Some(last_expr.clone())));
-  });
   // -------------------------------------------------------------------------
   // Return-type compatibility check
   // -------------------------------------------------------------------------

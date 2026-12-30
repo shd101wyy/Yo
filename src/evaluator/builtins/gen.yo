@@ -39,10 +39,8 @@
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, ExprInfoTable, expr_info_adopt_env, expr_info_closure_function_value, expr_info_origin, expr_info_set_origin, expr_info_lowered_to, some_resolution, OriginRootPlace, note_yield_reference, note_yield_origin, note_discarded_yield, is_discarded_yield, note_yield_entry_block, CORO_ARG_SNAPSHOT_PREFIX, note_stripped_statement, is_stripped_statement } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, site_text, stable_site, line_of_row } :: import("../../utils.yo");
-{ Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, find_variable_in_env } :: import("../../env.yo");
+{ Environment, clause_scope_of, snapshot_env, push_env_frame, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, find_variable_in_env } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
-{ rejection_goes_on, pass_decides } :: import("../loans/rejections.yo");
-{ propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_with_pointee, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
@@ -217,13 +215,9 @@ _gen_below_top :: (fn() -> Option(GenBodyFrame))(
     found
   })
 );
-_raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static)) -> Result(unit, AnyError))({
-  err := with_code(format_error_message_with_help(tok, &message, &help), code);
-  if((!propagate_def_time_errors() || pass_decides()) && rejection_goes_on(&err, false), {
-    return(.Ok(()));
-  });
-  .Err(dyn(Box.new(err)))
-});
+_raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static), ensures(raised.is_err())) -> (raised : Result(unit, AnyError)))(
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &help), code))))
+);
 /// G13 and C13: `io.await` written in a `gen` or `coro` body (not in a
 /// literal nested in one).
 reject_await_in_gen_body :: (fn(tok : &Token) -> Result(unit, AnyError))(
@@ -1575,25 +1569,6 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
-// ---------------------------------------------------------------------------
-// C2, C6, C16: what a body hands out, keeps across a `yield` and stores
-// ---------------------------------------------------------------------------
-/// The binding a place expression is rooted at (`x`, `x.f.g`, `x.*`,
-/// `x(i)`), and whether the path reaches its place through a reference: the
-/// binding holds one, or a step reads a field of reference type.
-_PlaceRoot :: struct(var : Variable, through_ref : bool);
-derive(_PlaceRoot, Clone);
-/// One store the body makes: `target` receives `value` (a method call's
-/// receiver and an argument, or an assignment's place and its value).
-_Store :: struct(target : AstExpr, value : AstExpr, tok : Token);
-derive(_Store, Clone);
-// --- C16: liveness of ρ-bindings across a `yield` --------------------------
-/// The liveness walk: the loops it is inside (each loop's live-out and its
-/// head's live set so far), and the first violation it found.
-_LiveLoop :: struct(after : HashSet(String), head : HashSet(String));
-derive(_LiveLoop, Clone);
-_Violation :: struct(tok : Token, key : String);
-derive(_Violation, Clone);
 // --- C6 and C16: values evaluated before a nested `yield` -----------------
 // ---------------------------------------------------------------------------
 // coro(closure) (plans/backlog/COROUTINES.md, C-1)

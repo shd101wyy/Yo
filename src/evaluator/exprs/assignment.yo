@@ -100,7 +100,7 @@
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
-{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, note_second_class_binding, reject_implicit_capture_write, local_borrow_root_variable, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, audit_origin_totality, audit_origin_totality_elided, _lend_crosses_raw_pointer, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, in_compile_time_fn_body, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, result_chain_names, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for } :: import("../utils.yo");
+{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, component_lend_require_mut, place_root_binding, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, reject_bound_borrowing_future, reject_implicit_capture_write, local_borrow_root_variable, LocalBorrowPlace, local_borrow_place_of, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, CallParams, fn_params, local_borrow_write_expr, bind, type_holds_closure_loans, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, in_compile_time_fn_body, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, _static_value_offense, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, result_chain_names, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for } :: import("../utils.yo");
 { parse_raw_int, debug_knob, module_text, line_of_row } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -2029,9 +2029,6 @@ evaluate_assignment :: (
     // vouches for where it lands (`ArrayList.push` at `T := &U` stores into
     // the buffer `self`'s type argument types; the caller's argument join
     // records the origin, decision `N2c-arraylist`).
-    if(type_carries_origin(&prop_rhs_info.ty()) && !_lend_crosses_raw_pointer(&evaluated_lhs, ctx), {
-      audit_origin_totality("place-write", &prop_rhs, ctx);
-    });
     // Step 4 — Type compatibility check
     (prop_rhs_type : TypeValue) = Rc.clone(prop_rhs_info.ty());
     if(!(is_comptime_int_type(&expected_ty) || is_comptime_float_type(&expected_ty) || is_comptime_string_type(&expected_ty)), {
@@ -2791,13 +2788,6 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   if(is_typed_binding_lhs && !variable.*.is_module_level() && !variable.*.is_compile_time_only() && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&variable_value_type(&variable)) || (is_opaque_impl_type(&variable_value_type(&variable)) || _typed_value_carries_origin(&rhs_evaled, ctx) || (type_spells_checked_static(&variable_value_type(&variable)) || type_holds_scoped_handle(&variable_value_type(&variable))))), {
     bind(&rhs_evaled, &variable_name, &variable.*.token, &env, ctx);
   });
-  if(!variable.*.is_compile_time_only() && type_carries_origin(&variable_value_type(&variable)), {
-    if(is_typed_binding_lhs, {
-      audit_origin_totality_elided("typed-declaration", &rhs_evaled, ctx);
-    }, {
-      audit_origin_totality("=", &rhs_evaled, ctx);
-    });
-  });
   // Under the new ownership model, all assignments transfer ownership, so we
   // always need to call dup on the RHS. Without this, codegen emits the
   // scope-end drop for the (owning) LHS binding but no matching dup — every
@@ -2807,7 +2797,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_evaled)),
     .Some(sc_ri) => if(!variable.*.is_module_level(), {
-      try(note_second_class_binding(&variable, &sc_ri.ty(), ast_expr_token(&lhs_resolved), &env, ctx, bound_by_init : false, rhs : Option(AstExpr).Some(rhs_evaled.clone())));
+      try(reject_bound_borrowing_future(&variable, &sc_ri.ty(), ast_expr_token(&lhs_resolved), ctx));
     }),
     .None => ()
   );
