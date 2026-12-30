@@ -55,9 +55,18 @@ what the closure holds, as a write. All three programs are refused, and so is a 
 parameter the signature says so (`named_stores`), and each caller makes it true. In an instance the type of a capture
 names the caller's origin and not `q`, so `named_stores` finds nothing there.
 
-## Fix
+## Fix (v0.2.99)
 
-A literal asks for it as it asks for stores between its captures (`capture_stores`, `StoresAsked`): the body of the literal
-knows, for each declared origin and each opaque capture, that the capture holds the origin; what the body used of this is
-asked of the body around it, which makes it true where the literal is made (`_fill_slot`), as a write. Then `_closure_keeps`
-can go in.
+A call of a closure puts each argument position that the closure's type gives a declared origin into what the closure
+holds, as a write (`_closure_keeps`, `src/evaluator/loans/derive.yo`). Who has to know it, and who makes it true:
+
+- The body of a literal knows, for each origin that it names and each captured closure, that the closure holds the
+  origin; what it used of this is asked of the body around it (`StoresAsked.origins`), which makes it true where the literal
+  is made (`_fill_slot`). So `{ f : &mut f.* }(a : &(str, q)) => f(a)` is right.
+- A function with `F <: FnMut(item : A)` knows that its `F` may hold an `A`, also where it takes the `F` by value, and each
+  call makes that true (`bound_flows`, `loans/relate.yo`). What an `A` holds comes from the parameter whose associated type it is, also
+  where only the result names `A` (`find`), and where the bound that says so is not kept (`_unsaid_types`).
+
+The programs above are refused by both checkers now. The place differs, so they are `code` rows of `DISAGREEMENTS.tsv`.
+Beside them: `closure-keeps-its-argument-in-a-lent-list`, and the right ones `closure-state-behind-a-lend-pos` and
+`closure-given-what-an-iterator-holds-pos`.
