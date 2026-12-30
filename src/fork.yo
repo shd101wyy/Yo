@@ -1,0 +1,106 @@
+//! fork(2): a copy of this process, with everything it has evaluated so far. The copy goes on
+//! from there and shares the memory until one of the two writes to it, so what it evaluates
+//! costs the first process nothing and is gone with it.
+//!
+//! `YO_TEST_FORK` runs test files in such copies, and `yo build --watch` its rounds
+//! (`build-copies.yo`). Windows and WASI have no fork: `fork_supported` says so, and the caller
+//! takes a path of its own.
+{ platform, Platform } :: import("std/process");
+{ stdout, stderr, fflush } :: import("std/libc/stdio");
+{ reset_io_backend } :: import("std/sys/process");
+{ last_errno } :: import("std/libc/errno");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+/// A child that ended: its pid (-1 when there is none left) and its raw wait status.
+ChildExit :: struct(pid : i32, status : i32);
+/// Whether this host has fork(2).
+fork_supported :: (fn() -> bool)((platform == Platform.Linux) || (platform == Platform.Macos));
+/// fork(2): 0 in the child, the child's pid in the parent, -1 when there is no child.
+fork_process :: (fn(ensures(fork_supported() || (pid == i32(-1)))) -> (pid : i32))(
+  cond(
+    (platform == Platform.Linux) => _fork_posix(),
+    (platform == Platform.Macos) => _fork_posix(),
+    true => i32(-1)
+  )
+);
+/// Two things happen before the fork:
+/// - stdio is flushed, or a buffered line would print twice, once from each
+///   process;
+/// - this thread's event loop is torn down. An io_uring ring is a shared
+///   mapping plus a descriptor, so a child that kept it would submit into, and
+///   reap from, the parent's ring (a kqueue is not inherited at all). Each
+///   process creates a fresh backend at its next submission.
+///
+/// The caller forks where no operation is in flight, and from the only thread
+/// that runs: the compiler starts no thread, and the process's first thread
+/// only waits in pthread_join for the big-stack thread `main` runs on, which
+/// is this one. The child has this thread alone, so it inherits no lock
+/// another thread held.
+_fork_posix :: (fn(ensures(pid >= i32(-1))) -> (pid : i32))({
+  { fork } :: import("std/libc/unistd");
+  unsafe(fflush(.Some(stdout)));
+  unsafe(fflush(.Some(stderr)));
+  reset_io_backend();
+  i32(unsafe(fork()))
+});
+/// Block until the child `pid` ends, or any child when `pid` is -1.
+wait_for_child :: (fn(pid : i32) -> ChildExit)(
+  cond(
+    (platform == Platform.Linux) => _wait_posix(pid),
+    (platform == Platform.Macos) => _wait_posix(pid),
+    true => ChildExit(pid : i32(-1), status : i32(0))
+  )
+);
+_wait_posix :: (fn(pid : i32, ensures((ended.pid == pid) || (pid == i32(-1)) || (ended.pid == i32(-1)))) -> (ended : ChildExit))({
+  { waitpid } :: c_include("<sys/wait.h>", waitpid : (fn(pid : int, status : *int, options : int) -> int));
+  { EINTR } :: import("std/libc/errno");
+  (st : int) = int(0);
+  (r : int) = unsafe(waitpid(int(pid), addr_of(st), int(0)));
+  while((r < int(0)) && (last_errno() == i32(EINTR)), {
+    r = unsafe(waitpid(int(pid), addr_of(st), int(0)));
+  });
+  ChildExit(pid : i32(r), status : i32(st))
+});
+/// End a forked child. `_exit`, not `exit`: what is left to do at exit is the parent's.
+end_child :: (fn(code : i32) -> unit)({
+  { _exit } :: import("std/libc/unistd");
+  unsafe(fflush(.Some(stdout)));
+  unsafe(fflush(.Some(stderr)));
+  unsafe(_exit(int(code)));
+});
+/// A pipe: the end to read and the end to write.
+open_pipe :: (fn(ensures(match(&ends, .Some(e) => ((e.0 >= i32(0)) && (e.1 >= i32(0))), .None => true))) -> (ends : Option(Tuple(i32, i32))))({
+  { pipe } :: import("std/sys/pipe");
+  (fds : Array(i32, usize(2))) = Array(i32, usize(2)).fill(i32(-1));
+  ok := (unsafe(pipe(addr_of(fds(usize(0))))) == i32(0));
+  if(ok && (fds(usize(0)) >= i32(0)) && (fds(usize(1)) >= i32(0)), .Some((fds(usize(0)), fds(usize(1)))), .None)
+});
+close_end :: (fn(fd : i32) -> unit)({
+  { close } :: import("std/libc/unistd");
+  _rc := unsafe(close(int(fd)));
+});
+/// Writes `text` to the pipe `fd`. What a reader that is gone does not take is lost.
+send_text :: (fn(fd : i32, text : &String) -> unit)({
+  { write } :: import("std/libc/unistd");
+  mut(bytes) := text.to_cstr();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    n := unsafe(write(int(fd), (*void)(addr_of(bytes(at))), u32(text.len() - at)));
+    if(n <= isize(0), return(()));
+    at = (at + usize(n));
+  });
+});
+/// Appends to `text` everything that comes from the pipe `fd` until its writers have closed it.
+receive_text :: (fn(fd : i32, text : &mut String, ensures(text.len() >= old(text.len()))) -> unit)({
+  { read } :: import("std/libc/unistd");
+  mut(bytes) := ArrayList(u8).new();
+  (buf : Array(u8, usize(4096))) = Array(u8, usize(4096)).fill(u8(0));
+  (mut(n) : isize) = isize(1);
+  while(n > isize(0), {
+    n = unsafe(read(int(fd), (*void)(addr_of(buf(usize(0)))), u32(4096)));
+    (mut(i) : isize) = isize(0);
+    while(i < n, i = (i + isize(1)), bytes.push(buf(usize(i))));
+  });
+  text.push_str(String.from_bytes(bytes).as_str());
+});
+export(ChildExit, fork_supported, fork_process, wait_for_child, end_child, open_pipe, close_end, send_text, receive_text);

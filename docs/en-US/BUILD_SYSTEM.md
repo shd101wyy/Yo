@@ -757,21 +757,28 @@ clean` empties it, and `--no-cache` neither reads nor writes it.
 
 `yo build --watch` runs the requested steps once, then polls the project's `.yo`
 files (`--poll-ms`, default 200 ms) and runs the steps again after every change.
-Each round is a `yo build` of its own with the same arguments, so it does what a
-build without `--watch` does: it evaluates the project and the standard library it
-uses again, and an artifact whose recorded inputs are unchanged is skipped, as in
-the previous section. A round that fails prints its errors, and the watch goes on.
-Ctrl-C ends the watch and the round that runs.
+Each round is a process of its own and does what a `yo build` with the same
+arguments does: it evaluates the project again and writes the same C, and an artifact
+whose recorded inputs are unchanged is skipped, as in the previous section. A round
+that fails prints its errors, and the watch goes on. Ctrl-C ends the watch and the
+round that runs.
+
+From the second round on a build is faster than one without `--watch`: the watch
+evaluates the modules of the standard library that the project uses, and a round
+starts from them. This does not hold on Windows, for an artifact with a `target`
+other than the host, for an artifact of a dependency, or with `--report`.
 
 The watch looks at the `.yo` files below the current directory, `build.yo` among
-them, but not in `vendor/`, `node_modules/` or `.git/`. It lists them again for
-each round, so a file you add is watched from the next round on, and an edit made
-while a round runs starts another. A change of `yo.toml`, a C header, the standard
-library, or a dependency outside the directory starts no round; the next round
-sees it.
+them, but not in `vendor/`, `node_modules/` or `.git/`; at `yo.toml` and `yo.lock`;
+and at every other file that a compile read: a file of `comptime_read_file`, a module
+of a dependency, the standard library. It lists the files again for each round, so a
+file you add is watched from the next round on, and an edit made while a round runs
+starts another. When a file of the standard library changes, the watch starts anew. A
+change of a C header starts no round; the next round sees it.
 
 `--profile` prints one line per round, `profile: watch round N <ms>`. There is no
-`--max-rss-mb` any more (since v0.2.96): the watch keeps nothing that grows.
+`--max-rss-mb` any more (since v0.2.96): what the watch holds of the standard library
+does not grow with the number of rounds.
 
 ### Chunked C emission
 

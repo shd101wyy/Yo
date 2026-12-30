@@ -511,6 +511,30 @@ another order in silence. Today there is none.
 compiles the unit of `array-list.yo` again, and that of the prelude for the drops. At `-O0` these two cost clang 0.8 G
 and 1.2 G of the 4.0 G in the small program, and 30 G and 19 G of the 92 G in `src/main.yo`. In v0.2.97 this stays.
 
+### 5.7 A round of `yo build --watch` begins with std evaluated
+
+Built for v0.2.98, on Linux and macOS. The watch evaluates the modules of std that the last round used, and nothing of
+the project. A round is a copy of the watch (`fork`), evaluates `build.yo`, and gives each compile to a copy of itself.
+What a round evaluated ends with its process, so no later round sees anything of it. A change in std starts the watch
+anew. On Windows a round is a new `yo build`, as before.
+
+Wall time on a loaded machine, a round after an edit against a build of the same tree by a new process (M):
+
+| Program | A round | A new process |
+| --- | ---: | ---: |
+| The cases of `tests/rebuild`, one to five files | 1.5 to 2.1 s | 14 to 22 s |
+| markdown-it-yo, two artifacts | 47 to 48 s | 86 to 88 s |
+
+The watch holds about 250 MB with markdown-it-yo (M). The project is evaluated as a whole in each round: that is
+what A5 is about. When A1's image gives the state "std evaluated" to any process, the watch takes it from there
+(`_hold_std`, `src/cli.yo`).
+
+`scripts/bootstrap/rebuild_gate.py` compares each round with a clean build of the same tree: the C byte for byte, the
+messages in their order, and the input lists.
+
+A temporary's name counts how often its place in the source was evaluated, so a compile that starts from evaluated std
+goes on from std's counts instead of 0 (`emission_occurrence_reset`). A stored image (A1) has to keep them too.
+
 ## 6. Disk
 
 | | Yo | Rust |
