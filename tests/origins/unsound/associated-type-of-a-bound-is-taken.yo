@@ -1,0 +1,28 @@
+// expect: E0911
+// A member that takes `Self.Item` keeps it, and the bound says what that is
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Bag :: trait(Item : Type, put : (fn(self : &mut Self, v : Self.Item) -> unit));
+K :: (fn(comptime(T) : Type) -> comptime(Type))(struct(c : Option(T)));
+impl(
+  generic(T : Type),
+  K(T),
+  Bag(
+    Item : T,
+    put : (fn(self : &mut Self, v : T) -> unit)({
+      self.c = .Some(v);
+    })
+  )
+);
+go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Bag(Item := T))) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello heap string");
+  mut(k) := K(&str)(c : .None);
+  {
+    b := String.from("hello heap string");
+    r := b.as_str();
+    go(&mut k, r);
+  };
+  match(k.c, .Some(s) => println(s), _ => ());
+});
+export(main);

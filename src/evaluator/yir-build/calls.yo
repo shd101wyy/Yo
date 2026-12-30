@@ -58,6 +58,7 @@
   ast_expr_is_fn_call_of,
   ast_expr_token,
   ast_rewritten_node,
+  BF_ADDRESS_OF,
   BF_DOT,
   BF_RECUR,
   BF_UNSAFE,
@@ -98,7 +99,9 @@
   dyn_type_has_vtable_slot,
   dyn_type_lists_clone,
   kept_some_types,
+  may_be_a_bit_field,
   none_is_open,
+  type_carries_origin,
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
@@ -361,26 +364,75 @@ _sig_at :: (
 // ---------------------------------------------------------------------------
 /// The two-phase borrows made for one call: the label its `call` statement
 /// will bind and the `ref` statements that name it.
-_Lends :: struct(activation : Option(Label), refs : ArrayList(StmtId));
-_no_lends :: (fn(ensures(lends.activation.is_none() && (lends.refs.len() == usize(0)))) -> (lends : _Lends))(
-  _Lends(activation : Option(Label).None, refs : ArrayList(StmtId).new())
+_Lends :: struct(activation : Option(Label), refs : ArrayList(StmtId), result_keeps : bool);
+_no_lends :: (fn(result_keeps : bool, ensures(lends.activation.is_none() && (lends.refs.len() == usize(0)))) -> (lends : _Lends))(
+  _Lends(activation : Option(Label).None, refs : ArrayList(StmtId).new(), result_keeps : result_keeps)
 );
+/// A reference lent to a call of the signature `sig` may outlive the call: the
+/// result is one or holds one, or an argument lends `&mut` a value that does.
+_keeps_a_reference :: (fn(sig : &_Sig, ensures(keeps || !t_slot_is_borrow(&step_base(&sig.result)))) -> (keeps : bool))({
+  result := step_base(&sig.result);
+  if(t_slot_is_borrow(&result) || type_carries_origin(&result), {
+    return(true);
+  });
+  for(&sig.slots, slot => {
+    base := step_base(slot);
+    if(t_slot_is_mut_ref(&base) && type_carries_origin(&t_slot_pointee(&base)), {
+      return(true);
+    });
+  });
+  false
+});
+/// `node` is written `x.f` and names a field that may be a bit-field.
+_names_a_bit_field :: (fn(lx : &Lower, node : &AstExpr, ensures(!names || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))) -> (names : bool))({
+  if(!ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
+    return(false);
+  });
+  object := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => Rc.clone(&args(usize(0))), Rc(.Atom(..)) => return(false));
+  match(
+    (lx.info_opt(&object), lx.info_opt(node)),
+    (.Some(of), .Some(field)) => {
+      ty := step_base(&of.ty());
+      may_be_a_bit_field(&if(t_slot_is_borrow(&ty), t_slot_pointee(&ty), ty), &step_base(&field.ty()))
+    },
+    _ => false
+  )
+});
+/// The place `place`, of type `ty`, is such a field.
+_is_a_bit_field :: (fn(lx : &Lower, place : PlaceId, ty : &TypeValue, requires(usize(place) < lx.b.body.places.len()), ensures(!is_one || (lx.b.body.places(usize(place)).step_count > u32(0)))) -> (is_one : bool))({
+  row := lx.b.body.places(usize(place));
+  if(row.step_count == u32(0), {
+    return(false);
+  });
+  last := ((row.first_step + row.step_count) - u32(1));
+  if(!match(lx.b.body.steps(usize(last)), .Field(_) => true, _ => false), {
+    return(false);
+  });
+  (mut(owner) : TypeValue) = Rc.clone(lx.b.body.locals.index(usize(row.local)).ty);
+  for(row.first_step .. last, s => {
+    owner = match(step_type(&lx.b.body, &owner, lx.b.body.steps(usize(s))), .Ok(next) => next, .Err(_) => return(false));
+  });
+  may_be_a_bit_field(&step_base(&owner), &step_base(ty))
+});
 /// The place a `&` of `place` is taken of. A name that a header declares may
 /// stand for a macro that is a value, which has no address in C (`M_PI`): what
-/// is lent is a copy. A program can write no `&` of such a name itself.
+/// is lent is a copy. A program can write no `&` of such a name itself. An
+/// integer of a header's struct may be a bit-field: a copy is lent too, but
+/// not where the call's result may keep the reference.
 _addressed :: (
   fn(
     lx : &mut Lower,
     place : PlaceId,
     ty : &TypeValue,
     node : &AstExpr,
+    result_keeps : bool,
     requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
     ensures(usize(at) < lx.b.body.places.len())
   ) -> (at : PlaceId)
 )({
   row := lx.b.body.places(usize(place));
   of_header := ((row.step_count == u32(0)) && match(c_object_of(&lx.b.body, row.local), .Some(.CHeader(..)) => true, _ => false));
-  if(!of_header, {
+  if(!of_header && (result_keeps || !_is_a_bit_field(lx, place, ty)), {
     return(place);
   });
   copy := lx.temp(ty, &ast_expr_token(node));
@@ -402,7 +454,7 @@ _lend :: (
   ) -> Result(Operand, Stop)
 )({
   ty := match(place_type(&lx.b.body, place), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the lent place does not fit the type it is applied to`, node))));
-  lent := if(is_mut, place, _addressed(lx, place, &ty, node));
+  lent := if(is_mut, place, _addressed(lx, place, &ty, node, lends.result_keeps));
   t := lx.temp(&t_reference(&ty, is_mut), &ast_expr_token(node));
   at := lx.b.place_of(t);
   p := lx.node_prov(node);
@@ -468,6 +520,16 @@ _lower_ref_arg :: (
   // The argument is a reference already, unless the slot lends a reference.
   if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {
     if(!is_mut, {
+      inner := match(&arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
+      written := ast_expr_is_fn_call_of(&arg, BF_ADDRESS_OF, Option(usize).Some(usize(1)));
+      match(
+        inner,
+        .Some(field) => if(written && !lends.result_keeps && _names_a_bit_field(lx, &field), {
+          place := try(lower_place(lx, &field));
+          return(_lend(lx, place, false, &arg, lends));
+        }),
+        .None => ()
+      );
       return(lower_operand_before(lx, &arg, args, i + usize(1)));
     });
     // `&mut p` written: the borrow is the operand's, two-phase.
@@ -826,15 +888,11 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
   });
   (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.None));
   // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does, and
-  // `json.decode(T, s)` has none: `json` is a module. Nor has the function
-  // that a field holds.
+  // `json.decode(T, s)` has none: `json` is a module. Nor has a field that
+  // holds a function.
   has_receiver := match(
     _member_of(&callee),
-    .Some(member) => match(
-      lx.info_opt(&member.recv),
-      .Some(info) => (!_has_field(&step_base(&t_slot_pointee(&info.ty())), &member.label) && match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true)),
-      .None => true
-    ),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => (!_has_field(&step_base(&t_slot_pointee(&step_base(&info.ty()))), &member.label) && match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true)), .None => true),
     .None => false
   );
   (mut(found) : Option(AstExpr)) = Option(AstExpr).None;
@@ -1205,7 +1263,7 @@ _lower_alias :: (
     by_value := (is_operator && t_slot_is_borrow(&slot) && !t_slot_is_mut_ref(&slot) && !t_slot_is_borrow(&step_base(&arg_ty)) && type_is_sized(&pointee) && !type_requires_explicit_copy(&pointee));
     taken.push(if(by_value, pointee, slot));
   });
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(true);
   operands := try(_lower_args(lx, args, &taken, &mut lends));
   // No `call` activates a borrow here: the builtin's statement uses it.
   _drop_activations(lx, &lends);
@@ -1704,7 +1762,7 @@ _call_function :: (
     },
     .None => ()
   );
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   lowered := try(_lower_args(lx, args, &sig.slots, &mut lends));
   at_call := _at_futures(lx, &run_time, sig, &lowered);
   operands := _futures_moved(lowered, &at_call.slots);
@@ -1743,7 +1801,7 @@ _call_self :: (
   own_ty := match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty));
   at_call := _runtime_sig(&own_ty, &_flags_at(&def, &own_ty));
   declared_sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&declared_sig));
   lowered := try(_lower_args(lx, args, &declared_sig.slots, &mut lends));
   sig := _at_futures(lx, &at_call, declared_sig, &lowered);
   operands := _futures_moved(lowered, &sig.slots);
@@ -1787,7 +1845,7 @@ _call_own_closure :: (
   at_call := _runtime_sig(&match(recorded, .Some(t) => t, .None => Rc.clone(lx.spec.fn_ty)), &get_func_param_comptime(instance));
   sig := try(_sig_at(lx, node, &at_call, args));
   is_mut := capture_struct_is_fnmut(&record);
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   place := lx.b.place_of(captures);
   recv := try(_lend(lx, place, is_mut, node, &mut lends));
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
@@ -2132,7 +2190,7 @@ _call_named :: (
   ) -> Result(Lowered, Stop)
 )({
   sig := try(_sig_at(lx, node, declared, args));
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   // The receiver of `io.spawn(f)` runs before `f`, as every receiver does, and
   // the evaluator records it after the future (`io_call_operands`, codegen).
   receiver_second := (_takes_io_second(&def) && (args.len() >= usize(2)) && (sig.slots.len() >= usize(2)));
@@ -2224,7 +2282,7 @@ _call_dyn :: (
   if((sig.slots.len() == usize(0)) || !t_slot_is_borrow(&step_base(&sig.slots(usize(0)))), {
     return(.Err(lx.fault("dyn-receiver", `the member \`${label}\` of a Dyn takes no receiver by reference`, node)));
   });
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   recv := Rc.clone(&args(usize(0)));
   place := try(_dyn_place(lx, &recv));
   recv_operand := try(_lend(lx, place, t_slot_is_mut_ref(&step_base(&sig.slots(usize(0)))), &recv, &mut lends));
@@ -2467,7 +2525,7 @@ _call_closure :: (
     return(.Ok(got));
   });
   sig := try(_sig_at(lx, node, declared, args));
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   released := _is_released(lx, node);
   moved := ((name == "FnOnce") && !released);
   (trait_, recv, written) := cond(
@@ -2545,7 +2603,7 @@ _call_indirect :: (
   own := match(operand_type(&lx.b.body, target), .Ok(t) => step_base(&t), .Err(_) => step_base(declared));
   // Read before the arguments add their statements.
   def_sig := _definition_fn_sig(lx, target, &own);
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   _emit_call(lx, node, Callee.Indirect(target : target, def_sig : def_sig), &operands, &sig.result, &lends, want)
 });
@@ -2574,7 +2632,7 @@ _call_cell :: (
   mut(slots) := ArrayList(TypeValue).new();
   slots.push(payload);
   slots.push(try(lx.type_of(&args(usize(1)))));
-  mut(lends) := _no_lends();
+  mut(lends) := _no_lends(true);
   operands := try(_lower_args(lx, args, &slots, &mut lends));
   callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(ArrayList(String).new(), slots, &cell_ty));
   _emit_call(lx, node, callee, &operands, &cell_ty, &lends, want)

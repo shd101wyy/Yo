@@ -21,7 +21,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, ScalarKind, TypeShape } :: import("../../layout/shape.yo");
 { TypeLayout } :: import("../../layout/layout.yo");
-{ Body, BodyKind, LocalId, LocalKind, RegionKind } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalId, LocalKind, RegionKind, StmtId, stmt_token } :: import("../../yir/body.yo");
 { Encoding, IrFn, IrValue, MetaId, MetaMember, MetaRow, VariableRow } :: import("./writer.yo");
 { DebugState, PlaceInScope, Printer, as_stored, own_shape, shape_layout_at } :: import("./places.yo");
 // ---------------------------------------------------------------------------
@@ -213,9 +213,9 @@ begin_debug :: (fn(p : &mut Printer, body : &Body, f : IrFn, ensures(p.debug.is_
     region := body.regions(r);
     outer := match(region.parent, .Some(up) => d.scopes.get(usize(up)).copied().unwrap_or(function), .None => function);
     first := usize(region.first);
-    scope := if(owns(r) && (region.kind != RegionKind.Body) && (first < body.provenance.len()), {
-      at_first := body.provenance.index(first);
-      p.w.meta(MetaRow.Block(parent : outer, file : file, line : (at_first.token.*.row + u32(1)), column : (at_first.token.*.column + u32(1))))
+    scope := if(owns(r) && (region.kind != RegionKind.Body) && (first < body.stmts.len()), {
+      at_first := stmt_token(body, StmtId(first));
+      p.w.meta(MetaRow.Block(parent : outer, file : file, line : (at_first.*.row + u32(1)), column : (at_first.*.column + u32(1))))
     }, outer);
     d.scopes.push(scope);
     for(first .. usize(region.end).min(body.stmts.len()), s => {
@@ -226,10 +226,10 @@ begin_debug :: (fn(p : &mut Printer, body : &Body, f : IrFn, ensures(p.debug.is_
   p.debug = .Some(d);
 });
 /// The instructions from here on are those of the statement `s`.
-stand_at :: (fn(p : &mut Printer, body : &Body, s : usize, requires(s < body.provenance.len()), ensures(p.debug.is_some() == old(p.debug.is_some()))) -> unit)({
+stand_at :: (fn(p : &mut Printer, body : &Body, s : usize, requires(s < body.stmts.len()), ensures(p.debug.is_some() == old(p.debug.is_some()))) -> unit)({
   mut(d) := match(p.debug.take(), .Some(found) => found, .None => return(()));
   scope := d.stmt_scopes(s);
-  place := _place_of(p, &mut d, scope, &body.provenance.index(s).token);
+  place := _place_of(p, &mut d, scope, &stmt_token(body, StmtId(s)));
   p.w.set_location(.Some(place));
   p.debug = .Some(d);
 });

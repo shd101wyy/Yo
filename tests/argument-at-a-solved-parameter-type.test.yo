@@ -679,6 +679,14 @@ _Kept :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
 impl(generic(T : Type), _Kept(T), kept : (fn(generic(U : Type), self : &Self, x : U) -> usize)(usize(1)));
 comptime_expect_error(host().m_alone(BIG), "does not fit in i32");
 comptime_expect_error(any_x(BIG), "does not fit in i32");
+comptime_expect_error(u_num(BIG), "does not fit in i32");
+_num_and_opt :: (fn(generic(A : Type), x : Array(A, usize(2)), y : Option(A)) -> usize)(size_of(A));
+_opt_and_num :: (fn(generic(A : Type), y : Option(A), x : Array(A, usize(2))) -> usize)(size_of(A));
+_two_nums :: (fn(generic(A : Type), x : Array(A, usize(2)), y : Array(A, usize(2))) -> usize)(size_of(A));
+_size_of_num :: (fn(generic(A : Type, N : usize), x : Array(A, N)) -> usize)(size_of(A) * N);
+comptime_expect_error(_num_and_opt(BIG, .Some(i32(1))), "does not fit in i32");
+comptime_expect_error(_two_nums(SMALL, BIG), "does not fit in i32");
+comptime_expect_error(_size_of_num(BIG), "does not fit in i32");
 comptime_expect_error(host().m_any(BIG), "does not fit in i32");
 comptime_expect_error(_Kept(i32)(v : i32(1)).kept(BIG), "does not fit in i32");
 comptime_expect_error(any_x(NEST), "does not fit in i32");
@@ -1019,6 +1027,11 @@ test("an argument of the parameter's type is accepted", {
     assert(t_num(SMALL) == usize(1), "num");
     assert((u_num(SMALL) == usize(1)) && (host().m_alone(SMALL) == usize(1)), "num alone");
     assert((any_x(SMALL) == usize(1)) && (host().m_any(SMALL) == usize(1)), "any");
+    // The other argument gives `A`, wherever it stands; alone it is `i32`.
+    assert(_num_and_opt(SMALL, Option(i64).Some(i64(1))) == usize(8), "i64 from the later argument");
+    assert(_opt_and_num(Option(i64).Some(i64(1)), SMALL) == usize(8), "i64 from the earlier argument");
+    assert(_two_nums(SMALL, SMALL) == usize(4), "two constants");
+    assert(_size_of_num(SMALL) == usize(8), "the element type and the length");
     assert(any_x([[-2147483648, 2147483647],]) == usize(1), "the ends of i32");
   };
 });

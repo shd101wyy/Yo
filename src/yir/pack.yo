@@ -1,0 +1,908 @@
+//! A lowered body as a string of bytes.
+//!
+//! Codegen prints a program after the whole of it is evaluated, so the lowered
+//! bodies of all its functions wait in memory at once, and they are what a compile
+//! that prints from them holds more than one that prints from the trees. A
+//! statement is 72 bytes in its table and 6 to 8 here. `pack` makes the short
+//! form of a body and `unpack` the body again.
+//!
+//! A number is written seven bits to a byte, lowest first. What has no short form
+//! goes whole into a list of its own: a form nobody wrote here is held as
+//! large as it is, and never lost.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ FuncId } :: import("../func-id.yo");
+{ Token } :: import("../token.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList } :: import("../types/definitions.yo");
+{ type_identity_slot, type_identity_slot_holds } :: import("../types/utils.yo");
+{ empty_body, fit, AggregateKind, Body, BodyKey, BodyKind, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, Data, DataId, DataKind, DataList, DropWhy, FnRef, Local, LocalId, LocalKind, Operand, OperandList, OwnKind, Phase, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Signature, Static, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
+/// A body that waits for the printer (`for_printing`). `bytes` has everything
+/// that has a short form, in the order in which `pack` writes it; a type, a
+/// position or an id it names is in `types`, `tokens` or `ids`. The first
+/// `named` of `types` are those of the locals and the constants. `rare` holds
+/// the tables that few bodies have, when this one has any of them.
+Packed :: struct(
+  key : BodyKey,
+  name : String,
+  kind : BodyKind,
+  bytes : ArrayList(u8),
+  named : usize,
+  types : ArrayList(TypeValue),
+  tokens : ArrayList(Token),
+  ids : ArrayList(FuncId),
+  stmts : ArrayList(Stmt),
+  consts : ArrayList(Const),
+  fns : ArrayList(FnRef),
+  data : ArrayList(Data),
+  rare : Option(Box(Body))
+);
+derive(Packed, Clone);
+// The names whose place in a list is the number written.
+_PHASES :: [Phase.Built, Phase.Checked, Phase.Emit];
+_LOCALS :: [LocalKind.Param, LocalKind.Named, LocalKind.Temp, LocalKind.Hidden, LocalKind.Old, LocalKind.Captures, LocalKind.Result, LocalKind.Global, LocalKind.GlobalMut, LocalKind.Frame];
+_REGIONS :: [RegionKind.Body, RegionKind.Block, RegionKind.Arm, RegionKind.Loop];
+_OWNERS :: [OwnKind.Box, OwnKind.Rc, OwnKind.Arc];
+_DROPS :: [DropWhy.Scope, DropWhy.Exit, DropWhy.OldValue, DropWhy.ArmEnd, DropWhy.Statement, DropWhy.Consume];
+_CHECKS :: [CheckKind.Requires, CheckKind.Ensures, CheckKind.Invariant, CheckKind.Assert, CheckKind.Bounds, CheckKind.Overflow, CheckKind.DivZero, CheckKind.Shift, CheckKind.Narrow];
+_CASTS :: [CastKind.IntToInt, CastKind.IntToFloat, CastKind.FloatToInt, CastKind.FloatToFloat, CastKind.BoolToInt, CastKind.PtrToPtr, CastKind.PtrToInt, CastKind.IntToPtr, CastKind.RefToPtr, CastKind.Unsize, CastKind.DynErase, CastKind.DynUpcast, CastKind.DynDowncast, CastKind.Transparent, CastKind.Foreign];
+_OPS :: [
+  PrimOp.Add,
+  PrimOp.Sub,
+  PrimOp.Mul,
+  PrimOp.Div,
+  PrimOp.Rem,
+  PrimOp.Neg,
+  PrimOp.AddFits,
+  PrimOp.SubFits,
+  PrimOp.MulFits,
+  PrimOp.Eq,
+  PrimOp.Ne,
+  PrimOp.Lt,
+  PrimOp.Le,
+  PrimOp.Gt,
+  PrimOp.Ge,
+  PrimOp.Not,
+  PrimOp.BitAnd,
+  PrimOp.BitOr,
+  PrimOp.BitXor,
+  PrimOp.BitNot,
+  PrimOp.Shl,
+  PrimOp.Shr,
+  PrimOp.PtrAdd,
+  PrimOp.PtrSub,
+  PrimOp.PtrDiff,
+  PrimOp.DataPtr,
+  PrimOp.FatFromParts,
+  PrimOp.SizeOfVal,
+  PrimOp.AlignOfVal,
+  PrimOp.DynTypeId,
+  PrimOp.Zeroed
+];
+/// Where `x` is in `all`, `all.len()` when it is not there.
+_code :: (fn(generic(T : Type, N : usize), all : &Array(T, N), x : T, where(T <: (Copy, Eq(T))), ensures(at <= N)) -> (at : usize))({
+  (mut(i) : usize) = usize(0);
+  while((i < N) && (all(i) != x), i = (i + usize(1)), ());
+  i
+});
+/// `x` and `y` name the same range or are one number, `.None` as 0.
+_opt :: (fn(x : &Option(u32), ensures(n == usize(0) == x.is_none())) -> (n : usize))(match(x, .Some(v) => (usize(v.*) + usize(1)), .None => usize(0)));
+_opt_back :: (fn(n : usize, ensures(n == usize(0) == x.is_none())) -> (x : Option(u32)))(if(n == usize(0), .None, .Some(u32(n - usize(1)))));
+// The first byte of a statement. `_WHOLE` is the next one of `Packed.stmts`.
+_WHOLE :: u8(0);
+_USE :: u8(1);
+_REF :: u8(2);
+_REF_MUT :: u8(3);
+_ADDRESS :: u8(4);
+_STRUCT :: u8(5);
+_VARIANT :: u8(6);
+_CALL :: u8(7);
+_CALL_FOR_NOTHING :: u8(8);
+_DISCRIMINANT :: u8(9);
+_LENGTH :: u8(10);
+_PRIM :: u8(11);
+_CAST :: u8(12);
+_READ :: u8(13);
+_DROP :: u8(14);
+_DROP_USES :: u8(15);
+_DEAD :: u8(16);
+_CHECK :: u8(17);
+_BRANCH :: u8(18);
+_JUMP :: u8(19);
+_RETURN :: u8(20);
+_DIVERGE :: u8(21);
+// The first byte of a constant. `_WHOLE` is the next one of `Packed.consts`.
+_VALUE :: u8(1);
+_MADE :: u8(2);
+// The first byte of a callee. `_WHOLE` is the next one of `Packed.fns`.
+_NO_INSTANCE :: u8(1);
+_ITSELF :: u8(2);
+_INSTANCE :: u8(3);
+// The first byte of a known value. `_WHOLE` is the next one of `Packed.data`.
+_SCALAR :: u8(1);
+_BYTES :: u8(2);
+_PARTS :: u8(3);
+_VARIANT_PARTS :: u8(4);
+_FUNCTION :: u8(5);
+_ZEROED :: u8(6);
+/// How far back a type or a position is looked for: the way fits one byte.
+_BACK :: usize(127);
+/// How many entries before the end of `list` the last one that is `x` stands,
+/// 0 when none of the last `_BACK` is.
+_way_back :: (fn(generic(T : Type), list : &ArrayList(Rc(T)), x : &Rc(T), ensures(way <= list.len())) -> (way : usize))({
+  (mut(way) : usize) = usize(1);
+  while((way <= list.len()) && (way <= _BACK), way = (way + usize(1)), {
+    if(Rc.ptr_eq(list.index(list.len() - way), x), {
+      return(way);
+    });
+  });
+  usize(0)
+});
+/// The type objects that the waiting bodies share. Each borrow and each call of a
+/// function gets a type object of its own when it is evaluated, and once the
+/// body is lowered nothing but the body holds it: those objects took more room
+/// than the bodies. No printer reads what tells them apart, the origins.
+_Shared :: struct(
+  /// What the references below point to, sorted by address.
+  pointees : ArrayList(TypeValue),
+  /// `&T` and `&mut T` of the pointee at the same place.
+  refs : ArrayList(_References),
+  /// The signatures of the calls of each function.
+  signatures : HashMap(FuncId, ArrayList(TypeValue))
+);
+_References :: struct(shared : Option(TypeValue), exclusive : Option(TypeValue));
+_nothing_shared :: (fn(ensures(s.pointees.is_empty())) -> (s : _Shared))(
+  _Shared(pointees : ArrayList(TypeValue).new(), refs : ArrayList(_References).new(), signatures : HashMap(FuncId, ArrayList(TypeValue)).new())
+);
+(g_shared : RefCell(_Shared)) = RefCell(_Shared).new(_nothing_shared());
+/// The bodies packed so far are taken: those packed from here on share types
+/// with each other only.
+forget_shared_types :: (fn() -> unit)({
+  _before := g_shared.with_mut(s => replace(s, _nothing_shared()));
+});
+/// `ty`, or the reference to the same object that an earlier body has.
+_shared_type :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference({ mutable : asked })) => match(&t, Rc(.Reference({ mutable : got })) => (got.* == asked.*), _ => false), _ => Rc.ptr_eq(&t, ty)))) -> (t : TypeValue))(
+  match(
+    ty,
+    Rc(.Reference({ pointee, mutable })) => g_shared.with_mut({ ty, pointee, mutable }(s) => {
+      at := type_identity_slot(&s.pointees, pointee);
+      if(!type_identity_slot_holds(&s.pointees, at, pointee), {
+        s.pointees.insert(at, Rc.clone(pointee.*));
+        s.refs.insert(at, _References(shared : .None, exclusive : .None));
+      });
+      row := s.refs.index_mut(at);
+      known := if(mutable.*, row.exclusive.clone(), row.shared.clone());
+      match(
+        known,
+        .Some(kept) => kept,
+        .None => {
+          if(mutable.*, {
+            row.exclusive = .Some(Rc.clone(ty));
+          }, {
+            row.shared = .Some(Rc.clone(ty));
+          });
+          Rc.clone(ty)
+        }
+      )
+    }),
+    _ => Rc.clone(ty)
+  )
+);
+/// Whether `a` and `b` are one type to a printer: one object, or references or
+/// pointers to one.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || match(
+    a,
+    Rc(.Reference({ pointee : p, mutable : m })) => match(b, Rc(.Reference({ pointee : q, mutable : n })) => ((m.* == n.*) && _same_type(p, q)), _ => false),
+    Rc(.Pointer(p)) => match(b, Rc(.Pointer(q)) => _same_type(p, q), _ => false),
+    Rc(.ValueSlot(p)) => match(b, Rc(.ValueSlot(q)) => _same_type(p, q), _ => false),
+    _ => false
+  )
+);
+_same_types :: (fn(a : &SharedList(TypeValue), b : &SharedList(TypeValue), ensures(!same || (a.len() == b.len()))) -> (same : bool))(
+  (a.len() == b.len()) && (usize(0) .. a.len()).all(i => _same_type(a.index(i), b.index(i)))
+);
+_same_labels :: (fn(a : &SharedList(String), b : &SharedList(String), ensures(!same || (a.len() == b.len()))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || ((a.len() == b.len()) && (usize(0) .. a.len()).all(i => (a.index(i).* == b.index(i).*)))
+);
+/// Whether `a` and `b` say the same of a function but for the origins.
+_same_meta :: (fn(a : &Rc(FuncMeta), b : &Rc(FuncMeta), ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || (_same_labels(&a.*.*.forall_labels, &b.*.*.forall_labels) && _same_labels(&a.*.*.param_labels, &b.*.*.param_labels) && _same_labels(&a.*.*.implicit_labels, &b.*.*.implicit_labels) && (a.*.*.result_is_comptime_only == b.*.*.result_is_comptime_only) && (a.*.*.has_variadic == b.*.*.has_variadic) && (a.*.*.is_extern == b.*.*.is_extern) && (a.*.*.extern_name == b.*.*.extern_name) && (a.*.*.variadic_label == b.*.*.variadic_label) && (a.*.*.variadic_comptime == b.*.*.variadic_comptime) && (a.*.*.extern_is_held == b.*.*.extern_is_held))
+);
+_same_signature :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || match(
+    a,
+    Rc(.Func({ forall_types : f, param_types : p, implicit_types : i, where_types : w, result : r, meta : m, variadic_types : v })) => match(
+      b,
+      Rc(.Func({ forall_types : g, param_types : q, implicit_types : j, where_types : x, result : s, meta : n, variadic_types : u })) =>
+        (_same_types(p, q) && _same_type(r, s) && _same_types(f, g) && _same_types(i, j) && _same_types(w, x) && _same_types(v, u) && _same_meta(m, n)),
+      _ => false
+    ),
+    _ => false
+  )
+);
+/// How many signatures of one function are looked through. An instance has one,
+/// unless the types it names are objects of their own too.
+_SIGNATURES :: usize(8);
+/// `sig`, the signature with which a body calls `function`, or the equal one
+/// (`_same_signature`) that an earlier body has.
+_shared_signature :: (fn(function : &FuncId, sig : &TypeValue, ensures(Rc.ptr_eq(&t, sig) || _same_signature(&t, sig))) -> (t : TypeValue))(
+  g_shared.with_mut({ function, sig }(s) => {
+    if(s.signatures.get(function).is_none(), {
+      _none := s.signatures.insert(function.clone(), ArrayList(TypeValue).with_capacity(usize(1)));
+    });
+    match(
+      s.signatures.get_mut(function),
+      .Some(known) => match(
+        known.iter().find(k => _same_signature(k.*, sig)),
+        .Some(kept) => Rc.clone(kept.*),
+        .None => {
+          if(known.len() < _SIGNATURES, known.push(Rc.clone(sig)));
+          Rc.clone(sig)
+        }
+      ),
+      .None => Rc.clone(sig)
+    )
+  })
+);
+impl(
+  Packed,
+  _byte : (fn(self : &mut Self, b : u8, ensures(self.bytes.len() == (old(self.bytes.len()) + usize(1)))) -> unit)(self.bytes.push(b)),
+  _num : (fn(self : &mut Self, n : usize, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    (mut(left) : usize) = n;
+    while(left >= usize(128), left = (left >> usize(7)), self.bytes.push(u8(left & usize(127)) | u8(128)));
+    self.bytes.push(u8(left));
+  }),
+  _operand : (fn(self : &mut Self, x : Operand, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)(
+    self._num(
+      match(
+        x,
+        .Copy(p) => (usize(p) * usize(5)),
+        .Move(p) => ((usize(p) * usize(5)) + usize(1)),
+        .Const(c) => ((usize(c) * usize(5)) + usize(2)),
+        .Func(f) => ((usize(f) * usize(5)) + usize(3)),
+        .Static(s) => ((usize(s) * usize(5)) + usize(4))
+      )
+    )
+  ),
+  _operands : (fn(self : &mut Self, list : OperandList, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    self._num(usize(list.first));
+    self._num(usize(list.count));
+  }),
+  _opt_operand : (fn(self : &mut Self, x : &Option(Operand), ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)(
+    match(
+      x,
+      .Some(o) => {
+        self._byte(u8(1));
+        self._operand(o.*);
+      },
+      .None => self._byte(u8(0))
+    )
+  ),
+  /// A text and its length: a list of texts would be four times as large.
+  _text : (fn(self : &mut Self, text : &String, ensures(self.bytes.len() > (old(self.bytes.len()) + text.len()))) -> unit)({
+    self._num(text.len());
+    self.bytes.extend_from_slice(text.as_bytes());
+  }),
+  /// A type: how far back it stands in `types`, or 0 and it is the next one.
+  _type : (fn(self : &mut Self, ty : &TypeValue, ensures(self.types.len() > usize(0))) -> unit)({
+    kept := _shared_type(ty);
+    way := _way_back(&self.types, &kept);
+    self._byte(u8(way));
+    if(way == usize(0), self.types.push(kept));
+  }),
+  /// A position, as `_type`.
+  _token : (fn(self : &mut Self, token : &Token, ensures(self.tokens.len() > usize(0))) -> unit)({
+    way := _way_back(&self.tokens, token);
+    self._byte(u8(way));
+    if(way == usize(0), self.tokens.push(Rc.clone(token)));
+  }),
+  _local : (fn(self : &mut Self, l : Local, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    self._num((_code(&_LOCALS, l.kind) * usize(2)) + if(l.name.is_some(), usize(1), usize(0)));
+    self._type(&l.ty);
+    self._token(&l.decl);
+    self._num(usize(l.storage));
+    self._num(usize(l.place));
+    match(&l.name, .Some(name) => self._text(name), .None => ());
+  }),
+  _step : (fn(self : &mut Self, step : Step, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)(
+    match(
+      step,
+      .Field(i) => {
+        self._byte(u8(0));
+        self._num(usize(i));
+      },
+      .Payload(v, i) => {
+        self._byte(u8(1));
+        self._num(usize(v));
+        self._num(usize(i));
+      },
+      .Index(at) => {
+        self._byte(u8(2));
+        self._num(usize(at));
+      },
+      .DerefRef(is_mut) => self._byte(if(is_mut, u8(4), u8(3))),
+      .DerefRaw => self._byte(u8(5)),
+      .DerefOwn(handle) => self._byte(u8(6) + u8(_code(&_OWNERS, handle)))
+    )
+  ),
+  _const : (fn(self : &mut Self, c : Const, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    tag := match(&c.kind, .Value => _VALUE, .Made => _MADE, _ => _WHOLE);
+    self._byte(tag);
+    if(tag == _WHOLE, {
+      self.consts.push(c);
+      return(());
+    });
+    self._num(c.node);
+    self._type(&c.ty);
+    self._num((_opt(&c.value) * usize(2)) + if(c.text.is_empty(), usize(0), usize(1)));
+    if(!c.text.is_empty(), self._text(&c.text));
+  }),
+  _fn : (fn(self : &mut Self, f : FnRef, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    in_yo := match(&f.linkage, .Yo => true, _ => false);
+    short := (in_yo && (f.type_arg_count == u32(0)) && f.result_holds.is_none() && f.of_trait.is_none());
+    if(!short, {
+      self._byte(_WHOLE);
+      self.fns.push(f);
+      return(());
+    });
+    self._byte(match(&f.instance, .None => _NO_INSTANCE, .Some(id) => if(id.* == f.def, _ITSELF, _INSTANCE)));
+    self._text(&f.name);
+    sig := match(&f.instance, .Some(id) => _shared_signature(id, &f.sig), .None => _shared_signature(&f.def, &f.sig));
+    self._type(&sig);
+    match(&f.instance, .Some(id) => if(id.* != f.def, self.ids.push(id.clone())), .None => ());
+    self.ids.push(f.def.clone());
+  }),
+  _datum : (fn(self : &mut Self, d : Data, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    tag := match(
+      &d.kind,
+      .Scalar(_) => _SCALAR,
+      .Bytes(_) => _BYTES,
+      .Parts(.Struct, _) => _PARTS,
+      .Parts(.Variant(_), _) => _VARIANT_PARTS,
+      .Func(_) => _FUNCTION,
+      .Zeroed => _ZEROED,
+      _ => _WHOLE
+    );
+    self._byte(tag);
+    if(tag == _WHOLE, {
+      self.data.push(d);
+      return(());
+    });
+    self._type(&d.ty);
+    match(
+      &d.kind,
+      .Scalar(text) => self._text(text),
+      .Bytes(bytes) => self._text(bytes),
+      .Parts(kind, parts) => {
+        match(kind, .Variant(v) => self._num(usize(v.*)), _ => ());
+        self._num(usize(parts.first));
+        self._num(usize(parts.count));
+      },
+      .Func(f) => self._num(usize(f.*)),
+      _ => ()
+    );
+  }),
+  _signature : (fn(self : &mut Self, of : &Signature, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    self._num(of.params.len());
+    for(&of.params, l => self._num(usize(l.*)));
+    self._num(usize(of.result));
+    self._num(_opt(&of.captures));
+    self._flag(of.captures_owned);
+    self._flag(of.assumed);
+  }),
+  _flag : (fn(self : &mut Self, on : bool, ensures(self.bytes.len() == (old(self.bytes.len()) + usize(1)))) -> unit)(self._byte(if(on, u8(1), u8(0)))),
+  _assign : (fn(self : &mut Self, dest : PlaceId, rv : &Rvalue, ensures(!written || (self.bytes.len() > old(self.bytes.len())))) -> (written : bool))({
+    (tag : u8) = match(
+      rv,
+      .Use(_) => _USE,
+      .Ref(is_mut, _, .None) => if(is_mut.*, _REF_MUT, _REF),
+      .AddrOf(_) => _ADDRESS,
+      .Aggregate(.Struct, _, _) => _STRUCT,
+      .Aggregate(.Variant(_), _, _) => _VARIANT,
+      .Call(.Direct(_), _) => _CALL,
+      .Discriminant(_) => _DISCRIMINANT,
+      .Len(_) => _LENGTH,
+      .Prim(op, _, _) => if(_code(&_OPS, op.*) < _OPS.len(), _PRIM, _WHOLE),
+      .Cast(kind, _, _) => if(_code(&_CASTS, kind.*) < _CASTS.len(), _CAST, _WHOLE),
+      _ => _WHOLE
+    );
+    if(tag == _WHOLE, {
+      return(false);
+    });
+    self._byte(tag);
+    self._num(usize(dest));
+    match(
+      rv,
+      .Use(operand) => self._operand(operand.*),
+      .Ref(_, place, _) => self._num(usize(place.*)),
+      .AddrOf(place) => self._num(usize(place.*)),
+      .Aggregate(kind, ty, operands) => {
+        match(kind, .Variant(v) => self._num(usize(v.*)), _ => ());
+        self._type(ty);
+        self._operands(operands.*);
+      },
+      .Call(callee, args) => {
+        match(callee, .Direct(f) => self._num(usize(f.*)), _ => ());
+        self._operands(args.*);
+      },
+      .Discriminant(place) => self._num(usize(place.*)),
+      .Len(place) => self._num(usize(place.*)),
+      .Prim(op, ty, operands) => {
+        self._num(_code(&_OPS, op.*));
+        self._type(ty);
+        self._operands(operands.*);
+      },
+      .Cast(kind, operand, ty) => {
+        self._num(_code(&_CASTS, kind.*));
+        self._operand(operand.*);
+        self._type(ty);
+      },
+      .Opaque(..) => ()
+    );
+    true
+  }),
+  _check : (fn(self : &mut Self, kind : CheckKind, operand : Operand, fail : &CheckFail, requires(fail.shown.is_none()), ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)({
+    self._byte(_CHECK);
+    self._num(_code(&_CHECKS, kind));
+    self._operand(operand);
+    self._num(fail.clause);
+    self._num(usize(fail.message));
+    self._opt_operand(&fail.location);
+    self._opt_operand(&fail.detail);
+    self._num(_opt(&fail.id));
+    self._num(_opt(&fail.from));
+  }),
+  /// A statement in its short form, where it has one.
+  _short : (fn(self : &mut Self, s : &Stmt, ensures(!written || (self.bytes.len() > old(self.bytes.len())))) -> (written : bool))(
+    match(
+      s,
+      .Assign(.Some(dest), rv) => self._assign(dest.*, rv),
+      .Assign(.None, .Call(.Direct(f), args)) => {
+        self._byte(_CALL_FOR_NOTHING);
+        self._num(usize(f.*));
+        self._operands(args.*);
+        true
+      },
+      .Read(place) => {
+        self._byte(_READ);
+        self._num(usize(place.*));
+        true
+      },
+      .Drop(place, why, uses) => {
+        self._byte(if(uses.*, _DROP_USES, _DROP));
+        self._num(usize(place.*));
+        self._num(_code(&_DROPS, why.*));
+        true
+      },
+      .StorageDead(local) => {
+        self._byte(_DEAD);
+        self._num(usize(local.*));
+        true
+      },
+      .Check(kind, operand, fail) => {
+        if(fail.*.*.shown.is_some(), {
+          return(false);
+        });
+        self._check(kind.*, operand.*, &fail.*.*);
+        true
+      },
+      .Branch(operand, targets) => {
+        self._byte(_BRANCH);
+        self._operand(operand.*);
+        self._num(usize(targets.first));
+        self._num(usize(targets.count));
+        true
+      },
+      .Jump(target) => {
+        self._byte(_JUMP);
+        self._num(usize(target.*));
+        true
+      },
+      .Return => {
+        self._byte(_RETURN);
+        true
+      },
+      .Diverge => {
+        self._byte(_DIVERGE);
+        true
+      },
+      _ => false
+    )
+  ),
+  _stmt : (fn(self : &mut Self, s : Stmt, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)(
+    if(!self._short(&s), {
+      self._byte(_WHOLE);
+      self.stmts.push(s);
+    })
+  )
+);
+/// Reads what `Packed`'s methods wrote, in the same order.
+/// The rest of its fields count the entries of `Packed`'s lists that are read.
+_Reader :: struct(at : usize, types : usize, tokens : usize, ids : usize, stmts : usize, consts : usize, fns : usize, data : usize);
+impl(
+  _Reader,
+  _byte : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at == (old(self.at) + usize(1)))) -> (b : u8))({
+    b := p.bytes(self.at);
+    self.at = (self.at + usize(1));
+    b
+  }),
+  _num : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (n : usize))({
+    (mut(n) : usize) = usize(0);
+    (mut(shift) : usize) = usize(0);
+    (mut(b) : u8) = self._byte(p);
+    while(b >= u8(128), {
+      n = (n | (usize(b & u8(127)) << shift));
+      shift = (shift + usize(7));
+      b = self._byte(p);
+    });
+    n | (usize(b) << shift)
+  }),
+  _id : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (n : u32))(u32(self._num(p))),
+  _operand : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (x : Operand))({
+    n := self._num(p);
+    id := u32(n / usize(5));
+    match(
+      n % usize(5),
+      usize(0) => Operand.Copy(place : id),
+      usize(1) => Operand.Move(place : id),
+      usize(2) => Operand.Const(id : id),
+      usize(3) => Operand.Func(f : id),
+      _ => Operand.Static(id : id)
+    )
+  }),
+  _operands : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (list : OperandList))({
+    first := self._id(p);
+    count := self._id(p);
+    OperandList(first : first, count : count)
+  }),
+  _opt_operand : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (x : Option(Operand)))(
+    if(self._byte(p) == u8(0), Option(Operand).None, Option(Operand).Some(self._operand(p)))
+  ),
+  _type : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.types >= old(self.types))) -> (ty : TypeValue))({
+    way := usize(self._byte(p));
+    if(way > usize(0), {
+      return(Rc.clone(p.types(self.types - way)));
+    });
+    self.types = (self.types + usize(1));
+    Rc.clone(p.types(self.types - usize(1)))
+  }),
+  _token : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.tokens >= old(self.tokens))) -> (token : Token))({
+    way := usize(self._byte(p));
+    if(way > usize(0), {
+      return(Rc.clone(p.tokens(self.tokens - way)));
+    });
+    self.tokens = (self.tokens + usize(1));
+    Rc.clone(p.tokens(self.tokens - usize(1)))
+  }),
+  _func_id : (fn(self : &mut Self, p : &Packed, requires(self.ids < p.ids.len()), ensures(self.ids == (old(self.ids) + usize(1)))) -> (id : FuncId))({
+    id := p.ids(self.ids).clone();
+    self.ids = (self.ids + usize(1));
+    id
+  }),
+  _flag : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at == (old(self.at) + usize(1)))) -> (on : bool))(self._byte(p) != u8(0)),
+  _text : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > (old(self.at) + text.len()))) -> (text : String))({
+    n := self._num(p);
+    mut(text) := String.with_capacity(n);
+    for(usize(0) .. n, _ => text.push_byte(self._byte(p)));
+    text
+  }),
+  _local : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (l : Local))({
+    n := self._num(p);
+    ty := self._type(p);
+    decl := self._token(p);
+    storage := self._id(p);
+    place := self._id(p);
+    name := if((n % usize(2)) == usize(1), Option(String).Some(self._text(p)), Option(String).None);
+    Local(kind : _LOCALS(n / usize(2)), ty : ty, name : name, decl : decl, storage : storage, place : place)
+  }),
+  _step : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (step : Step))({
+    tag := self._byte(p);
+    match(
+      tag,
+      u8(0) => Step.Field(i : self._id(p)),
+      u8(1) => {
+        variant := self._id(p);
+        Step.Payload(variant : variant, i : self._id(p))
+      },
+      u8(2) => Step.Index(at : self._id(p)),
+      u8(3) => Step.DerefRef(is_mut : false),
+      u8(4) => Step.DerefRef(is_mut : true),
+      u8(5) => Step.DerefRaw,
+      _ => Step.DerefOwn(handle : _OWNERS(usize(tag - u8(6))))
+    )
+  }),
+  _const : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (c : Const))({
+    tag := self._byte(p);
+    if(tag == _WHOLE, {
+      c := p.consts(self.consts).clone();
+      self.consts = (self.consts + usize(1));
+      return(c);
+    });
+    node := self._num(p);
+    ty := self._type(p);
+    n := self._num(p);
+    text := if((n % usize(2)) == usize(1), self._text(p), String.new());
+    Const(kind : if(tag == _VALUE, ConstKind.Value, ConstKind.Made), node : node, ty : ty, text : text, value : _opt_back(n / usize(2)))
+  }),
+  _fn : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (f : FnRef))({
+    tag := self._byte(p);
+    if(tag == _WHOLE, {
+      f := p.fns(self.fns).clone();
+      self.fns = (self.fns + usize(1));
+      return(f);
+    });
+    name := self._text(p);
+    sig := self._type(p);
+    other := if(tag == _INSTANCE, Option(FuncId).Some(self._func_id(p)), Option(FuncId).None);
+    def := self._func_id(p);
+    instance := if(tag == _ITSELF, Option(FuncId).Some(def.clone()), other);
+    FnRef(name : name, def : def, def_sig : Rc.clone(sig), sig : sig, first_type_arg : u32(0), type_arg_count : u32(0), instance : instance)
+  }),
+  _datum : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (d : Data))({
+    tag := self._byte(p);
+    if(tag == _WHOLE, {
+      d := p.data(self.data).clone();
+      self.data = (self.data + usize(1));
+      return(d);
+    });
+    ty := self._type(p);
+    kind := match(
+      tag,
+      _SCALAR => DataKind.Scalar(text : self._text(p)),
+      _BYTES => DataKind.Bytes(bytes : self._text(p)),
+      _FUNCTION => DataKind.Func(f : self._id(p)),
+      _ZEROED => DataKind.Zeroed,
+      // `_PARTS` and `_VARIANT_PARTS`
+      _ => {
+        built := if(tag == _PARTS, AggregateKind.Struct, AggregateKind.Variant(v : self._id(p)));
+        first := self._id(p);
+        DataKind.Parts(kind : built, parts : DataList(first : first, count : self._id(p)))
+      }
+    );
+    Data(ty : ty, kind : kind)
+  }),
+  _signature : (fn(self : &mut Self, p : &Packed, of : &mut Signature, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> unit)({
+    params := self._num(p);
+    of.params = ArrayList(LocalId).with_capacity(params);
+    for(usize(0) .. params, _ => of.params.push(self._id(p)));
+    of.result = self._id(p);
+    of.captures = _opt_back(self._num(p));
+    of.captures_owned = self._flag(p);
+    of.assumed = self._flag(p);
+  }),
+  /// What an `assign` whose first byte is `tag` computes.
+  _rvalue : (fn(self : &mut Self, p : &Packed, tag : u8, requires((self.at < p.bytes.len()) && (tag >= _USE) && (tag <= _CAST)), ensures(self.at > old(self.at))) -> (rv : Rvalue))(
+    match(
+      tag,
+      _USE => Rvalue.Use(operand : self._operand(p)),
+      _REF => Rvalue.Ref(is_mut : false, place : self._id(p), activation : .None),
+      _REF_MUT => Rvalue.Ref(is_mut : true, place : self._id(p), activation : .None),
+      _ADDRESS => Rvalue.AddrOf(place : self._id(p)),
+      _STRUCT => {
+        ty := self._type(p);
+        Rvalue.Aggregate(kind : AggregateKind.Struct, ty : ty, operands : self._operands(p))
+      },
+      _VARIANT => {
+        v := self._id(p);
+        ty := self._type(p);
+        Rvalue.Aggregate(kind : AggregateKind.Variant(v : v), ty : ty, operands : self._operands(p))
+      },
+      _DISCRIMINANT => Rvalue.Discriminant(place : self._id(p)),
+      _LENGTH => Rvalue.Len(place : self._id(p)),
+      _PRIM => {
+        op := _OPS(self._num(p));
+        ty := self._type(p);
+        Rvalue.Prim(op : op, ty : ty, operands : self._operands(p))
+      },
+      _CAST => {
+        kind := _CASTS(self._num(p));
+        operand := self._operand(p);
+        Rvalue.Cast(kind : kind, operand : operand, ty : self._type(p))
+      },
+      // `_CALL` and `_CALL_FOR_NOTHING`
+      _ => {
+        f := self._id(p);
+        Rvalue.Call(callee : Callee.Direct(f : f), args : self._operands(p))
+      }
+    )
+  ),
+  _check : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(match(&s, .Check(..) => true, _ => false))) -> (s : Stmt))({
+    kind := _CHECKS(self._num(p));
+    operand := self._operand(p);
+    clause := self._num(p);
+    message := self._id(p);
+    location := self._opt_operand(p);
+    detail := self._opt_operand(p);
+    id := _opt_back(self._num(p));
+    from := _opt_back(self._num(p));
+    Stmt.Check(kind : kind, operand : operand, fail : Box.new(CheckFail(clause : clause, message : message, location : location, shown : .None, id : id, detail : detail, from : from)))
+  }),
+  _drop : (fn(self : &mut Self, p : &Packed, uses : bool, requires(self.at < p.bytes.len()), ensures(match(&s, .Drop(_, _, u) => (u.* == uses), _ => false))) -> (s : Stmt))({
+    place := self._id(p);
+    Stmt.Drop(place : place, why : _DROPS(self._num(p)), uses_origins : uses)
+  }),
+  _stmt : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (s : Stmt))({
+    tag := self._byte(p);
+    match(
+      tag,
+      _WHOLE => {
+        s := p.stmts(self.stmts).clone();
+        self.stmts = (self.stmts + usize(1));
+        s
+      },
+      _CALL_FOR_NOTHING => Stmt.Assign(dest : .None, rv : self._rvalue(p, tag)),
+      _READ => Stmt.Read(place : self._id(p)),
+      _DROP => self._drop(p, false),
+      _DROP_USES => self._drop(p, true),
+      _DEAD => Stmt.StorageDead(local : self._id(p)),
+      _CHECK => self._check(p),
+      _BRANCH => {
+        operand := self._operand(p);
+        first := self._id(p);
+        count := self._id(p);
+        Stmt.Branch(operand : operand, targets : TargetList(first : first, count : count))
+      },
+      _JUMP => Stmt.Jump(target : self._id(p)),
+      _RETURN => Stmt.Return,
+      _DIVERGE => Stmt.Diverge,
+      _ => {
+        dest := self._id(p);
+        Stmt.Assign(dest : .Some(dest), rv : self._rvalue(p, tag))
+      }
+    )
+  })
+);
+/// Whether `body` has a table that `pack` has no short form for.
+_has_rare :: (fn(body : &Body, ensures(rare || body.frame.is_none())) -> (rare : bool))(
+  !body.place_lists.is_empty() || !body.members.is_empty() || !body.rejections.is_empty() || !body.future_instances.is_empty() || !body.headers.is_empty() || !body.c_objects.is_empty() || !body.asms.is_empty() || !body.file_asms.is_empty() || body.frame.is_some()
+);
+/// The short form of `whole`, which `for_printing` has left with what a printer
+/// reads.
+pack :: (fn(whole : Body, requires(whole.provenance.is_empty() && whole.signature.clauses.is_empty()), ensures(p.named <= p.types.len())) -> (p : Packed))({
+  mut(body) := whole;
+  mut(p) := Packed(
+    key : body.key.clone(),
+    name : body.name.clone(),
+    kind : body.kind,
+    bytes : ArrayList(u8).with_capacity(body.stmts.len() * usize(12)),
+    named : usize(0),
+    types : ArrayList(TypeValue).new(),
+    tokens : ArrayList(Token).new(),
+    ids : ArrayList(FuncId).new(),
+    stmts : ArrayList(Stmt).new(),
+    consts : ArrayList(Const).new(),
+    fns : ArrayList(FnRef).new(),
+    data : ArrayList(Data).new(),
+    rare : .None
+  );
+  p._num(_code(&_PHASES, body.phase));
+  p._flag(body.closed);
+  p._flag(body.complete);
+  p._flag(body.externs_named);
+  p._flag(body.consts_valued);
+  p._signature(&body.signature);
+  p._num(body.locals.len());
+  for(replace(&mut body.locals, ArrayList(Local).new()), l => p._local(l));
+  p._num(body.consts.len());
+  for(replace(&mut body.consts, ArrayList(Const).new()), c => p._const(c));
+  p.named = p.types.len();
+  p._num(body.fns.len());
+  for(replace(&mut body.fns, ArrayList(FnRef).new()), f => p._fn(f));
+  p._num(body.statics.len());
+  for(replace(&mut body.statics, ArrayList(Static).new()), held => {
+    p._text(&held.id);
+    p._type(&held.ty);
+    p._text(&held.text);
+    p._num(_opt(&held.value));
+  });
+  p._num(body.data.len());
+  for(replace(&mut body.data, ArrayList(Data).new()), d => p._datum(d));
+  p._num(body.data_items.len());
+  for(replace(&mut body.data_items, ArrayList(DataId).new()), d => p._num(usize(d)));
+  p._num(body.places.len());
+  for(replace(&mut body.places, ArrayList(Place).new()), place => {
+    p._num(usize(place.local));
+    p._num(usize(place.first_step));
+    p._num(usize(place.step_count));
+  });
+  p._num(body.steps.len());
+  for(replace(&mut body.steps, ArrayList(Step).new()), step => p._step(step));
+  p._num(body.regions.len());
+  for(replace(&mut body.regions, ArrayList(Region).new()), region => {
+    p._num(_code(&_REGIONS, region.kind));
+    p._num(usize(region.first));
+    p._num(usize(region.end));
+    p._num(_opt(&region.parent));
+  });
+  p._num(body.targets.len());
+  for(replace(&mut body.targets, ArrayList(StmtId).new()), target => p._num(usize(target)));
+  p._num(body.operands.len());
+  for(replace(&mut body.operands, ArrayList(Operand).new()), operand => p._operand(operand));
+  p._num(body.tokens.len());
+  for(replace(&mut body.tokens, ArrayList(Token).new()), token => p._token(&token));
+  p._num(body.stmts.len());
+  for(replace(&mut body.stmts, ArrayList(Stmt).new()), s => p._stmt(s));
+  _bytes := fit(&mut p.bytes);
+  _types := fit(&mut p.types);
+  _tokens := fit(&mut p.tokens);
+  _ids := fit(&mut p.ids);
+  _stmts := fit(&mut p.stmts);
+  _consts := fit(&mut p.consts);
+  _fns := fit(&mut p.fns);
+  _data := fit(&mut p.data);
+  if(_has_rare(&body), {
+    p.rare = .Some(Box.new(body));
+  });
+  p
+});
+/// The body `pack` made `packed` of.
+unpack :: (fn(packed : Packed, ensures(body.tokens.len() == body.stmts.len())) -> (body : Body))({
+  mut(p) := packed;
+  mut(body) := match(p.rare.take(), .Some(rest) => rest.into_inner(), .None => empty_body(p.key.clone(), p.name.clone(), p.kind));
+  mut(r) := _Reader(at : usize(0), types : usize(0), tokens : usize(0), ids : usize(0), stmts : usize(0), consts : usize(0), fns : usize(0), data : usize(0));
+  body.phase = _PHASES(r._num(&p));
+  body.closed = r._flag(&p);
+  body.complete = r._flag(&p);
+  body.externs_named = r._flag(&p);
+  body.consts_valued = r._flag(&p);
+  r._signature(&p, &mut body.signature);
+  locals := r._num(&p);
+  body.locals = ArrayList(Local).with_capacity(locals);
+  for(usize(0) .. locals, _ => body.locals.push(r._local(&p)));
+  consts := r._num(&p);
+  body.consts = ArrayList(Const).with_capacity(consts);
+  for(usize(0) .. consts, _ => body.consts.push(r._const(&p)));
+  fns := r._num(&p);
+  body.fns = ArrayList(FnRef).with_capacity(fns);
+  for(usize(0) .. fns, _ => body.fns.push(r._fn(&p)));
+  statics := r._num(&p);
+  body.statics = ArrayList(Static).with_capacity(statics);
+  for(usize(0) .. statics, _ => {
+    id := r._text(&p);
+    ty := r._type(&p);
+    text := r._text(&p);
+    body.statics.push(Static(id : id, ty : ty, text : text, value : _opt_back(r._num(&p))));
+  });
+  data := r._num(&p);
+  body.data = ArrayList(Data).with_capacity(data);
+  for(usize(0) .. data, _ => body.data.push(r._datum(&p)));
+  items := r._num(&p);
+  body.data_items = ArrayList(DataId).with_capacity(items);
+  for(usize(0) .. items, _ => body.data_items.push(r._id(&p)));
+  places := r._num(&p);
+  body.places = ArrayList(Place).with_capacity(places);
+  for(usize(0) .. places, _ => {
+    local := r._id(&p);
+    first := r._id(&p);
+    count := r._id(&p);
+    body.places.push(Place(local : local, first_step : first, step_count : count));
+  });
+  steps := r._num(&p);
+  body.steps = ArrayList(Step).with_capacity(steps);
+  for(usize(0) .. steps, _ => body.steps.push(r._step(&p)));
+  regions := r._num(&p);
+  body.regions = ArrayList(Region).with_capacity(regions);
+  for(usize(0) .. regions, _ => {
+    kind := _REGIONS(r._num(&p));
+    first := r._id(&p);
+    end := r._id(&p);
+    body.regions.push(Region(kind : kind, first : first, end : end, parent : _opt_back(r._num(&p))));
+  });
+  targets := r._num(&p);
+  body.targets = ArrayList(StmtId).with_capacity(targets);
+  for(usize(0) .. targets, _ => body.targets.push(r._id(&p)));
+  operands := r._num(&p);
+  body.operands = ArrayList(Operand).with_capacity(operands);
+  for(usize(0) .. operands, _ => body.operands.push(r._operand(&p)));
+  tokens := r._num(&p);
+  body.tokens = ArrayList(Token).with_capacity(tokens);
+  for(usize(0) .. tokens, _ => body.tokens.push(r._token(&p)));
+  stmts := r._num(&p);
+  body.stmts = ArrayList(Stmt).with_capacity(stmts);
+  for(usize(0) .. stmts, _ => body.stmts.push(r._stmt(&p)));
+  body
+});
+export(forget_shared_types, Packed, pack, unpack);
