@@ -17,7 +17,7 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 
 The script installs a prebuilt compiler (under `~/.local`, or
 `%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing (on
-Linux, [Yo's own C toolchain](#yos-own-c-toolchain-linux) instead of clang when
+Linux, [Yo's own C toolchain](#yos-own-c-toolchain) instead of clang when
 the release has one). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
@@ -66,12 +66,12 @@ times the cycles. C sources of your own (`add_c_source`) are compiled as your
 flags say.
 Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
 only on a machine without it: install `clang`, or use
-[Yo's own toolchain](#yos-own-c-toolchain-linux).
+[Yo's own toolchain](#yos-own-c-toolchain).
 
-#### Yo's own C toolchain (Linux)
+#### Yo's own C toolchain
 
-A release can bring its own C toolchain: clang and lld in one program, with the
-C libraries of the Linux targets. It is a separate download that is shared by
+A release can bring its own C toolchain for Linux and macOS: clang and lld in one
+program, with the C libraries of the Linux targets. It is a separate download that is shared by
 every installed version of `yo` that works with it, and `yo` checks it against a
 hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
@@ -87,7 +87,8 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   `PATH`, and the bundled toolchain when there is none.
 - `--cc bundled` fetches the toolchain when the machine does not have it, except
   under `YO_OFFLINE=1`.
-- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from either.
+- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from every
+  Linux machine and every Mac.
   A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
   static and contains musl's code (MIT licence).
 - The machine's own libraries, OpenSSL for `std/crypto/tls` among them, are found
@@ -97,11 +98,17 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   target, and `undefined` alone for `-musl`. For readable stack traces, run the
   program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
   `yo test` does so by itself.
+- On a Mac it builds for macOS too, arm64 and x86_64, with Apple's SDK. The SDK is
+  not part of the download, because Apple does not allow that: it comes with the
+  Command Line Tools (`xcode-select --install`) or Xcode, or `SDKROOT` names it.
+  Programs for Linux need neither. `--sanitize address|thread|undefined` works for
+  the Mac's own target; for leaks, use `address` and run the program with
+  `ASAN_OPTIONS=detect_leaks=1`.
 - `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
 
 ### macOS
 
-Clang is included with Xcode Command Line Tools:
+Clang and Apple's SDK are included with Xcode Command Line Tools:
 
 ```bash
 $ xcode-select --install
@@ -109,6 +116,9 @@ $ xcode-select --install
 # Also install pkgconf for system library discovery
 $ brew install pkgconf
 ```
+
+`--cc bundled` compiles with [Yo's own toolchain](#yos-own-c-toolchain) instead of
+Apple's clang. It needs the same installation for its SDK.
 
 Or install LLVM via Homebrew:
 
