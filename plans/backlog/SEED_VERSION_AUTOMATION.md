@@ -108,20 +108,6 @@ and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()
 compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
 by-name exemption and `handle_word_label`. No program changes.
 
-## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
-
-**Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The
-seed evaluates the tree's `std/build.yo`, and its `__yo_build_executable` still takes eight arguments and its
-`__yo_build_static_library`/`__yo_build_shared_library` five, the last being `proved_checks`. So `std/build.yo`
-passes the literal `"keep"` there, and the tree's builtins accept that position absent or `"keep"` and reject any
-other value (`_build_check_kept_position`, `src/evaluator/builtins/build.yo`). A build that runs the seed still
-fetches Z3 on a build with no solver, so the workflows' seed-run `yo build` steps keep `--offline`, and their comments
-say why.
-
-**Once `SEED_VERSION` carries K0 (v0.2.92 or later):** `std/build.yo` passes seven and four arguments, the builtins
-take exactly that many, `_build_check_kept_position` is deleted, and the seed-run steps' `--offline` comments drop
-the Z3 reason.
-
 ## Seed-gated follow-up (2026-12-22): `_clause_calls_in` states what it counts at a match
 
 **Generation A (branch `v0292/k0`):** `_clause_calls_in` (`src/verifier/driver.yo`) keeps one `ensures`. Its second
