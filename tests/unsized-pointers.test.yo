@@ -107,3 +107,43 @@ test("unsize of a value is E0620", {
   a := Array(i32, 2)(1, 2);
   comptime_expect_error(unsize(a), "unsizes a pointer");
 });
+
+// A local that HOLDS a reference (a generic call's result, a `dyn(&w)`) and a
+// binding of a reference are the same argument: `r : &T` solves `T` to the
+// pointee (issues/fixed/2026-12-30-a-local-dyn-reference-gives-a-sized-or-not-binder-the-reference-type.md).
+_RbNamed :: trait(name : (fn(self : &Self) -> u8));
+_RbWide :: struct(a : i64, b : i64, c : u8);
+impl(_RbWide, _RbNamed(name : ((self : &Self) -> self.c)));
+_rb_ident :: (fn(generic(T : Type), x : T) -> T)(x);
+_rb_opt :: (fn(generic(T : Type), r : &Option(T)) -> usize)(size_of_val(r));
+_RbMeter :: struct(n : i32);
+impl(_RbMeter, measure : (fn(generic(T : ?Sized), self : &Self, r : &T) -> usize)(size_of_val(r)));
+_rb_both :: (fn(generic(T : Type), a : T, b : &T) -> usize)(size_of_val(b));
+_rb_through_a_parameter :: (fn(d : &Dyn(_RbNamed)) -> usize)(_us_size(d));
+
+test("a local holding a reference solves a `&T` binder to the pointee", {
+  w := _RbWide(a : i64(1), b : i64(2), c : u8(3));
+  wide := size_of(_RbWide);
+  held := _rb_ident(&w);
+  assert(_us_size(held) == wide, "a local that holds a `&T`");
+  assert(_us_size(_rb_ident(&w)) == wide, "the call itself");
+  (d : &Dyn(_RbNamed)) = dyn(&w);
+  assert(_us_size(d) == wide, "a local `&Dyn`");
+  assert(_rb_through_a_parameter(d) == wide, "a `&Dyn` parameter");
+  (s : &str) = "hello";
+  held_str := _rb_ident(s);
+  assert(_us_size(held_str) == usize(5), "a local that holds a `&str`");
+  a := Array(u16, 3)(1, 2, 3);
+  (sl : &[u16]) = unsize(&a);
+  held_slice := _rb_ident(sl);
+  assert(_us_size(held_slice) == usize(6), "a local that holds a `&[u16]`");
+  o := Option(i64).Some(i64(1));
+  held_opt := _rb_ident(&o);
+  assert(_rb_opt(held_opt) == size_of(Option(i64)), "a slot that is more than the binder");
+  m := _RbMeter(n : i32(0));
+  assert(m.measure(held) == wide, "a method's argument");
+  assert(m.measure(d) == wide, "a method's `&Dyn` argument");
+  assert(_rb_both(held, &held) == size_of(&_RbWide), "a binder another argument made the reference takes a lend of the local");
+  comptime_expect_error(_rb_both(held, held), "it is &_RbWide from argument 1");
+  assert(_us_size(&held) == size_of(&_RbWide), "a written lend lends the local");
+});
