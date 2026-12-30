@@ -98,7 +98,7 @@
 } :: import("../../types/env-lookup.yo");
 { note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_IMPL_INSIDE_A_TYPE, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
+{ Span, E_IMPL_INSIDE_A_TYPE, E_IMPL_FUTURE_FIELD, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob, parse_raw_int } :: import("../../utils.yo");
@@ -2519,6 +2519,33 @@ _reject_impl_inside_a_type :: (fn(param : &Option(String), t : &TypeValue, e : &
                 .Some(match(param, .Some(_) => _impl_inside_a_parameter_help(&part), .None => _impl_inside_a_result_help(&part, own)))
               ),
               E_IMPL_INSIDE_A_TYPE
+            )
+          )
+        )
+      )
+    },
+    .None => .Ok(())
+  )
+});
+/// E0631: the type `t` of the field that `e` writes (`v : Impl(Num)`) in a
+/// `holder` ("struct", "enum" or "union") is an `Impl(...)`, or holds one. A
+/// type variable set to one (`struct(v : T)`) names the one type it is.
+reject_impl_in_a_field :: (fn(label : &String, t : &TypeValue, e : &AstExpr, holder : &(str, static), env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || (unknown_impl_types(t, false).len() > usize(0)))) -> (r : Result(unit, AnyError)))({
+  written := _own_impl_types(t, false, e, env, ctx);
+  match(
+    written.get(usize(0)),
+    .Some(own) => {
+      part := _spelled_impl_inside(e, true, ctx).unwrap_or(Rc.clone(e));
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_first_token(&part),
+                &`The field \`${label}\` cannot be typed \`${type_to_string(t)}\`: a field has one type, and \`Impl(...)\` names none, only the type of one argument or of one function's result`,
+                .Some(`${_impl_inside_a_result_help(&part, own)}, or give the ${holder} a type parameter for it`)
+              ),
+              E_IMPL_FUTURE_FIELD
             )
           )
         )
@@ -7110,7 +7137,7 @@ export(caller_site_param);
 function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + func_param_comptime_count() + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_binder_vars.with(m => m.len()) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
-export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into, note_written_impl_types);
+export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into, note_written_impl_types, reject_impl_in_a_field);
 export(apply_where_clause_constraints);
 export(evaluate_function_parameter_type_again);
 export(evaluate_function_return_type_again);

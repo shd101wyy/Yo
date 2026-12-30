@@ -1,0 +1,27 @@
+// expect: E0911
+// The same where the parameter is written `&Impl(...)`
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+CSink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &Self, v : T) -> unit)));
+C :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Cell(Option(T))));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  C(T),
+  CSink(T)(
+    put : (fn(self : &Self, v : T) -> unit)({
+      self.c.set(.Some(v));
+    })
+  )
+);
+feed :: (fn(generic(p : Origin), s : &Impl(CSink(&(str, p))), v : &(str, p)) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  k := C(&str)(c : Cell(Option(&str)).new(.None));
+  {
+    b := String.from("hello heap string");
+    feed(&k, b.as_str());
+  };
+  match(k.c.get(), .Some(s) => println(s), .None => ());
+});
+export(main);

@@ -42,7 +42,7 @@
 { Regex } :: import("std/regex");
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
-{ File, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ File, read, read_to_string, write_string, exists, copy } :: import("std/fs/file");
 { rewrite_file } :: import("./rewrite-file.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { metadata, symlink_metadata } :: import("std/fs/metadata");
@@ -150,7 +150,8 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ unpack } :: import("./yir/pack.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -164,8 +165,11 @@
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
-{ Body, BodyKind } :: import("./yir/body.yo");
-{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name } :: import("./verifier/prove.yo");
+{ Body, BodyKind, Phase, StmtId } :: import("./yir/body.yo");
+{ erase_checks } :: import("./yir/erase.yo");
+{ validate } :: import("./yir/validate.yo");
+{ erasable_checks } :: import("./verifier/erasable.yo");
+{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name, leave_out } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -194,6 +198,8 @@
   module_load_outcome_ctx,
   mm_load_file,
   mm_preload_prelude,
+  mm_take_std_image,
+  mm_std_image_files,
   mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
@@ -217,6 +223,7 @@
   flush_user_warnings,
   rendered_user_warnings,
   emit_rendered_text,
+  with_std_directory,
   emit_chatter,
   register_std_export,
   flush_stdout
@@ -245,6 +252,7 @@
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
+{ join_std_images } :: import("./std-image.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
@@ -927,7 +935,7 @@ _run_contract_verification :: (fn(printed : &String) -> bool)({
   g_unchecked_clause_ids = ids;
   g_unchecked_clause_seen = seen;
   if(load_error_lines.len() > usize(0), {
-    for(&load_error_lines, l => eprintln(l.as_str()));
+    for(&load_error_lines, l => eprintln(&with_std_directory(l)));
     return(false);
   });
   specs_ok
@@ -1024,8 +1032,9 @@ _print_part :: (fn(text : &String) -> unit)(
 /// calls one.
 ///
 /// With `print` the rows go to stdout as they are there, among them those of the
-/// unchecked clauses.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+/// unchecked clauses. With `erase` codegen gets the bodies without the proved
+/// checks that may go (PROOF_KERNEL §11.5, step KE).
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
@@ -1039,7 +1048,12 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
       entry,
       .Lowered(b, l) => {
         leaks.push(l);
-        b
+        b.into_inner()
+      },
+      // The prover asked for whole bodies (`yir_keep_bodies_to_prove`).
+      .Packed(b, l) => {
+        leaks.push(l);
+        unpack(b.into_inner())
       },
       .Not(key, name, kind, why) => {
         back.push(Kept.Not(key : key, name : name, kind : kind, why : why));
@@ -1055,7 +1069,7 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     bodies.add(body);
   });
   mut(parts) := ReportParts.new(&g_unchecked_clause_ids.clone());
-  proofs := prove_checks(
+  mut(proofs) := prove_checks(
     &bodies,
     &which,
     std_path,
@@ -1065,21 +1079,29 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     io
   );
   if(print, _print_part(&rows_text(&parts.waiting)));
+  gone := if(erase, erasable_checks(&bodies, &proofs.proved_at), ArrayList(ArrayList(StmtId)).new());
+  if(erase, leave_out(&mut proofs, &gone));
   mut(n) := usize(0);
   for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
-    back.push(Kept.Lowered(body : body, leaks : leaks(n)));
+    back.push(Kept.Lowered(body : Box.new(if(erase && !gone(n).is_empty(), _without(&body, &gone(n)), body)), leaks : leaks(n)));
     n = (n + usize(1));
   });
   yir_give_back(back);
   proofs
 });
+/// `body` without the checks `gone`, which the validator accepts again.
+_without :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.len() + gone.len()) <= body.stmts.len())) -> (r : Body))({
+  r := erase_checks(body, gone);
+  match(validate(&r, Phase.Built).get(usize(0)), .Some(fault) => panic(`${body.name} without its proved checks: ${fault.message}`), .None => ());
+  r
+});
 /// `_prove_kept_bodies`, which does not ask again what an earlier report over
 /// `files` could not prove (`kept_failures`). `YO_BUILD_NO_CACHE=1` asks everything.
-_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   compiler := if(_object_cache_off(), Option(String).None, compiler_content_id(io));
   name := match(&compiler, .Some(id) => failures_name(id, files), .None => String.new());
   known := if(name.is_empty(), String.new(), kept_failures(&kept_text(&name, io).unwrap_or(String.new())));
-  proofs := _prove_kept_bodies(std_path, every, record, &known, print, io);
+  proofs := _prove_kept_bodies(std_path, every, record, &known, print, erase, io);
   if(!name.is_empty(), {
     _kept := keep_text(&name, &proofs.failures.join("\n"), io);
   });
@@ -1639,7 +1661,7 @@ _run_fix_unsafe_wraps :: (
       mm_load_file(f, &std_path, false, io),
       .Ok(outcome) => outcome.ok,
       .Err(err) => {
-        eprintln(`error: ${err.*.to_string()}`);
+        eprintln(&with_std_directory(&`error: ${err.*.to_string()}`));
         false
       }
     );
@@ -3945,6 +3967,7 @@ run_check :: (
   // Same rule as the compile path: a broken prelude makes every per-file
   // result below a restatement of one fault, so stop at the root cause
   // (issues/fixed/failed-prelude-load-prints-twice-and-continues.md).
+  _from_image := mm_take_std_image(&std_path, true);
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
     unsafe(exit(int(1)));
   });
@@ -3967,7 +3990,7 @@ run_check :: (
   if(report, {
     opts := _ReportOptions(json : report_json, explain : explain);
     checked := `check --report\n${check_targets.join("\n")}`;
-    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), io);
+    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), false, io);
     match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
     try(_print_check_report(&proofs, &opts));
   }, try(_report_unchecked_clauses(&Option(String).None, &Option(Proofs).None, io)));
@@ -6296,6 +6319,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
         try(io.await(write_string(Path.new(plan_path.as_str()), _cc_plan_serialize(plan).as_str(), io)));
         // What `main` would have printed at exit must not die with this image.
         flush_user_warnings(resolve_std_path(), get_global_cache_dir());
+        _print_yir_counts();
         unsafe(fflush(.Some(stdout)));
         unsafe(fflush(.Some(stderr)));
         exec_cstrs := ArrayList(ArrayList(u8)).new();
@@ -6493,6 +6517,7 @@ run_compile :: (
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
+  yir_emit_c();
   started := nanoseconds_now();
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
@@ -6546,6 +6571,9 @@ run_compile :: (
   // program has, tests and std included (net N4).
   (report : bool) = false;
   (report_every : bool) = false;
+  // `--proved-checks keep|erase`: whether a proved check that may go is left out
+  // of the program (PROOF_KERNEL §11.2, KE).
+  (erase : bool) = false;
   // `--known-verdicts <path>`: what earlier compiles of one `yo test
   // --prove-checks` were told, so that std's checks are not proved again in
   // each batch.
@@ -6693,6 +6721,17 @@ run_compile :: (
         report = true;
         report_every = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--proved-checks") => {
+        asked := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        if((asked != "keep") && (asked != "erase"), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks takes keep or erase, not '${asked}'`))));
+        });
+        erase = (asked == "erase");
+        if(erase && !yir_emits_all(), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
+        });
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--known-verdicts") => {
         known_verdicts = .Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
@@ -7385,7 +7424,7 @@ run_compile :: (
       );
     });
     mm_set_shared_expr_info_table(&shared_info_table);
-    if(report, _keep_bodies_to_prove());
+    if(report || erase, _keep_bodies_to_prove());
     // Before the first module is loaded: its key is made from the root.
     mm_set_project_root(&input_path);
     // Ensure the prelude env is cached (provides std types to the evaluator).
@@ -7398,6 +7437,16 @@ run_compile :: (
     // The prelude load is a phase of its own: every child compile, every test
     // batch and every artifact re-pays it (Phase 0's first question).
     prof_prelude_t0 := Instant.now();
+    if(mm_take_std_image(&std_path, false), {
+      // It brings the table that std's modules were recorded in.
+      match(
+        mm_shared_expr_info_table(),
+        .Some(t) => {
+          shared_info_table = t;
+        },
+        .None => ()
+      );
+    });
     if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
@@ -7555,16 +7604,16 @@ run_compile :: (
         }
       );
     });
-    print_rows := contracts_notice_to.is_none();
+    print_rows := (report && contracts_notice_to.is_none());
     proofs := cond(
-      !report => Option(Proofs).None,
+      (!report && !erase) => Option(Proofs).None,
       true => match(
         &known_verdicts,
         .Some(path) => {
           known := try(io.await(read_to_string(Path.new(path.as_str()), io)));
-          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, io))
+          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, erase, io))
         },
-        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, io))
+        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, erase, io))
       )
     );
     match(
@@ -12466,7 +12515,8 @@ _run_watch_round :: (fn(round_args : &ArrayList(String), notes_path : &String, h
 /// Whether a round is a copy of the watch. `YO_DEBUG_WATCH_PROCESSES=1` makes each a new process,
 /// as on a host without fork(2).
 _rounds_are_copies :: (fn(ensures(!r || fork_supported())) -> (r : bool))(fork_supported() && debug_knob(`YO_DEBUG_WATCH_PROCESSES`).is_none());
-/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first,
+/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first
+/// (both from the image of std, where there is one),
 /// until one of `files` changes; what changed. None of the project's modules is named or
 /// evaluated here.
 _hold_std :: (
@@ -12482,8 +12532,11 @@ _hold_std :: (
   // A compile that starts from here lists what std's modules read, with the hash of each.
   set_input_hashing(true);
   if(!mm_has_prelude_env(), {
+    // As for a `yo compile`: nothing invalidates a module here or in a round.
+    set_owner_logs_enabled(false);
     table := expr_info_table_new();
     mm_set_shared_expr_info_table(&table);
+    _from_image := mm_take_std_image(&std_path, false);
     if(!try(mm_preload_prelude(&std_path, false, io)), return(.Ok(ArrayList(String).new())));
     try(_index_std_exports(&std_path, io));
   });
@@ -12543,6 +12596,12 @@ _run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, 
         });
       });
       try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+      if(_rounds_are_copies() && !mm_has_prelude_env(), {
+        // `_hold_std` may take them all, used by a round or not.
+        for(&mm_std_image_files(&resolve_std_path()), path => {
+          if(files_read.insert(path.clone()) && !known.contains(path), elsewhere.push(path.clone()));
+        });
+      });
       watch_snapshot(&elsewhere, &mut stats, io);
       files.extend(elsewhere);
     });
@@ -13325,6 +13384,66 @@ run_update_check_refresh :: (fn(io : Io) -> unit)({
   match(io.await(write_latest_release(&stamped, io)), .Ok(v) => v, .Err(_e) => return(()));
   latest := match(io.await(fetch_latest_release(i64(10), io)), .Ok(v) => v, .Err(_e) => return(()));
   match(io.await(write_latest_release(&latest, io)), .Ok(v) => v, .Err(_e) => return(()));
+});
+/// `yo __std-image <out> <command> [<argument>...]`: write the image of std that
+/// `yo <command> <argument>...` can use (`src/std-image.yo`). The command runs
+/// twice, each time up to the point where std is evaluated; both runs get the
+/// same environment, because its bytes are in the memory they store.
+run_std_image :: (fn(argv : &ArrayList(String), io : Io, ensures(!result.is_ok() || (argv.len() >= usize(4)))) -> (result : Result(unit, AnyError)))({
+  if(argv.len() < usize(4), {
+    return(.Err(dyn(Box.new(`Usage: yo __std-image <out> <command> [<argument>...]`))));
+  });
+  out := argv(usize(2)).clone();
+  exe := try(current_exe()).to_string();
+  // Two of these at one time write two images; the last one stays.
+  mine := `${out}.${process_id()}`;
+  written := `${mine}.writing`;
+  mut(kept) := ArrayList(String).new();
+  for(usize(1) ..= usize(2), n => {
+    half := `${mine}.${n}`;
+    // Windows puts an executable at one address until the next start of the
+    // machine, and a new copy of it at another one. The words that move show only
+    // when the two runs have two addresses. Both copies get one name, because the
+    // run that writes holds it in its memory.
+    (program : String) = cond((platform == Platform.Windows) => `${mine}.exe`, true => exe.clone());
+    if(program != exe, {
+      _n := try(io.await(copy(&Path.new(exe.as_str()), &Path.new(program.as_str()), io)));
+    });
+    mut(cmd) := Command.new(program.as_str());
+    cmd = cmd.args(&argv.iter().skip(usize(3)).cloned().collect(ArrayList(String)));
+    // Global flags: `argv` no longer holds them.
+    match(
+      get_std_path_override(),
+      .Some(std_path) => {
+        cmd = cmd.arg("--std-path").arg(std_path.as_str());
+      },
+      .None => ()
+    );
+    cmd = cmd.env("YO_IMAGE_WRITE", written.as_str());
+    status := try(io.await(cmd.status(io)));
+    if(program != exe, {
+      try(io.await(remove_file(Path.new(program.as_str()), io)));
+    });
+    if(!status.success(), {
+      return(.Err(dyn(Box.new(`the run that writes the image failed`))));
+    });
+    try(io.await(rename(&Path.new(written.as_str()), &Path.new(half.as_str()), io)));
+    kept.push(half);
+  });
+  joined := join_std_images(&kept(usize(0)), &kept(usize(1)));
+  try(io.await(remove_file(Path.new(kept(usize(1)).as_str()), io)));
+  match(
+    joined,
+    .Ok(words) => {
+      try(io.await(rename(&Path.new(kept(usize(0)).as_str()), &Path.new(out.as_str()), io)));
+      println(`${out}: ${words} words point into the executable`);
+      .Ok(())
+    },
+    .Err(why) => {
+      try(io.await(remove_file(Path.new(kept(usize(0)).as_str()), io)));
+      .Err(dyn(Box.new(why)))
+    }
+  )
 });
 /// The line about a project pin that differs from `latest`, if any.
 _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
@@ -15164,7 +15283,7 @@ _exit_on_error :: (fn(err : AnyError) -> unit)({
         if(text.starts_with(String.from("error: ")), {
           emit_rendered_text(&text);
         }, {
-          eprintln(`yo: error: ${text}`);
+          eprintln(&with_std_directory(&`yo: error: ${text}`));
         });
       }
     )
@@ -15369,7 +15488,7 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
   // The update notice (`_update_notice`) runs at the same point, so it knows
   // the pin, and only in the undispatched process: a dispatched child of a
   // pinned project must not repeat it.
-  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
+  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && (subcmd != "__std-image") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
       proc_env.var("YO_ORIGINAL_CWD"),
       .Ok(oc) => oc,
@@ -15517,11 +15636,13 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
     try(run_version_cmd(&argv, io));
   }, if(subcmd == "upgrade", {
     try(run_upgrade_cmd(&argv, io));
+  }, if(subcmd == "__std-image", {
+    try(run_std_image(&argv, io));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  })))))))))))))))))))))))));
+  }))))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

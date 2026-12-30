@@ -18,19 +18,21 @@
 { CNames, CSymbol, CHECK_REPORT } :: import("./names.yo");
 { Carries, CParam, c_params, c_slot_params } :: import("../shared/prototype.yo");
 { CValue, Printer, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
-{ place, address_of } :: import("./places.yo");
+{ place, is_whole_local, address_of } :: import("./places.yo");
 { pointee_of } :: import("./constants.yo");
 { operand, operand_code, type_of_operand, site_arguments, literal_bytes } :: import("./values.yo");
 { starts_or_waits, start_or_wait, future_start, alloc_scope } :: import("./starts.yo");
 _other :: (fn(detail : String, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail));
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
-/// Whether two prototypes pass the same.
+/// Whether two prototypes have the same parameters, functions at the same
+/// places. Which of the others are addresses the definition's says alone
+/// (`_argument`).
 _same_params :: (fn(a : &ArrayList(CParam), b : &ArrayList(CParam), ensures(!same || (a.len() == b.len()))) -> (same : bool))({
   if(a.len() != b.len(), {
     return(false);
   });
   for(a.indices(), i => {
-    if((a(i).by_ref != b(i).by_ref) || ((a(i).carries == Carries.Function) != (b(i).carries == Carries.Function)), {
+    if((a(i).carries == Carries.Function) != (b(i).carries == Carries.Function), {
       return(false);
     });
   });
@@ -153,13 +155,16 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   if(symbol.takes_captures, {
     return(.Err(unprinted(Why.Closure, `the closure ${f.name}`)));
   });
-  // The definition's prologue read its own type: the two must pass alike.
+  // The arguments pass as the definition's prologue reads them. The call may
+  // know more: what a result may point into decides how the parameters pass, and
+  // a `T` of the definition stands for a future the call has the type of.
   params := c_params(&symbol.sig, false);
-  // `recur` calls the instance it is in, whatever type the body has for its own
-  // parameters: one bound to a function has the function's there.
+  // `recur` calls the instance it is in, so the two are one function. The body's
+  // type of an `&Impl(Fn)` parameter does not say that the instance has a plain
+  // function there.
   is_recur := match(&body.key.function, .Some(id) => (id.* == instance), .None => false);
   if(!is_recur && !_same_params(&params, &c_params(&f.sig, false)), {
-    return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
+    return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently: ${type_to_string_for_message(&f.sig)} and ${type_to_string_for_message(&symbol.sig)}`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
   _result_of(n, &f.sig, &code, &symbol, &f.name)
@@ -291,7 +296,7 @@ _closure :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, recv : Operand
     lent.is_some() => try(operand_code(p, n, body, recv)),
     true => match(
       held,
-      .Some(at) => match(try(place(p, n, body, at)), .Some(found) => try(address_of(n, &found)), .None => String.from("NULL")),
+      .Some(at) => match(try(place(p, n, body, at)), .Some(found) => try(address_of(n, &found, is_whole_local(p, body, at))), .None => String.from("NULL")),
       // A record that captures nothing may be a constant: a literal of C's
       // has an address.
       .None => match(try(operand(p, n, body, recv)), .Code(code) => `&${code}`, _ => String.from("NULL"))

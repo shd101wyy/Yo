@@ -1,0 +1,45 @@
+//! Where std's image lies in memory (`src/std-image.yo`), and how large a block
+//! in it is. Apart from `src/image-heap.yo`, so that a target without that heap
+//! does not link it. Everything here reads the region alone, so a process that
+//! maps an image may ask as the one that writes it does.
+{ TlsfHeap } :: import("std/heap/tlsf");
+/// Where the region starts: far from where Linux and macOS put anything by
+/// themselves on 47-bit and 48-bit address spaces.
+IMAGE_BASE :: usize(0x200000000000);
+/// The region's size: what one `TlsfHeap` can hold.
+IMAGE_SPAN :: usize(0xFFFFF000);
+/// A block up to this size lies in a slab of `IMAGE_SLAB` bytes with others of
+/// its size. The slab's first word is the size, and the blocks start at its 16th
+/// byte.
+IMAGE_SMALL :: usize(1024);
+IMAGE_SLAB :: usize(65536);
+/// One byte for each `IMAGE_SLAB` bytes of the region: 1 for a slab.
+IMAGE_IS_SLAB_AT :: (IMAGE_BASE + IMAGE_SLAB);
+/// The `TlsfHeap` that the larger blocks, and the slabs, come from.
+IMAGE_TLSF_AT :: (IMAGE_IS_SLAB_AT + IMAGE_SLAB);
+// Addresses as numbers, for the modules of the image.
+_address :: (fn(p : *void, ensures(a != usize(0))) -> (a : usize))(unsafe(unsafe.cast(&p, usize)));
+_at :: (fn(address : usize, requires(address != usize(0)), ensures(unsafe(_address((*void)(p))) == address)) -> (p : *u8))(unsafe(unsafe.cast(&address, *u8)));
+/// The word at `address`. Its lowest byte is the first one on every target.
+_word :: (fn(address : usize, requires(address != usize(0)), ensures(u8(w & usize(255)) == unsafe(_at(address).*))) -> (w : usize))(unsafe((*usize)(_at(address)).*));
+/// The size of the blocks of the slab that `address` is in, 0 when it is in none.
+image_small_size :: (fn(address : usize, requires(address >= IMAGE_BASE), ensures(n <= IMAGE_SMALL)) -> (n : usize))({
+  slab := ((address - IMAGE_BASE) / IMAGE_SLAB);
+  if(unsafe(_at(IMAGE_IS_SLAB_AT + slab).*) == u8(0), usize(0), _word(IMAGE_BASE + (slab * IMAGE_SLAB)))
+});
+/// How many bytes the block at `address` has.
+image_payload_size :: (fn(address : usize, requires(address >= IMAGE_BASE), ensures(n > usize(0))) -> (n : usize))({
+  small := image_small_size(address);
+  if(small != usize(0), small, unsafe(TlsfHeap.payload_size((*TlsfHeap)(_at(IMAGE_TLSF_AT)), (*void)(_at(address)))))
+});
+/// The size of the block that starts at `address`, 0 when none can start there:
+/// it lies outside the first `heap` bytes of the region, or inside a small
+/// block.
+image_block_size :: (fn(address : usize, heap : usize, ensures((n == usize(0)) || (address >= IMAGE_TLSF_AT))) -> (n : usize))({
+  if((address < IMAGE_TLSF_AT) || ((address - IMAGE_BASE) >= heap) || ((address % usize(8)) != usize(0)), {
+    return(usize(0));
+  });
+  small := image_small_size(address);
+  if((small != usize(0)) && ((((address - IMAGE_BASE) % IMAGE_SLAB) < usize(16)) || (((((address - IMAGE_BASE) % IMAGE_SLAB) - usize(16)) % small) != usize(0))), usize(0), image_payload_size(address))
+});
+export(IMAGE_BASE, IMAGE_SPAN, IMAGE_SMALL, IMAGE_SLAB, IMAGE_IS_SLAB_AT, IMAGE_TLSF_AT, image_small_size, image_payload_size, image_block_size, _address, _at, _word);

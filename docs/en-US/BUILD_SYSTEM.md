@@ -142,6 +142,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `verbose`  | `bool`         | `false`       | Name each test as it runs (`yo test --verbose`); `yo build --verbose` forces it on. Under `--verbose` the batch compiles also print their C compile line (`Compiling with: …`), so a forwarded flag's arrival at the C compiler is visible in the log |
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
 | `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
+| `timeout`  | `usize`        | `60`          | The limit of each test, in seconds (`yo test --timeout`); `0` = no limit |
 
 ### Optimization Levels
 

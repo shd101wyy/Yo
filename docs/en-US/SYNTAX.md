@@ -171,7 +171,8 @@ r := match(
 `mut` gates four writes of the binding and of every place under it:
 
 - reassignment (`x = v`);
-- a field or element write (`p.x = v`, `a(i) = v`);
+- a field or element write (`p.x = v`, `a(i) = v`), an element of an `ArrayList` or of any type that
+  implements `IndexMut` as well as one of an `Array`;
 - a `&mut` lend (`f(&mut x)`, `y := &mut x.f`, `match(&mut x, …)`, a `&mut x` capture);
 - a `&mut self` method call (`s.push_str("!")` on a `String`).
 

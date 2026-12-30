@@ -215,7 +215,6 @@
   function_body_result,
   record_spec_instantiation,
   expr_info_index_trait_ptr_type,
-  note_lent_temporary,
   note_self_lend_operand,
   is_reference_self_place,
   self_lend_operand_mode,
@@ -921,13 +920,16 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   if(is_str_reference_type(&ra_ty) && is_unsized_str_type(resolved_pt), {
     return(.Ok(evaled_arg));
   });
-  // A generic slot keeps the argument (its binder may be the reference),
-  // unless the slot's type IS the referent, type variables included: inside
-  // the generic body `T.(==)(lhs.*, rhs.*)` at `lhs : &&T`, the only other
-  // reading binds `T := &T`, an infinite type
+  // The slot takes the reference itself only where its type is known and is
+  // that reference. A slot whose type is still open takes the referent, as it
+  // does for a `&U` parameter or a reference binding passed bare: the binder
+  // of `r : &T` is solved to `U` however the reference is held. Inside the
+  // generic body `T.(==)(lhs.*, rhs.*)` at `lhs : &&T`, binding the reference
+  // would be `T := &T`, an infinite type
   // (issues/fixed/2026-11-13-a-blanket-hash-impl-over-a-reference-rebinds-a-generic-impls-key-to-a-reference-of-itself.md).
   referent_is_slot := (type_key(&t_slot_pointee(&ra_ty)) == type_key(resolved_pt));
-  if(!referent_is_slot && (is_type_variable(resolved_pt) || (get_all_some_types(resolved_pt).len() > usize(0)) || are_types_compatible(&ra_ty, resolved_pt) || !are_types_compatible(&t_slot_pointee(&ra_ty), resolved_pt)), {
+  slot_is_open := (is_type_variable(resolved_pt) || (get_all_some_types(resolved_pt).len() > usize(0)));
+  if(!referent_is_slot && (!are_types_compatible(&t_slot_pointee(&ra_ty), resolved_pt) || (!slot_is_open && are_types_compatible(&ra_ty, resolved_pt))), {
     return(.Ok(evaled_arg));
   });
   // The node `arg.*` as a user's `lhs.*.*` reads: a written star (not
@@ -1408,29 +1410,6 @@ apply_call_site_borrow_markers :: (
     first_is_receiver : bool
   ) -> Result(ArrayList(AstExpr), AnyError)
 )({
-  // A temporary LENT to a reference parameter (`show(&make())`, the exempt
-  // `show(make())`, a `&self` receiver, `&mut` alike) is dropped at the end
-  // of the statement that created it — Rust's temporary lifetime
-  // (plans/archive/VALUES_BY_DEFAULT.md, "`&temp` is allowed"). The PARAMETER's slot
-  // decides the lend (a `Reference`, shared or exclusive; `param_is_ref`
-  // names only the `&mut` ones), so every spelling marks here, before the
-  // marker scan's early return: the marker, the exempt bare argument, the
-  // receiver. The mark is token-keyed and idempotent, so the candidate
-  // trials record the same fact as the final pass.
-  (li : usize) = usize(0);
-  while((li < args.len()) && (li < param_types.len()), {
-    match(
-      param_types.get(li).cloned(),
-      .Some(lt_slot) => {
-        if(t_slot_is_borrow(&lt_slot), {
-          l_bare := _unlabeled_argument(match(args.get(li).cloned(), .Some(a) => a, .None => make_err_expr()));
-          note_lent_temporary(&l_bare);
-        });
-      },
-      .None => ()
-    );
-    li = (li + usize(1));
-  });
   (any_marker : bool) = false;
   // A method-form call's receiver (`xs.len()`) is exempt (decision 33): it
   // is never peeled, so `(&x).m()` reaches the evaluator's `&x` error.
@@ -2409,7 +2388,7 @@ check_if_function_parameter_matches_argument :: (
   note_reference_slot_lend(ast_expr_id(&actual_arg), slot_of_reference && !keeps_own_type);
   ctx.expected_type = cond(
     (skip_expected_type || (slot_of_reference && keeps_own_type)) => Option(ExpectedTypeCtx).None,
-    slot_of_reference => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : solved_pt, env : Rc.clone(callee_env_r))),
+    slot_of_reference => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(solved_pt), env : Rc.clone(callee_env_r))),
     true => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(resolved_pt), env : Rc.clone(callee_env_r)))
   );
   if(!param_is_owning && !param_is_ref, {
@@ -2453,7 +2432,7 @@ check_if_function_parameter_matches_argument :: (
   if(!is_ct_only && !param_is_owning && !slot_of_reference, {
     try(reject_reference_to_a_reference(&evaled_arg0, &resolved_pt, param_is_ref, ctx));
   });
-  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &resolved_pt, caller_env, ctx)));
+  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &solved_pt, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
   // takes it.

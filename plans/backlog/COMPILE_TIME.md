@@ -241,7 +241,7 @@ would save part of that and cost a second code generator for each target, beside
 | **A2** | Bodies of std checked on demand (EP12) | At most 3 times without A1 (M: 66% of the samples are under a body); with A1, a smaller image and a cheaper first run | v0.2.98 to v0.2.100 |
 | **A3** | lld as the linker, from the bundled toolchain; a runtime template that a program does not use is not in its C. Then ask [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) BT-D8 again (no precompiled runtime): its condition, a C unit above half of an ordinary build, holds once A1 is in | The C step from 1.4 s to 0.65 s with lld alone (M, by parts), to about 0.3 s with less C (E), to about 0.1 s with a precompiled runtime (E) | lld with the bundle, v0.2.97 to v0.2.99; BT-D8 at v0.2.100 |
 | **A4** | Disk: a cap and automatic cleaning (§6) | | v0.2.97 |
-| **A5** | The same image for a project: `yo-out` keeps the session, and an edit re-evaluates the changed module and what depends on it, as `check --watch` does (`mm_revalidate_plan`) | An edit in markdown-yo from 232 s to a few seconds of evaluation (E, weak) | v0.3.x, after A1 is trusted |
+| **A5** | The same image for a project: `yo-out` keeps the session, and an edit re-evaluates the changed module and what depends on it, as `check --watch` does (`mm_revalidate_plan`). What it costs is measured (§5.9) | An edit in markdown-yo: 3 s of evaluation in a leaf module, 14 s in one that most import (M, by `check --watch`), where the whole check takes 95 s | Directly after step 3 of A1 on Linux |
 
 ### 5.1 A1: which form
 
@@ -373,17 +373,59 @@ No: it adds 0.4 to 2.0 s of CPU to every command, and the check of a `println` t
 fault: a system call that is given a string in a block not yet unpacked fails instead of unpacking it (known from
 `mprotect`, not met in the probe).
 
-So the image is shipped packed, unpacked once on the first run, and mapped from then on. **The budget, for step 4**:
+So the image lies unpacked in the toolchain, as `std.img` beside `std/`. The release archive packs it for the download, the
+release job writes it with the binary that ships, and it goes when its version's directory goes: there is no second copy,
+no cache and nothing to clean. The image is for one target, the one of the glibc host that writes it. On Alpine the same
+binary has the target `*-unknown-linux-musl`, so it evaluates std there as before. **The budget, for step 4**:
 
-| | Now (M) | Budget |
-| --- | ---: | ---: |
-| In the download, packed | 31 MB (zstd), 65 MB (LZ4) | 40 MB |
-| On disk, unpacked, one image for `check` and `to C` | 448 MB | **250 MB** |
-| A toolchain with everything (51 MB, `yo-cc` 106 MB, the packed and the unpacked image) | 636 MB | **under 450 MB**; Rust has 624 MB |
+| | As probed (M) | Budget | As built (M) |
+| --- | ---: | ---: | ---: |
+| In the download, packed | 31 MB (zstd), 65 MB (LZ4) | 40 MB | **32 MB** (gzip, as the archive is; `xz -6` 21 MB) |
+| On disk, one image for `check` and `to C` | 448 MB | **280 MB** (250 MB until 2026-12-30: std grows with each batch) | **233 MB** |
+| A toolchain with everything (51 MB, `yo-cc` 106 MB, the image) | 605 MB | **under 450 MB**; Rust has 624 MB | 390 MB |
 
-448 MB does not ship. The 215 MB that `to C` adds are what evaluation records per expression of std's bodies. Two ways to
-the budget, to be tried in this order: do not record what no emission reads, which also makes the self-build smaller; keep
-that part packed in a file of its own, which `check` never opens, and unpack it for a command that emits.
+448 MB did not ship. What went, by what the image of a stage 2 weighed after each step (file size; 560 MB at step 3):
+
+| | MB |
+| --- | ---: |
+| Captured scopes share their lists | 490 |
+| Small blocks without headers; name indexes made again; an `ExprInfo` of 12 words; the bodies of generic definitions left out | 419 |
+| Generic `impl` members left out, five marks in one word, captured scopes read in place | 391 |
+| The scopes and records of failed trials given back (the bug of a swallowed error that turned the release of scopes off, 2026-12-16) | 285 |
+| A function's definition scope read in place | 236 |
+| Two weeks of std and evaluator on top (batch 3 of v0.2.97) | 245 |
+| Blocks of 24 and 56 bytes take that, not the next multiple of 16 | 233 |
+
+What the 233 MB hold (M; `YO_IMAGE_VERBOSE=1` prints it by type when an image is written, the strings are from a scan of the
+file):
+
+| | MB |
+| --- | ---: |
+| Strings: 24 of names, of which 11 are distinct, and 13 of module texts and other bytes | 37 |
+| The records of expressions, with their cells | 28 |
+| AST nodes | 24 |
+| Type nodes | 16 |
+| Variables, with their cells | 13 |
+| Tokens | 10 |
+| The heads of strings | 9 |
+| Compile-time values | 7 |
+| Free, or not of a typed value | 12 |
+| The smaller rows: tables, scopes, functions, lists | 77 |
+
+No part shrinks the whole by a third. Of the modules, each measured alone over the strings, `fmt`, `error` and `assert`
+(108 MB) and with its own imports, so that the numbers overlap: `fs` 84, `ordered-map` 37, `hash-set` 33, `time` 31,
+`hash-map` 29, `process` 27, `btree-set` 22, `btree-map` 13, `bufio` 10, `deque` 7, `path` 6, `cli` 5, `build` 1.
+
+**The heap costs nothing without an image**: a block is one question before mimalloc's function, and what the heap does
+else is out of line. The first form had it inline, and the registers that it needs were saved at each of five million
+blocks: a `println` to C took 16.77 G instructions instead of 14.83 (M; 14.71 without the image's heap).
+
+The compiler itself gained the same: the check of a `println` without an image takes 122 MB and 19.7 G instructions
+(151 MB and 21.5 G before the last row of the table), and with it 136 MB and 0.25 G. On the evaluator batch of v0.2.97 the
+same check takes 119 MB and 15.2 G without an image, and 133 MB and 0.25 G with it (M, load 30 to 40).
+
+With the image `yo test` over a twelfth of the language suite (41 files, 654 tests) takes 302 G instructions instead of
+1,612, clang and the tests included (M, x86_64 Linux; 13 minutes at load 28, 19 without it at load 14 to 18).
 
 A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are
 the loan-facts pass's until v0.2.96 is cut.
@@ -526,14 +568,121 @@ Wall time on a loaded machine, a round after an edit against a build of the same
 | markdown-it-yo, two artifacts | 47 to 48 s | 86 to 88 s |
 
 The watch holds about 250 MB with markdown-it-yo (M). The project is evaluated as a whole in each round: that is
-what A5 is about. When A1's image gives the state "std evaluated" to any process, the watch takes it from there
-(`_hold_std`, `src/cli.yo`).
+what A5 is about.
+
+Where there is an image of std (§5.8) the watch takes that after its first round and evaluates only what a round used
+beside it (`_hold_std`, `src/cli.yo`). It holds all modules of the image then, so it looks at all their files.
 
 `scripts/bootstrap/rebuild_gate.py` compares each round with a clean build of the same tree: the C byte for byte, the
 messages in their order, and the input lists.
 
 A temporary's name counts how often its place in the source was evaluated, so a compile that starts from evaluated std
-goes on from std's counts instead of 0 (`emission_occurrence_reset`). A stored image (A1) has to keep them too.
+goes on from std's counts instead of 0 (`emission_occurrence_reset`). The image keeps them (`g_emission_occurrence`,
+class `state`): a compile sets them to 0 before it takes the image, and a round that started with std does not.
+
+**A module that is evaluated is not yet a module of the program.** A round holds what any artifact used, so the first
+form gave a program the variables of `std/log` when another artifact of the build imports it. Now every module but
+the prelude's sleeps until the program imports it, as those of the image do (`mm_put_modules_to_sleep`; the case
+`a-variable-of-std-in-one-artifact` of `tests/rebuild`).
+
+### 5.8 Step 3 as built
+
+`src/std-image.yo` writes, checks and maps the image, `src/image-heap.yo` is the compiler's heap on Linux, macOS and Windows.
+`yo __std-image <out> <command...>` writes one, `YO_IMAGE=<file>` uses it, `YO_IMAGE_VERBOSE=1` says `used` or why not.
+Nothing uses one unasked: that is step 4.
+
+- **Where the blocks are.** A process that writes an image takes every block from one region at a fixed address. A process
+  that uses one has the region mapped (`MAP_PRIVATE`): a block in it is never given back, and one that grows moves out.
+- **Which variables.** Codegen gives a compiler the table of its module variables, and the census
+  (`src/module-variables.tsv`) says which hold evaluated state. A variable without a line stops the writer; before
+  that, `scripts/check-module-variables.py` fails (CI `tree-hygiene`). So an image needs a compiler that a compiler with
+  this code built.
+- **What is no data becomes zero.** The C compiler copies a value with its padding, which holds what lay on the stack
+  before: parts of addresses, and in a binary with a stack protector its random word. A glibc build had 21 such words,
+  the static musl build that a release ships 4,924. So codegen gives a compiler a second table, of what each type of its
+  state holds (`src/layout/padding.yo`, from the layouts that `YO_LAYOUT_CHECK` compares with the C compiler's), and the
+  writer walks the state by it (`src/image-padding.yo`): the padding of every value, the bytes that a variant leaves
+  unused, and a buffer past its container's length.
+- **Which words move.** The image is written twice, by two processes. After the clearing a word may differ only by as much
+  as the executable moved; each such word is listed and corrected at load (2,080 of them). Any other difference is an
+  error that names the word's type and the byte in it. No rule guesses from a word's value what it is.
+- **When it fits.** The executable (by a hash of its content, so a copy keeps its image), the target, the options and
+  `YO_*` variables that evaluation reads, and the text of each module in it are compared before anything of it is used. If
+  one differs, std is evaluated as without an image. Where std is does not matter: evaluated std holds about 4,800
+  positions as text, for messages, and each names its module (`std/prelude.yo:7486:8`); an anchor (`-->`) gets std's
+  directory when it is printed.
+- **What holds it to that**: `scripts/check-std-image.sh <stage 2>` (CI, `bootstrap-fixpoint-stage3`). It compares the C
+  and the messages with and without the image, for programs that compile and programs that do not; tries a wrong target,
+  option, knob, std, and damaged files; lets two processes write one image at a time; and runs the 14 CLI cases of §5.3.
+
+What it does (M; a stage 2 of 998c66c7d3 on batch 8, x86_64 Linux, each count the same in three runs, load 22; CPU seconds
+are of a shared machine):
+
+| | Without an image | With the image |
+| --- | ---: | ---: |
+| `println`, `check` | 21.33 G instructions, 13.9 s CPU, 162 MB resident | 0.25 G, 0.2 s, 191 MB |
+| `println`, to C | 20.90 G, 13.0 s, 226 MB | 0.38 G, 0.5 s, 357 MB |
+| `println`, to a program (`-O0`, clang included) | 13.6 s | 1.7 s |
+| `ArrayList` and `HashMap`, `check` | 28.53 G | 0.65 G |
+| `ArrayList` and `HashMap`, to C | 28.37 G | 1.11 G |
+| `yo test tests/try.test.yo` | 32.5 s | 12.5 s |
+| `yo test tests/closure.test.yo` | 35.0 s | 17.6 s |
+
+An image for `check` is 202 MB on disk, one for `compile` 490 MB (269 and 560 MB before captured scopes shared their
+lists); writing one takes two evaluations of std. The mapped pages count as resident memory once they are read, which is
+the 30 and 130 MB more. The 490 MB are why no image ships yet (§5.4).
+
+### 5.9 What A5 costs
+
+A5 stores the evaluated modules of a project over the image of std. `check --watch` already does the second half, an edit
+in a process that holds the session, so its rounds give the time to expect after the image is mapped. One line changed
+in the body of one function, the compiler of v0.2.95's last gate, load about 25 on 32 threads (M, seconds, two edits each):
+
+| | Whole check | Edit in a leaf module | Edit in a module that most import |
+| --- | ---: | ---: | ---: |
+| markdown-yo 0.0.40 | 91 to 99 | 2.9 and 2.8 (`block/hr.yo`) | 14.3 and 14.6 (`common/utils.yo`) |
+| `src/main.yo` | 1664 | 42 and 40 (`version-cache.yo`) | 213 and 179 (`utils.yo`) |
+
+How large the image is, with the modules of the project added to those of std (M, a trial that is not in the tree):
+
+| `check`'s image of | On disk | `check` with nothing changed |
+| --- | ---: | --- |
+| std | 273 MB | |
+| std and markdown-yo | 744 MB | 176.5 to 0.18 G instructions, 95 ms |
+| std and `src/main.yo` | more than 4 GiB: the writer's region was full after 56 minutes | |
+
+After step 4 the image of std and markdown-yo, for `check`, is 535 MB. With it a `check` with nothing changed takes 0.65 G
+instructions, 0.48 s CPU and 224 MB resident; without any image 148.1 G, 124 s and 455 MB. `src/main.yo` was not tried
+again: its `check` takes 2,535 MB resident, 2,560 before step 4, so it may still not fit into the region.
+
+**What works today is std's image only.** The trial had no check that a file of the project is the one it was made from: an
+edited file would not have been noticed. A5 is that check, and the rounds of `check --watch` over the mapped state.
+
+Two limits that the image of std does not have:
+
+1. **A layer over another one must hold the words of the lower layer that evaluation changed.** Evaluating a project
+   writes into the blocks of std's image: counts, caches, lists of impls. The upper layer is its own blocks and those
+   changed words.
+2. **One `TlsfHeap` holds at most 4 GiB**, so the region of one layer does too.
+
+**The design** (not built):
+
+1. **One layer, not two.** The project's image holds std's blocks as well, so there is no list of changed words. The
+   allocator's state lies in the region (`src/image-heap.yo`), so a process that has mapped an image can go on taking
+   blocks where the writer stopped, and store the whole region again.
+2. **One writer.** std's image is written twice to find the words that move with the executable. A project cannot be
+   evaluated twice for that. Yo's Linux release is a static executable at a fixed address, so none of its words move; a
+   position-independent build of the compiler (a developer's) refuses to write a project's image. macOS moves every
+   executable: there the process must start itself again without that (`posix_spawn` can ask for it).
+3. **The start of a command.** The key as for std's image, and the path and content hash of every file evaluated. Files
+   that differ go through the rounds of `check --watch` (`mm_revalidate_plan`, else the whole module and those that
+   import it); a file that is new, or gone, is one of them.
+4. **The end.** After the messages are printed and the command's status is known, a child (`fork`) writes the region to a
+   new file and renames it, so the caller does not wait. One file per project and set of options, replaced each time.
+5. **What must hold first**: a round gives the messages that a whole check gives. Two faults were found in the rounds in
+   December 2026 (`issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md`,
+   `issues/2026-11-19-check-watch-reports-e0920-on-unchanged-lines-the-cold-check-accepts.md`, still open). A test that
+   makes random edits in markdown-yo and in std, and compares each round with a whole check, comes before the default.
 
 ## 6. Disk
 
@@ -682,6 +831,8 @@ lld 21, 8 jobs; Ryzen with 32 threads at a load of 20 to 45, one run each; the l
   string in `src/cli.yo` 1.4 s and 10 s. The compiler from units runs 3.4% more instructions (`check src/token.yo`: 32.5 G and
   31.5 G). The build never held more than 4.0 GB, in the emission; with one file 5.1 GB.
 - A real `yo build -Dunits=512` on Linux at a load of 25: 1,628 s, of them about 90 s for the compiles and 185 s for the link.
+- The default build of 512 units on Linux, in a cgroup of 8 GB without swap (`yo build --cc clang`, clang and lld 21, 8 jobs,
+  2026-12-30): it finishes without an OOM kill, and the cgroup's peak, page cache included, was 7.7 GB.
 - **An edit makes the link work again** for each unit that takes a function from the edited one: LLVM keys the result of a unit by the
   whole content of every unit it takes from. Nearly all of 32 units take from each other. So more units help, although the
   declarations that each carries grow the C from 161 to 184 MB (another emission of nearly the same source; the seconds are compile +
@@ -703,8 +854,8 @@ What follows from it:
 
 - **`yo build -Dunits=512`** builds the compiler that way (`build.yo`). `yo build` passes `--chunk-by module --chunk-fallback` for an
   optimized artifact with `emit_chunks`: with gcc, or where no linker of clang reads bitcode, it is one file, and a line says why. The
-  link runs on `lld` where clang finds one and keeps its results among the shared objects. It becomes the default with the next seed
-  ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)). What is released and what CI measures stays one file.
+  link runs on `lld` where clang finds one and keeps its results among the shared objects. Since the seed v0.2.97 it is the
+  default on Linux and macOS, where it was measured. What is released and what CI measures stays one file (`-Dunits=1`).
 - **For a user's `yo build`** nothing changes: a debug build has units and no LTO, an optimized one is one file unless its build file says
   otherwise. For clang and the link on
   the same machine: 140 KB of C (`println`) take 1.8 s as one file and 2.4 s in 8 units, 3.7 MB (a program that reads `src/parser.yo`)
@@ -849,7 +1000,7 @@ runs it weekly and at each release.
 
 ## 10. Not checked
 
-- §5.3 is one Linux machine and one base set. No image was made on macOS or Windows, and none with a sanitizer.
+- §5.3 is one Linux machine and one base set. No image was made with a sanitizer.
 - No C was byte-identical with the image in the probe; that is step 0's work.
 - The B rows are shares of a profile on a loaded box. Shares overlap, so they do not add up.
 - How many chunks one edit makes dirty was not measured. Function names are hashes of a position now, not numbers from a

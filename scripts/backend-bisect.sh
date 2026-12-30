@@ -12,10 +12,11 @@ export YO_BACKEND=auto YO_EMIT_REPORT=1
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 right() { # right <from> <to>: the program is right when these functions go through C
-  local range=$1-$2
-  YO_BACKEND_C=$range "${command[@]}" > "$log" 2>&1
+  # YO_BISECT is in the key of the shared cache: a build that comes from there names no function.
+  run=$((run + 1))
+  YO_BISECT=$$-$run YO_BACKEND_C=$1-$2 "${command[@]}" > "$log" 2>&1
 }
-command=("$@")
+command=("$@") run=0
 left() { grep -o 'YO_BACKEND_C asks for .* in C' "$log" | sort -u; }
 right 0 0 && { echo "the program is right with every function as IR"; exit 2; }
 right 0 65536 || { echo "the program is wrong through C too"; tail -5 "$log"; exit 2; }
@@ -28,5 +29,4 @@ while [ "$(left | wc -l)" -gt 1 ]; do
   fi
   echo "$low-$high: $(left | wc -l) functions"
 done
-right $low $high
-left
+echo "wrong as IR, right as C: $(left | sed 's/.* asks for \(.*\), [0-9]*, in C/\1/')"

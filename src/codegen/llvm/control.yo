@@ -12,7 +12,7 @@
 //! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, BodyKind, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
+{ Body, stmt_token, BodyKind, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
@@ -84,7 +84,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
-      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &body.provenance.index(usize(s)).token), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), .Aggregate(.FutureOf, ty, list) => future_of_value(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
+      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &stmt_token(body, s)), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), .Aggregate(.FutureOf, ty, list) => future_of_value(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
       match(
         dest,
         .Some(place) => {
@@ -108,7 +108,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
     .Read(_) => .Ok(()),
     .StorageDead(_) => .Ok(()),
     .Drop(place, _, _) => drop_place(p, n, body, place.*),
-    .Check(kind, operand, fail) => check(p, body, kind.*, operand.*, fail, &body.provenance.index(usize(s)).token),
+    .Check(kind, operand, fail) => check(p, body, kind.*, operand.*, &fail.*.*, &stmt_token(body, s)),
     .Suspend(kind, state, value, dest) => match(
       kind.*,
       .Yield => suspend_yield(p, body, state.*, value.*, dest.*),
@@ -137,7 +137,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
       },
       .None => match(p.makes_cell.clone(), .Some(made_by) => give_cell(p, body, &made_by), .None => give_result(p, body, way))
     ),
-    // It follows a call that does not return.
+    // It follows a call that does not return, or no run comes here.
     .Diverge => {
       p.w.emit_trap();
       .Ok(())
