@@ -54,6 +54,20 @@ _dns_error_of :: (fn(code : i32) -> DnsError)(
     true => DnsError.Other
   )
 );
+/// The C buffers a lookup holds across its await: the hints, the result slot and
+/// the list the resolver put in it. `Drop` frees them on every exit, an abort at
+/// the await included.
+_LookupBuffers :: struct(_result : *?*u8, _hints : ?*u8);
+impl(
+  _LookupBuffers,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(self._hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
+      match(unsafe(IO_dns.get_result(self._result)), .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)), .None => ());
+      unsafe(IO_dns.free_result(self._result));
+    })
+  )
+);
 lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), NetError))))({
   host_owned := host.to_owned();
   io.async(e => {
@@ -70,11 +84,10 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
       unsafe((*i32)(h.add(usize(8))).* = SOCK_STREAM);
       hints = .Some(h);
     });
+    _buffers := _LookupBuffers(_result : result_ptr, _hints : hints);
     ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, hints, result_ptr, e)));
-    match(hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
     cond(
       (ret != i32(0)) => {
-        unsafe(IO_dns.free_result(result_ptr));
         return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))));
       },
       true => ()
@@ -120,13 +133,6 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
         }
       );
     });
-    // Free the result
-    match(
-      unsafe(IO_dns.get_result(result_ptr)),
-      .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)),
-      .None => ()
-    );
-    unsafe(IO_dns.free_result(result_ptr));
     return(.Ok(addrs));
   })
 });

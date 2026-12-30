@@ -1,5 +1,6 @@
 // A resolver that takes SLOW_DNS_SECONDS to fail, in place of the C library's:
 // the program's own definition is the one its runtime calls.
+#define _POSIX_C_SOURCE 200809L
 #include <netdb.h>
 #include <stdlib.h>
 #include <unistd.h>
