@@ -6,11 +6,14 @@
 { Display } :: import("std/fmt");
 { arch, Arch } :: import("std/process");
 { String } :: import("std/string");
+{ Path } :: import("std/path");
+{ read_dir } :: import("std/fs/dir");
+{ read_file_sync } :: import("../../src/manifest.yo");
 { NONE } :: import("../../src/kernel/tables.yo");
-{ Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
+{ Mark, Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
 { Const, C_AXIOM, C_DEF, C_THEOREM, C_OPAQUE, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
-{ Checker } :: import("../../src/kernel/check.yo");
+{ Checker, MAX_TERMS } :: import("../../src/kernel/check.yo");
 { Report, Session, Stream, check_export } :: import("../../src/kernel/driver.yo");
 ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
 /// A checker with a few constants, all without universe parameters:
@@ -394,8 +397,9 @@ test("an empty file is no accepted export", {
   ck(r.verdict() == Verdict.Refused, "empty");
 });
 /// The report on `src` when it arrives in blocks of `size` bytes.
-_in_blocks :: (fn(src : &ArrayList(u8), size : usize) -> Report)({
-  mut(stream) := Stream.new(&(.None));
+_in_blocks :: (fn(src : &ArrayList(u8), size : usize) -> Report)(_through(Stream.new(&(.None)), src, size));
+_through :: (fn(started : Stream, src : &ArrayList(u8), size : usize) -> Report)({
+  mut(stream) := started;
   mut(buf) := ArrayList(u8).new();
   (mut(at) : usize) = usize(0);
   while(stream.feed(&mut buf) && (at < src.len()), {
@@ -424,6 +428,82 @@ test("an export says the same in blocks of any size", {
     ck(_said(&r) == whole, `${size}: ${_said(&r)}`);
   });
 });
+/// The report on `src` when what the kernel knows is dropped after every `room` terms, and
+/// the file is judged after every `batch` terms of it.
+_dropping :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), batch : usize, room : usize) -> String)(_within(src, allowed, batch, room, MAX_TERMS));
+_within :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), batch : usize, room : usize, terms : usize) -> String)({
+  mut(stream) := Stream.new(allowed);
+  stream.tables(batch, room, terms);
+  r := _through(stream, src, usize(1000000));
+  `${_said(&r)} ${r.unused.join(",")} ${r.definitions} ${r.theorems} ${r.opaques} ${r.inductives} ${r.quotients} ${r.native.join(",")} ${r.skipped}`
+});
+test("an export says the same whatever the kernel knows from its other declarations", {
+  known := Option(ArrayList(String)).Some(ArrayList(String).from([String.from("propext"), String.from("Classical.choice"), String.from("Quot.sound")]));
+  (mut(files) : usize) = usize(0);
+  for("axiom-names block-as-derived exit-codes forged-constants forged-prelude".split(" "), case_ => {
+    dir := `tests/cli-cases/kernel-check-${case_}/fixture`;
+    entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("the fixtures are there (the cwd must be the repo root)");
+    for(&entries, e => {
+      path := `${dir}/${e.file_name}`;
+      src := match(read_file_sync(&path), .Ok(b) => b, .Err(_) => ArrayList(u8).new());
+      files = (files + usize(1));
+      // After each declaration, and with each judged as soon as it is read.
+      empty := _dropping(&src, &known, usize(0), usize(0));
+      if(path.contains("two-nested-types"), ck(empty.contains(" accepted "), empty.clone()));
+      for([(usize(0), usize(1000000)), (usize(100), usize(100)), (usize(1000000), usize(1000000))], t => {
+        said := _dropping(&src, &known, t.0, t.1);
+        ck(said == empty, `${path}, ${t.0}, ${t.1}: ${said}\nnot ${empty}`);
+      });
+    });
+  });
+  ck(files > usize(80), files);
+});
+test("terms that are only kept do not bring a declaration to its limit", {
+  // `d0 := fun x => x`, and then each one is the one before it, twice.
+  mut(body) := String.from("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"d0\"}}\n{\"def\":{\"name\":4,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[4]}}");
+  for(usize(1) .. usize(40), i => {
+    n := (usize(4) + i);
+    t := (usize(2) + (usize(4) * i));
+    body.push_str(
+      `\n{"in":${n},"str":{"pre":0,"str":"d${i}"}}\n{"ie":${t},"const":{"name":${n - usize(1)},"us":[]}}\n{"ie":${t + usize(1)},"app":{"fn":${t},"arg":4}}\n{"ie":${t + usize(2)},"app":{"fn":${t},"arg":${t + usize(1)}}}\n{"ie":${t + usize(3)},"lam":{"name":0,"type":1,"body":${t + usize(2)},"binderInfo":"default"}}\n{"def":{"name":${n},"levelParams":[],"type":3,"value":${t + usize(3)},"hints":"abbrev","safety":"safe","all":[${n}]}}`.as_str()
+    );
+  });
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+  far := usize(100000000);
+  accepted := " accepted ";
+  // The least limit under which the file is accepted when nothing is kept.
+  (mut(low) : usize) = usize(0);
+  (mut(terms) : usize) = usize(1000000);
+  whole := _within(&src, &(.None), far, usize(0), terms);
+  ck(whole.contains(accepted), whole.clone());
+  while((low + usize(1)) < terms, {
+    half := ((low + terms) / usize(2));
+    if(_within(&src, &(.None), far, usize(0), half).contains(accepted), {
+      terms = half;
+    }, {
+      low = half;
+    });
+  });
+  said := _within(&src, &(.None), far, far, terms);
+  ck(said == whole, `${terms}: ${said}`);
+});
+test("the first fault of a file is the one reported, however late it is judged", {
+  bad := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}";
+  good := "{\"axiom\":{\"name\":2,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  for([usize(0), usize(1000000)], batch => {
+    for([`${bad}\n{`, `${bad}\n${bad}`, `${bad}\n${good}\n${good}`], body => {
+      mut(src) := ArrayList(u8).new();
+      src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+      said := _dropping(&src, &(.None), batch, usize(1000000));
+      ck(said.starts_with("13 a ") && said.contains("type"), said);
+    });
+    mut(src) := ArrayList(u8).new();
+    src.extend_from_slice(`${_HEADER}${_BASE}${good}\n{`.as_str().as_bytes());
+    said := _dropping(&src, &(.None), batch, usize(1000000));
+    ck(said.starts_with("14  "), said);
+  });
+});
 test("an export that is cut inside a line is refused", {
   body := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}";
   text := `${_HEADER}${_BASE}${body}`;
@@ -438,6 +518,68 @@ test("an export that is cut inside a line is refused", {
     src.push(c);
   });
   ck(_in_blocks(&src, usize(100)).verdict() == Verdict.Accepted, "the whole export");
+});
+test("a type that was only found is no check", {
+  for([false, true], keep => {
+    mut(w) := _world();
+    k := &mut w.ck;
+    k.keep = keep;
+    // `f p` is no term: `p` is not in `A`. `infer` is for terms that were checked, and does
+    // not look.
+    fp := k.st.app(w.f, w.p);
+    ck(match(k.infer(fp), .Ok(t) => (t == w.a_ty), .Err(_) => false), "the type of a value of `f`");
+    _no(k, fp, "argument");
+    _ := k.infer(fp);
+    k.start(EMPTY);
+    _no(k, fp, "argument");
+    ck(k.infer(fp).is_ok(), "the type that was found is still known");
+  });
+});
+/// Judges `t` after `before`, or alone when that is `NONE`: whether it is accepted, and
+/// whether empty tables are known to say the same.
+_after :: (fn(k : &mut Checker, m : Mark, before : u32, t : u32) -> Tuple(bool, bool))({
+  k.forget(m);
+  if(before != NONE, {
+    k.start(EMPTY);
+    match(k.check(before), .Ok(_) => (), .Err(e) => ck(false, `the first is beyond a limit: ${e.message()}`));
+  });
+  k.start(EMPTY);
+  yes := k.check(t).is_ok();
+  (yes, k.settled())
+});
+test("an answer that empty tables may not reach within the limits is told from the others", {
+  // It nests as deep as the test after it.
+  if(arch == Arch.Wasm32, return(()));
+  mut(w) := _world();
+  k := &mut w.ck;
+  k.keep = true;
+  mut(towers) := ArrayList(u32).new();
+  (mut(t) : u32) = w.a;
+  for(usize(0) .. usize(60000), i => {
+    if((i % usize(100)) == usize(0), towers.push(t));
+    t = k.st.app(w.f, t);
+  });
+  m := k.st.mark();
+  steps := k.max_steps;
+  // The limit on depth and on steps, each with two towers: the higher one alone does not
+  // pass, and does after the lower one, whose height it is spared. For the limit on terms
+  // the kept ones count.
+  (mut(deep) : usize) = usize(50);
+  while(_after(k, m, NONE, towers(deep)).0, deep = (deep + usize(50)), ());
+  for("depth steps".split(" "), which => {
+    (low, high) := if(which == "depth", (deep - usize(50), deep), (usize(20), usize(30)));
+    _after(k, m, NONE, towers(high));
+    if(which == "steps", {
+      k.max_steps = (k.steps() - u64(1));
+    });
+    ck(!_after(k, m, NONE, towers(high)).0, `${which}: alone it is beyond the limit`);
+    r := _after(k, m, towers(low), towers(high));
+    ck(!(r.0 && r.1), `${which}: after another it is accepted, and said to be alone`);
+    ck(r.0, `${which}: it is accepted after the lower one`);
+    k.max_steps = steps;
+  });
+  r := _after(k, m, towers(usize(20)), towers(usize(30)));
+  ck(r.0 && r.1, "far from the limits the answer stands");
 });
 test("a term deeper than the check may recurse is not judged", {
   // The check nests one frame per application, so `MAX_DEPTH` (50,000) is met

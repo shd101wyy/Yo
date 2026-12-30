@@ -342,3 +342,74 @@ test("the kernel accepts a proof of every query that holds, refuses a false cert
   assert(done == usize(3), "each limit was reached");
   match(p.prove(&cases(usize(0)).query, default_limits()), .Proved(..) => (), .NotProved(..) => assert(false, "a limit that was reached leaves nothing behind"));
 });
+/// The names of the queries that are proved when the kernel has `steps` and `terms`. With `alone`, the
+/// kernel knows nothing from the ones before.
+_within :: (fn(p : &mut Prover, cases : &ArrayList(Case), backwards : bool, alone : bool, steps : u64, terms : usize) -> ArrayList(String))({
+  mut(limits) := default_limits();
+  limits.steps = steps;
+  limits.terms = terms;
+  mut(out) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    if(alone, p.forget());
+    c := cases.index(if(backwards, cases.len() - i - usize(1), i));
+    match(p.prove(&c.query, limits), .Proved(..) => out.push(c.name.clone()), .NotProved(..) => ());
+  });
+  out.sort();
+  out
+});
+test("whether a proof is within the limits does not depend on the proofs before it", {
+  mut(p) := Prover.shipped(&slice_file("./std"), io).expect("std ships the slice");
+  mut(cases) := ArrayList(Case).new();
+  // The search for a proof there is not takes the longest.
+  for(_cases(), c => if(c.holds && (cases.len() < usize(7)), cases.push(c)));
+  far := default_limits();
+  for([(u64(8000), far.terms), (far.steps, usize(16000))], l => {
+    want := _within(&mut p, &cases, false, true, l.0, l.1);
+    assert(!want.is_empty() && (want.len() < cases.len()), "some reach the limit and some do not");
+    for([false, true], backwards => {
+      got := _within(&mut p, &cases, backwards, false, l.0, l.1);
+      assert(got == want, `${l.0} steps, ${l.1} terms: ${got.join(",")}, not ${want.join(",")}`);
+    });
+  });
+});
+/// Whether `c` is proved when the kernel has `steps` for it.
+_proves :: (fn(p : &mut Prover, c : &Case, steps : u64) -> bool)({
+  mut(limits) := default_limits();
+  limits.steps = steps;
+  match(p.prove(&c.query, limits), .Proved(..) => true, .NotProved(..) => false)
+});
+/// The least limit under which `c` is proved when the kernel knows nothing.
+_cost :: (fn(p : &mut Prover, c : &Case) -> u64)({
+  (mut(no) : u64) = u64(0);
+  (mut(yes) : u64) = u64(65536);
+  while((no + u64(1)) < yes, {
+    half := ((no + yes) / u64(2));
+    p.forget();
+    if(_proves(p, c, half), {
+      yes = half;
+    }, {
+      no = half;
+    });
+  });
+  yes
+});
+_at :: (fn(cases : &ArrayList(Case), name : &str) -> usize)({
+  (mut(i) : usize) = usize(0);
+  while(cases(i).name != name.*, i = (i + usize(1)), ());
+  i
+});
+test("a proof that is one step too long is not proved because of what an earlier one showed", {
+  mut(p) := Prover.shipped(&slice_file("./std"), io).expect("std ships the slice");
+  // What one proof shows may be kept for the next when it took a quarter of its limit or less.
+  cases := _cases();
+  short := _at(&cases, "-7 in 128 bits");
+  small := _cost(&mut p, cases.index(short));
+  long := _at(&cases, "-7 / 2");
+  cost := _cost(&mut p, cases.index(long));
+  assert((small * u64(4)) < cost, `the long one takes ${cost} steps, and the short one ${small}`);
+  p.forget();
+  assert(_proves(&mut p, cases.index(short), cost - u64(1)), "the short one is within the limit");
+  assert(!_proves(&mut p, cases.index(long), cost - u64(1)), `the long one, which takes ${cost} steps, after the short one`);
+  assert(_proves(&mut p, cases.index(long), cost), "it is proved within what it takes");
+});
