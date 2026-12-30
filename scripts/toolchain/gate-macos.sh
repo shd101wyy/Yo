@@ -84,7 +84,7 @@ else
 fi
 T=$(yo toolchain path)
 echo "toolchain: $T"
-[ -z "$(xattr "$T/bin/yo-cc" | grep quarantine)" ] || fail "yo-cc is quarantined"
+if xattr "$T/bin/yo-cc" | grep -q quarantine; then fail "yo-cc is quarantined"; fi
 codesign --verify "$T/bin/yo-cc" || fail "the signature of yo-cc"
 cd "$o"
 cp "$REPO/scripts/toolchain/proof/hello.yo" "$REPO/scripts/toolchain/proof/hello-mimalloc.yo" .
@@ -99,7 +99,7 @@ linux_programs() {
 case $part in
   bare)
     linux_programs
-    yo compile hello.yo --cc bundled --target $larch-unknown-linux-musl --static-library -o libhello >/dev/null
+    yo compile hello.yo --cc bundled --target "$larch-unknown-linux-musl" --static-library -o libhello >/dev/null
     [ -s libhello.a ] || fail "no libhello.a"
     echo "ok: a static library for Linux"
     if yo compile hello.yo --cc bundled -o hello >no-sdk.log 2>&1; then fail "a macOS program without the SDK"; fi
@@ -178,7 +178,7 @@ case $part in
     linux_programs
     for a in aarch64 x86_64; do
       yo compile hello.yo --cc bundled --target $a-apple-darwin -o hello-$a >/dev/null
-      if [ $a = $larch ]; then is "a program for $a-apple-darwin" "$(./hello-$a)" "hello 2 16"; else echo "ok: a program for $a-apple-darwin, not run"; fi
+      if [ $a = "$larch" ]; then is "a program for $a-apple-darwin" "$(./hello-$a)" "hello 2 16"; else echo "ok: a program for $a-apple-darwin, not run"; fi
     done
 
     cat >fault.yo <<'YO'
@@ -210,7 +210,7 @@ YO
     s0=$(date +%s)
     if [ -n "${YO_C:-}" ]; then
       ssl=$(for p in /opt/homebrew /usr/local; do [ ! -e $p/opt/openssl@3 ] || echo $p/opt/openssl@3; done | head -1)
-      "$T/bin/yo-cc" clang --target=$own "-isysroot$sdk" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 "$YO_C" \
+      "$T/bin/yo-cc" clang "--target=$own" "-isysroot$sdk" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 "$YO_C" \
         "-I$ssl/include" "-L$ssl/lib" -lssl -lcrypto -o yo2
       echo "time: the C of src/main.yo ($(wc -c <"$YO_C" | tr -d ' ') bytes), -O2: $(($(date +%s) - s0)) s"
       ./yo2 compile hello.yo --std-path ./std --cc bundled -o hello2 >/dev/null
