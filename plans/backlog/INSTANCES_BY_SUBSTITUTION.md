@@ -1,7 +1,8 @@
 # Instances by substitution
 
-**Status: PROPOSED 2026-12-30, not adopted. Of §6, step 1 is measured (§4.1) and nothing else is built. For v0.2.99 at the
-earliest: the emission half needs the tree emitter gone ([`LOWERED_IR`](LOWERED_IR.md)).**
+**Status: MEASURED, NOT ADOPTED (2026-12-30). `LOWERED_IR` L-D2 stays as it is: an instance is evaluated, not substituted.
+The loan verdict on an open body cannot stand in for its instances' (§4.1), and its three causes come before anything
+else here. The document is kept so that the measurement is not made again.**
 
 Touches: LOWERED_IR.L-D2, EVALUATOR_PERFORMANCE.D3
 
@@ -99,9 +100,8 @@ the example programs first.
 - **Loans.** The pass judges each instance and skips open bodies. It would judge the open body once. A position of a
   type variable then stands for whatever references `T` holds. The lowering already gives an open body such positions
   (`'T.0`, with what is known of it). §4.1 is the first count of the verdicts. The open verdict must be at least as
-  strict as each
-  instance's. The proof by experiment: run both over the corpus, and every instance that is rejected while its open body
-  is accepted is a bug of the open verdict (an S1 if it shipped).
+  strict as each instance's. The proof by experiment: run both over the corpus, and every instance that is rejected while
+  its open body is accepted is a bug of the open verdict (an S1 if it shipped).
 - **What a caller reads of a callee's body.** Three facts are kept per function (`summarize_function_bodies`):
   the hidden type of an `Impl(...)` result, the mask of parameters the body may write, and whether it reaches a global
   that is not `Sync`. The first is a type and is substituted. The mask can depend on which method a trait call reaches,
@@ -139,7 +139,8 @@ refuses 13.** So it cannot stand in for the instances' as it is. The 14 that it 
 | a `T` that is moved while it is borrowed | 3 | the open body has a copy where an instance that owns has a move, and no drop at the scope's end (point 2 of §2) |
 | the drop of a future that a bound's member returns | 1 | what the hidden type reads when it is dropped |
 
-The open verdict also refuses 27 bodies in `std` and one more in `src/`, all of them sound. Nine call `v.hash(hasher)` with
+The open verdict also refuses 27 bodies in `std` and one more in `src/`, all of them sound
+([issue](../../issues/2026-12-30-the-loan-pass-refuses-sound-generic-bodies-whose-type-variables-are-open.md)). Nine call `v.hash(hasher)` with
 `v : T` and `hasher : &mut H`: the pass takes it that `T`'s references may be stored in `H`. Nine are an `io.async` block
 that borrows a parameter and is the `Impl(Future(…))` a member returns. The rest are closures that capture a callable by
 `&mut` and items of an inner iterator.
