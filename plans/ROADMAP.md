@@ -69,7 +69,7 @@ release.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
-program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
+program: std is evaluated once per toolchain and stored (v0.2.98, on Linux,
 macOS and Windows). `yo build --watch` keeps std evaluated between its rounds in v0.2.98
 (§5.7, not on Windows). Beside it the compiler's own build. None holds a release.
 

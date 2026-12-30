@@ -2,7 +2,14 @@
 //! numbers when that one is there.
 { String } :: import("std/string");
 { HashMap } :: import("std/collections/hash-map");
+{ timeout } :: import("std/async");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
 { RefCell } :: import("std/sync/refcell");
+/// A constant inside a pattern, and a clause with a template.
+shown :: (fn(on : bool, n : i32, ensures(r.starts_with(`${on} `))) -> (r : String))(
+  match((on, n), (true, k) => `true ${k}`, (_, k) => `false ${k}`)
+);
 (g_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// A clause with a closure that captures the result and a parameter.
 kept :: (
@@ -14,4 +21,12 @@ kept :: (
   _old := g_names.with_mut({ raw : raw.clone() }(m) => m.insert(raw.clone(), raw.clone()));
   raw.clone()
 });
-export(kept);
+_slow :: (fn(io : Io, ms : i64) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(ms), io));
+    i32(4)
+  })
+);
+/// Futures of `std/async`, each a state machine in the C.
+in_time :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => match(io.await(timeout(_slow(io, i64(1)), Duration.from_secs(i64(9)), io)), .Ok(v) => v, .Err(_) => i32(0))));
+export(shown, kept, in_time);
