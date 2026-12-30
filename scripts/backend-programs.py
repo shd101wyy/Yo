@@ -5,8 +5,8 @@
 
 Each program has functions with random signatures and bodies: every integer and float type, structs, enums and arrays
 passed by value, by `&` and by `&mut`, closures, loops, matches, generators. `main` calls each one with values at the
-edges and prints what it gives. The program is compiled through C (`-O0`) and through LLVM (`YO_BACKEND=llvm`) at `-O0`
-with AddressSanitizer and at `-O2`, and the three print the same and end the same. A check that fails ends a program,
+edges and prints what it gives. The program is compiled by the three printers: C from the tree, C from YIR (both `-O0`)
+and LLVM (at `-O0` with AddressSanitizer and at `-O2`). All print the same and end the same. A check that fails ends a program,
 so an operator that has one stands behind a test of its operands, and one function in twenty has none of these tests.
 
 A program is a function of its seed. EXIT: 0 when all agree, 1 when one does not (it is kept), 2 when one is refused.
@@ -294,7 +294,8 @@ def main():
     a = p.parse_args()
     a.yo = os.path.abspath(a.yo)
     asan = [] if a.no_sanitize else ["--sanitize", "address"]
-    forms = [("c", ["--optimize", "0"]), ("llvm", ["--optimize", "0", *asan]), ("llvm", ["--optimize", "2"])]
+    c, yir, llvm = {"YO_BACKEND": "c", "YO_EMIT_VIA": "tree"}, {"YO_BACKEND": "c", "YO_EMIT_VIA": "yir"}, {"YO_BACKEND": "llvm"}
+    forms = [("C", c, ["--optimize", "0"]), ("C from YIR", yir, ["--optimize", "0"]), ("LLVM", llvm, ["--optimize", "0", *asan]), ("LLVM", llvm, ["--optimize", "2"])]
 
     def one(seed):
         d = tempfile.mkdtemp(prefix="backend-programs.")
@@ -302,19 +303,19 @@ def main():
         with open(source, "w") as f:
             f.write(Program(seed, a.functions).text())
         said, verdict = [], "same"
-        for k, (backend, options) in enumerate(forms):
+        for k, (printer, knobs, options) in enumerate(forms):
             exe = os.path.join(d, f"a{k}")
-            env = dict(os.environ, YO_BACKEND=backend, ASAN_OPTIONS="detect_leaks=0")
+            env = dict(os.environ, **knobs, ASAN_OPTIONS="detect_leaks=0")
             c = subprocess.run([a.yo, "compile", source, "--std-path", a.std_path, "--cc", a.cc, *options, "-o", exe], env=env, cwd=d, capture_output=True, text=True, errors="replace")
             if not (os.path.exists(exe) or os.path.exists(exe + ".exe")):
-                verdict = f"REFUSED through {backend}: " + "\n".join([x for x in (c.stdout + c.stderr).splitlines() if x.strip() and "check:" not in x][:14])
+                verdict = f"REFUSED, {printer}: " + "\n".join([x for x in (c.stdout + c.stderr).splitlines() if x.strip() and "check:" not in x][:14])
                 break
             r = subprocess.run([exe], env=env, cwd=d, capture_output=True, text=True, errors="replace", timeout=600)
             said.append((r.returncode, r.stdout, r.stderr if r.returncode else ""))
             if said[k] != said[0]:
                 here, there = said[k][1].splitlines(), said[0][1].splitlines()
                 at = next((i for i, (x, y) in enumerate(zip(here, there)) if x != y), min(len(here), len(there)))
-                verdict = f"DIFFERENT, {backend} {' '.join(options)}: rc {said[k][0]} and {said[0][0]} through C, line {at + 1}\n  C    {there[at:at + 1]}\n  LLVM {here[at:at + 1]}\n  {said[k][2][:600]}"
+                verdict = f"DIFFERENT, {printer} {' '.join(options)}: rc {said[k][0]} and {said[0][0]} through C, line {at + 1}\n  C          {there[at:at + 1]}\n  {printer:10} {here[at:at + 1]}\n  {said[k][2][:600]}"
                 break
         if verdict != "same" and a.keep:
             os.makedirs(a.keep, exist_ok=True)
