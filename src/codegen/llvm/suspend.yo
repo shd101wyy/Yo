@@ -16,23 +16,34 @@
 //! CoroutineState(Item, Return) <G>_resume(<G>* self, Resume arg);
 //! void <G>_drop(<G>* sm);
 //! ```
+//!
+//! The step of a task (`io.async`) is here too. All around it is C's
+//! (`exprs/async.yo`): the cell, the start, the abort, the release, and the
+//! frame, which holds the frames of the futures the task waits for. So C says
+//! where a field is, and a wait is a function of the C unit whose statements
+//! are the C printer's. C's step calls this one:
+//!
+//! ```c
+//! int __yo_ir_<T>_step(<T>_frame* sm, Result* res, __yo_future_header_t* task);
+//! ```
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_i32, t_ptr, t_unit } :: import("../../types/creators.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, declared_struct_fields } :: import("../../layout/shape.yo");
-{ Body, Operand, PlaceId } :: import("../../yir/body.yo");
+{ Body, LocalId, Operand, PlaceId } :: import("../../yir/body.yo");
 { Graph } :: import("../../yir/graph.yo");
 { step_base } :: import("../../yir/place-type.yo");
-{ CNames } :: import("../yir/names.yo");
+{ CNames, CAwait } :: import("../yir/names.yo");
+{ pointee_of } :: import("../yir/constants.yo");
 { CParam, Carries } :: import("../shared/prototype.yo");
-{ STATE_FIELD, CAPTURE_FIELD, FRAME_LENT, FRAME_LOCAL, STATE_FINISHED, STEP_PENDING, STEP_READY, frame_local_field, held_places } :: import("../shared/step.yo");
+{ STATE_FIELD, CAPTURE_FIELD, FRAME_LENT, FRAME_LOCAL, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, STEP_PENDING, STEP_READY, frame_local_field, held_places } :: import("../shared/step.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { IrType, I32, IrBlock, IrFn, IrValue, IntCompare, Slot, FnAttr, SwitchCase } :: import("./writer.yo");
 { plain } :: import("./abi-parts.yo");
 { prototype_of } :: import("./abi.yo");
-{ StepAt, Printer, Hold, Kept, Held, Spot, kept_of, load, store, offset_from, field_offset, member_offset, payload_offset, store_variant, slot_of, spot_of } :: import("./places.yo");
+{ StepAt, TaskAt, Printer, Hold, Kept, Held, Spot, kept_of, load, store, offset_from, field_offset, member_offset, member_at, payload_offset, store_variant, slot_of, spot_of, value_base } :: import("./places.yo");
 { operand_value, type_of_operand } :: import("./ops.yo");
 { Convention, convention_of, known_fn, pass, unpack, width, give, name_functions, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
@@ -72,23 +83,26 @@ _field :: (fn(p : &Printer, frame : &TypeValue, label : &str, ensures(match(&r, 
 /// A capture that refers to a parameter lent to the function that made the
 /// frame. The frame has a copy of the value, as it may outlive that function.
 _Lent :: struct(
-  /// Where the frame's record keeps the reference.
+  /// Where the record in the frame keeps the reference.
   reference : usize,
+  /// Where the copy is, and its type.
   copy : _Field
 );
 derive(_Lent, Clone);
-/// The captures of `frame` that refer to a copy.
-_lent :: (fn(p : &Printer, n : &Dyn(CNames), frame : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(ArrayList(_Lent), Unprinted)))({
+/// The captures of `frame`, whose capture record is of type `record`, that refer
+/// to a copy.
+_lent :: (fn(p : &Printer, n : &Dyn(CNames), frame : &TypeValue, record : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(ArrayList(_Lent), Unprinted)))({
   mut(all) := ArrayList(_Lent).new();
-  record := match(try(_field(p, frame, CAPTURE_FIELD)), .Some(found) => found, .None => return(.Ok(all)));
-  base := step_base(&record.ty);
+  start := match(try(member_at(p, frame, &String.from(CAPTURE_FIELD))), .Some(at) => at, .None => return(.Ok(all)));
+  base := step_base(record);
   (labels, types) := match(&base, Rc(.Struct({ field_labels, field_types })) => (Rc.clone(field_labels), Rc.clone(field_types)), _ => return(.Ok(all)));
   for(usize(0) .. labels.len(), i => {
     member := n.member(&base, &MemberName.Yo(label : labels.get_cloned(i).unwrap()));
+    held := types.get(i).unwrap();
     match(
-      try(_field(p, frame, `${FRAME_LENT}${member}`.as_str())),
-      .Some(copy) => all.push(_Lent(reference : (record.at + try(field_offset(p, &base, i, &types.get(i).unwrap()))), copy : copy)),
-      .None => ()
+      (try(member_at(p, frame, &`${FRAME_LENT}${member}`)), pointee_of(&held)),
+      (.Some(at), .Some(to)) => all.push(_Lent(reference : (start + try(field_offset(p, &base, i, &held))), copy : _Field(at : at, ty : to))),
+      _ => ()
     );
   });
   .Ok(all)
@@ -124,13 +138,41 @@ _place_locals :: (fn(p : &mut Printer, body : &Body, frame : &TypeValue, sm : Ir
   );
   .Ok(())
 });
-/// Make `into` a new generator or coroutine, not started, over the capture
-/// record `record` of type `ty`: zero but for the record and the copies of what
-/// it refers to.
+/// Store the capture record `record`, of type `ty`, in the value `into` of a
+/// literal, with the copies of what it refers to.
+_capture :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &Spot, record : Held, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  frame := value_base(&into.ty);
+  own := try(kept_of(p, ty));
+  match(
+    try(member_at(p, &frame, &String.from(CAPTURE_FIELD))),
+    .Some(start) => {
+      at := offset_from(p, into.at, start);
+      try(store(p, record, &own, at));
+    },
+    .None => if(own.hold != Hold.Nothing, {
+      return(.Err(_form(`${type_to_string_for_message(&frame)} has no place for its captures`)));
+    })
+  );
+  for(&try(_lent(p, n, &frame, ty)), row => {
+    held_in := try(kept_of(p, &row.copy.ty));
+    kept_at := offset_from(p, into.at, row.reference);
+    align := _address_align(p);
+    from := p.w.emit_load(IrType.Ptr, kept_at, align);
+    v := load(p, &held_in, from);
+    to := offset_from(p, into.at, row.copy.at);
+    try(store(p, v, &held_in, to));
+  });
+  .Ok(())
+});
+/// Make `into` what an `io.async`, a `gen` or a `coro` literal makes, not
+/// started, over the capture record `record` of type `ty`.
 start_frame :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &Spot, record : Held, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
-  // The question also asks C for the type's functions.
+  // The questions also ask C for the type's functions.
   if(n.frame_member(&into.ty, "drop").is_none(), {
-    return(.Err(unprinted(Why.Suspend, String.from("an async literal"))));
+    if(n.future_literal(&into.ty).is_none(), {
+      return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal"))));
+    });
+    return(_capture(p, n, into, record, ty));
   });
   frame := step_base(&into.ty);
   for(&declared_struct_fields(&frame), f => {
@@ -139,27 +181,10 @@ start_frame :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &Spot, record 
       return(.Err(unprinted(Why.Suspend, String.from("a gen or coro literal whose step is printed from its tree"))));
     });
   });
+  // The state is 0, and so is a slot that holds no value yet.
   kept := try(kept_of(p, &frame));
   try(store(p, Held.Zero, &kept, into.at));
-  match(
-    try(_field(p, &frame, CAPTURE_FIELD)),
-    .Some(field) => {
-      own := try(kept_of(p, ty));
-      at := offset_from(p, into.at, field.at);
-      try(store(p, record, &own, at));
-    },
-    .None => ()
-  );
-  for(&try(_lent(p, n, &frame)), row => {
-    own := try(kept_of(p, &row.copy.ty));
-    held := offset_from(p, into.at, row.reference);
-    align := _address_align(p);
-    from := p.w.emit_load(IrType.Ptr, held, align);
-    v := load(p, &own, from);
-    to := offset_from(p, into.at, row.copy.at);
-    try(store(p, v, &own, to));
-  });
-  .Ok(())
+  _capture(p, n, into, record, ty)
 });
 // ---------------------------------------------------------------------------
 // The step
@@ -209,7 +234,8 @@ enter_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &Fr
   sm := p.w.param(u32(0));
   try(_place_locals(p, body, &frame, sm));
   // The frame may have moved since its last step.
-  for(&try(_lent(p, n, &frame)), row => {
+  lent := match(body.signature.captures, .Some(l) => try(_lent(p, n, &frame, &body.locals.index(usize(l)).ty)), .None => ArrayList(_Lent).new());
+  for(&lent, row => {
     copy := offset_from(p, sm, row.copy.at);
     held := offset_from(p, sm, row.reference);
     align := _address_align(p);
@@ -253,7 +279,7 @@ enter_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &Fr
   p.w.emit_ret(ready);
   p.w.start_block(start);
   result := p.w.param(u32(1));
-  p.step = .Some(StepAt(state : state, state_kept : kept, result : result, item : if(of.is_coro, p.w.param(u32(2)), result), argument : argument, resumes : resumes));
+  p.step = .Some(StepAt(state : state, state_kept : kept, result : result, item : if(of.is_coro, p.w.param(u32(2)), result), argument : argument, resumes : resumes, task : .None));
   // The first resume brings the parameter.
   for(&body.signature.params, l => {
     at := try(slot_of(p, body, l.*));
@@ -307,6 +333,173 @@ suspend_yield :: (fn(p : &mut Printer, body : &Body, state : Option(u32), value 
     .None => .Ok(())
   )
 });
+// ---------------------------------------------------------------------------
+// The step of a task
+// ---------------------------------------------------------------------------
+/// The inline waits of one step: a task that never has to wait gives the loop
+/// back after this many (`emit_task_resume_and_step_head`).
+_INLINE_WAITS :: i64(1024);
+/// The step of the task whose frame's type is `frame` in C, and its convention:
+/// `int f(<frame>* sm, Result* res, __yo_future_header_t* task)`, which the
+/// step that C has calls.
+task_step_fn :: (fn(p : &mut Printer, frame : &String, ensures(p.w.current == old(p.w.current))) -> Result(Tuple(IrFn, Convention), Unprinted))({
+  way := try(_way(p, usize(3), &Option(TypeValue).None, t_i32()));
+  // It is a copy of its own in that one step, as each wait is in this one
+  // (`suspend_await`). A task that comes back goes through the step of every
+  // frame it is in, and these calls are most of what that costs.
+  f := p.w.declare_fn(task_step_name(frame).as_str(), way.abi.sig, &ArrayList(FnAttr).from([FnAttr.AlwaysInline,]));
+  .Ok((f, way))
+});
+task_step_name :: (fn(frame : &String, ensures(name.starts_with("__yo_ir_"))) -> (name : String))(`__yo_ir_${frame.*}_step`);
+/// The address of the field `field` of the frame of the task `at`. Its place is
+/// C's to say: the frame holds the frames of the futures it waits for, and what
+/// the run time lays out.
+_task_field :: (fn(p : &mut Printer, at : &TaskAt, field : &String, requires(p.mixed), ensures(p.w.current == old(p.w.current))) -> (address : IrValue))({
+  name := p.c_function(&String.from("void*"), &ArrayList(String).from([String.from("void*"),]), &`return (void*)&((${at.c_type}*)a0)->${field.*};`);
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Ptr), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  match(p.w.emit_call(f, &ArrayList(IrValue).from([at.frame,])), .Some(v) => v, .None => at.frame)
+});
+/// Begin the step of the task `body`, whose frame's type is `frame` in C: the
+/// places of its frame, the switch on its state, and the start of the body.
+enter_task :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, frame : &String, g : &Graph, ensures(r.is_err() || p.step.is_some())) -> (r : Result(unit, Unprinted)))({
+  if(!p.mixed, {
+    return(.Err(unprinted(Why.Extern, String.from("a module alone has no C unit"))));
+  });
+  laid := match(&body.frame, .Some(found) => found.clone(), .None => return(.Err(_form(String.from("a body without a frame")))));
+  sm := p.w.param(u32(0));
+  result := p.w.param(u32(1));
+  running := p.w.param(u32(2));
+  budget := p.w.emit_alloca(usize(4), usize(4));
+  waits := p.w.const_int(I32, _INLINE_WAITS);
+  p.w.emit_store(waits, budget, usize(4));
+  word := _address_align(p);
+  both := p.w.emit_alloca(word * usize(2), word);
+  p.w.emit_store(sm, both, word);
+  second := offset_from(p, both, word);
+  p.w.emit_store(running, second, word);
+  at := TaskAt(frame : sm, task : running, budget : budget, both : both, c_type : `${frame.*}_frame`);
+  // One without bytes is at the start of the frame.
+  mut(kept_in) := ArrayList(Tuple(LocalId, String)).new();
+  match(body.signature.captures, .Some(l) => kept_in.push((l, String.from(CAPTURE_FIELD))), .None => ());
+  for(&body.signature.params, l => kept_in.push((l.*, String.from(TASK_PARAM_FIELD))));
+  for(&laid.locals, l => kept_in.push((l.*, frame_local_field(l.*))));
+  for(&kept_in, row => {
+    kept := try(kept_of(p, &body.locals.index(usize(row.0)).ty));
+    p.slots(usize(row.0)) = .Some(if(kept.hold == Hold.Nothing, sm, _task_field(p, &at, &row.1)));
+  });
+  try(name_functions(p, n, body));
+  state := _task_field(p, &at, &String.from(STATE_FIELD));
+  mut(resumes) := ArrayList(Option(IrBlock)).new();
+  mut(cases) := ArrayList(SwitchCase).new();
+  for(laid.states.indices(), k => {
+    reached := match(laid.states.index(k).stmt, .Some(s) => g.reachable.get(usize(s)), .None => true);
+    resumes.push(
+      if(reached, {
+        b := p.w.new_block();
+        cases.push(SwitchCase(value : p.w.const_int(I32, i64(k)), target : b));
+        Option(IrBlock).Some(b)
+      }, .None)
+    );
+  });
+  start := match(resumes.get(usize(0)).copied(), .Some(.Some(b)) => b, _ => return(.Err(_form(String.from("a frame without a first state")))));
+  now := p.w.emit_load(I32, state, usize(4));
+  over := p.w.new_block();
+  p.w.emit_switch(now, over, &cases);
+  // Nothing steps a finished task.
+  p.w.start_block(over);
+  pending := p.w.const_int(I32, i64(STEP_PENDING));
+  p.w.emit_ret(pending);
+  p.w.start_block(start);
+  began := p.w.const_int(I32, i64(STATE_RUNNING));
+  p.w.emit_store(began, state, usize(4));
+  p.step = .Some(StepAt(state : state, state_kept : Kept(hold : Hold.Word(ty : I32), size : usize(4), align : usize(4)), result : result, item : result, argument : .None, resumes : resumes, task : .Some(at)));
+  .Ok(())
+});
+/// The value of `o` at an address of its own, and what C reads there.
+_for_c :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, name : &str, ensures(p.w.current == old(p.w.current))) -> Result(Tuple(IrValue, TypeValue, String), Unprinted))({
+  ty := value_base(&try(type_of_operand(body, o)));
+  kept := try(kept_of(p, &ty));
+  at := p.w.emit_alloca(kept.size, kept.align);
+  v := try(operand_value(p, body, o));
+  try(store(p, v, &kept, at));
+  read := `(*(${n.type_c_name(&ty)}*)${name.*})`;
+  .Ok((at, ty, read))
+});
+/// `await` in state `state`: start the future `value` under `io`, suspend until
+/// it is done, and store its result in `dest`. The statements are the C
+/// printer's (`CNames.await_lines`), in a function of the C unit that begins
+/// where the wait does, or behind its label when the step comes back. Without a
+/// state the future is done when it has started.
+suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), io : Operand, value : Option(Operand), dest : Option(PlaceId), ensures(r.is_err() || p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  step := match(&p.step, .Some(found) => found.clone(), .None => return(.Err(_form(String.from("an await outside a step")))));
+  at := match(step.task.clone(), .Some(found) => found, .None => return(.Err(_form(String.from("an await outside a task's step")))));
+  k := state.unwrap_or(u32(0));
+  future := match(value, .Some(o) => o, .None => return(.Err(_form(String.from("an await of nothing")))));
+  (io_at, io_ty, io_code) := try(_for_c(p, n, body, io, "a3"));
+  (future_at, future_ty, future_code) := try(_for_c(p, n, body, future, "a4"));
+  (mut(into) : Option(Tuple(TypeValue, String))) = .None;
+  mut(into_at) := at.frame;
+  match(
+    dest,
+    .Some(place) => {
+      spot := try(spot_of(p, body, place));
+      kept := try(kept_of(p, &spot.ty));
+      if(kept.hold != Hold.Nothing, {
+        into_at = spot.at;
+        to := value_base(&spot.ty);
+        text := `(*(${n.type_c_name(&to)}*)a5)`;
+        into = .Some((to, text));
+      });
+    },
+    .None => ()
+  );
+  wait := CAwait(state : k, future_ty : future_ty, future : future_code, io_ty : io_ty, io : io_code, into : into);
+  awaited := match(n.await_lines(&wait), .Some(written) => written, .None => return(.Err(_form(String.from("an await in a function that is no task")))));
+  if(awaited.suspends != state.is_some(), {
+    return(.Err(_form(String.from("an await whose state does not say whether it suspends"))));
+  });
+  mut(text) := `${at.c_type}* sm = (${at.c_type}*)a0; __yo_future_header_t* __yo_task = (__yo_future_header_t*)a1; int __yo_inline_budget = *(int*)a2;\n  (void)sm; (void)__yo_task; (void)a3; (void)a4; (void)a5; (void)a6;`;
+  if(awaited.suspends, text.push_str(`\n  if (a6) goto __yo_resume_${k};`.as_str()));
+  for(&awaited.lines, l => {
+    text.push_str("\n");
+    text.push_str(l.as_str());
+  });
+  text.push_str("\n  *(int*)a2 = __yo_inline_budget;\n  return __YO_STEP_READY;");
+  address := String.from("void*");
+  name := p.c_function(&String.from("__attribute__((always_inline)) int"), &ArrayList(String).from([address.clone(), address.clone(), address.clone(), address.clone(), address.clone(), address, String.from("int")]), &text);
+  ptr := plain(IrType.Ptr);
+  sig := p.w.signature(&ArrayList(Slot).from([ptr, ptr, ptr, ptr, ptr, ptr, plain(I32)]), plain(I32), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  on := p.w.new_block();
+  stopped := p.w.new_block();
+  first := p.w.const_int(I32, i64(0));
+  try(_wait(p, f, &ArrayList(IrValue).from([at.frame, at.task, at.budget, io_at, future_at, into_at, first]), stopped, on));
+  p.w.start_block(stopped);
+  pending := p.w.const_int(I32, i64(STEP_PENDING));
+  p.w.emit_ret(pending);
+  if(awaited.suspends, {
+    back := match(step.resumes.get(usize(k)).copied(), .Some(.Some(b)) => b, _ => return(.Err(_form(`a suspension in state ${k}, which the frame does not have`))));
+    p.w.start_block(back);
+    // Where the result goes, once more: its address may be computed.
+    again := match(dest, .Some(place) => if(wait.into.is_some(), try(spot_of(p, body, place)).at, at.frame), .None => at.frame);
+    resumed := p.w.const_int(I32, i64(1));
+    try(_wait(p, f, &ArrayList(IrValue).from([at.frame, at.task, at.budget, at.frame, at.frame, again, resumed]), stopped, on));
+  });
+  p.w.start_block(on);
+  .Ok(())
+});
+/// Call the wait `f`: go to `stopped` when the step has to return, else to `on`.
+_wait :: (fn(p : &mut Printer, f : IrFn, args : &ArrayList(IrValue), stopped : IrBlock, on : IrBlock, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  answered := match(p.w.emit_call(f, args), .Some(v) => v, .None => return(.Err(_form(String.from("a wait without an answer")))));
+  pending := p.w.const_int(I32, i64(STEP_PENDING));
+  waits := p.w.emit_compare_int(IntCompare.Eq, answered, pending);
+  p.w.emit_cond_br(waits, stopped, on);
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The end of a step
+// ---------------------------------------------------------------------------
 /// The end of the step's body, whose result is at `slot`.
 finish :: (fn(p : &mut Printer, step : &StepAt, ty : &TypeValue, slot : IrValue, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
   kept := try(kept_of(p, ty));
@@ -455,4 +648,4 @@ print_drop :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &Fr
   if(r.is_ok(), p.w.end_fn(), p.w.abandon_fn());
   r
 });
-export(FrameType, start_frame, step_fn, enter_step, suspend_yield, finish, print_next, print_drop);
+export(FrameType, start_frame, step_fn, enter_step, suspend_yield, task_step_fn, task_step_name, enter_task, suspend_await, finish, print_next, print_drop);

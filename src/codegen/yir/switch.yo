@@ -65,16 +65,17 @@
 { pointee_of } :: import("./constants.yo");
 { CNames, CSymbol } :: import("./names.yo");
 { STATE_FIELD, frame_local_field, frame_drops_captures } :: import("../shared/step.yo");
+{ enter_lowered_step, leave_lowered_step } :: import("../async/state-machine.yo");
 { LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
 { cast_to_handle } :: import("./calls.yo");
-{ Backend, backend_for, print_as_ir, FrameType, FrameFn, print_frame_fn } :: import("../llvm/driver.yo");
+{ Backend, backend_for, print_as_ir, FrameType, FrameFn, print_frame_fn, print_task_fn } :: import("../llvm/driver.yo");
 { panic_site_path, baked_site_text } :: import("../exprs/panic.yo");
 { guard_path_text, get_type_string } :: import("../utils/index.yo");
 { get_current_target } :: import("../../target.yo");
 { gen_type_info } :: import("../../evaluator/shared/gen-types.yo");
-{ ContextNames, closed_signature } :: import("./context.yo");
+{ ContextNames, closed_signature, returned_future } :: import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
 EmitVia :: enum(Tree, Auto, Yir);
 derive(EmitVia, Copy, Clone, Eq(EmitVia));
@@ -519,11 +520,14 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
   why := match(
     _body_of(root, func_id),
     .Err(why) => why,
-    .Ok(body) => {
+    .Ok(lowered) => {
+      mut(body) := lowered;
       _note_named(&body);
-      result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
-      symbol := CSymbol(name : c_name.clone(), sig : closed_signature(context, function_type, root), result : result, takes_captures : is_closure_fn(func_id));
       mut(names_of_context) := ContextNames.over(&mut context.*);
+      _settle_futures(dyn(&mut names_of_context), &mut body);
+      result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
+      future := returned_future(context, func_id, &result);
+      symbol := CSymbol(name : c_name.clone(), sig : closed_signature(context, function_type, root), result : result, takes_captures : is_closure_fn(func_id), future : future);
       match(
         print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
         .Ok(_) => {
@@ -767,10 +771,44 @@ _frame_fields :: (fn(body : &Body, ensures(body.frame.is_some() || fields.is_emp
 /// A step of more lines than this is not copied into each body that waits for
 /// it. The `timeout` and `select` of std have about 75.
 _INLINED_LINES :: usize(100);
+/// Print the step of the task `body`, whose frame is `frame`, into the LLVM
+/// module: the statements C has as the step, `.None` when a printer of C has to
+/// write it. It is what `_lowered_task` calls inside its bracket, which is as
+/// it was when nothing was printed.
+_task_via_llvm :: (fn(body : &Body, root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(lines.is_none() || (backend_for(&context.base.target_info) != Backend.C))) -> (lines : Option(ArrayList(CLine))))({
+  backend := backend_for(&context.base.target_info);
+  if(backend == Backend.C, {
+    return(.None);
+  });
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  match(
+    print_task_fn(dyn(&mut names_of_context), body, frame, _site_path),
+    .Ok(text) => {
+      for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+      g_llvm_report.with_mut(r => {
+        r.functions = (r.functions + usize(1));
+        r.printed = (r.printed + usize(1));
+      });
+      if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+        eprintln(`[emit] llvm: printed ${token_position(&body.key.at)}: the step of ${body.name}`);
+      });
+      .Some(ArrayList(CLine).from([CLine(text : text, at : .None),]))
+    },
+    .Err(why) => {
+      _leave("llvm", root, closure, &`the step of ${closure.text()}`, &ArrayList(Unprinted).from([why,]), backend == Backend.Llvm);
+      settle_left(false);
+      // The next printer's awaits are recorded from the first one on.
+      ids := match(&context.sm_inline_lowering, .Some(l) => (l.async_block_id.clone(), l.struct_name.clone(), l.resume_function_name.clone()), .None => return(.None));
+      leave_lowered_step(.None, false, context);
+      _none := enter_lowered_step(&ids.0, &ids.1, &ids.2, context);
+      .None
+    }
+  )
+});
 /// Print the step of the task's body `root`, the literal `closure`, whose
 /// frame is `frame`. `.None` leaves it to the tree emitter, and an error of the
 /// compiler under `yir`.
-print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(task.is_none() || (g_via != EmitVia.Tree))) -> (task : Option(LoweredTask)))({
+print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(task.is_none() || _lowers_steps())) -> (task : Option(LoweredTask)))({
   if(!_lowers_steps(), {
     return(.None);
   });
@@ -782,11 +820,6 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
       return(.None);
     }
   );
-  if(g_via == EmitVia.Tree, {
-    // The IR printer has no steps of tasks.
-    _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Suspend, String.from("an async body")),]));
-    return(.None);
-  });
   _note_named(&body);
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
@@ -799,17 +832,22 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
       return(.None);
     }
   );
-  step := print_step(dyn(&mut names_of_context), &body);
+  in_ir := _task_via_llvm(&body, root, closure, frame, context);
+  is_ir := in_ir.is_some();
+  if(!is_ir && (g_via == EmitVia.Tree), {
+    return(.None);
+  });
+  step := match(in_ir, .Some(call) => Result(ArrayList(CLine), ArrayList(Unprinted)).Ok(call), .None => print_step(dyn(&mut names_of_context), &body));
   drops := print_release(dyn(&mut names_of_context), &body);
   match(
     (step, drops),
     (.Ok(lines), .Ok(entries)) => {
       // State 0 is the one before the body begins.
-      wraps_a_wait := match(&body.frame, .Some(laid) => ((laid.states.len() <= usize(2)) && (lines.len() <= _INLINED_LINES)), .None => false);
+      wraps_a_wait := (!is_ir && match(&body.frame, .Some(laid) => ((laid.states.len() <= usize(2)) && (lines.len() <= _INLINED_LINES)), .None => false));
       g_tasks.with_mut({ frame : frame.clone(), lines }(tasks) => {
         _before := tasks.insert(frame, lines);
       });
-      _count_printed(&body);
+      if(!is_ir, _count_printed(&body));
       .Some(LoweredTask(fields : _frame_fields(&body), drops : entries.iter().map(entry => _joined(entry)).collect(ArrayList(String)), drops_captures : frame_drops_captures(&body), has_await_slot : false, param_ends : match(&body.frame, .Some(frame) => frame.param_ends, .None => false), wraps_a_wait : wraps_a_wait))
     },
     (.Err(missing), _) => {

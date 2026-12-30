@@ -17,6 +17,7 @@
 //! layout module with its `src/target.yo`; nothing of the evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
@@ -24,7 +25,7 @@
 { cell_handle_view, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
 { CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type } :: import("../../layout/shape.yo");
+{ ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
 { TypeLayout, layout_of, shape_layout } :: import("../../layout/layout.yo");
 { Body, ConstId, Place, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
@@ -44,6 +45,19 @@ StaticObject :: struct(at : IrValue, starts_as : String);
 /// (`errno`, `SIZE_MAX`) and the type a value of it has.
 COutside :: struct(spelling : String, c_type : String);
 derive(COutside, Clone);
+/// What a task's step is given: its frame, the task it runs in, and how many
+/// waits may still end at once in this step.
+TaskAt :: struct(
+  frame : IrValue,
+  task : IrValue,
+  budget : IrValue,
+  /// Where the addresses of the frame and of the task are, one after the other:
+  /// what a function of the C unit that is a part of the step is given.
+  both : IrValue,
+  /// The frame's type in C.
+  c_type : String
+);
+derive(TaskAt, Clone);
 /// What the step being printed has that no other function has (`suspend.yo`).
 StepAt :: struct(
   /// Where its frame keeps the state, and how.
@@ -56,7 +70,9 @@ StepAt :: struct(
   /// bytes.
   argument : Option(IrValue),
   /// The block each state goes on in, `.None` for one no path reaches.
-  resumes : ArrayList(Option(IrBlock))
+  resumes : ArrayList(Option(IrBlock)),
+  /// `.None` for a generator and a coroutine.
+  task : Option(TaskAt)
 );
 derive(StepAt, Clone);
 /// The printer of one module: the writer it fills and what holds for each
@@ -85,6 +101,10 @@ Printer :: struct(
   /// The address that is the id of each type one of that body's constants asks
   /// the id of (`ConstKind.TypeId`), as `outside`.
   type_ids : HashMap(ConstId, IrValue),
+  /// The prototype of that body returns a handle of a future, and the body has
+  /// the future's value: the function of the C unit that makes the cell of the
+  /// value at an address, and hands it out.
+  makes_cell : Option(String),
   /// That body is a step, and these are its places.
   step : Option(StepAt),
   /// The bytes of the module's texts, one object for equal ones.
@@ -100,8 +120,12 @@ Printer :: struct(
   /// call of one the shared declarations keep `static`, and their names.
   c_half : String,
   helpers : HashSet(String),
-  /// The names of the functions `c_function` made, by their text.
-  bridges : HashMap(String, String)
+  /// The functions `c_function` made: their text, their names by their text, how
+  /// many there ever were, and which ones the body being printed made.
+  c_functions : String,
+  bridges : HashMap(String, String),
+  bridges_made : usize,
+  own_bridges : ArrayList(String)
 );
 impl(
   Printer,
@@ -120,6 +144,7 @@ impl(
       addresses : ArrayList(Option(IrValue)).new(),
       outside : HashMap(LocalId, COutside).new(),
       type_ids : HashMap(ConstId, IrValue).new(),
+      makes_cell : .None,
       step : .None,
       texts : HashMap(String, IrValue).new(),
       objects : HashMap(String, StaticObject).new(),
@@ -127,7 +152,10 @@ impl(
       mixed : false,
       c_half : String.new(),
       helpers : HashSet(String).new(),
-      bridges : HashMap(String, String).new()
+      c_functions : String.new(),
+      bridges : HashMap(String, String).new(),
+      bridges_made : usize(0),
+      own_bridges : ArrayList(String).new()
     )
   }),
   /// Forget the body before: `body` is printed next.
@@ -139,6 +167,7 @@ impl(
     self.addresses.clear();
     self.outside.clear();
     self.type_ids.clear();
+    self.makes_cell = .None;
     self.step = .None;
     self.statics.clear();
     for(body.statics.indices(), _i => {
@@ -171,10 +200,21 @@ impl(
     text := `(${listed}) {\n  ${body}\n}\n`;
     key := `${result} ${text}`;
     match(self.bridges.get(&key), .Some(known) => return(known.clone()), .None => ());
-    name := `__yo_ir_c${self.bridges.len()}`;
-    self.c_half.push_str(`${result} ${name}${text}`.as_str());
+    name := `__yo_ir_c${self.bridges_made}`;
+    self.bridges_made = (self.bridges_made + usize(1));
+    self.c_functions.push_str(`${result} ${name}${text}`.as_str());
+    self.own_bridges.push(key.clone());
     self.bridges.insert(key, name.clone());
     name
+  }),
+  /// Take back the functions of the C unit that the body being printed made,
+  /// which begin at `from` of `c_functions`: C prints the body, and one of a
+  /// task's step names fields that the frame C lays out does not have.
+  drop_own_bridges : (fn(self : &mut Self, from : usize, requires(from <= self.c_functions.len()), ensures((self.c_functions.len() == from) && self.own_bridges.is_empty())) -> unit)({
+    self.c_functions.truncate(from);
+    for(replace(&mut self.own_bridges, ArrayList(String).new()), key => {
+      _name := self.bridges.remove(&key);
+    });
   }),
   /// The `usize` constant `n`.
   size : (fn(self : &mut Self, n : usize, ensures(self.w.type_of_value(v) == self.word)) -> (v : IrValue))(self.w.const_decimal(self.word, `${n}`.as_str())),
@@ -247,6 +287,12 @@ lent_capture :: (
     _ => .None
   )
 );
+/// The type a value of `ty` is stored as: `step_base`, but a future, which
+/// may hide a capture record or an operation's cell, stays the future.
+value_base :: (fn(ty : &TypeValue, ensures(match(&base, Rc(.ValueSlot(_)) => false, _ => true))) -> (base : TypeValue))({
+  held := match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty));
+  if(some_t_requires_future(&held), held, step_base(&held))
+});
 /// `ty` as C stores it: a capture record has a lent capture's value in it, and
 /// a by-value slot of a binder is what the binder stands for.
 _as_stored :: (
@@ -255,7 +301,7 @@ _as_stored :: (
     ensures(match(ty, Rc(.Struct({ id : _ })) => match(&stored, Rc(.Struct({ id : _ })) => true, _ => false), _ => true))
   ) -> (stored : TypeValue)
 )({
-  base := step_base(ty);
+  base := value_base(ty);
   match(
     &base,
     (Rc(.Struct(id, name, labels, field_types, is_ref, is_atomic, is_newtype, constructor, type_args, is_namespace)) && has_lent_capture(id)) => {
@@ -443,6 +489,16 @@ member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &
     ),
     .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
     _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no fields`))
+  )
+});
+/// The byte the member `label` of a value of `base` starts at, `.None` when it
+/// has no such member.
+member_at :: (fn(p : &Printer, base : &TypeValue, label : &String, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(Option(usize), Unprinted)))({
+  shape := type_shape(&_as_stored(base));
+  match(
+    &shape,
+    .Record(names, _) => match(_member_named(names, label), .Some(at) => .Ok(.Some(try(_shape_layout_at(p, &shape)).offsets(at))), .None => .Ok(.None)),
+    _ => .Ok(.None)
   )
 });
 /// `member_offset` of the field `i` of `base`.
@@ -843,6 +899,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(KnownObject, StaticObject, StepAt, Printer);
+export(KnownObject, StaticObject, StepAt, TaskAt, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(field_offset, member_offset, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
+export(value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);

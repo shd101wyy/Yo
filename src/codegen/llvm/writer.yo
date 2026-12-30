@@ -116,7 +116,7 @@ derive(Signature, Clone, Eq(Signature), Hash);
 /// What a printer states of a function. `nounwind` is on every function and is
 /// not listed. The sanitizer attributes are the next variants (lane
 /// `ll-checks`); a serializer matches this without a `_` arm.
-FnAttr :: enum(NoReturn, Cold);
+FnAttr :: enum(NoReturn, Cold, AlwaysInline);
 derive(FnAttr, Copy, Clone, Eq(FnAttr));
 // ---------------------------------------------------------------------------
 // Values
@@ -616,6 +616,11 @@ impl(
     self.data.push(DataRow.Bytes(bytes.to_owned(), align));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
   }),
+  /// Whether a linker knows `v`: the address of a function or of an object, and
+  /// not one that the program computes.
+  is_link_address : (fn(self : &Self, v : IrValue, requires(usize(v.id) < self.values.len()), ensures(!known || (self.values(usize(v.id)).ty == IrType.Ptr))) -> (known : bool))(
+    match(&self.values(usize(v.id)).def, (.FnAddr(_) | .DataAddr(_)) => true, _ => false)
+  ),
   /// The address of an object of this file that starts as `parts` one after the
   /// other, a constant address. What pads a field to its place is bytes of a
   /// part. A store to an object that is not `writable` is undefined.
@@ -628,8 +633,8 @@ impl(
         part,
         .Bytes(_) => (),
         .Address(of, offset) => {
-          fixed := match(&self.values(usize(of.id)).def, .FnAddr(_) => (offset.* == usize(0)), .DataAddr(_) => true, _ => false);
-          if(!fixed, {
+          of_function := match(&self.values(usize(of.id)).def, .FnAddr(_) => true, _ => false);
+          if(!self.is_link_address(of.*) || (of_function && (offset.* != usize(0))), {
             _refuse(self, op, String.from("a part is an address no linker knows"));
           });
         }
