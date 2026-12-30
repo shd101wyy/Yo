@@ -717,6 +717,9 @@ The checker keeps what it knows from one declaration to the next (`Checker.keep`
 new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
 one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
 
+A `match` goes straight to its branch (`Checker._straight`). `Checker.both` takes the ordinary steps too and counts the results
+that differ: `scripts/kernel-trial/trial.yo --both` runs it over an export. Run that after a change to either way.
+
 ## CLI cases (`tests/cli-cases/`)
 
 `scripts/cli-diff-test.sh` runs each case in a sandbox and compares rc, stdout and trees; `--record`

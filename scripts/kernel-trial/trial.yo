@@ -1,7 +1,7 @@
 //! A measuring tool, not a gate: checks a Lean export as `yo kernel check` does and
 //! goes on after a declaration that fails (plans/backlog/KERNEL_LEAN_CORE_TRIAL.md).
 //!
-//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--quiet]
+//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--both] [--quiet]
 //!
 //! It prints a line for each declaration, with tabs: `d`, the line in the file, the
 //! kind, the verdict, judgements, terms built, microseconds of CPU, the name and
@@ -13,7 +13,9 @@
 //! theorems of `yo check --report --proofs-to`, after std's slice of Lean core). With
 //! `--preload` only the terms of the first of them are read, which shows what a larger
 //! store costs. With `--keep` what is known of a theorem after a `-` is kept for the ones
-//! after it, as the prover does. An inductive type is always judged, because its data is needed.
+//! after it, as the prover does. With `--both` each `match` that goes straight to its
+//! branch is reduced the ordinary way too, and the last line counts the results that
+//! differ. An inductive type is always judged, because its data is needed.
 //! The judge is `src/kernel/driver.yo`'s `_declare`, written again: that one is private.
 //! It leaves out two things: the rule that universe parameters differ, and `unsafe`
 //! declarations, which it judges like the others. The verdict on a file is `yo kernel check`'s.
@@ -160,6 +162,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(read_only) : bool) = false;
   (mut(quiet) : bool) = false;
   (mut(keep) : bool) = false;
+  (mut(both) : bool) = false;
   // Whether declarations are passed over, up to the next `-`.
   (mut(preload) : bool) = false;
   (mut(a) : usize) = usize(2);
@@ -187,6 +190,9 @@ main :: (fn(io : Io) -> unit)({
       (o == "--keep") => {
         keep = true;
       },
+      (o == "--both") => {
+        both = true;
+      },
       (o == "--quiet") => {
         quiet = true;
       },
@@ -195,6 +201,7 @@ main :: (fn(io : Io) -> unit)({
   });
   src := _read(&argv(usize(1)));
   mut(ck) := Checker.new(Store.new());
+  ck.both = both;
   nat := Native.new(&mut ck);
   mut(rd) := Reader.new();
   (mut(base) : Mark) = ck.st.mark();
@@ -289,6 +296,6 @@ main :: (fn(io : Io) -> unit)({
     from = (stop + usize(1));
   });
   all := (_cpu() - begun);
-  println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}`);
+  println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}\tcompared ${ck.compared}\tapart ${ck.apart}`);
 });
 export(main);
