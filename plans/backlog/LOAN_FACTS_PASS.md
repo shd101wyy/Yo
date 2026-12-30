@@ -1247,7 +1247,7 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's evaluation
    ends is an error, so an expectation is never met in silence. This is what lets the checker go: in the language tests it was the
    one question that only the checker answered.
-   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.98) removes it.
+   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.99) removes it.
    So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
@@ -1267,7 +1267,16 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      the pass accepts;
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
    - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
-   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict.
+   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict;
+   - a function with an `Impl(...)` parameter is judged at its definition. Measured on 2026-12-31: the tree checker
+     judges the definition-time trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)`
+     that returns `t` is E0923 though nothing calls it), and the pass alone accepts it until it is called. For a function with
+     `generic(T : Type)`, or a method of a generic `impl`, neither says anything before a call, so nothing is lost there
+     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`). The body of such a trial
+     is lowered already and only its judgement is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of
+     them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and codegen keeps what is
+     lowered of them. Two programs were changed so that they call the function:
+     `tests/origins/unsound/definition-over-an-impl-parameter.yo` and one expectation of `tests/borrow-spelling.test.yo`.
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
