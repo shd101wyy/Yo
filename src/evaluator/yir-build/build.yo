@@ -1372,6 +1372,11 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
     eprintln(`[yir] open by _${l}, ${type_to_string(&body.locals(l).ty)}: body ${token_position(&body.key.at)} ${body.name}`);
   })
 );
+/// A parameter's type names an `Impl(...)` or a type variable: each call binds it, and the
+/// body is judged there.
+_has_an_open_parameter :: (fn(body : &Body, ensures(!open || !body.locals.is_empty())) -> (open : bool))(
+  body.locals.iter().any(l => ((l.kind == LocalKind.Param) && _names_type_variable_or_impl(&l.ty)))
+);
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
 /// variable, a binder bound to nothing, or a parameter's type an
@@ -1650,7 +1655,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
         trial => {
           _count_open(spec, &built.body, String.from("skipped: abstract trial"));
           _log_body(spec, "trial", abstract);
-          if(!abstract, _no_verdict(spec, &String.from("a type variable in it is bound to nothing")));
+          if(!abstract && !_has_an_open_parameter(&built.body), _no_verdict(spec, &String.from("a type variable in it is bound to nothing")));
         },
         !built.body.closed => {
           if(g_survey, {
@@ -1879,12 +1884,13 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 });
 /// The body `ctx` evaluates has type variables bound to nothing: a generic body's
 /// definition-time trial, a trait default's check over an open `Self`
-/// (`_check_defaults_as_bounded`), and a specialization whose call left one open.
-_is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || (ctx.currently_specializing_function.is_some() || in_def_time_trial() || ctx.self_type.is_some()))) -> (abstract : bool))(
+/// (`_check_defaults_as_bounded`), and a specialization whose call left one open. Or what it
+/// raises is swallowed (`loan_errors_swallowed`), as in what such a trial asks for.
+_is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swallowed() || (ctx.currently_specializing_function.is_some() || in_def_time_trial() || ctx.self_type.is_some()))) -> (abstract : bool))(
   match(
     &ctx.currently_specializing_function,
-    .Some(si) => !si.is_concrete,
-    .None => (in_def_time_trial() || match(&ctx.self_type, .Some(st) => !type_has_no_open_some(st), .None => false))
+    .Some(si) => (!si.is_concrete || loan_errors_are_swallowed()),
+    .None => (in_def_time_trial() || loan_errors_are_swallowed() || match(&ctx.self_type, .Some(st) => !type_has_no_open_some(st), .None => false))
   )
 );
 /// The hook (`evaluate_begin_expression`, and `evaluate_test` for a `test`
