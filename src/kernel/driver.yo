@@ -24,6 +24,7 @@
 { check_quot } :: import("./quot.yo");
 { Native, dotted } :: import("./native.yo");
 { states_its_name } :: import("./axioms.yo");
+{ AxiomUse } :: import("./axiom-use.yo");
 { first_difference } :: import("./compare.yo");
 /// One part of a name as text: in `«»` unless it can be read in no other way.
 /// A part may hold any text, a dot, a line break or `none` among them, and a
@@ -64,7 +65,9 @@ Report :: struct(
   decl : String,
   /// How many declarations passed, and of which kind. An axiom that has the
   /// name of one of Lean's own and states something else is listed with a note.
+  /// `unused` are the axioms that no declaration uses, and `axioms` the others.
   axioms : ArrayList(String),
+  unused : ArrayList(String),
   definitions : usize,
   theorems : usize,
   opaques : usize,
@@ -86,6 +89,7 @@ impl(
       line : usize(0),
       decl : String.new(),
       axioms : ArrayList(String).new(),
+      unused : ArrayList(String).new(),
       definitions : usize(0),
       theorems : usize(0),
       opaques : usize(0),
@@ -138,11 +142,19 @@ _skip :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || ck.env.taken(h
   ck.env.skip(h.name);
   .Ok(())
 });
+/// What a list of allowed axioms bounds.
+_Bound :: enum(
+  /// The axioms that a declaration uses: the export is judged, and that is all.
+  Used,
+  /// The axioms that the export states: terms that name them may come later.
+  Stated
+);
+derive(_Bound, Copy, Clone, Eq(_Bound));
 /// Judges `d` and adds it to the environment. `allowed` is `.Some` with the
-/// names of the axioms an export may state, or `.None` for any. For the three
+/// names of the axioms that `bound` speaks of, or `.None` for any. For the three
 /// axioms everybody knows by name (`axioms.yo`) a listed name allows what the
 /// axiom states in Lean; for any other it allows whatever the export states.
-_declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(u32)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
+_declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, use_ : &mut AxiomUse, d : &Decl, allowed : &Option(ArrayList(u32)), bound : _Bound, ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
   match(
     d,
     (.Axiom(h, true) | .Def(h, _, _, true) | .Opaque(h, _, true)) => {
@@ -152,16 +164,17 @@ _declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, 
     },
     .Axiom(h, _) => {
       try(_header(ck, h.*));
-      if(match(allowed, .Some(xs) => !xs.contains(&h.name), .None => false), {
+      listed := match(allowed, .Some(xs) => xs.contains(&h.name), .None => true);
+      if(!listed && (bound == _Bound.Stated), {
         return(.Err(.AxiomNotAllowed));
       });
       misnamed := match(states_its_name(ck, h.*), .Some(b) => !b, .None => false);
-      if(misnamed && allowed.is_some(), {
+      if(misnamed && listed && allowed.is_some(), {
         return(.Err(.AxiomMisnamed));
       });
       text := name_text(&ck.st, h.name);
       ck.env.add(_const(C_AXIOM, h.*, NONE, HINT_OPAQUE));
-      rep.axioms.push(if(misnamed, `${text} (not what Lean's '${text}' states)`, text));
+      use_.add(h.name, if(misnamed, `${text} (not what Lean's '${text}' states)`, text), listed);
       .Ok(())
     },
     .Def(h, v, hint, _) => {
@@ -221,6 +234,15 @@ _declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, 
     }
   )
 );
+/// Whether nothing is claimed of `d`.
+_is_unsafe :: (fn(d : &Decl, ensures(!r || match(d, (.Theorem(..) | .Quot(..)) => false, _ => true))) -> (r : bool))(
+  match(
+    d,
+    (.Axiom(_, u) | .Def(_, _, _, u) | .Opaque(_, _, u)) => u.*,
+    (.Theorem(..) | .Quot(..)) => false,
+    .Inductives(b) => (!b.types.is_empty() && b.types(usize(0)).is_unsafe)
+  )
+);
 /// The name a declaration states first.
 _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : String))(
   match(
@@ -231,15 +253,16 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
 );
 /// A checked environment, with what was said of the file it came from.
 _Checked :: struct(ck : Checker, rep : Report);
-/// Checks the export `src`. `allowed` lists the axioms it may state, each as its
+/// Checks the export `src`. `allowed` lists the axioms it may use, each as its
 /// parts with dots between them, or is `.None` for any. A part with a dot in it,
-/// or a number, cannot be listed: such an axiom is not one a list can mean.
+/// or a number, cannot be listed: such an axiom is not one a list can mean. An
+/// axiom that is not listed may be stated when no declaration uses it.
 check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
-  { ck : _, rep } := _check(Store.new(), src, allowed);
+  { ck : _, rep } := _check(Store.new(), src, allowed, _Bound.Used);
   rep
 });
 /// `st` may hold terms already: the export's are the same ones where they are equal.
-_check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
+_check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(String)), bound : _Bound, ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
   mut(rep) := Report.new();
   mut(ck) := Checker.new(st);
   nat := Native.new(&mut ck);
@@ -257,6 +280,7 @@ _check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(Stri
     },
     .None => ()
   );
+  mut(use_) := AxiomUse.new();
   mut(rd) := Reader.new();
   (mut(from) : usize) = usize(0);
   (mut(line) : usize) = usize(0);
@@ -274,8 +298,14 @@ _check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(Stri
       .Ok(.Some(d)) => {
         // What the check builds is dropped; the file's own terms stay.
         m := ck.st.mark();
+        bad := if((bound == _Bound.Stated) || _is_unsafe(&d), NONE, use_.of(&ck, &d));
+        (r : Result(unit, KernelError)) = if(
+          bad == NONE,
+          _declare(&mut ck, &nat, &mut rep, &mut use_, &d, &names, bound),
+          .Err(.AxiomUsed(use_.axioms(usize(bad)).text.clone()))
+        );
         match(
-          _declare(&mut ck, &nat, &mut rep, &d, &names),
+          r,
           .Ok(_) => (),
           .Err(e) => {
             rep.error = .Some(e);
@@ -293,6 +323,9 @@ _check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(Stri
   if(rep.error.is_none() && rd.format.is_empty(), {
     rep.error = .Some(.NoHeader);
   });
+  for(&use_.axioms, a => {
+    if(a.used || (bound == _Bound.Stated), rep.axioms.push(a.text.clone()), rep.unused.push(a.text.clone()));
+  });
   rep.native = nat.granted(&ck);
   rep.exporter = rd.exporter.clone();
   rep.lean = rd.lean.clone();
@@ -305,9 +338,10 @@ Session :: struct(ck : Checker, rep : Report);
 impl(
   Session,
   /// Checks the export `src` as `check_export` does, and keeps it when it is
-  /// accepted. Otherwise the answer is what was found.
+  /// accepted. Otherwise the answer is what was found. `allowed` lists the axioms that
+  /// the export may state, used or not: a term that is judged later can name each.
   open : (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures(match(&r, .Ok(s) => (s.rep.verdict() == Verdict.Accepted), .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
-    { ck, rep } := _check(Store.new(), src, allowed);
+    { ck, rep } := _check(Store.new(), src, allowed, _Bound.Stated);
     if(rep.verdict() == Verdict.Accepted, .Ok(Self(ck : ck, rep : rep)), .Err(rep))
   }),
   /// Judges whether `proof` proves the proposition `prop`, as a theorem of the
@@ -334,7 +368,7 @@ impl(
     m := self.ck.st.mark();
     st := replace(&mut self.ck.st, Store.new());
     any := Option(ArrayList(String)).None;
-    { ck : part, rep } := _check(st, src, &any);
+    { ck : part, rep } := _check(st, src, &any, _Bound.Stated);
     mut(other) := part;
     out := if(rep.verdict() != Verdict.Accepted, {
       why := match(&rep.error, .Some(e) => `${e}`, .None => `it has 'unsafe' declarations`);
