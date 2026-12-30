@@ -2,7 +2,7 @@
 //! fields are and how C passes it (plans/backlog/LLVM_BACKEND.md §3.3, "the
 //! facts probe").
 //!
-//! `learn_foreign_types` asks the C compiler once for all such types of a
+//! `learn_from_headers` asks the C compiler once for all such types of a
 //! program: `FILE`, `atomic_size_t`, `struct tm`, the run time's mutex. It
 //! compiles a C file that begins with the program's own headers and the run
 //! time's declarations, as they stand in the program's C, to LLVM IR, and reads
@@ -10,11 +10,22 @@
 //! (`register_foreign_shape`), so `src/layout/` and the C ABI treat it like a
 //! type of the language.
 //!
+//! It asks one thing of a function too: whether a call of it returns twice, as
+//! `setjmp` does. IR calls a header's function through one of the C unit, which
+//! has returned by the second time, so the caller stays in C. The name does not
+//! say it, because a macro has any name: the file calls each function, and
+//! clang marks the call.
+//!
 //! The answer is kept in the shared cache under everything it was made from:
 //! the compiler, its flags, and what the preprocessor makes of the file.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ Path } :: import("std/path");
+{ remove_file } :: import("std/fs/dir");
 { Command } :: import("std/process/command");
 { sha256_hex } :: import("std/crypto/sha256");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
@@ -24,7 +35,8 @@
 { step_base } :: import("../../yir/place-type.yo");
 { ScalarKind, MemberName, TypeShape, array_shape, declared_shape, declared_struct_fields, register_foreign_shape } :: import("../../layout/shape.yo");
 { shape_layout } :: import("../../layout/layout.yo");
-{ headers_hash, keep_text, kept_text, object_key } :: import("../../shared-cache.yo");
+{ headers_hash, keep_text, kept_text, object_key, partial_name } :: import("../../shared-cache.yo");
+{ read_file_sync } :: import("../../manifest.yo");
 /// The C compiler of a program, with the options its headers are read under.
 /// `identity` tells it from another compiler in the shared cache; without one
 /// it is asked again and nothing is kept.
@@ -32,6 +44,13 @@ CProbe :: struct(cc : String, flags : ArrayList(String), identity : Option(Strin
 /// A type that C lays out: its C name, and the fields the program declares.
 ForeignType :: struct(ty : TypeValue, c_name : String, fields : ArrayList(String));
 derive(ForeignType, Clone);
+/// A function of a header: its C name, and the parameter list and the body, on
+/// one line, of a C function that calls it.
+HeaderCall :: struct(name : String, text : String);
+derive(HeaderCall, Clone);
+/// What the file asks: the types, and then the calls, numbered in one row.
+_Asked :: struct(types : ArrayList(ForeignType), calls : ArrayList(HeaderCall));
+impl(_Asked, len : (fn(self : &Self) -> usize)(self.types.len() + self.calls.len()));
 /// What C calls the kind of a type, by the numbers `_KIND` gives.
 _Kind :: enum(Bool, Signed, Unsigned, Float, Double, LongDouble, Pointer, Aggregate, Other);
 derive(_Kind, Copy, Clone, Eq(_Kind));
@@ -69,11 +88,15 @@ _question :: (fn(t : &ForeignType, k : usize, ensures(line.contains(t.c_name.as_
   for(&t.fields, f => asked.push_str(`, sizeof(((${c}*)0)->${f.*}), __builtin_offsetof(${c}, ${f.*})`.as_str()));
   `typedef struct { ${c} v; } __yo_probe_t${k}; const unsigned long long __yo_probe_${k}[] = { ${asked} }; __yo_probe_t${k} __yo_probe_f${k}(__yo_probe_t${k}* p) { return *p; }`
 });
-/// The C file that asks for those of `types` that are not `refused`.
-_unit_text :: (fn(preamble : &String, types : &ArrayList(ForeignType), refused : &HashSet(usize), ensures(text.len() >= preamble.len())) -> (text : String))({
+/// The C file that asks for those of `asked` that are not `refused`.
+_unit_text :: (fn(preamble : &String, asked : &_Asked, refused : &HashSet(usize), ensures(text.len() >= preamble.len())) -> (text : String))({
   mut(text) := preamble.clone();
-  for(types.indices(), k => {
-    if(!refused.contains(&k), text.push_str(`\n#line ${k + usize(1)} "${_LINES}"\n${_question(types.index(k), k)}\n`.as_str()));
+  for(asked.types.indices(), k => {
+    if(!refused.contains(&k), text.push_str(`\n#line ${k + usize(1)} "${_LINES}"\n${_question(asked.types.index(k), k)}\n`.as_str()));
+  });
+  for(asked.calls.indices(), k => {
+    at := (asked.types.len() + k);
+    if(!refused.contains(&at), text.push_str(`\n#line ${at + usize(1)} "${_LINES}"\nvoid __yo_probe_c${k}${asked.calls(k).text}\n`.as_str()));
   });
   text
 });
@@ -98,14 +121,48 @@ _returns_floats :: (fn(line : &String, ensures(!floats || line.contains("@__yo_p
   head := line.substring(usize(0), end);
   head.contains("float") || head.contains("double") || head.contains("fp") || head.contains("%")
 });
-/// The lines of the LLVM IR `ir` that answer: they are what is kept.
+/// The attribute groups of the LLVM IR `ir` that say `returns_twice`, as a call
+/// names them: ` #3`.
+_twice_groups :: (fn(ir : &String, ensures(groups.is_empty() || ir.contains("returns_twice"))) -> (groups : ArrayList(String)))({
+  mut(groups) := ArrayList(String).new();
+  for(ir.lines(), line => {
+    if(line.starts_with("attributes #") && line.contains("returns_twice"), {
+      groups.push(` #${line.to_owned().substring(usize(12), line.find(" =").unwrap_or(line.len()))}`);
+    });
+  });
+  groups
+});
+/// Whether the line `line` of a function's IR is a call with one of `groups`.
+_calls_one_of :: (fn(line : &str, groups : &ArrayList(String), ensures(!calls || (groups.len() > usize(0)))) -> (calls : bool))(
+  line.contains("call ") && groups.iter().any({ line }(group) => (line.ends_with(group.as_str()) || line.contains(`${group.*},`.as_str()) || line.contains(`${group.*} `.as_str())))
+);
+/// What is kept of the LLVM IR `ir`: its lines that say something of a type, and
+/// one line for each call, `@__yo_probe_c0 = once` or `= twice`.
 _answer_lines :: (fn(ir : &String, ensures(kept.len() <= (ir.len() + usize(1)))) -> (kept : String))({
   mut(kept) := String.new();
+  groups := _twice_groups(ir);
+  // The call whose function the line is in, and whether it returns twice.
+  (mut(number) : Option(String)) = .None;
+  (mut(twice) : bool) = false;
   for(ir.lines(), line => {
-    if(line.starts_with("@__yo_probe_") || (line.starts_with("define ") && line.contains("@__yo_probe_f")), {
-      kept.push_str(line);
-      kept.push_str("\n");
-    });
+    cond(
+      (line.starts_with("@__yo_probe_") || (line.starts_with("define ") && line.contains("@__yo_probe_f"))) => {
+        kept.push_str(line);
+        kept.push_str("\n");
+      },
+      line.starts_with("define ") => {
+        twice = false;
+        number = match(line.find("@__yo_probe_c"), .Some(at) => .Some(line.to_owned().substring(at + usize(13), line.find("(", at).unwrap_or(line.len()))), .None => .None);
+      },
+      line.starts_with("}") => {
+        match(&number, .Some(k) => kept.push_str(`@__yo_probe_c${k.*} = ${if(twice, "twice", "once")}\n`.as_str()), .None => ());
+        number = .None;
+      },
+      (number.is_some() && _calls_one_of(line, &groups)) => {
+        twice = true;
+      },
+      true => ()
+    );
   });
   kept
 });
@@ -309,89 +366,141 @@ foreign_types :: (fn(types : &ArrayList(TypeValue), ensures(types.is_empty() || 
 // ---------------------------------------------------------------------------
 // Asking
 // ---------------------------------------------------------------------------
-/// The types that the C compiler's diagnostics `said` refuse, by their numbers:
-/// an incomplete struct has no size.
-_refused_in :: (fn(said : &String, ensures(numbers.is_empty() || said.contains(_LINES))) -> (numbers : ArrayList(usize)))({
-  mut(numbers) := ArrayList(usize).new();
+/// One line of the question that the C compiler refuses, and why.
+_Refusal :: struct(number : usize, said : String);
+derive(_Refusal, Clone);
+/// The questions that the C compiler's diagnostics `said` refuse: an incomplete
+/// struct has no size, and a call may be declared wrongly.
+_refused_in :: (fn(said : &String, ensures(refusals.is_empty() || said.contains(_LINES))) -> (refusals : ArrayList(_Refusal)))({
+  mut(refusals) := ArrayList(_Refusal).new();
   for(said.lines(), line => {
     if(line.starts_with(`${_LINES}:`.as_str()) && line.contains(" error: "), {
       parts := line.split(":").map(part => part.to_string()).collect(ArrayList(String));
-      match(parts(usize(1)).parse(usize).ok(), .Some(k) => if(k > usize(0), numbers.push(k - usize(1))), .None => ());
+      text := line.to_owned();
+      why := text.substring(text.find(" error: ").unwrap() + usize(8), text.len());
+      match(parts(usize(1)).parse(usize).ok(), .Some(k) => if(k > usize(0), refusals.push(_Refusal(number : (k - usize(1)), said : why))), .None => ());
     });
   });
-  numbers
+  refusals
 });
-/// The file that asks for those of `types` that are not `refused`.
-_ask_file :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), refused : &HashSet(usize), ensures(match(&path, .Some(p) => p.ends_with(".c"), .None => true))) -> (path : Option(String)))({
-  text := _unit_text(preamble, types, refused);
-  keep_text(&`${sha256_hex(text.to_bytes())}.c`, &text, probe.io)
+/// The file that asks for those of `asked` that are not `refused`.
+_ask_file :: (fn(probe : &CProbe, preamble : &String, asked : &_Asked, refused : &HashSet(usize), ensures(match(&path, .Ok(p) => p.ends_with(".c"), .Err(why) => !why.is_empty()))) -> (path : Result(String, String)))({
+  text := _unit_text(preamble, asked, refused);
+  keep_text(&`${sha256_hex(text.to_bytes())}.c`, &text, probe.io).ok_or(`no file can be written into the cache of yo`)
 });
-/// Ask the C compiler for `types`, whose file is `first`. A type it refuses is
-/// left out and the rest are asked again.
-_ask_now :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), first : &String, ensures(match(&answer, .Some(text) => text.contains("__yo_probe_"), .None => true))) -> (answer : Option(String)))({
+/// The LLVM IR that the C compiler makes of `file`, or what it said instead.
+/// The IR goes through a file: `zig cc -o -` writes one with the name `-`.
+_ir_of :: (fn(probe : &CProbe, file : &String, ensures(match(&ir, .Ok(_) => true, .Err(said) => !said.is_empty()))) -> (ir : Result(String, String)))({
   io := probe.io;
+  written := partial_name(&`${file}.ll`);
+  mut(cmd) := Command.new(probe.cc.as_str());
+  for(&probe.flags, a => {
+    cmd = cmd.arg(a.as_str());
+  });
+  // Every error, and no warning.
+  for(&ArrayList(String).from([`-w`, `-ferror-limit=0`, `-fno-caret-diagnostics`, `-O0`, `-S`, `-emit-llvm`, `-o`, written.clone(), file.clone()]), a => {
+    cmd = cmd.arg(a.as_str());
+  });
+  out := match(io.await(cmd.output(io)), .Ok(o) => o, .Err(_) => return(.Err(`${probe.cc} cannot be run`)));
+  if(!out.status.success(), {
+    said := String.from_bytes(out.stderr.clone());
+    return(.Err(if(said.is_empty(), `${probe.cc} fails without a word`, said)));
+  });
+  ir := read_file_sync(&written);
+  _removed := io.await(remove_file(Path.new(written.as_str()), io));
+  match(ir, .Ok(bytes) => .Ok(String.from_bytes(bytes)), .Err(_) => .Err(`${probe.cc} wrote no LLVM IR`))
+});
+/// Ask the C compiler for `asked`, whose file is `first`. What it refuses is
+/// left out and the rest are asked again; the answer has a line for each one
+/// left out. `.Err` has what it said of a file that it refuses as a whole.
+_ask_now :: (fn(probe : &CProbe, preamble : &String, asked : &_Asked, first : &String, ensures(match(&answer, .Ok(text) => text.contains("__yo_probe_"), .Err(said) => !said.is_empty()))) -> (answer : Result(String, String)))({
   mut(refused) := HashSet(usize).new();
+  mut(left_out) := String.new();
   mut(file) := first.clone();
   while(true, {
-    mut(cmd) := Command.new(probe.cc.as_str());
-    for(&probe.flags, a => {
-      cmd = cmd.arg(a.as_str());
-    });
-    // Every error, each on one line, and no warning.
-    for(&ArrayList(String).from([`-w`, `-ferror-limit=0`, `-fno-caret-diagnostics`, `-O0`, `-S`, `-emit-llvm`, `-o`, `-`, file.clone()]), a => {
-      cmd = cmd.arg(a.as_str());
-    });
-    out := match(io.await(cmd.output(io)), .Ok(o) => o, .Err(_) => return(.None));
-    if(out.status.success(), {
-      answer := _answer_lines(&String.from_bytes(out.stdout.clone()));
-      return(if(answer.contains("__yo_probe_"), .Some(answer), .None));
-    });
-    before := refused.len();
-    for(&_refused_in(&String.from_bytes(out.stderr.clone())), k => {
-      _new := refused.insert(k.*);
-    });
-    if((refused.len() == before) || (refused.len() >= types.len()), {
-      return(.None);
-    });
-    file = try(_ask_file(probe, preamble, types, &refused));
+    match(
+      _ir_of(probe, &file),
+      .Ok(ir) => {
+        answer := `${_answer_lines(&ir)}${left_out}`;
+        return(if(answer.contains("__yo_probe_"), .Ok(answer), .Err(`${probe.cc} wrote LLVM IR without an answer`)));
+      },
+      .Err(said) => {
+        before := refused.len();
+        for(&_refused_in(&said), r => {
+          if(refused.insert(r.number), {
+            name := if(r.number < asked.types.len(), `${r.number}`, `c${r.number - asked.types.len()}`);
+            left_out.push_str(`@__yo_probe_${name} = refused ${r.said}\n`.as_str());
+          });
+        });
+        if(refused.len() == before, return(.Err(said)));
+      }
+    );
+    file = try(_ask_file(probe, preamble, asked, &refused));
   });
-  .None
+  .Err(String.from("unreachable"))
 });
-/// The answer of the C compiler for `types`, kept or asked now; `.None` when it
-/// gives none.
-_ask :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), ensures(match(&answer, .Some(text) => text.contains("__yo_probe_"), .None => true))) -> (answer : Option(String)))({
+/// The answer of the C compiler for `asked`, kept or asked now, or why it gives
+/// none.
+_ask :: (fn(probe : &CProbe, preamble : &String, asked : &_Asked, ensures(match(&answer, .Ok(text) => text.contains("__yo_probe_"), .Err(said) => !said.is_empty()))) -> (answer : Result(String, String)))({
   io := probe.io;
-  file := try(_ask_file(probe, preamble, types, &HashSet(usize).new()));
-  identity := match(&probe.identity, .Some(id) => id.*.clone(), .None => return(_ask_now(probe, preamble, types, &file)));
+  file := try(_ask_file(probe, preamble, asked, &HashSet(usize).new()));
+  identity := match(&probe.identity, .Some(id) => id.*.clone(), .None => return(_ask_now(probe, preamble, asked, &file)));
   // The preprocessed file holds what each header gave, so no header is named.
-  read := try(headers_hash(&probe.cc, &probe.flags, &file, io));
+  // Where the preprocessor fails, the compiler says why.
+  read := match(headers_hash(&probe.cc, &probe.flags, &file, io), .Some(hash) => hash, .None => return(_ask_now(probe, preamble, asked, &file)));
   none := String.new();
   entry := `${object_key(&identity, &probe.flags, &none, &none, &none, &read)}.facts`;
-  match(kept_text(&entry, io), .Some(text) => if(text.contains("__yo_probe_"), return(.Some(text))), .None => ());
-  answer := try(_ask_now(probe, preamble, types, &file));
+  match(kept_text(&entry, io), .Some(text) => if(text.contains("__yo_probe_"), return(.Ok(text))), .None => ());
+  answer := try(_ask_now(probe, preamble, asked, &file));
   _kept := keep_text(&entry, &answer, io);
-  .Some(answer)
+  .Ok(answer)
+});
+/// The functions of headers whose callers stay in C, and why.
+(g_called_by_c : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Why a function that calls the header's function `name` stays in C, if it does.
+stays_in_c :: (fn(name : &String, ensures(match(&why, .Some(text) => !text.is_empty(), .None => true))) -> (why : Option(String)))(g_called_by_c.with({ name }(all) => all.get(name).cloned()));
+/// Keep of `calls` those that `lines`, the kept lines of the answer, do not say
+/// to return once; `why` has the ones with no answer.
+_learn_calls :: (fn(calls : &ArrayList(HeaderCall), lines : &ArrayList(String), why : &mut ArrayList(String), ensures(why.len() >= old(why.len()))) -> unit)({
+  mut(kept) := HashMap(String, String).new();
+  for(calls.indices(), k => {
+    name := calls(k).name.clone();
+    start := `@__yo_probe_c${k} = `;
+    said := lines.iter().find({ start : &start }(line) => line.starts_with(start.as_str())).map({ start : &start }(line) => line.substring(start.len(), line.len()));
+    reason := match(
+      &said,
+      .Some(text) => cond(
+        (text.* == "once") => Option(String).None,
+        (text.* == "twice") => Option(String).Some(String.from("which may return twice")),
+        true => Option(String).Some(`which the C compiler refuses as it is declared: ${text.substring("refused ".len(), text.len())}`)
+      ),
+      .None => Option(String).Some(String.from("of which the C compiler does not say that it returns once"))
+    );
+    match(
+      reason,
+      .Some(text) => {
+        if(match(&said, .Some(t) => (t.* != "twice"), .None => true), why.push(`${name}, ${text}`));
+        kept.insert(name, text);
+      },
+      .None => ()
+    );
+  });
+  _before := g_called_by_c.with_mut({ kept }(all) => replace(all, kept));
 });
 /// Ask C for every type among `types` that only it lays out, and record the
-/// shape of each. `preamble` is the C that declares them. The types with no
-/// answer keep none, and `why` they have none is returned.
-learn_foreign_types :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(TypeValue), target : &TargetInfo, ensures(why.is_empty() || (types.len() > usize(0)))) -> (why : ArrayList(String)))({
+/// shape of each; and which of `calls` return once (`stays_in_c`). `preamble` is
+/// the C that declares them. What has no answer keeps none, and `why` it has
+/// none is returned. `.Err` has what the C compiler said when it answers
+/// nothing: every call stays in C then.
+learn_from_headers :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(TypeValue), calls : ArrayList(HeaderCall), target : &TargetInfo, ensures(match(&why, .Ok(all) => (all.is_empty() || !types.is_empty() || (old(calls.len()) > usize(0))), .Err(said) => !said.is_empty()))) -> (why : Result(ArrayList(String), String)))({
   mut(why) := ArrayList(String).new();
-  asked := foreign_types(types);
-  if(asked.is_empty(), {
-    return(why);
-  });
-  answer := match(
-    _ask(probe, preamble, &asked),
-    .Some(text) => text,
-    .None => {
-      why.push(`the C compiler ${probe.cc} answers for none of ${asked.len()} types`);
-      return(why);
-    }
-  );
-  lines := answer.lines().map(line => line.to_owned()).collect(ArrayList(String));
-  for(asked.indices(), k => {
-    t := asked.index(k);
+  asked := _Asked(types : foreign_types(types), calls : calls);
+  answer := if(asked.len() == usize(0), Result(String, String).Ok(String.new()), _ask(probe, preamble, &asked));
+  lines := match(&answer, .Ok(text) => text.lines().map(line => line.to_owned()).collect(ArrayList(String)), .Err(_) => ArrayList(String).new());
+  _learn_calls(&asked.calls, &lines, &mut why);
+  match(answer, .Ok(_) => (), .Err(said) => return(.Err(said)));
+  for(asked.types.indices(), k => {
+    t := asked.types.index(k);
     match(
       _facts(&lines, t, k),
       .Some(facts) => match(
@@ -402,7 +511,7 @@ learn_foreign_types :: (fn(probe : &CProbe, preamble : &String, types : &ArrayLi
       .None => why.push(`${t.c_name} has no size`)
     );
   });
-  why
+  .Ok(why)
 });
-export(CProbe, ForeignType, Facts, foreign_shape, foreign_types, is_foreign, learn_foreign_types);
-export(_facts, _answer_lines, _refused_in, _unit_text);
+export(CProbe, ForeignType, HeaderCall, Facts, foreign_shape, foreign_types, is_foreign, learn_from_headers, stays_in_c);
+export(_Asked, _facts, _answer_lines, _learn_calls, _refused_in, _unit_text);
