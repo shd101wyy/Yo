@@ -2,6 +2,7 @@
 // in the function. A line marked `// wrong` holds a check that some run of
 // the function fails, and `// open` one that is true and that the generator
 // has no fact for yet. Every other check but a `requires` is proved.
+{ atomic_int } :: import("std/libc/stdatomic");
 { ArrayList } :: import("std/collections/array-list");
 larger :: (fn(a : i32, b : i32, ensures((r >= a) && (r >= b) && ((r == a) || (r == b)))) -> (r : i32))(if(a > b, a, b));
 clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures((r >= lo) && (r <= hi))) -> (r : i32))({
@@ -181,5 +182,25 @@ stored_wrong :: (
   xs(i) = i32(9);
   xs(usize(0))
 });
+// What only C lays out: an alignment is at least 1, and no more is known. A
+// size has no such fact.
+blocks :: (fn(n : usize, ensures(r <= n)) -> (r : usize))(n / align_of(atomic_int));
+padded :: (fn(n : usize, requires(n < usize(1000)), ensures(r >= n)) -> (r : usize))({
+  al := align_of(atomic_int);
+  if(al > usize(1000), {
+    return(n);
+  });
+  (n + al) - usize(1)
+});
+align_wrong :: (
+  fn(
+    ensures(r > usize(4)) // wrong
+  ) -> (r : usize)
+)(align_of(atomic_int));
+size_wrong :: (
+  fn(
+    ensures(r > usize(4)) // wrong
+  ) -> (r : usize)
+)(size_of(atomic_int));
 main :: (fn() -> unit)({});
 export(main);

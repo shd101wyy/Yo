@@ -796,6 +796,10 @@ value and a list of facts. It writes no YIR.
 
 The mode is partial correctness, as before: a fact about a call is a fact about a call that returned.
 
+A size or an alignment that only C knows (`size_of` and `align_of` of a type that a C header lays out, or of one that holds such a type) is a
+new unknown at each reading. Of an alignment one thing is a fact: it is at least 1. C makes every alignment a positive power of two
+(C11 6.2.8), and the C compiler that lays the type out is the one that computes the number. Of a size nothing is said.
+
 > **Raw pointers: what a write may change, and why each rule is sound** (2026-12-29;
 > [the S1](../../issues/fixed/2026-12-29-a-check-is-proved-over-a-callee-that-writes-through-its-own-raw-pointer.md)).
 > In safe code the borrow checker enforces that a call writes only what its arguments' types lend it, and that nothing else
@@ -805,12 +809,12 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > the value moves. It names no local that owns no memory and whose address never left the body (the table below): nobody was given
 > that address. A reference that the function is handed names no local of the function: the local was not there yet.
 >
-> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`_note_lends`), and there is no arm for
+> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`src/verifier/yir/lends.yo`, which the walk of a body and a contract at a call both ask), and there is no arm for
 > "the rest": a new kind does not compile until it is decided there. What cannot be told counts as lent.
 >
 > | What the body does | Whose address leaves |
 > | --- | --- |
-> | `ref`, `addr_of` | the place's |
+> | `ref`, `addr_of` | the place's. Of one behind a reference or a raw pointer in a local, not the local's: who gets the address of `p.*` has no way to `p` (`tests/prove-yir/reborrows.yo`) |
 > | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
 > | a call of a closure or through a `Dyn` | the receiver's |
 > | a call of the run time that is handed a frame, a future or a variable list | its operands' |
@@ -872,6 +876,32 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
    checks it itself (`_older`): a symbol is as young as the value it is a part of, the referent of a reference as young as the last
    write that may have reached it, and an element at an index that is no literal as young as its first reading.
    A wrap makes no claim true: a step that wraps by name has no fact that it fits, and then the way back is not proved.
+
+**Contracts: what a call of a body that is not walked says, and why** (v0.2.97; `src/verifier/yir/contract.yo`,
+`_open_contract` and `_close_contract` in `gen.yo`). A callee whose body is not walked (too long, recursive, with a raw pointer) has
+checks for its `requires` and its running `ensures`, and a call that returned has passed them. Nothing here is taken from a clause that
+has no check, and nothing from what the rest of the callee's body does.
+
+1. *At the entry.* The first statements of the callee, up to the last `requires` and the last `old` snapshot that a clause reads, are walked with
+   the arguments on the caller's state. Control must run through them once and in order, and they must write nothing but the callee's own locals
+   (`_only_reads`). So the caller's places are after them what they were before. Each `requires` is asked of the caller, and is a fact from there on.
+2. *The call* then forgets what it forgets for any callee that is not walked: what the arguments lend, and all that the note "Raw
+   pointers" says when the callee may write through one.
+3. *At the return.* An `ensures` is used only if a check of it stands before **every** `return`, with nothing after it but the ends of storage, drops,
+   the store of the result, and other such checks; a path that enters below the check does not count. Its range, the statements that are there for
+   the check alone (rule V13), has to only read. So the state after step 2 describes the moment of the check, and the range is walked there
+   with the arguments, the snapshots and a new symbol for the result. Its operand is a fact.
+4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it, never lends it as `&mut` and never
+   takes its address, and it holds no cell; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
+   the result has the result. Any other is a new symbol: the clause is true of *some* value there, which is what the run had.
+5. *One range for all returns.* The builder makes a range anew for each return. `_same_range` compares them statement by statement, up to the names of
+   temporaries and of the local that holds the result, and a clause whose ranges differ is not used. Without that, a range made for
+   `return(n)` could say `n` where the clause says the result.
+6. *Drops after the check* run code of the program. When the callee drops a value with glue there, the facts stay facts about the moment
+   before, and what a raw write may change is forgotten once more; a result that owns memory is then unknown.
+
+`tests/prove-yir/contracts.yo` has a program against each. The rule is used when the body is not walked, and never in its place: a small
+callee's body says more than its contract, and a proof through it names it (`through`).
 
 **What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
 `src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through

@@ -31,9 +31,16 @@ build :: import("std/build");
 // `-Dunits=512`: the C in 512 units, compiled at once and linked with ThinLTO. On
 // a machine with many cores the C is built about five times sooner, after an edit
 // up to 25 times, and `check ./src` with the compiler runs 3.8% more instructions
-// (plans/backlog/COMPILE_TIME.md §7.3). What is released and measured is one file.
-// The default waits for the seed (plans/backlog/SEED_VERSION_AUTOMATION.md).
-units :: build.option(.{ name : "units", description : "C units of the compiler: 1, or 512 for a local build on many cores (sooner, 3.8% slower compiler)", default : "1" });
+// (plans/backlog/COMPILE_TIME.md §7.3). It is the default on Linux and macOS,
+// where it was measured; with a C compiler that cannot link units with ThinLTO
+// the build is one file and a line says why. `-Dunits=1` is one file: what is
+// released and what is measured is built that way.
+{ platform, Platform } :: import("std/process");
+units :: build.option(.{
+  name : "units",
+  description : "C units of the compiler: 1, or 512 (built sooner on many cores, 3.8% slower compiler)",
+  default : if((platform == Platform.Linux) || (platform == Platform.Macos), "512", "1")
+});
 comptime_assert((units == "1") || (units == "512"), "-Dunits takes 1 or 512");
 yo_exe :: build.executable(.{
   name : "yo",

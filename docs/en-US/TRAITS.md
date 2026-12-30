@@ -74,7 +74,8 @@ An `impl` takes, after its receiver:
 
 Any other argument is error E0640, and so is a member given twice. In particular a member is
 written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
-member the trait does not declare is E0602.
+member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
+default, an associated type included, in a generic `impl` as in any other.
 
 A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
 
@@ -224,6 +225,9 @@ into one program. A type that no module declares (`i32`, a tuple, a bare `T`) do
 rule. To implement a foreign trait for a foreign type, declare a type of your own that holds the value
 (`Title :: newtype(text : String)`) and write the impl for it. Methods without a trait (`impl(P, m : ...)`) may
 stand in any module. Negative impls and `Drop` impls stand in the type's module only (E0641).
+
+A method belongs to the instances that the impl's `where(...)` admits: with `impl(generic(T : Type), where(T <: Copy), G(T), show : ...)`,
+`g.show()` on a `G(String)` is E0610, and the error names the impl and the bound.
 
 Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
 generic trait are different traits (`Eq(String)` and `Eq(str)`), and so are two values of a trait's or a
