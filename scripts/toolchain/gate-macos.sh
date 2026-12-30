@@ -154,7 +154,6 @@ case $part in
     echo "time: hello.yo, -O0: $(($(date +%s) - s0)) s"
     grep -q -- "--target=$own " hello.log || { cat hello.log; fail "the default target is not $own"; }
     is "yo compile" "$(./hello)" "hello 2 16"
-    otool -L hello 2>/dev/null || true
     yo compile hello-mimalloc.yo --cc bundled --optimize 2 -v -o hello-mi >mi.log
     is "yo compile --optimize 2, with mimalloc" "$(./hello-mi)" "hello 2 16"
     grep -q "runtime/$own/mimalloc.o" mi.log || { cat mi.log; fail "the toolchain's mimalloc was not linked"; }
