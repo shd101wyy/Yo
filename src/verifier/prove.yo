@@ -35,7 +35,7 @@ json :: import("std/encoding/json");
 { source_display_path } :: import("../source-display.yo");
 { Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
-{ slice_file } :: import("./lean/slice.yo");
+{ slice_file, SLICE_SHA256 } :: import("./lean/slice.yo");
 { Prover, Outcome, Reason, Limits, default_limits } :: import("./lean/prove.yo");
 { Writer } :: import("../kernel/writer.yo");
 /// `Proved`: the kernel accepted a proof, and the check runs all the same.
@@ -239,12 +239,16 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
   names
 });
 /// What the checks of one function may cost together, in the steps of
-/// `Effort.work`. Every check is tried with `FIRST_WORK` steps, in the order of
-/// the source, and then each that ran out of them with all that `default_limits`
-/// gives, while the function has steps left. So a few dear checks take nothing
-/// from the cheap ones after them. A verdict depends on its own obligation and
-/// on which of the two tries it is of, whichever function asks first.
+/// `Effort.work`: the search, and `NODE_WORK` steps for each node of an
+/// obligation, for writing it out. An obligation has all that its function says
+/// before the check, so in a large function writing them is the larger part.
+/// Every check is tried with `FIRST_WORK` steps, in the order of the source, and
+/// then each that ran out of them with all that `default_limits` gives, while the
+/// function has steps left. So a few dear checks take nothing from the cheap ones
+/// after them. A verdict depends on its own obligation and on which of the two
+/// tries it is of, whichever function asks first.
 FUNCTION_WORK :: usize(2000000000);
+NODE_WORK :: usize(100);
 FIRST_WORK :: usize(2000000);
 _first_limits :: (fn(ensures(r.work == FIRST_WORK)) -> (r : Limits))({
   mut(few) := default_limits();
@@ -272,6 +276,34 @@ _read_verdicts :: (fn(text : &String, ensures(!text.is_empty() || r.is_empty()))
   });
   out
 });
+/// Those lines of `text` that say an obligation was not proved, the only ones a
+/// report takes from an earlier one (K-D11). Such a line can lose a proof when it
+/// is wrong, and never makes one. A line that says "proved" is not believed,
+/// whoever wrote it.
+kept_failures :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))({
+  mut(kept) := ArrayList(String).new();
+  for(text.split("\n"), line => {
+    cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
+    if((cells.len() == usize(5)) && (cells(usize(0)) == _VERDICT) && (cells(usize(2)) == "runs"), kept.push(line.to_string()));
+  });
+  kept.join("\n")
+});
+/// The name of the shared entry (`src/shared-cache.yo`) with the failures of a
+/// report over `files`. A line of it names its obligation, by the sha256 of the
+/// whole of it, and which of the two tries failed. The rest that an answer depends
+/// on is in the entry's name: the `compiler` (the rules of the generator and the
+/// search), the slice of Lean core, and the limits of both tries.
+_failures_name :: (fn(compiler : &String, slice : &str, first : Limits, full : Limits, files : &String, ensures(r.ends_with(".failures"))) -> (r : String))({
+  mut(parts) := ArrayList(String).new();
+  parts.push(compiler.clone());
+  parts.push(slice.to_string());
+  for([first, full], l => parts.push(`${l.cases} ${l.pivots} ${l.visits} ${l.work} ${l.steps} ${l.terms}`));
+  parts.push(files.clone());
+  `${sha256_hex(&parts.join("\n").into_bytes())}.failures`
+});
+failures_name :: (fn(compiler : &String, files : &String, ensures(r.ends_with(".failures"))) -> (r : String))(
+  _failures_name(compiler, SLICE_SHA256, _first_limits(), default_limits(), files)
+);
 /// What the kernel's prover says of obligations, each distinct one once.
 _Judge :: struct(
   prover : Option(Prover),
@@ -280,6 +312,9 @@ _Judge :: struct(
   known : HashMap(String, _Verdict),
   /// Those of them that this process asked, as lines (`_verdict_line`).
   fresh : ArrayList(String),
+  /// Those that this process met and that are no proof, as lines, each once.
+  failed : ArrayList(String),
+  failed_seen : HashSet(String),
   /// What the function at hand may still cost, of `FUNCTION_WORK`.
   left : usize,
   /// Whether a check is tried with all steps now.
@@ -295,9 +330,9 @@ impl(
       Prover.shipped(&slice_file(std_path.as_str()), io),
       .Ok(p) => {
         records := if(record, Option(Writer).Some(Writer.new(p.session.ck.st.mark())), Option(Writer).None);
-        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), left : FUNCTION_WORK, again : false, records : records)
+        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, records : records)
       },
-      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), left : FUNCTION_WORK, again : false, records : .None)
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, records : .None)
     )
   ),
   /// The verdict on `g`, whose text has the sha256 `key`: of its first try, or,
@@ -320,6 +355,7 @@ impl(
     match(
       self.known.get(at).cloned(),
       .Some(v) => {
+        self._note_failure(at, &v);
         return(v);
       },
       .None => ()
@@ -347,9 +383,15 @@ impl(
       )
     );
     self.fresh.push(_verdict_line(at, &v));
+    self._note_failure(at, &v);
     _new := self.known.insert(at.clone(), v.clone());
     v
-  })
+  }),
+  /// Keeps `v` for a later run when it is an answer and no proof. Without a
+  /// prover nothing was asked, so nothing was answered.
+  _note_failure : (fn(self : &mut Self, at : &String, v : &_Verdict, ensures(self.failed.len() >= old(self.failed.len()))) -> unit)(
+    if(!v.proved && self.prover.is_some() && self.failed_seen.insert(at.clone()), self.failed.push(_verdict_line(at, v)))
+  )
 );
 /// What came of a run's checks.
 Proofs :: struct(
@@ -364,6 +406,9 @@ Proofs :: struct(
   records : String,
   /// The verdicts of the obligations this process asked, one line for each.
   verdicts : ArrayList(String),
+  /// The verdicts this process met that are no proof, asked or known before, one
+  /// line for each: what the next run need not ask (`kept_failures`).
+  failures : ArrayList(String),
   /// For each body of the run, the statements that are its proved checks. One
   /// that was proved through the body of a callee with a contract is not among
   /// them (§11.5's note), nor is any after the way to another process.
@@ -408,7 +453,7 @@ _empty_requires :: (fn(judge : &mut _Judge, bodies : &Bodies, n : usize, require
             match(
               Graph.of(&alone.query),
               .Ok(g) => {
-                key := sha256_hex(&g.text().into_bytes());
+                key := sha256_hex(&g.bytes());
                 judge.ask(g, &key).proved
               },
               .Err(_) => false
@@ -462,9 +507,10 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
         Graph.of(&posed.query),
         .Err(why) => _unasked(`the prover does not read it: ${why}`),
         .Ok(g) => {
-          key := sha256_hex(&g.text().into_bytes());
+          written := (g.nodes.len() * NODE_WORK);
+          key := sha256_hex(&g.bytes());
           v := judge.ask(g, &key);
-          judge.left = if(v.work < judge.left, judge.left - v.work, usize(0));
+          judge.left = judge.left.saturating_sub(v.work + written);
           unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
           _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
         }
@@ -580,7 +626,8 @@ _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The other bodies are there to be read at a call. With `record` the accepted
 /// theorems come with it. `known` has the lines of `Proofs.verdicts` of earlier
 /// processes, whose obligations are not asked again: `yo test --prove-checks`
-/// alone passes any, from the compiles of its own run.
+/// passes those from the compiles of its own run, and a report the
+/// `kept_failures` of the run before.
 ///
 /// The functions are taken in the order of the source, and so are the rows that
 /// `each` gets: those of a function as soon as it is done, but for a row that a
@@ -664,7 +711,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       all.extend(ready);
     });
   });
-  Proofs(rows : all, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), proved_at : proved_at)
+  Proofs(rows : all, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), failures : judge.failed.clone(), proved_at : proved_at)
 });
 _count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter({ status }(row) => (row.status == status)).count()
@@ -991,9 +1038,11 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), std
   .None
 });
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
-  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new())
+  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), failures : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new())
 );
-export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, proved_set);
+export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, kept_failures, failures_name, proved_set);
+// Exported for tests/internal/prove-report.test.yo.
+export(_failures_name);
 export(proofs_summary, report_text, rows_text, ReportParts);
 export(proofs_lines, read_proofs_line, no_proofs);
 export(proved_places, proved_check_that_failed);

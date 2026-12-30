@@ -15387,7 +15387,12 @@ _consume_fnonce_callee :: (fn(callee : &AstExpr, call : &AstExpr, callee_info : 
   is_once := match(
     extract_fn_trait_from_type(&callee_info.ty()),
     .Some(oft) => match(oft, Rc(.FnTraitT(base_name : ob)) => (ob == "FnOnce"), _ => false),
-    .None => false
+    // In an instance a closure's type can be its own capture record, which has no trait. A second
+    // call does no harm where the captures are plain data.
+    .None => {
+      record := resolution_chain_end(&t_slot_pointee(&callee_info.ty()));
+      match(&record, Rc(.Struct({ id : record_id })) => (is_fnonce_capture_struct(record_id) && (type_needs_drop(&record) || type_requires_explicit_copy(&record))), _ => false)
+    }
   );
   if(!is_once, {
     return(.Ok(()));
@@ -15406,7 +15411,7 @@ _consume_fnonce_callee :: (fn(callee : &AstExpr, call : &AstExpr, callee_info : 
               format_error_message_with_help(
                 ast_expr_token(callee),
                 `use of moved value: cannot call \`${ast_expr_to_string(callee)}\`: an \`FnOnce(...)\` call consumes the closure, and a closure stored in a field cannot be moved out of its holder (Yo has no partial moves).`,
-                Option(String).Some(String.from("move the closure into a local first (consume the holder), or store an `Option(Dyn(FnOnce(...)))` and take it out"))
+                Option(String).Some(String.from("take the holder apart and call the closure (`{ f } := holder` for a field `f`), or keep an `Option(Box(Dyn(FnOnce(...))))` and call what its `take()` gives"))
               ),
               E_USE_OF_MOVED_VALUE
             ),
@@ -15431,7 +15436,7 @@ _consume_fnonce_callee :: (fn(callee : &AstExpr, call : &AstExpr, callee_info : 
             format_error_message_with_help(
               ast_expr_token(callee),
               `use of moved value: cannot call \`${ast_expr_to_string(callee)}\`: an \`FnOnce(...)\` call consumes the closure, and a closure stored in a field cannot be moved out of its holder (Yo has no partial moves).`,
-              Option(String).Some(String.from("move the closure into a local first (consume the holder), or store an `Option(Dyn(FnOnce(...)))` and take it out"))
+              Option(String).Some(String.from("take the holder apart and call the closure (`{ f } := holder` for a field `f`), or keep an `Option(Box(Dyn(FnOnce(...))))` and call what its `take()` gives"))
             ),
             E_USE_OF_MOVED_VALUE
           ),

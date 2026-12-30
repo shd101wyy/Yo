@@ -1191,7 +1191,10 @@ export(main);
 
 - An `FnOnce` call consumes the closure, so a second call is E0901. Its body
   owns its capture list's by-value entries and may move one out; moving a
-  capture out of an `Fn` or `FnMut` closure is E0913.
+  capture out of an `Fn` or `FnMut` closure is E0913. One that owns its captures
+  is not called where another value holds it (`(w.f)()`, a list's element) or
+  through a borrow, E0901: take the holder apart (`{ f } := w`), or keep an
+  `Option` and call what `take()` gives.
 
 ```yo
 { assert } :: import("std/assert");
