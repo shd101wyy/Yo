@@ -235,5 +235,28 @@ main :: (fn() -> unit)({
   println(`cased ${cased(true, i32(97))} ${cased(false, i32(66))}`);
   println(`digits ${digits(i32(-45))}`);
   println(`widened ${widened(i32(-1))}`);
+  println(`raised ${raised(i32(97))}`);
 });
+/// Inline assembly that calls a function of a header, which may be a macro too.
+raised :: (fn(c : i32) -> i32)(
+  cond(
+    (arch == Arch.X86_64) => unsafe(
+      asm(
+        "movq %rsp, %rbx",
+        "leaq -128(%rsp), %rsp",
+        "andq $-16, %rsp",
+        "movl {c}, %edi",
+        "movl {c}, %ecx",
+        "call {f}",
+        "movq %rbx, %rsp",
+        sym("f", toupper),
+        lateout("up", "eax", i32),
+        in("c", reg, c),
+        clobber("rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc")
+      )
+    ),
+    (arch == Arch.Aarch64) => unsafe(asm("mov w0, {c:w}", "bl {f}", "mov {c:w}, w0", sym("f", toupper), inout("c", reg, c), clobber_abi("C"))),
+    true => unsafe(toupper(c))
+  )
+);
 export(main);
