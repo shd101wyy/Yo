@@ -26,20 +26,31 @@
 { TokenKind } :: import("./token.yo");
 { AstExpr, ast_expr_id, ast_expr_text, ast_expr_is_fn_call_of, ast_rewritten_node, ast_expr_strip_unsafe, ast_expr_strip_borrow_marker, BF_DOT, BF_YO_ARRAY_INDEX } :: import("./expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, scope_variables } :: import("./expr-info.yo");
-{ parse_raw_int, display_module_path, fnv1a64, row_in_text } :: import("./utils.yo");
+{ parse_raw_int, display_module_path, canonical_module_path, names_no_directory, is_std_module_key, fnv1a64, row_in_text } :: import("./utils.yo");
+/// The module `p` in a constant's key: `std/<path>` for one of std, the path in
+/// the project, or the name of a fetched package's module. The key names the
+/// constant's static in the C, so it does not say where a project or the store
+/// of packages lies. A path of the project that starts as one of std does keeps
+/// its `root:/`.
+_declaring_module :: (fn(p : &String, ensures(!r.is_empty() || p.is_empty())) -> (r : String))({
+  key := canonical_module_path(p);
+  match(
+    key.strip_prefix("root:/"),
+    .Some(path) => if(path.starts_with("std/"), key.clone(), path.to_string()),
+    .None => if(names_no_directory(&key) && !is_std_module_key(&key), key.clone(), display_module_path(&key))
+  )
+});
 /// The object of the constant `v`: the one an import or an instance recorded
 /// on it (`variable_set_constant_object`), else its name and where it is
 /// declared. Not its `id`, which another evaluation of the declaration
-/// changes. The module's path is relative to the working directory when it
-/// lies under it, so the key, which names YIR's statics, does not say where a
-/// project is checked out.
+/// changes.
 constant_object_key :: (fn(v : &Variable, ensures(key.len() > usize(0))) -> (key : String))(
   match(
     variable_constant_object(v),
     .Some(recorded) => recorded,
     .None => {
       at := Rc.clone(v.*.*.token);
-      `${v.*.*.name}@${display_module_path(&at.*.module_path.*)}@${row_in_text(usize(at.*.row))}:${at.*.column.to_string()}`
+      `${v.*.*.name}@${_declaring_module(&at.*.module_path.*)}@${row_in_text(usize(at.*.row))}:${at.*.column.to_string()}`
     }
   )
 );
