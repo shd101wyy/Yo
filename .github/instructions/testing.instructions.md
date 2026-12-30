@@ -401,6 +401,11 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   check). File it with the edit sequence and add the shape to `tests/internal/check-watch.test.yo`.
   `scripts/check-watch-rounds.py` makes random edits in a copy of any project and compares each round
   with a whole check.
+- **A row of a token is not always the row in the text.** Facts are kept under source positions, so in a watch
+  every parse of a file has rows of its own (`rows_of_next_parse`, `src/utils.yo`). Show a row with `line_of_row`
+  or `row_in_text`; keep the bare row in a key. `scripts/check-shown-rows.py` (CI) finds a bare one in a message, and
+  `YO_DEBUG_PARSES_BEFORE=5000 yo check …` has to print what `yo check …` prints.
+- The watch starts anew by itself before a file runs out of parses (16384) and when its memory has more than doubled.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
   `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs
@@ -418,6 +423,11 @@ after each.
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
 asks for the C with `--emit-c-to`.
+
+**A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
+without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
+same files does not search for them again. Proofs are not kept: they are made and checked again. To measure the prover set
+`YO_BUILD_NO_CACHE=1`, or a second run looks fast.
 
 **Chunked C emission** (`yo compile src/main.yo --emit-chunks auto --jobs 8 --profile`; also
 `--chunk-by module`, `--no-chunk-lto`) splits the C into translation units, whose objects every checkout

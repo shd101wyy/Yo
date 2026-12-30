@@ -59,6 +59,13 @@ Node :: struct(op : u8, w : u32, v : u32, a : u32, b : u32, c : u32, lit : u64);
 derive(Node, Copy, Clone, Eq(Node), Hash);
 /// The most subterms a term may have, counted as a tree.
 MAX_VISITS :: usize(200000);
+/// Adds `x` to `out`, seven bits to a byte, the low ones first, and a byte that is
+/// not the last has its high bit set.
+_put :: (fn(out : &mut ArrayList(u8), x : u64, ensures(out.len() > old(out.len()))) -> unit)({
+  (mut(rest) : u64) = x;
+  while(rest >= u64(128), rest = (rest >> u32(7)), out.push(u8((rest & u64(127)) | u64(128))));
+  out.push(u8(rest));
+});
 Graph :: struct(
   nodes : ArrayList(Node),
   /// The nodes of the premises and of the goal, each a truth value.
@@ -922,15 +929,20 @@ impl(
     });
     .Err(`an operator outside the fragment`)
   }),
-  /// The proposition as text, the same for every obligation that asks the same.
-  text : (fn(self : &Self, ensures(r.len() > usize(0))) -> (r : String))({
-    mut(out) := String.new();
+  /// The nodes, the premises and the goal as bytes: two graphs have the same when
+  /// they are the same obligation. Seven numbers for each node, and each list has
+  /// its length before it, so no graph's bytes are another's.
+  bytes : (fn(self : &Self, ensures(r.len() > usize(0))) -> (r : ArrayList(u8)))({
+    mut(out) := ArrayList(u8).with_capacity(self.nodes.len() * usize(12));
+    _put(&mut out, u64(self.nodes.len()));
     for(&self.nodes, n => {
-      out.push_str(`${n.op} ${n.w} ${n.v} ${n.a} ${n.b} ${n.c} ${n.lit}\n`.as_str());
+      out.push(n.op);
+      for([n.w, n.v, n.a, n.b, n.c], x => _put(&mut out, u64(x)));
+      _put(&mut out, n.lit);
     });
-    out.push_str("premises");
-    for(&self.premises, p => out.push_str(` ${p.*}`.as_str()));
-    out.push_str(`\ngoal ${self.goal}\n`.as_str());
+    _put(&mut out, u64(self.premises.len()));
+    for(&self.premises, p => _put(&mut out, u64(p.*)));
+    _put(&mut out, u64(self.goal));
     out
   })
 );

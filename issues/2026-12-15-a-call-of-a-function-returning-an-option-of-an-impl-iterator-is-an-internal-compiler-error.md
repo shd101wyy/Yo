@@ -1,7 +1,7 @@
 # A call of a function returning `Option(Impl(Iterator(...)))` is an internal compiler error
 
-**Severity:** S2 — a valid program that calls a function whose result is an `Option` of an opaque iterator (a
-generator, `xs.iter()`) checks clean and then fails to compile with E1301; a `for` over the payload is E0610.
+**Severity:** S3 — a wish since 2026-12-30: a result type that holds an `Impl(...)` inside another type is refused with E0644, and this
+document says what the compiler needs to accept it. Before that it was an S2: `check` accepted the program and `compile` ended in E1301.
 
 Found 2026-12-15 by lane `v90-gen-loan` (Claude Opus 5.5) while writing the `Option(Impl(Iterator))` twin of
 `issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md`. Reproduced on the
@@ -93,4 +93,4 @@ and a `for` over the payload walks it.
 `check` accepts the body, and nobody drops the payload in it: the local that a `match` binds is typed by an `Impl(...)` with nothing
 behind it. Rule V8 of the validator of lowered bodies leaves such a local out (`_hides_unknown`, `src/evaluator/yir-build/build.yo`),
 and the body is counted `skipped: unresolved Impl`. With the payload's type known the rule judges the local as any other. Test with a payload
-that has a `Drop`. With an `Impl(Fn(...))` payload the same gap is no internal error but a wrong program: `issues/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`.
+that has a `Drop`. With an `Impl(Fn(...))` payload the same gap is no internal error but a wrong program: `issues/fixed/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`.

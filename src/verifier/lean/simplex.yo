@@ -8,6 +8,8 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ replace } :: import("std/mem");
+{ Nat } :: import("./nat.yo");
 { Z, Q } :: import("./num.yo");
 /// `k * atom`.
 Mono :: struct(atom : u32, k : Z);
@@ -22,10 +24,11 @@ derive(Part, Clone);
 /// is `k` times the fact `fact`.
 _Bound :: struct(at : Q, fact : u32, k : Q);
 derive(_Bound, Clone);
-/// A variable that depends on others: `sum of coefs(i) * vars(i)`, by rising
-/// variable.
-_Row :: struct(basic : u32, vars : ArrayList(u32), coefs : ArrayList(Q));
-derive(_Row, Clone);
+/// A variable that depends on others: `den * basic` is the sum of
+/// `coefs(i) * vars(i)`, by rising variable. No number but 1 divides `den` and
+/// all of `coefs`. One divisor for a row and not one for each entry: then a pivot
+/// brings a row to lowest terms once.
+_Row :: struct(basic : u32, vars : ArrayList(u32), coefs : ArrayList(Z), den : Nat);
 _Undo :: struct(x : u32, upper : bool, was : Option(_Bound));
 _NONE :: u32(4294967295);
 Answer :: enum(
@@ -45,7 +48,7 @@ Simplex :: struct(
   value : ArrayList(Q),
   /// The variable of each atom, and the atom of each variable (`_NONE` for a
   /// sum of atoms).
-  _of_atom : HashMap(u32, u32),
+  _of_atom : ArrayList(u32),
   atoms : ArrayList(u32),
   /// What each variable is a sum of.
   _terms : ArrayList(ArrayList(Mono)),
@@ -54,6 +57,9 @@ Simplex :: struct(
   _high : ArrayList(Option(_Bound)),
   _row_of : ArrayList(u32),
   _rows : ArrayList(_Row),
+  /// `_marks_of` each row: most rows have not the variable that is asked for, and
+  /// this says so without a look at the row.
+  _marks : ArrayList(u64),
   _trail : ArrayList(_Undo),
   /// The pivots and the rows of cuts so far, and how many are allowed.
   pivots : usize,
@@ -64,30 +70,42 @@ Simplex :: struct(
   max_work : usize
 );
 /// What the entries of a row cost: one for a number of a machine word, and
-/// `_LONG` for each word more. A product of long numbers is brought to lowest
-/// terms, and that takes most of the time.
+/// `_LONG` for each word more.
 _LONG :: usize(16);
 _size :: (fn(r0 : &_Row, ensures(r >= r0.coefs.len())) -> (r : usize))({
   mut(n) := usize(0);
   for(&r0.coefs, c => {
-    n = (n + usize(1) + (((c.num.mag.bits() / usize(64)) + (c.den.bits() / usize(64))) * _LONG));
+    n = (n + usize(1) + ((c.mag.bits() / usize(64)) * _LONG));
   });
-  n
+  n + ((r0.den.bits() / usize(64)) * _LONG)
 });
-/// `x.vars, x.coefs` plus `k` times those of `y`.
-_plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : _Row))({
-  mut(vars) := ArrayList(u32).new();
-  mut(coefs) := ArrayList(Q).new();
+/// The row of nothing.
+_no_row :: (fn(basic : u32, ensures(r.vars.is_empty())) -> (r : _Row))(
+  _Row(basic : basic, vars : ArrayList(u32).new(), coefs : ArrayList(Z).new(), den : Nat.one())
+);
+/// `x` without its variable `gone`, plus `k` times `y`.
+_plus :: (fn(x : &_Row, gone : u32, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : _Row))({
+  // Over the common divisor `x` has the factor `a` and `y` the factor `b`.
+  below := k.den.mul(&y.den);
+  same := (x.den.is_one() && below.is_one());
+  a := if(same, Z.of(i64(1)), Z.new(false, below.div(&x.den.gcd(&below))));
+  mut(den) := if(same, Nat.one(), x.den.mul(&a.mag));
+  b := if(same, k.num.clone(), k.num.mul(&Z.new(false, den.div(&below))));
+  plain := a.mag.is_one();
+  mut(vars) := ArrayList(u32).with_capacity(x.vars.len() + y.vars.len());
+  mut(coefs) := ArrayList(Z).with_capacity(x.vars.len() + y.vars.len());
   (mut(i) : usize) = usize(0);
   (mut(j) : usize) = usize(0);
   while((i < x.vars.len()) || (j < y.vars.len()), {
     left := ((i < x.vars.len()) && ((j >= y.vars.len()) || (x.vars(i) <= y.vars(j))));
     right := ((j < y.vars.len()) && ((i >= x.vars.len()) || (y.vars(j) <= x.vars(i))));
     v := if(left, x.vars(i), y.vars(j));
+    here := (left && (v != gone));
     c := cond(
-      (left && right) => x.coefs(i).add(&k.mul(&y.coefs(j))),
-      left => x.coefs(i).clone(),
-      true => k.mul(&y.coefs(j))
+      !here => if(right, b.mul(&y.coefs(j)), Z.zero()),
+      !right => if(plain, x.coefs(i).clone(), a.mul(&x.coefs(i))),
+      plain => x.coefs(i).add(&b.mul(&y.coefs(j))),
+      true => a.mul(&x.coefs(i)).add(&b.mul(&y.coefs(j)))
     );
     if(!c.is_zero(), {
       vars.push(v);
@@ -100,7 +118,20 @@ _plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : 
       j = (j + usize(1));
     });
   });
-  _Row(basic : x.basic, vars : vars, coefs : coefs)
+  // To lowest terms.
+  (mut(g) : Nat) = den.clone();
+  (mut(n) : usize) = usize(0);
+  while(!g.is_one() && (n < coefs.len()), n = (n + usize(1)), {
+    g = g.gcd(&coefs(n).mag);
+  });
+  if(!g.is_one(), {
+    den = den.div(&g);
+    for(coefs.indices(), at => {
+      c := Z.new(coefs(at).neg, coefs(at).mag.div(&g));
+      coefs(at) = c;
+    });
+  });
+  _Row(basic : x.basic, vars : vars, coefs : coefs, den : den)
 });
 /// The largest factor on the way to a cut, in bits.
 MAX_FACTOR :: u32(68);
@@ -162,14 +193,17 @@ _place :: (fn(r0 : &_Row, v : u32, ensures(match(at, .Some(i) => (r0.vars(i) == 
 });
 /// The factor of `v` in `r0`, or 0.
 _coef :: (fn(r0 : &_Row, v : u32, ensures(r.is_zero() || r0.vars.contains(&v))) -> (r : Q))(
-  match(_place(r0, v), .Some(i) => r0.coefs(i).clone(), .None => Q.zero())
+  match(_place(r0, v), .Some(i) => Q.ratio(r0.coefs(i).clone(), r0.den.clone()), .None => Q.zero())
 );
+/// The bit of the variable `v` in `_marks_of`, by its last six bits.
+_mark :: (fn(v : u32, ensures(m != u64(0))) -> (m : u64))(u64(1) << (v & u32(63)));
+_marks_of :: (fn(r0 : &_Row, ensures(r0.vars.is_empty() == (m == u64(0)))) -> (m : u64))(r0.vars.iter().fold(u64(0), (acc, v) => (acc | _mark(v.*))));
 impl(
   Simplex,
   new : (fn(max_pivots : usize, max_work : usize, ensures(r.value.is_empty() && (r.pivots == usize(0)))) -> (r : Self))(
     Self(
       value : ArrayList(Q).new(),
-      _of_atom : HashMap(u32, u32).new(),
+      _of_atom : ArrayList(u32).new(),
       atoms : ArrayList(u32).new(),
       _terms : ArrayList(ArrayList(Mono)).new(),
       _sums : HashMap(String, u32).new(),
@@ -177,6 +211,7 @@ impl(
       _high : ArrayList(Option(_Bound)).new(),
       _row_of : ArrayList(u32).new(),
       _rows : ArrayList(_Row).new(),
+      _marks : ArrayList(u64).new(),
       _trail : ArrayList(_Undo).new(),
       pivots : usize(0),
       max_pivots : max_pivots,
@@ -193,16 +228,21 @@ impl(
     self._row_of.push(_NONE);
     u32(self.value.len() - usize(1))
   }),
+  /// The variable of `atom`, if a fact names it.
+  _known : (fn(self : &Self, atom : u32, ensures(match(&r, .Some(v) => (v.* != _NONE), .None => true))) -> (r : Option(u32)))({
+    v := self._of_atom.get(usize(atom)).copied().unwrap_or(_NONE);
+    if(v == _NONE, .None, .Some(v))
+  }),
   _atom : (fn(self : &mut Self, atom : u32, ensures(self.atoms(usize(r)) == atom)) -> (r : u32))({
-    known := self._of_atom.get(&atom).cloned();
     match(
-      known,
+      self._known(atom),
       .Some(v) => v,
       .None => {
         mut(one) := ArrayList(Mono).new();
         one.push(Mono(atom : atom, k : Z.of(i64(1))));
         v := self._variable(atom, one, Q.zero());
-        _ := self._of_atom.insert(atom, v);
+        if(usize(atom) >= self._of_atom.len(), self._of_atom.resize(usize(atom) + usize(1), &_NONE));
+        self._of_atom(usize(atom)) = v;
         v
       }
     )
@@ -222,7 +262,7 @@ impl(
       },
       .None => ()
     );
-    (mut(row) : _Row) = _Row(basic : _NONE, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
+    (mut(row) : _Row) = _no_row(_NONE);
     (mut(at) : Q) = Q.zero();
     for(terms, t => {
       v := self._atom(t.atom);
@@ -230,17 +270,18 @@ impl(
       at = at.add(&k.mul(&self.value(usize(v))));
       j := self._row_of(usize(v));
       if(j == _NONE, {
-        mut(one) := _Row(basic : v, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
+        mut(one) := _no_row(v);
         one.vars.push(v);
-        one.coefs.push(Q.int(Z.of(i64(1))));
-        row = _plus(&row, &k, &one);
+        one.coefs.push(Z.of(i64(1)));
+        row = _plus(&row, _NONE, &k, &one);
       }, {
-        row = _plus(&row, &k, &self._rows(usize(j)));
+        row = _plus(&row, _NONE, &k, &self._rows(usize(j)));
       });
     });
     s := self._variable(_NONE, terms.clone(), at);
     row.basic = s;
     self._row_of(usize(s)) = u32(self._rows.len());
+    self._marks.push(_marks_of(&row));
     self._rows.push(row);
     _ := self._sums.insert(name, s);
     s
@@ -249,13 +290,15 @@ impl(
   _move : (fn(self : &mut Self, x : u32, to : Q, ensures(self.value(usize(x)) == to)) -> unit)({
     d := to.sub(&self.value(usize(x)));
     self.work = (self.work + self._rows.len());
-    (mut(j) : usize) = usize(0);
-    while(j < self._rows.len(), j = (j + usize(1)), {
-      c := _coef(&self._rows(j), x);
-      if(!c.is_zero(), {
-        b := usize(self._rows(j).basic);
-        next := self.value(b).add(&c.mul(&d));
-        self.value(b) = next;
+    m := _mark(x);
+    for(self._marks.indices(), j => {
+      if((self._marks(j) & m) != u64(0), {
+        c := _coef(&self._rows(j), x);
+        if(!c.is_zero(), {
+          b := usize(self._rows(j).basic);
+          next := self.value(b).add(&c.mul(&d));
+          self.value(b) = next;
+        });
       });
     });
     self.value(usize(x)) = to.clone();
@@ -336,8 +379,8 @@ impl(
     .Open
   }),
   /// The value of `atom` in the last solution, if a fact names it.
-  value_of : (fn(self : &Self, atom : u32, ensures(r.is_none() || self._of_atom.contains_key(&atom))) -> (r : Option(Q)))(
-    match(self._of_atom.get(&atom), .Some(v) => .Some(self.value(usize(v.*)).clone()), .None => .None)
+  value_of : (fn(self : &Self, atom : u32, ensures(r.is_some() == self._known(atom).is_some())) -> (r : Option(Q)))(
+    match(self._known(atom), .Some(v) => .Some(self.value(usize(v)).clone()), .None => .None)
   ),
   /// Whether every atom has an integer for its value.
   is_int : (fn(self : &Self, ensures(r || !self.value.is_empty())) -> (r : bool))({
@@ -364,7 +407,11 @@ impl(
         up := (low.is_none() && high.is_some());
         (mut(d) : Option(Q)) = match(if(up, high, low), .Some(b) => .Some(b.at.sub(&here)), .None => .None);
         (mut(stop) : usize) = self._rows.len();
-        for(self._rows.indices(), j => {
+        m := _mark(x);
+        for(self._marks.indices(), j => {
+          if((self._marks(j) & m) == u64(0), {
+            continue;
+          });
           c := _coef(&self._rows(j), x);
           if(!c.is_zero(), {
             b := usize(self._rows(j).basic);
@@ -564,46 +611,75 @@ impl(
   }),
   /// The variable `x` of row `j` changes places with the row's own.
   _pivot : (fn(self : &mut Self, j : usize, x : u32, ensures(self._rows(j).basic == x)) -> unit)({
-    old_row := self._rows(j).clone();
-    b := old_row.basic;
-    inv := _coef(&old_row, x).invert();
-    // `b = c x + rest`, so `x = b / c - rest / c`.
-    mut(solved) := _Row(basic : x, vars : ArrayList(u32).new(), coefs : ArrayList(Q).new());
-    solved.vars.push(b);
-    solved.coefs.push(inv.clone());
-    mut(rest) := old_row.clone();
-    match(
-      _place(&rest, x),
-      .Some(at) => {
-        rest.vars = _without(&rest.vars, at);
-        rest.coefs = _without_q(&rest.coefs, at);
-      },
-      .None => ()
+    { basic : b, vars, coefs, den } := replace(self._rows.index_mut(j), _no_row(x));
+    // `den b = c x + rest`, so `c x = den b - rest`; `c` is made positive.
+    mut(solved) := _no_row(x);
+    (mut(c) : Z) = Z.of(i64(1));
+    for(
+      vars.indices(),
+      i => if(vars(i) == x, {
+        c = coefs(i).clone();
+      })
     );
-    solved = _plus(&solved, &inv.negate(), &rest);
-    (mut(i) : usize) = usize(0);
-    while(i < self._rows.len(), i = (i + usize(1)), {
-      if(i != j, {
-        c := _coef(&self._rows(i), x);
-        if(!c.is_zero(), {
-          mut(r) := self._rows(i).clone();
-          match(
-            _place(&r, x),
-            .Some(at) => {
-              r.vars = _without(&r.vars, at);
-              r.coefs = _without_q(&r.coefs, at);
-            },
-            .None => ()
-          );
-          next := _plus(&r, &c, &solved);
-          self.work = (self.work + r.vars.len() + _size(&next));
-          self._rows(i) = next;
-        });
+    (mut(done) : bool) = false;
+    for(vars.indices(), i => {
+      if(!done && (vars(i) > b), {
+        solved.vars.push(b);
+        solved.coefs.push(Z.new(c.neg, den.clone()));
+        done = true;
+      });
+      if(vars(i) != x, {
+        solved.vars.push(vars(i));
+        solved.coefs.push(if(c.neg, coefs(i).clone(), coefs(i).negate()));
       });
     });
+    if(!done, {
+      solved.vars.push(b);
+      solved.coefs.push(Z.new(c.neg, den.clone()));
+    });
+    solved.den = c.mag.clone();
+    m := _mark(x);
+    for(self._marks.indices(), i => {
+      if((i == j) || ((self._marks(i) & m) == u64(0)), {
+        continue;
+      });
+      k := _coef(&self._rows(i), x);
+      if(!k.is_zero(), {
+        next := _plus(&self._rows(i), x, &k, &solved);
+        self.work = (self.work + self._rows(i).vars.len() + _size(&next));
+        self._marks(i) = _marks_of(&next);
+        self._rows(i) = next;
+      });
+    });
+    self._marks(j) = _marks_of(&solved);
     self._rows(j) = solved;
     self._row_of(usize(b)) = _NONE;
     self._row_of(usize(x)) = u32(j);
+  }),
+  /// The smallest variable of row `j` that can move so that the row's own rises
+  /// (or falls), or `_NONE`.
+  _entering : (fn(self : &Self, j : usize, rise : bool, ensures((r == _NONE) || self._rows(j).vars.contains(&r))) -> (r : u32))({
+    row := self._rows.index(j);
+    for(row.vars.indices(), i => {
+      if(self._free(row.vars(i), !row.coefs(i).neg == rise), {
+        return(row.vars(i));
+      });
+    });
+    _NONE
+  }),
+  /// The parts of the conflict in row `j`, whose own variable is outside its bound
+  /// `broken`: each variable of the row is at the bound that stops it.
+  _stuck : (fn(self : &Self, j : usize, rise : bool, broken : &_Bound, ensures(!r.is_empty())) -> (r : ArrayList(Part)))({
+    row := self._rows.index(j);
+    mut(parts) := ArrayList(Part).new();
+    parts.push(Part(fact : broken.fact, k : broken.k.clone()));
+    for(row.vars.indices(), n => {
+      at := usize(row.vars(n));
+      stop := match(if(!row.coefs(n).neg == rise, self._high(at).clone(), self._low(at).clone()), .Some(b) => b, .None => __yo_panic("simplex: a variable that cannot move has a bound"));
+      size := Q.ratio(Z.new(false, row.coefs(n).mag.clone()), row.den.clone());
+      parts.push(Part(fact : stop.fact, k : size.mul(&stop.k)));
+    });
+    parts
   }),
   /// Looks for a solution of the stated facts.
   solve : (fn(self : &mut Self, ensures(match(&r, .Closed(ps) => !ps.is_empty(), _ => true))) -> (r : Answer))({
@@ -630,33 +706,13 @@ impl(
       });
       self.pivots = (self.pivots + usize(1));
       j := usize(self._row_of(usize(bad)));
-      row := self._rows(j).clone();
-      (mut(x) : u32) = _NONE;
-      (mut(i) : usize) = usize(0);
-      while((i < row.vars.len()) && (x == _NONE), i = (i + usize(1)), {
-        up := ((row.coefs(i).sign() > i32(0)) == rise);
-        if(self._free(row.vars(i), up), {
-          x = row.vars(i);
-        });
-      });
+      x := self._entering(j, rise);
       broken := match(if(rise, self._low(usize(bad)).clone(), self._high(usize(bad)).clone()), .Some(b) => b, .None => __yo_panic("simplex: a broken bound exists"));
       if(x == _NONE, {
-        // Each variable of the row is at the bound that stops it.
-        mut(parts) := ArrayList(Part).new();
-        parts.push(Part(fact : broken.fact, k : broken.k.clone()));
-        (mut(n) : usize) = usize(0);
-        while(n < row.vars.len(), n = (n + usize(1)), {
-          c := row.coefs(n).clone();
-          up := ((c.sign() > i32(0)) == rise);
-          at := usize(row.vars(n));
-          stop := match(if(up, self._high(at).clone(), self._low(at).clone()), .Some(b) => b, .None => __yo_panic("simplex: a variable that cannot move has a bound"));
-          size := if(c.sign() < i32(0), c.negate(), c.clone());
-          parts.push(Part(fact : stop.fact, k : size.mul(&stop.k)));
-        });
-        return(.Closed(parts));
+        return(.Closed(self._stuck(j, rise, &broken)));
       });
       // Move `x` so that `bad` meets its bound, then let them change places.
-      d := broken.at.sub(&self.value(usize(bad))).mul(&_coef(&row, x).invert());
+      d := broken.at.sub(&self.value(usize(bad))).mul(&_coef(&self._rows(j), x).invert());
       to := self.value(usize(x)).add(&d);
       self._move(x, to);
       self._pivot(j, x);
@@ -664,18 +720,4 @@ impl(
     .Open
   })
 );
-_without :: (fn(xs : &ArrayList(u32), at : usize, ensures(r.len() <= xs.len())) -> (r : ArrayList(u32)))({
-  mut(out) := ArrayList(u32).new();
-  for(xs.indices(), i => {
-    if(i != at, out.push(xs(i)));
-  });
-  out
-});
-_without_q :: (fn(xs : &ArrayList(Q), at : usize, ensures(r.len() <= xs.len())) -> (r : ArrayList(Q)))({
-  mut(out) := ArrayList(Q).new();
-  for(xs.indices(), i => {
-    if(i != at, out.push(xs(i).clone()));
-  });
-  out
-});
 export(Mono, Lin, Part, Answer, Fraction, Simplex);

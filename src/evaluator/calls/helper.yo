@@ -87,7 +87,7 @@
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, fn_result_pointee } :: import("../../types/definitions.yo");
+{ instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, fn_result_pointee } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell, resolve_enum_shell, t_without_resolution } :: import("../../types/creators.yo");
@@ -160,6 +160,7 @@
   EvalValueNode,
   FuncValData,
   eval_value_eq,
+  eval_value_marks,
   value_to_string,
   extern_function_name,
   create_type_value,
@@ -237,7 +238,9 @@
 { subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 {
   are_types_compatible,
-  are_types_compatible_exact
+  are_types_compatible_exact,
+  TypeMark,
+  type_marks_differ
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
 { note_open_instance, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
@@ -286,7 +289,7 @@
 } :: import("../../function-value.yo");
 { enrich_captured_variables, create_capture_type_and_value, FuncCapturedVarInfo, alias_closure_some_id, note_closure_for_some_id } :: import("../utils/closure.yo");
 { AnyError } :: import("std/error");
-{ debug_knob, module_text, trace_impl_origins, trace_params, trace_warm } :: import("../../utils.yo");
+{ debug_knob, module_text, trace_impl_origins, trace_params, trace_warm, row_in_text } :: import("../../utils.yo");
 { registration_owner } :: import("../values/type-trait-methods.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -832,6 +835,63 @@ note_comptime_string_lend :: (fn(place : &AstExpr, info : &ExprInfo, pointee : &
     info.set_ty(t_static_str_ref());
   })
 );
+/// E0601 when the argument `arg` of a `&U` or `&mut U` parameter (`pointee` is
+/// `U`) is itself a reference to a reference: a bare name declared `&&U`, or a
+/// lend `&r.*` of one, which lends the inner reference. Nothing coerces it into
+/// a reference to its referent, and the C passed the bits of a pointer
+/// (issues/fixed/2026-12-29-a-reference-to-a-reference-passed-for-a-reference-is-c-that-does-not-compile.md).
+/// `r.*` on a reference binding is rewritten to the name `r` at a deref site,
+/// so a name there holds one reference less. `&r` of a plain name is left to
+/// the lend check of `check_if_function_parameter_matches_argument`.
+reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, takes_mut : bool, ctx : &EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ast_expr_is_atom(arg)))) -> (r : Result(unit, AnyError)))({
+  // A receiver is evaluated before its call and reads through every level.
+  if(!ast_expr_is_atom(arg) || node_is_preevaluated(ast_expr_id(arg)), {
+    return(.Ok(()));
+  });
+  (arg_ty, bound) := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arg)),
+    .Some(info) => match(info.source_variable(), .Some(v) => (info.ty(), variable_slot_type(&v)), .None => return(.Ok(()))),
+    .None => return(.Ok(()))
+  );
+  if(!(t_slot_is_borrow(&arg_ty) && (type_key(&t_slot_pointee(&arg_ty)) == type_key(pointee))), {
+    return(.Ok(()));
+  });
+  (mut(declared) : TypeValue) = bound.clone();
+  // A parameter whose pointee is a reference takes one level more.
+  if(t_slot_is_borrow(pointee), {
+    declared = t_slot_pointee(&declared);
+  });
+  if(!(t_slot_is_borrow(&declared) && t_slot_is_borrow(&t_slot_pointee(&declared))), {
+    return(.Ok(()));
+  });
+  deref_site := is_reference_deref_site(&ast_expr_token(arg));
+  lent := peeled_lend_marker(ast_expr_id(arg)).is_some();
+  if(deref_site && !lent && !t_slot_is_borrow(&t_slot_pointee(&t_slot_pointee(&declared))), {
+    return(.Ok(()));
+  });
+  if(lent && !deref_site, {
+    return(.Ok(()));
+  });
+  name := ast_expr_token(arg).*.value.*.clone();
+  written := if(deref_site, `${name}.*`, name.clone());
+  sig := if(takes_mut, "&mut ", "&");
+  message := if(lent, `\`${sig}${written}\` lends the reference \`${written}\` itself, and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces a reference to a reference into a reference to its referent.`, `\`${written}\` is a reference to a reference (\`${name}\` is a \`${type_to_string(&bound)}\`), and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces it into a reference to the referent.`);
+  help := cond(
+    lent => `lend \`${sig}${written}.*\``,
+    takes_mut => `lend \`&mut ${written}.*.*\``,
+    true => `pass \`${written}.*\``
+  );
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(ast_expr_token(arg), &message, Option(String).Some(help)),
+        E_INCOMPATIBLE_TYPES
+      ),
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
 /// borrow by its type). The slot takes a place of type `U`, and the argument
@@ -2365,6 +2425,9 @@ check_if_function_parameter_matches_argument :: (
   ctx.expected_type = saved_exp;
   // A shared reference passed bare to a `&U` slot binds as the place it
   // refers to (VERDICTS-49 gap 4).
+  if(!is_ct_only && !param_is_owning && !slot_of_reference, {
+    try(reject_reference_to_a_reference(&evaled_arg0, &resolved_pt, param_is_ref, ctx));
+  });
   evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &resolved_pt, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
@@ -3172,13 +3235,25 @@ _record_prebound_binder :: (fn(bound : &Option(Variable), some_id : &String) -> 
   )
 );
 /// Whether a cached specialization was made for these compile-time arguments.
-_compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &ArrayList(EvalValue), ensures(!r || (cached.len() == current.len()))) -> (r : bool))({
-  if(cached.len() != current.len(), {
+/// Their marks are asked first: they tell most entries apart.
+_compile_time_args_equal :: (
+  fn(cached : &SpecializedFunctionCache, current : &ArrayList(EvalValue), marks : &ArrayList(TypeMark), ensures(!r || (cached.compile_time_arg_values.len() == current.len()))) -> (r : bool)
+)({
+  if((cached.compile_time_arg_marks.len() != marks.len()) || (cached.compile_time_arg_values.len() != current.len()), {
     return(false);
   });
   (i : usize) = usize(0);
-  while(i < cached.len(), i = (i + usize(1)), {
-    if(!eval_value_eq(&cached(i), &current(i)), {
+  while(i < marks.len(), i = (i + usize(1)), {
+    if(type_marks_differ(&cached.compile_time_arg_marks(i), &marks(i)), {
+      if(type_key_memo_check_enabled() && eval_value_eq(&cached.compile_time_arg_values(i), &current(i)), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: the marks tell ${value_to_string(&current(i))} from an equal argument`);
+      });
+      return(false);
+    });
+  });
+  i = usize(0);
+  while(i < current.len(), i = (i + usize(1)), {
+    if(!eval_value_eq(&cached.compile_time_arg_values(i), &current(i)), {
       return(false);
     });
   });
@@ -3188,11 +3263,11 @@ _compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &Array
 /// made for these compile-time arguments; the number of its specializations
 /// when none was. The table is borrowed once for the search, not once for each
 /// specialization.
-_next_specialization_for :: (fn(ei : usize, from : usize, compile_time_arg_values : &ArrayList(EvalValue), ensures(r >= from)) -> (r : usize))(
-  g_specialized_fn_caches.with({ compile_time_arg_values, ei, from }(xs) => {
+_next_specialization_for :: (fn(ei : usize, from : usize, compile_time_arg_values : &ArrayList(EvalValue), marks : &ArrayList(TypeMark), ensures(r >= from)) -> (r : usize))(
+  g_specialized_fn_caches.with({ compile_time_arg_values, marks, ei, from }(xs) => {
     entry := xs.index(ei);
     (ci : usize) = from;
-    while((ci < entry.caches.len()) && !_compile_time_args_equal(&entry.caches(ci).compile_time_arg_values, compile_time_arg_values), {
+    while((ci < entry.caches.len()) && !_compile_time_args_equal(&entry.caches(ci), compile_time_arg_values, marks), {
       ci = (ci + usize(1));
     });
     ci
@@ -3212,7 +3287,8 @@ _find_specialization_cache :: (
     // specialization that matches them is copied: copying the entry copies
     // every specialization of the function, for each lookup.
     n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
-    (ci : usize) = _next_specialization_for(ei, usize(0), compile_time_arg_values);
+    marks := eval_value_marks(compile_time_arg_values);
+    (ci : usize) = _next_specialization_for(ei, usize(0), compile_time_arg_values, &marks);
     while(ci < n_caches, {
       cache := g_specialized_fn_caches.with({ ei, ci }(xs) => xs(ei).caches(ci).clone());
       if(debug_knob(`YO_DEBUG_CLFID`).is_some(), {
@@ -3350,7 +3426,7 @@ _find_specialization_cache :: (
       if(rt_match, {
         return(Option(EvalValue).Some(Rc.clone(cache.specialized_func_value)));
       });
-      ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values);
+      ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values, &marks);
     });
   };
   Option(EvalValue).None
@@ -3391,6 +3467,7 @@ _store_specialization_cache :: (
   );
   new_cache := SpecializedFunctionCache(
     compile_time_arg_values : compile_time_arg_values.clone(),
+    compile_time_arg_marks : eval_value_marks(compile_time_arg_values),
     runtime_parameter_types : runtime_parameter_types.clone(),
     specialized_func_value : Rc.clone(specialized_func_val.*),
     body_result : body_result,
@@ -5924,7 +6001,8 @@ create_specialized_function_inline :: (
                 .Some(Rc(.FnTraitT(base_name : rcb))) => (rcb == "FnOnce"),
                 _ => false
               );
-              if(fnonce_closure_param && _owning_param_binding_for_capture_move(callee_env, &p_label).is_none(), {
+              // A slot that lends the closure has nothing to give away.
+              if(fnonce_closure_param && match(decl_param_types.get(rbp_i), .Some(tw_s) => t_slot_is_by_value(&tw_s), .None => true) && _owning_param_binding_for_capture_move(callee_env, &p_label).is_none(), {
                 _twin := bind_parameter(
                   callee_env,
                   &p_label,
@@ -6750,7 +6828,7 @@ create_specialized_function_inline :: (
                                         });
                                         rk_code := match(rk_err.diagnostics.get(usize(0)).cloned(), .Some(d) => match(&d.code, .Some(c) => c.clone(), .None => String.from("-")), .None => String.from("-"));
                                         rk_tok := ast_expr_token(&cc_fvd.*.body);
-                                        eprintln(`[kept] site=${if(rk_some == usize(0), String.from("reeval-concrete"), String.from("reeval-abstract"))} code=${rk_code} owner=${module_text(&rk_tok.*.module_path.*)}:${rk_tok.*.row.to_string()}:${rk_tok.*.column.to_string()}`);
+                                        eprintln(`[kept] site=${if(rk_some == usize(0), String.from("reeval-concrete"), String.from("reeval-abstract"))} code=${rk_code} owner=${module_text(&rk_tok.*.module_path.*)}:${row_in_text(usize(rk_tok.*.row))}:${rk_tok.*.column.to_string()}`);
                                       },
                                       .None => ()
                                     );
@@ -11593,7 +11671,7 @@ export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers,
 export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
-export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
+export(check_if_function_parameter_matches_argument, reference_argument_as_referent, reject_reference_to_a_reference, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
 export(validate_where_constraints_for_call, check_decided_requires_for_call);
 export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);

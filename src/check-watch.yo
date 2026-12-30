@@ -27,8 +27,8 @@
 //!     by the cli-case harness, which cannot mutate files concurrently.
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
-{ module_fs_path } :: import("./utils.yo");
-{ emit_rendered_text, flush_user_warnings } :: import("./diagnostics.yo");
+{ module_fs_path, parses_left } :: import("./utils.yo");
+{ emit_rendered_text, flush_stdout, flush_user_warnings } :: import("./diagnostics.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -36,10 +36,9 @@
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { exit } :: import("std/process");
-{ stdout, fflush } :: import("std/libc/stdio");
 env_mod :: import("std/env");
 { get_global_cache_dir } :: import("./cache.yo");
-{ Instant } :: import("std/time/instant");
+{ Instant, SystemTime } :: import("std/time/instant");
 sleep_mod :: import("std/sys/timer");
 { BufReader } :: import("std/io/bufio");
 { Stdin, stdin } :: import("std/io/stdio");
@@ -52,12 +51,13 @@ sleep_mod :: import("std/sys/timer");
   mm_resolve_entry_abs,
   _take_load_error
 } :: import("./module-manager.yo");
-/// `"${mtime}:${size}"` for a path, or `.None` when the stat fails (file
-/// deleted / transient editor rename). One string keeps the sweep's compare
-/// and store to a single map.
+/// `"${mtime in ns}:${size}"` for a path: two saves can fall into one second.
+/// `.None` when the stat fails (file deleted / transient editor rename). One
+/// string keeps the sweep's compare and store to a single map.
 _stat_key :: (fn(p : &String, io : Io) -> Option(String))({
   md := match(io.await(metadata(Path.new(p.as_str()), io)), .Ok(v) => v, .Err(_e) => return(Option(String).None));
-  Option(String).Some(`${md.modified_time().to_string()}:${md.len().to_string()}`)
+  at := md.modified().duration_since(SystemTime.from_unix_parts(i64(0), i64(0))).map(d => d.as_nanos()).unwrap_or(i64(0));
+  Option(String).Some(`${at.to_string()}:${md.len().to_string()}`)
 });
 /// One incremental round: invalidate every changed path (B1+B2), then
 /// re-check the entry files whose module key fell out of the cache, in the
@@ -273,7 +273,7 @@ watch_round :: (
   );
   // Watch runs are killed, piped, and read by harnesses — flush per round so
   // buffered stdout is never lost (`fflush` takes `?(*(FILE))`).
-  unsafe(fflush(.Some(stdout)));
+  flush_stdout();
   // Surface this round's warnings with the round's report; the stash is
   // taken, so the next round collects fresh (a fixed file stops warning).
   flush_user_warnings(std_path.clone(), get_global_cache_dir());
@@ -378,19 +378,25 @@ wait_for_change :: (
   });
   ArrayList(String).new()
 });
-/// The live watch loop: poll mtime/size at `poll_ms`, debounce, round.
+/// The live watch loop: poll mtime/size at `poll_ms`, debounce, round. It returns when the
+/// watch has to start anew: a file has been parsed as often as its rows allow
+/// (`rows_of_next_parse`), or the memory of the process, `memory_mb`, has more
+/// than doubled. What was known of an old text stays, and an edit costs up to a
+/// megabyte, one of a file with many importers more.
 run_check_watch :: (
   fn(
     files : &ArrayList(String),
     std_path : &String,
     poll_ms : u64,
+    memory_mb : (fn() -> usize),
     io : Io
   ) -> Result(unit, AnyError)
 )({
+  most_mb := ((memory_mb() * usize(2)) + usize(512));
   stats := HashMap(String, String).new();
   watch_snapshot(files, &mut stats, io);
   println(`watch: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
-  unsafe(fflush(.Some(stdout)));
+  flush_stdout();
   while(true, {
     changed := wait_for_change(files, &mut stats, poll_ms, io);
     // The std path (prelude and everything under it) is outside the
@@ -413,6 +419,8 @@ run_check_watch :: (
       println(String.from("watch: a std/prelude file changed — restart the watch (the cached prelude env cannot be invalidated in-process)"));
       exit(usize(2));
     });
+    // A round parses a file for the comparison, for the plan and for its evaluation.
+    if(!parses_left(usize(3)) || (memory_mb() > most_mb), return(.Ok(())));
     _r := try(watch_round(&changed, files, std_path, io));
     ()
   });

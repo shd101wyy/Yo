@@ -542,37 +542,30 @@ purge_type_trait_methods_owned_by :: (fn(owner : &String) -> unit)({
 /// prelude's are registered under its `${std_path}/prelude.yo` key —
 /// mm_load_prelude_file stamps it around the prelude's evaluation and is the
 /// one caller that collects them.
-type_trait_method_values_owned_by :: (fn(owner : &String) -> ArrayList(EvalValue))({
-  out := ArrayList(EvalValue).new();
-  it := _type_trait_methods.with(_ttm_keys).into_iter();
-  (go : bool) = true;
-  while(go, {
-    match(
-      it.next(),
-      .Some(key) => match(
-        _type_trait_methods.with({ &key }(m) => m.get(key.clone()).cloned()),
-        .Some(list) => match(
-          _type_trait_method_owners.with({ &key }(m) => m.get(key.clone()).cloned()),
-          .Some(olist) => {
-            (i : usize) = usize(0);
-            while((i < olist.len()) && (i < list.len()), {
-              if(match(olist.get(i).cloned(), .Some(o) => (o == owner.*), .None => false), {
-                match(list.get(i).cloned(), .Some(m) => match(m.value.clone(), .Some(v) => out.push(Rc.clone(v)), .None => ()), .None => ());
-              });
-              i = (i + usize(1));
+type_trait_method_values_owned_by :: (fn(owner : &String) -> ArrayList(EvalValue))(
+  // Read in place: each module asks once, and a copy of every list of the
+  // registry was made for it.
+  _type_trait_methods.with({ owner }(methods) => _type_trait_method_owners.with({ methods, owner }(owners) => {
+    mut(out) := ArrayList(EvalValue).new();
+    for(
+      methods,
+      kv => match(
+        owners.get(kv.0),
+        .Some(olist) => {
+          list := kv.1;
+          (i : usize) = usize(0);
+          while((i < olist.len()) && (i < list.len()), i = (i + usize(1)), {
+            if(olist(i) == owner.*, {
+              match(&list(i).value, .Some(v) => out.push(Rc.clone(v)), .None => ());
             });
-          },
-          .None => ()
-        ),
+          });
+        },
         .None => ()
-      ),
-      .None => {
-        go = false;
-      }
+      )
     );
-  });
-  out
-});
+    out
+  }))
+);
 /// One registered method entry beside its type id.
 TraitMethodSite :: struct(type_id : String, entry : MethodEntry);
 derive(TraitMethodSite, Clone);

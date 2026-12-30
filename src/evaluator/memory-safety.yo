@@ -10,11 +10,11 @@
 { Path } :: import("std/path");
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
 { type_to_string } :: import("../types/string.yo");
-{ canonical_module_path, PRELUDE_MODULE_KEY, is_std_module_key, module_fs_path, set_std_module_root } :: import("../utils.yo");
+{ canonical_module_path, PRELUDE_MODULE_KEY, is_std_module_key, module_fs_path, set_std_module_root, parse_mark, row_in_text } :: import("../utils.yo");
 { Token, TokenKind } :: import("../token.yo");
 { YoError, format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, Span } :: import("../diagnostics.yo");
-{ parse, tokenize_with_interpolations } :: import("../parser.yo");
+{ parse_from_row, tokenize_with_interpolations } :: import("../parser.yo");
 { AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_IMPL_LOWER, BK_IMPL_UPPER, BK_TRAIT, BK_FN, BK_GENERIC, BK_COMPTIME, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, ast_expr_to_string, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
@@ -600,7 +600,7 @@ _body_position_key :: (
   ) -> (r : String)
 )({
   t := ast_expr_token(body);
-  `${t.*.module_path.*}#${t.*.byte_offset.to_string()}`
+  `${t.*.module_path.*}#${t.*.byte_offset.to_string()}${parse_mark(usize(t.*.row))}`
 });
 /// The body a member's right-hand side defines: the last argument of a
 /// function literal (`(fn(...) -> T)(body)`) or a lambda (`x -> body`); a
@@ -1021,9 +1021,10 @@ _rename_facts :: (fn(e : &AstExpr, name : &String, renamed : &String, in_export 
   )
 );
 /// A local exception for a parse that may fail: the file already lexed and
-/// parsed once, but the repair must never be what raises.
-_parse_for_rename :: (fn(src : &String, module_path : &String, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
-  out.push(match(parse(src, module_path), .Ok(v) => v, .Err(_err) => return(false)));
+/// parsed once, but the repair must never be what raises. `first_row`: where
+/// the rows of the parse it repairs start.
+_parse_for_rename :: (fn(src : &String, module_path : &String, first_row : usize, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
+  out.push(match(parse_from_row(src, module_path, first_row), .Ok(v) => v, .Err(_err) => return(false)));
   true
 });
 _same_position :: (fn(a : &Token, b : &Token) -> bool)((a.*.*.row == b.*.*.row) && (a.*.*.column == b.*.*.column));
@@ -1046,7 +1047,8 @@ _reserved_rename_uses :: (fn(tok : &Token) -> Option(ArrayList(Span)))({
     return(Option(ArrayList(Span)).None);
   });
   parsed := ArrayList(ArrayList(AstExpr)).new();
-  if(!_parse_for_rename(&tok.*.*.input.*, &tok.*.*.module_path.*, &mut parsed), {
+  row := usize(tok.*.*.row);
+  if(!_parse_for_rename(&tok.*.*.input.*, &tok.*.*.module_path.*, row - row_in_text(row), &mut parsed), {
     return(Option(ArrayList(Span)).None);
   });
   exprs := parsed(usize(0)).clone();

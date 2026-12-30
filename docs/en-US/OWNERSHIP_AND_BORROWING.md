@@ -457,6 +457,9 @@ for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
 `get` returning `Option(&T)` gives an `Option(&&str)` at `T := &str`. The
 referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
 expected.
+A binding declared `&&T` is no `&T` either: passed to a `&T` parameter it is
+E0601, and `b.*` is what to pass. The same holds for `&mut`: with
+`mm : &mut &mut T`, lend `&mut mm.*.*`.
 
 A `&&T` borrows the place that holds the reference, and also what that
 reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing
@@ -1217,7 +1220,10 @@ export(main);
 
 - An `FnOnce` call consumes the closure, so a second call is E0901. Its body
   owns its capture list's by-value entries and may move one out; moving a
-  capture out of an `Fn` or `FnMut` closure is E0913.
+  capture out of an `Fn` or `FnMut` closure is E0913. One that owns its captures
+  is not called where another value holds it (`(w.f)()`, a list's element) or
+  through a borrow, E0901: take the holder apart (`{ f } := w`), or keep an
+  `Option` and call what `take()` gives.
 
 ```yo
 { assert } :: import("std/assert");
