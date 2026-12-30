@@ -1,8 +1,9 @@
 //! Functions that `YO_BACKEND=auto` left to C: each is called here, or is one
 //! that no function of the program calls.
 { println } :: import("std/fmt");
-/// `_size` and `_align` have an instance of the definition's own trial too,
-/// where `T` is open. Nothing calls it.
+/// `_size`, `_align` and `_head` have an instance of the definition's own trial
+/// too, where `T` is open. Nothing calls them. `_head`'s asks for no layout of
+/// `T`, so it has IR, which names `_align`'s.
 Slots :: (fn(comptime(T) : Type) -> comptime(Type))(struct(bytes : usize, first : ?*T));
 impl(
   generic(T : Type),
@@ -12,7 +13,8 @@ impl(
     a := Self._align();
     a + size_of(T)
   }),
-  new : (fn() -> Self)(Self(bytes : Self._size(), first : .None))
+  _head : (fn() -> usize)(Self._align() + usize(1)),
+  new : (fn() -> Self)(Self(bytes : (Self._size() + Self._head()), first : .None))
 );
 /// A struct with a compile-time field, which its C struct does not have.
 Tagged :: struct(a : i32, header :: 1, b : i32);
