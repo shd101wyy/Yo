@@ -33,3 +33,25 @@ It should print `b c`. The same call on a named function's parameter (`fn(named 
 Not looked for. The closure's `named` is a pointer to const in C, and the field's address that `as_str` takes keeps the
 const; `issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md`
 is the same C error at another place.
+
+## The parameter itself, with no field (2026-12-30)
+
+v0.2.96 and batch 4 of v0.2.97 refuse this one too (Linux x86_64, clang). It should print `1`. With `l.len()` in place of the `split` it
+compiles.
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(lines) := ArrayList(String).new();
+  lines.push(`a b`);
+  lines.push(`c`);
+  n := lines.iter().filter(l => (l.split(" ").count() == usize(2))).count();
+  println(`${n}`);
+});
+export(main);
+```
+
+`l` is a `&&String`, printed as a pointer to a pointer to const, and the receiver is passed as `*l`. The parameter of `split` in the
+emitted C is not a pointer to const. `len` is handed the string itself there, so it compiles.
