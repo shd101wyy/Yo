@@ -2,7 +2,7 @@
 
 **Severity:** S3
 **Found:** 2026-12-30, in a profile of `yo check ./src`.
-**Fixed:** 2026-12-30, with `tests/internal/clause-borrows.test.yo`.
+**Fixed:** 2026-12-30, with `tests/cli-cases/check-the-lends-of-a-match-in-a-clause-end-with-the-clause`.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
