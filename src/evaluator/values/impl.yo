@@ -10303,6 +10303,48 @@ _unknown_member_error :: (fn(receiver : &TypeValue, trait_ty : &TypeValue, name 
     )
   )
 );
+/// Does an impl's trait entry (`Shape(Kind : T, area : ...)`, its arguments
+/// `members`) write the member `label`?
+_impl_entry_writes_member :: (fn(members : &ArrayList(AstExpr), label : &String, ensures(!r || !members.is_empty())) -> (r : bool))({
+  for(members, m => {
+    name := match(
+      Rc.clone(m),
+      Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(m, BK_COLON, .Some(usize(2))), pair.get(usize(0)).cloned(), Option(AstExpr).None),
+      Rc(.Atom(..)) => Option(AstExpr).None
+    );
+    if(match(&name, .Some(n) => (ast_expr_token(n).*.value.* == label.*), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// E0602 for the member `label` of `trait_ty` that an impl for `receiver_ty`
+/// leaves out, when it has no `?=` default. A missing method used to be
+/// registered as absent, and its first call was E0610 against neither the trait
+/// nor the impl (issues/fixed/impl-is-not-checked-against-the-trait-members.md).
+/// An associated type (`Output : Type`) has no default form, so an impl always
+/// writes it.
+_require_trait_member :: (
+  fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, trait_id : &String, label : &String, member_ty : &TypeValue, tok : &Token, ensures(r.is_ok() || !is_function_type(member_ty) || get_trait_default(trait_id.clone(), label.clone()).is_none())) -> (r : Result(unit, AnyError))
+)({
+  required := cond(
+    is_function_type(member_ty) => get_trait_default(trait_id.clone(), label.clone()).is_none(),
+    true => (is_type_hierarchy_type(member_ty) || is_maybe_sized_kind(member_ty))
+  );
+  if(!required, {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message(
+          tok,
+          `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}": member "${label}" is not provided and has no default`
+        )
+      )
+    )
+  )
+});
 evaluate_module_value :: (
   fn(
     expr : &AstExpr,
@@ -10964,6 +11006,9 @@ evaluate_module_value :: (
                   gd_provided = true;
                 });
                 gpi = (gpi + usize(1));
+              });
+              if(!gd_provided && !_impl_entry_writes_member(&trait_inner_args2, &gd_label), {
+                try(_require_trait_member(&receiver_type_pattern, &g_trait_ty, gd_trait_id, &gd_label, &gd_ty, ast_expr_token(&mf_expr)));
               });
               if(!gd_provided && is_function_type(&gd_ty), {
                 match(
@@ -11715,29 +11760,7 @@ evaluate_module_value :: (
                   );
                   dmi = (dmi + usize(1));
                 });
-                // A trait member the impl does not provide must have a
-                // `?=` default (Phase 2.1 conformance): a missing method used
-                // to be registered as simply absent, and the first call to it
-                // reported E0610 against neither the trait nor the impl
-                // (issues/fixed/impl-is-not-checked-against-the-trait-members.md).
-                // An associated type (`Output : Type`) has no default form,
-                // so it must always be provided.
-                if(!d_provided && (is_function_type(&d_ty) || is_type_hierarchy_type(&d_ty) || is_maybe_sized_kind(&d_ty)), {
-                  if(!is_function_type(&d_ty) || get_trait_default(dtf_trait_id.clone(), d_label.clone()).is_none(), {
-                    return(
-                      .Err(
-                        dyn(
-                          Box.new(
-                            format_error_message(
-                              ast_expr_token(&field_expr),
-                              `Type "${type_to_string(&receiver_ty)}" does not implement required trait "${type_to_string(&ctt2)}": member "${d_label}" is not provided and has no default`
-                            )
-                          )
-                        )
-                      )
-                    );
-                  });
-                });
+                if(!d_provided, try(_require_trait_member(&receiver_ty, &ctt2, dtf_trait_id, &d_label, &d_ty, ast_expr_token(&field_expr))));
                 if(!d_provided && is_function_type(&d_ty) && (receiver_type_id != "") && !_has_member_of_trait(&receiver_type_id, &d_label, &dtf_trait_id.*), {
                   match(_take_trait_default(&ctt2, &d_label, &d_ty, &receiver_ty, &receiver_type_id, expr, ctx), .Some(d_filled) => dtf_filled.push(d_filled), .None => ());
                 });

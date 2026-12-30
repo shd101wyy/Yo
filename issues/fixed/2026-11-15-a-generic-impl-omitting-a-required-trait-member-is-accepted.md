@@ -39,3 +39,7 @@ prelude, probe p4b), so only a test would notice.
 E0602 at the generic impl, as for the concrete one.
 
 Fix: not started (v0.2.79).
+
+## Fixed (v0.2.98)
+
+A generic `impl` asks for each member of its trait what a concrete one asks (`_require_trait_member`, `src/evaluator/values/impl.yo`): E0602 at the trait entry for a method without a default and for an associated type. Tests: `tests/type-soundness.test.yo`.

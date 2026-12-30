@@ -3,7 +3,7 @@
 **Severity:** S3 — a generic trait impl with an associated type written `:=` instead of `:` is not diagnosed where it is written (the concrete-impl path does diagnose it), and the mistake surfaces later as a misleading E0602 at a use (`Type Split(origin(s)) does not implement required trait Iterator`).
 
 - Filed: 2026-12-18 from the N2 study (§5 item 4), lane `v91-strings`.
-- Status: open (still failing on the merged stage 1 `yo-merged`, 2026-12-19). Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
+- Status: FIXED (the spelling `Item := T` in v0.2.95, an `Item` left out in v0.2.98).
 
 ## Reproducer
 
@@ -71,3 +71,7 @@ An associated type is provided in an `impl` with `:` (`Item : T`); `Item := T` i
 ## Fix direction
 
 Apply the same provided-member check to generic impls as to concrete ones: for a trait field that is an associated type (`is_type_hierarchy_type` / not a function type) with no matching `g_method_names` entry, report the E0602 at the impl (`Type "<receiver pattern>" does not implement required trait "<trait>": member "Item" is not provided and has no default`). Also consider rejecting `:=` as a member spelling in `impl` with a hint to write `:`.
+
+## Fixed (v0.2.95 and v0.2.98)
+
+Since v0.2.95 (#2779) an `impl` argument that gives its entry no member is E0640, so `Item := T` is reported where it is written, with the hint to write `:`. A generic `impl` that leaves `Item` out is E0602 at the `impl` since v0.2.98 (`issues/fixed/2026-11-15-a-generic-impl-omitting-a-required-trait-member-is-accepted.md`). Tests: `tests/type-soundness.test.yo`.
