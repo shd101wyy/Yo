@@ -348,6 +348,11 @@ y := mk(generic(bool)); // T = bool, explicitly
 z := mk(); // E0613: cannot infer T
 ```
 
+The argument of a trait gives a type parameter nothing: in
+`hand :: (fn(generic(T : Type), s : &mut Impl(Sink(T))) -> Impl(FnMut(a : T) -> unit))` no argument has
+`T` in its type, so `hand(&mut k)` is E0613 too. Write it, `hand(generic(i32), &mut k)`, or add a
+parameter of type `T`.
+
 Written type arguments stand for the parameters in order, in a method call as in a function call, and
 `_` leaves one to be inferred. A written argument is never dropped: one that disagrees with what the
 receiver or an argument fixes is E0601, and one more than the function has parameters is E0603:
