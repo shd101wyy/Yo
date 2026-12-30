@@ -50,6 +50,8 @@
 { stable_module_id, debug_knob } :: import("../../utils.yo");
 {
   EvalContext,
+  in_untaken_match_arm,
+  fn_ctx_returns_comptime,
   ExpectedTypeCtx,
   ArgValues,
   CalledComptimeFnCache,
@@ -2075,6 +2077,21 @@ evaluate_comptime_fn_call :: (
   // real types evaluates the body again. A known value (`Repeat(T, 3)`) can.
   // `should_cache` does not see the `T` in `Option(T)`, so the types are asked too.
   if(!running.is_empty() && is_type_0(&return_type) && (any_arg_unknown || all_args_are_types) && (!should_cache || all_arg_vals.iter().any(v => _is_open_type_argument(v))), {
+    return(
+      .Ok(
+        ComptimeFnCallResult(
+          value : _ctfe_unknown(&return_type, caller_env),
+          caller_env : Rc.clone(caller_env),
+          callee_env : Rc.clone(callee_env),
+          comptime_ref : Option(ComptimeRef).None
+        )
+      )
+    );
+  });
+  // An arm of compile-time code that its `match` does not take is evaluated for
+  // its types: a call there does not run, so nothing in the function asserts,
+  // panics or recurses. A type it makes is still asked for.
+  if(in_untaken_match_arm(ctx) && !is_type_0(&return_type) && (ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || ((ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx)))), {
     return(
       .Ok(
         ComptimeFnCallResult(
