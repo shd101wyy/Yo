@@ -383,11 +383,10 @@ functions std/math actually re-exports, not all of libm.
 `getnameinfo`, reverse lookup) is the one libc dependency that is a
 service (NSS, `/etc/nsswitch.conf`, possible sssd/ldap in enterprise
 setups). The std surface already exists — `std/net/dns.yo`
-(`lookup_host`) over `std/sys/dns.yo` — and today it blocks the
-single-threaded event loop
-(`issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, S2, which
-waits on the open `spawn_blocking` decision and whose fix sketch 2 is this
-resolver) and returns duplicate addresses
+(`lookup_host`) over `std/sys/dns.yo` — and its lookup of a name runs on a
+helper thread, so the event loop goes on
+(`issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, whose fix
+sketch 2 is this resolver). Each address is listed once
 (`issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`, S2).
 Zig answered by writing a DNS client in std; Yo's answer fits its model
 better: replace the implementation behind the existing `std/net/dns` +
