@@ -56,6 +56,13 @@ to count what it runs, runs 21 programs with it, and builds the same C with the 
 - To release without it, dispatch with `profile=false`. A legacy `musl_recipe` needs that.
 - A program added to the training must not be one that the gain is measured on (the list is in the script).
 
+## The musl of the shipped Linux `yo`
+
+- `release.yml` builds it in `alpine:3.20`, whose musl lacks two security fixes (read on 2026-12-31). `src/`, `std/` and the libraries
+  linked into `yo` must therefore not call `getifaddrs`, `if_nameindex` (OVE-20261229-0001) or `regcomp` (CVE-2026-107891, second
+  part) before the image moves to 3.24 or later. v0.2.97 has none of them; `nm <bundle>/bin/yo | grep -E ' (getifaddrs|if_nameindex|regcomp)$'`
+  must print nothing.
+
 ## Notices of the work by others
 
 Every archive holds `THIRD-PARTY-NOTICES.txt`, and the portable C has it as a comment on top. `scripts/assemble-bundle.sh` stops the
@@ -69,6 +76,7 @@ release does not change it. `.github/workflows/toolchain.yml` builds it and publ
 
 1. Run the workflow by hand on the commit that has the pins (`gh workflow run toolchain.yml --ref <branch>`, about three
    hours) and read its summary: the `archives` and `prove` jobs are green on both architectures.
+   Compare each `manifest.tsv` with that of the last published archive: every file whose hash changed needs a reason.
 2. Create the release from that run's artifact, as a pre-release so that it never becomes "latest":
    `gh run download <run> -n toolchain-archives -D out`, then
    `gh release create toolchain-<id> out/*.tar.xz --prerelease --target <commit> --title "C toolchain <id>"`.
