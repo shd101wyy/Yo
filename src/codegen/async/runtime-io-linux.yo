@@ -539,7 +539,7 @@ generate_async_runtime_io_linux :: (fn(emitter : &mut Emitter) -> unit)({
   emitter.emit_string_line(
     `
 // ============================================================================
-// Async I/O Runtime (Linux - io_uring via the vendored ring layer)
+// Async I/O Runtime (Linux: io_uring, else epoll)
 // ============================================================================
 
 #include <errno.h>
@@ -587,7 +587,7 @@ unsigned long __yo_io_stats_recv_would_block(void) {
   return __yo_stats_recv_would_block;
 }
 // Incremented by every kernel harvest: each epoll_wait (__yo_epoll_drive) and
-// each io_uring_enter (__yo_uring_enter_arg). An operation delivered by the
+// each io_uring_enter (__yo_kring_enter). An operation delivered by the
 // FIRST harvest after it was issued found its data already there when it was
 // armed: its inline attempt would have succeeded, and that is what clears a
 // descriptor's recv-parks hint (__YO_RING_FD_RECV_PARKS, the epoll slot's
@@ -598,16 +598,504 @@ unsigned long __yo_io_stats_recv_would_block(void) {
 // receives under epoll
 // (issues/fixed/linux-recv-parks-hint-is-cleared-on-every-ping-pong-hop.md).
 static _Thread_local uint32_t __yo_io_harvest = 0;
-// THE RING LAYER GOES HERE (v0273/lanes/IO-URING-REWRITE.md)
+// ----------------------------------------------------------------------------
+// The kernel ring: io_uring without a library
+// ----------------------------------------------------------------------------
+// The program speaks to io_uring through the kernel's published interface and
+// nothing else. What is declared here follows <linux/io_uring.h> (field order
+// and numbers) and the manual pages io_uring(7), io_uring_setup(2),
+// io_uring_enter(2) and io_uring_register(2) (behaviour). The declarations are
+// ours, under names of our own, because the header on the machine that
+// compiles this file may be older than the ring features used here, or absent.
+// The part of a constant's name after __YO_KRING_ is the kernel's.
+//
+// One thread owns a ring. Failures come back as -errno.
+#include <stdatomic.h>
+#include <stddef.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 
-static _Thread_local struct __yo_uring __yo_io_ring;
+// One number for every architecture this backend is built for.
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_io_uring_register
+#define __NR_io_uring_register 427
+#endif
+
+// io_uring_setup(2): flags the caller asks for, features the kernel answers.
+#define __YO_KRING_SETUP_COOP_TASKRUN (1u << 8)
+#define __YO_KRING_SETUP_SINGLE_ISSUER (1u << 12)
+#define __YO_KRING_SETUP_DEFER_TASKRUN (1u << 13)
+#define __YO_KRING_FEAT_SINGLE_MMAP (1u << 0)
+#define __YO_KRING_FEAT_RW_CUR_POS (1u << 3)
+#define __YO_KRING_FEAT_EXT_ARG (1u << 8)
+// Where mmap(2) on the ring's descriptor finds each region.
+#define __YO_KRING_OFF_SQ_RING 0x0L
+#define __YO_KRING_OFF_CQ_RING 0x8000000L
+#define __YO_KRING_OFF_SQES 0x10000000L
+// io_uring_enter(2)
+#define __YO_KRING_ENTER_GETEVENTS (1u << 0)
+#define __YO_KRING_ENTER_EXT_ARG (1u << 3)
+// io_uring_register(2)
+#define __YO_KRING_REGISTER_PROBE 8u
+#define __YO_KRING_OP_SUPPORTED (1u << 0)
+// Entry flags
+#define __YO_KRING_FSYNC_DATASYNC (1u << 0)
+
+enum {
+  __YO_KRING_OP_FSYNC = 3,
+  __YO_KRING_OP_POLL_ADD = 6,
+  __YO_KRING_OP_SENDMSG = 9,
+  __YO_KRING_OP_RECVMSG = 10,
+  __YO_KRING_OP_TIMEOUT = 11,
+  __YO_KRING_OP_ACCEPT = 13,
+  __YO_KRING_OP_ASYNC_CANCEL = 14,
+  __YO_KRING_OP_CONNECT = 16,
+  __YO_KRING_OP_OPENAT = 18,
+  __YO_KRING_OP_CLOSE = 19,
+  __YO_KRING_OP_READ = 22,
+  __YO_KRING_OP_WRITE = 23,
+  __YO_KRING_OP_SEND = 26,
+  __YO_KRING_OP_RECV = 27,
+  __YO_KRING_OP_FTRUNCATE = 55
+};
+
+// A request, the kernel's submission queue entry (SQE). Three of its fields
+// mean something else for some operations: offset also carries a second
+// address or an address length, length a file mode, options the flags of the
+// system call that the operation stands for. poll_mask is the 16-bit form of
+// the poll events, which lies at the same bytes in either byte order.
+typedef struct {
+  uint8_t operation;
+  uint8_t entry_flags;
+  uint16_t priority;
+  int32_t fd;
+  uint64_t offset;
+  uint64_t address;
+  uint32_t length;
+  union {
+    uint32_t options;
+    uint16_t poll_mask[2];
+  };
+  uint64_t owner;  // comes back unchanged in the completion
+  uint16_t buffer_index;
+  uint16_t credentials;
+  uint32_t file_slot;
+  uint64_t unused[2];
+} __yo_kring_request_t;
+_Static_assert(sizeof(__yo_kring_request_t) == 64, "an io_uring submission entry has 64 bytes");
+_Static_assert(offsetof(__yo_kring_request_t, offset) == 8 && offsetof(__yo_kring_request_t, address) == 16 &&
+                   offsetof(__yo_kring_request_t, length) == 24 && offsetof(__yo_kring_request_t, options) == 28 &&
+                   offsetof(__yo_kring_request_t, owner) == 32 && offsetof(__yo_kring_request_t, file_slot) == 44,
+               "the fields of an io_uring submission entry");
+
+// An answer, the kernel's completion queue entry (CQE).
+typedef struct {
+  uint64_t owner;
+  int32_t result;  // what the system call would have returned, or -errno
+  uint32_t flags;
+} __yo_kring_answer_t;
+_Static_assert(sizeof(__yo_kring_answer_t) == 16, "an io_uring completion entry has 16 bytes");
+
+// The argument of io_uring_setup(2). The caller writes flags and leaves the
+// rest zero; the kernel fills in the sizes, its features, and where in the
+// mapped regions each part of the two rings lies.
+typedef struct {
+  uint32_t request_count;
+  uint32_t answer_count;
+  uint32_t flags;
+  uint32_t poll_thread_cpu;
+  uint32_t poll_thread_idle;
+  uint32_t features;
+  uint32_t shared_workers_fd;
+  uint32_t reserved[3];
+  struct {
+    uint32_t head, tail, mask, count, flags, dropped, order, reserved;
+    uint64_t user_address;
+  } request_at;
+  struct {
+    uint32_t head, tail, mask, count, overflow, answers, flags, reserved;
+    uint64_t user_address;
+  } answer_at;
+} __yo_kring_setup_t;
+_Static_assert(sizeof(__yo_kring_setup_t) == 120, "the io_uring_setup argument has 120 bytes");
+
+// A span of time as the ring takes it: 64-bit fields on every architecture.
+typedef struct {
+  int64_t seconds;
+  int64_t nanoseconds;
+} __yo_kring_time_t;
+
+// The extended argument of io_uring_enter(2).
+typedef struct {
+  uint64_t signal_mask;
+  uint32_t signal_mask_size;
+  uint32_t reserved;
+  uint64_t time_limit;  // the address of a __yo_kring_time_t
+} __yo_kring_wait_t;
+_Static_assert(sizeof(__yo_kring_wait_t) == 24, "the extended io_uring_enter argument has 24 bytes");
+
+// The answer to IORING_REGISTER_PROBE, with room for 64 operations.
+#define __YO_KRING_PROBE_SLOTS 64u
+typedef struct {
+  uint8_t last_operation;
+  uint8_t slot_count;
+  uint16_t reserved;
+  uint32_t reserved_more[3];
+  struct {
+    uint8_t operation;
+    uint8_t reserved;
+    uint16_t flags;
+    uint32_t reserved_more;
+  } slots[__YO_KRING_PROBE_SLOTS];
+} __yo_kring_probe_t;
+_Static_assert(sizeof(__yo_kring_probe_t) == 16 + 8 * __YO_KRING_PROBE_SLOTS, "the size of an io_uring probe");
+
+// A ring and this program's side of it. Four counters are shared with the
+// kernel. They only ever grow and wrap at 2^32; a counter masked is a slot.
+// The program moves request_tail and answer_head, the kernel the other two.
+// Each side writes its counter with release after it is done with the slots,
+// and reads the other's with acquire before it touches them:
+//   request_tail  the requests before it are filled in
+//   request_head  the kernel has copied the requests before it: slots are free
+//   answer_tail   the answers before it are written
+//   answer_head   the program has read the answers before it: slots are free
+typedef struct {
+  bool open;
+  int fd;
+  uint64_t operations;  // bit n: the kernel has operation n
+  // Requests
+  _Atomic uint32_t* request_head;
+  _Atomic uint32_t* request_tail;
+  uint32_t* request_order;  // the ring proper: which request comes in each place
+  __yo_kring_request_t* requests;
+  uint32_t request_mask;
+  uint32_t request_count;
+  uint32_t requests_taken;  // request_tail as it will be at the next submit
+  // Answers
+  _Atomic uint32_t* answer_head;
+  _Atomic uint32_t* answer_tail;
+  __yo_kring_answer_t* answers;
+  uint32_t answer_mask;
+  uint32_t answers_consumed;  // the value of answer_head
+  // The mapped regions. answer_map is request_map where the kernel puts both
+  // rings into one region.
+  uint8_t* request_map;
+  uint8_t* answer_map;
+  size_t request_map_size;
+  size_t answer_map_size;
+  size_t requests_size;
+} __yo_kring_t;
+
+// Map one region of the ring; NULL, with errno set, when that fails.
+static void* __yo_kring_map(int fd, size_t size, long offset) {
+  void* region = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, offset);
+  return (region == MAP_FAILED) ? NULL : region;
+}
+
+// Unmap and close whatever __yo_kring_open got hold of. Nothing for a ring
+// that is not open.
+static void __yo_kring_close(__yo_kring_t* ring) {
+  if (!ring->open) return;
+  if (ring->requests) munmap(ring->requests, ring->requests_size);
+  if (ring->answer_map && ring->answer_map != ring->request_map) munmap(ring->answer_map, ring->answer_map_size);
+  if (ring->request_map) munmap(ring->request_map, ring->request_map_size);
+  close(ring->fd);
+  memset(ring, 0, sizeof(*ring));
+}
+
+// Make a ring for at least count requests (io_uring_setup(2)): 0, or -errno
+// with nothing left mapped or open.
+static int __yo_kring_open(__yo_kring_t* ring, unsigned count, __yo_kring_setup_t* setup) {
+  memset(ring, 0, sizeof(*ring));
+  long fd = syscall(__NR_io_uring_setup, count, setup);
+  if (fd < 0) return -errno;
+  ring->open = true;
+  ring->fd = (int)fd;
+
+  ring->request_map_size = setup->request_at.order + setup->request_count * sizeof(uint32_t);
+  ring->answer_map_size = setup->answer_at.answers + setup->answer_count * sizeof(__yo_kring_answer_t);
+  ring->requests_size = setup->request_count * sizeof(__yo_kring_request_t);
+  bool one_region = (setup->features & __YO_KRING_FEAT_SINGLE_MMAP) != 0;
+  if (one_region && ring->request_map_size < ring->answer_map_size) {
+    ring->request_map_size = ring->answer_map_size;
+  }
+  bool mapped = (ring->request_map = __yo_kring_map(ring->fd, ring->request_map_size, __YO_KRING_OFF_SQ_RING)) &&
+                (ring->answer_map = one_region
+                     ? ring->request_map
+                     : __yo_kring_map(ring->fd, ring->answer_map_size, __YO_KRING_OFF_CQ_RING)) &&
+                (ring->requests = __yo_kring_map(ring->fd, ring->requests_size, __YO_KRING_OFF_SQES));
+  if (!mapped) {
+    int error = errno;
+    __yo_kring_close(ring);
+    return -error;
+  }
+
+  ring->request_head = (_Atomic uint32_t*)(void*)(ring->request_map + setup->request_at.head);
+  ring->request_tail = (_Atomic uint32_t*)(void*)(ring->request_map + setup->request_at.tail);
+  ring->request_order = (uint32_t*)(void*)(ring->request_map + setup->request_at.order);
+  ring->request_mask = *(uint32_t*)(void*)(ring->request_map + setup->request_at.mask);
+  ring->request_count = setup->request_count;
+  ring->requests_taken = atomic_load_explicit(ring->request_tail, memory_order_relaxed);
+  ring->answer_head = (_Atomic uint32_t*)(void*)(ring->answer_map + setup->answer_at.head);
+  ring->answer_tail = (_Atomic uint32_t*)(void*)(ring->answer_map + setup->answer_at.tail);
+  ring->answers = (__yo_kring_answer_t*)(void*)(ring->answer_map + setup->answer_at.answers);
+  ring->answer_mask = *(uint32_t*)(void*)(ring->answer_map + setup->answer_at.mask);
+  ring->answers_consumed = atomic_load_explicit(ring->answer_head, memory_order_relaxed);
+  return 0;
+}
+
+// Ask the kernel which operations it has (IORING_REGISTER_PROBE). A kernel
+// that does not answer counts as one that has them all: an operation it lacks
+// then completes with an error of its own.
+static void __yo_kring_learn_operations(__yo_kring_t* ring) {
+  __yo_kring_probe_t probe;
+  memset(&probe, 0, sizeof(probe));
+  __yo_stats_io_syscalls++;
+  if (syscall(__NR_io_uring_register, ring->fd, __YO_KRING_REGISTER_PROBE, &probe, __YO_KRING_PROBE_SLOTS) < 0) {
+    ring->operations = UINT64_MAX;
+    return;
+  }
+  ring->operations = 0;
+  for (unsigned i = 0; i < __YO_KRING_PROBE_SLOTS; i++) {
+    if ((probe.slots[i].flags & __YO_KRING_OP_SUPPORTED) && probe.slots[i].operation < 64) {
+      ring->operations |= (uint64_t)1 << probe.slots[i].operation;
+    }
+  }
+}
+
+static inline bool __yo_kring_has_operation(const __yo_kring_t* ring, unsigned operation) {
+  return (ring->operations >> operation) & 1;
+}
+
+// The next free request slot, or NULL when the kernel has yet to take every
+// one of them. The slot's place in the order is written here; the kernel looks
+// at neither before a submit moves the tail over them.
+static __yo_kring_request_t* __yo_kring_take(__yo_kring_t* ring) {
+  uint32_t taken_by_kernel = atomic_load_explicit(ring->request_head, memory_order_acquire);
+  if (ring->requests_taken - taken_by_kernel >= ring->request_count) return NULL;
+  uint32_t slot = ring->requests_taken & ring->request_mask;
+  ring->request_order[slot] = slot;
+  ring->requests_taken++;
+  return &ring->requests[slot];
+}
+
+// Move the tail over every slot taken, and count the requests that the kernel
+// has not taken: the new ones, and any that an earlier submit left behind.
+static uint32_t __yo_kring_publish(__yo_kring_t* ring) {
+  atomic_store_explicit(ring->request_tail, ring->requests_taken, memory_order_release);
+  return ring->requests_taken - atomic_load_explicit(ring->request_head, memory_order_acquire);
+}
+
+// io_uring_enter(2), the one place that calls it. Returns how many requests
+// the kernel took, or -errno.
+static int __yo_kring_enter(__yo_kring_t* ring, uint32_t submit, uint32_t wait_for, uint32_t flags,
+                            const void* argument, size_t argument_size) {
+  __yo_stats_kernel_enters++;
+  __yo_io_harvest++;
+  if ((flags & __YO_KRING_ENTER_GETEVENTS) && wait_for == 0) __yo_stats_zero_timeout_enters++;
+  long taken = syscall(__NR_io_uring_enter, ring->fd, submit, wait_for, flags, argument, argument_size);
+  return (taken < 0) ? -errno : (int)taken;
+}
+
+// Hand every request to the kernel. No system call when it has them all.
+static int __yo_kring_submit(__yo_kring_t* ring) {
+  uint32_t waiting = __yo_kring_publish(ring);
+  return waiting ? __yo_kring_enter(ring, waiting, 0, 0, NULL, 0) : 0;
+}
+
+// Hand every request to the kernel and wait until wait_for answers are there.
+// 0 does not block, but the kernel still finishes the work it had put off for
+// this thread (IORING_SETUP_DEFER_TASKRUN), so answers that are due appear.
+static int __yo_kring_submit_and_await(__yo_kring_t* ring, uint32_t wait_for) {
+  return __yo_kring_enter(ring, __yo_kring_publish(ring), wait_for, __YO_KRING_ENTER_GETEVENTS, NULL, 0);
+}
+
+// The same, for at most limit_ns nanoseconds; no limit when that is negative.
+// -ETIME when the time ran out and no request was handed over. Only for a
+// kernel with IORING_FEAT_EXT_ARG.
+static int __yo_kring_submit_and_await_for(__yo_kring_t* ring, uint32_t wait_for, int64_t limit_ns) {
+  if (limit_ns < 0) return __yo_kring_submit_and_await(ring, wait_for);
+  __yo_kring_time_t limit = {.seconds = limit_ns / 1000000000, .nanoseconds = limit_ns % 1000000000};
+  __yo_kring_wait_t argument = {.time_limit = (uint64_t)(uintptr_t)&limit};
+  return __yo_kring_enter(ring, __yo_kring_publish(ring), wait_for,
+                          __YO_KRING_ENTER_GETEVENTS | __YO_KRING_ENTER_EXT_ARG, &argument, sizeof(argument));
+}
+
+// Let the kernel finish the work it had put off, without handing it anything
+// and without blocking. Requests already taken from the ring stay hidden.
+static int __yo_kring_run_deferred(__yo_kring_t* ring) {
+  return __yo_kring_enter(ring, 0, 0, __YO_KRING_ENTER_GETEVENTS, NULL, 0);
+}
+
+// Point found at up to room answers that wait, oldest first, and count them.
+// They stay in the ring until __yo_kring_consume.
+static unsigned __yo_kring_look(__yo_kring_t* ring, __yo_kring_answer_t** found, unsigned room) {
+  uint32_t waiting = atomic_load_explicit(ring->answer_tail, memory_order_acquire) - ring->answers_consumed;
+  if (waiting > room) waiting = room;
+  for (uint32_t i = 0; i < waiting; i++) {
+    found[i] = &ring->answers[(ring->answers_consumed + i) & ring->answer_mask];
+  }
+  return waiting;
+}
+
+// Give the oldest answer's slot back to the kernel: answer must not be read
+// after this. Nothing for NULL.
+static void __yo_kring_consume(__yo_kring_t* ring, const __yo_kring_answer_t* answer) {
+  if (!answer) return;
+  ring->answers_consumed++;
+  atomic_store_explicit(ring->answer_head, ring->answers_consumed, memory_order_release);
+}
+
+// An address as the ring carries it: 64 bits on every architecture.
+static inline uint64_t __yo_kring_address(const void* pointer) {
+  return (uint64_t)(uintptr_t)pointer;
+}
+
+// The size of a socket operation's buffer. An answer is a signed 32-bit
+// number, so one operation moves at most INT32_MAX bytes and the caller goes on
+// with the rest, as after any short count. Cut to its low half, a size of 4 GiB
+// would be 0, and the receive of 0 bytes reads as the end of the stream.
+static inline uint32_t __yo_kring_length(size_t size) {
+  return (size > INT32_MAX) ? (uint32_t)INT32_MAX : (uint32_t)size;
+}
+
+// Whose request it is. To be called after the function that fills the request
+// in, because that one clears the owner with the rest.
+static inline void __yo_kring_set_owner(__yo_kring_request_t* request, const void* owner) {
+  request->owner = __yo_kring_address(owner);
+}
+static inline void* __yo_kring_owner(const __yo_kring_answer_t* answer) {
+  return (void*)(uintptr_t)answer->owner;
+}
+
+// One function per operation. Each writes the whole slot: a member it does
+// not name becomes zero, so nothing of the slot's last request is left. Which
+// field takes which argument is said for every operation in io_uring_enter(2).
+// A request that the kernel rejects ends the submit, and those behind it wait
+// for the next one: a field set wrong here can look like a hang elsewhere.
+
+// Completes with -ETIME after the span at after, which the kernel reads at
+// the submit. offset 0: other completions do not end it early.
+static void __yo_kring_ask_timeout(__yo_kring_request_t* request, const __yo_kring_time_t* after) {
+  *request = (__yo_kring_request_t){
+      .operation = __YO_KRING_OP_TIMEOUT, .fd = -1, .address = __yo_kring_address(after), .length = 1};
+}
+
+// offset -1 stands for the file position (IORING_FEAT_RW_CUR_POS).
+static void __yo_kring_ask_read(__yo_kring_request_t* request, int fd, void* buffer, uint32_t size, int64_t offset) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_READ,
+                                    .fd = fd,
+                                    .address = __yo_kring_address(buffer),
+                                    .length = size,
+                                    .offset = (uint64_t)offset};
+}
+
+static void __yo_kring_ask_write(__yo_kring_request_t* request, int fd, const void* buffer, uint32_t size,
+                                 int64_t offset) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_WRITE,
+                                    .fd = fd,
+                                    .address = __yo_kring_address(buffer),
+                                    .length = size,
+                                    .offset = (uint64_t)offset};
+}
+
+static void __yo_kring_ask_openat(__yo_kring_request_t* request, int directory, const char* path, int flags,
+                                  mode_t mode) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_OPENAT,
+                                    .fd = directory,
+                                    .address = __yo_kring_address(path),
+                                    .length = (uint32_t)mode,
+                                    .options = (uint32_t)flags};
+}
+
+static void __yo_kring_ask_close(__yo_kring_request_t* request, int fd) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_CLOSE, .fd = fd};
+}
+
+// offset and length 0: the whole file.
+static void __yo_kring_ask_fsync(__yo_kring_request_t* request, int fd, uint32_t flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_FSYNC, .fd = fd, .options = flags};
+}
+
+static void __yo_kring_ask_ftruncate(__yo_kring_request_t* request, int fd, int64_t new_size) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_FTRUNCATE, .fd = fd, .offset = (uint64_t)new_size};
+}
+
+// The address of the length goes into offset; length itself stays 0.
+static void __yo_kring_ask_accept(__yo_kring_request_t* request, int socket, struct sockaddr* peer,
+                                  socklen_t* peer_size, int flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_ACCEPT,
+                                    .fd = socket,
+                                    .address = __yo_kring_address(peer),
+                                    .offset = __yo_kring_address(peer_size),
+                                    .options = (uint32_t)flags};
+}
+
+// The size of the address goes into offset.
+static void __yo_kring_ask_connect(__yo_kring_request_t* request, int socket, const struct sockaddr* peer,
+                                   socklen_t peer_size) {
+  *request = (__yo_kring_request_t){
+      .operation = __YO_KRING_OP_CONNECT, .fd = socket, .address = __yo_kring_address(peer), .offset = peer_size};
+}
+
+static void __yo_kring_ask_send(__yo_kring_request_t* request, int socket, const void* buffer, size_t size,
+                                int flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_SEND,
+                                    .fd = socket,
+                                    .address = __yo_kring_address(buffer),
+                                    .length = __yo_kring_length(size),
+                                    .options = (uint32_t)flags};
+}
+
+static void __yo_kring_ask_recv(__yo_kring_request_t* request, int socket, void* buffer, size_t size, int flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_RECV,
+                                    .fd = socket,
+                                    .address = __yo_kring_address(buffer),
+                                    .length = __yo_kring_length(size),
+                                    .options = (uint32_t)flags};
+}
+
+static void __yo_kring_ask_sendmsg(__yo_kring_request_t* request, int socket, const struct msghdr* message,
+                                   int flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_SENDMSG,
+                                    .fd = socket,
+                                    .address = __yo_kring_address(message),
+                                    .options = (uint32_t)flags};
+}
+
+static void __yo_kring_ask_recvmsg(__yo_kring_request_t* request, int socket, struct msghdr* message, int flags) {
+  *request = (__yo_kring_request_t){.operation = __YO_KRING_OP_RECVMSG,
+                                    .fd = socket,
+                                    .address = __yo_kring_address(message),
+                                    .options = (uint32_t)flags};
+}
+
+// Completes once, with the events of poll(2) that hold.
+static void __yo_kring_ask_poll(__yo_kring_request_t* request, int fd, short events) {
+  *request = (__yo_kring_request_t){
+      .operation = __YO_KRING_OP_POLL_ADD, .fd = fd, .poll_mask = {(uint16_t)events, 0}};
+}
+
+// End the request that has this owner. It still gets its own answer, and this
+// one tells whether it was found. No descriptor takes part, hence -1.
+static void __yo_kring_ask_cancel(__yo_kring_request_t* request, const void* owner, uint32_t flags) {
+  *request = (__yo_kring_request_t){
+      .operation = __YO_KRING_OP_ASYNC_CANCEL, .fd = -1, .address = __yo_kring_address(owner), .options = flags};
+}
+
+static _Thread_local __yo_kring_t __yo_io_ring;
 // IORING_ENTER_EXT_ARG (5.11): the ring's wait can carry its own timeout.
 // Without it a bounded wait arms an IORING_OP_TIMEOUT instead.
-static _Thread_local bool __yo_uring_has_ext_arg = false;
+static _Thread_local bool __yo_kring_bounds_waits = false;
 // IORING_FEAT_RW_CUR_POS (5.6): a read/write SQE with offset -1 uses and
 // advances the file position, which offset UINT64_MAX asks for. Without it
 // such an op is done inline with read(2)/write(2).
-static _Thread_local bool __yo_uring_has_rw_cur_pos = false;
+static _Thread_local bool __yo_kring_knows_file_position = false;
 
 // ThreadSanitizer does not order a munmap against a later mmap that returns
 // the same address, so ring mappings reused across threads look racy to it.
@@ -630,19 +1118,19 @@ static _Thread_local bool __yo_uring_has_rw_cur_pos = false;
 #ifdef __YO_TSAN
 void __tsan_acquire(void* addr);
 void __tsan_release(void* addr);
-static void __yo_tsan_ring_mapped(struct __yo_uring* ring) {
-  __tsan_acquire(ring->sq.ring_ptr);
-  __tsan_acquire(ring->cq.ring_ptr);
-  __tsan_acquire(ring->sq.sqes);
+static void __yo_tsan_ring_mapped(__yo_kring_t* ring) {
+  __tsan_acquire(ring->request_map);
+  __tsan_acquire(ring->answer_map);
+  __tsan_acquire(ring->requests);
 }
-static void __yo_tsan_ring_unmapping(struct __yo_uring* ring) {
-  __tsan_release(ring->sq.ring_ptr);
-  __tsan_release(ring->cq.ring_ptr);
-  __tsan_release(ring->sq.sqes);
+static void __yo_tsan_ring_unmapping(__yo_kring_t* ring) {
+  __tsan_release(ring->request_map);
+  __tsan_release(ring->answer_map);
+  __tsan_release(ring->requests);
 }
 #else
-static inline void __yo_tsan_ring_mapped(struct __yo_uring* ring) { (void)ring; }
-static inline void __yo_tsan_ring_unmapping(struct __yo_uring* ring) { (void)ring; }
+static inline void __yo_tsan_ring_mapped(__yo_kring_t* ring) { (void)ring; }
+static inline void __yo_tsan_ring_unmapping(__yo_kring_t* ring) { (void)ring; }
 #endif
 // __yo_io_initialized is defined in runtime-core
 static _Thread_local size_t __yo_pending_io_count = 0;
@@ -661,7 +1149,7 @@ static inline void __yo_io_arm_notify(void);
 static _Thread_local unsigned __yo_sq_unsubmitted = 0;
 static _Thread_local unsigned __yo_sq_deferred_head = 0;
 static _Thread_local __yo_io_future_t* __yo_sq_deferred_futures[__YO_IO_RING_ENTRIES];
-static struct __yo_uring_sqe* __yo_io_get_sqe(void);
+static __yo_kring_request_t* __yo_io_take_request(void);
 // The socket ops' inline attempt yields to a forming batch at this many
 // queued SQEs (see __yo_async_send_op).
 #define __YO_IO_INLINE_MAX_QUEUED 8u
@@ -728,7 +1216,7 @@ static void __yo_epoll_teardown(void);
 // the deadline the wait needs; an earlier timer arms another, and the stale
 // one fires into an empty CQE later.
 #define __YO_IO_TIMEOUT_UD ((void*)(uintptr_t)3)
-static _Thread_local struct __yo_uring_timespec __yo_ring_wait_ts;
+static _Thread_local __yo_kring_time_t __yo_ring_wait_ts;
 static _Thread_local uint64_t __yo_ring_wait_armed_ns = 0;
 static _Thread_local int __yo_watch_epfd = -1;
 static _Thread_local bool __yo_watch_ring_armed = false;
@@ -772,36 +1260,36 @@ static void __yo_io_init(void) {
 
   if (forced != 2) {
     // Try modern kernel flags for lower overhead (requires Linux 6.0+):
-    //   __YO_IORING_SETUP_COOP_TASKRUN — avoids inter-processor interrupts on task wakeup
+    //   __YO_KRING_SETUP_COOP_TASKRUN — avoids inter-processor interrupts on task wakeup
     //     since we know our thread will reap completions.
-    //   __YO_IORING_SETUP_SINGLE_ISSUER — we only submit from the owner thread.
-    //   __YO_IORING_SETUP_DEFER_TASKRUN — completions run only when we call wait_cqe,
+    //   __YO_KRING_SETUP_SINGLE_ISSUER — we only submit from the owner thread.
+    //   __YO_KRING_SETUP_DEFER_TASKRUN — completions run only when we call wait_cqe,
     //     avoiding random overhead on timer interrupts.
-    struct __yo_uring_params params;
-    memset(&params, 0, sizeof(params));
-    params.flags |= __YO_IORING_SETUP_SINGLE_ISSUER;
-    params.flags |= __YO_IORING_SETUP_COOP_TASKRUN;
-    params.flags |= __YO_IORING_SETUP_DEFER_TASKRUN;
+    __yo_kring_setup_t setup;
+    memset(&setup, 0, sizeof(setup));
+    setup.flags |= __YO_KRING_SETUP_SINGLE_ISSUER;
+    setup.flags |= __YO_KRING_SETUP_COOP_TASKRUN;
+    setup.flags |= __YO_KRING_SETUP_DEFER_TASKRUN;
 
-    int ret = __yo_uring_queue_init(&__yo_io_ring, __YO_IO_RING_ENTRIES, &params);
+    int ret = __yo_kring_open(&__yo_io_ring, __YO_IO_RING_ENTRIES, &setup);
     if (ret < 0) {
       // Retry without any flags for older kernels
-      memset(&params, 0, sizeof(params));
-      ret = __yo_uring_queue_init(&__yo_io_ring, __YO_IO_RING_ENTRIES, &params);
+      memset(&setup, 0, sizeof(setup));
+      ret = __yo_kring_open(&__yo_io_ring, __YO_IO_RING_ENTRIES, &setup);
     }
     if (ret == 0) {
       __yo_backend = __YO_BACKEND_URING;
       __yo_tsan_ring_mapped(&__yo_io_ring);
       __yo_io_initialized = true;
       __yo_io_close_hook = __yo_ring_drop_fd;
-      __yo_uring_probe_ops(&__yo_io_ring);
-      __yo_uring_has_ext_arg = (params.features & __YO_IORING_FEAT_EXT_ARG) != 0;
-      __yo_uring_has_rw_cur_pos = (params.features & __YO_IORING_FEAT_RW_CUR_POS) != 0;
+      __yo_kring_learn_operations(&__yo_io_ring);
+      __yo_kring_bounds_waits = (setup.features & __YO_KRING_FEAT_EXT_ARG) != 0;
+      __yo_kring_knows_file_position = (setup.features & __YO_KRING_FEAT_RW_CUR_POS) != 0;
       __yo_io_notify_init();
       if (__yo_notify_efd >= 0) {
         __yo_io_arm_notify();
       }
-      ASYNC_DEBUG("[Io] io_uring initialized with %d entries (flags=0x%x)\\n", __YO_IO_RING_ENTRIES, params.flags);
+      ASYNC_DEBUG("[Io] io_uring initialized with %d entries (flags=0x%x)\\n", __YO_IO_RING_ENTRIES, setup.flags);
       return;
     }
     if (forced == 1) {
@@ -926,7 +1414,7 @@ static void __yo_io_cleanup(void) {
   // A loop that only ever waited for wakes has an eventfd and no ring.
   if (__yo_backend == __YO_BACKEND_URING) {
     __yo_tsan_ring_unmapping(&__yo_io_ring);
-    __yo_uring_queue_exit(&__yo_io_ring);
+    __yo_kring_close(&__yo_io_ring);
     __yo_ring_fd_teardown();
   } else if (__yo_backend == __YO_BACKEND_EPOLL) {
     __yo_epoll_teardown();
@@ -955,7 +1443,7 @@ static inline bool __yo_has_pending_io(void) {
 static int __yo_poll_and_fs_event_tick(void);
 
 // Queue an SQE for later submission to io_uring (deferred submit).
-// The actual __yo_uring_submit() syscall happens inside __yo_io_poll / __yo_io_wait,
+// The actual __yo_kring_submit() syscall happens inside __yo_io_poll / __yo_io_wait,
 // so many SQEs produced within one "drain tasks" pass batch into one syscall.
 static inline void __yo_io_ring_submit(__yo_io_future_t* future) {
   future->header.ref_count++;    // io_uring holds a reference until CQE
@@ -971,10 +1459,10 @@ static inline void __yo_io_ring_submit(__yo_io_future_t* future) {
 // what releases the ring's reference. Returns false when no SQE is available,
 // leaving the operation registered.
 static inline bool __yo_io_ring_submit_cancel(__yo_io_future_t* target) {
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) return false;
-  __yo_uring_prep_cancel(sqe, (void*)target, 0);
-  __yo_uring_sqe_set_data(sqe, NULL);
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) return false;
+  __yo_kring_ask_cancel(request, (void*)target, 0);
+  __yo_kring_set_owner(request, NULL);
   __yo_sq_deferred_futures[(__yo_sq_deferred_head + __yo_sq_unsubmitted) % __YO_IO_RING_ENTRIES] = NULL;
   __yo_sq_unsubmitted++;
   return true;
@@ -1178,7 +1666,7 @@ static void __yo_ring_drop_fd(int32_t fd) {
   for (__yo_ring_fd_node_t* node = __yo_ring_fd_slots[fd].head; node; node = node->next) {
     if (node->closed) continue;
     node->closed = true;
-    // __yo_io_get_sqe already flushes a full SQ; a cancel that still cannot
+    // __yo_io_take_request already flushes a full SQ; a cancel that still cannot
     // be queued leaves the operation to finish on its own.
     (void)__yo_io_ring_submit_cancel(node->future);
   }
@@ -1275,10 +1763,10 @@ static bool __yo_ring_fd_future_cancel(__yo_io_future_t* future) {
 // drain of the eventfd arms the next one.
 static inline void __yo_io_arm_notify(void) {
   if (__yo_notify_efd < 0) return;
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) return;
-  __yo_uring_prep_poll_add(sqe, __yo_notify_efd, POLLIN);
-  __yo_uring_sqe_set_data(sqe, __YO_IO_NOTIFY_UD);
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) return;
+  __yo_kring_ask_poll(request, __yo_notify_efd, POLLIN);
+  __yo_kring_set_owner(request, __YO_IO_NOTIFY_UD);
   __yo_sq_deferred_futures[(__yo_sq_deferred_head + __yo_sq_unsubmitted) % __YO_IO_RING_ENTRIES] = NULL;
   __yo_sq_unsubmitted++;
 }
@@ -1330,7 +1818,7 @@ static inline int __yo_io_flush_sq(void) {
   if (__yo_sq_unsubmitted == 0) return 0;
   int ret;
   do {
-    ret = __yo_uring_submit(&__yo_io_ring);
+    ret = __yo_kring_submit(&__yo_io_ring);
   } while (ret == -EINTR);
   __yo_io_account_submitted(ret);
   return ret;
@@ -1346,11 +1834,11 @@ static inline int __yo_io_flush_sq(void) {
 // spurious -EAGAIN, and a full SQ silently skipped re-arming the wake
 // channel, after which no cross-thread wake could end a blocked wait
 // (issues/fixed/io-uring-full-submission-queue-fails-operations-with-eagain.md).
-static struct __yo_uring_sqe* __yo_io_get_sqe(void) {
-  struct __yo_uring_sqe* sqe = __yo_uring_get_sqe(&__yo_io_ring);
-  if (sqe) return sqe;
+static __yo_kring_request_t* __yo_io_take_request(void) {
+  __yo_kring_request_t* request = __yo_kring_take(&__yo_io_ring);
+  if (request) return request;
   __yo_io_flush_sq();
-  return __yo_uring_get_sqe(&__yo_io_ring);
+  return __yo_kring_take(&__yo_io_ring);
 }
 
 
@@ -2479,7 +2967,7 @@ static bool __yo_io_fd_busy(int fd, int dir) {
 // Ring cancellation for a datagram operation (sendto/recvfrom): queued,
 // answering false for __yo_ring_fd_future_cancel's reason — and the CQE also
 // writes the address length back through the caller's addrlen pointer. Also
-// serves as its TYPE TAG: __yo_io_process_cqe compares cancel_fn against this
+// serves as its TYPE TAG: __yo_io_process_answer compares cancel_fn against this
 // function to learn that the operation's backend_link is a datagram record
 // (__yo_ring_dgram_t) — only the two datagram operations carry one.
 static bool __yo_ring_dgram_cancel(__yo_io_future_t* future) {
@@ -2490,8 +2978,8 @@ static bool __yo_ring_dgram_cancel(__yo_io_future_t* future) {
 
 // Process completions from CQ
 // The future pointer is stored directly in the SQE user data
-static void __yo_io_process_cqe(struct __yo_uring_cqe* cqe) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_uring_cqe_get_data(cqe);
+static void __yo_io_process_answer(__yo_kring_answer_t* answer) {
+  __yo_io_future_t* future = (__yo_io_future_t*)__yo_kring_owner(answer);
   if ((void*)future == __YO_IO_NOTIFY_UD) {
     // The wakeup channel fired. It carries no operation — draining the
     // eventfd and re-arming is all there is to do; the foreign wake itself is
@@ -2499,7 +2987,7 @@ static void __yo_io_process_cqe(struct __yo_uring_cqe* cqe) {
     uint64_t v;
     while (__yo_notify_efd >= 0 && read(__yo_notify_efd, &v, sizeof(v)) == (ssize_t)sizeof(v)) {
     }
-    __yo_uring_cqe_seen(&__yo_io_ring, cqe);
+    __yo_kring_consume(&__yo_io_ring, answer);
     __yo_io_arm_notify();
     return;
   }
@@ -2507,21 +2995,21 @@ static void __yo_io_process_cqe(struct __yo_uring_cqe* cqe) {
     // The pre-5.11 bounded wait's timeout (-ETIME) or its cancellation: it
     // only ended a wait. The due timers complete in the reap after it.
     __yo_ring_wait_armed_ns = 0;
-    __yo_uring_cqe_seen(&__yo_io_ring, cqe);
+    __yo_kring_consume(&__yo_io_ring, answer);
     return;
   }
   if ((void*)future == __YO_IO_WATCH_UD) {
     // A watched fd is ready. The wait returns and the poll that follows
     // ticks the handles; the next wait re-arms.
     __yo_watch_ring_armed = false;
-    __yo_uring_cqe_seen(&__yo_io_ring, cqe);
+    __yo_kring_consume(&__yo_io_ring, answer);
     return;
   }
   if (!future) {
     // Completion of a cancellation SQE (__yo_io_ring_submit_cancel): it owns
     // no future and no pending-I/O slot. The cancelled operation reports
     // separately, through its own CQE.
-    __yo_uring_cqe_seen(&__yo_io_ring, cqe);
+    __yo_kring_consume(&__yo_io_ring, answer);
     return;
   }
   __yo_pending_io_count--;
@@ -2541,8 +3029,8 @@ static void __yo_io_process_cqe(struct __yo_uring_cqe* cqe) {
 
   // Set the result. An fd-bound op cancelled because its descriptor closed
   // (__yo_ring_drop_fd) reports -EBADF, the kqueue/epoll backends' answer.
-  bool fd_closed = __yo_ring_untrack_fd(future, cqe->res);
-  future->result = cqe->res;
+  bool fd_closed = __yo_ring_untrack_fd(future, answer->result);
+  future->result = answer->result;
   if (fd_closed && future->result == -ECANCELED) future->result = -EBADF;
   
   ASYNC_DEBUG("[Io] Completed I/O: result=%d (pending=%zu)\\n",
@@ -2562,10 +3050,10 @@ static void __yo_io_process_cqe(struct __yo_uring_cqe* cqe) {
     __yo_async_spawn_task(cont_fn, cont_sm);
   }
 
-  __yo_uring_cqe_seen(&__yo_io_ring, cqe);
+  __yo_kring_consume(&__yo_io_ring, answer);
   
   // Release the io_uring event loop reference.
-  // This must be AFTER __yo_uring_cqe_seen and AFTER reading all future fields,
+  // This must be AFTER __yo_kring_consume and AFTER reading all future fields,
   // because decr_rc may free the future if user already dropped their ref.
   __yo_decr_rc((void*)future);
 }
@@ -2601,10 +3089,10 @@ static void __yo_io_arm_watches(void) {
   if (__yo_watch_epfd < 0) return;
   if (__yo_backend == __YO_BACKEND_URING) {
     if (__yo_watch_ring_armed) return;
-    struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-    if (!sqe) return;
-    __yo_uring_prep_poll_add(sqe, __yo_watch_epfd, POLLIN);
-    __yo_uring_sqe_set_data(sqe, __YO_IO_WATCH_UD);
+    __yo_kring_request_t* request = __yo_io_take_request();
+    if (!request) return;
+    __yo_kring_ask_poll(request, __yo_watch_epfd, POLLIN);
+    __yo_kring_set_owner(request, __YO_IO_WATCH_UD);
     __yo_sq_deferred_futures[(__yo_sq_deferred_head + __yo_sq_unsubmitted) % __YO_IO_RING_ENTRIES] = NULL;
     __yo_sq_unsubmitted++;
     __yo_watch_ring_armed = true;
@@ -2624,12 +3112,12 @@ static void __yo_io_arm_watches(void) {
 static void __yo_ring_arm_wait_timeout(int64_t timeout_ns) {
   uint64_t deadline = __yo_mono_ns() + (uint64_t)timeout_ns;
   if (__yo_ring_wait_armed_ns != 0 && __yo_ring_wait_armed_ns <= deadline) return;
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) return;
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) return;
   __yo_ring_wait_ts.tv_sec = timeout_ns / 1000000000;
   __yo_ring_wait_ts.tv_nsec = timeout_ns % 1000000000;
-  __yo_uring_prep_timeout(sqe, &__yo_ring_wait_ts);
-  __yo_uring_sqe_set_data(sqe, __YO_IO_TIMEOUT_UD);
+  __yo_kring_ask_timeout(request, &__yo_ring_wait_ts);
+  __yo_kring_set_owner(request, __YO_IO_TIMEOUT_UD);
   __yo_sq_deferred_futures[(__yo_sq_deferred_head + __yo_sq_unsubmitted) % __YO_IO_RING_ENTRIES] = NULL;
   __yo_sq_unsubmitted++;
   __yo_ring_wait_armed_ns = deadline;
@@ -2638,12 +3126,12 @@ static void __yo_ring_arm_wait_timeout(int64_t timeout_ns) {
 // Everything the loop learns without entering the kernel again: the CQEs
 // already in the ring, the due timers, and the watch handles' tick.
 static int __yo_ring_reap(void) {
-  struct __yo_uring_cqe* cqes[64];
+  __yo_kring_answer_t* answers[64];
   int count = 0;
   unsigned n;
-  while ((n = __yo_uring_peek_batch_cqe(&__yo_io_ring, cqes, 64)) > 0) {
+  while ((n = __yo_kring_look(&__yo_io_ring, answers, 64)) > 0) {
     for (unsigned i = 0; i < n; ++i) {
-      __yo_io_process_cqe(cqes[i]);
+      __yo_io_process_answer(answers[i]);
       count++;
     }
     if (n < 64) break;
@@ -2676,9 +3164,9 @@ static int __yo_io_poll(void) {
   if (!__yo_io_initialized) {
     return __yo_poll_and_fs_event_tick();
   }
-  // The ring runs with __YO_IORING_SETUP_DEFER_TASKRUN (see __yo_io_init): the
+  // The ring runs with __YO_KRING_SETUP_DEFER_TASKRUN (see __yo_io_init): the
   // kernel materialises completions only when this thread enters it with
-  // __YO_IORING_ENTER_GETEVENTS. A pure-userspace peek therefore never sees a
+  // __YO_KRING_ENTER_GETEVENTS. A pure-userspace peek therefore never sees a
   // socket complete while some task is always ready and the loop never
   // reaches __yo_io_wait — a poll-until-finished race spun forever on Linux
   // while macOS (kqueue always syscalls) was fine
@@ -2697,11 +3185,11 @@ static int __yo_io_poll(void) {
   if (__yo_sq_unsubmitted > 0) {
     int ret;
     do {
-      ret = __yo_uring_submit_and_wait(&__yo_io_ring, 0);
+      ret = __yo_kring_submit_and_await(&__yo_io_ring, 0);
     } while (ret == -EINTR);
     __yo_io_account_submitted(ret);
   } else if (__yo_io_kernel_work()) {
-    (void)__yo_uring_getevents(&__yo_io_ring);
+    (void)__yo_kring_run_deferred(&__yo_io_ring);
   }
   return __yo_ring_reap();
 }
@@ -2786,7 +3274,7 @@ static int __yo_io_wait(void) {
   if (timeout_ns == 0) {
     return __yo_io_poll();
   }
-  if (timeout_ns > 0 && !__yo_uring_has_ext_arg) {
+  if (timeout_ns > 0 && !__yo_kring_bounds_waits) {
     __yo_ring_arm_wait_timeout(timeout_ns);
     timeout_ns = -1;
   }
@@ -2799,7 +3287,7 @@ static int __yo_io_wait(void) {
   // rather than spin.
   int ret;
   do {
-    ret = __yo_uring_submit_and_wait_timeout(&__yo_io_ring, 1, timeout_ns);
+    ret = __yo_kring_submit_and_await_for(&__yo_io_ring, 1, timeout_ns);
   } while (ret == -EINTR);
   if (ret > 0) {
     __yo_io_account_submitted(ret);
@@ -2823,15 +3311,15 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
     __yo_io_op_complete(future, -__yo_backend_errno);
     return;
   }
-  if (offset == UINT64_MAX && !__yo_uring_has_rw_cur_pos) {
+  if (offset == UINT64_MAX && !__yo_kring_knows_file_position) {
     ssize_t r = __YO_SC(read(fd, buffer, size));
     __yo_io_op_complete(future, (r < 0) ? -errno : (int32_t)r);
     return;
   }
   
   // Submit to io_uring
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     // Queue full
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }  // Mark as completed
@@ -2839,8 +3327,8 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
     return;
   }
   
-  __yo_uring_prep_read(sqe, fd, buffer, (unsigned)size, (int64_t)offset);
-  __yo_uring_sqe_set_data(sqe, future);  // Store future pointer directly
+  __yo_kring_ask_read(request, fd, buffer, (unsigned)size, (int64_t)offset);
+  __yo_kring_set_owner(request, future);  // Store future pointer directly
   future->cancel_fn = __yo_ring_fd_future_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_track_fd(future, fd, 0);
@@ -2908,7 +3396,7 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
       return;
     }
   }
-  if (offset == UINT64_MAX && !__yo_uring_has_rw_cur_pos) {
+  if (offset == UINT64_MAX && !__yo_kring_knows_file_position) {
     // pwritev2 above already treats offset -1 as the file position; a ring
     // older than 5.6 does not, so the write is done inline.
     ssize_t w = __YO_SC(write(fd, buffer, size));
@@ -2917,8 +3405,8 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
   }
   
   // Submit to io_uring
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     // Queue full
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }  // Mark as completed
@@ -2926,8 +3414,8 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
     return;
   }
   
-  __yo_uring_prep_write(sqe, fd, buffer, (unsigned)size, (int64_t)offset);
-  __yo_uring_sqe_set_data(sqe, future);  // Store future pointer directly
+  __yo_kring_ask_write(request, fd, buffer, (unsigned)size, (int64_t)offset);
+  __yo_kring_set_owner(request, future);  // Store future pointer directly
   future->cancel_fn = __yo_ring_fd_future_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_track_fd(future, fd, 1);
@@ -2960,15 +3448,15 @@ static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const 
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_openat(sqe, dirfd, path, flags, (mode_t)mode);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_openat(request, dirfd, path, flags, (mode_t)mode);
+  __yo_kring_set_owner(request, future);
   __yo_io_ring_submit(future);
   
   ASYNC_DEBUG("[Io] Started async openat: dirfd=%d path=%s flags=0x%x mode=0%o (pending=%zu)\\n",
@@ -2990,15 +3478,15 @@ static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
   // End the ring operations still pending on fd first (their cancels queue
   // ahead of the close): the close alone would not — see __yo_ring_drop_fd.
   __yo_ring_drop_fd(fd);
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_close(sqe, fd);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_close(request, fd);
+  __yo_kring_set_owner(request, future);
   __yo_io_ring_submit(future);
   
   ASYNC_DEBUG("[Io] Started async close: fd=%d (pending=%zu)\\n", fd, __yo_pending_io_count);
@@ -3079,15 +3567,15 @@ static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_fsync(sqe, fd, 0);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_fsync(request, fd, 0);
+  __yo_kring_set_owner(request, future);
   __yo_io_ring_submit(future);
   
   ASYNC_DEBUG("[Io] Started async fsync: fd=%d (pending=%zu)\\n", fd, __yo_pending_io_count);
@@ -3105,15 +3593,15 @@ static void __yo_async_fdatasync_op(__yo_io_future_t* future, int32_t fd) {
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_fsync(sqe, fd, __YO_IORING_FSYNC_DATASYNC);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_fsync(request, fd, __YO_KRING_FSYNC_DATASYNC);
+  __yo_kring_set_owner(request, future);
   __yo_io_ring_submit(future);
   
   ASYNC_DEBUG("[Io] Started async fdatasync: fd=%d (pending=%zu)\\n", fd, __yo_pending_io_count);
@@ -3131,20 +3619,20 @@ static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_
     return;
   }
   // An op this kernel's ring lacks completes synchronously (the probe).
-  if (!__yo_uring_op_ok(__YO_IORING_OP_FTRUNCATE)) {
+  if (!__yo_kring_has_operation(&__yo_io_ring, __YO_KRING_OP_FTRUNCATE)) {
     __yo_inline_ftruncate_op(future, fd, length);
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
 
-  __yo_uring_prep_ftruncate(sqe, fd, length);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_ftruncate(request, fd, length);
+  __yo_kring_set_owner(request, future);
   __yo_io_ring_submit(future);
 
   ASYNC_DEBUG("[Io] Started async ftruncate: fd=%d length=%lld (pending=%zu)\\n",
@@ -3207,8 +3695,8 @@ static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void*
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
@@ -3220,8 +3708,8 @@ static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void*
   // SOCK_NONBLOCK does it in the op itself (IORING_OP_ACCEPT takes accept4
   // flags since 5.5) — it used to be an F_GETFL + F_SETFL pair per accepted
   // connection in the CQE path.
-  __yo_uring_prep_accept(sqe, sockfd, (struct sockaddr*)addr, (socklen_t*)addrlen, SOCK_NONBLOCK);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_accept(request, sockfd, (struct sockaddr*)addr, (socklen_t*)addrlen, SOCK_NONBLOCK);
+  __yo_kring_set_owner(request, future);
   // An aborted accept gets a prompt cancel instead of waiting out a
   // connection that may never arrive.
   future->cancel_fn = __yo_ring_fd_future_cancel;
@@ -3243,15 +3731,15 @@ static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, cons
     return;
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_connect(sqe, sockfd, (const struct sockaddr*)addr, (socklen_t)addrlen);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_connect(request, sockfd, (const struct sockaddr*)addr, (socklen_t)addrlen);
+  __yo_kring_set_owner(request, future);
   future->cancel_fn = __yo_ring_fd_future_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_track_fd(future, sockfd, 1);
@@ -3299,15 +3787,15 @@ static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const v
     }
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_send(sqe, sockfd, buf, len, flags);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_send(request, sockfd, buf, len, flags);
+  __yo_kring_set_owner(request, future);
   future->cancel_fn = __yo_ring_fd_future_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_track_fd(future, sockfd, 1);
@@ -3345,15 +3833,15 @@ static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* b
     __yo_ring_fd_set_flag(sockfd, __YO_RING_FD_RECV_PARKS);
   }
   
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
     return;
   }
   
-  __yo_uring_prep_recv(sqe, sockfd, buf, len, flags);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_recv(request, sockfd, buf, len, flags);
+  __yo_kring_set_owner(request, future);
   future->cancel_fn = __yo_ring_fd_future_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_track_fd(future, sockfd, 0);
@@ -3364,7 +3852,7 @@ static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* b
 // Async sendto - send data to specific address (UDP)
 //
 // "io_uring doesn't have direct sendto" (the old comment here) has been wrong
-// for years: __YO_IORING_OP_SENDMSG is the direct sendto and has been in the kernel
+// for years: __YO_KRING_OP_SENDMSG is the direct sendto and has been in the kernel
 // since 5.3 — well under this runtime's existing floor (its openat/close ops
 // need 5.6+). The datagram is attempted inline first — sockets are created
 // nonblocking, so a full send buffer reports EAGAIN instead of parking the
@@ -3422,8 +3910,8 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
     { if (future->state != -2) future->state = -1; }
     return;
   }
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     __yo_ring_dgram_give(dg);
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
@@ -3437,8 +3925,8 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
   dg->msg.msg_iovlen = 1;
   dg->msg.msg_name = &dg->dest;
   dg->msg.msg_namelen = addrlen;
-  __yo_uring_prep_sendmsg(sqe, sockfd, &dg->msg, (unsigned)flags);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_sendmsg(request, sockfd, &dg->msg, flags);
+  __yo_kring_set_owner(request, future);
   future->cancel_fn = __yo_ring_dgram_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_link_node(&dg->node, future, sockfd, 1);
@@ -3449,9 +3937,9 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
 // Async recvfrom - receive data with source address (UDP)
 //
 // Same shape as sendto: inline attempt first (EAGAIN on a quiet socket, never
-// a block), then __YO_IORING_OP_RECVMSG. The kernel writes the sender's address
+// a block), then __YO_KRING_OP_RECVMSG. The kernel writes the sender's address
 // into the CALLER's src_addr buffer and the address LENGTH into the record's
-// msghdr at completion time; __yo_io_process_cqe copies that length to the
+// msghdr at completion time; __yo_io_process_answer copies that length to the
 // caller's in/out addrlen. src_addr therefore has the same lifetime contract
 // as every other io_uring buffer: it must stay valid until the operation
 // completes.
@@ -3492,8 +3980,8 @@ static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, voi
     { if (future->state != -2) future->state = -1; }
     return;
   }
-  struct __yo_uring_sqe* sqe = __yo_io_get_sqe();
-  if (!sqe) {
+  __yo_kring_request_t* request = __yo_io_take_request();
+  if (!request) {
     __yo_ring_dgram_give(dg);
     future->result = -EAGAIN;
     { if (future->state != -2) future->state = -1; }
@@ -3507,8 +3995,8 @@ static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, voi
   dg->msg.msg_iovlen = 1;
   dg->msg.msg_name = src_addr;
   dg->msg.msg_namelen = (src_addr && addrlen) ? (socklen_t)*addrlen : 0;
-  __yo_uring_prep_recvmsg(sqe, sockfd, &dg->msg, (unsigned)flags);
-  __yo_uring_sqe_set_data(sqe, future);
+  __yo_kring_ask_recvmsg(request, sockfd, &dg->msg, flags);
+  __yo_kring_set_owner(request, future);
   future->cancel_fn = __yo_ring_dgram_cancel;
   __yo_io_ring_submit(future);
   __yo_ring_link_node(&dg->node, future, sockfd, 0);
