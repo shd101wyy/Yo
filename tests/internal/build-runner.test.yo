@@ -21,7 +21,7 @@ import("std/fmt");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { BuildRegistry, BuildArtifact, ArtifactKind, ResolvedDep } :: import("../../src/evaluator/builtins/build.yo");
-{ BUNDLED_CC, find_toolchain, toolchain_pin } :: import("../../src/toolchain.yo");
+{ BUNDLED_CC, bundled_is_default, find_toolchain, toolchain_pin } :: import("../../src/toolchain.yo");
 _mk_artifact :: (fn(kind : ArtifactKind, name : &String, root : &String) -> BuildArtifact)(
   BuildArtifact(
     kind : kind,
@@ -412,8 +412,10 @@ test("the build's default C compiler is probed, not the literal clang", {
   _sp3 := env.set_var("PATH", cur_path.as_str());
   _remove_tolerant(&scratch, io);
   _remove_tolerant(&empty, io);
-  assert(cc_only == `cc`, `a PATH with cc but no clang resolves cc, got "${cc_only}"`);
-  assert(clang_first == `clang`, `clang wins when present, got "${clang_first}"`);
+  // Where the bundled toolchain is the default, what is on PATH does not matter.
+  own := bundled_is_default();
+  assert(cc_only == if(own, String.from(BUNDLED_CC), `cc`), `a PATH with cc but no clang resolves cc, got "${cc_only}"`);
+  assert(clang_first == if(own, String.from(BUNDLED_CC), `clang`), `clang wins when present, got "${clang_first}"`);
   assert(explicit == `gcc`, `an explicit --cc wins without probing, got "${explicit}"`);
   match(
     no_cc,
