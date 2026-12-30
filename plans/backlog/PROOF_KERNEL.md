@@ -663,7 +663,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >   an obligation can fail on values that no run reaches (§11.5).
 > - The set's name is the first 8 digits of the sha256 of the proved rows' ids. An id has the position from the package's
 >   root, the kind, the instance's type and the sha256 of the obligation's text, so no absolute path and no clock is in it.
-> - There is no cache yet. What one may hold, and what a hit costs, is §11.7's.
+> - The cache holds the answers "not proved" alone (item 2 below). What one may hold, and what a hit costs, is §11.7's.
 > - N1 is `tests/internal/verifier-lean.test.yo`; N2 and N3 are `prove-yir*.test.yo`, where Z3 now judges the kernel's answer
 >   to each obligation too; N4 is `yo test --prove-checks`; N6 is `prove-yir-ops.test.yo`.
 > - **N5's second kernel is Lean's own.** `--proofs-to` writes the accepted theorems in Lean's export format and
@@ -683,9 +683,14 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      with the same budgets and no proof lost (2,514 instead of 2,513). The search now asks a premise again only when a
 >      decision above it changed, the simplex works on integers and visits the rows that have the variable, and an
 >      obligation is hashed from its bytes and not from a text. A smaller budget saves 4 % of it (a quarter for each check)
->      and loses two proofs, so it stays.
->   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
->      contracts of what it calls, the compiler's version and the target. What an entry holds is §11.7's.
+>      and loses two proofs, so it stays. A second run over the same files takes 663 G: item 2.
+>   2. **What was not proved is not asked again (2026-12-29).** A report keeps each obligation that it could not prove, by
+>      the sha256 of the whole obligation and which of the two tries it was, in an entry of the shared cache. The entry's name has the
+>      rest that an answer depends on: the compiler (its rules and the width of the target are in it or in the obligation),
+>      the slice, the limits of both tries, and the files of the run (`kept_failures` and `failures_name`,
+>      `src/verifier/prove.yo`). **A kept failure can only lose a proof, never make one**: a line that says "proved" is not
+>      believed, and a hit is charged the work of its answer (§11.7), so a warm run proves the same set. Proofs are
+>      searched for and checked again in each run; §11.7 allows to keep their terms as well, which is not built.
 >   3. **The memory of a large run.** Two parts of it are gone (2026-12-27). The validator of lowered bodies kept a set for
 >      every statement, which made `check ./src` jump past 12 GB before the first proof
 >      ([issue](../../issues/fixed/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)). And each obligation had its own

@@ -14,6 +14,8 @@
   FUNCTION_WORK,
   Proofs,
   ReportParts,
+  _failures_name,
+  kept_failures,
   no_proofs,
   prove_checks,
   proofs_lines,
@@ -25,6 +27,7 @@
   report_text,
   rows_text
 } :: import("../../src/verifier/prove.yo");
+{ Limits, default_limits } :: import("../../src/verifier/lean/search.yo");
 _row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
   CheckRow(
     at : at.to_string(),
@@ -143,12 +146,13 @@ test("a report in parts has the unchecked clauses in their places", {
 /// that of the first one's last. The clause of the trait is a check of both
 /// implementations, before the overflow check of either.
 _SPENDS :: "first :: (fn(a : u8, b : u8, c : u8, requires((a < u8(10)) && (b < u8(20)) && (c < u8(30)))) -> u8)(((a + b) + c) + a);\nsecond :: (fn(a : u8, requires(a < u8(9)), ensures(r > a)) -> (r : u8))(a + u8(1));\nTick :: trait(tick : (fn(self : &Self, by : u8, requires(by < u8(9)), ensures(r > by)) -> (r : u8)));\nimpl(u16, Tick(tick : (fn(self : &Self, by : u8) -> (r : u8))(by + u8(1))));\nimpl(i32, Tick(tick : (fn(self : &Self, by : u8) -> (r : u8))(by + u8(1))));\nexport(first, second);\n";
-test("a function whose checks have cost what it may use tries no more of them, and the next function starts anew", {
+/// The lowered bodies of the program `text`.
+_bodies_of :: (fn(text : &str, io : Io) -> Bodies)({
   std_path := resolve_std_path();
   yir_set_mode(YirMode.Off);
   assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
   path := `tests/spec/spends.yo`;
-  exprs := parse(&_SPENDS.to_string(), &path).ok().expect("the program parses");
+  exprs := parse(&text.to_string(), &path).ok().expect("the program parses");
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
   outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
@@ -157,6 +161,11 @@ test("a function whose checks have cost what it may use tries no more of them, a
   assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false), "the program evaluates");
   mut(bodies) := Bodies.new();
   for(yir_take_bodies(), body => bodies.add(body));
+  bodies
+});
+test("a function whose checks have cost what it may use tries no more of them, and the next function starts anew", {
+  std_path := resolve_std_path();
+  bodies := _bodies_of(_SPENDS, io);
   mut(which) := ArrayList(usize).new();
   for(bodies.all.indices(), b => which.push(b));
   mut(calls) := ArrayList(ArrayList(CheckRow)).new();
@@ -188,4 +197,86 @@ test("a function whose checks have cost what it may use tries no more of them, a
   // The same verdicts from a warm run give the same rows.
   warm := prove_checks(&bodies, &which, &std_path, false, &free.verdicts.join("\n"), &mut (_ => ()), io);
   assert(proved_set(&warm.rows) == proved_set(&free.rows), "a run that knows the verdicts proves the same set");
+});
+/// The rows and the verdicts of the program `text`, whose earlier verdicts are `known`.
+_proved_of :: (fn(text : &str, known : &String, io : Io) -> Proofs)({
+  bodies := _bodies_of(text, io);
+  mut(which) := ArrayList(usize).new();
+  for(bodies.all.indices(), b => which.push(b));
+  prove_checks(&bodies, &which, &resolve_std_path(), false, known, &mut (_ => ()), io)
+});
+_lines_with :: (fn(lines : &ArrayList(String), word : &str) -> usize)(lines.iter().filter({ word : word.to_string() }(l) => l.contains(word.as_str())).count());
+/// How many of the kept `lines` are of the obligation of the row `id`, which ends with its hash.
+_kept_for :: (fn(lines : &ArrayList(String), id : &String) -> usize)({
+  mut(n) := usize(0);
+  for(lines, line => {
+    cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
+    if(id.ends_with(cells(usize(1)).as_str()), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+test("a run asks again what was proved and not what was not, and its report is the same", {
+  // The first sum can overflow and the second cannot.
+  text := "open :: (fn(a : u8, b : u8) -> u8)(a + b);\nclosed :: (fn(a : u8, requires(a < u8(9))) -> u8)(a + u8(1));\nexport(open, closed);\n";
+  cold := _proved_of(text, &String.new(), io);
+  assert(_lines_with(&cold.verdicts, "\tproved\t") == usize(1), "one of the sums is proved");
+  assert((cold.failures.len() == (cold.asked - usize(1))) && (_lines_with(&cold.failures, "\truns\t") == cold.failures.len()), "every other answer is kept");
+  file := cold.failures.join("\n");
+  assert(kept_failures(&file) == file, "a kept file is read as it was written");
+  warm := _proved_of(text, &kept_failures(&file), io);
+  none := ArrayList(String).new();
+  assert((warm.asked == usize(1)) && warm.verdicts(usize(0)).contains("\tproved\t"), "the proof is made again");
+  assert(report_text(&warm, &none, true, &Option(String).None).ok() == report_text(&cold, &none, true, &Option(String).None).ok(), "the report is the same");
+  assert(warm.failures.join("\n") == file, "and so is what it keeps");
+  // With half of the entries the set is the same as well (PROOF_KERNEL §11.7).
+  half := _proved_of(text, &cold.failures.iter().skip(cold.failures.len() / usize(2)).map(l => l.clone()).collect(ArrayList(String)).join("\n"), io);
+  assert((proved_set(&half.rows) == proved_set(&cold.rows)) && (half.asked > warm.asked) && (half.asked < cold.asked), `${cold.asked}, ${half.asked} and ${warm.asked} asked`);
+  // What the next run is told of everything this one asked.
+  assert(kept_failures(&cold.verdicts.join("\n")) == file, "a line that says `proved` is not believed");
+  // The same function with other bounds has another obligation.
+  other := _proved_of("open :: (fn(a : u8, b : u8, requires((a < u8(9)) && (b < u8(9)))) -> u8)(a + b);\nexport(open);\n", &kept_failures(&file), io);
+  assert(_lines_with(&other.verdicts, "\tproved\t") == usize(1), "a failure does not stand for a changed function");
+  sum := cold.rows.iter().filter(row => (row.function == "open")).next().unwrap().id.clone();
+  assert((_kept_for(&cold.failures, &sum) == usize(1)) && (_kept_for(&other.failures, &sum) == usize(0)), "nor is it kept when no check of the run has it");
+  assert(kept_failures(&`VERDICT\t00\truns\t12\nCHECK\tx\truns\t1\ty`).is_empty(), "a line cut short, and one of another kind");
+});
+test("the name of the kept failures has all that an answer depends on beside its obligation", {
+  few := default_limits();
+  name := (fn(compiler : &str, slice : &str, first : Limits, full : Limits, files : &str) -> String)(_failures_name(&compiler.to_string(), slice, first, full, &files.to_string()));
+  base := name("c", "s", few, few, "f");
+  assert(base == name("c", "s", few, few, "f"), "the same parts give the same name");
+  assert(base != name("d", "s", few, few, "f"), "another compiler");
+  assert(base != name("c", "t", few, few, "f"), "another slice");
+  assert(base != name("c", "s", few, few, "g"), "other files");
+  mut(others) := ArrayList(Limits).new();
+  for(usize(0) .. usize(6), k => {
+    mut(l) := few;
+    cond(
+      (k == usize(0)) => {
+        l.cases = (l.cases + usize(1));
+      },
+      (k == usize(1)) => {
+        l.pivots = (l.pivots + usize(1));
+      },
+      (k == usize(2)) => {
+        l.visits = (l.visits + usize(1));
+      },
+      (k == usize(3)) => {
+        l.work = (l.work + usize(1));
+      },
+      (k == usize(4)) => {
+        l.steps = (l.steps + u64(1));
+      },
+      true => {
+        l.terms = (l.terms + usize(1));
+      }
+    );
+    others.push(l);
+  });
+  for(&others, l => {
+    assert(base != name("c", "s", l.*, few, "f"), "another limit of the first try");
+    assert(base != name("c", "s", few, l.*, "f"), "another limit of the second");
+  });
 });
