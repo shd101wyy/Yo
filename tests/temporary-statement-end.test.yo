@@ -1,0 +1,88 @@
+// A temporary lives to the end of its statement, or as long as something
+// borrows from it (`TEMPORARIES.statement-end`). Each drop appends its value's
+// digit to a log, so the log reads as the order of the drops.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
+{ yield_now } :: import("std/async/waker");
+
+_T :: struct(log : Rc(Cell(i64)), id : i64, text : String);
+impl(
+  _T,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.log.set((self.log.get() * i64(10)) + self.id);
+    })
+  )
+);
+_mk :: (fn(log : &Rc(Cell(i64)), id : i64) -> _T)(_T(log : Rc.clone(log), id : id, text : String.from("payload")));
+_new_log :: (fn() -> Rc(Cell(i64)))(Rc.new(Cell(i64).new(i64(0))));
+_one :: (fn(t : &_T) -> i64)(t.id);
+_E :: enum(Some(t : _T), None);
+
+test("a discarded temporary ends with its statement", {
+  log := _new_log();
+  _mk(&log, i64(1));
+  assert(log.get() == i64(1), "dropped before the next statement");
+  _mk(&log, i64(2));
+  assert(log.get() == i64(12), "and so is the next one");
+});
+test("a temporary a statement reads from ends with it", {
+  log := _new_log();
+  x := _mk(&log, i64(3)).id;
+  assert((log.get() == i64(3)) && (x == i64(3)), "after the binding");
+});
+test("several temporaries of a statement end in reverse order", {
+  log := _new_log();
+  s := (_mk(&log, i64(1)).id + _mk(&log, i64(2)).id);
+  assert((s == i64(3)) && (log.get() == i64(21)), "the later one first");
+  log.set(i64(0));
+  t := (_one(&_mk(&log, i64(4))) + _one(&_mk(&log, i64(5))));
+  assert((t == i64(9)) && (log.get() == i64(54)), "lent ones too");
+});
+test("a `match` that borrows from its subject holds it", {
+  log := _new_log();
+  match(
+    _E.Some(_mk(&log, i64(1))),
+    .Some(t) => assert((t.id == i64(1)) && (log.get() == i64(0)), "alive in the arm"),
+    .None => ()
+  );
+  assert(log.get() == i64(1), "dropped with the `match`");
+});
+test("a condition's temporary ends when the condition has been tested", {
+  log := _new_log();
+  if(_mk(&log, i64(1)).id == i64(1), {
+    assert(log.get() == i64(1), "before the branch");
+  });
+  log.set(i64(0));
+  mut(i) := i64(0);
+  while(i < _mk(&log, i64(2)).id, i = (i + i64(1)), {
+    assert(log.get() != i64(0), "before the body");
+  });
+  assert(log.get() == i64(222), "once per test of the condition");
+});
+_tail :: (fn(log : &Rc(Cell(i64))) -> i64)(_mk(log, i64(7)).id);
+test("a block's last expression ends its temporaries after the value", {
+  log := _new_log();
+  w := {
+    assert(log.get() == i64(0), "nothing yet");
+    _mk(&log, i64(6)).id
+  };
+  assert((w == i64(6)) && (log.get() == i64(6)), "a block");
+  log.set(i64(0));
+  assert((_tail(&log) == i64(7)) && (log.get() == i64(7)), "a body that is one expression");
+});
+_later :: (fn(log : Rc(Cell(i64)), io : Io) -> Impl(Future(i64)))(
+  io.async((io : Io) => {
+    _mk(&log, i64(1));
+    a := log.get();
+    io.await(yield_now(io));
+    b := _mk(&log, i64(2)).id;
+    ((a * i64(100)) + (log.get() * i64(10))) + b
+  })
+);
+test("a statement of an async block ends its temporaries too", {
+  log := _new_log();
+  assert(io.await(_later(Rc.clone(&log), io)) == i64(222), "1 then 12, and 2");
+});

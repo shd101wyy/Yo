@@ -332,6 +332,34 @@ impl(
 A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell`
 is E0951 at the definition: no call could bind it.
 
+### Temporaries
+
+A temporary is a value that no binding holds: what a call returns in the middle
+of an expression, or a value a statement makes and discards. **A temporary lives
+to the end of its statement, or as long as something borrows from it.**
+
+```yo
+refresh :: (fn(m : &Lock) -> unit)({
+  lock_it(m); // the guard is a temporary: the lock is released here
+  update(); // no longer under the lock
+});
+refresh_locked :: (fn(m : &Lock) -> unit)({
+  _guard := lock_it(m); // a binding holds the guard to the end of the block
+  update();
+});
+```
+
+- Several temporaries of one statement are dropped in the reverse order of their
+  creation.
+- What a `match` or a `for` borrows from its subject keeps the subject's
+  temporaries to the end of the `match` or the `for`. A subject that is only
+  copied from, and an `if`, `while` or `cond` condition, are dropped once they
+  have been read, a `while` condition's on each iteration.
+- A block's last expression is its last statement: its temporaries are dropped
+  once the block's value has been computed.
+- No borrow of a temporary outlives its statement (E0911): bind the temporary to
+  a local first.
+
 ## Functions and parameters
 
 ### Three parameter modes
