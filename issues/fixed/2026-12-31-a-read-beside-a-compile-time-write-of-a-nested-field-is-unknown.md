@@ -2,7 +2,7 @@
 
 **Severity:** S2 — A right program is refused, with an internal compiler error when the program runs it.
 
-**Status:** OPEN. Found 2026-12-31 with the released v0.2.97.
+**Status:** fixed in v0.2.98. Found 2026-12-31 with the released v0.2.97.
 
 **Program:**
 
@@ -22,4 +22,9 @@ comptime_print(f(i32(9)));
 
 **Expected:** 10. The write of a field, `q.n = k`, and of an element of a field, `q.xs(usize(0)) = k`, are right.
 
-**Cause:** not looked for. The write is in `src/evaluator/exprs/assignment.yo`.
+**Cause:** the write in `src/evaluator/exprs/assignment.yo` read two steps of the path: `q.p.y = k` stored `k` as `q.p`. `xs(i).y = k` had no path at all, and the write
+was dropped without a word.
+
+**Repair:** `write_compile_time_place` (`src/evaluator/values/compile-time-place.yo`) follows the whole path, from a variable or from an element.
+
+Tests: `tests/comptime-writes.test.yo`.
