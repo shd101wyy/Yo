@@ -2743,7 +2743,9 @@ impl(
             return(.Ok(Lowered.Done));
           });
           // A slot for the reference itself takes it, not what it refers to.
-          from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
+          // `b : &&T` in a slot for a `&T` is `b.*`, which is that reference.
+          is_it := match((place_type(&self.b.body, place), place_type(&self.b.body, dest)), (.Ok(held), .Ok(slot)) => (ref_depth(&held) == ref_depth(&slot)), _ => false);
+          from := if(self.wants_reference(node, dest) && !is_it, match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
           operand := try(self.read(from, node));
           stored := try(self._started_for(operand, dest, node));
           _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));

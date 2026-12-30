@@ -885,10 +885,11 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
   });
   (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.None));
   // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does, and
-  // `json.decode(T, s)` has none: `json` is a module.
+  // `json.decode(T, s)` has none: `json` is a module. Nor has a field that
+  // holds a function.
   has_receiver := match(
     _member_of(&callee),
-    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true), .None => true),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => (!_has_field(&step_base(&t_slot_pointee(&step_base(&info.ty()))), &member.label) && match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true)), .None => true),
     .None => false
   );
   (mut(found) : Option(AstExpr)) = Option(AstExpr).None;
