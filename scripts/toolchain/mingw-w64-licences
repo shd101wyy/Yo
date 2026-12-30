@@ -1,0 +1,44 @@
+mingw-w64 in the toolchain: what is taken out, what is added to the notices, and what a new version is checked for.
+Read on 2026-12-31 for mingw-w64 14.0.0, against the files that scripts/toolchain/build-mingw.sh builds and installs.
+Only mingw-w64-headers and mingw-w64-crt are built.
+
+Taken out of the archive (build-mingw.sh removes them)
+  lib/libgmon.a, lib/gcrt0.o, gcrt1.o, gcrt2.o
+      From mingw-w64-crt/profile, for `-pg` and gprof. gcrt0.c and profil.c are Cygwin's, under the GPL-2.0. The exception
+      (CYGWIN_LICENSE) is for programs under an open-source licence alone, and a program that Yo compiles may have any.
+      libgmon.a is built for x86_64 and not for arm64.
+  include/stdarg.h
+      GCC's, under the GPL. Its exception is for programs that GCC compiles. clang has one of its own.
+  include/dxcapi.h
+      Microsoft's, under the University of Illinois licence "See LICENSE.TXT": mingw-w64 does not carry that file. No other
+      header includes it.
+
+Not built and not there
+  winpthreads (mingw-w64-libraries). include/pthread_signal.h, pthread_time.h and pthread_unistd.h are mingw-w64's own dummies,
+  in the public domain. Yo's runtime and LLVM's libc++ use Windows' own threads.
+
+In NOTICES/ (scripts/toolchain/assemble.py)
+  mingw-w64.txt                 COPYING: the Zope Public License 2.1 of the project
+  mingw-w64-runtime.txt         COPYING.MinGW-w64-runtime.txt: the notices of the code in the libraries (getopt, gdtoa, Sun's and
+                                Moshier's math, musl's string functions), and that Wine's headers are LGPL-2.1-or-later
+  mingw-w64-disclaimer.txt      DISCLAIMER
+  mingw-w64-public-domain.txt   DISCLAIMER.PD
+  mingw-w64-third-party.txt     The BSD notice of stdio/strtok_r.c (University of California, Softweyr). It is in libmingwex.a, and
+                                mingw-w64-runtime.txt does not name it.
+  glibc-lgpl-2.1.txt            The text of the LGPL-2.1, for Wine's headers as well
+
+What a new version is checked for
+  1. build-mingw.sh stops when an installed header names the GNU General Public License.
+  2. Cygwin's licence and the GPL in the sources of the libraries:
+         grep -rliE 'general public|cygwin.license' mingw-w64-crt --include='*.[chS]'
+     In 14.0.0: gcrt0.c, profil.c and profil.h of profile/, all taken out.
+     crt/pseudo-reloc.c and misc/getopt.c have parts for Cygwin, which are not compiled here; the first is in the public domain.
+  3. The holders of copyright in the sources of the libraries, each of whom must be in mingw-w64-runtime.txt or in
+     MINGW_THIRD_PARTY of assemble.py:
+         grep -rhoiE 'copyright.{0,80}' mingw-w64-crt --include='*.[chS]' | sort | uniq -c
+     In 14.0.0: the project, Lucent, Rich Felker and others (musl), Sun, Moshier, Todd C. Miller, NetBSD, David M. Gay, and
+     Softweyr with the University of California. A file with no notice (286 of them) is under the project's COPYING.
+     Red Hat's are the files of point 2. testcases/ is not built.
+  4. The headers with a copyright line that name neither the public domain, nor the LGPL, nor a COPYING file.
+     In 14.0.0: the six of Khronos (GL/, KHR/), with their MIT licence inside, and dxcapi.h. alink.h, dwrite.h, qnetwork.h and
+     xapo.h have the word in names alone. 91 headers are Wine's, all LGPL-2.1-or-later.

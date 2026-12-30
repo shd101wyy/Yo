@@ -8,6 +8,8 @@
 # Writes <sysroot dir>/include, one set for both targets, and <sysroot dir>/<arch>-w64-mingw32/lib. clang looks for both
 # there with `--target=<arch>-w64-mingw32 --sysroot=<sysroot dir>`.
 #
+# What is taken out for its licence, and what a new version is checked for: scripts/toolchain/mingw-w64-licences.
+#
 # MAP, JOBS: as in build-sysroots.sh.
 set -eu
 SRC=$1
