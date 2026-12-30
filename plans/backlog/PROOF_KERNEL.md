@@ -677,8 +677,13 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      other. Over std's 2,889 distinct obligations (Linux, one machine, one run after the other) the proofs take 495 s
 >      instead of 885 s: the kernel 63 s instead of 374, the statements 4 s instead of 63, the search 342 instead of 356.
 >      No check is lost, and the 9 that had reached the kernel's step limit are proved.
->      What is left is the search, and 268 s of it go to the 959 obligations that end not proved. Next: a budget of steps
->      for each function, which stops early and counts the rest as not proved.
+>      What is left is the search, and 268 s of it go to the 959 obligations that end not proved. Each function has a
+>      budget of steps, and a check for which none is left counts as not proved.
+>      **2026-12-30:** `check ./std --report` takes 1,126 G instructions instead of 2,362 (Linux, the evaluation of std included),
+>      with the same budgets and no proof lost (2,514 instead of 2,513). The search now asks a premise again only when a
+>      decision above it changed, the simplex works on integers and visits the rows that have the variable, and an
+>      obligation is hashed from its bytes and not from a text. A smaller budget saves 4 % of it (a quarter for each check)
+>      and loses two proofs, so it stays.
 >   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
 >      contracts of what it calls, the compiler's version and the target. What an entry holds is §11.7's.
 >   3. **The memory of a large run.** Two parts of it are gone (2026-12-27). The validator of lowered bodies kept a set for
@@ -686,6 +691,12 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      ([issue](../../issues/fixed/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)). And each obligation had its own
 >      copy of every fact before it, so one function with 900 checks passed 20 GB
 >      ([issue](../../issues/fixed/2026-12-27-the-obligations-of-one-large-body-take-gigabytes.md)).
+
+> **Follow-up, not for v0.2.97: the linear forms of `Lia.lean` by the recursor.** With the search cheaper, the kernel is the larger
+> part of a proof over std: 60 to 90 ms for each. In 129 proofs it took 2.8 million steps and unfolded 420,000 definitions, more than
+> half of them in `Yo.Lia.Lin.*`, whose functions are written with `match` and so go through `casesOn`, `brecOn` and a
+> matcher for each constructor. Written with `Lin.rec` directly they need one step for each constructor. The theorems
+> about them must be proved again, the slice gets a new version, and every kept verdict is asked again once.
 
 > **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover). In the order of the work:
 >
@@ -709,9 +720,10 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 7. **The evidence.** Ten develop batteries one after the other in which no proved check fails (`proved-checks`, net N4), counted
 >    from the repair of the false "proved" of 2026-12-29 (KE's row above) and not from #2797, and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a
->    memory that CI has. The memory is there: it stayed at 8.6 GB. No run over all of `src` has come to its end yet: with a
->    budget of steps for each function, one was stopped after 5 h 22 min of CPU time (2026-12-28). A part at a time ends:
->    `src/kernel` takes 5 minutes, `src/yir` 4.
+>    memory that CI has. The memory is there: 9 GB. The first run over all of `src` that came to its end (2026-12-30) took 4 h 32 min of
+>    CPU time, for 32,542 checks in 16,692 functions (each instance counted), and proved 12,383. It had half of today's budget for a function, and a few files
+>    of `src/doc` were not in it. The search and the kernel take three quarters of the time, writing the obligations a seventh. The
+>    lowering of bodies (`src/evaluator/yir-build`) alone takes a fifth: large functions, whose obligations have tens of thousands of nodes.
 >
 > An `invariant` is one check at the head of its loop since #2790, and its row is `proved` only when each way in is. KE's row
 > above does not name it among what is erased. Proposed: it is erased too, under that rule. A result cache is not in the
