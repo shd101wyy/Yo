@@ -4,7 +4,8 @@
 //!
 //! A term is a graph with sharing, so each walk keeps what it computed for a
 //! node at an offset in a `Memo`; without it a small shared term would cost
-//! its size as a tree.
+//! its size as a tree. An instantiation begins to keep them after `_FREE_VISITS`
+//! nodes.
 { ArrayList } :: import("std/collections/array-list");
 { NONE, Memo } :: import("./tables.yo");
 {
@@ -23,17 +24,25 @@
   T_PROJ
 } :: import("./store.yo");
 { subst_level } :: import("./level.yo");
+/// An instantiation keeps what it computed only after this many nodes: most walks
+/// are shorter, and there the table costs more than it saves. The results of these
+/// first nodes are not in it. After them each is computed at most once more, and kept,
+/// so sharing cannot blow a walk up.
+_FREE_VISITS :: u32(64);
 /// The tables the walks reuse, so that a replacement allocates nothing.
 Scratch :: struct(
   inst : Memo,
   lift : Memo,
   abst : Memo,
-  lev : Memo
+  lev : Memo,
+  /// How many nodes the last instantiation visited. Up to `_FREE_VISITS`, `inst` is
+  /// empty.
+  visits : u32
 );
 impl(
   Scratch,
   new : (fn(ensures(r.inst.len() == usize(0))) -> (r : Self))(
-    Self(inst : Memo.new(), lift : Memo.new(), abst : Memo.new(), lev : Memo.new())
+    Self(inst : Memo.new(), lift : Memo.new(), abst : Memo.new(), lev : Memo.new(), visits : u32(0))
   )
 );
 /// Rebuilds the node `t` (which is `n`) over new children `a`, `b` and `c`.
@@ -117,9 +126,13 @@ _inst :: (
     });
     return(st.bvar(n.a - u32(hi - lo)));
   });
-  hit := sc.inst.get(t, off);
-  if(hit != NONE, {
-    return(hit);
+  sc.visits = (sc.visits + u32(1));
+  remember := (sc.visits > _FREE_VISITS);
+  if(remember, {
+    hit := sc.inst.get(t, off);
+    if(hit != NONE, {
+      return(hit);
+    });
   });
   out := cond(
     (n.kind == T_APP) => {
@@ -143,7 +156,7 @@ _inst :: (
       rebuild(st, t, n, a, b, n.c)
     }
   );
-  sc.inst.put(t, off, out);
+  if(remember, sc.inst.put(t, off, out));
   out
 });
 /// `t` under the binders whose arguments are `args(lo) .. args(hi - 1)`,
@@ -164,7 +177,8 @@ instantiate_range :: (
   if((st.term(t).lbr == u32(0)) || (lo == hi), {
     return(t);
   });
-  sc.inst.clear();
+  if(sc.visits > _FREE_VISITS, sc.inst.clear());
+  sc.visits = u32(0);
   _inst(st, sc, t, u32(0), args, lo, hi)
 });
 /// `instantiate_range` over all of `args`.
