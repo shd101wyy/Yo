@@ -2,7 +2,7 @@
 
 **Severity:** S2 (a binding declared without `mut` is mutated: decision 47's E0917 is skipped, no crash and no wrong C)
 
-**Status:** OPEN. Found 2026-11-15 by the flip lane while pinning `tests/cli-cases/fix-migrate-unsized-lends`. It reproduces on v0.2.77, where `Box(Dyn)` is still the legacy owning value, and on the flip branch alike.
+**Status:** FIXED in v0.2.98.
 
 ## What happens
 
@@ -44,3 +44,7 @@ E0917 at both writes, with the `mut(d)` help, as for any other `Box`.
 The mutability walk (`place_require_mut`, `src/evaluator/utils.yo`) does not see a `Dyn` payload place
 `d.*`, nor a `&mut self` vtable call through `d`, as a write of `d`'s binding. The fix needs a test
 row in `tests/dyn.test.yo` (both writes are E0917; `mut(d)` accepts them).
+
+## Fixed (v0.2.98)
+
+`place_require_mut` counted a place of type `Dyn(Tr)` as a handle, whose write is not the binding's. A `Dyn` behind a `Box` is owned by the box, so it is judged as any other payload (E0917, at the lend and at the `&mut self` call, in a field and in a by-value parameter too). A `&mut Dyn(Tr)` binding is written through and needs no `mut`. Tests: `tests/dyn.test.yo`.
