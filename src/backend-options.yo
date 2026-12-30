@@ -54,7 +54,7 @@ compiler_says :: (fn(output : &String, ensures(match(&r, .Some(says) => (!says.r
   );
   gcc_version_of(output).map(version => CompilerSays(name : `gcc ${version}`, reads_ir : false))
 });
-_ask :: (fn(cc : &String, io : Io) -> Option(CompilerSays))({
+_ask :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(says) => !says.name.is_empty(), .None => true))) -> (r : Option(CompilerSays)))({
   mut(probe) := Command.new(cc.as_str());
   match(
     cc_subcommand(cc),
@@ -66,7 +66,7 @@ _ask :: (fn(cc : &String, io : Io) -> Option(CompilerSays))({
   probe = probe.arg("--version");
   match(io.await(probe.output(io)), .Ok(out) => if(out.status.success(), compiler_says(&String.from_bytes(out.stdout.clone())), .None), .Err(_) => .None)
 });
-_no_ir_compiler :: (fn(found : &String) -> Result(String, AnyError))({
+_no_ir_compiler :: (fn(found : &String, ensures(r.is_err())) -> (r : Result(String, AnyError)))({
   bundled := if(toolchain_pin().is_some(), " or run `yo toolchain install` and pass `--cc bundled`,", "");
   .Err(
     dyn(
