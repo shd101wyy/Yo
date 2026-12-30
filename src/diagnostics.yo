@@ -10,7 +10,7 @@
 //! 0-based internally (the `Token` basis) and RUNE columns, not bytes; the
 //! `+1` is display-only, and the caret padding counts runes so the underline
 //! lands under the right character on lines with multibyte text before it.
-{ module_shown_path, module_text, line_of_row, row_in_text } :: import("./utils.yo");
+{ module_shown_path, module_text, line_of_row, row_in_text, is_std_module_key, module_fs_path } :: import("./utils.yo");
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
 { stdout, fflush } :: import("std/libc/stdio");
@@ -47,15 +47,31 @@ export(flush_stdout);
 /// diagnostics.
 emit_rendered_text :: (fn(text : &String) -> unit)({
   fmt := g_error_format.clone();
+  shown := with_std_directory(text);
   cond(
-    ((fmt == "json") || (fmt == "sarif")) => println(text),
+    ((fmt == "json") || (fmt == "sarif")) => println(&shown),
     true => {
       // When both streams go to one place, the error starts on a line of its own, after what
       // was printed before it.
       flush_stdout();
-      eprintln(text);
+      eprintln(&shown);
     }
   );
+});
+/// Rendered diagnostics with the path of each file of std in their anchors.
+/// The renderers write such a file by its module's name (`_display_path`),
+/// because evaluation keeps the text of errors it recovered from, and an image
+/// of evaluated std is used where std has another directory.
+with_std_directory :: (fn(text : &String, ensures(text.contains("std:/") || (r.len() == text.len()))) -> (r : String))({
+  if(!text.contains("std:/"), {
+    return(text.clone());
+  });
+  root := module_fs_path(&String.from("std:/"));
+  // A line of the short format starts with its path.
+  anchor := `--> ${root}`;
+  line_start := `\n${root}`;
+  out := text.replace("--> std:/", anchor.as_str()).replace("\nstd:/", line_start.as_str());
+  if(out.starts_with("std:/"), `${root}${out.substring(usize(5), out.len())}`, out)
 });
 (mut(g_stdout_is_data) : bool) = false;
 /// The command prints one JSON document on stdout (`yo check --report --format
@@ -371,7 +387,8 @@ E_TWO_FUTURES_ONE_SLOT :: "E0630";
 /// future's concrete type cannot be named. Store a `BoxFuture(T)`, or a
 /// `JoinHandle(T)` for a running task (ALLOCATION_FREE_ASYNC §2,
 /// rejection 3). A field typed `Impl(Iterator(...))` is the same error: a
-/// generator's type cannot be written either (GENERATORS G11).
+/// generator's type cannot be written either (GENERATORS G11), and so is a
+/// field of a struct, an enum or a union typed with any other `Impl(...)`.
 E_IMPL_FUTURE_FIELD :: "E0631";
 /// A `Dyn` whose method (or `Fn` call) returns `Impl(Future(...))`, or a
 /// function-pointer type with that result (a parameter, a binding, a field,
@@ -1036,8 +1053,9 @@ flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
 /// defaults to none so P1-era construction sites stay unchanged.
 /// A span path as a person reads it: a demand-loaded module's key is a
 /// `file://` URI, which the human and short renderers print as the plain path
-/// (the JSON and SARIF renderers keep the path as recorded).
-_display_path :: (fn(p : &String) -> String)(module_shown_path(p));
+/// (the JSON and SARIF renderers keep the path as recorded). A module of std
+/// stays its name until the text is printed (`with_std_directory`).
+_display_path :: (fn(p : &String) -> String)(if(is_std_module_key(p), p.clone(), module_shown_path(p)));
 Diagnostic :: struct(
   code : Option(String),
   severity : Severity,
@@ -1760,7 +1778,7 @@ render_diagnostics_for_mode :: (fn(diagnostics : &ArrayList(Diagnostic)) -> Stri
 export(Severity, Span, Diagnostic, Repair);
 export(render_diagnostics_human, render_diagnostics_short, render_diagnostics_json);
 export(render_diagnostics_sarif);
-export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, emit_chatter, keep_stdout_for_data);
+export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, with_std_directory, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
 export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
 export(forget_warnings, take_user_warnings, flush_user_warnings, rendered_user_warnings);

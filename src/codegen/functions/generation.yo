@@ -13,7 +13,8 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ read_file_sync } :: import("../../manifest.yo");
+{ read_file_sync, find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
+{ Path } :: import("std/path");
 { panic } :: import("std/assert");
 { Emitter } :: import("../../emitter.yo");
 { HashSet } :: import("std/collections/hash-set");
@@ -28,8 +29,9 @@
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
-{ is_temp_variable_name, debug_knob, site_text, trace_warm } :: import("../../utils.yo");
-{ is_target_posix, is_target_windows } :: import("../../target.yo");
+{ is_temp_variable_name, debug_knob, site_text, trace_warm, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
+{ is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
+{ PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, handle_word_label, entry_param_c_value } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
@@ -39,7 +41,7 @@
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { generate_implicit_return_statement } :: import("../exprs/return.yo");
 { generate_deferred_drop_expressions } :: import("../exprs/drop-dup.yo");
-{ _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
+{ _flush_stmt_temp_drops } :: import("../exprs/begin.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { eprintln } :: import("std/fmt");
 { generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
@@ -251,7 +253,7 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
                 context.base.get_expr_info(&arg),
                 .Some(aei) => {
                   nxt := args.get(i + usize(1)).cloned();
-                  _flush_stmt_lent_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
+                  _flush_stmt_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
                 },
                 .None => ()
               );
@@ -1236,7 +1238,12 @@ ModuleLevelVarEntry :: struct(
   is_thread_local : bool,
   /// The C type of the storage, kept so `generate_main_wrapper` can emit the
   /// accessor's return type without re-resolving the ExprInfo.
-  c_type_str : String
+  c_type_str : String,
+  /// The variable's name in Yo and its module, for the table of module
+  /// variables (`_emit_module_variable_table`).
+  yo_name : String,
+  module_path : String,
+  ty : TypeValue
 );
 derive(ModuleLevelVarEntry, Clone);
 /// Resolve the variable atom of a module-level init expr — for `x := v` the LHS
@@ -1396,7 +1403,10 @@ emit_module_level_variable_declarations :: (
                   rhs : rhs,
                   init_expr : init_expr,
                   is_thread_local : mg_is_tl,
-                  c_type_str : c_type_str
+                  c_type_str : c_type_str,
+                  yo_name : var_name,
+                  module_path : mg_decl_path.*.clone(),
+                  ty : vi.ty()
                 )
               );
             });
@@ -1407,6 +1417,100 @@ emit_module_level_variable_declarations :: (
     i = (i + usize(1));
   });
   result
+});
+/// The last two components of a module's path: enough to name a module of one
+/// program, and the same in every checkout.
+_last_two_components :: (fn(path : &String, ensures(path.ends_with(&r))) -> (r : String))({
+  (mut(i) : usize) = path.len();
+  (mut(slashes) : usize) = usize(0);
+  while(i > usize(0), i = (i - usize(1)), {
+    if(path.byte_at(i - usize(1)) == u8(47), {
+      slashes = (slashes + usize(1));
+      if(slashes == usize(2), {
+        break;
+      });
+    });
+  });
+  path.substring(i, path.len())
+});
+/// The variable of the compiler that codegen points at the table of all module
+/// variables of the program: rows of an address, a size in bytes and a
+/// NUL-terminated name, and a row of zeros at the end. The name is the last two
+/// components of the module's path, `:` and the variable, with `dependency/` in
+/// front for a module of another package. Thread-locals are left out. The image of std is written from it (`src/std-image.yo`). In a compiler
+/// that an older one built, which does not know the name, it stays `.None`.
+MODULE_VARIABLE_TABLE :: "g_module_variable_table";
+/// The variable of the compiler that codegen points at the padding of the types
+/// of those variables (`src/layout/padding.yo`), for the target: the rows' words,
+/// where each row starts, its name, and the row of each variable in the order of
+/// the table above.
+MODULE_PADDING_TABLE :: "g_module_padding_table";
+_TABLE_MODULE :: "src/std-image.yo";
+/// The manifest of the package that the module `path` is of. `.None` for std.
+_manifest_of_module :: (fn(path : &String, ensures(match(&r, .Some(m) => m.ends_with(MANIFEST_FILENAME), .None => true))) -> (r : Option(String)))(
+  if(is_std_module_key(path), .None, match(Path.new(canonical_module_file(path).as_str()).parent(), .Some(dir) => find_manifest(&dir.to_string()), .None => .None))
+);
+/// `values` as the elements of a C array of `long long`, some to a line.
+_c_words :: (fn(values : &ArrayList(i64), ensures(r.len() >= values.len())) -> (r : String))({
+  mut(out) := String.new();
+  for(values.indices(), i => {
+    out.push_str(values(i).to_string().as_str());
+    out.push_str(if((i % usize(16)) == usize(15), ",\n", ","));
+  });
+  out
+});
+/// A type's name as the text of a C string: a message shows it, nothing reads it.
+_c_name_text :: (fn(name : &String, ensures(r.len() <= name.len())) -> (r : String))({
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while((i < name.len()) && (i < usize(160)), i = (i + usize(1)), {
+    b := name.byte_at(i);
+    if((b >= u8(32)) && (b < u8(127)) && (b != u8(34)) && (b != u8(92)) && (b != u8(63)), out.push_str(name.substring(i, i + usize(1)).as_str()));
+  });
+  out
+});
+_emit_module_padding_table :: (fn(entry : &ModuleLevelVarEntry, roots : &ArrayList(TypeValue), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  mut(table) := PaddingTable.new(get_current_target());
+  mut(ids) := ArrayList(i64).with_capacity(roots.len());
+  for(roots, t => ids.push(i64(table.row_of(t))));
+  table.finish();
+  starts := table.starts.iter().map(s => i64(s.*)).collect(ArrayList(i64));
+  names := table.names.iter().map(n => `"${_c_name_text(n)}",`).collect(ArrayList(String));
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_words[] = {${_c_words(&table.words)}0};`);
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_starts[] = {${_c_words(&starts)}0};`);
+  context.base.emitter.emit_string_line(`  static const char* const __yo_padding_names[] = {${names.join("\n")}NULL};`);
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_roots[] = {${_c_words(&ids)}0};`);
+  context.base.emitter.emit_string_line(`  static const struct { const void* words; const void* starts; const void* names; const void* roots; size_t n_words; size_t n_rows; size_t n_roots; } __yo_padding_table = { __yo_padding_words, __yo_padding_starts, __yo_padding_names, __yo_padding_roots, ${table.words.len()}, ${starts.len()}, ${ids.len()} };`);
+  context.base.emitter.emit_string_line(`  ${entry.c_var_name} = (${entry.c_type_str})&__yo_padding_table;`);
+});
+_emit_module_variable_table :: (fn(module_vars : &ArrayList(ModuleLevelVarEntry), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  match(
+    module_vars.iter().position(v => ((v.yo_name == MODULE_VARIABLE_TABLE) && v.module_path.ends_with(_TABLE_MODULE))),
+    .None => (),
+    .Some(at) => {
+      context.base.emitter.emit_string_line(String.from("  static const struct { void* address; size_t size; const char* name; } __yo_module_variable_rows[] = {"));
+      own := _manifest_of_module(&module_vars(at).module_path);
+      mut(seen) := HashSet(String).new();
+      mut(roots) := ArrayList(TypeValue).new();
+      for(module_vars, v => {
+        if(!v.*.is_thread_local && seen.insert(v.*.c_var_name.clone()), {
+          roots.push(Rc.clone(v.*.ty));
+          package := _manifest_of_module(&v.*.module_path);
+          origin := if(package.is_some() && (package != own), "dependency/", "");
+          context.base.emitter.emit_string_line(`    { &${v.*.c_var_name}, sizeof(${v.*.c_var_name}), "${origin}${_last_two_components(&v.*.module_path)}:${v.*.yo_name}" },`);
+        });
+      });
+      context.base.emitter.emit_string_line(String.from("    { NULL, 0, NULL }"));
+      context.base.emitter.emit_string_line(String.from("  };"));
+      table := module_vars(at).clone();
+      context.base.emitter.emit_string_line(`  ${table.c_var_name} = (${table.c_type_str})__yo_module_variable_rows;`);
+      match(
+        module_vars.iter().position(v => ((v.yo_name == MODULE_PADDING_TABLE) && v.module_path.ends_with(_TABLE_MODULE))),
+        .Some(p) => _emit_module_padding_table(&module_vars(p), &roots, context),
+        .None => ()
+      );
+    }
+  );
 });
 /// What codegen recorded of the C function around a helper, put back by
 /// `_close_c_helper`.
@@ -1643,6 +1747,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
       );
       mvi = (mvi + usize(1));
     });
+    _emit_module_variable_table(module_vars, context);
     _close_c_helper(context, outer);
     context.base.emitter.emit_string_line(String.from("}"));
     context.pending_deferred_drops = saved_pending;

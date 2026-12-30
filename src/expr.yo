@@ -2984,10 +2984,20 @@ _strip_binder :: (fn(b : &AstExpr, with_thread_local : bool, reg : bool) -> Opti
   });
   Option(AstExpr).None
 });
+/// The field `n : n` of a field list, as the parser builds it from a bare `n`.
+_field_pun :: (fn(n : &AstExpr, ensures(ast_expr_is_fn_call_of(&r, BK_COLON, .None))) -> (r : AstExpr))({
+  colon := _synth_desugar_tok(TokenKind.Operator, BK_COLON, &ast_expr_token(n));
+  pair := ArrayList(AstExpr).with_capacity(usize(2));
+  pair.push(Rc.clone(n.*));
+  pair.push(Rc.clone(n.*));
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), Rc.clone(colon))), Rc.new(pair), true, colon))
+});
 /// A `:=` / `::` destructuring left side (`{ a, mut(b) }`, `{ x : mut(b) }`,
 /// `(a, mut(b))`, `.V(mut(b))`) with its field markers stripped. The record
 /// (`_`) and tuple forms and a variant callee; never a wrapper call
-/// (`given(x)`, `__yo_mut(y)`, a malformed `mut(...)`).
+/// (`given(x)`, `__yo_mut(y)`, a malformed `mut(...)`). A bare marked field of
+/// a record becomes the pair `b : b` that the parser makes of an unmarked one:
+/// a field without a label binds by its position.
 _strip_destructuring_fields :: (fn(lhs : &AstExpr, reg : bool) -> Option(AstExpr))(
   match(
     lhs,
@@ -2996,6 +3006,7 @@ _strip_destructuring_fields :: (fn(lhs : &AstExpr, reg : bool) -> Option(AstExpr
       if(!(ast_expr_is_fn_call(&callee.*) || ast_expr_is_atom_of(&callee.*, BK_ANON_STRUCT) || ast_expr_is_atom_of(&callee.*, BK_TUPLE)), {
         return(Option(AstExpr).None);
       });
+      by_name := ast_expr_is_atom_of(&callee.*, BK_ANON_STRUCT);
       out := ArrayList(AstExpr).new();
       (changed : bool) = false;
       (i : usize) = usize(0);
@@ -3005,7 +3016,7 @@ _strip_destructuring_fields :: (fn(lhs : &AstExpr, reg : bool) -> Option(AstExpr
           .Some(f) => {
             (nf : Option(AstExpr)) = match(
               _mut_marker_name(&f),
-              .Some(n) => Option(AstExpr).Some(n),
+              .Some(n) => Option(AstExpr).Some(if(by_name, _field_pun(&n), n)),
               .None => if(ast_expr_is_fn_call_of(&f, BK_COLON, Option(usize).Some(usize(2))), match(_mut_marker_name(&_bs_arg(&f, usize(1))), .Some(n) => Option(AstExpr).Some(_with_arg(&f, usize(1), &n)), .None => Option(AstExpr).None), Option(AstExpr).None)
             );
             match(

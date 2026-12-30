@@ -50,7 +50,7 @@ use after the temporary's release. Nothing is released at another time.
 
 Releasing such a temporary at the end of the statement instead, which would
 accept these programs, is part of
-`issues/2026-12-29-a-temporary-a-statement-does-not-lend-lives-to-the-end-of-the-block.md`.
+`issues/fixed/2026-12-29-a-temporary-a-statement-does-not-lend-lives-to-the-end-of-the-block.md`.
 
 ## Test
 

@@ -155,7 +155,11 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   });
   // The definition's prologue read its own type: the two must pass alike.
   params := c_params(&symbol.sig, false);
-  if(!_same_params(&params, &c_params(&f.sig, false)), {
+  // `recur` calls the instance it is in, so the two are one function. The body's
+  // type of an `&Impl(Fn)` parameter does not say that the instance has a plain
+  // function there.
+  is_recur := match(&body.key.function, .Some(id) => (id.* == instance), .None => false);
+  if(!is_recur && !_same_params(&params, &c_params(&f.sig, false)), {
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
