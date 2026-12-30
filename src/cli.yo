@@ -150,7 +150,7 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -164,8 +164,11 @@
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
-{ Body, BodyKind } :: import("./yir/body.yo");
-{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name } :: import("./verifier/prove.yo");
+{ Body, BodyKind, Phase, StmtId } :: import("./yir/body.yo");
+{ erase_checks } :: import("./yir/erase.yo");
+{ validate } :: import("./yir/validate.yo");
+{ erasable_checks } :: import("./verifier/erasable.yo");
+{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name, leave_out } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -1027,8 +1030,9 @@ _print_part :: (fn(text : &String) -> unit)(
 /// calls one.
 ///
 /// With `print` the rows go to stdout as they are there, among them those of the
-/// unchecked clauses.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+/// unchecked clauses. With `erase` codegen gets the bodies without the proved
+/// checks that may go (PROOF_KERNEL §11.5, step KE).
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
@@ -1058,7 +1062,7 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     bodies.add(body);
   });
   mut(parts) := ReportParts.new(&g_unchecked_clause_ids.clone());
-  proofs := prove_checks(
+  mut(proofs) := prove_checks(
     &bodies,
     &which,
     std_path,
@@ -1068,21 +1072,29 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     io
   );
   if(print, _print_part(&rows_text(&parts.waiting)));
+  gone := if(erase, erasable_checks(&bodies, &proofs.proved_at), ArrayList(ArrayList(StmtId)).new());
+  if(erase, leave_out(&mut proofs, &gone));
   mut(n) := usize(0);
   for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
-    back.push(Kept.Lowered(body : body, leaks : leaks(n)));
+    back.push(Kept.Lowered(body : if(erase && !gone(n).is_empty(), _without(&body, &gone(n)), body), leaks : leaks(n)));
     n = (n + usize(1));
   });
   yir_give_back(back);
   proofs
 });
+/// `body` without the checks `gone`, which the validator accepts again.
+_without :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.len() + gone.len()) <= body.stmts.len())) -> (r : Body))({
+  r := erase_checks(body, gone);
+  match(validate(&r, Phase.Built).get(usize(0)), .Some(fault) => panic(`${body.name} without its proved checks: ${fault.message}`), .None => ());
+  r
+});
 /// `_prove_kept_bodies`, which does not ask again what an earlier report over
 /// `files` could not prove (`kept_failures`). `YO_BUILD_NO_CACHE=1` asks everything.
-_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   compiler := if(_object_cache_off(), Option(String).None, compiler_content_id(io));
   name := match(&compiler, .Some(id) => failures_name(id, files), .None => String.new());
   known := if(name.is_empty(), String.new(), kept_failures(&kept_text(&name, io).unwrap_or(String.new())));
-  proofs := _prove_kept_bodies(std_path, every, record, &known, print, io);
+  proofs := _prove_kept_bodies(std_path, every, record, &known, print, erase, io);
   if(!name.is_empty(), {
     _kept := keep_text(&name, &proofs.failures.join("\n"), io);
   });
@@ -3971,7 +3983,7 @@ run_check :: (
   if(report, {
     opts := _ReportOptions(json : report_json, explain : explain);
     checked := `check --report\n${check_targets.join("\n")}`;
-    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), io);
+    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), false, io);
     match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
     try(_print_check_report(&proofs, &opts));
   }, try(_report_unchecked_clauses(&Option(String).None, &Option(Proofs).None, io)));
@@ -6531,6 +6543,9 @@ run_compile :: (
   // program has, tests and std included (net N4).
   (report : bool) = false;
   (report_every : bool) = false;
+  // `--proved-checks keep|erase`: whether a proved check that may go is left out
+  // of the program (PROOF_KERNEL §11.2, KE).
+  (erase : bool) = false;
   // `--known-verdicts <path>`: what earlier compiles of one `yo test
   // --prove-checks` were told, so that std's checks are not proved again in
   // each batch.
@@ -6678,6 +6693,17 @@ run_compile :: (
         report = true;
         report_every = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--proved-checks") => {
+        asked := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        if((asked != "keep") && (asked != "erase"), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks takes keep or erase, not '${asked}'`))));
+        });
+        erase = (asked == "erase");
+        if(erase && !yir_emits_all(), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
+        });
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--known-verdicts") => {
         known_verdicts = .Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
@@ -7377,7 +7403,7 @@ run_compile :: (
       );
     });
     mm_set_shared_expr_info_table(&shared_info_table);
-    if(report, _keep_bodies_to_prove());
+    if(report || erase, _keep_bodies_to_prove());
     // Before the first module is loaded: its key is made from the root.
     mm_set_project_root(&input_path);
     // Ensure the prelude env is cached (provides std types to the evaluator).
@@ -7557,16 +7583,16 @@ run_compile :: (
         }
       );
     });
-    print_rows := contracts_notice_to.is_none();
+    print_rows := (report && contracts_notice_to.is_none());
     proofs := cond(
-      !report => Option(Proofs).None,
+      (!report && !erase) => Option(Proofs).None,
       true => match(
         &known_verdicts,
         .Some(path) => {
           known := try(io.await(read_to_string(Path.new(path.as_str()), io)));
-          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, io))
+          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, erase, io))
         },
-        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, io))
+        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, erase, io))
       )
     );
     match(

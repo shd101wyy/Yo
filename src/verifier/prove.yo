@@ -417,7 +417,12 @@ Proofs :: struct(
   /// For each body of the run, the statements that are its proved checks. One
   /// that was proved through the body of a callee with a contract is not among
   /// them (§11.5's note), nor is any after the way to another process.
-  proved_at : ArrayList(ArrayList(StmtId))
+  proved_at : ArrayList(ArrayList(StmtId)),
+  /// The ids of the rows of `proved_at`, in the same places.
+  ids_at : ArrayList(ArrayList(String)),
+  /// The ids of the rows whose checks the build leaves out, `.None` when it was
+  /// not asked to (`leave_out`).
+  erased : Option(ArrayList(String))
 );
 derive(Proofs, Clone);
 /// The type of the instance `text` names (`BodyKey.instance` is an id of one
@@ -705,7 +710,11 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   names := _names_of(bodies, &order);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
   mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
-  for(&bodies.all, _ => proved_at.push(ArrayList(StmtId).new()));
+  mut(ids_at) := ArrayList(ArrayList(String)).new();
+  for(&bodies.all, _ => {
+    proved_at.push(ArrayList(StmtId).new());
+    ids_at.push(ArrayList(String).new());
+  });
   for(order.indices(), k => {
     found := body_obligations(bodies, order(k));
     judge.left = FUNCTION_WORK;
@@ -741,7 +750,10 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
         });
       });
       row := _row_of(&mut judge, &mut places, bodies, order(k), nth, &names(k), empty, &found, &ways);
-      if(_erasable_row(&row), proved_at(order(k)).push(found.checks(nth).stmt));
+      if(_erasable_row(&row), {
+        proved_at(order(k)).push(found.checks(nth).stmt);
+        ids_at(order(k)).push(row.id.clone());
+      });
       if(seen.insert(row.id.clone()), {
         if((row.status == CheckStatus.Runs) && row.why.contains("(limit: "), later.push(_Again(row : rows.len(), nth : nth, ways : ways)));
         rows.push(row);
@@ -753,7 +765,10 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
         break;
       });
       row := _row_of(&mut judge, &mut places, bodies, order(k), a.nth, &names(k), false, &found, &a.ways);
-      if(_erasable_row(&row), proved_at(order(k)).push(found.checks(a.nth).stmt));
+      if(_erasable_row(&row), {
+        proved_at(order(k)).push(found.checks(a.nth).stmt);
+        ids_at(order(k)).push(row.id.clone());
+      });
       rows(a.row) = row;
     });
     for(rows, row => held.push((_place_key(&row.at), row)));
@@ -769,7 +784,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       all.extend(ready);
     });
   });
-  Proofs(rows : all, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), failures : judge.failed.clone(), proved_at : proved_at)
+  Proofs(rows : all, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), failures : judge.failed.clone(), proved_at : proved_at, ids_at : ids_at, erased : .None)
 });
 _count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter({ status }(row) => (row.status == status)).count()
@@ -779,8 +794,27 @@ _count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= ro
 proved_set :: (fn(rows : &ArrayList(CheckRow), ensures(r.len() == usize(8))) -> (r : String))({
   mut(ids) := ArrayList(String).new();
   for(rows, row => if(row.status == CheckStatus.Proved, ids.push(row.id.clone())));
-  ids.sort();
-  sha256_hex(&ids.join("\n").into_bytes()).substring(usize(0), usize(8))
+  _set_name(ids)
+});
+_set_name :: (fn(ids : ArrayList(String), ensures(r.len() == usize(8))) -> (r : String))({
+  mut(sorted) := ids;
+  sorted.sort();
+  sha256_hex(&sorted.join("\n").into_bytes()).substring(usize(0), usize(8))
+});
+/// Notes in `p` that the build leaves out the checks `gone`, statements of each
+/// body as in `proved_at`. A body that was evaluated twice has its checks twice,
+/// and each is one row.
+leave_out :: (fn(p : &mut Proofs, gone : &ArrayList(ArrayList(StmtId)), requires(gone.len() == p.proved_at.len()), ensures(p.erased.is_some())) -> unit)({
+  mut(seen) := HashSet(String).new();
+  mut(ids) := ArrayList(String).new();
+  for(
+    gone.indices(),
+    n => for(p.proved_at(n).indices(), i => {
+      id := p.ids_at(n)(i).clone();
+      if(gone(n).contains(&p.proved_at(n)(i)) && seen.insert(id.clone()), ids.push(id));
+    })
+  );
+  p.erased = .Some(ids);
 });
 // ---------------------------------------------------------------------------
 // The report
@@ -817,7 +851,11 @@ proofs_summary :: (fn(p : &Proofs, unchecked : usize, ensures(r.starts_with("con
   mut(out) := `contracts: ${p.rows.len()} check(s): ${_count(&p.rows, CheckStatus.Proved)} proved (set ${proved_set(&p.rows)}), ${_count(&p.rows, CheckStatus.Runs)} not proved`;
   empty := _count(&p.rows, CheckStatus.Empty);
   if(empty > usize(0), out.push_str(`, ${empty} with nothing to prove`.as_str()));
-  out.push_str("; every check still runs");
+  match(
+    &p.erased,
+    .None => out.push_str("; every check still runs"),
+    .Some(ids) => out.push_str(`; erased ${ids.len()} proved checks (set ${_set_name(ids.clone())}), every other check still runs`.as_str())
+  );
   if(unchecked > usize(0), out.push_str(`; ${unchecked} clause(s) unchecked`.as_str()));
   if(!p.closed.is_empty(), out.push_str(`; nothing could be proved: ${p.closed}`.as_str()));
   out
@@ -1096,9 +1134,9 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), std
   .None
 });
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
-  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), failures : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new())
+  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), failures : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new(), ids_at : ArrayList(ArrayList(String)).new(), erased : .None)
 );
-export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, kept_failures, failures_name, proved_set);
+export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, kept_failures, failures_name, proved_set, leave_out);
 // Exported for tests/internal/prove-report.test.yo.
 export(_failures_name);
 export(proofs_summary, report_text, rows_text, ReportParts);
