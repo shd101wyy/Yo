@@ -47,7 +47,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
@@ -71,8 +71,9 @@
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed } :: import("../loans/rejections.yo");
-{ YoError } :: import("../../error.yo");
+{ borrow_facts_on, pass_decides, checker_decides_too, note_no_verdict, loan_errors_add, loan_errors_kept, loan_errors_past, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed } :: import("../loans/rejections.yo");
+{ ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
+{ YoError, error_message_text } :: import("../../error.yo");
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
@@ -80,7 +81,7 @@
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind, lower_definition } :: import("./bindings.yo");
-{ lower_control } :: import("./control.yo");
+{ lower_control, lower_beside } :: import("./control.yo");
 { lower_match } :: import("./match.yo");
 { lower_call, extern_ref } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
@@ -581,6 +582,9 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
       note_citation(lx, node);
       if(ast_expr_is_fn_call_of(node, BF_GLOBAL_ASM, Option(usize).None), {
         try(note_file_asm(lx, node));
+      });
+      if(ast_expr_is_fn_call_of(node, BF_COMPTIME_EXPECT_ERROR, Option(usize).None), {
+        match(argument_to_lower(ast_expr_id(node)), .Some(arg) => try(lower_beside(lx, &arg)), .None => ());
       });
       .Ok(lx.deliver_unit(node, want))
     },
@@ -1217,7 +1221,16 @@ _key_text :: (fn(root : &AstExpr, ensures(r.len() >= usize(2))) -> (r : String))
 /// `YO_YIR`, under `survey` and under `dump` the run goes on
 /// (`g_past_faults`). The line is printed when a knob is set: the output of a
 /// command, and the stream of `yo lsp`, hold nothing of the builder's.
-_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults)) -> unit)({
+///
+/// None of this for a body in the argument of a `comptime_expect_error`, which can
+/// be wrong in a way that is told only after the body has ended (`(fn(p : &mut P) ->
+/// &mut i32)(p.x)`): it is counted, and when no error comes the argument fails as one
+/// that nothing refused.
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults || propagate_def_time_errors())) -> unit)({
+  if(propagate_def_time_errors() && !g_keep && !g_emits, {
+    _count(String.from("a fault in an expected error"));
+    return(());
+  });
   line := `[yir] fault ${rule}: body ${_key_text(root)}: ${what} at ${at}`;
   if(!g_keep, {
     if(g_counts_asked, {
@@ -1258,7 +1271,7 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// arm rules out. A finding about a local whose type hides an `Impl(...)` that is not
 /// known yet is left out (`_hides_unknown`): the body is counted
 /// "skipped: unresolved Impl".
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults)) -> (found : Option(bool)))({
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults || propagate_def_time_errors())) -> (found : Option(bool)))({
   { violations, findings } := validate_and_report_v8(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
@@ -1452,7 +1465,8 @@ _is_swallowed_trial :: (fn(spec : &BodySpec, loans : &Option(String), ensures(!y
   match(loans, .Some(instance) => loan_body_is_swallowed(ast_expr_id(&spec.root), instance), .None => false)
 );
 /// The pass decides and has no verdict on the body rooted at `root`. The
-/// checker's first rejection of the body is then its error. A line on stderr
+/// checker's first rejection of the body is then its error; where the checker is
+/// off, the lack of a verdict is one (`note_no_verdict`). A line on stderr
 /// names the body when a knob asks for the counts (`g_counts_asked`).
 _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensures(g_counted > old(g_counted))) -> unit)({
   _count(String.from("pass: no verdict"));
@@ -1470,6 +1484,7 @@ _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensu
     .None => ()
   );
   match(loans, .Some(instance) => loan_body_settled(ast_expr_id(root), instance), .None => ());
+  if(pass_decides() && !checker_decides_too(), note_no_verdict(root, why));
 });
 /// The line of the survey for the local `l` that keeps `body` open.
 _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(body.locals.len() == old(body.locals.len()))) -> unit)(
@@ -1572,6 +1587,10 @@ _keep_checker_error :: (fn(root : &AstExpr, loans : &Option(String)) -> unit)(
     .None => ()
   )
 );
+/// What the pass asks about the body `spec`, whose literals ask for `literals`.
+_given :: (fn(spec : &BodySpec, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
+  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables))
+);
 /// The loans pass on the lowered body rooted at `root`, under
 /// `YO_BORROW_FACTS`: its errors are kept for the body when it decides, and
 /// else its half of the body's line is given (`_give_half`).
@@ -1579,7 +1598,7 @@ _judge_loans :: (fn(spec : &BodySpec, loans : &Option(String), body : &Body, lit
   if(!borrow_facts_on(), {
     return(.None);
   });
-  given := Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables));
+  given := _given(spec, literals);
   note_result(body, &given);
   if(pass_decides(), {
     decided := decide(body, &given);
@@ -1605,6 +1624,117 @@ _judge_loans :: (fn(spec : &BodySpec, loans : &Option(String), body : &Body, lit
   _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
   half.stores.clone()
 });
+/// The statement `stmt` of a module as a body of its own.
+_statement_spec :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(spec.kind == BodyKind.Init)) -> (spec : BodySpec))(
+  BodySpec(
+    root : Rc.clone(stmt.*),
+    kind : BodyKind.Init,
+    name : initializer_name(stmt),
+    instance : String.new(),
+    fn_ty : t_unit(),
+    captures_ty : .None,
+    borrowed_captures : ArrayList(u32).new(),
+    std_path : ctx.std_path.clone()
+  )
+);
+/// The texts of what the pass refuses in the body `spec` when the arguments of
+/// `calls` stand where the calls do (`argument_to_lower`). An argument inside of
+/// one of them that is not refused in its turn is such an error. `beside` are the
+/// other calls of the body, which are none of theirs.
+///
+/// Nothing is kept of this lowering, and it is not validated: the evaluator took
+/// back what the argument moves, so the drops after it are those of the body
+/// without it.
+_refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList(ExprId), beside : &ArrayList(ExprId), ensures((texts.is_empty() || yir_on()) && (loan_errors_kept() <= old(loan_errors_kept())))) -> (texts : ArrayList(String)))({
+  kept := loan_errors_kept();
+  keeps := g_keep;
+  g_keep = false;
+  open_arguments(&calls);
+  found := _build(spec, infos);
+  open_arguments(&ArrayList(ExprId).new());
+  inner := met_arguments();
+  match(
+    found,
+    .Ok(.Some(built)) => {
+      mut(literals) := ArrayList(LiteralStores).new();
+      for(&built.literals, literal => {
+        asked := _lower_and_count(literal, infos, &Option(String).None);
+        match(literal.made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
+      });
+      match(
+        decide(&built.body, &_given(spec, &literals)),
+        .Ok(decision) => loan_errors_add(decision.errors.clone()),
+        .Err(why) => _no_verdict(&spec.root, &Option(String).None, &why)
+      );
+    },
+    .Ok(.None) => _no_verdict(&spec.root, &Option(String).None, &String.from("open with the argument of a comptime_expect_error")),
+    .Err(stop) => _no_verdict(&spec.root, &Option(String).None, &match(stop, .Unlowered(head) => `unlowered with the argument of a comptime_expect_error: ${head}`, .Fault(rule, what, _) => `fault with the argument of a comptime_expect_error: ${rule}, ${what}`))
+  );
+  g_keep = keeps;
+  mut(texts) := ArrayList(String).new();
+  for(&loan_errors_past(kept), err => texts.push(error_message_text(&dyn(Box.new(err.clone())))));
+  // An argument inside of this one has its answer with it.
+  mut(known) := beside.*.clone();
+  known.extend_from_slice(inner.as_slice());
+  for(&inner, call => {
+    if(!calls.contains(call) && !beside.*.contains(call), {
+      mut(both) := calls.clone();
+      both.push(call.*);
+      match(
+        expected_error_at(call.*),
+        .Some(expected) => {
+          raised := if(texts.is_empty(), _refused_with(spec, infos, both, &known), ArrayList(String).new());
+          wrong := unexpected(&expected, &raised);
+          if(texts.is_empty(), {
+            match(wrong, .Some(err) => texts.push(error_message_text(&dyn(Box.new(err)))), .None => ());
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+  texts
+});
+/// The pass accepts the body `spec`. Each argument that waits at one of `calls`
+/// in it must be refused where it stands: what is wrong with the call is
+/// otherwise an error of the body.
+_judge_arguments :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : &ArrayList(ExprId), ensures(loan_errors_kept() >= old(loan_errors_kept()))) -> unit)(
+  for(calls, call => {
+    mut(one) := ArrayList(ExprId).new();
+    one.push(call.*);
+    match(
+      expected_error_at(call.*),
+      .Some(expected) => match(
+        unexpected(&expected, &_refused_with(spec, infos, one, calls)),
+        .Some(err) => {
+          mut(errors) := ArrayList(YoError).new();
+          errors.push(err);
+          loan_errors_add(errors);
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  })
+);
+/// The argument of the `comptime_expect_error` at `call` evaluated without an
+/// error. The pass answers when the body around it is judged, and its errors are
+/// that body's; an argument that stands in no body is judged at once. What is
+/// wrong with the call now is the result: where nothing judges, that nothing
+/// refused the argument. An answer that never comes is an error where the
+/// evaluation ends (`unanswered_error`).
+yir_expected_error :: (fn(call : ExprId, expected : ExpectedError, ctx : &EvalContext, ensures(err.is_some() || pass_decides())) -> (err : Option(YoError)))({
+  at_compile_time := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(&fb.func_type, .Some(t) => is_function_type_and_returns_comptime_value(t), .None => false), .None => false);
+  if(!yir_on() || !pass_decides() || (ctx.ctfe_depth > usize(0)) || at_compile_time, {
+    return(.Some(expected.otherwise.clone()));
+  });
+  if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
+    expect_error_at(call, expected);
+    return(.None);
+  });
+  spec := _statement_spec(&expected.arg, ctx);
+  unexpected(&expected, &_refused_with(&spec, &ctx.expr_info_table, ArrayList(ExprId).new(), &ArrayList(ExprId).new()))
+});
 /// Lower the body `spec` describes, validate it and count it; then, unless
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. Under `YO_BORROW_FACTS` the loans pass judges each (`report_body`),
@@ -1616,8 +1746,12 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
   (mut(asks) : Option(StoresAsked)) = .None;
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
+  kept := loan_errors_kept();
+  _none := met_arguments();
+  lowered := _build(spec, infos);
+  expected := met_arguments();
   match(
-    _build(spec, infos),
+    lowered,
     .Ok(found) => {
       built := match(
         found,
@@ -1719,6 +1853,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           });
         }
       );
+      if(!trial && !expected.is_empty() && (loan_errors_kept() == kept), _judge_arguments(spec, infos, &expected));
     },
     .Err(stop) => match(
       stop,
@@ -1764,17 +1899,7 @@ yir_module_statement :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(g_count
     module_statement_kind(stmt, &ctx.expr_info_table),
     .Nothing => (),
     .Init => {
-      spec := BodySpec(
-        root : Rc.clone(stmt.*),
-        kind : BodyKind.Init,
-        name : initializer_name(stmt),
-        instance : String.new(),
-        fn_ty : t_unit(),
-        captures_ty : .None,
-        borrowed_captures : ArrayList(u32).new(),
-        std_path : ctx.std_path.clone()
-      );
-      _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).None);
+      _asked := _lower_and_count(&_statement_spec(stmt, ctx), &ctx.expr_info_table, &Option(String).None);
     },
     .Lost => {
       _fault(&String.from("module-statement"), stmt, &lost_statement_text(), &token_position(&ast_expr_token(stmt)));
@@ -2022,4 +2147,4 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
 export(YirMode, CountRow, yir_on, yir_emits, yir_emit_c, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
-export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);
+export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

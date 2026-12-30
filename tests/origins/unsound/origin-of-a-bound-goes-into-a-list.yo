@@ -1,0 +1,19 @@
+// expect: E0911
+// The callee keeps what the member gives in a list of that origin.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
+{ ArrayList } :: import("std/collections/array-list");
+put :: (fn(generic(S : Type, q : Origin), s : &S, out : &mut ArrayList(&(str, q)), where(S <: Give(Option(&(str, q))))) -> unit)(match(s.give(), .Some(v) => out.push(v), .None => ()));
+main :: (fn() -> unit)({
+  mut(x) := String.from("a string long enough for the heap, quite long");
+  y := String.from("y, long enough to be on the heap");
+  k := K(Option(&str))(c : .Some(x.as_str()));
+  mut(out) := ArrayList(&str).new();
+  put(&k, &mut out);
+  x = String.from("another string that is long enough too");
+  println(out(usize(0)));
+});
+export(main);
