@@ -1,7 +1,7 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-2`) and pinned in `yo`. G-T passed on them. What is left
+Linux hosts are published (release `toolchain-22.1.8-3`) and pinned in `yo`. G-T passed on them. What is left
 of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
@@ -286,7 +286,7 @@ glibc's is a later addition with its own row.
 | musl | MIT | headers, start files, `libc.a` |
 | glibc | LGPL-2.1-or-later; start files with the linking exception | headers, start files, `libc_nonshared.a`; stubs hold no code |
 | Linux user headers | GPL-2.0 with the syscall note | headers |
-| mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
+| mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and so is a part of `bthdef.h`; no compiled file is (M, v14.0.0). `stdarg.h`, `dxcapi.h` and the objects for gprof are left out ([`mingw-w64-licences`](../../scripts/toolchain/mingw-w64-licences)) | headers, CRT, import libraries |
 | Apple's SDK, and Zig's darwin set made from it | Apple's agreement forbids giving it away | **nothing** (maintainer, 2026-12-30) |
 | libc++, libc++abi | Apache-2.0 with the LLVM exception | inside the macOS executable |
 | Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones, beside GPL-3.0's text |
@@ -328,7 +328,8 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
 | Sanitizer runtimes | 0.6 to 4.8 | M |
 | `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0. The symbolizer is in from S1: without it a sanitizer's stack trace has no function names or lines. `dsymutil` is S2's |
-| **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57; macOS and Windows add their targets' libraries |
+| **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57 |
+| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,152 files |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
 - **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0). `yo` decodes it
