@@ -155,17 +155,6 @@ The clause spells `"continue"` instead.
 **Once `SEED_VERSION` carries the fix (v0.2.92 or later):** name `BK_CONTINUE` there and drop the comment that cites
 this section.
 
-## Seed-gated follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked)
-
-**Generation A (parked, done in `v0291/cells-u0`):** `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock`
-`_value_ptr` and async `Mutex._value_ptr` spell `self._slot.*.get()` / `self._state.*._value.get()` /
-`self._value.*.get()` instead of `UnsafeCell(T).raw_get(addr_of(...))`, so a cell access evaluates no
-`UnsafeCell(` comptime call. It passes old-stage1 `check ./std` 207/207 and the 13 cell/sync/async test files.
-The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879` (seed `check ./std` 198/207).
-
-**Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
-`r == self._slot.*.get()`; `raw_get` stays in the prelude.
-
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
