@@ -412,10 +412,14 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
 - RSS grows across a long session; restart it when the machine gets tight.
 
-**`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
-earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
-were taken out in v0.2.96: a repaired error stayed, the stamp named half
-of the inputs, and the C differed from a clean build's. They come back behind a comparison with clean builds.
+**`yo build --watch`** runs each round in a process of its own (`_run_watch_round`, `src/cli.yo`), so nothing of an
+earlier round is left in one. The process is a copy (fork) of the watch, which has evaluated what the last round used of
+std (`_hold_std`) and nothing else; the round evaluates `build.yo` and gives each compile to a copy of itself
+(`src/build-copies.yo`). `YO_DEBUG_WATCH_PROCESSES=1` makes each round a new `yo build`, as on Windows. `--profile` prints
+`profile: watch round N <ms>`.
+A round must give the C, the messages and the input lists of a clean build: `scripts/bootstrap/rebuild_gate.py <yo>`
+compares them over the cases of `tests/rebuild/`, and with `--commits a..b` over commits of this repository. Run it when a
+change adds state to the evaluator that an evaluated module of std leaves behind for the next module.
 `tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
 after each.
 
@@ -791,6 +795,10 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   cross-emits use the seed-built stage 1, the route release.yml ships. PRs do not run it: a change to a
   platform runtime (`src/codegen/async/runtime-io-*.yo`, Windows or macOS std paths) dispatches it on
   its branch with `gh workflow run native.yml --ref <branch>` before merging.
+- **`backend-llvm.yml`** (by hand; in no gate) is the gate of the LLVM backend, `YO_BACKEND`, as one run: the suites on
+  every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
+  hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
+  `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
 - A release needs both workflows green on the exact tip (release.yml checks both).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The

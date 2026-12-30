@@ -969,7 +969,12 @@ Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它�
 ```bash
 yo kernel check Nat.ndjson
 yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+lean4export Init | yo kernel check -
 ```
+
+文件以流的方式逐行读取，其文本不会保留在内存中。文件名为 `-` 时从标准输入读取，因此可以在
+导出的同时进行检查。在一行中间结束的文件会被拒绝。在两行之间结束的文件是一个较短的导出，
+内核看不出缺少了内容：请在脚本中设置 `pipefail`，使导出器失败时也算作错误。
 
 退出码就是判定：
 
@@ -988,8 +993,11 @@ yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
 但其中的归纳类型缺少该理论所需的信息，因此含有归纳类型的文件不作判定。请用
 Lean v4.38 或更高版本重新导出。
 
-被接受的文件建立在它所声明的公理之上，报告会列出这些公理。使用 `--axioms` 时，
-任何其他公理都会被拒绝。`propext`、`Classical.choice` 和 `Quot.sound` 还必须与它们在
+被接受的文件建立在它的声明所使用的公理之上，报告会列出这些公理。使用 `--axioms` 时，
+在类型或值中使用了任何其他公理的声明会被拒绝，它之后的内容不再检查。文件声明了但没有
+声明使用的公理会在报告中单独占一行。没有声明建立在它之上，因此列表不会拒绝它：Lean 的
+整个 `Init` 的导出文件声明了 `sorryAx`（它代表缺失的证明），但没有任何地方使用它。这样的
+公理不是定理，无论它叫什么名字。`propext`、`Classical.choice` 和 `Quot.sound` 还必须与它们在
 Lean 中的陈述一致。对列表中的其他名字，列表只限定名字，不限定它陈述什么：报告会打印
 该名字，它陈述的内容需要你在文件中查看。
 

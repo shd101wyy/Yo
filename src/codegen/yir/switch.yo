@@ -11,7 +11,8 @@
 //! counted and is no error: it has no lowered form because it has no code. So
 //! is a function that the lowering never saw closed (the instance of a generic
 //! body's own trial, a literal in the argument of a `comptime_expect_error`)
-//! when no lowered body names it; these have a line of their own:
+//! when nothing that the program calls names it, by its lowered body or by the
+//! C the tree emitter wrote; these have a line of their own:
 //!
 //! ```text
 //! [emit] yir: no body names 3 functions without a lowered form
@@ -70,9 +71,10 @@
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
 { cast_to_handle } :: import("./calls.yo");
+{ Calls, all_called } :: import("./collect.yo");
 { Backend, backend_for, print_as_ir, FrameType, FrameFn, print_frame_fn, print_task_fn } :: import("../llvm/driver.yo");
 { panic_site_path, baked_site_text } :: import("../exprs/panic.yo");
-{ guard_path_text, get_type_string } :: import("../utils/index.yo");
+{ guard_path_text, get_type_string, take_lookups } :: import("../utils/index.yo");
 { get_current_target } :: import("../../target.yo");
 { gen_type_info } :: import("../../evaluator/shared/gen-types.yo");
 { ContextNames, closed_signature, returned_future } :: import("./context.yo");
@@ -170,18 +172,24 @@ _LeftBody :: struct(
   refused : Option(String),
   function : FuncId,
   /// The lowering has no closed body of the function (`_never_closed`).
-  never_closed : bool
+  never_closed : bool,
+  /// The functions that the C the tree emitter wrote for it names.
+  names : HashSet(FuncId)
 );
 (g_left : RefCell(ArrayList(_LeftBody))) = RefCell(ArrayList(_LeftBody)).new(ArrayList(_LeftBody).new());
 /// Whether `g_left` holds one, as a value that a contract reads.
 (mut(g_left_waits) : bool) = false;
+/// Whether the run prints LLVM IR.
+(mut(g_llvm_asked) : bool) = false;
 /// The left bodies with `never_closed`, until every body is written.
 (g_never_closed : RefCell(ArrayList(_LeftBody))) = RefCell(ArrayList(_LeftBody)).new(ArrayList(_LeftBody).new());
-/// The functions that a lowered body of the program names.
+/// The functions that the program is known to call: what a lowered body names,
+/// what the C of a body the tree emitter wrote names, and the roots.
 (g_named : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
 /// Whether `why` says that the lowering saw no closed body of the function:
 /// the trial of a generic body, an `Impl(...)` nothing resolved, or a literal
-/// that no walk reached. Then the program calls it only if a body names it.
+/// that no walk reached. Then the program calls it only if it is a root
+/// (`print_emit_report`) or a body that the program calls names it.
 _never_closed :: (fn(why : &Unprinted, ensures(!unseen || (why.why == Why.Unlowered))) -> (unseen : bool))(
   (why.why == Why.Unlowered) && ((why.detail == "not judged") || (why.detail == "skipped: abstract trial") || (why.detail == "skipped: unresolved Impl"))
 );
@@ -215,7 +223,7 @@ _leave :: (fn(by : &str, root : &AstExpr, func_id : &FuncId, c_name : &String, m
     Option(String).Some(`${if(by_llvm, "YO_BACKEND=llvm", "YO_EMIT_VIA=yir")}: the function ${c_name} is not printed ${if(by_llvm, "as LLVM IR", "from its lowered body")}: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`),
     Option(String).None
   );
-  left := _LeftBody(by_llvm : by_llvm, keys : _left_keys(missing), lines : lines, at : ast_expr_token(root), refused : refused, function : func_id.clone(), never_closed : _never_closed(&missing(usize(0))));
+  left := _LeftBody(by_llvm : by_llvm, keys : _left_keys(missing), lines : lines, at : ast_expr_token(root), refused : refused, function : func_id.clone(), never_closed : _never_closed(&missing(usize(0))), names : HashSet(FuncId).new());
   g_left.with_mut({ left }(l) => l.push(left));
   g_left_waits = true;
 });
@@ -228,25 +236,52 @@ _report_left :: (fn(left : &_LeftBody, ensures(left.keys.len() == old(left.keys.
   });
   match(&left.refused, .Some(message) => codegen_user_error(&left.at, message), .None => ());
 });
+/// Whether the run counts the functions a printer leaves.
+_asks_who_is_named :: (fn() -> bool)((g_via != EmitVia.Tree) || g_llvm_asked);
+/// Begin to note the functions that the C of the run's bodies names.
+begin_emit_report :: (fn(backend : Backend, ensures((backend == Backend.C) || g_llvm_asked)) -> unit)({
+  if(backend != Backend.C, {
+    g_llvm_asked = true;
+  });
+  _before := take_lookups(_asks_who_is_named());
+});
+/// Add `names` to `g_named`.
+_note_called :: (fn(names : &HashSet(FuncId), ensures(names.len() == old(names.len()))) -> unit)(
+  g_named.with_mut({ names }(named) => {
+    for(names, id => {
+      _new := named.insert(id.clone());
+    });
+  })
+);
 /// The C of the function the printers left is written, if they left one: count
 /// it unless it is `dead`, a function no call reaches.
 settle_left :: (fn(dead : bool, ensures(!g_left_waits)) -> unit)({
   g_left_waits = false;
   waiting := g_left.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
+  names := take_lookups(_asks_who_is_named());
   if(dead, {
     return(());
   });
+  (mut(called) : bool) = true;
   for(waiting, left => {
-    if(left.never_closed, g_never_closed.with_mut({ left }(late) => late.push(left)), _report_left(&left));
+    if(left.never_closed, {
+      called = false;
+      mut(late) := left;
+      late.names = names.clone();
+      g_never_closed.with_mut({ late }(list) => list.push(late));
+    }, _report_left(&left));
   });
+  if(called, _note_called(&names));
 });
 /// How many functions of each printer no body names.
 _Unnamed :: struct(yir : usize, llvm : usize);
 derive(_Unnamed, Copy, Clone);
-/// Every body is written: count those of `waiting` that a lowered body names,
-/// and return how many no body names.
+/// Every body is written: count those of `waiting` that the program calls, and
+/// return how many it does not.
 _settle_never_closed :: (fn(waiting : &ArrayList(_LeftBody), ensures((unnamed.yir + unnamed.llvm) <= waiting.len())) -> (unnamed : _Unnamed))({
-  named := g_named.with_mut(n => replace(n, HashSet(FuncId).new()));
+  mut(calls) := ArrayList(Calls).new();
+  for(waiting, left => calls.push(Calls(by : left.function.clone(), names : left.names.clone())));
+  named := all_called(g_named.with_mut(n => replace(n, HashSet(FuncId).new())), &calls);
   mut(unnamed) := _Unnamed(yir : usize(0), llvm : usize(0));
   for(waiting, left => {
     cond(
@@ -275,8 +310,11 @@ _print_report :: (fn(by : &str, report : &_Report, unnamed : usize, ensures(repo
   eprint(&text);
 });
 /// Print the counts of the run and begin new ones. Nothing for a printer that
-/// was not asked.
-print_emit_report :: (fn() -> unit)({
+/// was not asked. The program starts at `roots` and at what was named outside
+/// the functions: a vtable, a task, the initializer of a module variable.
+print_emit_report :: (fn(roots : &HashSet(FuncId)) -> unit)({
+  _note_called(roots);
+  _note_called(&take_lookups(false));
   waiting := g_never_closed.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
   unnamed := _settle_never_closed(&waiting);
   if(g_via != EmitVia.Tree, {
@@ -886,5 +924,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, types_in_bodies, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, begin_emit_report, settle_left, types_in_bodies, print_emit_report);
 export(lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task);
