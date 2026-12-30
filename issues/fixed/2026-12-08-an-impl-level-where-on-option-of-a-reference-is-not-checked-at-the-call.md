@@ -2,6 +2,8 @@
 
 **Severity:** S3 — the call is still rejected, but by an error raised inside the impl's body (E0901 for `.copied()`, "No method `clone`" for `.cloned()`) instead of an unmet bound at the user's call.
 
+**Status:** fixed 2026-12-30 (v0.2.98) with `issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`: the call is E0610, names the impl and the bound, and its help is the one below: `.cloned()` where the element has `Clone`, else the `derive`. The CLI case `check-handle-element-get-is-e0901` is `check-handle-element-get-names-cloned` now.
+
 Found 2026-12-08 by lane v86-p1p4 while sweeping STD_RUST_ALIGNMENT P-1 (the getters lend, and a copy out is spelled `xs.get(i).copied()` or `.cloned()`).
 
 ## Reproducer
