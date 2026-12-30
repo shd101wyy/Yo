@@ -14,7 +14,7 @@
 { replace } :: import("std/mem");
 { Token } :: import("../token.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ AggregateKind, Body, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, DropWhy, Local, LocalKind, Operand, OperandList, OwnKind, Packed, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
+{ fit, AggregateKind, Body, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, DropWhy, Local, LocalKind, Operand, OperandList, OwnKind, Packed, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
 // The names whose place in a list is the number written.
 _LOCALS :: [LocalKind.Param, LocalKind.Named, LocalKind.Temp, LocalKind.Hidden, LocalKind.Old, LocalKind.Captures, LocalKind.Result, LocalKind.Global, LocalKind.GlobalMut, LocalKind.Frame];
 _REGIONS :: [RegionKind.Body, RegionKind.Block, RegionKind.Arm, RegionKind.Loop];
@@ -124,6 +124,11 @@ impl(
       .None => self._byte(u8(0))
     )
   ),
+  /// A text and its length: a list of texts would be four times as large.
+  _text : (fn(self : &mut Self, text : &String, ensures(self.bytes.len() > (old(self.bytes.len()) + text.len()))) -> unit)({
+    self._num(text.len());
+    self.bytes.extend_from_slice(text.as_bytes());
+  }),
   /// A type, or that it is the one before.
   _type : (fn(self : &mut Self, ty : &TypeValue, ensures(self.types.len() > usize(0))) -> unit)({
     same := match(self.types.last(), .Some(before) => Rc.ptr_eq(before, ty), .None => false);
@@ -142,7 +147,7 @@ impl(
     self._token(&l.decl);
     self._num(usize(l.storage));
     self._num(usize(l.place));
-    match(&l.name, .Some(name) => self.texts.push(name.clone()), .None => ());
+    match(&l.name, .Some(name) => self._text(name), .None => ());
   }),
   _step : (fn(self : &mut Self, step : Step, ensures(self.bytes.len() > old(self.bytes.len()))) -> unit)(
     match(
@@ -175,7 +180,7 @@ impl(
     self._num(c.node);
     self._type(&c.ty);
     self._num((_opt(&c.value) * usize(2)) + if(c.text.is_empty(), usize(0), usize(1)));
-    if(!c.text.is_empty(), self.texts.push(c.text.clone()));
+    if(!c.text.is_empty(), self._text(&c.text));
   }),
   _assign : (fn(self : &mut Self, dest : PlaceId, rv : &Rvalue, ensures(!written || (self.bytes.len() > old(self.bytes.len())))) -> (written : bool))({
     (tag : u8) = match(
@@ -303,7 +308,7 @@ impl(
   )
 );
 /// Reads what `Packed`'s methods wrote, in the same order.
-_Reader :: struct(at : usize, types : usize, tokens : usize, texts : usize, stmts : usize, consts : usize);
+_Reader :: struct(at : usize, types : usize, tokens : usize, stmts : usize, consts : usize);
 impl(
   _Reader,
   _byte : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at == (old(self.at) + usize(1)))) -> (b : u8))({
@@ -351,9 +356,10 @@ impl(
     self.tokens = (self.tokens + usize(self._byte(p)));
     Rc.clone(p.tokens(self.tokens - usize(1)))
   }),
-  _text : (fn(self : &mut Self, p : &Packed, requires(self.texts < p.texts.len()), ensures(self.texts == (old(self.texts) + usize(1)))) -> (text : String))({
-    text := p.texts(self.texts).clone();
-    self.texts = (self.texts + usize(1));
+  _text : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > (old(self.at) + text.len()))) -> (text : String))({
+    n := self._num(p);
+    mut(text) := String.with_capacity(n);
+    for(usize(0) .. n, _ => text.push_byte(self._byte(p)));
     text
   }),
   _local : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (l : Local))({
@@ -486,7 +492,6 @@ pack :: (fn(body : &mut Body, requires(body.packed.is_none()), ensures(body.pack
     named : usize(0),
     types : ArrayList(TypeValue).new(),
     tokens : ArrayList(Token).new(),
-    texts : ArrayList(String).new(),
     stmts : ArrayList(Stmt).new(),
     consts : ArrayList(Const).new()
   );
@@ -518,37 +523,54 @@ pack :: (fn(body : &mut Body, requires(body.packed.is_none()), ensures(body.pack
   for(replace(&mut body.tokens, ArrayList(Token).new()), token => p._token(&token));
   p._num(body.stmts.len());
   for(replace(&mut body.stmts, ArrayList(Stmt).new()), s => p._stmt(s));
-  p.bytes.shrink_to_fit();
-  p.types.shrink_to_fit();
-  p.tokens.shrink_to_fit();
-  p.texts.shrink_to_fit();
-  p.stmts.shrink_to_fit();
-  p.consts.shrink_to_fit();
+  _bytes := fit(&mut p.bytes);
+  _types := fit(&mut p.types);
+  _tokens := fit(&mut p.tokens);
+  _stmts := fit(&mut p.stmts);
+  _consts := fit(&mut p.consts);
   body.packed = .Some(Box.new(p));
 });
 /// Put back what `pack` took out of `body`.
 unpack :: (fn(body : &mut Body, ensures(body.packed.is_none())) -> unit)({
   held := match(body.packed.take(), .Some(held) => held, .None => return(()));
   p := held.into_inner();
-  mut(r) := _Reader(at : usize(0), types : usize(0), tokens : usize(0), texts : usize(0), stmts : usize(0), consts : usize(0));
-  for(usize(0) .. r._num(&p), _ => body.locals.push(r._local(&p)));
-  for(usize(0) .. r._num(&p), _ => body.consts.push(r._const(&p)));
-  for(usize(0) .. r._num(&p), _ => {
+  mut(r) := _Reader(at : usize(0), types : usize(0), tokens : usize(0), stmts : usize(0), consts : usize(0));
+  locals := r._num(&p);
+  body.locals = ArrayList(Local).with_capacity(locals);
+  for(usize(0) .. locals, _ => body.locals.push(r._local(&p)));
+  consts := r._num(&p);
+  body.consts = ArrayList(Const).with_capacity(consts);
+  for(usize(0) .. consts, _ => body.consts.push(r._const(&p)));
+  places := r._num(&p);
+  body.places = ArrayList(Place).with_capacity(places);
+  for(usize(0) .. places, _ => {
     local := r._id(&p);
     first := r._id(&p);
     count := r._id(&p);
     body.places.push(Place(local : local, first_step : first, step_count : count));
   });
-  for(usize(0) .. r._num(&p), _ => body.steps.push(r._step(&p)));
-  for(usize(0) .. r._num(&p), _ => {
+  steps := r._num(&p);
+  body.steps = ArrayList(Step).with_capacity(steps);
+  for(usize(0) .. steps, _ => body.steps.push(r._step(&p)));
+  regions := r._num(&p);
+  body.regions = ArrayList(Region).with_capacity(regions);
+  for(usize(0) .. regions, _ => {
     kind := _REGIONS(r._num(&p));
     first := r._id(&p);
     end := r._id(&p);
     body.regions.push(Region(kind : kind, first : first, end : end, parent : _opt_back(r._num(&p))));
   });
-  for(usize(0) .. r._num(&p), _ => body.targets.push(r._id(&p)));
-  for(usize(0) .. r._num(&p), _ => body.operands.push(r._operand(&p)));
-  for(usize(0) .. r._num(&p), _ => body.tokens.push(r._token(&p)));
-  for(usize(0) .. r._num(&p), _ => body.stmts.push(r._stmt(&p)));
+  targets := r._num(&p);
+  body.targets = ArrayList(StmtId).with_capacity(targets);
+  for(usize(0) .. targets, _ => body.targets.push(r._id(&p)));
+  operands := r._num(&p);
+  body.operands = ArrayList(Operand).with_capacity(operands);
+  for(usize(0) .. operands, _ => body.operands.push(r._operand(&p)));
+  tokens := r._num(&p);
+  body.tokens = ArrayList(Token).with_capacity(tokens);
+  for(usize(0) .. tokens, _ => body.tokens.push(r._token(&p)));
+  stmts := r._num(&p);
+  body.stmts = ArrayList(Stmt).with_capacity(stmts);
+  for(usize(0) .. stmts, _ => body.stmts.push(r._stmt(&p)));
 });
 export(pack, unpack);
