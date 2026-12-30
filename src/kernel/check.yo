@@ -15,6 +15,7 @@
 { NONE, Memo } :: import("./tables.yo");
 {
   Store,
+  Mark,
   Term,
   ANONYMOUS,
   ZERO,
@@ -169,8 +170,33 @@ Checker :: struct(
   /// The limits of this checker: `MAX_STEPS` and `MAX_TERMS`, or less.
   max_steps : u64,
   max_terms : usize,
-  // What is known of the terms of this declaration.
+  /// Whether what is known of the terms outlives `start`. It is then the caller who
+  /// empties the tables, with `forget`: when terms are released, when a constant is
+  /// taken back out of the environment, and when a constant starts to reduce in
+  /// another way.
+  keep : bool,
+  /// How often `forget` was called.
+  forgets : usize,
+  /// How many variables of a type are open.
+  _open : Memo,
+  /// The variables that have been made, by their type and by how many others of
+  /// that type were open.
+  _vars : Memo,
+  /// Whether anything is known from before `start`.
+  _warm : bool,
+  /// The deepest that the declaration has nested.
+  _deepest : u32,
+  /// The steps, and the depths, of the declarations since the tables were empty.
+  _spent : u64,
+  _depths : u64,
+  /// What the store held when the tables were emptied.
+  _floor : usize,
+  // What is known of the terms.
+  /// The types of terms that are known to have one.
   _types : Memo,
+  /// The types of terms that were checked, by the universe parameters they were
+  /// checked under: `EMPTY` for a term that has none.
+  _checked : Memo,
   _core : Memo,
   _whnf : Memo,
   _equal : Memo,
@@ -204,7 +230,17 @@ impl(
       _steps : u64(0),
       max_steps : MAX_STEPS,
       max_terms : MAX_TERMS,
+      keep : false,
+      forgets : usize(0),
+      _open : Memo.new(),
+      _vars : Memo.new(),
+      _warm : false,
+      _deepest : u32(0),
+      _spent : u64(0),
+      _depths : u64(0),
+      _floor : usize(0),
       _types : Memo.new(),
+      _checked : Memo.new(),
       _core : Memo.new(),
       _whnf : Memo.new(),
       _equal : Memo.new(),
@@ -216,15 +252,57 @@ impl(
       _proof_major : Memo.new()
     )
   }),
-  /// Starts a declaration with the universe parameters `params`: nothing that
-  /// was found under other parameters, or in an environment that has since been
-  /// taken back, is kept.
+  /// Starts a declaration with the universe parameters `params`. Nothing that was
+  /// found before is kept, unless `keep` is set.
   start : (fn(self : &mut Self, params : u32, ensures((self._params == params) && (self._steps == u64(0)))) -> unit)({
+    if(self.keep, {
+      self._warm = (self._warm || (self._steps > u64(0)));
+      self._spent = (self._spent + self._steps);
+      self._depths = (self._depths + u64(self._deepest));
+    }, self._empty());
+    self._open.clear();
+    self._deepest = u32(0);
     self._params = params;
     self._eager = false;
     self._depth = u32(0);
     self._steps = u64(0);
+  }),
+  /// Releases the terms since `m`, and with them everything that is known.
+  forget : (fn(self : &mut Self, m : Mark, ensures(!self._warm && (self.known_facts() == usize(0)))) -> unit)({
+    self.forgets = (self.forgets + usize(1));
+    self.st.release(m);
+    self._empty();
+    self._steps = u64(0);
+    self._deepest = u32(0);
+    self._floor = self.st.size();
+  }),
+  /// How many entries the tables hold that `forget` empties.
+  known_facts : (fn(self : &Self, ensures(r >= self._checked.len())) -> (r : usize))(
+    self._vars.len() + self._types.len() + self._checked.len() + self._core.len() + self._whnf.len() + self._equal.len() + self._different.len() + self._unequal.len() + self._unit.len() + self._values.len() + self._rules.len() + self._proof_major.len()
+  ),
+  /// Whether something is known from an earlier declaration.
+  warm : (fn(self : &Self, ensures(r == (self._warm || (self._steps > u64(0))))) -> (r : bool))(self._warm || (self._steps > u64(0))),
+  /// Whether the "yes" that the declaration just got is also what empty tables give.
+  /// They could end in a limit where full ones do not. Everything that is known was
+  /// found since the tables were empty, so finding it again takes no more than all
+  /// declarations since then took together. Half of each limit is left over, because a
+  /// type that was checked is taken where only an inference was asked for.
+  settled : (fn(self : &Self, ensures(r || self._warm)) -> (r : bool))(
+    !self._warm || ((((self._spent + self._steps) * u64(2)) <= self.max_steps) && (((self._depths + u64(self._deepest)) * u64(2)) <= u64(MAX_DEPTH)) && (((self.st.size() - self._floor) * usize(2)) <= (self.max_terms - self._floor)))
+  ),
+  /// Whether the tables should be emptied before the next declaration: the terms since
+  /// then are more than `room`, or `settled` may soon say no.
+  full : (fn(self : &Self, room : usize, ensures(r || ((self.st.size() - self._floor) <= room))) -> (r : bool))(
+    ((self.st.size() - self._floor) > room) || (((self._spent + self._steps) * u64(4)) > self.max_steps) || (((self._depths + u64(self._deepest)) * u64(4)) > u64(MAX_DEPTH))
+  ),
+  /// Empties the tables.
+  _empty : (fn(self : &mut Self, ensures(!self._warm)) -> unit)({
+    self._warm = false;
+    self._spent = u64(0);
+    self._depths = u64(0);
+    self._vars.clear();
     self._types.clear();
+    self._checked.clear();
     self._core.clear();
     self._whnf.clear();
     self._equal.clear();
@@ -241,6 +319,7 @@ impl(
   _enter : (fn(self : &mut Self, ensures(r.is_err() || (self._depth <= MAX_DEPTH))) -> (r : Result(unit, KernelError)))({
     self._depth = (self._depth + u32(1));
     self._steps = (self._steps + u64(1));
+    self._deepest = self._deepest.max(self._depth);
     cond(
       (self._depth > MAX_DEPTH) => .Err(.TooDeep),
       (self._steps > self.max_steps) => .Err(.TooManySteps),
@@ -255,10 +334,55 @@ impl(
   _fresh : (fn(self : &mut Self, n : Term, ty : u32, ensures(self.st.term(r).kind == T_FVAR)) -> (r : u32))(
     self.st.fvar(n.d, n.info, ty, NONE)
   ),
+  /// The variable that stands for the binder `n`, whose domain is `ty`. It is the same
+  /// one each time that as many variables of this type are open, so what was found under
+  /// it holds again. Two that are open at the same time are different.
+  _variable : (fn(self : &mut Self, n : Term, ty : u32, ensures(self.st.term(r).kind == T_FVAR)) -> (r : u32))({
+    was := self._open.get(ty, u32(0));
+    others := if(was == NONE, u32(0), was);
+    self._open.put(ty, u32(0), others + u32(1));
+    hit := self._vars.get(ty, others);
+    if(hit != NONE, {
+      return(hit);
+    });
+    x := self._fresh(n, ty);
+    self._vars.put(ty, others, x);
+    x
+  }),
+  /// Closes the variables `xs` of `_variable`. No term with one of them may be in use
+  /// after this.
+  _close : (fn(self : &mut Self, xs : &ArrayList(u32), ensures(self._open.len() == old(self._open.len()))) -> unit)({
+    for(xs, x => {
+      ty := self.st.fvar_of(x.*).ty;
+      self._open.put(ty, u32(0), self._open.get(ty, u32(0)) - u32(1));
+    });
+  }),
   // ── Types ───────────────────────────────────────────────────────────────
   /// The type of `t`, with `t` checked: every application, `let` and universe
   /// in it obeys the rules.
   check : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))(self._infer(t, u32(0))),
+  /// Checks `t` and says whether its type is `ty`, which was checked under the same
+  /// universe parameters. A lambda of `t` with the very domain of a product of `ty` is
+  /// not checked again.
+  has_type : (fn(self : &mut Self, t : u32, ty : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    mut(fvs) := ArrayList(u32).new();
+    (mut(e) : u32) = t;
+    (mut(p) : u32) = ty;
+    while((self.st.term(e).kind == T_LAM) && (self.st.term(p).kind == T_PI) && (self.st.term(e).a == self.st.term(p).a), {
+      n := self.st.term(p);
+      d := instantiate(&mut self.st, &mut self.sc, n.a, &fvs);
+      x := self._variable(n, d);
+      fvs.push(x);
+      e = self.st.term(e).b;
+      p = n.b;
+    });
+    e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
+    p = instantiate(&mut self.st, &mut self.sc, p, &fvs);
+    found := try(self.check(e));
+    same := try(self.def_eq(found, p));
+    self._close(&fvs);
+    .Ok(same)
+  }),
   /// The type of `t`, which is known to have one.
   infer : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))(self._infer(t, u32(1))),
   /// `only` is 1 to find the type without checking `t`, else 0.
@@ -268,14 +392,16 @@ impl(
     if(n.lbr != u32(0), {
       return(.Err(.LooseBoundVariable));
     });
-    hit := self._types.get(t, only);
-    if(hit != NONE, {
-      return(.Ok(hit));
+    // "Checked" says that no universe parameter in it is undeclared, too.
+    under := if(n.has_param, self._params, EMPTY);
+    checked := self._checked.get(t, under);
+    if(checked != NONE, {
+      return(.Ok(checked));
     });
     if(only == u32(1), {
-      checked := self._types.get(t, u32(0));
-      if(checked != NONE, {
-        return(.Ok(checked));
+      hit := self._types.get(t, u32(0));
+      if(hit != NONE, {
+        return(.Ok(hit));
       });
     });
     try(self._enter());
@@ -288,7 +414,7 @@ impl(
         self.st.sort(l)
       },
       (k == T_CONST) => try(self._infer_const(n, only)),
-      (k == T_APP) => try(self._infer_app(t, n, only)),
+      (k == T_APP) => try(self._infer_app(t, only)),
       (k == T_LAM) => try(self._infer_lam(t, only)),
       (k == T_PI) => try(self._infer_pi(t, only)),
       (k == T_LET) => try(self._infer_let(t, only)),
@@ -296,7 +422,7 @@ impl(
       true => try(self._infer_literal(t, only))
     );
     self._leave();
-    self._types.put(t, only, ty);
+    if(only == u32(1), self._types.put(t, u32(0), ty), self._checked.put(t, under, ty));
     .Ok(ty)
   }),
   _check_level : (fn(self : &Self, l : u32, ensures(r.is_ok() || (l != ZERO))) -> (r : Result(unit, KernelError)))(
@@ -321,31 +447,11 @@ impl(
     });
     .Ok(subst_levels(&mut self.st, &mut self.sc, c.ty, c.params, n.b))
   }),
-  _infer_app : (fn(self : &mut Self, t : u32, n : Term, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_APP))) -> (r : Result(u32, KernelError)))({
-    if(only == u32(1), {
-      return(self._result_of(t));
-    });
-    f0 := try(self._infer(n.a, u32(0)));
-    f := try(self._as_pi(f0));
-    a := try(self._infer(n.b, u32(0)));
-    p := self.st.term(f);
-    was := self._eager;
-    h := self.st.term(head(&self.st, n.b));
-    if((h.kind == T_CONST) && (h.a == self.known.eager) && (arg_count(&self.st, n.b) == usize(2)), {
-      self._eager = true;
-    });
-    same := try(self.def_eq(a, p.a));
-    self._eager = was;
-    if(!same, {
-      return(.Err(.AppTypeMismatch));
-    });
-    .Ok(instantiate1(&mut self.st, &mut self.sc, p.b, n.b))
-  }),
-  /// The type of the application `t`, whose arguments are known to fit.
-  _result_of : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).kind == T_APP))) -> (r : Result(u32, KernelError)))({
+  /// The type of the application `t`. When `only` is 1 its arguments are known to fit.
+  _infer_app : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_APP))) -> (r : Result(u32, KernelError)))({
     mut(args) := ArrayList(u32).new();
     f := spine(&self.st, t, &mut args);
-    (mut(ty) : u32) = try(self._infer(f, u32(1)));
+    (mut(ty) : u32) = try(self._infer(f, only));
     // `ty` waits for the arguments `args(from) .. args(i - 1)`.
     (mut(from) : usize) = usize(0);
     (mut(i) : usize) = usize(0);
@@ -355,9 +461,26 @@ impl(
         ty = try(self._as_pi(ty));
         from = i;
       });
-      ty = self.st.term(ty).b;
+      p := self.st.term(ty);
+      if(only == u32(0), {
+        domain := instantiate_range(&mut self.st, &mut self.sc, p.a, &args, from, i);
+        try(self._fits(args(i), domain));
+      });
+      ty = p.b;
     });
     .Ok(instantiate_range(&mut self.st, &mut self.sc, ty, &args, from, args.len()))
+  }),
+  /// Checks the argument `x` of a function with the domain `ty`.
+  _fits : (fn(self : &mut Self, x : u32, ty : u32, ensures(r.is_err() || (self.st.term(x).lbr == u32(0)))) -> (r : Result(unit, KernelError)))({
+    a := try(self._infer(x, u32(0)));
+    was := self._eager;
+    h := self.st.term(head(&self.st, x));
+    if((h.kind == T_CONST) && (h.a == self.known.eager) && (arg_count(&self.st, x) == usize(2)), {
+      self._eager = true;
+    });
+    same := try(self.def_eq(a, ty));
+    self._eager = was;
+    if(same, .Ok(()), .Err(.AppTypeMismatch))
   }),
   _infer_lam : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_LAM))) -> (r : Result(u32, KernelError)))({
     mut(fvs) := ArrayList(u32).new();
@@ -368,14 +491,16 @@ impl(
       if(only == u32(0), {
         try(self._universe(d, u32(0)));
       });
-      x := self._fresh(n, d);
+      x := self._variable(n, d);
       fvs.push(x);
       e = n.b;
     });
     e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
     r0 := try(self._infer(e, only));
     b := self._light_beta(r0);
-    .Ok(bind(&mut self.st, &mut self.sc, T_PI, &fvs, b, false))
+    out := bind(&mut self.st, &mut self.sc, T_PI, &fvs, b, false);
+    self._close(&fvs);
+    .Ok(out)
   }),
   _infer_pi : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_PI))) -> (r : Result(u32, KernelError)))({
     mut(fvs) := ArrayList(u32).new();
@@ -386,12 +511,13 @@ impl(
       d := instantiate(&mut self.st, &mut self.sc, n.a, &fvs);
       u := try(self._universe(d, only));
       us.push(u);
-      x := self._fresh(n, d);
+      x := self._variable(n, d);
       fvs.push(x);
       e = n.b;
     });
     e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
     (mut(l) : u32) = try(self._universe(e, only));
+    self._close(&fvs);
     (mut(i) : usize) = us.len();
     while(i > usize(0), {
       i = (i - usize(1));
@@ -1189,6 +1315,8 @@ impl(
   /// new variable.
   _binders : (fn(self : &mut Self, t0 : u32, s0 : u32, ensures(r.is_err() || (self.st.term(t0).kind == self.st.term(s0).kind))) -> (r : Result(bool, KernelError)))({
     mut(xs) := ArrayList(u32).new();
+    // Those of `xs` that are variables.
+    mut(fvs) := ArrayList(u32).new();
     kind := self.st.term(t0).kind;
     (mut(t) : u32) = t0;
     (mut(s) : u32) = s0;
@@ -1200,6 +1328,7 @@ impl(
         d = instantiate(&mut self.st, &mut self.sc, b.a, &xs);
         da := instantiate(&mut self.st, &mut self.sc, a.a, &xs);
         if(!try(self.def_eq(da, d)), {
+          self._close(&fvs);
           return(.Ok(false));
         });
       });
@@ -1207,8 +1336,9 @@ impl(
         if(d == NONE, {
           d = instantiate(&mut self.st, &mut self.sc, b.a, &xs);
         });
-        x := self._fresh(b, d);
+        x := self._variable(b, d);
         xs.push(x);
+        fvs.push(x);
       }, {
         // No body refers to it, so the variable is never looked at.
         x := self.st.constant(ANONYMOUS, EMPTY);
@@ -1219,7 +1349,9 @@ impl(
     });
     t = instantiate(&mut self.st, &mut self.sc, t, &xs);
     s = instantiate(&mut self.st, &mut self.sc, s, &xs);
-    self.def_eq(t, s)
+    same := try(self.def_eq(t, s));
+    self._close(&fvs);
+    .Ok(same)
   }),
   _levels_equal : (fn(self : &mut Self, a : u32, b : u32, ensures(match(&r, .Ok(x_out) => (x_out.* || (a != b)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
     if(a == b, {
