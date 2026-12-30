@@ -4592,10 +4592,11 @@ _walk_some_types :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || (r.len() <
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
   acc
 });
-/// What was found of one type object: its `get_all_some_types` and its
-/// `type_mentions_some_type`, each once it was asked for.
-_SomeTypes :: struct(all : Option(ArrayList(TypeValue)), mentions : Option(bool));
-/// The type objects `kept_some_types` and `kept_mentions_some_type` were asked
+/// What was found of one type object: its `get_all_some_types`, its
+/// `get_free_some_types` and its `type_mentions_some_type`, each once it was
+/// asked for.
+_SomeTypes :: struct(all : Option(ArrayList(TypeValue)), free : Option(ArrayList(TypeValue)), mentions : Option(bool));
+/// The type objects `kept_some_types` and its two sisters were asked
 /// about, sorted by address (`type_identity_slot`), and what is known of each.
 (g_some_types_read : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_some_types_known : RefCell(ArrayList(_SomeTypes))) = RefCell(ArrayList(_SomeTypes)).new(ArrayList(_SomeTypes).new());
@@ -4611,7 +4612,7 @@ _some_types_row :: (fn(ty : &TypeValue, ensures(row < _SOME_TYPES_KEPT)) -> (row
   slot := g_some_types_read.with({ ty : &ty.* }(read) => type_identity_slot(read, ty));
   if(!g_some_types_read.with({ ty : &ty.*, &slot }(read) => type_identity_slot_holds(read, slot.*, ty)), {
     g_some_types_read.with_mut({ slot, kept : Rc.clone(ty) }(read) => read.insert(slot, Rc.clone(kept)));
-    g_some_types_known.with_mut({ slot }(known) => known.insert(slot, _SomeTypes(all : .None, mentions : .None)));
+    g_some_types_known.with_mut({ slot }(known) => known.insert(slot, _SomeTypes(all : .None, free : .None, mentions : .None)));
   });
   slot
 });
@@ -4652,11 +4653,30 @@ kept_mentions_some_type :: (fn(ty : &TypeValue, ensures(names_one || !is_some_ty
 /// Does `ty` have a type variable of its own to solve? One that a function type
 /// inside it binds (`struct(f : (fn(generic(T : Type), x : T) -> T))`) is no
 /// variable of `ty`: a function taking such a struct has one closed signature.
-has_free_type_variable :: (fn(ty : &TypeValue, ensures(!free || (get_all_some_types(ty).len() > usize(0)))) -> (free : bool))({
+has_free_type_variable :: (fn(ty : &TypeValue, ensures(!free || (get_all_some_types(ty).len() > usize(0)))) -> (free : bool))(get_free_some_types(ty).len() > usize(0));
+/// `get_all_some_types` without the variables that a function type inside `ty`
+/// binds itself.
+get_free_some_types :: (fn(ty : &TypeValue, ensures(somes.is_empty() || (get_all_some_types(ty).len() > usize(0)))) -> (somes : ArrayList(TypeValue)))({
   acc := ArrayList(TypeValue).new();
   visited_ids := _seen_types_new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, true);
-  acc.len() > usize(0)
+  acc
+});
+/// `get_free_some_types`, kept as `kept_some_types` keeps its answer: the
+/// variables that decide whether the type of a body's local is closed.
+kept_free_some_types :: (fn(ty : &TypeValue, ensures(somes.is_empty() || (get_all_some_types(ty).len() > usize(0)))) -> (somes : ArrayList(TypeValue)))({
+  row := _some_types_row(ty);
+  match(
+    g_some_types_known.with({ &row }(known) => known(row.*).free.clone()),
+    .Some(free) => free,
+    .None => {
+      free := get_free_some_types(ty);
+      g_some_types_known.with_mut({ row, kept : free.clone() }(known) => {
+        known(row).free = .Some(kept.clone());
+      });
+      free
+    }
+  )
 });
 _check_some_types :: (fn(ty : &TypeValue, remembered : &ArrayList(TypeValue)) -> unit)({
   found := _walk_some_types(ty);
@@ -6379,7 +6399,7 @@ export(func_params_have_raw_some_type);
 
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
-export(type_has_no_open_some, none_is_open, kept_some_types, kept_mentions_some_type);
+export(type_has_no_open_some, none_is_open, kept_some_types, kept_free_some_types, kept_mentions_some_type);
 export(is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);
