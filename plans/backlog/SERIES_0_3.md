@@ -267,7 +267,7 @@ coordinator's, and may be overturned.
 A function the kernel path calls proved keeps its asserts under `yo test`, for good: a proof and a run that disagree are
 the detector of a wrong obligation that needs no solver.
 
-1. **K6, parity (v0.3.4)**: every row of Z3's record is proved, and the count has held at 100% for a week. Then a clause that
+1. **K6, parity (v0.3.4)**: every row of Z3's record is proved, on one commit. Then a clause that
    cannot run is proved or the build fails, `unchecked` ends, and Z3 leaves CI on the two conditions of PROOF_KERNEL §11.6.
    With it, the degenerate-body check is
    repeated with the prover; trap-freedom, overflow included, becomes an obligation for exported functions

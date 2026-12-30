@@ -109,6 +109,7 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 
 ### Every change
 
+- **Make sure it is legal before you act** (maintainer, 2026-12-30). Before you copy, vendor, port, ship, publish or upload something that others made (code, headers, tables, test data, binaries), or use a service or an SDK, read its licence or terms. Do it only when they allow it, and keep what they ask for: the notice, the licence text, the source. When they do not clearly allow it, leave it out, take a way that avoids the question, and ask the maintainer; your reading of a licence is not legal advice.
 - Run `yo check ./src` before any longer command, and `yo compile src/main.yo --skip-c-compiler --std-path ./std` when async code changed.
 - Run commands yourself instead of asking the user to. When one fails, fix the cause and run it again; if something outside the task blocks it, report the command and its error. If you have not modified code, do not re-run commands.
 - No hardcoding, shortcuts or simplifications in the evaluator or codegen. A refactor covers everything: no placeholders, no TODOs.
