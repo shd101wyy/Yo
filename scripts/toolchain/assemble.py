@@ -44,9 +44,6 @@ MACOS_NOTICES = {
     "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
     "libcxxabi.txt": "llvm/libcxxabi/LICENSE.TXT",
 }
-# The published archives of this id lack two texts of scripts/toolchain/notices/. The release carries them as files of its
-# own, and the archives keep their hash: from the next id on the texts are inside.
-WITHOUT = {"22.1.8-1": ("gpl-3.0", "llvm-third-party-licences")}
 # Code of others inside LLVM that is linked into yo-cc on macOS: a licence file, or a source file whose first comments are
 # one. The Linux executable has GCC's C++ library too, and its text is scripts/toolchain/notices/llvm-third-party-licences.
 # MSVCSetupApi.h (MIT) is compiled by MSVC alone: an executable that is built with it needs that text as well.
@@ -189,8 +186,7 @@ def main():
     else:
         shutil.copyfile("vendor/mimalloc/LICENSE", notices / "mimalloc.txt")
         for text in Path("scripts/toolchain/notices").iterdir():
-            if text.name not in WITHOUT.get(ident, ()):
-                shutil.copyfile(text, notices / f"{text.name}.txt")
+            shutil.copyfile(text, notices / f"{text.name}.txt")
         # That text names the versions it was written for.
         llvm = next(p[1] for p in pins if p[0] == "llvm")
         gcc = next(p[2].split("-")[0] for p in pins if p[:2] == ["apk", "gcc"])

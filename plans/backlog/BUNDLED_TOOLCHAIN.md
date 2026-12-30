@@ -1,7 +1,7 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-1`, 2026-12-28) and pinned in `yo`. G-T passed on them. What is left
+Linux hosts are published (release `toolchain-22.1.8-2`) and pinned in `yo`. G-T passed on them. What is left
 of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
@@ -276,7 +276,7 @@ glibc's is a later addition with its own row.
 | mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
 | Apple's SDK, and Zig's darwin set made from it | Apple's agreement forbids giving it away | **nothing** (maintainer, 2026-12-30) |
 | libc++, libc++abi | Apache-2.0 with the LLVM exception | inside the macOS executable |
-| Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones from the next id on; beside the archives of 22.1.8-1 the release has them, and GPL-3.0's text, as files |
+| Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones, beside GPL-3.0's text |
 | wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
 | mimalloc | MIT | objects |
 | Emscripten | MIT and NCSA | not in the download; fetched from its own servers |
