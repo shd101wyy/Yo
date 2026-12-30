@@ -217,13 +217,20 @@ and the system DLLs, which Windows 10 and later have, and no redistributable.
 
 ### 5.5 macOS
 
+**Open since 2026-12-30: may Yo ship `libSystem.tbd` and the open darwin headers?** The question is with the maintainer.
+**The default until they answer is no**: nothing that is built, uploaded or committed has a file of Apple's SDK or of
+Zig's darwin set. The toolchain then brings the compiler, the linker and the libraries of Linux to a Mac. A macOS program
+takes the SDK of the machine (`macos_sdk`, `src/toolchain.yo`: `SDKROOT`, the directory that `xcode-select` names, Xcode,
+the Command Line Tools), and without one the error names `xcode-select --install`. A Linux program needs nothing of
+Apple's. With a yes, the rest of this section applies.
+
 Zig ships `libSystem.tbd` (0.35 MB: the names `libSystem` exports, no code) and 553 darwin headers (6.6 MB, M). It
 has no framework and no other library of the SDK. With those two it links a C program for macOS from any host.
 
 - **Measured:** the C that Yo emits for macOS, compiled on Linux against exactly that set, runs on macOS 26.6.2 and
   loads only `/usr/lib/libSystem.B.dylib`; the linker signed it ad hoc (M: `probe/`, §11). One header was missing,
   `<sys/syscall.h>`, which the macOS runtime includes and does not use: S2 removes the include.
-- **We ship the same two things**, taken from Zig's tree at a pinned tag, with Zig's MIT licence and each file's own
+- **We would ship the same two things**, taken from Zig's tree at a pinned tag, with Zig's MIT licence and each file's own
   notice. Of the 553 headers, 457 carry Apple's open-source licence header, 150 a BSD one, and 36 neither (M).
 - **The licence question is the maintainer's** (§12). Apple's SDK agreement forbids redistributing the SDK (R:
   LLVM_BACKEND §3.9, section 2.7). The `.tbd` is a list of names; most headers are under the Apple Public Source
