@@ -8,6 +8,7 @@ of toolchain.lock, for their licence texts. Writes the tree and its .tar.xz into
 files alone: no time, no owner, names in order.
 
 For a macOS host <sysroots> is the output of sysroots-of-archive.sh with that of build-runtimes-macos.sh copied over it.
+For a Windows host it is the output of sysroots-of-archive.sh, and the archive has no links: `yo` makes them (§10.1, W3).
 
   python3 -I scripts/toolchain/assemble.py --check <tree>
 
@@ -44,11 +45,12 @@ NOTICES = {
     "mingw-w64-disclaimer.txt": "mingw-w64/DISCLAIMER",
     "mingw-w64-public-domain.txt": "mingw-w64/DISCLAIMER.PD",
 }
-MACOS_NOTICES = {
+# Of a yo-cc with LLVM's own libc++, which is every one but the Linux one.
+LIBCXX_NOTICES = {
     "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
     "libcxxabi.txt": "llvm/libcxxabi/LICENSE.TXT",
 }
-# Code of others inside LLVM that is linked into yo-cc on macOS: a licence file, or a source file whose first comments are
+# Code of others inside LLVM that is linked into yo-cc on macOS and on Windows: a licence file, or a source file whose first comments are
 # one. The Linux executable has GCC's C++ library too, and its text is scripts/toolchain/notices/llvm-third-party-licences.
 # MSVCSetupApi.h (MIT) is compiled by MSVC alone: an executable that is built with it needs that text as well.
 LLVM_THIRD_PARTY = [
@@ -83,13 +85,17 @@ def apple_sdk(path, data):
     return None
 
 
-def origin(path, macos):
+def origin(path, host):
     """(the pin of toolchain.lock, the licence) of a file of the tree. A file it does not know stops the script."""
     parts = path.split("/")
-    if (parts[0] == "bin" and (len(parts) != 2 or parts[1] not in TOOLS)) or (parts[0] == "lib" and parts[1] != "clang"):
+    if (parts[0] == "bin" and (len(parts) != 2 or parts[1] not in ({"yo-cc.exe"} if host == "windows" else TOOLS))) or (parts[0] == "lib" and parts[1] != "clang"):
         raise SystemExit(f"no origin for {path}")
-    if parts[0] == "bin" and macos:
+    if parts[0] == "bin" and host == "macos":
         return "llvm, with its libc++ and compiler-rt, zlib and zstd (NOTICES/yo-cc.txt)", f"{LLVM}; Zlib; BSD-3-Clause"
+    if parts[0] == "bin" and host == "windows":
+        return "llvm, with its libc++, libunwind and compiler-rt, mingw-w64, zlib and zstd (NOTICES/yo-cc.txt)", (
+            f"{LLVM}; ZPL-2.1; Zlib; BSD-3-Clause; MIT"
+        )
     if parts[0] == "bin":
         return "llvm, with musl, mimalloc, zlib, zstd and gcc's libstdc++", (
             f"{LLVM}; MIT; Zlib; BSD-3-Clause; GPL-3.0 WITH GCC-exception-3.1"
@@ -119,17 +125,24 @@ def origin(path, macos):
     raise SystemExit(f"no origin for {path}")
 
 
-def entries(tree, macos):
+def host_of(name):
+    """linux, macos or windows, of an archive's name or a triple."""
+    return "macos" if "-apple-darwin" in name else "windows" if "-windows-" in name else "linux"
+
+
+def entries(tree, host):
     """The lines of the manifest: every file with its hash, its origin and its licence. Stops at a file that may not be here."""
     files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if not p.is_dir() or p.is_symlink())
     for path in files:
         file = tree / path
         data = b"" if file.is_symlink() else file.read_bytes()
         why = apple_sdk(path, data)
+        if not why and host == "windows" and file.is_symlink():
+            why = "a link, which Windows makes for an administrator alone"
         if why:
             raise SystemExit(f"{path} may not be in the archive: {why}")
         what = f"-> {os.readlink(file)}" if file.is_symlink() else hashlib.sha256(data).hexdigest()
-        where, licence = origin(path, macos)
+        where, licence = origin(path, host)
         if not where or not licence:
             raise SystemExit(f"{path} has no origin or no licence")
         yield path, what, where, licence
@@ -148,8 +161,8 @@ def third_party(sources):
     return out
 
 
-def linked_into(pins):
-    """What the macOS executable is made of, for a reader."""
+def linked_into(pins, host):
+    """What the executable for macOS or Windows is made of, for a reader."""
     version = {p[0]: p[1] for p in pins if len(p) > 1}
     llvm = f"LLVM {version['llvm']}"
     rows = [
@@ -160,8 +173,15 @@ def linked_into(pins):
         ("zlib", version["zlib"], "Zlib", "zlib.txt"),
         ("zstd", version["zstd"], "BSD-3-Clause", "zstd.txt"),
     ]
+    if host == "windows":
+        rows += [
+            ("libunwind", llvm, "Apache-2.0 WITH LLVM-exception", "libunwind.txt"),
+            ("mingw-w64's start files", version["mingw-w64"], "ZPL-2.1 and others", "mingw-w64.txt, mingw-w64-runtime.txt"),
+        ]
     out = "bin/yo-cc is one executable. This is linked into it, from the sources that manifest.tsv names:\n\n"
     out += "".join(f"  {what:<30} {which:<14} {licence:<32} {file}\n" for what, which, licence, file in rows)
+    if host == "windows":
+        return out + "\nIt loads libraries of Windows alone, which are not here. Nothing of Microsoft's is here.\n"
     return out + (
         "\nIt loads two libraries of macOS, which are not here: libSystem and CoreFoundation.\n"
         "Nothing of Apple's SDK is here. A program for macOS is built with the SDK of the machine.\n"
@@ -171,7 +191,7 @@ def linked_into(pins):
 def main():
     if sys.argv[1] == "--check":
         tree = Path(sys.argv[2])
-        count = sum(1 for _ in entries(tree, "-apple-darwin" in tree.resolve().name))
+        count = sum(1 for _ in entries(tree, host_of(tree.resolve().name)))
         print(f"{tree}: {count} files, each with an origin and a licence, and none of Apple's SDK")
         return
     triple, yo_cc, sysroots, sources, out = sys.argv[1], *(Path(a) for a in sys.argv[2:6])
@@ -181,15 +201,15 @@ def main():
     tree = out / name
     shutil.rmtree(tree, ignore_errors=True)
     arch = triple.split("-")[0]
-    macos = triple.endswith("-apple-darwin")
+    host = host_of(triple)
     parts = [yo_cc, sysroots / "common"]
     # A sanitizer's runtime is brought for the host's own targets alone.
-    parts += sorted((sysroots / "sanitizers").glob(f"{arch}-apple-darwin" if macos else f"{arch}-*-linux-*"))
+    parts += sorted((sysroots / "sanitizers").glob({"macos": f"{arch}-apple-darwin", "windows": f"{arch}-*-windows-*"}.get(host, f"{arch}-*-linux-*")))
     for part in parts:
         shutil.copytree(part, tree, symlinks=True, dirs_exist_ok=True)
     notices = tree / "NOTICES"
     notices.mkdir()
-    if macos:
+    if host != "linux":
         shutil.copytree(sysroots / "NOTICES", notices, dirs_exist_ok=True)
     else:
         shutil.copyfile("vendor/mimalloc/LICENSE", notices / "mimalloc.txt")
@@ -201,14 +221,14 @@ def main():
         listed = Path("scripts/toolchain/notices/llvm-third-party-licences").read_text(encoding="utf-8")
         if f"LLVM {llvm} " not in listed or f"GCC {gcc}" not in listed:
             raise SystemExit(f"notices/llvm-third-party-licences is not the list for LLVM {llvm} and GCC {gcc}")
-    for to, source in (MACOS_NOTICES if macos else NOTICES).items():
+    for to, source in (LIBCXX_NOTICES if host != "linux" else NOTICES).items():
         shutil.copyfile(sources / source, notices / to)
-    if macos:
+    if host != "linux":
         (notices / "llvm-third-party.txt").write_text(third_party(sources), encoding="utf-8")
-        (notices / "yo-cc.txt").write_text(linked_into(pins), encoding="utf-8")
+        (notices / "yo-cc.txt").write_text(linked_into(pins, host), encoding="utf-8")
 
-    if macos:
-        # A Mac's disk keeps one of two names that differ in case alone. Linux's netfilter headers have such pairs, and
+    if host != "linux":
+        # A disk of a Mac or of Windows keeps one of two names that differ in case alone. Linux's netfilter headers have such pairs, and
         # half of a pair includes the other half: both go.
         folded = {}
         for path in sorted(p for p in tree.rglob("*") if p.is_file()):
@@ -221,9 +241,9 @@ def main():
                 path.unlink()
 
     # Before the manifest is there: it does not name itself.
-    lines = list(entries(tree, macos))
+    lines = list(entries(tree, host))
     # The lines `*-macos` are tools; zlib and zstd are Alpine's in the Linux executable (`apk`).
-    skip = ("cmake-macos", "ninja-macos") if macos else ("cmake-macos", "ninja-macos", "zlib", "zstd")
+    skip = ("cmake-macos", "ninja-macos") if host != "linux" else ("cmake-macos", "ninja-macos", "zlib", "zstd")
     urls = {p[0]: p[3] for p in pins if len(p) > 3 and p[3].startswith("http") and p[0] not in skip}
     with open(tree / "manifest.tsv", "w") as manifest:
         manifest.write(f"# {name}\n# file, SHA-256 (or -> the file a link names), origin, licence\n")
