@@ -1314,7 +1314,8 @@ _no_verdict :: (fn(spec : &BodySpec, why : &String, ensures(g_counted > old(g_co
     if(g_counts_asked, {
       eprintln(`[loan-facts] no verdict on ${_key_text(&spec.root)}: ${why}`);
     });
-    note_no_verdict(&spec.root, why);
+    // A name that is a position says nothing beside the error's own.
+    note_no_verdict(&spec.root, &if(spec.name == token_position(&site_token(&spec.root)), String.new(), spec.name.clone()), why);
   })
 );
 /// The line of the survey for the local `l` that keeps `body` open.
@@ -1539,15 +1540,19 @@ yir_expected_error :: (fn(call : ExprId, expected : ExpectedError, ctx : &EvalCo
   spec := _statement_spec(&expected.arg, ctx);
   unexpected(&expected, &_refused_with(&spec, &ctx.expr_info_table, ArrayList(ExprId).new()))
 });
+(g_log_bodies : bool) = debug_knob(`YO_BODY_LOG`).is_some();
+_log_body :: (fn(spec : &BodySpec, what : &str, abstract : bool) -> unit)(
+  if(g_log_bodies, eprintln(`[body] ${what} abstract=${abstract} swallowed=${loan_errors_are_swallowed()} ${token_position(&site_token(&spec.root))} ${spec.name}`))
+);
 /// Lower the body `spec` describes, validate it and count it; then, unless
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. The loans pass judges each (`_judge_loans`). A trial is judged at each
-/// of its instances, with their types. That a body is one is read off what the
-/// lowering met, or told by `swallowed`: the evaluator swallows what the body
-/// raises. A literal's body is judged before the body that holds it, and the
+/// of its instances, with their types, and it is one when the evaluator says so
+/// (`abstract`): a body that only looks like one to the lowering has no verdict.
+/// A literal's body is judged before the body that holds it, and the
 /// result is what it asks of its literal, which that body needs; `.None` when it
 /// has no verdict.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, swallowed : bool, ensures(stores.is_none() || yir_on())) -> (stores : Option(StoresAsked)))({
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : bool, ensures(stores.is_none() || yir_on())) -> (stores : Option(StoresAsked)))({
   (mut(asks) : Option(StoresAsked)) = .None;
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
@@ -1566,6 +1571,8 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, swallowed : bo
             eprintln(`[yir] open by its signature or a fault: body ${_key_text(&spec.root)}`);
           });
           _count_none(spec, String.from("skipped: abstract trial"));
+          _log_body(spec, "trial", abstract);
+          if(!abstract, _no_verdict(spec, &String.from("open by its signature or a fault")));
           return(.None);
         }
       );
@@ -1578,7 +1585,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, swallowed : bo
       (mut(i) : usize) = usize(0);
       waits := (trial && !(g_emits && _open_by_erased_futures(&built.body)));
       while(!waits && (i < built.literals.len()), i = (i + usize(1)), {
-        asked := _lower_and_count(&built.literals(i), infos, swallowed);
+        asked := _lower_and_count(&built.literals(i), infos, abstract);
         match(built.literals(i).made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
       (mut(e) : usize) = usize(0);
@@ -1588,9 +1595,12 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, swallowed : bo
         });
         _count(built.events(e).clone());
       });
+      if(!trial, _log_body(spec, "judged", abstract));
       cond(
         trial => {
           _count_open(spec, &built.body, String.from("skipped: abstract trial"));
+          _log_body(spec, "trial", abstract);
+          if(!abstract, _no_verdict(spec, &String.from("a type variable in it is bound to nothing")));
         },
         !built.body.closed => {
           if(g_survey, {
@@ -1658,9 +1668,10 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, swallowed : bo
       stop,
       // The lowering of a generic definition's trial can stop before a local shows
       // that it is one (`_open_reason`): the evaluator knows it.
-      (_ && swallowed) => {
+      (_ && abstract) => {
         _stopped := unlowered_at_take();
         _count_none(spec, String.from("skipped: abstract trial"));
+        _log_body(spec, "trial", abstract);
       },
       .Unlowered(head) => {
         met := unlowered_at_take();
@@ -1928,7 +1939,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     _count_none(&spec, String.from("skipped: mistyped body"));
     return(());
   });
-  _asked := _lower_and_count(&spec, &ctx.expr_info_table, loan_errors_are_swallowed() && _is_abstract(ctx));
+  _asked := _lower_and_count(&spec, &ctx.expr_info_table, _is_abstract(ctx));
 });
 export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

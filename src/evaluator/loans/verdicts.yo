@@ -15,7 +15,7 @@
 { replace } :: import("std/mem");
 { env } :: import("std/env");
 { AstExpr, ast_expr_token } :: import("../../expr.yo");
-{ YoError, format_error_message } :: import("../../error.yo");
+{ YoError, format_error_message_with_help } :: import("../../error.yo");
 // Read once, at module init: every body asks.
 (g_reports : bool) = env.var("YO_BORROW_FACTS").is_ok();
 /// `YO_BORROW_FACTS` is set: the pass prints what it says of each body
@@ -61,11 +61,14 @@ loan_errors_swallowed :: (fn(on : bool, ensures((before == old(g_swallowed)) && 
 loan_errors_are_swallowed :: (fn(ensures(yes == g_swallowed)) -> (yes : bool))(g_swallowed);
 // The faults of the bodies without a verdict, in the order they were evaluated.
 (g_without_verdict : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
-/// The pass has no verdict on the body rooted at `root`, for the reason `why`.
-note_no_verdict :: (fn(root : &AstExpr, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
-  fault := format_error_message(
+/// The pass has no verdict on the body rooted at `root` of the function `name`,
+/// empty when it has none, for the reason `why`.
+note_no_verdict :: (fn(root : &AstExpr, name : &String, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+  of := if(name.is_empty(), String.from("this function"), `\`${name.*}\``);
+  fault := format_error_message_with_help(
     ast_expr_token(root),
-    &`internal compiler error: the borrow checker has no verdict on this body (${why}). This is a bug in the Yo compiler, not in your program: please report it, https://github.com/shd101wyy/Yo/issues`
+    &`internal compiler error: the borrow checker has no verdict on ${of} (${why.*})`,
+    &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
   );
   g_without_verdict.with_mut({ fault }(xs) => xs.push(fault));
 });
