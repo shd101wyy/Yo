@@ -38,11 +38,20 @@ The plain `fn` column is the control (no type variable; the receiver there is an
 `i32`). In the generic `fn` the receiver is `x : &T`, so the refusal is E0634's
 "no bound of `T` provides it".
 
+Also accepted in a method of a generic `impl`, never instantiated (same
+version): a field that does not exist (`_y := self.no_field;`), a missing
+associated function (`Self.no_such()`), a missing method on a call's result
+(`self.f().g()`, with `f` returning `i32`), and a call of a field that is no
+function (`n := self.n; n(i32(1))`).
+
 ## Cause
 
-Not traced to a line. The definition-time evaluation of a generic body swallows
-what a call may still resolve (`src/evaluator/calls/function-type.yo`), and the
-lookup of a method on `Self`, a type with a type variable, ends there.
+From reading the code, not confirmed by a run of a changed compiler: a call
+whose callee has no value is not reported at all during a definition-time trial
+(`src/evaluator/calls/function.yo`, the `!in_def_time_trial()` gate before
+"A method the receiver lacks"), and every other error of the trial is swallowed
+unless it is marked `generic_independent`
+(`src/evaluator/calls/function-type.yo`, `generic_trial_independent_error`).
 
 Related: `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`
 is std's side of bodies that nothing instantiates.
