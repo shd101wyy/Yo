@@ -1,7 +1,7 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. For a Linux or macOS target Yo writes LLVM IR and C, for Windows and
+to. For a Linux, macOS or Windows target Yo writes LLVM IR and C, for
 WebAssembly C11 ([`--backend`](#c-or-llvm-ir---backend)). Either way a working C
 toolchain is part of every install.
 
@@ -117,8 +117,8 @@ says how the functions of a program are compiled. `llvm` writes the functions as
 LLVM IR and the rest (the runtime, what C headers define) as C, and one C compiler
 compiles both. `c` writes all of the program as C.
 
-Without the option it is `llvm` for a Linux or macOS target and `c` for every
-other one. The target decides, never what is installed.
+Without the option it is `llvm` for a Linux, macOS or Windows target and `c` for
+every other one. The target decides, never what is installed.
 
 ```bash
 $ yo compile main.yo --emit-llvm out/app.ll -o app   # also names the IR

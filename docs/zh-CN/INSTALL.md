@@ -1,7 +1,7 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux 或 macOS 目标时，Yo 生成 LLVM IR 加 C；
-面向 Windows 和 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
+本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux、macOS 或 Windows 目标时，Yo 生成 LLVM IR 加 C；
+面向 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
 每次安装都需要一套可用的 C 工具链。
 
 ## 安装脚本
@@ -102,7 +102,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 `llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，并由同一个 C 编译器编译两者。
 `c` 把整个程序写成 C。
 
-不带该选项时，Linux 和 macOS 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
+不带该选项时，Linux、macOS 和 Windows 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
 
 ```bash
 $ yo compile main.yo --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置

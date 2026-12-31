@@ -16,23 +16,23 @@ test("the option has no `auto`, the variable has", {
 });
 _default :: (fn(triple : &(str, static)) -> Backend)(default_backend(&parse_target(&String.from(triple)).unwrap()));
 test("the default is the target's", {
-  for(["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin"], triple => {
+  for(["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-pc-windows-gnu"], triple => {
     assert(_default(triple) == Backend.Llvm, triple);
   });
-  for(["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-freebsd", "wasm32-wasip1", "wasm32-unknown-emscripten"], triple => {
+  for(["x86_64-unknown-freebsd", "wasm32-wasip1", "wasm32-unknown-emscripten"], triple => {
     assert(_default(triple) == Backend.C, triple);
   });
 });
 test("a compile takes the option, else the default, and wasm stays on C", {
   linux := parse_target(&`x86_64-unknown-linux-gnu`).unwrap();
-  windows := parse_target(&`x86_64-pc-windows-msvc`).unwrap();
+  freebsd := parse_target(&`x86_64-unknown-freebsd`).unwrap();
   assert(backend_is_a_knob() && (backend_for(&linux) == Backend.C), "nobody chose yet");
   choose_backend(.Some(Backend.C), &linux);
   assert(!backend_is_a_knob() && (backend_for(&linux) == Backend.C), "--backend c");
-  choose_backend(.Some(Backend.Llvm), &windows);
-  assert(!backend_is_a_knob() && (backend_for(&windows) == Backend.Llvm), "--backend llvm");
+  choose_backend(.Some(Backend.Llvm), &freebsd);
+  assert(!backend_is_a_knob() && (backend_for(&freebsd) == Backend.Llvm), "--backend llvm");
   assert(backend_for(&parse_target(&`wasm32-wasip1`).unwrap()) == Backend.C, "wasm");
-  assert(backend_of_compile(.None, &windows) == backend_of_compile(.None, &parse_target(&`wasm32-wasip1`).unwrap()), "neither has flipped");
+  assert(backend_of_compile(.None, &freebsd) == backend_of_compile(.None, &parse_target(&`wasm32-wasip1`).unwrap()), "neither has flipped");
 });
 test("the targets of the LLVM backend are those whose C ABI is written, without wasm", {
   for(SUPPORTED_TARGETS.split(", ").map(t => t.to_string()).collect(ArrayList(String)), triple => {
