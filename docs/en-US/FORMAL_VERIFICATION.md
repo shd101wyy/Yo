@@ -885,7 +885,8 @@ Each check has one line and one of four statuses:
 A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
 and has no line. Neither has a function whose body the compiler cannot hand to the prover
 yet: its checks run, and the summary does not count them. The checks of a body that
-suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved. A coroutine's
+suspends (`io.async`, `gen`, `coro`) are among them. Its own locals keep their values over an
+`await` or a `yield`; what an `await` gives is any value to the prover. A coroutine's
 `accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
 A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
 
@@ -920,6 +921,23 @@ long callee, memory that was written through a reference, and a product of two v
 
 An extra branch that returns some value where "this cannot happen" does get the check behind
 it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
+
+A call that may write through a raw pointer, `out.push(x)` for one, may have changed what any
+reference points at, the length of a list behind a `&ArrayList(T)` included. The length of a
+slice is a part of the reference itself and stays known. So a loop that reads one list and
+fills another is proved to stay in bounds when it reads through `xs.as_slice()`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
 
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it
