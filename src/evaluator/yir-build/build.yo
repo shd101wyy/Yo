@@ -69,7 +69,7 @@
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict } :: import("../loans/verdicts.yo");
+{ pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict, note_verdict } :: import("../loans/verdicts.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
 { YoError, error_message_text } :: import("../../error.yo");
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
@@ -1219,8 +1219,8 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// each violation is a fault that names its rule and its statement. Then
 /// rule V8's report, counted by class (`V8 leak`, …); under `survey` each
 /// finding is printed with its body and its place.
-/// Returns whether rule V8 found a value that is not dropped, `.None` when the
-/// body broke an enforced rule. Such a value is a fault too: a drop that the C
+/// Returns whether rule V8 found a value that is not dropped, and the first
+/// violation when the body broke an enforced rule. Such a value is a fault too: a drop that the C
 /// has and the body does not is a use of a loan that nobody judges. The rest
 /// of the body is judged all the same, since a body with no verdict is left to
 /// the checker alone. A finding of class `variant-not-stated` is
@@ -1229,7 +1229,7 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// arm rules out. A finding about a local whose type hides an `Impl(...)` that is not
 /// known yet is left out (`_hides_unknown`): the body is counted
 /// "skipped: unresolved Impl".
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults || propagate_def_time_errors())) -> (found : Option(bool)))({
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_ok() || g_keep || g_past_faults || propagate_def_time_errors())) -> (found : Result(bool, String)))({
   { violations, findings } := validate_and_report_v8(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
@@ -1237,7 +1237,7 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_ke
     _fault(&String.from(rule_name(violations(i).rule)), root, &violations(i).message, &at);
   });
   if(violations.len() > usize(0), {
-    return(.None);
+    return(.Err(`refused: ${rule_name(violations(usize(0)).rule)}, ${violations(usize(0)).message}`));
   });
   (mut(leaks) : bool) = false;
   (mut(k) : usize) = usize(0);
@@ -1255,7 +1255,7 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_ke
       eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });
-  .Some(leaks)
+  .Ok(leaks)
 });
 /// Whether `body` has an `opaque` rvalue and no `suspend` statement: an
 /// operator left in the tree outside a body the frames pass still has to
@@ -1362,7 +1362,7 @@ _closed_over_futures :: (fn(body : &Body, ensures(own.closed == body_is_closed(&
 _count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted >= (old(g_counted) + usize(1)))) -> unit)({
   if(g_emits && _open_by_erased_futures(body), {
     own := _closed_over_futures(body);
-    match(_validated(&own, &spec.root), .Some(leaks) => _keep(Kept.Lowered(body : own, leaks : leaks)), .None => _keep_none(spec, why.clone()));
+    match(_validated(&own, &spec.root), .Ok(leaks) => _keep(Kept.Lowered(body : own, leaks : leaks)), .Err(_) => _keep_none(spec, why.clone()));
   }, _keep_none(spec, why.clone()));
   _count(why);
 });
@@ -1380,15 +1380,16 @@ _give_line :: (fn(root : &AstExpr, text : &String, rejects : bool, detail : &Opt
 });
 /// The pass has no verdict on the body `spec`, for the reason `why`, which is a
 /// fault of the compiler (`note_no_verdict`). A line on stderr names the body
-/// when a knob asks for the counts (`g_counts_asked`).
-_no_verdict :: (fn(spec : &BodySpec, why : &String, ensures(g_counted > old(g_counted))) -> unit)(
+/// when a knob asks for the counts (`g_counts_asked`). `waits`: a later evaluation
+/// of the body may still give one.
+_no_verdict :: (fn(spec : &BodySpec, why : &String, (waits : bool) ?= false, ensures(g_counted > old(g_counted))) -> unit)(
   if(pass_reports(), _give_line(&spec.root, &`pass=skip:${why}`, false, &Option(String).None), {
     _count(String.from("pass: no verdict"));
     if(g_counts_asked, {
       eprintln(`[loan-facts] no verdict on ${_key_text(&spec.root)}: ${why}`);
     });
     // A name that is a position says nothing beside the error's own.
-    note_no_verdict(&spec.root, &if(spec.name == token_position(&site_token(&spec.root)), String.new(), spec.name.clone()), why);
+    note_no_verdict(&spec.root, &if(spec.name == token_position(&site_token(&spec.root)), String.new(), spec.name.clone()), why, waits);
   })
 );
 /// The line of the survey for the local `l` that keeps `body` open.
@@ -1461,6 +1462,11 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   });
   String.from("skipped: unresolved Impl")
 });
+/// Whether a type argument in `t` names a type variable bound to nothing: `Tag(T)`
+/// of a `Tag` that has no field of type `T` too.
+_names_by_argument :: (fn(t : &TypeValue) -> bool)(
+  match(open_variables(t), .Ok(named) => named.iter().any(v => _names_type_variable(v)), .Err(_) => false)
+);
 /// Whether a parameter of `body` is typed over a type variable bound to
 /// nothing that a type ARGUMENT names: `self : &Tag(T)` in a member of
 /// `impl(generic(T : Type), Tag(T), …)`. Such a body is the definition's
@@ -1472,14 +1478,8 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
 _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > usize(0)))) -> (trial : bool))({
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
-    if(body.locals(l).kind == LocalKind.Param, {
-      named := match(open_variables(&body.locals(l).ty), .Ok(vs) => vs, .Err(_) => ArrayList(TypeValue).new());
-      (mut(v) : usize) = usize(0);
-      while(v < named.len(), v = (v + usize(1)), {
-        if(_names_type_variable(&named(v)), {
-          return(true);
-        });
-      });
+    if((body.locals(l).kind == LocalKind.Param) && _names_by_argument(&body.locals(l).ty), {
+      return(true);
     });
   });
   false
@@ -1628,7 +1628,8 @@ _log_body :: (fn(spec : &BodySpec, what : &str, abstract : bool) -> unit)(
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. The loans pass judges each (`_judge_loans`). A trial is judged at each
 /// of its instances, with their types, and it is one when the evaluator says so
-/// (`abstract`): a body that only looks like one to the lowering has no verdict.
+/// (`abstract`): a body that only looks like one to the lowering is judged as it
+/// stands, and one that cannot be lowered has no verdict until it is evaluated again.
 /// A literal's body is judged before the body that holds it, and the
 /// result is what it asks of its literal, which that body needs; `.None` when it
 /// has no verdict.
@@ -1653,7 +1654,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
           });
           _count_none(spec, String.from("skipped: abstract trial"));
           _log_body(spec, "trial", abstract);
-          if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value")));
+          if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value"), waits : true));
           return(.None);
         }
       );
@@ -1661,7 +1662,10 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
       // with its own types. No other walk reaches those of a body that is open
       // by an unresolved `Impl(...)` alone, and each is judged by its own.
       open_by := if(built.body.closed, String.new(), _open_reason(&built.body));
-      trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
+      // A body that is no trial and is open all the same has the variable where the
+      // evaluator binds it later, as the item of an iterator over `Impl(...)` values: the
+      // pass judges it with the variable as it stands.
+      trial := ((abstract || _has_an_open_parameter(&built.body)) && (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial")));
       mut(literals) := ArrayList(LiteralStores).new();
       (mut(i) : usize) = usize(0);
       waits := (trial && !(g_emits && _open_by_erased_futures(&built.body)));
@@ -1676,12 +1680,14 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
         });
         _count(built.events(e).clone());
       });
-      if(!trial, _log_body(spec, "judged", abstract));
+      if(!trial, {
+        _log_body(spec, "judged", abstract);
+        note_verdict(ast_expr_id(&spec.root));
+      });
       cond(
         trial => {
           _count_open(spec, &built.body, String.from("skipped: abstract trial"));
           _log_body(spec, "trial", abstract);
-          if(!abstract && !_has_an_open_parameter(&built.body), _no_verdict(spec, &String.from("a type variable in it is bound to nothing")));
         },
         !built.body.closed => {
           if(g_survey, {
@@ -1701,20 +1707,22 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
           _count_open(spec, &built.body, open_by);
           // The body is complete: what is not known is the hidden type of an
           // `Impl(...)`, which the pass never looks into (an opaque position).
-          if(_validated(&built.body, &spec.root).is_some(), {
-            asks = _judge_loans(spec, &built.body, &literals);
-          }, {
-            _no_verdict(spec, &String.from("refused"));
-          });
+          match(
+            _validated(&built.body, &spec.root),
+            .Ok(_) => {
+              asks = _judge_loans(spec, &built.body, &literals);
+            },
+            .Err(broken) => _no_verdict(spec, &broken)
+          );
         },
         ((g_level == u8(1)) && !_holds_a_loan(&built.body) && !has_opaque_result(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           leaks := match(
             _validated(&built.body, &spec.root),
-            .Some(found) => found,
-            .None => {
+            .Ok(found) => found,
+            .Err(broken) => {
               _count_none(spec, String.from("refused"));
-              _no_verdict(spec, &String.from("refused"));
+              _no_verdict(spec, &broken);
               return(.None);
             }
           );
@@ -1916,7 +1924,7 @@ _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swa
   match(
     &ctx.currently_specializing_function,
     .Some(si) => (!si.is_concrete || loan_errors_are_swallowed()),
-    .None => (in_def_time_trial() || loan_errors_are_swallowed() || match(&ctx.self_type, .Some(st) => !type_has_no_open_some(st), .None => false))
+    .None => (in_def_time_trial() || loan_errors_are_swallowed() || match(&ctx.self_type, .Some(st) => (!type_has_no_open_some(st) || _names_by_argument(st)), .None => false))
   )
 );
 /// The hook (`evaluate_begin_expression`, and `evaluate_test` for a `test`
