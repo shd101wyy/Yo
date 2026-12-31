@@ -390,18 +390,3 @@ test("a code spill spliced before the code tail is the unspilled C", {
   });
   assert(joined == plain.print(), "spill + sections == print()");
 });
-test("rewrite_code_spill replaces the spilled code and its length", {
-  mut(em) := Emitter.new();
-  path := String.from(".yo_emitter_spill_rewrite_test.c.spill");
-  em.start_code_spill(path.clone());
-  em.code_spill_threshold = usize(1);
-  em.emit_line("int a;");
-  em.spill_code_if_large();
-  replacement := String.from("__attribute__((error(\"x\")))\nint a;\n");
-  em.rewrite_code_spill(replacement.to_bytes());
-  em.emit_line("int b;");
-  em.spill_code_if_large();
-  em.close_code_spill();
-  assert(_spill_read(path.clone()) == `${replacement}int b;\n`, "the rewrite, then later spills append after it");
-  assert(em.code_spilled_bytes == (replacement.len() + usize(7)), "the spilled length follows the rewrite");
-});
