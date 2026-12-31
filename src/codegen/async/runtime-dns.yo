@@ -96,6 +96,8 @@ static void __yo_dns_run(void) {
 }
 
 #ifdef _WIN32
+// 'strdup' is in a library of old names that Zig does not link.
+#define __yo_dns_copy _strdup
 static DWORD WINAPI __yo_dns_thread(LPVOID arg) {
   (void)arg;
   __yo_dns_run();
@@ -108,6 +110,7 @@ static bool __yo_dns_spawn(void) {
   return true;
 }
 #else
+#define __yo_dns_copy strdup
 static void* __yo_dns_thread(void* arg) {
   (void)arg;
   __yo_dns_run();
@@ -185,8 +188,8 @@ static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* n
     return;
   }
   __yo_dns_req_t* req = (__yo_dns_req_t*)calloc(1, sizeof(__yo_dns_req_t));
-  char* node_copy = strdup((const char*)node);
-  char* service_copy = service ? strdup((const char*)service) : NULL;
+  char* node_copy = __yo_dns_copy((const char*)node);
+  char* service_copy = service ? __yo_dns_copy((const char*)service) : NULL;
   if (!req || !node_copy || (service && !service_copy)) {
     free(req);
     free(node_copy);
