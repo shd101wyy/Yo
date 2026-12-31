@@ -391,3 +391,22 @@ test("zip and enumerate of borrowed cursors, then filter", {
   m := (&xs).into_iter().enumerate().filter(p => (p.*.0 > usize(0))).count();
   assert(m == usize(1), "enumerate then filter skips index 0");
 });
+// issues/fixed/2026-12-30-a-for-binding-with-the-name-of-an-outer-local-gives-invalid-c.md
+test("a `for` binding with the name of an outer local is the one that is read", {
+  mut(l) := ArrayList(String).new();
+  l.push(String.from("a"));
+  l.push(String.from("b"));
+  of_ := String.from("a");
+  mut(others) := usize(0);
+  mut(t) := usize(0);
+  while(t < usize(2), t = (t + usize(1)), {
+    for(
+      &l,
+      t => if(t.* != of_, {
+        others = (others + usize(1));
+      })
+    );
+  });
+  assert(others == usize(2), "one of two items is another one, twice");
+  assert(t == usize(2), "the outer local has its own value");
+});
