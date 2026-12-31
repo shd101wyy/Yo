@@ -63,10 +63,26 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
   assert(!own.flags.iter().any(f => f.starts_with("--sysroot")), "the user's sysroot is not the toolchain's");
   assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false, io), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
   if((host.os == Os.Linux) && !is_target_musl(&host), {
+    // The shell that runs this test may be one of Nix's.
+    shell := ArrayList(&(str, static)).from(["NIX_CC", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS"]);
+    before := shell.iter().map(name => env.var(name.*).unwrap_or(String.new())).collect(ArrayList(String));
+    _plain := env.set_var("NIX_CC", "");
     native := bundled_cc(&host, &none, false, false, io).unwrap();
     assert(native.flags.contains(&String.from("-idirafter/usr/include")), "the machine's headers come after the sysroot's");
     assert(native.link_flags.contains(&String.from("-Wl,-L/usr/lib")), "and so do its libraries");
     assert(bundled_cc(&host, &none, true, false, io).is_err(), "there is no static glibc");
+    loader := toolchain_program(&dir);
+    _write(`${dir}/cc/nix-support/dynamic-linker`, loader.as_str(), io);
+    _cc := env.set_var("NIX_CC", `${dir}/cc`.as_str());
+    _includes := env.set_var("NIX_CFLAGS_COMPILE", "-isystem /nix/store/a/include");
+    _libs := env.set_var("NIX_LDFLAGS", "-L/nix/store/a/lib");
+    nix := bundled_cc(&host, &none, false, false, io).unwrap();
+    assert(nix.flags.contains(&String.from("-idirafter/nix/store/a/include")) && !nix.flags.contains(&String.from("-idirafter/usr/include")), "a Nix shell has headers of its own");
+    assert(nix.link_flags.contains(&String.from("-Wl,-L/nix/store/a/lib")), "and libraries");
+    assert(nix.link_flags.contains(&`-Wl,--dynamic-linker=${loader}`), "and a loader");
+    for(usize(0) .. shell.len(), i => {
+      _back := env.set_var(shell(i), before(i).as_str());
+    });
   });
   _unset := env.set_var("YO_TOOLCHAIN_DIR", "");
 });
