@@ -1,15 +1,13 @@
 /// Tests for the expression-traversal helpers in src/expr-traversal.yo.
 ///
-/// 1-to-1 port of `src/expr-traversal.ts`. Only the AST-only helpers are
-/// covered here — the metadata-aware variant (`exprContainsAwait`) is not
-/// yet ported.
+/// `expr_contains_await` decides whether an `io.async` body is a task with
+/// states (`note_awaiting_body`).
 { String } :: import("std/string");
 import("std/fmt");
-{ ArrayList } :: import("std/collections/array-list");
 { AstExpr, make_err_expr } :: import("../../src/expr.yo");
-{ expr_tree_contains_return } :: import("../../src/expr-traversal.yo");
+{ expr_contains_await } :: import("../../src/expr-traversal.yo");
 { parse } :: import("../../src/parser.yo");
-{ assert, panic } :: import("std/assert");
+{ assert } :: import("std/assert");
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 parse_one :: (fn(src : &String) -> AstExpr)({
   prog := parse(src, `test.yo`).expect("parse_one: unexpected parse error");
@@ -22,53 +20,21 @@ parse_one :: (fn(src : &String) -> AstExpr)({
     .Some(e) => e
   )
 });
-// ─── expr_tree_contains_return ───────────────────────────────────────────────
-test("expr_tree_contains_return: plain identifier is false", {
-  e := parse_one(`foo`);
-  assert(expr_tree_contains_return(&e) == false, "atom 'foo' should not contain return");
+// ─── expr_contains_await ─────────────────────────────────────────────────────
+test("expr_contains_await: a call of io.await, alone and as an operand", {
+  assert(expr_contains_await(&parse_one(`io.await(t)`)), "the await");
+  assert(expr_contains_await(&parse_one(`f(i32(1), io.await(t))`)), "an argument");
+  assert(expr_contains_await(&parse_one(`x := io.await(t)`)), "an initializer");
+  assert(!expr_contains_await(&parse_one(`f(x)`)), "another call");
+  assert(!expr_contains_await(&parse_one(`await`)), "a name");
 });
-test("expr_tree_contains_return: literal return atom matches", {
-  e := parse_one(`return`);
-  assert(expr_tree_contains_return(&e) == true, "atom 'return' should match");
+test("expr_contains_await: in a block, a loop and the arms of cond and match", {
+  assert(expr_contains_await(&parse_one(`{ a(); io.await(t); b() }`)), "a statement");
+  assert(expr_contains_await(&parse_one(`while(c, { io.await(t); })`)), "a loop's body");
+  assert(expr_contains_await(&parse_one(`cond(c => a(), true => io.await(t))`)), "an arm of cond");
+  assert(expr_contains_await(&parse_one(`match(o, .Some(v) => io.await(v), .None => ())`)), "an arm of match");
 });
-test("expr_tree_contains_return: return(x) call matches", {
-  e := parse_one(`return(x)`);
-  assert(expr_tree_contains_return(&e) == true, "return call should match");
-});
-test("expr_tree_contains_return: ordinary call does not match", {
-  e := parse_one(`f(x)`);
-  assert(expr_tree_contains_return(&e) == false, "f(x) should not contain return");
-});
-test("expr_tree_contains_return: descends into begin block", {
-  e := parse_one(
-    `{
-    a;
-    return(b);
-  }`
-  );
-  assert(expr_tree_contains_return(&e) == true, "return inside begin should be found");
-});
-test("expr_tree_contains_return: ignores body inside anonymous fn arrow", {
-  // An anonymous-fn arrow `(x) -> body` defines a new function boundary.
-  // A `return` inside that arrow's body belongs to a *different* function
-  // than the one being traversed, so it must NOT be reported.
-  e := parse_one(`(x) -> return(x)`);
-  assert(
-    expr_tree_contains_return(&e) == false,
-    "return inside an anonymous fn arrow belongs to a different fn"
-  );
-});
-test("expr_tree_contains_return: descends into cond branches", {
-  e := parse_one(`cond(true => return(1), false => 2)`);
-  assert(
-    expr_tree_contains_return(&e) == true,
-    "return inside a cond branch should be found"
-  );
-});
-test("expr_tree_contains_return: descends into match branches", {
-  e := parse_one(`match(x, .Some(v) => return(v), .None => 0)`);
-  assert(
-    expr_tree_contains_return(&e) == true,
-    "return inside a match arm should be found"
-  );
+test("expr_contains_await: not in another body", {
+  assert(!expr_contains_await(&parse_one(`f(x => io.await(x))`)), "a closure");
+  assert(!expr_contains_await(&parse_one(`io.async(io => io.await(t))`)), "a task of its own");
 });

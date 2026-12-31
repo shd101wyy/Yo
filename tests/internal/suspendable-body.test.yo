@@ -1,0 +1,114 @@
+//! Tests for src/evaluator/shared/suspendable-body.yo, the checker's stack of
+//! suspendable bodies, and the count of a body's `yield`s
+//! (src/evaluator/shared/yield-walk.yo).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{
+  SuspensionKind,
+  SuspensionKindSet,
+  SuspendableBodyFacts,
+  BodyValue,
+  StepWrapper,
+  BodyCompletion
+} :: import("../../src/evaluator/shared/suspendable-body.yo");
+{ walk_yields } :: import("../../src/evaluator/shared/yield-walk.yo");
+{ enter_io_async_body, enter_suspendable_body, leave_suspendable_body, innermost_suspendable_body_facts } :: import("../../src/evaluator/async/await-analysis.yo");
+{ AstExpr, AstExprNode } :: import("../../src/expr.yo");
+{ expr_info_table_new } :: import("../../src/expr-info.yo");
+{ TokenKind, Token, TokenData } :: import("../../src/token.yo");
+{ t_unit } :: import("../../src/types/creators.yo");
+{ TypeValue } :: import("../../src/types/definitions.yo");
+make_token :: (fn(v : &(str, static), row : u32, module_path : &(str, static)) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : Rc.new(String.from(v)),
+      row : row,
+      column : u32(0),
+      character : row,
+      module_path : Rc.new(String.from(module_path)),
+      input : Rc.new(String.from(""))
+    )
+  )
+);
+atom :: (fn(v : &(str, static), row : u32) -> AstExpr)(
+  Rc.new(AstExprNode.Atom(usize(0), make_token(v, row, "m.yo")))
+);
+/// `head(args...)` at `row` of `module_path`.
+call_in :: (fn(head : &(str, static), args : ArrayList(AstExpr), row : u32, module_path : &(str, static)) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(usize(0), Rc.new(AstExprNode.Atom(usize(0), make_token(head, row, module_path))), Rc.new(args), false, make_token(head, row, module_path)))
+);
+call :: (fn(head : &(str, static), args : ArrayList(AstExpr), row : u32) -> AstExpr)(
+  call_in(head, args, row, "m.yo")
+);
+no_args :: (fn() -> ArrayList(AstExpr))(ArrayList(AstExpr).new());
+/// `pat => body`, a `match` arm.
+arm :: (fn(pat : &(str, static), body : AstExpr, row : u32) -> AstExpr)({
+  mut(args) := ArrayList(AstExpr).new();
+  args.push(atom(pat, row));
+  args.push(body);
+  call("=>", args, row)
+});
+test("each `yield` of a body counts, in every arm, and a nested generator's do not", {
+  // { yield() }, match(x, a => yield(), b => yield()), gen(yield()), yield()
+  mut(m_args) := ArrayList(AstExpr).new();
+  m_args.push(atom("x", u32(2)));
+  m_args.push(arm("a", call("yield", no_args(), u32(3)), u32(3)));
+  m_args.push(arm("b", call("yield", no_args(), u32(4)), u32(4)));
+  mut(g_args) := ArrayList(AstExpr).new();
+  g_args.push(call("yield", no_args(), u32(5)));
+  mut(stmts) := ArrayList(AstExpr).new();
+  stmts.push(call("yield", no_args(), u32(1)));
+  stmts.push(call("match", m_args, u32(2)));
+  stmts.push(call("gen", g_args, u32(5)));
+  stmts.push(call("yield", no_args(), u32(6)));
+  walk := walk_yields(&call("begin", stmts, u32(1)), &expr_info_table_new());
+  assert(walk.yields == usize(4), "four yields");
+  assert(walk.values.is_empty(), "no name is bound");
+});
+test("a body's facts are independent fields", {
+  // A body that admits yields only, yet is wrapped in a task and completes as
+  // a future: no field is derived from another.
+  facts := SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Captures,
+    wrapper : StepWrapper.Task,
+    completion : BodyCompletion.FutureReady
+  );
+  assert(facts.kinds.contains(SuspensionKind.Yield) && !facts.kinds.contains(SuspensionKind.Await), "kinds");
+  both := facts.kinds.with(SuspensionKind.Await);
+  assert(both.contains(SuspensionKind.Await) && both.contains(SuspensionKind.Yield), "with");
+  assert(SuspensionKindSet.empty().union(&both).contains(SuspensionKind.Await), "union");
+  assert(SuspensionKindSet.empty().is_empty(), "empty");
+});
+test("the checker keeps one stack of suspendable bodies", {
+  assert(innermost_suspendable_body_facts().is_none(), "outside every body");
+  outer := enter_io_async_body();
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Await) && !f.kinds.contains(SuspensionKind.Yield), "an io.async body admits awaits only"),
+    .None => assert(false, "the io.async body is on the stack")
+  );
+  inner_facts := SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Captures,
+    wrapper : StepWrapper.Task,
+    completion : BodyCompletion.FutureReady
+  );
+  inner := enter_suspendable_body(inner_facts, &t_unit(), &t_unit(), &Option(TypeValue).None);
+  assert(inner == (outer + usize(1)), "the inner body is one deeper");
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Yield) && !f.kinds.contains(SuspensionKind.Await), "the innermost body answers"),
+    .None => assert(false, "the inner body is on the stack")
+  );
+  leave_suspendable_body(inner, usize(0));
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Await), "the outer body answers again"),
+    .None => assert(false, "the outer body is still on the stack")
+  );
+  leave_suspendable_body(outer, usize(0));
+  assert(innermost_suspendable_body_facts().is_none(), "outside every body again");
+});

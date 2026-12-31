@@ -96,3 +96,6 @@ through a function pointer cast of the closure struct (`operand of type
 gave the recursive call's temp the callee's emitted type, which is all a
 returned call needs; a call or method on the value needs the hidden type in
 the evaluator, which is this issue.
+
+Since v0.2.98 this program compiles and prints 1, 1, 1 and 10: the new printer calls the closure of the recursive call by its hidden
+type. The methods of an `Impl(Iterator)` result (E0610) are what is open here.
