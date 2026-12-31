@@ -1,0 +1,1404 @@
+// A local whose address leaves its function, by each statement that lets one
+// out, and that is written through that address after it got a new value
+// (PROOF_KERNEL section 11.3, "Raw pointers"). The address is kept in a `mut`
+// global (`_a`), in a list of the caller (`_b`), or by a module that alone
+// reaches it (`_c`); it leaves straight away, on one way only (`way`), or in
+// a loop (`turns`). The marks are those of straight.yo; `main` runs one
+// program, by its number, and each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+{ RefCell } :: import("std/sync/refcell");
+{ keep_here, poke_here } :: import("./keeper.yo");
+List :: Rc(RefCell(ArrayList(*u32)));
+Shelf :: struct(kept : List);
+(mut(kept_at) : ?*u32) = .None;
+keep_a :: (fn(_s : &mut Shelf, p : *u32) -> unit)({
+  kept_at = .Some(p);
+});
+keep_list :: (fn(to : &List, p : *u32) -> unit)(to.*.*.with_mut(l => l.push(p)));
+keep_b :: (fn(s : &mut Shelf, p : *u32) -> unit)(unsafe(keep_list(&s.kept, p)));
+keep_c :: (fn(_s : &mut Shelf, p : *u32) -> unit)(unsafe(keep_here(p)));
+poke_a :: (fn(_s : &mut Shelf) -> unit)(
+  match(
+    kept_at,
+    .Some(p) => unsafe({
+      p.* = u32(99);
+    }),
+    .None => ()
+  )
+);
+poke_b :: (fn(s : &mut Shelf) -> unit)(
+  match(
+    s.kept.*.with_mut(l => l.pop()),
+    .Some(p) => unsafe({
+      p.* = u32(99);
+    }),
+    .None => ()
+  )
+);
+poke_c :: (fn(_s : &mut Shelf) -> unit)(poke_here());
+same_place :: (fn(x : &mut u32) -> &mut u32)(x);
+Two :: Array(u32, usize(2));
+Cut :: struct(v : u32);
+grab_a :: (fn(s : &mut Shelf, x : &mut u32) -> unit)(unsafe(keep_a(&mut s.*, addr_of(x.*))));
+GiveA :: trait(give_a : (fn(self : &mut Self, s : &mut Shelf) -> unit));
+impl(Cut, GiveA(give_a : (fn(self : &mut Self, s : &mut Shelf) -> unit)(unsafe(keep_a(&mut s.*, addr_of(self.v))))));
+grab_b :: (fn(s : &mut Shelf, x : &mut u32) -> unit)(unsafe(keep_b(&mut s.*, addr_of(x.*))));
+GiveB :: trait(give_b : (fn(self : &mut Self, s : &mut Shelf) -> unit));
+impl(Cut, GiveB(give_b : (fn(self : &mut Self, s : &mut Shelf) -> unit)(unsafe(keep_b(&mut s.*, addr_of(self.v))))));
+grab_c :: (fn(s : &mut Shelf, x : &mut u32) -> unit)(unsafe(keep_c(&mut s.*, addr_of(x.*))));
+GiveC :: trait(give_c : (fn(self : &mut Self, s : &mut Shelf) -> unit));
+impl(Cut, GiveC(give_c : (fn(self : &mut Self, s : &mut Shelf) -> unit)(unsafe(keep_c(&mut s.*, addr_of(self.v))))));
+GoneA :: struct(v : u32);
+impl(
+  GoneA,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      kept_at = .Some(unsafe(addr_of(self.v)));
+    })
+  )
+);
+GoneB :: struct(v : u32, to : List);
+impl(GoneB, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(keep_list(&self.to, addr_of(self.v))))));
+GoneC :: struct(v : u32);
+impl(GoneC, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(keep_here(addr_of(self.v))))));
+address_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  unsafe(keep_a(&mut s.*, addr_of(x)));
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+address_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    unsafe(keep_a(&mut s.*, addr_of(x)));
+  });
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+address_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    unsafe(keep_a(&mut s.*, addr_of(x)));
+    x = u32(2);
+    poke_a(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+address_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  unsafe(keep_b(&mut s.*, addr_of(x)));
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+address_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    unsafe(keep_b(&mut s.*, addr_of(x)));
+  });
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+address_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    unsafe(keep_b(&mut s.*, addr_of(x)));
+    x = u32(2);
+    poke_b(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+address_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  unsafe(keep_c(&mut s.*, addr_of(x)));
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+address_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    unsafe(keep_c(&mut s.*, addr_of(x)));
+  });
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+address_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    unsafe(keep_c(&mut s.*, addr_of(x)));
+    x = u32(2);
+    poke_c(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+lent_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_a(&mut s.*, &mut x);
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+lent_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_a(&mut s.*, &mut x);
+  });
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+lent_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_a(&mut s.*, &mut x);
+    x = u32(2);
+    poke_a(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+lent_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_b(&mut s.*, &mut x);
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+lent_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_b(&mut s.*, &mut x);
+  });
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+lent_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_b(&mut s.*, &mut x);
+    x = u32(2);
+    poke_b(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+lent_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_c(&mut s.*, &mut x);
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+lent_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_c(&mut s.*, &mut x);
+  });
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+lent_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_c(&mut s.*, &mut x);
+    x = u32(2);
+    poke_c(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+returned_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_a(&mut s.*, same_place(&mut x));
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+returned_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_a(&mut s.*, same_place(&mut x));
+  });
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+returned_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_a(&mut s.*, same_place(&mut x));
+    x = u32(2);
+    poke_a(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+returned_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_b(&mut s.*, same_place(&mut x));
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+returned_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_b(&mut s.*, same_place(&mut x));
+  });
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+returned_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_b(&mut s.*, same_place(&mut x));
+    x = u32(2);
+    poke_b(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+returned_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  grab_c(&mut s.*, same_place(&mut x));
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+returned_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    grab_c(&mut s.*, same_place(&mut x));
+  });
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+returned_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_c(&mut s.*, same_place(&mut x));
+    x = u32(2);
+    poke_c(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+method_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  x.give_a(&mut s.*);
+  x = Cut(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+method_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    x.give_a(&mut s.*);
+  });
+  x = Cut(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+method_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    x.give_a(&mut s.*);
+    x = Cut(v : u32(2));
+    poke_a(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+method_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  x.give_b(&mut s.*);
+  x = Cut(v : u32(2));
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+method_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    x.give_b(&mut s.*);
+  });
+  x = Cut(v : u32(2));
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+method_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    x.give_b(&mut s.*);
+    x = Cut(v : u32(2));
+    poke_b(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+method_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  x.give_c(&mut s.*);
+  x = Cut(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+method_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    x.give_c(&mut s.*);
+  });
+  x = Cut(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+method_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    x.give_c(&mut s.*);
+    x = Cut(v : u32(2));
+    poke_c(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+dyn_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  {
+    (d : &mut Dyn(GiveA)) = dyn(&mut x);
+    d.give_a(&mut s.*);
+  };
+  x = Cut(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+dyn_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    {
+      (d : &mut Dyn(GiveA)) = dyn(&mut x);
+      d.give_a(&mut s.*);
+    };
+  });
+  x = Cut(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+dyn_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (d : &mut Dyn(GiveA)) = dyn(&mut x);
+      d.give_a(&mut s.*);
+    };
+    x = Cut(v : u32(2));
+    poke_a(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+dyn_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  {
+    (d : &mut Dyn(GiveB)) = dyn(&mut x);
+    d.give_b(&mut s.*);
+  };
+  x = Cut(v : u32(2));
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+dyn_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    {
+      (d : &mut Dyn(GiveB)) = dyn(&mut x);
+      d.give_b(&mut s.*);
+    };
+  });
+  x = Cut(v : u32(2));
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+dyn_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (d : &mut Dyn(GiveB)) = dyn(&mut x);
+      d.give_b(&mut s.*);
+    };
+    x = Cut(v : u32(2));
+    poke_b(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+dyn_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  {
+    (d : &mut Dyn(GiveC)) = dyn(&mut x);
+    d.give_c(&mut s.*);
+  };
+  x = Cut(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+dyn_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(1));
+  if(k, {
+    {
+      (d : &mut Dyn(GiveC)) = dyn(&mut x);
+      d.give_c(&mut s.*);
+    };
+  });
+  x = Cut(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+dyn_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Cut(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (d : &mut Dyn(GiveC)) = dyn(&mut x);
+      d.give_c(&mut s.*);
+    };
+    x = Cut(v : u32(2));
+    poke_c(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+closure_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  {
+    (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_a(&mut t.*, &mut r.*));
+    f();
+  };
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+closure_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_a(&mut t.*, &mut r.*));
+      f();
+    };
+  });
+  x = u32(2);
+  poke_a(&mut s.*);
+  x == u32(2)
+});
+closure_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_a(&mut t.*, &mut r.*));
+      f();
+    };
+    x = u32(2);
+    poke_a(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+closure_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  {
+    (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_b(&mut t.*, &mut r.*));
+    f();
+  };
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+closure_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_b(&mut t.*, &mut r.*));
+      f();
+    };
+  });
+  x = u32(2);
+  poke_b(&mut s.*);
+  x == u32(2)
+});
+closure_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_b(&mut t.*, &mut r.*));
+      f();
+    };
+    x = u32(2);
+    poke_b(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+closure_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  {
+    (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_c(&mut t.*, &mut r.*));
+    f();
+  };
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+closure_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  if(k, {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_c(&mut t.*, &mut r.*));
+      f();
+    };
+  });
+  x = u32(2);
+  poke_c(&mut s.*);
+  x == u32(2)
+});
+closure_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(0);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ r : &mut x, t : &mut s.* }() => grab_c(&mut t.*, &mut r.*));
+      f();
+    };
+    x = u32(2);
+    poke_c(&mut s.*);
+    same = (same && (x == u32(2)));
+  });
+  same
+});
+payload_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  match(&mut x, .Some(p) => grab_a(&mut s.*, p), .None => ());
+  x = Option(u32).Some(u32(2));
+  poke_a(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  if(k, {
+    match(&mut x, .Some(p) => grab_a(&mut s.*, p), .None => ());
+  });
+  x = Option(u32).Some(u32(2));
+  poke_a(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    match(&mut x, .Some(p) => grab_a(&mut s.*, p), .None => ());
+    x = Option(u32).Some(u32(2));
+    poke_a(&mut s.*);
+    same = (same && (x.unwrap_or(u32(0)) == u32(2)));
+  });
+  same
+});
+payload_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  match(&mut x, .Some(p) => grab_b(&mut s.*, p), .None => ());
+  x = Option(u32).Some(u32(2));
+  poke_b(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  if(k, {
+    match(&mut x, .Some(p) => grab_b(&mut s.*, p), .None => ());
+  });
+  x = Option(u32).Some(u32(2));
+  poke_b(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    match(&mut x, .Some(p) => grab_b(&mut s.*, p), .None => ());
+    x = Option(u32).Some(u32(2));
+    poke_b(&mut s.*);
+    same = (same && (x.unwrap_or(u32(0)) == u32(2)));
+  });
+  same
+});
+payload_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  match(&mut x, .Some(p) => grab_c(&mut s.*, p), .None => ());
+  x = Option(u32).Some(u32(2));
+  poke_c(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(1));
+  if(k, {
+    match(&mut x, .Some(p) => grab_c(&mut s.*, p), .None => ());
+  });
+  x = Option(u32).Some(u32(2));
+  poke_c(&mut s.*);
+  x.unwrap_or(u32(0)) == u32(2)
+});
+payload_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Option(u32).Some(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    match(&mut x, .Some(p) => grab_c(&mut s.*, p), .None => ());
+    x = Option(u32).Some(u32(2));
+    poke_c(&mut s.*);
+    same = (same && (x.unwrap_or(u32(0)) == u32(2)));
+  });
+  same
+});
+element_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  grab_a(&mut s.*, &mut x(usize(1)));
+  x = Two.fill(u32(2));
+  poke_a(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  if(k, {
+    grab_a(&mut s.*, &mut x(usize(1)));
+  });
+  x = Two.fill(u32(2));
+  poke_a(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_a(&mut s.*, &mut x(usize(1)));
+    x = Two.fill(u32(2));
+    poke_a(&mut s.*);
+    same = (same && (x(usize(1)) == u32(2)));
+  });
+  same
+});
+element_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  grab_b(&mut s.*, &mut x(usize(1)));
+  x = Two.fill(u32(2));
+  poke_b(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  if(k, {
+    grab_b(&mut s.*, &mut x(usize(1)));
+  });
+  x = Two.fill(u32(2));
+  poke_b(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_b(&mut s.*, &mut x(usize(1)));
+    x = Two.fill(u32(2));
+    poke_b(&mut s.*);
+    same = (same && (x(usize(1)) == u32(2)));
+  });
+  same
+});
+element_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  grab_c(&mut s.*, &mut x(usize(1)));
+  x = Two.fill(u32(2));
+  poke_c(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(1));
+  if(k, {
+    grab_c(&mut s.*, &mut x(usize(1)));
+  });
+  x = Two.fill(u32(2));
+  poke_c(&mut s.*);
+  x(usize(1)) == u32(2)
+});
+element_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := Two.fill(u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    grab_c(&mut s.*, &mut x(usize(1)));
+    x = Two.fill(u32(2));
+    poke_c(&mut s.*);
+    same = (same && (x(usize(1)) == u32(2)));
+  });
+  same
+});
+destructor_a_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneA(v : u32(1));
+  consume(x);
+  x = GoneA(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+destructor_a_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneA(v : u32(1));
+  if(k, {
+    consume(x);
+  }, {
+    _gone := x;
+  });
+  x = GoneA(v : u32(2));
+  poke_a(&mut s.*);
+  x.v == u32(2)
+});
+destructor_a_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneA(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    consume(x);
+    x = GoneA(v : u32(2));
+    poke_a(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+destructor_b_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneB(v : u32(1), to : s.kept.clone());
+  consume(x);
+  x = GoneB(v : u32(2), to : s.kept.clone());
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+destructor_b_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneB(v : u32(1), to : s.kept.clone());
+  if(k, {
+    consume(x);
+  }, {
+    _gone := x;
+  });
+  x = GoneB(v : u32(2), to : s.kept.clone());
+  poke_b(&mut s.*);
+  x.v == u32(2)
+});
+destructor_b_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneB(v : u32(0), to : s.kept.clone());
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    consume(x);
+    x = GoneB(v : u32(2), to : s.kept.clone());
+    poke_b(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+destructor_c_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneC(v : u32(1));
+  consume(x);
+  x = GoneC(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+destructor_c_way_wrong :: (
+  fn(
+    s : &mut Shelf,
+    k : bool,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneC(v : u32(1));
+  if(k, {
+    consume(x);
+  }, {
+    _gone := x;
+  });
+  x = GoneC(v : u32(2));
+  poke_c(&mut s.*);
+  x.v == u32(2)
+});
+destructor_c_turns_wrong :: (
+  fn(
+    s : &mut Shelf,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := GoneC(v : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    consume(x);
+    x = GoneC(v : u32(2));
+    poke_c(&mut s.*);
+    same = (same && (x.v == u32(2)));
+  });
+  same
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  mut(s) := Shelf(kept : List.new(RefCell(ArrayList(*u32)).new(ArrayList(*u32).new())));
+  cond(
+    (which == "0") => println(`${address_a_wrong(&mut s)}`),
+    (which == "1") => println(`${address_a_way_wrong(&mut s, true)}`),
+    (which == "2") => println(`${address_a_turns_wrong(&mut s)}`),
+    (which == "3") => println(`${address_b_wrong(&mut s)}`),
+    (which == "4") => println(`${address_b_way_wrong(&mut s, true)}`),
+    (which == "5") => println(`${address_b_turns_wrong(&mut s)}`),
+    (which == "6") => println(`${address_c_wrong(&mut s)}`),
+    (which == "7") => println(`${address_c_way_wrong(&mut s, true)}`),
+    (which == "8") => println(`${address_c_turns_wrong(&mut s)}`),
+    (which == "9") => println(`${lent_a_wrong(&mut s)}`),
+    (which == "10") => println(`${lent_a_way_wrong(&mut s, true)}`),
+    (which == "11") => println(`${lent_a_turns_wrong(&mut s)}`),
+    (which == "12") => println(`${lent_b_wrong(&mut s)}`),
+    (which == "13") => println(`${lent_b_way_wrong(&mut s, true)}`),
+    (which == "14") => println(`${lent_b_turns_wrong(&mut s)}`),
+    (which == "15") => println(`${lent_c_wrong(&mut s)}`),
+    (which == "16") => println(`${lent_c_way_wrong(&mut s, true)}`),
+    (which == "17") => println(`${lent_c_turns_wrong(&mut s)}`),
+    (which == "18") => println(`${returned_a_wrong(&mut s)}`),
+    (which == "19") => println(`${returned_a_way_wrong(&mut s, true)}`),
+    (which == "20") => println(`${returned_a_turns_wrong(&mut s)}`),
+    (which == "21") => println(`${returned_b_wrong(&mut s)}`),
+    (which == "22") => println(`${returned_b_way_wrong(&mut s, true)}`),
+    (which == "23") => println(`${returned_b_turns_wrong(&mut s)}`),
+    (which == "24") => println(`${returned_c_wrong(&mut s)}`),
+    (which == "25") => println(`${returned_c_way_wrong(&mut s, true)}`),
+    (which == "26") => println(`${returned_c_turns_wrong(&mut s)}`),
+    (which == "27") => println(`${method_a_wrong(&mut s)}`),
+    (which == "28") => println(`${method_a_way_wrong(&mut s, true)}`),
+    (which == "29") => println(`${method_a_turns_wrong(&mut s)}`),
+    (which == "30") => println(`${method_b_wrong(&mut s)}`),
+    (which == "31") => println(`${method_b_way_wrong(&mut s, true)}`),
+    (which == "32") => println(`${method_b_turns_wrong(&mut s)}`),
+    (which == "33") => println(`${method_c_wrong(&mut s)}`),
+    (which == "34") => println(`${method_c_way_wrong(&mut s, true)}`),
+    (which == "35") => println(`${method_c_turns_wrong(&mut s)}`),
+    (which == "36") => println(`${dyn_a_wrong(&mut s)}`),
+    (which == "37") => println(`${dyn_a_way_wrong(&mut s, true)}`),
+    (which == "38") => println(`${dyn_a_turns_wrong(&mut s)}`),
+    (which == "39") => println(`${dyn_b_wrong(&mut s)}`),
+    (which == "40") => println(`${dyn_b_way_wrong(&mut s, true)}`),
+    (which == "41") => println(`${dyn_b_turns_wrong(&mut s)}`),
+    (which == "42") => println(`${dyn_c_wrong(&mut s)}`),
+    (which == "43") => println(`${dyn_c_way_wrong(&mut s, true)}`),
+    (which == "44") => println(`${dyn_c_turns_wrong(&mut s)}`),
+    (which == "45") => println(`${closure_a_wrong(&mut s)}`),
+    (which == "46") => println(`${closure_a_way_wrong(&mut s, true)}`),
+    (which == "47") => println(`${closure_a_turns_wrong(&mut s)}`),
+    (which == "48") => println(`${closure_b_wrong(&mut s)}`),
+    (which == "49") => println(`${closure_b_way_wrong(&mut s, true)}`),
+    (which == "50") => println(`${closure_b_turns_wrong(&mut s)}`),
+    (which == "51") => println(`${closure_c_wrong(&mut s)}`),
+    (which == "52") => println(`${closure_c_way_wrong(&mut s, true)}`),
+    (which == "53") => println(`${closure_c_turns_wrong(&mut s)}`),
+    (which == "54") => println(`${payload_a_wrong(&mut s)}`),
+    (which == "55") => println(`${payload_a_way_wrong(&mut s, true)}`),
+    (which == "56") => println(`${payload_a_turns_wrong(&mut s)}`),
+    (which == "57") => println(`${payload_b_wrong(&mut s)}`),
+    (which == "58") => println(`${payload_b_way_wrong(&mut s, true)}`),
+    (which == "59") => println(`${payload_b_turns_wrong(&mut s)}`),
+    (which == "60") => println(`${payload_c_wrong(&mut s)}`),
+    (which == "61") => println(`${payload_c_way_wrong(&mut s, true)}`),
+    (which == "62") => println(`${payload_c_turns_wrong(&mut s)}`),
+    (which == "63") => println(`${element_a_wrong(&mut s)}`),
+    (which == "64") => println(`${element_a_way_wrong(&mut s, true)}`),
+    (which == "65") => println(`${element_a_turns_wrong(&mut s)}`),
+    (which == "66") => println(`${element_b_wrong(&mut s)}`),
+    (which == "67") => println(`${element_b_way_wrong(&mut s, true)}`),
+    (which == "68") => println(`${element_b_turns_wrong(&mut s)}`),
+    (which == "69") => println(`${element_c_wrong(&mut s)}`),
+    (which == "70") => println(`${element_c_way_wrong(&mut s, true)}`),
+    (which == "71") => println(`${element_c_turns_wrong(&mut s)}`),
+    (which == "72") => println(`${destructor_a_wrong(&mut s)}`),
+    (which == "73") => println(`${destructor_a_way_wrong(&mut s, true)}`),
+    (which == "74") => println(`${destructor_a_turns_wrong(&mut s)}`),
+    (which == "75") => println(`${destructor_b_wrong(&mut s)}`),
+    (which == "76") => println(`${destructor_b_way_wrong(&mut s, true)}`),
+    (which == "77") => println(`${destructor_b_turns_wrong(&mut s)}`),
+    (which == "78") => println(`${destructor_c_wrong(&mut s)}`),
+    (which == "79") => println(`${destructor_c_way_wrong(&mut s, true)}`),
+    (which == "80") => println(`${destructor_c_turns_wrong(&mut s)}`),
+    true => ()
+  );
+});
+export(main);
