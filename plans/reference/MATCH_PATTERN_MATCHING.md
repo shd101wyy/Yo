@@ -295,7 +295,7 @@ pattern as an expression; the LSP resolves pattern bindings by spelling
 
 `evaluate_match` (`src/evaluator/exprs/match.yo:1165`) evaluates the scrutinee
 (as a *place* when it is a variable / field chain, so no owning temp is minted —
-`is_place_expression`), derefs one pointer level, resolves a leaked enum
+`is_place_expression`), refuses a raw pointer (E0623), resolves a leaked enum
 self-shell, then dispatches **on the scrutinee type**:
 
 | Scrutinee type | Path | Accepted arm shapes | Exhaustiveness | Notes |
@@ -402,7 +402,7 @@ named constant.
 | named comptime constant as a comparison: `LIMIT :: i32(5); … LIMIT => …` | ✅ | ✅ | `case 5:` (`tests/basic.test.yo` "classify_tens" depends on this) |
 | or-patterns `(1 \| 2)`, `\|(1, 2)`, nested `\|(\|(1, 2), 3)` | ✅ | ✅ | stacked `case` labels |
 | `comptime_str` scrutinee with string-literal arms | ✅ | n/a | folded |
-| enum: `.V`, `.V(a, b)`, `.V(label : x)`, `.V({a, b: c})`, `.V({})`, `_`, pointer auto-deref, GADT refinement | ✅ | ✅ | tag `switch` / nullable-pointer `if` |
+| enum: `.V`, `.V(a, b)`, `.V(label : x)`, `.V({a, b: c})`, `.V({})`, `_`, GADT refinement | ✅ | ✅ | tag `switch` / nullable-pointer `if` |
 | exhaustiveness: missing variant, int without `_`, bool missing a value; duplicate literal | ✅ | ✅ | — |
 
 ### 2.5 Usage in this repository (motivation numbers)
@@ -588,7 +588,7 @@ bound as a C variable and the second arm's binds emitted after an unconditional
 | `"abc"` | `"abc"` | **new** for `str`/`String` scrutinees and payloads; exists for `comptime_str` | a `String` scrutinee against a `str` literal is exactly the existing heterogeneous `impl(String, Eq(str))` (`std/string/string.yo:1208-1215`), whose own doc comment calls `x == "literal"` "the dominant pattern" |
 | `1..=5`, `1..5` | `(1..=5)`, `(1..5)` | **new** | the `RangeOp` trait call yields a comptime `Range(T)`/`RangeInclusive(T)` value; lowered to `lo <= x && x < hi` |
 | `E::V`, `E::V(p, q)`, `E::V { a, b: c }` | `.V`, `.V(p, q)`, `.V(a : p)`, `.V({a, b : c})`, `.V({})` | exists | sub-patterns `p`, `q` may now be ANY pattern |
-| `E::V(Inner::W(x))` | `.V(.W(x))` | **new** | any depth; pointer/`ref` payloads are looked through (top-level already auto-derefs one pointer); an `Rc` payload implicitly until decision 31's Generation B |
+| `E::V(Inner::W(x))` | `.V(.W(x))` | **new** | any depth; `ref` payloads are looked through, a raw pointer never (E0623); an `Rc` payload implicitly until decision 31's Generation B |
 | `E::V(box Inner::W(x))` (`Box`/`Rc`/`Arc`) | `.V(Rc(.W(x)))`, `Arc(p)`, `Box(p)` | **new** (decision 31, 2026-10-13; Generation B 2026-10-14) | names the cell it looks through; required at `Rc`/`Arc` |
 | `(a, b)` | `(a, b)` | **new** | tuple scrutinee/sub-pattern; arity exact; `_` per element |
 | `S { x: 0, y }` | `S(x : 0, y : y)`, `{x : 0, y}` | **new** | struct scrutinee/sub-pattern; labeled, partial like curly variants |
@@ -656,9 +656,11 @@ top-down from the scrutinee type:
   fresh frame; must be `bool`.
 - **`name := p`**: `p` compiled against `expected`; `name` bound to `expected`.
 
-Pointer scrutinees keep the one-level auto-deref; inside patterns, a
-sub-pattern applied to a `Pointer(T)` / `ref` struct / `Box(T)` position is
-compiled against `T` and the access path records the deref (§4.8).
+A raw pointer is never looked through, as a scrutinee or at a position inside a
+pattern (E0623, `unsafe` or not): `.*` is the only dereference, so a program
+writes `unsafe(match(p.*, …))`. A binding or `_` there takes the pointer. Inside
+patterns, a sub-pattern applied to a `ref` struct / `Box(T)` position is compiled
+against `T` and the access path records the deref (§4.8).
 
 ### 4.5 Matching semantics
 
