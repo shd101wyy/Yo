@@ -6,6 +6,8 @@ client never offered — and then converted every column into units the client
 cannot read (all positions off by the BMP/astral difference on any non-ASCII
 line). Found 2026-09-30 by the closeout review of the 2026-09-29 audit.
 
+**Fixed (2026-12-31):** repaired by acbcce9fa4 (#485) and 75dea80d52 (#1064). Tests: `tests/internal/lsp-protocol.test.yo`.
+
 ## Reproduction
 
 ```

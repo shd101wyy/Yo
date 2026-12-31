@@ -2,7 +2,9 @@
 
 **Severity:** S3 — the pinned seed emits a `typedef // Unknown type:` line-comment — innocent PRs turn the musl/gcc leg red until the seed bumps
 
-**Status:** OPEN (blocked on a seed bump). **Found:** 2026-09-19, triaging the
+**Retired (2026-12-31):** the root cause was fixed by 4ef01a66ad (#761), see `issues/fixed/newtype-typedef-over-unspecialized-array-eats-the-next-declaration.md`, and the seed that emitted the comment is no longer the seed.
+
+**Status:** open when filed (blocked on a seed bump). **Found:** 2026-09-19, triaging the
 `Static musl Linux bundle` failure on PR #773 (the `law` builtin).
 **Severity:** a live seed defect that turns an ARBITRARY, innocent PR red, with
 an error pointing at generated C that the PR did not cause. `develop` is one

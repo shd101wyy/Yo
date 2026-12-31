@@ -2,6 +2,8 @@
 
 **Severity:** S3: every `yo verify` report line and every synthetic task id (`fn@<module>:<row>`) points one row above the function; a function whose `fn` is on the first row is reported at row `0`.
 
+**Retired (2026-12-31):** `yo verify` no longer exists; the ids of `yo check --report` are 1-based `file:line:col`.
+
 Found 2026-12-06 by lane v85-fixes, while matching reports by id in
 `tests/internal/verifier-trait-variance.test.yo`. It reproduces with the published seed v0.2.84
 itself, so it is older than both branches of that lane.

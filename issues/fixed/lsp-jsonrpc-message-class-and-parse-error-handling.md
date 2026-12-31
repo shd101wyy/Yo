@@ -5,6 +5,8 @@ the closeout review of the 2026-09-29 audit's lifecycle fix (which landed as
 `issues/fixed/lsp-jsonrpc-lifecycle-and-dollar-requests.md`), plus one
 arm-ordering divergence from the LSP lifecycle rules.
 
+**Fixed (2026-12-31):** repaired by 75dea80d52 (#1064), the commit that also filed this document. Pinned by the CLI case `lsp-parse-error`.
+
 ## Reproduction
 
 Drive `yo lsp` with:
