@@ -391,13 +391,16 @@ _new_cell :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &
   });
   // A payload without bytes is no argument.
   first := if(is_erased_type(&proto.types(usize(0))), usize(1), usize(0));
-  scope := try(alloc_scope_text(n, &step_base(&proto.types(usize(1))), &`a${usize(1) - first}`));
+  scope := try(alloc_scope_text(n, &step_base(&proto.types(usize(1))), &String.from("@")));
   c_type := n.type_c_name(&proto.result);
   if(!c_type.ends_with("*"), {
     return(.Err(unprinted(Why.Dyn, `the cell of ${type_to_string_for_message(&proto.result)}`)));
   });
-  code := `__yo_new_${c_type.trim_end_matches("*")}(${scope}${if(first == usize(0), ", a0", "")})`;
-  _bridge(p, n, body, &proto.carries.iter().skip(first).copied().collect(ArrayList(CParam)), &proto.types.iter().skip(first).cloned().collect(ArrayList(TypeValue)), &operands.iter().skip(first).copied().collect(ArrayList(Operand)), &proto.result, { code }(_args) => code.clone())
+  made := `__yo_new_${c_type.trim_end_matches("*")}`;
+  _bridge(p, n, body, &proto.carries.iter().skip(first).copied().collect(ArrayList(CParam)), &proto.types.iter().skip(first).cloned().collect(ArrayList(TypeValue)), &operands.iter().skip(first).copied().collect(ArrayList(Operand)), &proto.result, { made, scope, first }(args) => {
+    allocator := scope.replace("@", args(usize(1) - first).as_str());
+    if(first == usize(0), `${made}(${allocator}, ${args(usize(0))})`, `${made}(${allocator})`)
+  })
 });
 /// Whether `o` is the `.None` of an allocator the call leaves out.
 _is_left_out :: (fn(body : &Body, o : Operand, ensures(!r || match(o, .Const(_) => true, _ => false))) -> (r : bool))(

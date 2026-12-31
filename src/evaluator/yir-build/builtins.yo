@@ -867,6 +867,14 @@ _convert :: (
     .None => .Err(lx.unlowered(node))
   )
 });
+/// What a newtype over one field holds; `.None` for any other type.
+_held_alone :: (fn(ty : &TypeValue, ensures(held.is_none() || !is_bool_type(ty))) -> (held : Option(TypeValue)))(
+  match(
+    step_base(ty),
+    Rc(.Struct({ field_types : fields, is_newtype : true })) => if(fields.len() == usize(1), fields.get(usize(0)), .None),
+    _ => .None
+  )
+);
 /// `__yo_as(v, T)`, which `i32(v)` and `(*T)(v)` are rewritten to.
 _lower_as :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
@@ -927,6 +935,23 @@ _lower_as :: (
     handle_ty := Rc.new(TypeValueNode.Pointer(Rc.clone(to)));
     handle := _store(lx, node, &handle_ty, Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : at), ty : Rc.clone(handle_ty)));
     return(.Ok(Lowered.At(place : lx.b.project(handle, Step.DerefRaw))));
+  });
+  // A newtype over a scalar is that scalar (`unsafe.cast(&held, *T)` with
+  // `held : Held` and `Held :: newtype(p : *T)`).
+  if(_cast_kind(&through, &to).is_none() && _held_alone(&through).is_some(), {
+    written := try(lower_place(lx, &arg));
+    if(!lx.reachable, {
+      return(.Ok(Lowered.Never));
+    });
+    (mut(inside) : PlaceId) = try(_through_references(lx, node, written));
+    while(_held_alone(&try(_place_ty(lx, inside, node))).is_some(), {
+      inside = lx.b.project(inside, Step.Field(i : u32(0)));
+    });
+    // An owning field is no scalar.
+    if(type_requires_explicit_copy(&try(_place_ty(lx, inside, node))), {
+      return(.Err(lx.unlowered(node)));
+    });
+    return(_convert(lx, node, Operand.Copy(place : inside), &to, want));
   });
   operand := try(lower_value(lx, &arg));
   if(!lx.reachable, {
