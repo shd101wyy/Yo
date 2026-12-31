@@ -1,0 +1,24 @@
+// A future over parameters of a named origin stores through its `&mut` capture
+// of one of them
+// (issues/fixed/2026-11-05-a-borrowing-future-that-stores-a-reference-parameter-into-a-sibling-is-an-internal-compiler-error.md).
+{ assert } :: import("std/assert");
+{ replace } :: import("std/mem");
+{ yield_now } :: import("std/async/waker");
+_put_back :: (fn(generic(p : Origin), dst : &mut Option(&(i32, p)), v : &(i32, p), io : Io) -> Impl(Future(unit)))(
+  io.async({ dst : &mut dst.*, v : &v.* }(io : Io) => {
+    io.await(yield_now(io));
+    assert(v.* == i32(7), "read through the other parameter");
+    kept := replace(&mut dst.*, Option(&i32).None);
+    dst.* = kept;
+  })
+);
+test("an origin-generic future stores into a sibling parameter", {
+  x := i32(7);
+  mut(slot) := Option(&(i32, x)).Some(&x);
+  io.await(_put_back(&mut slot, &x, io));
+  match(
+    slot,
+    .Some(r) => assert(r.* == i32(7), "the value is back"),
+    .None => assert(false, "kept")
+  );
+});
