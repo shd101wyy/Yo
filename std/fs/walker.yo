@@ -56,6 +56,7 @@ _FOLLOW_SUPPORTED :: cond(
 { FileType } :: import("./dir");
 { remove_dir, remove_file } :: import("./dir");
 _dir :: import("./dir");
+{ symlink_metadata } :: import("./metadata");
 /// Entry returned by the directory walker.
 WalkEntry :: struct(
   /// Full path, built as walk-root + every intervening directory name +
@@ -380,7 +381,8 @@ glob :: (fn(pattern : &str, io : Io) -> Impl(Future(Result(ArrayList(Path), IoEr
 export(walk, walk_with, glob);
 /// Recursively remove a directory and everything under it
 /// (`std::fs::remove_dir_all`). Does NOT follow symlinks — a symlinked
-/// directory is removed as a LINK, its target untouched.
+/// directory is removed as a LINK, its target untouched, and so is `path`
+/// itself when it is a link. A junction of Windows is a link too.
 ///
 /// Lives HERE rather than in `std/fs/dir` because the implementation is the
 /// walker (collect the whole tree, delete deepest-first) and `fs/walker`
@@ -392,6 +394,10 @@ remove_dir_all :: (fn(generic(P : ?Sized), path : &P, io : Io, where(P <: ToPath
 );
 _remove_dir_all :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
   io.async((e : Io) => {
+    if(try(e.await(symlink_metadata(&path_owned, e))).is_symlink(), {
+      try(e.await(remove_file(&path_owned, e)));
+      return(.Ok(()));
+    });
     opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
     entries := try(e.await(walk_with(&path_owned, &opts, e)));
     mut(n) := entries.len();

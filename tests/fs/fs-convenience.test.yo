@@ -162,12 +162,9 @@ test("copy copies contents, permission bits and returns the byte count", {
   io.await(fs_dir.remove_file(&dst_p, io)).expect("unexpected exception");
 });
 test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
-  // The plain nested tree is removed on EVERY platform. The symlink-as-link
-  // half is POSIX-only: creating a symlink needs SeCreateSymbolicLinkPrivilege
-  // on Windows (fs_dir.symlink throws EPERM without it), and a junction there
-  // is a directory the walker would follow into the target, so the
-  // link-not-target contract is not expressible
-  // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
+  // The symlink half is POSIX-only: creating a symlink needs
+  // SeCreateSymbolicLinkPrivilege on Windows (fs_dir.symlink throws EPERM
+  // without it). The next test has a junction there.
   base := temp_dir();
   root := Path.new((path_join(base.clone(), `s3_rda_root`.to_string())).as_str());
   sub := Path.new((path_join(base.clone(), `s3_rda_root/sub/deeper`.to_string())).as_str());
@@ -188,6 +185,37 @@ test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
     assert(still, "symlink TARGET untouched");
     io.await(fs_dir.remove_file(Path.new((path_join(base.clone(), `s3_rda_outside.txt`.to_string())).as_str()), io)).expect("unexpected exception");
   });
+});
+_under :: (fn(base : &String, name : String) -> Path)(Path.new(path_join(base, &name).as_str()));
+/// A link to a directory, of the kind that needs no privilege.
+_link_to :: (fn(link : &Path, target : &Path, io : Io) -> unit)(
+  if(platform == Platform.Windows, {
+    assert(_make_junction(link, target, io), "mklink /J created the junction");
+  }, {
+    io.await(fs_dir.symlink(target, link, io)).expect("a link");
+  })
+);
+// issues/fixed/2027-01-01-remove-dir-all-deletes-the-files-behind-a-link.md
+test("remove_dir_all takes a link to a directory away and leaves what it names", {
+  base := path_join(temp_dir(), `yo_rda_links`);
+  io.await(fs_dir.create_dir_all(_under(&base, `target/deeper`), io)).expect("the target");
+  io.await(fs_file.write_string(_under(&base, `target/keep.txt`), "kept", io)).expect("a file");
+  io.await(fs_file.write_string(_under(&base, `target/deeper/keep.txt`), "kept", io)).expect("a file below it");
+  io.await(fs_dir.create_dir_all(_under(&base, `tree/sub`), io)).expect("the tree");
+  _link_to(_under(&base, `tree/sub/link`), _under(&base, `target`), io);
+  _link_to(_under(&base, `link`), _under(&base, `target`), io);
+  listed := io.await(fs_dir.read_dir(_under(&base, `tree/sub`), io)).expect("the entries");
+  assert(listed.len() == usize(1), "one entry");
+  assert(match(listed(usize(0)).file_type, .Symlink => true, _ => false), "read_dir says that it is a link");
+  // Inside the tree, and as the path itself.
+  io.await(fs_walker.remove_dir_all(_under(&base, `tree`), io)).expect("a tree with a link");
+  assert(!io.await(fs_file.exists(_under(&base, `tree`), io)), "the tree is gone");
+  assert(io.await(fs_file.exists(_under(&base, `target/deeper/keep.txt`), io)), "the files behind a link in the tree stay");
+  io.await(fs_walker.remove_dir_all(_under(&base, `link`), io)).expect("a link");
+  assert(!io.await(fs_file.exists(_under(&base, `link`), io)), "the link is gone");
+  assert(io.await(fs_file.exists(_under(&base, `target/keep.txt`), io)), "a file behind the link stays");
+  assert(io.await(fs_file.exists(_under(&base, `target/deeper/keep.txt`), io)), "and one below it");
+  io.await(fs_walker.remove_dir_all(Path.new(base.as_str()), io)).expect("the rest");
 });
 test("read_link returns the link target", {
   // POSIX: a symlink via fs_dir.symlink. Windows: a junction via
