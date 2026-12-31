@@ -35,6 +35,6 @@ An impl's member is given the type that the trait declares, with `Self` and the 
 
 ## Fix (v0.2.99)
 
-`_with_supertrait_types` (`src/evaluator/values/impl.yo`) replaces the associated types of every trait that the trait's `where(Self <: …)` names with what the receiver's impl of that trait gives, wherever the signature holds them. It runs for a concrete impl, a generic impl and a default body. The last two did not get as far as C: a generic impl was E0610 on `Option(Item)`, and a default body was "Failed to infer enum variant type".
+`_with_associated_types` (`src/evaluator/values/impl.yo`) replaces the trait's own associated types and those of every trait that the trait's `where(Self <: …)` names with what the receiver's impl of that trait gives, wherever the signature holds them. It runs for a concrete impl, a generic impl and a default body. The last two did not get as far as C: a generic impl was E0610 on `Option(Item)`, and a default body was "Failed to infer enum variant type".
 
 **Test.** `tests/impl-associated-type-bound.test.yo`, "an associated type of the trait that a trait builds on".

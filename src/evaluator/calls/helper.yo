@@ -3878,6 +3878,17 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &Fu
     .None => Option(TypeValue).None
   )
 );
+/// The result `ret` of a call that got `instance`, an instance of `callee_fv`.
+/// Recursion at the very instantiation that is being minted returns that
+/// instantiation's result: an `Impl(...)` evaluated for the call alone is one more
+/// type variable, which the body never resolves.
+pending_instance_result :: (fn(ret : &TypeValue, instance : &EvalValue, callee_fv : &EvalValue, ctx : &EvalContext, ensures(!is_open_impl_type(ret) || is_some_type(&typed))) -> (typed : TypeValue))({
+  if(!is_open_impl_type(ret), {
+    return(Rc.clone(ret));
+  });
+  pending := match(instance, Rc(.FuncVal(minted, _)) => _specialization_in_progress(ctx, &minted.*.*.func_id, callee_fv), _ => .None);
+  pending.unwrap_or(Rc.clone(ret))
+});
 /// Whether the specialization `specialized_func_id` is being minted: its body
 /// is under evaluation somewhere up the specializing stack, so nothing of the
 /// body has a type yet.
@@ -11594,23 +11605,17 @@ try_to_call_function_with_arguments :: (
           _ => try(d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, ctx))
         );
       });
-      // Recursion at the very instantiation that is being minted returns that
-      // instantiation's result: the `Impl(...)` evaluated above for this call is
-      // one more type variable, which the body never resolves.
-      if(is_open_impl_type(&return_type), {
-        pending := match(
-          &spec_func_val,
-          .Some(Rc(.FuncVal(minted, _))) => match(func_val, .Some(of) => _specialization_in_progress(ctx, &minted.*.*.func_id, of), .None => .None),
-          _ => .None
-        );
-        match(
-          pending,
-          .Some(ty) => {
-            return_type = ty;
+      match(
+        &spec_func_val,
+        .Some(minted) => match(
+          func_val,
+          .Some(of) => {
+            return_type = pending_instance_result(&return_type, minted, of, ctx);
           },
           .None => ()
-        );
-      });
+        ),
+        .None => ()
+      );
       if(s9_dbg, {
         eprintln(`[s-final] ret=${type_to_string(&return_type)}`);
       });
@@ -11677,6 +11682,6 @@ export(reapply_where_clause_exprs_for_call);
 export(validate_function_return_type);
 export(value_to_signature_string);
 export(compute_compile_time_signature);
-export(create_specialized_function_inline, create_specialization_at_call);
+export(create_specialized_function_inline, create_specialization_at_call, pending_instance_result);
 export(_type_has_array_len_var);
 export(_trial_eval_ret_type_expr);

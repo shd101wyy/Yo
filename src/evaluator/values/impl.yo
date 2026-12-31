@@ -8147,19 +8147,18 @@ _supertrait_types_named :: (
     );
   });
 });
-/// The type `declared` of a member of `trait_ty`, with the associated types of
-/// the supertraits it names (`Option(Self.Item)` under `where(Self <: Source)`)
-/// as `receiver` implements them. `own_labels` are the trait's own. It is read
+/// The type `declared` of a member of `trait_ty`, with the trait's own associated
+/// types (`own_labels`, `own_types`) and those of the supertraits it names
+/// (`Option(Self.Item)` under `where(Self <: Source)`) as `receiver` implements
+/// them. It is read
 /// before `Self` is replaced, so that no type variable of `receiver` is taken
 /// for one of them
 /// (issues/fixed/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.md).
-_with_supertrait_types :: (fn(declared : &TypeValue, trait_ty : &TypeValue, receiver : &TypeValue, own_labels : &ArrayList(String), env : &Environment, ensures(is_function_type(declared) == is_function_type(&r))) -> (r : TypeValue))({
+_with_associated_types :: (fn(declared : &TypeValue, trait_ty : &TypeValue, receiver : &TypeValue, own_labels : &ArrayList(String), own_types : &ArrayList(TypeValue), env : &Environment, ensures(is_function_type(declared) == is_function_type(&r))) -> (r : TypeValue))({
   mut(labels) := own_labels.clone();
-  mut(types) := ArrayList(TypeValue).new();
+  mut(types) := own_types.clone();
   _supertrait_types_named(declared, receiver, trait_ty, &_header_origin(receiver, &ArrayList(TypeValue).new()), env, &mut labels, &mut types);
-  mut(added) := ArrayList(String).new();
-  for(own_labels.len() .. labels.len(), i => added.push(labels(i).clone()));
-  _substitute_assoc_in_method_ty(declared, &added, &types)
+  _substitute_assoc_in_method_ty(declared, &labels, &types)
 });
 // ---------------------------------------------------------------------------
 // A bound's associated types, origin by origin
@@ -8922,14 +8921,10 @@ _c3_eval_colon_pair :: (
     // _substitute_assoc_in_method_ty.
     .Some(t) => Option(TypeValue).Some(
       _substitute_self_in_method_ty(
-        &_substitute_assoc_in_method_ty(
-          &match(
-            current_trait_ty,
-            .Some(of) => _with_supertrait_types(t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &st.env),
-            .None => Rc.clone(t)
-          ),
-          &ctx.current_impl_trait_field_labels,
-          &ctx.current_impl_trait_field_types
+        &match(
+          current_trait_ty,
+          .Some(of) => _with_associated_types(t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &st.env),
+          .None => Rc.clone(t)
         ),
         &st.receiver_ty
       )
@@ -9397,7 +9392,7 @@ _c2_eval_inner_field :: (
       _substitute_self_in_method_ty(
         &match(
           &st.current_trait_ty,
-          .Some(of) => _with_supertrait_types(&t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &st.env),
+          .Some(of) => _with_associated_types(&t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &st.env),
           .None => t
         ),
         &st.receiver_ty
@@ -9667,11 +9662,7 @@ _take_trait_default :: (
   d_val := match(get_trait_default(trait_id.clone(), d_label.clone()), .Some(v) => v, .None => return(.None));
   d_sub_ty := _freshen_return_only_somes(
     _substitute_self_in_method_ty(
-      &_substitute_assoc_in_method_ty(
-        &_with_supertrait_types(d_ty, trait_ty, receiver_ty, &ctx.current_impl_trait_field_labels, env),
-        &ctx.current_impl_trait_field_labels,
-        &ctx.current_impl_trait_field_types
-      ),
+      &_with_associated_types(d_ty, trait_ty, receiver_ty, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, env),
       receiver_ty
     )
   );
@@ -10073,7 +10064,7 @@ in_flight_instance_members :: (
       default_value := match(get_trait_default(&trait_id, label), .Some(v) => v, .None => return(own));
       member_ty := match(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(trait_ty)), label), .Some(mt) => mt, .None => return(own));
       if(hdr.is_generic, {
-        ty := _freshen_return_only_somes(_substitute_self_in_method_ty(&member_ty, &rec.receiver_ty));
+        ty := _freshen_return_only_somes(_substitute_self_in_method_ty(&_with_associated_types(&member_ty, &trait_ty, &rec.receiver_ty, &rec.ctx.current_impl_trait_field_labels, &rec.ctx.current_impl_trait_field_types, &rec.env), &rec.receiver_ty));
         own.push(_trait_member_entry(label, &ty, &_stamp_impl_forall_on_method(&default_value, &rec.forall_names), &trait_id));
         return(own);
       });
@@ -11071,8 +11062,8 @@ evaluate_module_value :: (
           r.current_trait_ty = Option(TypeValue).None;
         });
         g_trait_entries.push(_ImplTraitEntry(trait_ty : Rc.clone(g_trait_ty), labels : ctx.current_impl_trait_field_labels.clone(), types : ctx.current_impl_trait_field_types.clone()));
-        ctx.current_impl_trait_field_labels = old_wt_labels;
-        ctx.current_impl_trait_field_types = old_wt_values;
+        own_labels := replace(&mut ctx.current_impl_trait_field_labels, old_wt_labels);
+        own_types := replace(&mut ctx.current_impl_trait_field_types, old_wt_values);
         // Fill the trait `?=` DEFAULTS the impl did not override — the
         // GENERIC-impl counterpart of the concrete-impl fill below. Without
         // it, `a != b` on a generic-impl Eq
@@ -11107,7 +11098,7 @@ evaluate_module_value :: (
                   get_trait_default(gd_trait_id.clone(), gd_label.clone()),
                   .Some(gd_val) => {
                     g_method_names.push(gd_label.clone());
-                    g_method_types.push(_freshen_return_only_somes(_substitute_self_in_method_ty(&gd_ty, &receiver_type_pattern)));
+                    g_method_types.push(_freshen_return_only_somes(_substitute_self_in_method_ty(&_with_associated_types(&gd_ty, &g_trait_ty, &receiver_type_pattern, &own_labels, &own_types, &forall_env), &receiver_type_pattern)));
                     g_method_values.push(_stamp_impl_forall_on_method(&gd_val, &forall_names));
                   },
                   .None => ()
