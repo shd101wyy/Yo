@@ -2,7 +2,7 @@
 # check-std-image.sh <compiler> [case...] : the image of std (src/std-image.yo) changes nothing but the time.
 #
 # <compiler> must be a stage 2 (built by a compiler that writes the table of
-# module variables). Linux only. In turn:
+# module variables). Linux and macOS. In turn:
 #   1. an image is written by `compile`, which serves `check` too, and one by `check`, which
 #      serves no `compile`; twice each, by two processes;
 #   2. the C of every program below is the same with and without the image, and the image was used,
@@ -169,7 +169,7 @@ mkdir "$T/p/two"; for f in a b; do printf '{ assert } :: import("std/assert");\n
 YO_IMAGE="$T/compile.img" YO_IMAGE_VERBOSE=1 "$Y" test "$T/p/two" --parallel 1 --verbose --std-path "$STD" > "$T/two.log" 2>&1 || { bad "yo test failed"; tail -5 "$T/two.log"; }
 [ "$(grep -c '^image: used$' "$T/two.log")" = 2 ] || { bad "yo test: not both files used the image"; grep '^image: ' "$T/two.log" | head -5; }
 # The executable is told by its content: a copy is the same one, one more byte makes another.
-Y0=$Y; cp "$Y" "$T/yo-copy"; touch -d 2001-01-01 "$T/yo-copy"; Y=$T/yo-copy; emit copied "$T/p/main.yo"; used copied
+Y0=$Y; cp "$Y" "$T/yo-copy"; touch -d 2001-01-01T00:00:00 "$T/yo-copy"; Y=$T/yo-copy; emit copied "$T/p/main.yo"; used copied
 echo >> "$T/yo-copy"; emit other-executable "$T/p/main.yo"; refused other-executable; Y=$Y0
 # std is told by its content: an image serves a copy of std in another directory, and the messages name that one.
 cp -r "$R/std" "$T/std2"; S0=$STD
@@ -188,7 +188,7 @@ echo '// changed' >> "$T/std2/string/rune.yo"; emit changed-std "$T/p/main.yo"; 
 keep=$T/compile.img; mv "$keep" "$T/whole.img"
 head -c 1000000 "$T/whole.img" > "$keep"; emit cut "$T/p/main.yo"; refused cut
 head -c 100000 /dev/zero > "$keep"; emit zero "$T/p/main.yo"; refused zero
-head -c "$(($(stat -c %s "$T/whole.img") - 8))" "$T/whole.img" > "$keep"; emit cut-end "$T/p/main.yo"; refused cut-end
+head -c "$(($(wc -c < "$T/whole.img") - 8))" "$T/whole.img" > "$keep"; emit cut-end "$T/p/main.yo"; refused cut-end
 rm "$keep"; emit none "$T/p/main.yo"; refused none
 mv "$T/check.img" "$keep"; emit check-image "$T/p/main.yo"; refused check-image
 mv "$keep" "$T/check.img"; mv "$T/whole.img" "$keep"
