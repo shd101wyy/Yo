@@ -21,29 +21,22 @@
 //!
 //! Parsing rejects trailing content: `[1,2][3,4]` is an error, not `[1,2]`.
 //!
+//! As `serde_json`, a string rejects a raw control byte (U+0000-U+001F), which
+//! RFC 8259 §7 requires escaped, and bytes that are not UTF-8.
+//!
 //! ## Stability
 //!
-//! unstable — the open question is how strict the string scanner should be.
-//! The scanner
-//! accepts a raw control byte (U+0000-U+001F) where RFC 8259 §7 requires it
-//! escaped, and copies non-escape bytes through without UTF-8 validation, so
-//! invalid UTF-8 in the input reaches the resulting `String`. `serde_json`
-//! rejects both. Tightening either one turns input that parses today into an
-//! error, so it is a breaking change rather than a bug fix
-//! (`issues/stddoc-io-json-parse-string-accepts-raw-control-bytes.md`).
-//!
-//! The value tree itself is settled: `JsonValue`'s six variants, the `is_*` /
+//! unstable. The value tree is settled: `JsonValue`'s six variants, the `is_*` /
 //! `as_*` accessors, `pointer`, `insert`/`remove`/`object`, and the
 //! `ToJson`/`FromJson` traits are covered by tests.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { HashMap } :: import("../collections/hash-map");
-{ assert } :: import("../assert");
 { replace } :: import("../mem");
-{ snprintf } :: import("../libc/stdio");
+{ atof, strtoll } :: import("../libc/stdlib");
 { Error } :: import("../error");
 { Display } :: import("../fmt");
+{ float_text, FLOAT_TEXT_SIZE } :: import("../fmt/float");
 utf8 :: import("./utf8");
 // ============================================================================
 // JsonError
@@ -58,7 +51,7 @@ JsonError :: enum(
   InvalidNumber,
   /// Invalid escape sequence in a string.
   InvalidEscape,
-  /// Invalid Unicode escape in a string.
+  /// A string holds a `\u` escape that names no scalar, or bytes that are not UTF-8.
   InvalidUnicode,
   /// Other error with a descriptive message.
   Other(msg : String)
@@ -293,7 +286,7 @@ impl(
   ),
   /// True for a JSON object.
   is_object : (fn(self : &Self) -> bool)(
-    match(self, .Object(_, _) => true, _ => false)
+    match(self, .Object(..) => true, _ => false)
   ),
   /// The numeric value as an `f64` — Rust's name for what `as_number`
   /// already did. Both spellings are kept: `as_f64` sits beside `as_i64` /
@@ -477,18 +470,18 @@ impl(
     )
   )
 );
-/// Index trait — `v(i)` returns the i-th JsonValue, panicking if `v` is
-/// not an Array or `i` is out of bounds.
+/// Index trait — `v(i)` returns the i-th JsonValue, and requires that `v` is
+/// an Array with more than `i` elements.
 impl(
   JsonValue,
   Index(usize)(
     Output : JsonValue,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(match(self, .Array(items) => (idx.* < items.len()), _ => false)),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "JsonValue: not an Array, or index out of bounds")) -> &Self.Output)(
       match(
         self,
         .Array(items) => {
-          assert(idx < items.len(), "JsonValue: Array index out of bounds");
-          // SAFETY: assert above bounds `idx`, so the buffer is
+          // SAFETY: the clause bounds `idx`, so the buffer is
           // allocated; `items` is the Rc-managed Array list, which the
           // `&Self` receiver keeps alive. (A raw step: a match binding is
           // not yet a projection root.)
@@ -503,12 +496,11 @@ impl(
   JsonValue,
   IndexMut(usize)(
     Output : JsonValue,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
+    index_mut : (fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "JsonValue: not an Array, or index out of bounds")) -> &mut Self.Output)(
       match(
         self,
         .Array(items) => {
-          assert(idx < items.len(), "JsonValue: Array index out of bounds");
-          // SAFETY: assert above bounds `idx`; `items` is the
+          // SAFETY: the clause bounds `idx`; `items` is the
           // Rc-managed Array list whose storage outlives this call
           // (`self : &mut Self` keeps `self` and therefore `items` alive);
           // `&(items(idx))` (Index trait) yields the element pointer.
@@ -646,11 +638,8 @@ impl(
   /// round-trip cannot silently change the data. Any other escape letter is
   /// `.Err(.InvalidEscape)`.
   ///
-  /// Two deliberate leniences, both wider than `serde_json`: a raw control
-  /// byte (U+0000-U+001F) inside the string is accepted where §7 requires it
-  /// escaped, and the non-escape bytes are copied through without UTF-8
-  /// validation, so invalid UTF-8 in the input reaches the resulting `String`.
-  /// See the module's `## Stability` note.
+  /// A raw control byte (U+0000-U+001F) is `.Err(.UnexpectedChar)` at its
+  /// offset, and bytes that are not UTF-8 are `.Err(.InvalidUnicode)`.
   parse_string : (fn(self : &mut Self) -> Result(String, JsonError))({
     self.advance(); // skip opening '"'
     mut(bytes) := ArrayList(u8).new();
@@ -763,6 +752,10 @@ impl(
                 }
               );
             },
+            // RFC 8259 §7: U+0000 through U+001F are written escaped.
+            (c < u8(0x20)) => {
+              return(.Err(.UnexpectedChar(c, self.pos)));
+            },
             true => {
               bytes.push(c);
               self.advance();
@@ -771,7 +764,8 @@ impl(
         }
       );
     });
-    .Ok(String.from_bytes(bytes))
+    // An escape writes a scalar, so only the input's own bytes can be ill-formed.
+    match(utf8.validate(&bytes), .Ok(_) => .Ok(String.from_bytes(bytes)), .Err(_) => .Err(.InvalidUnicode))
   }),
   /// RFC 8259 section 6:
   ///
@@ -934,7 +928,6 @@ impl(
     });
     num_buf.push(u8(0));
     num_ptr := (*char)(num_buf.ptr().unwrap());
-    { atof, strtoll } :: import("../libc/stdlib");
     // A literal with no '.', 'e' or 'E' is an INTEGER by the JSON grammar.
     // Classified from the consumed slice rather than by re-parsing the double,
     // because `f64(i64)` is lossy above 2^53 and would misclassify exactly the
@@ -1238,6 +1231,19 @@ _write_str_escaped :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
   });
   out.push(u8(34)); // '"'
 });
+/// The text of `v` is the one `Display` writes (`std/fmt/float.yo`). JSON has
+/// no spelling for NaN or an infinity, so those are written `null`, as
+/// JavaScript's `JSON.stringify` writes them.
+_write_number :: (fn(v : f64, out : &mut ArrayList(u8), ensures(out.len() > old(out.len()))) -> unit)({
+  mut(buf) := Array(u8, FLOAT_TEXT_SIZE).fill(u8(0));
+  // `v - v` is 0 for every finite value and NaN otherwise.
+  if((v - v) != f64(0.0), {
+    for("null".bytes(), b => out.push(b));
+    return();
+  });
+  n := float_text(v, false, &mut buf);
+  for(usize(0) .. n, i => out.push(buf(i)));
+});
 _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
   match(
     value,
@@ -1275,45 +1281,37 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
         out.push(ib.byte_at(bi));
       });
     },
-    .Number(n) => {
-      buf := Array(u8, usize(32)).fill(u8(0));
-      buf_ptr := addr_of(buf(usize(0)));
-      unsafe(snprintf((*char)(buf_ptr), usize(32), "%g", n.*));
-      s2 := String.from_cstr(buf_ptr).unwrap();
-      bytes := s2;
-      mut(i) := usize(0);
-      while(i < bytes.len(), i = (i + usize(1)), {
-        out.push(bytes.byte_at(i));
-      });
-    },
+    .Number(n) => _write_number(n.*, out),
     .Str(s) => {
       _write_str_escaped(s.as_str(), out);
     },
     .Array(items) => {
+      elems := items.as_slice();
       out.push(u8(91)); // '['
       mut(i) := usize(0);
-      while(i < items.len(), i = (i + usize(1)), {
+      while(i < elems.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => {
             out.push(u8(44));
           },
           true => ()
         );
-        recur(&items(i), out);
+        recur(&elems(i), out);
       });
       out.push(u8(93)); // ']'
     },
     .Object(keys, values) => {
+      names := keys.as_slice();
       out.push(u8(123)); // '{'
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
+      while(i < names.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => {
             out.push(u8(44));
           },
           true => ()
         );
-        _write_str_escaped(keys(i).as_str(), out);
+        _write_str_escaped(names(i).as_str(), out);
         out.push(u8(58)); // ':'
         recur(&values(i), out);
       });
@@ -1349,12 +1347,13 @@ _stringify_pretty_into :: (
   match(
     value,
     .Array(items) => {
+      elems := items.as_slice();
       out.push(u8(91)); // '['
       cond(
-        (items.len() == usize(0)) => (),
+        (elems.len() == usize(0)) => (),
         true => {
           mut(i) := usize(0);
-          while(i < items.len(), i = (i + usize(1)), {
+          while(i < elems.len(), i = (i + usize(1)), {
             cond(
               (i > usize(0)) => {
                 out.push(u8(44)); // ','
@@ -1363,7 +1362,7 @@ _stringify_pretty_into :: (
             );
             out.push(u8(10)); // '\n'
             _write_spaces(indent * (depth + usize(1)), out);
-            recur(&items(i), indent, depth + usize(1), out);
+            recur(&elems(i), indent, depth + usize(1), out);
           });
           out.push(u8(10));
           _write_spaces(indent * depth, out);
@@ -1372,12 +1371,13 @@ _stringify_pretty_into :: (
       out.push(u8(93)); // ']'
     },
     .Object(keys, values) => {
+      names := keys.as_slice();
       out.push(u8(123)); // '{'
       cond(
-        (keys.len() == usize(0)) => (),
+        (names.len() == usize(0)) => (),
         true => {
           mut(i) := usize(0);
-          while(i < keys.len(), i = (i + usize(1)), {
+          while(i < names.len(), i = (i + usize(1)), {
             cond(
               (i > usize(0)) => {
                 out.push(u8(44)); // ','
@@ -1386,7 +1386,7 @@ _stringify_pretty_into :: (
             );
             out.push(u8(10)); // '\n'
             _write_spaces(indent * (depth + usize(1)), out);
-            _write_str_escaped(keys(i).as_str(), out);
+            _write_str_escaped(names(i).as_str(), out);
             out.push(u8(58)); // ':'
             out.push(u8(32)); // ' '
             recur(&values(i), indent, depth + usize(1), out);
@@ -1494,12 +1494,14 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
     .Array(a) => match(
       rhs,
       .Array(b) => {
-        if(a.len() != b.len(), {
+        xs := a.as_slice();
+        ys := b.as_slice();
+        if(xs.len() != ys.len(), {
           return(false);
         });
         mut(i) := usize(0);
-        while(i < a.len(), i = (i + usize(1)), {
-          if(!_json_eq(&a(i), &b(i)), {
+        while(i < xs.len(), i = (i + usize(1)), {
+          if(!_json_eq(&xs(i), &ys(i)), {
             return(false);
           });
         });
@@ -1510,20 +1512,22 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
     .Object(a_keys, a_values) => match(
       rhs,
       .Object(b_keys, b_values) => {
-        if(a_keys.len() != b_keys.len(), {
+        a_names := a_keys.as_slice();
+        b_names := b_keys.as_slice();
+        if(a_names.len() != b_names.len(), {
           return(false);
         });
         mut(i) := usize(0);
-        while(i < a_keys.len(), i = (i + usize(1)), {
+        while(i < a_names.len(), i = (i + usize(1)), {
           (mut(found) : bool) = false;
           mut(j) := usize(0);
-          while(j < b_keys.len(), j = (j + usize(1)), {
-            if(b_keys(j) == a_keys(i), {
+          while(j < b_names.len(), j = (j + usize(1)), {
+            if(b_names(j) == a_names(i), {
               if(!_json_eq(&a_values(i), &b_values(j)), {
                 return(false);
               });
               found = true;
-              j = b_keys.len();
+              j = b_names.len();
             });
           });
           if(!found, {

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Stands in for a C compiler: the program it makes says which compiler made it, for which target and how.
+target=
+out=
+flags=
+for a in "$@"; do
+  case "$a" in
+    --version) echo "the same version everywhere"; exit ;;
+    -M) echo "program.o: "; exit ;;
+    -E) exit ;;
+    --target=*) target=$(echo "${a#--target=}" | cut -d- -f1) ;;
+    -O*) flags="$flags $a" ;;
+  esac
+  [ "$previous" != -o ] || out=$a
+  previous=$a
+done
+[ -n "$out" ] || exit 0
+{
+  echo '#!/bin/sh'
+  echo "echo 'made by ${0##*/proj/} for ${target:-this machine}$flags CPATH=$CPATH'"
+} >"$out"
+chmod +x "$out"
+# What the linker lists with -t, and a line of the compiler's own.
+echo "$0"
+echo "ran ${0##*/}"

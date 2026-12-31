@@ -1,0 +1,151 @@
+//! The conversions (`CastKind`) as C (lane `p-ops`, plans/backlog/LOWERED_IR.md
+//! §14.4 step 2). The meaning of each is the comment at `CastKind` in
+//! `src/yir/body.yo`.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ is_long_double_type, is_dyn_type, cell_handle_view, unique_box_payload_type } :: import("../../types/guards.yo");
+{ integer_layout, type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Body, Operand, CastKind } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ cast_kind_name } :: import("../../yir/dump.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CValue, Printer, has_no_bytes, c_type_with_bytes } :: import("./core.yo");
+{ refat } :: import("./places.yo");
+{ pointee_of } :: import("./constants.yo");
+{ operand, type_of_operand } :: import("./values.yo");
+/// What a pointer, a reference or an owning handle holds, and the handle when
+/// it is a counted one.
+_Held :: struct(payload : TypeValue, counted : Option(TypeValue));
+_held_by :: (fn(ty : &TypeValue, ensures(r.is_some() || pointee_of(ty).is_none())) -> (r : Option(_Held)))({
+  base := step_base(ty);
+  match(pointee_of(&base), .Some(to) => return(.Some(_Held(payload : step_base(&to), counted : .None))), .None => ());
+  match(unique_box_payload_type(&base), .Some(to) => return(.Some(_Held(payload : step_base(&to), counted : .None))), .None => ());
+  match(cell_handle_view(&base), .Some(view) => return(.Some(_Held(payload : step_base(&view.payload), counted : .Some(Rc.clone(base))))), .None => ());
+  // A `ref` object is its own handle.
+  match(
+    &base,
+    Rc(.Struct({ is_reference_semantics : true })) => .Some(_Held(payload : Rc.clone(base), counted : .Some(Rc.clone(base)))),
+    Rc(.EnumT({ is_reference_semantics : true })) => .Some(_Held(payload : Rc.clone(base), counted : .Some(Rc.clone(base)))),
+    _ => .None
+  )
+});
+/// How many elements the array at the tail of `ty` has: an array itself, or a
+/// struct whose last field is one.
+_tail_count :: (
+  fn(
+    ty : &TypeValue,
+    ensures(count.is_none() || match(step_base(ty), Rc(.Array(..)) => true, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (count : Option(usize))
+)(
+  match(
+    step_base(ty),
+    Rc(.Array(_, count, _)) => .Some(count),
+    Rc(.Struct({ field_types, is_reference_semantics : false })) => if(field_types.len() == usize(0), .None, match(field_types.get(field_types.len() - usize(1)), .Some(last) => recur(&last), .None => .None)),
+    _ => .None
+  )
+);
+/// Whether a value of `ty` is a fat pointer.
+_is_fat :: (fn(ty : &TypeValue, ensures(r || _held_by(ty).is_some() || type_is_sized(&step_base(ty)))) -> (r : bool))(match(_held_by(ty), .Some(held) => !type_is_sized(&held.payload), .None => !type_is_sized(&step_base(ty))));
+/// The value `code` of type `from`, read as one of type `to`, which is as
+/// large.
+_same_bits :: (fn(p : &mut Printer, n : &mut Dyn(CNames), code : &String, from : &TypeValue, to : &TypeValue, ensures(match(&r, .Ok(answer) => ((answer.len() > usize(0)) || code.is_empty()), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  c_type := try(c_type_with_bytes(n, to));
+  if(try(c_type_with_bytes(n, from)) == c_type, {
+    return(.Ok(code.clone()));
+  });
+  refused := unprinted(Why.Cast, `${type_to_string_for_message(from)} read as ${type_to_string_for_message(to)}`);
+  match(
+    (_is_fat(from), _is_fat(to)),
+    (true, true) => match((_held_by(from), _held_by(to)), (.Some(a), .Some(b)) => refat(n, code, &a.payload, &b.payload), _ => .Err(refused)),
+    (true, false) => match(
+      (_held_by(from), _held_by(to)),
+      (.Some(a), .Some(_)) => .Ok(`((${c_type})${code}.${if(is_dyn_type(&a.payload), "data", "ptr")})`),
+      _ => .Err(refused)
+    ),
+    (false, true) => .Err(refused),
+    (false, false) => {
+      // A cast converts a scalar. A record of another name is no scalar: it is
+      // read from where it is (`MaybeUninit(Array(u8, 32))` as its array).
+      is_scalar := (fn(ty : &TypeValue) -> bool)(match(step_base(ty), Rc(.Struct({ is_newtype : false, is_reference_semantics : false })) => false, Rc(.Tuple(..)) => false, Rc(.Array(..)) => false, Rc(.Union(..)) => false, Rc(.EnumT({ is_reference_semantics : false })) => false, _ => true));
+      if(is_scalar(from) && is_scalar(to), {
+        return(.Ok(`((${c_type})${code})`));
+      });
+      held := p.temp(&try(c_type_with_bytes(n, from)));
+      p.line(`${held} = ${code};`.as_str());
+      .Ok(`(*(${c_type}*)&${held})`)
+    }
+  )
+});
+/// `code`, a value of type `from`, as what a place of type `to` holds. A tuple
+/// with names and one without (`Tuple(a : i32)`, `Tuple(i32)`) are one type to
+/// Yo and two structs to C.
+as_held :: (fn(p : &mut Printer, n : &mut Dyn(CNames), code : &String, from : &TypeValue, to : &TypeValue, ensures(match(&r, .Ok(answer) => ((answer.len() > usize(0)) || code.is_empty()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  match(
+    (step_base(from), step_base(to)),
+    (Rc(.Tuple(..)), Rc(.Tuple(..))) => if(has_no_bytes(to), .Ok(code.clone()), _same_bits(p, n, code, from, to)),
+    _ => .Ok(code.clone())
+  )
+);
+/// `source` converted to `ty`.
+cast :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CastKind, source : Operand, ty : &TypeValue, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  if(has_no_bytes(ty), {
+    return(.Ok(CValue.Nothing));
+  });
+  from := try(type_of_operand(body, source));
+  c_type := try(c_type_with_bytes(n, ty));
+  code := match(try(operand(p, n, body, source)), .Code(text) => text, _ => return(.Err(unprinted(Why.Form, `${cast_kind_name(kind)} of a value without bytes`))));
+  refused := unprinted(Why.Cast, `${cast_kind_name(kind)} from ${type_to_string_for_message(&from)} to ${type_to_string_for_message(ty)}`);
+  converted := match(
+    kind,
+    .IntToInt => `((${c_type})${code})`,
+    .IntToFloat => `((${c_type})${code})`,
+    .FloatToFloat => `((${c_type})${code})`,
+    .BoolToInt => `((${c_type})${code})`,
+    .Foreign => `((${c_type})${code})`,
+    .FloatToInt => {
+      layout := match(integer_layout(&step_base(ty)), .Some(l) => l, .None => return(.Err(refused)));
+      long := is_long_double_type(&step_base(&from));
+      l := if(long, "l", "");
+      wide := if(long, code.clone(), `(double)${code}`);
+      if(layout.signed, `((${c_type})__yo_sat_i64${l}(${wide}, ${layout.c_min}, ${layout.c_max}))`, `((${c_type})__yo_sat_u64${l}(${wide}, ${layout.c_max}))`)
+    },
+    .PtrToInt => `((${c_type})(uintptr_t)${code})`,
+    .IntToPtr => `((${c_type})(uintptr_t)${code})`,
+    .PtrToPtr => try(_same_bits(p, n, &code, &from, ty)),
+    .RefToPtr => try(_same_bits(p, n, &code, &from, ty)),
+    .Transparent => try(_same_bits(p, n, &code, &from, ty)),
+    .Unsize => match(
+      (_held_by(&from), _held_by(ty)),
+      (.Some(a), .Some(_)) => match(_tail_count(&a.payload), .Some(count) => `((${c_type}){ .ptr = (void*)${code}, .len = ${count} })`, .None => return(.Err(refused))),
+      _ => return(.Err(refused))
+    ),
+    .DynErase => match(
+      (_held_by(&from), _held_by(ty)),
+      (.Some(a), .Some(b)) => match(
+        n.vtable(&b.payload, &a.payload, &a.counted),
+        .Some(vtable) => `((${c_type}){ .data = (void*)${code}, .vtable = &${vtable} })`,
+        .None => return(.Err(unprinted(Why.Dyn, `no vtable for ${type_to_string_for_message(&from)} as ${type_to_string_for_message(ty)}`)))
+      ),
+      _ => return(.Err(refused))
+    ),
+    .DynUpcast => match(
+      _held_by(ty),
+      .Some(b) => `((${c_type}){ .data = ${code}.data, .vtable = ${code}.vtable->__yo_up_${n.type_c_name(&b.payload)} })`,
+      .None => return(.Err(refused))
+    ),
+    .DynDowncast => match(
+      _held_by(ty),
+      .Some(b) => if(
+        pointee_of(ty).is_some(),
+        `((${c_type})${code}.vtable->__yo_payload_of((void*)${code}.data))`,
+        // The block of the erased handle is the handle's own.
+        if(has_no_bytes(&b.payload), return(.Err(refused)), `((${c_type})${code}.data)`)
+      ),
+      .None => return(.Err(refused))
+    )
+  );
+  .Ok(CValue.Code(code : converted))
+});
+export(cast, as_held, _Held, _held_by);

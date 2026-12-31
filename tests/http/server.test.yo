@@ -4,10 +4,9 @@
 pragma(Pragma.SkipWasm32Emscripten); // no network stack in WASM
 pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM
 pragma(Pragma.SkipWindows); // std/http pulls in TlsStream → openssl/ssl.h, absent on the Windows runners (same gate as http.test.yo)
-pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 { HttpServer, HttpRequest, HttpResponse, HttpMethod, fetch, fetch_with, FetchOptions, parse_request, HeaderMap, StatusCode } :: import("std/http");
-{ TcpStream } :: import("std/net/tcp");
+{ TcpStream, Shutdown } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
@@ -345,4 +344,75 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await();
   io.await(server.close(io)).expect("unexpected exception");
+});
+// RFC 9112 §5.1: whitespace before the colon MUST get a 400. The framer reads
+// `Content-Length : 5` as absent, so serving it would disagree with a peer
+// that reads it as a length (request smuggling).
+test("a request with whitespace before a header colon gets 400", {
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := server.local_addr().port;
+  stopper := server.clone();
+  task := io.spawn(
+    server.clone().serve(req => {
+      cond(
+        (req.path == `/last`) => {
+          stopper.stop();
+        },
+        true => ()
+      );
+      HttpResponse.with_status(StatusCode.OK()).with_body("ok")
+    }, io)
+  );
+  r1 := io.await(_raw_exchange(port, `POST /x HTTP/1.1\r\nHost: x\r\nContent-Length : 5\r\n\r\nhello`, io));
+  assert(r1.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${r1}`);
+  r2 := io.await(_raw_exchange(port, `POST /x HTTP/1.1\r\nHost: x\r\n Content-Length: 5\r\n\r\nhello`, io));
+  assert(r2.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `a line that starts with a space: ${r2}`);
+  r3 := io.await(_raw_exchange(port, `GET /last HTTP/1.1\r\nHost:x\r\n\r\n`, io));
+  assert(r3.starts_with(`HTTP/1.1 200 OK\r\n`), `the server still serves: ${r3}`);
+  task.await();
+  io.await(server.close(io)).expect("unexpected exception");
+});
+// issues/fixed/2026-12-28-an-http-body-shorter-than-its-content-length-is-a-success.md
+test("a request that the client cuts short does not reach the handler, and serve keeps serving", {
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := server.local_addr().port;
+  hits := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  seen := Rc.clone(hits);
+  stopper := server.clone();
+  task := io.spawn(
+    server.clone().serve(req => {
+      path := req.path.clone();
+      seen.*.with_mut({ path }(l) => l.push(path));
+      cond(
+        (req.path == `/last`) => {
+          stopper.stop();
+        },
+        true => ()
+      );
+      HttpResponse.with_status(StatusCode.OK()).with_body("ok")
+    }, io)
+  );
+  mut(cut) := ArrayList(String).new();
+  cut.push(`POST /body HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nhalf`);
+  cut.push(`DELETE /headers HTTP/1.1\r\nHost: x\r\nX-Dry-`);
+  mut(i) := usize(0);
+  while(i < cut.len(), i = (i + usize(1)), {
+    request := cut(i).clone();
+    s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("connect");
+    io.await(s.write_all(request.as_bytes(), io)).expect("the half of a request");
+    io.await(s.shutdown(Shutdown.Write, io)).expect("and no more");
+    raw := io.await(_read_all(&s, io));
+    assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
+    io.await(s.close(io)).expect("close");
+  });
+  // A client that is gone altogether does not end the server either.
+  gone := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("connect");
+  io.await(gone.write_all(`POST /gone HTTP/1.1\r\nContent-Length: 10\r\n\r\nhalf`.as_bytes(), io)).expect("the half of a request");
+  io.await(gone.close(io)).expect("close");
+  r := io.await(fetch(`http://127.0.0.1:${port}/last`.as_str(), io)).expect("the next request");
+  assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
+  task.await();
+  paths := hits.*.with(l => l.join(" "));
+  assert(paths == `/last`, `only the whole request reached the handler: ${paths}`);
+  io.await(server.close(io)).expect("close the listener");
 });

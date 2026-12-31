@@ -81,7 +81,7 @@ first_of :: (fn(generic(p : Origin), s : &(Pair, p)) -> &(i32, p))(&s.a);
 second_of :: (fn(s : &mut Pair) -> &mut(i32, s))(&mut s.b);
 ```
 
-**引用上的 impl**。impl 的接收者可以是引用：`impl(&C, Tr(...))`、`impl(&mut C, Tr(...))`、`impl(generic(p : Origin), &(C, p), Tr(...))`，或通用实现 `impl(generic(T), where(T <: Tr), &T, Tr(...))`。其中 `Self` 就是该引用，所以 `self : Self` 以 `&C` 接收接收者。`impl(C, Tr)`、`impl(&C, Tr)` 与 `impl(&mut C, Tr)` 是三个不同的接收者；origin 不属于接收者，因此 `impl(&(C, p), Tr)` 与 `impl(&C, Tr)` 并存是错误 E0612，裸类型变量的通用实现 `impl(generic(T), T, Tr)` 与二者之一并存也是（它同样覆盖 `&C`）。方法调用按**接收者槽位类型**解析：方法的槽位是其第一个参数代入 `Self` 后的类型（`impl(&C, …)` 上的 `self : Self` 与 `impl(C, …)` 上的 `self : &Self` 槽位都是 `&C`）。对类型为 `R` 的接收者，探测依次尝试 `R`，然后 `&R` 与 `&mut R`，再对 `R` 解引用一次并尝试其借用，第一个有方法适用的步骤胜出；同一步骤中固有方法优先于 trait 方法，同一步骤中两个 trait 方法是错误 E0616，其消息列出每个 impl 以及它们共享的槽位。在泛型函数体中，类型为类型参数 `T`（或其引用）的接收者只看到 `T` 的约束提供的方法：有 `where(T <: Tr)` 时，即使调用把 `T` 绑定到的类型有同名固有方法 `m`，`x.m()` 也是 `Tr` 的 `m`。因此拥有所有权的 `c` 优先采用 `C` 上按值的 `self`（`xs.into_iter()` 消耗它），只有没有按值方法时才借用；`(&c).m()` 与 `(&mut c).m()` 是显式借用，探测从 `&C` 开始（`(&xs).into_iter()` 借用）。显式借用绝不会把值从 `c` 中移出（对非 `Copy` 类型按值的 `self` 是 E0901），`(&c)` 也到达不了 `&mut Self` 方法（E0908）。引用接收者上找不到方法时，消息列出探测过的槽位类型。接收者槽位 `&&C`（`impl(&C, …)` 上的 `self : &Self`，接收 `&Self` 的 trait 会强制出现）被接受：引用绑定 `r : &C` 作为接收者时借出自身的存储，与 `(&r).m()` 相同；自有的值、调用结果或显式的 `(&c)` 没有可借出的存储，调用报错并提示先把引用绑定到局部变量。类型为引用 `&U` 的接收者（绑定、字段、调用结果、`rr.*`）首先探测槽位 `&U`：`impl(U, …)` 中 `self : &Self` 的方法与 `impl(&U, …)` 中 `self : Self` 的方法占据这个槽位，引用本身就是实参。只有没有任何方法占据该槽位时，探测才会到达 `&&U`：引用绑定借出自身的存储来填充它，其他接收者则不能（E0610）。引用上的 impl（包括 `&T` 上的通用实现）绝不会遮蔽被指类型自身的方法。中缀运算符按同一规则选择：作为引用绑定的操作数以其引用类型参与选择，所以 `ra, rb : &C` 上的 `ra == rb` 是 `&C` 上的 impl（Rust 的 `impl PartialEq<&B> for &A`），其 `lhs : &Self` 与 `rhs : &Rhs` 槽位由两个绑定自身的存储填充；它绝不是解引用。没有 `&C` 上的 impl 接受这些操作数时（`c : C` 时的 `ra == c`、`ra + 1`，或 `C` 没有这样的 impl），该操作数是整值读取，E0926 要求写 `ra.*`。prelude 为每个具有 `Eq(T)` / `Ord(T)` 的定长 `T` 提供 `Eq(&T)` 与 `Ord(&T)`（Rust 的 `impl PartialEq<&B> for &A`）：两个引用按其所指的值比较与排序，因此 `ra == rb`、`ra < rb` 以及 `T := &U` 处的泛型代码（`max`、约束 `where(T <: Ord(T))`）都可用；与之并存的用户 `impl(&C, Eq(&C))` 是 E0612。prelude 还为每个具有 `Hash(T)` 的定长 `T` 提供 `Hash(&T)`，`std/fmt` 为每个具有 `Display(T)` / `Debug(T)` 的定长 `T` 提供 `Display(&T)` 与 `Debug(&T)`：引用的哈希与渲染就是其引用物的哈希与渲染；与之并存的用户 `impl(&C, Hash(&C))` 是 E0612。
+**引用上的 impl**。impl 的接收者可以是引用：`impl(&C, Tr(...))`、`impl(&mut C, Tr(...))`、`impl(generic(p : Origin), &(C, p), Tr(...))`，或通用实现 `impl(generic(T), where(T <: Tr), &T, Tr(...))`。其中 `Self` 就是该引用，所以 `self : Self` 以 `&C` 接收接收者。`impl(C, Tr)`、`impl(&C, Tr)` 与 `impl(&mut C, Tr)` 是三个不同的接收者；origin 不属于接收者，因此 `impl(&(C, p), Tr)` 与 `impl(&C, Tr)` 并存是错误 E0612，裸类型变量的通用实现 `impl(generic(T), T, Tr)` 与二者之一并存也是（它同样覆盖 `&C`）。方法调用按**接收者槽位类型**解析：方法的槽位是其第一个参数代入 `Self` 后的类型（`impl(&C, …)` 上的 `self : Self` 与 `impl(C, …)` 上的 `self : &Self` 槽位都是 `&C`）。对类型为 `R` 的接收者，探测依次尝试 `R`，然后 `&R` 与 `&mut R`，再对 `R` 解引用一次并尝试其借用，第一个有方法适用的步骤胜出；同一步骤中固有方法优先于 trait 方法，同一步骤中两个 trait 方法是错误 E0616，其消息列出每个 impl 以及它们共享的槽位。在泛型函数体中，类型为类型参数 `T`（或其引用）的接收者只看到 `T` 的约束提供的方法：有 `where(T <: Tr)` 时，即使调用把 `T` 绑定到的类型有同名固有方法 `m`，`x.m()` 也是 `Tr` 的 `m`。因此拥有所有权的 `c` 优先采用 `C` 上按值的 `self`（`xs.into_iter()` 消耗它），只有没有按值方法时才借用；`(&c).m()` 与 `(&mut c).m()` 是显式借用，探测从 `&C` 开始（`(&xs).into_iter()` 借用）。显式借用绝不会把值从 `c` 中移出（对非 `Copy` 类型按值的 `self` 是 E0901），`(&c)` 也到达不了 `&mut Self` 方法（E0908）。引用接收者上找不到方法时，消息列出探测过的槽位类型。接收者槽位 `&&C`（`impl(&C, …)` 上的 `self : &Self`，接收 `&Self` 的 trait 会强制出现）被接受：持有 `&C` 的接收者按写出的形式借出：引用绑定 `r : &C` 借出自身的存储，与 `(&r).m()` 相同，字段 `h.r`、元组元素与元素 `xs(i)` 也是如此，调用结果则借出该语句的一个临时值；自有的 `c` 或显式的 `(&c)` 不持有可借出的引用，调用报错并提示先绑定一个引用（E0610）。类型为引用 `&U` 的接收者（绑定、字段、调用结果、`rr.*`）首先探测槽位 `&U`：`impl(U, …)` 中 `self : &Self` 的方法与 `impl(&U, …)` 中 `self : Self` 的方法占据这个槽位，引用本身就是实参。只有没有任何方法占据该槽位时，探测才会到达 `&&U`：接收者借出存放该引用的存储来填充它。引用上的 impl（包括 `&T` 上的通用实现）绝不会遮蔽被指类型自身的方法。中缀运算符按同一规则选择：作为引用绑定的操作数以其引用类型参与选择，所以 `ra, rb : &C` 上的 `ra == rb` 是 `&C` 上的 impl（Rust 的 `impl PartialEq<&B> for &A`），其 `lhs : &Self` 与 `rhs : &Rhs` 槽位由两个绑定自身的存储填充；它绝不是解引用。没有 `&C` 上的 impl 接受这些操作数时（`c : C` 时的 `ra == c`、`ra + 1`，或 `C` 没有这样的 impl），该操作数是整值读取，E0926 要求写 `ra.*`。prelude 为每个具有 `Eq(T)` / `Ord(T)` 的定长 `T` 提供 `Eq(&T)` 与 `Ord(&T)`（Rust 的 `impl PartialEq<&B> for &A`）：两个引用按其所指的值比较与排序，因此 `ra == rb`、`ra < rb` 以及 `T := &U` 处的泛型代码（`max`、约束 `where(T <: Ord(T))`）都可用；与之并存的用户 `impl(&C, Eq(&C))` 是 E0612。prelude 还为每个具有 `Hash(T)` 的定长 `T` 提供 `Hash(&T)`，`std/fmt` 为每个具有 `Display(T)` / `Debug(T)` 的定长 `T` 提供 `Display(&T)` 与 `Debug(&T)`：引用的哈希与渲染就是其引用物的哈希与渲染；与之并存的用户 `impl(&C, Hash(&C))` 是 E0612。
 
 运算符 trait 也以同样方式写出操作数的模式，每个 impl 都必须完全照写这些模式。比较 trait `Eq` 与 `Ord` 借用操作数，即 `(==) : (fn(lhs : &Self, rhs : &Rhs) -> bool)`，因此 `a == b` 之后两个操作数都仍可使用。算术、位运算与一元 trait（`Add` 到 `Shr`、`Neg`、`LogicalNot`、`BitNot` 及其 `Comptime*` 对应版本）与 Rust 一样按值接收操作数：`(+) : (fn(lhs : Self, rhs : Rhs) -> Self.Output)`。按值操作数遵循上面的参数规则：`Copy` 操作数被复制，其他操作数移入运算符，所以 `s + t` 会结束两个字符串（模板 `${s}${t}` 则只读取它们）。trait 按值接收而 impl 借用的操作数（反之亦然）会以 "as written" 被拒绝。`Dyn` 没有可交给按值操作数的值，所以方法按值接收 `self` 的 trait（`LogicalNot`、`Neg`、`Add` 等）无论载荷是什么都不能放到 `Dyn` 后面（E0614）。
 
@@ -178,7 +178,6 @@ greet("Ada", greeting : .Some(String.from("Hi"))); // "Hi, Ada"
 默认值属于一个声明的名字：函数定义，或 `extern` 声明（`"C"` 与 `"Yo"` 都一样）。调用这个名字时可以省略该参数，编译器把默认值作为普通参数传入，所以 C 函数像接收其他参数一样接收它：
 
 ```yo ignore
-pragma(Pragma.AllowUnsafe);
 extern("C", open_file : (fn(path : *u8, (flags : i32) ?= i32(0)) -> i32));
 
 a := unsafe(open_file(p));                 // C: open_file(p, 0)
@@ -229,6 +228,21 @@ x := identity(12); // 类型推断：x: i32
 y := identity(true); // 类型推断：y: bool
 ```
 
+类型是普通的编译期实参。`comptime` 与 `generic` 的区别在于由谁提供它：
+
+| 签名中的写法         | 由谁提供 `T`                         | 调用示例       | Lean 4 中的写法 |
+| -------------------- | ------------------------------------ | -------------- | --------------- |
+| `comptime(T) : Type` | 调用方写出                           | `none_of(i32)` | `(α : Type)`    |
+| `generic(T : Type)`  | 编译器根据其他实参或期望类型推断得出 | `identity(12)` | `{α : Type}`    |
+
+```yo
+none_of :: (fn(comptime(T) : Type) -> Option(T))(.None);
+
+n := none_of(i32); // T = i32，由调用方写出
+```
+
+调用方仍然可以显式写出 `generic` 实参，如下文的 `mk(generic(bool))`。
+
 泛型函数体在特化时做类型检查：每个实例化处，函数体的结果都必须与声明的返回类型一致
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
@@ -244,14 +258,14 @@ y := identity(true); // 类型推断：y: bool
 add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
 ```
 
-`duck(T, ...)` 子句与 `where(...)` 写在一起，列出若干类型参数：函数体对它们的使用改为在每次实例化时检查，
-正如契约模型之前所有泛型函数体那样；这些参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
-头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：
+`duck(T)` 子句与 `where(...)` 写在一起，每个类型参数写一个：函数体对它所指参数的使用改为在每次实例化时
+检查；该参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
+头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。它所指的必须是该签名声明的类型参数：
 `generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字、空的
 `duck()` 以及 trait 成员的 `Self` 都报 E0629。`duck` 具有传染性：在定义处检查的函数体不能把自己的类型
-变量传给被调用方的 `duck` 参数（E0634）；调用方要把该变量列入自己的 `duck(...)`。以 `duck` 参数为接收者的
+变量传给被调用方的 `duck` 参数（E0634）；调用方要为该变量写上自己的 `duck(...)`。以 `duck` 参数为接收者的
 blanket impl（`impl(generic(U : Type), duck(U), U, ...)`）不向在定义处检查的函数体提供任何东西：这样的函数体要把
-该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则把它的类型变量列入自己的 `duck(...)`。
+该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则为它的类型变量写上自己的 `duck(...)`。
 
 ```yo
 { println } :: import("std/fmt");
@@ -279,6 +293,15 @@ apply(x => (x + i32(1)), i32(3)); // 4 —— 闭包在 `v` 确定 T = i32 之�
 apply(x => true, i32(3)); // E0604：闭包体是 bool，而 T 是 i32
 ```
 
+随后，每个实参都按类型参数代入之后的形参类型检查，与直接写出该类型时相同：
+
+```yo
+or_else :: (fn(generic(A : Type), x : Option(A), other : A) -> A)(match(x, .Some(v) => v, .None => other));
+or_else(.Some(i32(1)), i32(2)); // 1
+or_else(.Some("a"), i32(2)); // E0601：A 是 i32，所以 `x` 需要 Option(i32)
+or_else(i32(1), i32(2)); // E0601：i32 不是 Option(i32)
+```
+
 闭包（`=>`）或函数字面量（`->`）实参最后检查，对照的是其他实参已经解出的参数类型。只出现在结果中的类型参数由期望类型确定；没有期望类型时报 E0613：
 
 ```yo
@@ -287,6 +310,38 @@ mk :: (fn(generic(T : Type)) -> Option(T))(.None);
 y := mk(generic(bool)); // 显式给出 T = bool
 z := mk(); // E0613：无法推断 T
 ```
+
+trait 的实参不会确定类型参数：在 `hand :: (fn(generic(T : Type), s : &mut Impl(Sink(T))) -> Impl(FnMut(a : T) -> unit))`
+中，没有哪个实参的类型里出现 `T`，所以 `hand(&mut k)` 也是 E0613。写出它，`hand(generic(i32), &mut k)`，或者再加一个类型为
+`T` 的参数。
+
+写出的类型实参按顺序对应各个类型参数，方法调用与函数调用相同；`_` 表示该参数仍由推断得出。写出的实参不会被丢弃：
+与接收者或某个实参所确定的类型不一致时是 E0601，多于函数的类型参数个数时是 E0603：
+
+```yo
+{ assert } :: import("std/assert");
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  sizes : (fn(generic(A : Type, B : Type), self : &Slot(A), b : B) -> usize)({
+    self;
+    b;
+    (size_of(A) * usize(100)) + size_of(B)
+  })
+);
+main :: (fn() -> unit)({
+  s := Slot(i64)(v : i64(1));
+  assert(s.sizes(true) == usize(801), "both inferred");
+  assert(s.sizes(generic(_, bool), true) == usize(801), "B written");
+  assert(s.sizes(generic(i64, bool), true) == usize(801), "both written");
+  // s.sizes(generic(bool), true) 是 E0601：接收者确定 A 为 i64
+});
+export(main);
+```
+
+`generic(...)` 参数不能使用作用域内某个类型参数的名字（E0412）：包括成员所在 `impl` 的（上例中的 `T`）、所在 trait
+或类型构造函数的，以及外层泛型函数的。模块级定义的类型或值不是类型参数，参数可以使用它们的名字。
 
 `comptime(x) : T` 参数按其**值**特化，因此实参必须在编译期已知——字面量、`::` 常量或 comptime 函数的结果。
 运行时值是错误：
@@ -308,6 +363,9 @@ apply(&x, v => _len(v)); // OK：这次调用在 T = i32 上实例化 `_len`
 h := _len; // E0613: cannot infer `T` of `_len`
 g :: _len; // OK：`g` 就是这个泛型函数本身
 ```
+
+带有 `Impl(...)` 参数的函数，如 `(fn(f : Impl(Fn(a : i32) -> i32)) -> i32)`，在该参数上是泛型的：每次调用都按实参的类型生成一个函数。上面的两个错误和
+`::` 的用法对它同样适用。（`Impl(Future(...))` 参数在每次调用中都是同一种指针，不会使函数成为泛型函数。）
 
 每个实例化只特化一次，在已处于进行中的实例化上的递归调用会复用它。在不断增长的实例化上递归的函数（在 `N` 上的 `up` 调用 `up(generic(N + 1), …)`，或在 `T` 上的 `grow` 调用
 `grow(Option(T).Some(v))`）永远到不了进行中的实例化，因此同一函数嵌套特化 128 层后，这次调用就是 E1106，并指出第一个和当前的实例化。该计数按函数统计，包括相互递归，且没有选项可以调整。请在同一个 `T` 上递归，把增长的部分擦除到 `Box(Dyn(Tr))` 之后，或者把很深的计数改为运行时参数。
@@ -354,7 +412,7 @@ compare_and_add :: (
 （`A <: Add(A)`），这个约束会在 `A` 绑定之后检查：
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A), A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32
@@ -533,8 +591,10 @@ outer :: (fn(k : i32) -> i32)({
 });
 ```
 
-块中的语句是有序的，所以局部定义从它所在的那一行起才可见。局部函数用 `recur`（见下文）
-调用自身：它自己的名字在函数体内不在作用域中。相互调用的局部函数先声明、后赋值：
+块中的语句是有序的，所以局部定义从它所在的那一行起才可见。它自己的函数体是例外：用 `::`
+定义的函数按名字调用自身，与模块级函数一样；即使模块在更下方定义了同名函数，这个名字指的
+也是局部函数。用 `:=` 绑定的名字在它自己的初始化表达式中不可见，这样的函数用 `recur`
+（见下文）。相互调用的局部函数先声明、后赋值：
 
 ```yo
 parity :: (fn(k : i32) -> bool)({
@@ -548,7 +608,8 @@ parity :: (fn(k : i32) -> bool)({
 
 ## recur
 
-`::` 函数按名字调用自身或同一模块的其他函数，这就是普通递归，不需要特殊形式：
+`::` 函数无论在模块级还是在块中都按名字调用自身，模块级函数还按名字调用同一模块的其他
+函数，这就是普通递归，不需要特殊形式：
 
 ```yo
 fact :: (fn(n : i32) -> i32)(

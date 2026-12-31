@@ -1,0 +1,23 @@
+// expect: accept
+// The future is made by a member of a trait, called through the bound of a type parameter.
+// It captured a plain reference, so its drop reads nothing.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Maker :: trait(mk : (fn(self : &Self, s : &String, io : Io) -> Impl(Future(usize))));
+M :: struct(n : i32);
+impl(
+  M,
+  Maker(
+    mk : (fn(self : &Self, s : &String, io : Io) -> Impl(Future(usize)))({
+      io.async({ s }(_io : Io) => s.len())
+    })
+  )
+);
+use :: (fn(generic(T : Type), m : &T, io : Io, where(T <: Maker)) -> unit)({
+  mut(s) := String.from("hello heap string");
+  f := m.mk(&s, io);
+  s = String.from("other");
+  println(&s);
+});
+main :: (fn(io : Io) -> unit)(use(&M(n : i32(1)), io));
+export(main);

@@ -4,7 +4,7 @@
 //! raw token text (actual parsing / CTFE is Phase 3h scope).  Variable
 //! references carry the bound type from the environment but have no computed
 //! value at compile time.
-pragma(Pragma.AllowUnsafe);
+{ FuncId } :: import("./func-id.yo");
 { String } :: import("std/string");
 { ArrayList, ArrayListIntoIter } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_bool, t_comptime_int, t_comptime_float, t_comptime_string, t_type, t_some_t_of_kind } :: import("./types/creators.yo");
 { is_type_kind } :: import("./types/guards.yo");
 { AstExpr } :: import("./expr.yo");
-{ are_types_compatible, are_types_compatible_exact } :: import("./types/compatibility.yo");
+{ are_types_compatible, are_types_identical, TypeMark, type_mark, text_mark, no_mark } :: import("./types/compatibility.yo");
 { RefCell } :: import("std/sync/refcell");
 /// Non-`Self`-referencing fields of `EvalValue.FuncVal`, factored out and stored
 /// behind an `Rc` (P2 memory). These reference only `String`/`AstExpr`/`TypeValue`
@@ -26,7 +26,7 @@ FuncValData :: struct(
   body : AstExpr,
   cap_names : ArrayList(String),
   cap_tys : ArrayList(TypeValue),
-  func_id : String,
+  func_id : FuncId,
   // Frozen def-scope registry key (plans/archive/FUNCVAL_ENV_SHARING.md): key into
   // env.yo's `g_funcval_def_envs` side table — an
   // `Environment` field cannot live here (env.yo imports value.yo). `usize(0)`
@@ -43,6 +43,21 @@ derive(FuncValData, Clone);
 /// - `VarRef` represents a runtime variable reference: the type is known from
 ///   the environment, but the runtime value is unknown at compile time.
 /// - `UnitVal` is the value of the `()` unit expression.
+/// One step from an aggregate to a part of it: the field of a struct, the
+/// element of a tuple or an array.
+ConstantStep :: struct(aggregate : TypeValue, index : usize);
+derive(ConstantStep, Clone);
+/// A place in a compile-time constant. `object` says which constant
+/// (`constant_object_key`, src/constant-object.yo): one key is one object of
+/// the program, and two constants with equal values are two objects. `root`
+/// is the constant's value cell and `steps` lead from it to the place.
+/// `is_untyped` says that the constant is an untyped number, or an array of
+/// them (`N :: 9`): it takes the type of the slot it is lent at, and it is one
+/// object for each such type (`constant_object_id`).
+/// Generic over the value handle, as `VariableLiveOf` is over the variable.
+ConstantPlaceOf :: (fn(comptime(V) : Type) -> comptime(Type))(
+  struct(object : String, is_untyped : bool, root : Rc(RefCell(ArrayList(V))), steps : ArrayList(ConstantStep))
+);
 EvalValueNode :: enum(
   /// The unit `()` value.
   UnitVal,
@@ -172,7 +187,17 @@ EvalValueNode :: enum(
   /// elements or fields), so codegen needs the type to emit the aggregate
   /// the pointer addresses
   /// (issues/fixed/address-of-an-element-of-a-compile-time-constant-emits-a-placeholder.md).
-  PtrVal(target_value : Rc(RefCell(ArrayList(Rc(Self)))), target_index : usize, aggregate_ty : Option(TypeValue)),
+  ///
+  /// `place` is the constant the pointer addresses, when it is the address of
+  /// a place in a `::` constant. Codegen emits the address of that constant's
+  /// object: a second constant with an equal value is another object.
+  PtrVal(target_value : Rc(RefCell(ArrayList(Rc(Self)))), target_index : usize, aggregate_ty : Option(TypeValue), place : Option(Rc(ConstantPlaceOf(Rc(Self))))),
+  /// What a reference slot of a compile-time aggregate holds when the lend
+  /// names a constant (`.Some(&C)`): the value it refers to, and which object
+  /// that is. It stands only inside the lists of an aggregate and in a
+  /// variable's cell, and their `get` reads `target`, so a reader of values
+  /// never meets it; `get_slot` returns it as it is.
+  LentVal(target : Rc(Self), place : Rc(ConstantPlaceOf(Rc(Self)))),
   /// A compile-time trait object value.
   ///
   /// `ty_name` is the trait type name (e.g. `"Display"`).
@@ -211,6 +236,7 @@ EvalValueNode :: enum(
 /// A shared, read-only handle to an `EvalValueNode` (plans/archive/VALUES_BY_DEFAULT.md
 /// V5 part B, batch 3e): a copy is `Rc.clone(v)`, one count bump.
 EvalValue :: Rc(EvalValueNode);
+ConstantPlace :: ConstantPlaceOf(EvalValue);
 /// A compile-time PLACE: the list of values a pointer or a field write
 /// reaches, shared by every holder (plans/archive/VALUES_BY_DEFAULT.md V4,
 /// `EvalValue`). Four places alias on purpose — a variable's value cell
@@ -224,14 +250,21 @@ EvalValue :: Rc(EvalValueNode);
 /// `cell.set(i, v)` (a `with_mut` body). A copy of the handle is
 /// `Rc.clone(cell)`; `value_cell_new(xs)` builds one.
 ValueCell :: Rc(RefCell(ArrayList(EvalValue)));
+/// The value a slot reads as: what `LentVal` refers to, else the value itself.
+_referent_of_slot :: (fn(slot : Option(EvalValue), ensures(r.is_some() == old(slot.is_some()))) -> (r : Option(EvalValue)))(
+  match(&slot, .Some(Rc(.LentVal(target, _))) => Option(EvalValue).Some(Rc.clone(target)), _ => slot)
+);
 impl(
   ValueCell,
   /// Number of values in the place.
   len : (fn(self : &Self) -> usize)(self.*.*.with({ self : &self.* }(xs) => xs.len())),
   /// True when the place holds no value (a runtime variable's cell).
   is_empty : (fn(self : &Self) -> bool)(self.*.*.with({ self : &self.* }(xs) => xs.is_empty())),
-  /// The value at `i`, or `.None` past the end.
-  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(self.*.*.with({ i }(xs) => xs.get(i).cloned())),
+  /// The value at `i`, or `.None` past the end. A slot that lends a constant
+  /// reads as the value it refers to.
+  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(_referent_of_slot(self.*.*.with({ i }(xs) => xs.get(i).cloned()))),
+  /// What the slot at `i` holds: `LentVal` where it lends a constant.
+  get_slot : (fn(self : &Self, i : usize, ensures(r.is_some() == (i < self.len()))) -> (r : Option(EvalValue)))(self.*.*.with({ i }(xs) => xs.get(i).cloned())),
   /// Store `v` at `i`, seen by every holder of the place; panics past the end.
   set : (fn(self : &Self, i : usize, v : EvalValue) -> unit)(
     self.*.*.with_mut(xs => {
@@ -274,8 +307,11 @@ impl(
   len : (fn(self : &Self) -> usize)(self.*.*.items.len()),
   /// True when the list holds no elements.
   is_empty : (fn(self : &Self) -> bool)(self.*.*.items.is_empty()),
-  /// The element at `i`, or `.None` past the end.
-  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(self.*.*.items.get(i).cloned()),
+  /// The element at `i`, or `.None` past the end. A slot that lends a
+  /// constant reads as the value it refers to.
+  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(_referent_of_slot(self.*.*.items.get(i).cloned())),
+  /// What the slot at `i` holds: `LentVal` where it lends a constant.
+  get_slot : (fn(self : &Self, i : usize, ensures(r.is_some() == (i < self.len()))) -> (r : Option(EvalValue)))(self.*.*.items.get(i).cloned()),
   /// `xs(i)` reads the element at `i` (a read projection); panics past the end.
   Index(usize)(
     Output : EvalValue,
@@ -315,6 +351,35 @@ impl(
 ///
 /// By writing the function with `recur` for recursive cases we break the cycle:
 /// the `Eq(ArrayList(EvalValue))` impl is only exercised at call time.
+/// Whether two constant places are one place: the same steps from the same
+/// object.
+_same_constant_place :: (fn(a : &Rc(ConstantPlace), b : &Rc(ConstantPlace), ensures(!r || (a.*.*.object == b.*.*.object))) -> (r : bool))({
+  (mut(same) : bool) = ((a.*.*.object == b.*.*.object) && (a.*.*.steps.len() == b.*.*.steps.len()));
+  (mut(i) : usize) = usize(0);
+  while(same && (i < a.*.*.steps.len()), i = (i + usize(1)), {
+    same = (a.*.*.steps(i).index == b.*.*.steps(i).index);
+  });
+  same
+});
+/// The name of the function a value of type `ty` is, when `ty` is an extern
+/// function's. The compile-time value of a C function is no more than a value
+/// of its type, so the type is what says which function it is.
+extern_function_name :: (fn(ty : &TypeValue) -> Option(String))(
+  match(
+    ty,
+    Rc(.Func({ meta : m })) => match(&m.*.*.is_extern, .Some(_) => m.*.*.extern_name.clone(), .None => Option(String).None),
+    _ => Option(String).None
+  )
+);
+/// The type of the C function that the compile-time value `v` is. `.None` for
+/// any other value, and for a variable of the run time that holds one.
+c_function_known_as :: (fn(v : &EvalValue, ensures(match(&ty, .Some(of) => extern_function_name(of).is_some(), .None => true))) -> (ty : Option(TypeValue)))(
+  match(
+    v,
+    Rc(.UnknownVal(of, runtime_only)) => if(!runtime_only.* && extern_function_name(&of.*).is_some(), .Some(Rc.clone(of.*)), .None),
+    _ => .None
+  )
+);
 eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
   match(
     a,
@@ -343,10 +408,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (ok : bool) = true;
               while((i < n) && ok, {
                 match(
-                  afs.get(i),
+                  afs.get_slot(i),
                   .Some(af) =>
                     match(
-                      bfs.get(i),
+                      bfs.get_slot(i),
                       .Some(bf) => {
                         ok = recur(af.as_ref(), bf.as_ref());
                       },
@@ -365,8 +430,8 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
           ),
         _ => false
       ),
-    .FuncVal(_, _) => false,
-    .ReturnVal(_, _) => false,
+    .FuncVal(..) => false,
+    .ReturnVal(..) => false,
     .BreakVal => match(b, .BreakVal => true, _ => false),
     .ContinueVal => match(b, .ContinueVal => true, _ => false),
     .TypeVal(at) =>
@@ -378,7 +443,8 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
       // but NOT identical — a lenient key let `Self._alloc_with_capacity`'s specialization
       // for one V be reused for the other, so the callee's `Result<Self>` return type
       // disagreed with the call site (stage-2 Family-C incompatible-type cluster).
-      match(b, .TypeVal(bt) => are_types_compatible_exact(&at.*, &bt.*), _ => false),
+      // A refinement is part of the identity: `V = refine(i32, p)` is not `V = i32`.
+      match(b, .TypeVal(bt) => are_types_identical(&at.*, &bt.*), _ => false),
     .StructVal(atn, anames, avals) =>
       match(
         b,
@@ -414,10 +480,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
                   }
                 );
                 match(
-                  avals.get(sf_i),
+                  avals.get_slot(sf_i),
                   .Some(av) =>
                     match(
-                      bvals.get(sf_i),
+                      bvals.get_slot(sf_i),
                       .Some(bv) => {
                         cond(
                           !recur(av.as_ref(), bv.as_ref()) => {
@@ -454,10 +520,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (tv_ok : bool) = true;
               while((tv_i < n_tv) && tv_ok, {
                 match(
-                  afs.get(tv_i),
+                  afs.get_slot(tv_i),
                   .Some(af) =>
                     match(
-                      bfs.get(tv_i),
+                      bfs.get_slot(tv_i),
                       .Some(bf) => {
                         tv_ok = recur(af.as_ref(), bf.as_ref());
                       },
@@ -488,10 +554,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (av_ok : bool) = true;
               while((av_i < n_av) && av_ok, {
                 match(
-                  aes.get(av_i),
+                  aes.get_slot(av_i),
                   .Some(ae) =>
                     match(
-                      bes.get(av_i),
+                      bes.get_slot(av_i),
                       .Some(be) => {
                         av_ok = recur(ae.as_ref(), be.as_ref());
                       },
@@ -511,7 +577,11 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
         _ => false
       ),
     // PtrVal: pointer alias identity is not portable; always unequal.
-    .PtrVal(_, _, _) => false,
+    .PtrVal(..) => false,
+    // Two lends are equal when they name the same place of the same constant:
+    // the specialization caches compare arguments with this, and a body made
+    // for `.Some(&A)` addresses `A`, not a `B` that holds an equal value.
+    .LentVal(at, ap) => match(b, .LentVal(bt, bp) => (_same_constant_place(ap, bp) && recur(at.*.as_ref(), bt.*.as_ref())), _ => false),
     .TraitVal(atn, afnames, afvals) =>
       match(
         b,
@@ -594,10 +664,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (cl_ok : bool) = true;
               while((cl_i < n_cl) && cl_ok, {
                 match(
-                  aes.get(cl_i),
+                  aes.get_slot(cl_i),
                   .Some(ae) =>
                     match(
-                      bes.get(cl_i),
+                      bes.get_slot(cl_i),
                       .Some(be) => {
                         cl_ok = recur(ae.as_ref(), be.as_ref());
                       },
@@ -618,8 +688,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
       ),
     // UnknownVal: two unknowns are equal if they represent the same type.
     // The `is_runtime_only` flag is provenance, not identity — equality
-    // compares the TYPES only, so it is excluded here.
-    .UnknownVal(aty, _) => match(b, .UnknownVal(bty, _) => are_types_compatible(&aty.*, &bty.*), _ => false)
+    // compares the TYPES only, so it is excluded here. A C function's value
+    // is unknown too, and its type says which function it is: two of one
+    // signature are two values.
+    .UnknownVal(aty, _) => match(b, .UnknownVal(bty, _) => (are_types_compatible(&aty.*, &bty.*) && (extern_function_name(&aty.*) == extern_function_name(&bty.*))), _ => false)
   )
 );
 impl(
@@ -631,10 +703,22 @@ impl(
 /// Element-wise equality of two `EvalValue` handles: their nodes compare (`Rc`'s
 /// `Eq` is the prelude's blanket impl over the node's).
 eval_value_eq :: (fn(a : &EvalValue, b : &EvalValue) -> bool)(eval_value_node_eq(a.as_ref(), b.as_ref()));
+/// What every value equal to `v` has too (`TypeMark`), so that a cache keyed by
+/// values compares a word before it asks `eval_value_eq`.
+eval_value_mark :: (fn(v : &EvalValue, ensures((r.payloads == u64(0)) || is_type_val(v))) -> (r : TypeMark))(
+  match(v, Rc(.TypeVal(t)) => type_mark(t), Rc(.IntLit(raw)) => text_mark(raw), Rc(.StrLit(raw)) => text_mark(raw), _ => no_mark())
+);
+eval_value_marks :: (fn(vs : &ArrayList(EvalValue), ensures(r.len() == vs.len())) -> (r : ArrayList(TypeMark)))({
+  mut(marks) := ArrayList(TypeMark).with_capacity(vs.len());
+  for(vs, v => {
+    marks.push(eval_value_mark(v));
+  });
+  marks
+});
 // ---------------------------------------------------------------------------
 // value_to_string
 // ---------------------------------------------------------------------------
-{ type_to_string } :: import("./types/string.yo");
+{ type_to_string, note_type_fact_missing, type_fact_added } :: import("./types/string.yo");
 /// Convert an `EvalValue` to a human-readable string for debugging.
 ///
 value_to_string :: (fn(v : &EvalValue) -> String)(
@@ -790,7 +874,8 @@ value_to_string :: (fn(v : &EvalValue) -> String)(
         true => `[${parts_arr}]`
       )
     },
-    Rc(.PtrVal(target_value, target_index, _)) =>
+    Rc(.LentVal(target, _)) => recur(&target.*),
+    Rc(.PtrVal(target_value, target_index, _, _)) =>
       match(
         target_value.get(usize(0)),
         .Some(cell0) => match(
@@ -887,11 +972,10 @@ is_int_lit :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.IntLit(_)) => true, _ =>
 is_float_lit :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.FloatLit(_)) => true, _ => false));
 is_str_lit :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StrLit(_)) => true, _ => false));
 is_var_ref :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.VarRef(_)) => true, _ => false));
-is_enum_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.EnumVal(_, _)) => true, _ => false));
-is_func_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.FuncVal(_, _)) => true, _ => false));
-is_return_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ReturnVal(_, _)) => true, _ => false));
+is_enum_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.EnumVal(..)) => true, _ => false));
+is_func_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.FuncVal(..)) => true, _ => false));
 is_type_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TypeVal(_)) => true, _ => false));
-is_struct_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(_, _, _)) => true, _ => false));
+is_struct_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(..)) => true, _ => false));
 /// True for source-namespace struct values (anonymous modules / imports).
 /// Modules are StructValues with a
 /// source-namespace type (plans/archive/MODULE_AS_STRUCT_ALIGNMENT.md); the
@@ -899,20 +983,21 @@ is_struct_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(_, _, _)) =
 is_module_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(n, _, _)) => n.starts_with(`source_namespace_`), _ => false));
 is_tuple_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TupleVal(_)) => true, _ => false));
 is_array_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ArrayVal(_)) => true, _ => false));
-is_ptr_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.PtrVal(_, _, _)) => true, _ => false));
-is_trait_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TraitVal(_, _, _)) => true, _ => false));
+is_ptr_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.PtrVal(..)) => true, _ => false));
+is_trait_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TraitVal(..)) => true, _ => false));
 is_comptime_list_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ComptimeListVal(_)) => true, _ => false));
-is_unknown_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.UnknownVal(_, _)) => true, _ => false));
+is_unknown_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.UnknownVal(..)) => true, _ => false));
 /// True when `v` is — or recursively contains — an `UnknownVal` (a runtime
 /// hole). A bare runtime call yields `UnknownVal`, but a RUNTIME construction
 /// (`.Some((p &+ i).*)`, `Wrap(v : runtimeVal)`, `(f(), 1)`) yields an
 /// `EnumVal`/`StructVal`/`TupleVal`/`ArrayVal` SHELL with an `UnknownVal`
 /// leaf: it still runs at runtime. Only a value with concrete leaves
 /// (`.Some(i32(7))`) was folded at compile time.
-value_contains_unknown :: (fn(v : &EvalValue) -> bool)(
+value_contains_unknown :: (fn(v : &EvalValue, ensures(r || !is_unknown_val(v))) -> (r : bool))(
   match(
     v,
-    Rc(.UnknownVal(_, _)) => true,
+    Rc(.UnknownVal(..)) => true,
+    Rc(.LentVal(target, _)) => recur(&target.*),
     Rc(.EnumVal(_, fields)) => _values_contain_unknown(&fields.*.*.items),
     Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_values_contain_unknown),
     Rc(.TupleVal(fields)) => fields.*.*.with(_values_contain_unknown),
@@ -935,6 +1020,25 @@ _values_contain_unknown :: (fn(vs : &ArrayList(EvalValue)) -> bool)({
   });
   found
 });
+/// Does `v` stand for a compile-time value, known or not? A run-time one is
+/// absent, a run-time-only unknown, or a run-time binding.
+stands_for_compile_time_value :: (fn(v : &Option(EvalValue), ensures(!r || v.is_some())) -> (r : bool))(
+  match(v, .None => false, .Some(Rc(.UnknownVal(_, runtime_only))) => !runtime_only.*, .Some(Rc(.VarRef(_))) => false, .Some(_) => true)
+);
+/// Does `v` have a part that a later compile-time evaluation makes known (a
+/// `comptime` parameter while its function is defined)?
+value_waits_for_compile_time :: (fn(v : &EvalValue, ensures(!r || value_contains_unknown(v))) -> (r : bool))(
+  match(
+    v,
+    Rc(.UnknownVal(_, run_time_only)) => !run_time_only.*,
+    Rc(.LentVal(target, _)) => value_waits_for_compile_time(&target.*),
+    Rc(.EnumVal(_, fields)) => fields.*.*.items.iter().any(f => value_waits_for_compile_time(f)),
+    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    Rc(.TupleVal(fields)) => fields.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    _ => false
+  )
+);
 /// Is `v` a RUNTIME-ONLY unknown (see `UnknownVal.is_runtime_only`)?
 is_runtime_only_unknown_val :: (fn(v : &EvalValue) -> bool)(
   match(v, Rc(.UnknownVal(_, ro)) => ro.*, _ => false)
@@ -1048,13 +1152,13 @@ type_of_eval_value :: (fn(v : &EvalValue) -> TypeValue)(
     _ => t_unit()
   )
 );
-export(EvalValue, EvalValueNode, FuncValData, create_type_value, type_of_eval_value);
+export(EvalValue, EvalValueNode, ConstantStep, ConstantPlace, FuncValData, create_type_value, type_of_eval_value);
 export(ValueCell, value_cell_new, empty_value_cell, no_values, no_opt_values, shared_values, shared_opt_values);
-export(value_to_string);
+export(value_to_string, extern_function_name, c_function_known_as);
 export(is_unit_val, is_bool_val, is_int_lit, is_float_lit, is_str_lit, is_var_ref);
-export(is_enum_val, is_func_val, is_return_val, is_type_val, is_struct_val, is_module_val);
+export(is_enum_val, is_func_val, is_type_val, is_struct_val, is_module_val);
 export(is_tuple_val, is_array_val, is_ptr_val, is_trait_val);
-export(is_comptime_list_val, is_unknown_val, value_contains_unknown);
+export(is_comptime_list_val, is_unknown_val, value_contains_unknown, value_waits_for_compile_time);
 export(
   is_number_val,
   is_comptime_string_value
@@ -1065,9 +1169,11 @@ export(
   create_runtime_unknown_val,
   create_unknown_val_with_name,
   create_runtime_unknown_val_with_name,
-  is_runtime_only_unknown_val
+  is_runtime_only_unknown_val,
+  stands_for_compile_time_value
 );
 export(eval_value_eq);
+export(eval_value_marks);
 // ---------------------------------------------------------------------------
 // Enum constructor-func-id side-table. `TypeValue.EnumT` has no
 // `constructor_func_id` field (only `Struct` does), so two instantiations of
@@ -1090,10 +1196,18 @@ register_enum_cfid :: (fn(enum_id : &String, func_id : &String) -> unit)({
     func_id_owned := func_id.clone();
     enum_id_owned := enum_id.clone();
     _prev := g_enum_cfids.with_mut({ func_id_owned, enum_id_owned }(m) => m.insert(enum_id_owned, func_id_owned.clone()));
+    type_fact_added(.Constructor, enum_id);
   });
 });
 lookup_enum_cfid :: (fn(enum_id : &String) -> String)(
-  match(g_enum_cfids.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()), .Some(f) => f, .None => String.from(""))
+  match(
+    g_enum_cfids.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()),
+    .Some(f) => f,
+    .None => {
+      _ := note_type_fact_missing(.Constructor, enum_id);
+      String.from("")
+    }
+  )
 );
 // The variants of the enums each type constructor produced, by func_id
 // (`register_enum_cfid`'s reverse): one shared variant-name list per distinct
@@ -1207,7 +1321,53 @@ register_type_ctor_value :: (fn(func_id : &String, v : &EvalValue) -> unit)({
     tc_key := func_id.clone();
     tc_val := v.clone();
     _prev := g_type_ctor_values.with_mut({ tc_key, tc_val }(m) => m.insert(tc_key, tc_val));
+    type_fact_added(.ConstructorValue, func_id);
   });
 });
-lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(g_type_ctor_values.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()));
+lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(
+  match(
+    g_type_ctor_values.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(known) => Option(EvalValue).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.ConstructorValue, func_id);
+      Option(EvalValue).None
+    }
+  )
+);
 export(register_type_ctor_value, lookup_type_ctor_value);
+/// The first instance of each type constructor that the program made over type
+/// variables, each argument another one: `W(A, B)` in `impl(generic(A : Type, B : Type),
+/// W(A, B), ...)`. Its fields are written in the constructor's own parameters.
+(g_ctors_over_variables : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// Keep `made`, what the constructor `func_id` gave for `arguments`, where these are
+/// type variables and each is another one.
+note_ctor_over_variables :: (fn(func_id : &String, made : &TypeValue, arguments : &ArrayList(TypeValue)) -> unit)({
+  mut(ids) := ArrayList(String).new();
+  for(
+    arguments,
+    a => match(
+      a,
+      Rc(.SomeT({ id, resolution })) => if(resolution.is_none() && !ids.contains(id), ids.push(id.clone()), {
+        return(());
+      }),
+      _ => return(())
+    )
+  );
+  if(!ids.is_empty() && !func_id.is_empty() && !g_ctors_over_variables.with({ func_id : &func_id.* }(m) => m.contains_key(func_id)), {
+    key := func_id.clone();
+    kept := Rc.clone(made.*);
+    _prev := g_ctors_over_variables.with_mut({ key, kept }(m) => m.insert(key, kept));
+    type_fact_added(.OverVariables, func_id);
+  });
+});
+lookup_ctor_over_variables :: (fn(func_id : &String) -> Option(TypeValue))(
+  match(
+    g_ctors_over_variables.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(known) => .Some(known),
+    .None => {
+      _ := note_type_fact_missing(.OverVariables, func_id);
+      .None
+    }
+  )
+);
+export(note_ctor_over_variables, lookup_ctor_over_variables);

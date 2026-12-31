@@ -44,18 +44,17 @@
 //!
 //! ## Stability
 //!
-//! unstable, for one named reason rather than a release count: `f64` / `f32`
-//! rendering is not yet portable. A finite value is the host C library's `%g`
-//! output, so its exact digits are whatever that library prints.
+//! unstable: `Formatter` and the spec it holds may still change. The text of an
+//! `f64` or `f32` is the same on every platform: `std/fmt/float.yo` has its rule.
 //!
 //! This module holds no template literal. A module that holds one gets an
 //! `import("std/fmt")` from the parser, and `std/fmt` imports this module, so
 //! a template here would be an import cycle that leaves `Display` unbound
 //! while `std/fmt` destructures it. The impls below write their text with
 //! `write_str` and `write`, which is what a template lowers to.
-pragma(Pragma.AllowUnsafe);
 { String, rune, Alignment, StringBuilder, ParseIntError, ParseFloatError, ParseBoolError } :: import("../string");
 { FormatSpec } :: import("./spec.yo");
+{ float_text, FLOAT_TEXT_SIZE } :: import("./float.yo");
 { snprintf } :: import("../libc/stdio");
 { ArrayList } :: import("../collections/array-list");
 utf8 :: import("../encoding/utf8");
@@ -216,19 +215,18 @@ Debug :: trait(
 export(Debug);
 /// The one shared body behind every numeric `Display` impl. `fmt` is a
 /// `comptime_str` parameter, so it forwards into the extern call as a literal.
-/// 32 bytes covers every `%g`-family rendering (compact, exponent form) and
-/// every 64-bit integer; the digits go into `f` without a `String` of their own.
+/// 32 bytes covers every 64-bit integer; the digits go into `f` without a `String` of their own.
 _SNPRINTF_BUFFER_SIZE :: usize(32);
 _snprintf_into :: (fn(comptime(fmt) : comptime_str, comptime(T) : Type, v : &T, f : &mut Formatter) -> unit)({
   buffer := Array(u8, _SNPRINTF_BUFFER_SIZE).fill(0);
-  buffer_ptr := addr_of(buffer(0));
+  buffer_ptr := unsafe(addr_of(buffer(0)));
   n := unsafe(snprintf((*char)(buffer_ptr), _SNPRINTF_BUFFER_SIZE, fmt, v.*));
   len := cond(
     (n < int(0)) => usize(0),
     (usize(n) >= _SNPRINTF_BUFFER_SIZE) => (_SNPRINTF_BUFFER_SIZE - usize(1)),
     true => usize(n)
   );
-  f.write_str(str.from_raw_parts(buffer_ptr, len));
+  f.write_str(unsafe(str.from_raw_parts(buffer_ptr, len)));
 });
 // === Numbers under a spec ===
 // A number reads the spec it is written under (`${n:#06x}`, `${x:+.2}`) and
@@ -297,7 +295,7 @@ _fmt_int_spec :: (fn(f : &mut Formatter, neg : bool, mag : u64) -> unit)({
   f._pad_numeric_strings(_sign_of(neg, s.plus).as_str(), _prefix_of(radix, s.alt).as_str(), digits.as_str());
 });
 /// `f64` and `f32` under a non-empty spec: `.N` is that many decimal places.
-_fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
+_fmt_float_spec :: (fn(v : f64, is_f32 : bool, f : &mut Formatter, ensures(f._out.len() > old(f._out.len()))) -> unit)({
   s := f._spec;
   neg := (v < f64(0.0));
   body := match(
@@ -308,15 +306,9 @@ _fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
       sb.to_string()
     },
     .None => {
-      // The plain `%g` rendering of the magnitude, as `f64`'s own `fmt`
-      // writes it under an empty spec.
-      a := if(neg, -v, v);
+      // The magnitude as it is written under an empty spec.
       mut(g) := Formatter.new();
-      match(
-        _non_finite_str(a),
-        .Some(t) => g.write_str(t),
-        .None => _snprintf_into("%g", f64, &a, &mut g)
-      );
+      _fmt_float(if(neg, -v, v), is_f32, &mut g);
       g.finish()
     }
   );
@@ -441,9 +433,9 @@ impl(
 );
 // === Floating Point Implementations ===
 /// The platform-independent spelling of a non-finite double, or `.None` when
-/// `v` is finite and `%g` should render it.
+/// `v` is finite and `float_text` writes it.
 ///
-/// `%g` hands back whatever the host C library spells: `nan` or `-nan` on
+/// `%g` gave whatever the host C library spells: `nan` or `-nan` on
 /// glibc / Apple libc / musl, and `-nan(ind)` or `nan(snan)` on the MS CRT. So
 /// the same program logged a different token on Windows, JSON-encoded a
 /// different token, and compared differently against a fixture — silently, and
@@ -472,34 +464,36 @@ _non_finite_str :: (fn(v : f64) -> Option(&(str, static)))(
     true => Option(&(str, static)).None
   )
 );
+/// `v`, an `f32` widened when `is_f32`, under an empty spec.
+_fmt_float :: (fn(v : f64, is_f32 : bool, f : &mut Formatter, ensures(f._out.len() > old(f._out.len()))) -> unit)(
+  match(
+    _non_finite_str(v),
+    .Some(t) => f.write_str(t),
+    .None => {
+      mut(buf) := Array(u8, FLOAT_TEXT_SIZE).fill(u8(0));
+      n := float_text(v, is_f32, &mut buf);
+      f.write_str(unsafe(str.from_raw_parts(addr_of(buf(usize(0))), n)));
+    }
+  )
+);
 impl(
   f32,
-  // %g: general format, trailing zeros removed (widened to f64 for varargs)
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
       cond(
-        f._spec.is_empty() => match(
-          _non_finite_str(f64(self.*)),
-          .Some(t) => f.write_str(t),
-          .None => _snprintf_into("%g", f64, f64(self.*), f)
-        ),
-        true => _fmt_f64_spec(f64(self.*), f)
+        f._spec.is_empty() => _fmt_float(f64(self.*), true, f),
+        true => _fmt_float_spec(f64(self.*), true, f)
       )
     )
   )
 );
 impl(
   f64,
-  // %g: general format, trailing zeros removed
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
       cond(
-        f._spec.is_empty() => match(
-          _non_finite_str(self.*),
-          .Some(t) => f.write_str(t),
-          .None => _snprintf_into("%g", f64, self, f)
-        ),
-        true => _fmt_f64_spec(self.*, f)
+        f._spec.is_empty() => _fmt_float(self.*, false, f),
+        true => _fmt_float_spec(self.*, false, f)
       )
     )
   )
@@ -544,7 +538,7 @@ impl(
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
       buffer := Array(u8, _FLOAT_BUFFER_SIZE).fill(0);
-      buffer_ptr := addr_of(buffer(0));
+      buffer_ptr := unsafe(addr_of(buffer(0)));
       // Use %Lg for general format (removes trailing zeros)
       n := unsafe(snprintf((*char)(buffer_ptr), _FLOAT_BUFFER_SIZE, "%Lg", self.*));
       len := cond(
@@ -552,7 +546,7 @@ impl(
         (usize(n) >= _FLOAT_BUFFER_SIZE) => (_FLOAT_BUFFER_SIZE - usize(1)),
         true => usize(n)
       );
-      f.write_str(str.from_raw_parts(buffer_ptr, len));
+      f.write_str(unsafe(str.from_raw_parts(buffer_ptr, len)));
     })
   )
 );
@@ -742,7 +736,8 @@ impl(
 /// `Result(T, E)` prints as `Ok(<value>)` / `Err(<error>)`.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Display, E <: Display),
+  where(T <: Display),
+  where(E <: Display),
   Result(T, E),
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1013,7 +1008,8 @@ impl(
 /// `Result(T, E)` is `Ok(<value>)` or `Err(<error>)`.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Debug, E <: Debug),
+  where(T <: Debug),
+  where(E <: Debug),
   Result(T, E),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1107,7 +1103,7 @@ impl(
         );
         // SAFETY: `i < n`, so the element is inside the slice, which the
         // `&Self` receiver keeps alive.
-        T.debug_fmt(&unsafe(__yo_ptr_add(&p, i)).*, f);
+        unsafe(T.debug_fmt(&unsafe(__yo_ptr_add(&p, i)).*, f));
         i = (i + usize(1));
       });
       f.write_str("]");
@@ -1147,7 +1143,8 @@ impl(
 /// A 2-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type),
-  where(A <: Debug, B <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
   Tuple(A, B),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1164,7 +1161,9 @@ impl(
 /// A 3-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Debug, B <: Debug, C <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
+  where(C <: Debug),
   Tuple(A, B, C),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
@@ -1183,7 +1182,10 @@ impl(
 /// A 4-tuple is `(a, b)`.
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Debug, B <: Debug, C <: Debug, D <: Debug),
+  where(A <: Debug),
+  where(B <: Debug),
+  where(C <: Debug),
+  where(D <: Debug),
   Tuple(A, B, C, D),
   Debug(
     debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({

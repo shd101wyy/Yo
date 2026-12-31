@@ -1,0 +1,51 @@
+// expect: accept
+// Positive twin of the recur-* rows: a `static` argument at a `static` parameter, a parameter's reference passed on,
+// two lends of two places, a temporary at a `&` parameter beside the `&mut` one, and a local's reference at a parameter the result does not hold.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ System } :: import("std/heap/system");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+pick :: (fn(n : i32, x : &(str, static)) -> Option(&(str, static)))({
+  if(n == i32(0), {
+    return(.Some(x));
+  });
+  if(n == i32(1), {
+    return(recur(i32(0), "literal"));
+  });
+  recur(n - i32(1), x)
+});
+fill :: (fn(n : i32, from : &ArrayList(i32), into : &mut ArrayList(i32)) -> unit)({
+  if(n == i32(0), {
+    return(());
+  });
+  into.push(from(usize(0)));
+  recur(n - i32(1), from, into);
+});
+total :: (fn(n : i32, x : &str) -> usize)({
+  if(n == i32(0), {
+    return(x.len());
+  });
+  s := String.from("a local");
+  x.len() + recur(n - i32(1), s.as_str())
+});
+into_place :: (fn(b : &mut i32, x : &Rc(i32), n : i32) -> unit)({
+  if(n == i32(0), {
+    b.* = (b.* + x.*.*);
+    return(());
+  });
+  recur(b, Rc.new(x.*.* + i32(1)), n - i32(1));
+});
+main :: (fn() -> unit)({
+  match(pick(i32(3), "first"), .Some(r) => println(r), .None => println("none"));
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(ys) := ArrayList(i32).new();
+  fill(i32(3), &xs, &mut ys);
+  println(ys.len());
+  println(total(i32(2), "abc"));
+  mut(k) := i32(1);
+  into_place(&mut k, Rc.new(i32(5)), i32(2));
+  println(&k);
+});
+export(main);

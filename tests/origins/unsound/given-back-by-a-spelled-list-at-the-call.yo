@@ -1,0 +1,27 @@
+// expect: E0911
+// What the list gave back is held by the caller: its place ends before it is read.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+L :: ArrayList(String);
+own :: (fn() -> L)({
+  mut(l) := L.new();
+  l.push(String.from("a string that is long enough for the heap"));
+  l
+});
+popped :: (fn(generic(p : Origin), t : &mut Option(&(L, p)), v : ArrayList(&(L, p))) -> unit)({
+  mut(w) := v;
+  t.* = w.pop();
+});
+main :: (fn() -> unit)({
+  x := own();
+  mut(o) := Option(&L).Some(&x);
+  {
+    y := own();
+    mut(l) := ArrayList(&L).new();
+    l.push(&y);
+    popped(&mut o, l);
+  };
+  match(o, .Some(r) => println(&r(usize(0))), .None => ());
+});
+export(main);

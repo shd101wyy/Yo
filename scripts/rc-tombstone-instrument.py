@@ -2,7 +2,7 @@
 """Instrument an emitted stage-2 C file with an RC tombstone + event-ring detector.
 
 Usage: python3 scripts/rc-tombstone-instrument.py /tmp/stage2-vNN.c /tmp/stage2-vNN-ts.c
-Then:  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 /tmp/stage2-vNN-ts.c -o /tmp/s2ts
+Then:  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 /tmp/stage2-vNN-ts.c -o /tmp/s2ts
        YO_MAIN_STACK_MB=16384 /tmp/s2ts check /tmp/t1.yo 2> ts.log
 On the first incr/decr of a freed RC object it prints: the USE backtrace, the
 FREE backtrace, and the object's full incr/decr history (per-op backtraces from

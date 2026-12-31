@@ -1,0 +1,19 @@
+// expect: accept
+// An array built from `e` holds what `e` holds, and outlives what it was read from.
+// issues/fixed/2026-12-24-an-array-of-a-type-parameter-gives-its-caller-nothing.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : i32));
+mk :: (fn(generic(E : Type), e : E, where(E <: Copy)) -> Array(E, usize(2)))([e, e]);
+f :: (fn(generic(T : Type), d : &Array(S(T), usize(2)), where(T <: Copy)) -> Option(T))(.Some(d(usize(0)).v));
+main :: (fn() -> unit)({
+  a := Box.new(i32(1));
+  mut(o) := Option(&i32).None;
+  arr := mk(&a.*);
+  l := [S(&i32)(v : &a.*, w : i32(1)), S(&i32)(v : &a.*, w : i32(1))];
+  o = .Some(arr(usize(0)));
+  match(o, .Some(r) => println(r), .None => ());
+  o = f(&l);
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

@@ -843,6 +843,14 @@ message-substring matching — `issues/fixed/diagnostic-codes-are-assigned-by-su
 | SM emitter calls the shared helpers; own destructure loop deleted | `src/codegen/async/state_code_gen.yo` | edit |
 | optional subset extension | `src/verifier/vc.yo` | P6 |
 
+### 4.12 A payload is reached by `match` (2026-12-25)
+
+`e.field` names a payload field only on an enum with ONE variant. With more, which variant a value holds is not in its
+type, and the access is E0411, whatever is known of the value: a constructor call bound to a name and a compile-time
+value included. The help writes the `match`. In a call, a method named `field` is the member. A destructuring
+(`_(a, b) := e`) of an enum value is E0411 for every enum. Until v0.2.94 the access read the declaring variant with no
+test of the tag (`issues/fixed/2026-12-25-a-field-of-one-variant-is-read-from-an-enum-that-holds-another.md`).
+
 ---
 
 ## 5. Non-goals (deferred, recorded so they are not re-litigated)

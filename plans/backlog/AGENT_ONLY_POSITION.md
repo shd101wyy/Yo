@@ -341,7 +341,7 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 | **A0** Decide | Any time; a docs-only PR | The maintainer rules on §1 and §8. If adopted, §5's wording lands in v0.3.0's docs pass | It changes no code |
 | **A1** Early pieces | v0.2.87–v0.2.90, beside the lanes | DC-1 and DC-3 (a file and a script in `tree-hygiene`); TD-1's run (it uses a released compiler); RV-4's classification and RV-6's audit (reading only) | No compiler change, no golden churn, no lane touched |
 | **A2** Measure | v0.3.1–v0.3.2 | RV-1's counts (its name baseline lands with S6a in v0.2.91, and D11a's default, S6c, in v0.2.94, before the freeze (VERDICTS-112 moved it): DEFAULT_ON_VERIFICATION D14, 2026-12-11), SG-1 (FX6 step 2 is already "after 0.3"), SG-3, FL-4, FL-5, DM-2, DM-3, the evals corpus (BEND B4) | S6a has landed; lane A is on async generators, and these are lanes D and E |
-| **A3** Build | v0.3.x | RV-2 first (v0.3.2), FL-1, FL-3, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
+| **A3** Build | v0.3.x | RV-2 first (v0.3.1), FL-1, FL-3, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
 | **A4** Claim | 0.3.x, after the agent-loop theme (it read "v0.4.0 and after") | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | Erase by default waits for PROOF_KERNEL K6 |
 
 ## 8. Open questions
@@ -377,6 +377,7 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 | Id | Item | State today | Rides on, or owner |
 | --- | --- | --- | --- |
 | B4 | An evals corpus with a harness manifest and a public table | Not built as specified: there is no `evals/` directory; four per-feature kits exist (`scripts/eval/surface`, `coroutines`, `generators`, `async-generators`); its `--strict` oracle is gone | the oracle is now the hidden tests of the verification audit's eval design; any model run needs an approved spend |
+| corpus | A corpus of idiomatic Yo examples, published for pretraining (from the archived `POST_VBD_PLAN` phase 5, recorded here 2026-12-25) | Not built, not scheduled | none |
 | B5 | A repo-shape gate with token caps | In part: the pack's byte cap only (`scripts/check-docs.py`) | none |
 | B6.1 | `par2`, structured fork-join in std | Not built | BORROW_CHECKER_COMPLETENESS P6 (scoped threads) |
 | queue | `yo gate <paths>` | Not built | FL-5 |

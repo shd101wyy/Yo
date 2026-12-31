@@ -1,0 +1,166 @@
+//! What the step of a `gen` or a `coro` has that no other function has: the
+//! places of its frame, the dispatch on its state, a suspension and the end
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3). The order of the statements
+//! and the control flow between them are `printer.yo`'s.
+//!
+//! The step's prototype is `exprs/gen.yo`'s, and these names are its
+//! parameters: `sm`, the frame (`shared/step.yo`); `__yo_res`, where a `gen` leaves its item and
+//! a `coro` its result; `__yo_item` and `__yo_arg`, a `coro`'s item and the
+//! argument of the resume in progress.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, BodyKind, LocalId, Operand, PlaceId, Step, StmtId, Stmt, SuspendKind } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ STATE_FIELD, CAPTURE_FIELD, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, frame_local_field } :: import("../shared/step.yo");
+{ CAwait, CNames } :: import("./names.yo");
+{ CKept, CLocal, Printer, c_type_with_bytes, local_c_name } :: import("./core.yo");
+{ place } :: import("./places.yo");
+{ operand, operand_code, type_of_operand } :: import("./values.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// Where the local `l` of a step is: a field of the frame, or a C local. It
+/// has bytes.
+step_local :: (fn(body : &Body, l : LocalId, ensures(match(&where_, .At(code) => code.starts_with("sm->"), _ => true))) -> (where_ : CLocal))(
+  cond(
+    match(body.signature.captures, .Some(c) => (c == l), .None => false) => CLocal.At(code : `sm->${CAPTURE_FIELD}`),
+    ((body.kind == BodyKind.Async) && body.signature.params.contains(&l)) => CLocal.At(code : `sm->${TASK_PARAM_FIELD}`),
+    match(&body.frame, .Some(frame) => frame.locals.contains(&l), .None => false) => CLocal.At(code : `sm->${frame_local_field(l)}`),
+    true => CLocal.Var(name : local_c_name(l))
+  )
+);
+/// Read the captures that the frame says a step may keep (`Frame.kept`) into C
+/// locals, and return the lines that do it. From here on the places of `p`
+/// read the locals.
+keep_captures :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(lines) => (lines.len() == p.kept.len()), .Err(_) => true))) -> (r : Result(ArrayList(String), Unprinted)))({
+  mut(kept) := ArrayList(CKept).new();
+  mut(lines) := ArrayList(String).new();
+  fields := match(&body.frame, .Some(frame) => frame.kept.clone(), .None => return(.Err(_form(String.from("a body without a frame")))));
+  p.kept.clear();
+  for(&fields, id => {
+    field := match(body.steps(usize(body.places(usize(id.*)).first_step)), .Field(i) => i, _ => return(.Err(_form(String.from("a kept capture that is no field")))));
+    match(
+      try(place(p, n, body, id.*)),
+      .Some(at) => {
+        name := `__yo_keep_${field}`;
+        lines.push(`${try(c_type_with_bytes(n, &at.ty))} ${name} = ${at.code};`);
+        kept.push(CKept(field : field, name : name, home : at.code.clone()));
+      },
+      .None => ()
+    );
+  });
+  p.kept = kept;
+  .Ok(lines)
+});
+/// The jump to where the step goes on, which is one of the labels written
+/// (`Printer.resumes`), and the label of the body's start. A
+/// finished `gen` or `coro` answers that it is finished; nothing steps a
+/// finished task.
+dispatch :: (fn(p : &mut Printer, body : &Body, ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  p.line(`switch (sm->${STATE_FIELD}) {`.as_str());
+  p.line("case 0: goto __yo_state_0;");
+  resumes := p.resumes.clone();
+  for(&resumes, k => p.line(`case ${k.*}: goto __yo_resume_${k.*};`.as_str()));
+  is_task := (body.kind == BodyKind.Async);
+  p.line(if(is_task, "default: return __YO_STEP_PENDING;", "default: return __YO_STEP_READY;"));
+  p.line("}");
+  p.line("__yo_state_0: ;");
+  if(is_task, _run(p));
+});
+/// The body of a task runs from here on (`STATE_RUNNING`).
+_run :: (fn(p : &mut Printer, ensures(p.lines.len() == (old(p.lines.len()) + usize(1)))) -> unit)(
+  p.line(`sm->${STATE_FIELD} = ${STATE_RUNNING};`.as_str())
+);
+/// `await` in state `state`: start the future `value` under `io`, suspend
+/// until it is done, and store its result in `dest`. Without a state the future
+/// is done when it has started (`runs_at_once`).
+suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), io : Operand, value : Option(Operand), dest : Option(PlaceId), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  if(match(p.step, .Some(.Async) => false, _ => true), {
+    return(.Err(_form(String.from("an await outside a task's step"))));
+  });
+  k := state.unwrap_or(u32(0));
+  future := match(value, .Some(o) => o, .None => return(.Err(_form(String.from("an await of nothing")))));
+  io_code := try(operand_code(p, n, body, io));
+  code := try(operand_code(p, n, body, future));
+  into := match(dest, .Some(at) => try(place(p, n, body, at)), .None => .None);
+  io_ty := step_base(&try(type_of_operand(body, io)));
+  future_ty := try(type_of_operand(body, future));
+  wait := CAwait(state : k, future_ty : future_ty, future : code, io_ty : io_ty, io : io_code, into : into.map(at => (Rc.clone(at.ty), at.code.clone())));
+  awaited := match(
+    n.await_lines(&wait),
+    .Some(written) => written,
+    .None => return(.Err(_form(String.from("an await in a function that is no task"))))
+  );
+  if(awaited.suspends != state.is_some(), {
+    return(.Err(_form(String.from("an await whose state does not say whether it suspends"))));
+  });
+  for(&awaited.lines, l => p.line(l.as_str()));
+  if(awaited.suspends, p.resumes.push(k));
+  .Ok(())
+});
+/// The awaits of `body` whose future is done when it has started: a value
+/// whose body never waits.
+awaits_at_once :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(found.len() <= body.stmts.len())) -> (found : ArrayList(StmtId)))({
+  mut(found) := ArrayList(StmtId).new();
+  for(body.stmts.indices(), s => {
+    future := match(&body.stmts(s), .Suspend(.Await(_), _, value, _) => value.*, _ => .None);
+    ty := match(future, .Some(o) => type_of_operand(body, o).ok(), .None => .None);
+    if(match(ty, .Some(t) => n.runs_at_once(&t), .None => false), found.push(u32(s)));
+  });
+  found
+});
+/// `yield` in state `state`: hand out `value`, return, and go on here with the
+/// argument of the resume in `dest`.
+suspend_yield :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), value : Option(Operand), dest : Option(PlaceId), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  k := match(state, .Some(number) => number, .None => return(.Err(_form(String.from("a suspension without a number")))));
+  slot := match(p.step, .Some(.Generator) => "__yo_res", .Some(.Coroutine) => "__yo_item", _ => return(.Err(_form(String.from("a yield outside a step")))));
+  match(
+    value,
+    .Some(item) => match(
+      try(operand(p, n, body, item)),
+      .Code(code) => p.line(`*${slot} = ${code};`.as_str()),
+      .Effect(code) => p.line(`${code};`.as_str()),
+      .Nothing => ()
+    ),
+    .None => ()
+  );
+  // The frame has these values already. Written once more, they are known to a
+  // C compiler that inlines the next step, whatever a call that took the
+  // address of another field may have done (LOWERED_IR §14.4).
+  kept := p.kept.clone();
+  for(&kept, c => p.line(`${c.home} = ${c.name};`.as_str()));
+  p.line(`sm->${STATE_FIELD} = ${k};`.as_str());
+  p.line("return __YO_STEP_PENDING;");
+  p.line(`__yo_resume_${k}: ;`.as_str());
+  p.resumes.push(k);
+  match(
+    dest,
+    .Some(at) => match(try(place(p, n, body, at)), .Some(into) => p.line(`${into.code} = __yo_arg;`.as_str()), .None => ()),
+    .None => ()
+  );
+  .Ok(())
+});
+/// The end of the step's body: its result is `result`, `.None` for one
+/// without bytes.
+finish :: (fn(p : &mut Printer, result : &Option(String), ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  match(result, .Some(code) => p.line(`*__yo_res = ${code};`.as_str()), .None => ());
+  p.line(`sm->${STATE_FIELD} = ${STATE_FINISHED};`.as_str());
+  p.line("return __YO_STEP_READY;");
+});
+/// The condition that the state `s` is one of `states`, which rise.
+in_states :: (fn(states : &ArrayList(usize), requires(states.len() > usize(0)), ensures(text.len() > usize(0))) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < states.len(), {
+    from := states(i);
+    (mut(to) : usize) = from;
+    while(((i + usize(1)) < states.len()) && (states(i + usize(1)) == (to + usize(1))), {
+      i = (i + usize(1));
+      to = states(i);
+    });
+    if(text.len() > usize(0), text.push_str(" || "));
+    text.push_str(if(from == to, `s == ${from}`, `(s >= ${from} && s <= ${to})`).as_str());
+    i = (i + usize(1));
+  });
+  text
+});
+export(step_local, keep_captures, dispatch, suspend_yield, suspend_await, awaits_at_once, finish, in_states);

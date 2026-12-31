@@ -8,15 +8,15 @@
 //!   are_types_compatible(actual, expected) -> bool
 //!   are_types_compatible_exact(actual, expected) -> bool
 //!   are_function_types_compatible(actual, expected) -> bool
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
+{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
-{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
+{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type, is_type_variable } :: import("./utils.yo");
 { TypeTag } :: import("./tags.yo");
+{ fnv1a64 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 {
   is_comptime_int_type,
@@ -240,7 +240,7 @@ _binder_level :: (fn(types : &ArrayList(TypeValue), label : &String) -> Option(u
   while(i < types.len(), {
     t := match(types.get(i).cloned(), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
     somes := get_all_some_types(&t);
-    match(&t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
+    match(&t, Rc(.SomeT(..)) => somes.push(Rc.clone(t)), _ => ());
     (j : usize) = usize(0);
     while(j < somes.len(), {
       match(
@@ -313,6 +313,24 @@ derive(_CompatMode, Copy, Clone);
 _is_identity_mode :: (fn(mode : _CompatMode) -> bool)(
   match(mode, .Identity => true, _ => false)
 );
+/// Whether a value of `source` may reach a slot over `target` through a
+/// function's signature: a refined value is a value of the type it refines, so
+/// a function over `&i32` takes what a slot over `&NonZero(i32)` passes, and a
+/// slot that states a refinement takes that one alone. Identity takes no other
+/// either.
+_refinement_flows :: (fn(source : &TypeValue, target : &TypeValue, mode : _CompatMode, ensures(r || _is_identity_mode(mode) || _is_refined(target))) -> (r : bool))(
+  (!_is_identity_mode(mode) && !_is_refined(target)) || _same_refinements(source, target)
+);
+/// `a` and `b` carry the same predicates in the same order; neither carries
+/// one, for two plain types.
+_same_refinements :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || (_is_refined(a) == _is_refined(b)))) -> (r : bool))(
+  match(
+    a,
+    Rc(.RefineT(a_inner, a_pred)) => match(b, Rc(.RefineT(b_inner, b_pred)) => ((a_pred.* == b_pred.*) && recur(&a_inner.*, &b_inner.*)), _ => false),
+    _ => !_is_refined(b)
+  )
+);
+_is_refined :: (fn(t : &TypeValue, ensures(!r || !match(t, Rc(.Unit) => true, _ => false))) -> (r : bool))(match(t, Rc(.RefineT(..)) => true, _ => false));
 /// The mode a position that compares exactly (a pointee, a variant payload)
 /// uses: identity stays identity, flow becomes invariant.
 _exact_mode :: (fn(mode : _CompatMode) -> _CompatMode)(
@@ -354,8 +372,20 @@ _compat_impl :: (
     visited : &mut ArrayList(String)
   ) -> bool
 )({
+  // A refinement rides a function's signature (`_refinement_flows`) and is no
+  // part of any other type: `ArrayList(refine(T, p))` is `ArrayList(T)`.
+  if(_is_refined(actual) || _is_refined(expected), {
+    return(recur(&t_refine_inner(actual), &t_refine_inner(expected), mode, visited));
+  });
   require_exact := match(mode, .Flow => false, _ => true);
   identity := _is_identity_mode(mode);
+  // Two types of different kinds are never identical, unless a side is a type
+  // variable, which stands for its resolution: every rule below that answers
+  // for such a pair before the tag guard asks for one kind on both sides.
+  // Asked first, because the caches compare a key with every entry they hold.
+  if(identity && (type_value_tag(actual) != type_value_tag(expected)) && !is_some_type(actual) && !is_some_type(expected), {
+    return(false);
+  });
   // --- never ------------------------------------------------------------------
   // The bottom type flows into every type (an arm that does not complete fits
   // any join, a call to a `-> never` function any argument slot); as an
@@ -374,7 +404,7 @@ _compat_impl :: (
           require_exact => false,
           true => match(
             expected,
-            Rc(.Int(_, _)) => true,
+            Rc(.Int(..)) => true,
             Rc(.Usize) => true,
             Rc(.Isize) => true,
             Rc(.Float(_)) => true,
@@ -530,12 +560,21 @@ _compat_impl :: (
     });
     return(true);
   });
+  // --- Opaque value type vs concrete -----------------------------------------
+  // `Impl(Num)` and the type `C` it hides are one C type and two Yo types: a
+  // slot that names `C` takes no `Impl(Num)`, nor the other way round. Only a
+  // comparison that asks for the C type reads the resolution (`Identity`,
+  // which keys the specialization caches)
+  // (issues/fixed/2026-12-24-an-opaque-value-is-accepted-where-its-hidden-type-is-written.md).
+  if(!identity && (is_some_type(actual) != is_some_type(expected)) && (is_opaque_value_type(actual) || is_opaque_value_type(expected)), {
+    return(false);
+  });
   // A bound that mentions the SomeT itself (`A <: Add(A)`) is skipped here: it
   // can be judged only with its trait constructor re-applied at the candidate
   // (`Add(i32)` is a different trait value from `Add(A)`), which the call's
   // where-clause re-application does once the binding is made. Judging the
   // unapplied `Add(A)` rejected every candidate, so
-  // `where(S <: Iterator(Item := A), A <: Add(A))` refused an `i32` iterator
+  // `where(S <: Iterator(Item := A)), where(A <: Add(A))` refused an `i32` iterator
   // (issues/fixed/self-referential-bound-rejects-every-candidate.md).
   // --- Concrete (actual) vs SomeType (expected) ------------------------------
   // An UNCONSTRAINED SomeType (bare generic param, e.g. the free `T` of a
@@ -550,7 +589,10 @@ _compat_impl :: (
   // type with expected type", and an arm typed by a free generic result refused to
   // unify with a concrete sibling arm — both def-time body-eval halts (stage-2
   // "Failed to transpile" holes).
-  if(!require_exact && is_some_type(expected) && !is_some_type(actual), {
+  // An opaque value type is a type of its own here, as a concrete one is
+  // (`&Impl(Num)` against the `&Self` of a bound's member).
+  both_opaque := (is_opaque_value_type(actual) && is_opaque_value_type(expected));
+  if(!require_exact && is_type_variable(expected) && !is_type_variable(actual), {
     // A BOUND CLOSURE IDENTITY is one type, not an open bound (a closure's
     // `(k : Impl(Fn() -> i32))` wrapper resolved to its capture struct), so
     // the concrete actual is judged against that RESOLUTION — the hop the
@@ -625,7 +667,7 @@ _compat_impl :: (
   // both route here). require_exact passes through,
   // so the pointer-children exact recursion also benefits. Reads the SomeT's
   // own `resolution`, then the id-keyed registry.
-  if(is_some_type(actual) && !is_some_type(expected), {
+  if(!both_opaque && is_some_type(actual) && !is_type_variable(expected), {
     match(
       actual,
       Rc(.SomeT({ resolution : a_res_cell })) => {
@@ -680,7 +722,7 @@ _compat_impl :: (
   // SomeT in the EXPECTED slot (e.g. helper.yo Step 8's self-param check:
   // expected = `Impl(RetI32)` receiver arg... or the roles reversed). A
   // resolved SomeT stands for its concrete either way.
-  if(is_some_type(expected) && !is_some_type(actual), {
+  if(!both_opaque && is_some_type(expected) && !is_type_variable(actual), {
     match(
       expected,
       Rc(.SomeT({ resolution : e_res_cell })) => {
@@ -776,7 +818,7 @@ _compat_impl :: (
     // identity, so any two origin values agree here; the borrow checker is
     // what reads them.
     Rc(.OriginKind) => match(expected, Rc(.OriginKind) => true, _ => false),
-    Rc(.OriginSet(_, _)) => match(expected, Rc(.OriginSet(_, _)) => true, _ => false),
+    Rc(.OriginSet(..)) => match(expected, Rc(.OriginSet(..)) => true, _ => false),
     Rc(.Array(ainner, alen, alvar)) => match(
       expected,
       Rc(.Array(einner, elen, elvar)) => {
@@ -786,7 +828,12 @@ _compat_impl :: (
           ((alvar.len() > usize(0)) || (elvar.len() > usize(0))) => true,
           true => (alen.* == elen.*)
         );
-        len_ok && recur(&ainner.*, &einner.*, mode, visited)
+        // An element keeps its C representation, so an untyped element flows
+        // into no typed one here: an array constant (`B :: [1, 2]`) takes its
+        // slot's type, each element checked, where the slot evaluates it
+        // (evaluator/values/integer.yo `adopt_comptime_slot_type`).
+        elem_mode := if(is_comptime_int_type(&ainner.*) || is_comptime_float_type(&ainner.*) || is_comptime_string_type(&ainner.*), _exact_mode(mode), mode);
+        len_ok && recur(&ainner.*, &einner.*, elem_mode, visited)
       },
       _ => false
     ),
@@ -894,13 +941,13 @@ _compat_impl :: (
         while((i < apts.len()) && func_ok, {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
           et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          if(!recur(&at, &et, mode, visited), {
+          if(!_refinement_flows(&et, &at, mode) || !recur(&at, &et, mode, visited), {
             func_ok = false;
           });
           i = (i + usize(1));
         });
         if(func_ok, {
-          func_ok = recur(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode, visited);
+          func_ok = (_refinement_flows(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode) && recur(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode, visited));
         });
         _pop_alpha_pairs(n_alpha);
         func_ok
@@ -919,6 +966,19 @@ _compat_impl :: (
     Rc(.Struct({ id : aid, name : aname, field_labels : alabels, field_types : atypes, is_reference_semantics : aref, is_atomic_rc : aatomic, is_newtype : anew, constructor_func_id : acfid, type_arguments : ata })) => match(
       expected,
       Rc(.Struct({ id : eid, name : ename, field_labels : elabels, field_types : etypes, is_reference_semantics : eref, is_atomic_rc : eatomic, is_newtype : enew, constructor_func_id : ecfid, type_arguments : eta })) => cond(
+      // `_Grid(u8, 4)` is not `_Grid(u8, 5)`. Their type arguments, compared below,
+      // do not hold the value, and a field need not mention it.
+      ((acfid.len() > usize(0)) && (acfid.* == ecfid.*) && nominal_values_differ(aid, eid)) => false, 
+      // Under the identity rule, a closure's capture struct is one type with
+      // itself alone. It has no name and no constructor, so none of the arms
+      // below tells it apart: two closures of one capture shape shared an
+      // `Rc(V)` instance, and `Box(V)` at a closure over `n : i32` was
+      // `Box(G(i32))` for a `G :: (fn(comptime(T) : Type) ...)(struct(n : i32))`
+      // (issues/fixed/2026-12-29-a-closures-capture-struct-is-one-type-with-a-struct-of-its-fields.md).
+      // Under flow the fields decide: one closure literal of a generic function
+      // has a capture id per specialization, and a lowered body of one is
+      // checked against another's.
+      (require_exact && (aid.* != eid.*) && (aid.starts_with("capture_") || eid.starts_with("capture_"))) => false, 
       // Lenient: name equality, with EMPTY names as wildcards — types
       // reconstructed from values (type_of_eval_value) and pre-stamping
       // instantiations carry "" while `::`-bound types are now STAMPED
@@ -1158,19 +1218,6 @@ _compat_impl :: (
       // their original's id (caught by the id-equality arm). See
       // issues/fixed/yo-self-same-name-local-struct-spec-cache-collision.md.
       ((aname.len() != usize(0)) && (aname.* == ename.*) && (ata.len() == usize(0)) && (eta.len() == usize(0)) && (!type_contains_some_type(actual) && !type_contains_some_type(expected))) => false, 
-      // CAPTURE-STRUCT nominal identity (exact only): each closure's capture
-      // struct is minted ONCE under a deterministic `capture_<id>` struct id
-      // (utils/closure.yo g_capture_struct_ids) and is never re-minted as an
-      // id-churned copy, so different capture ids ARE different types — the
-      // value-semantic equivalent of per-closure object identity.
-      // Capture structs carry empty names and empty cfids, so the
-      // nominal arms above never fire for them; without this rule two
-      // same-shaped captures (`{a : i32}` from two different closures)
-      // compare exact-equal and collide the comptime-fn CTFE cache — the
-      // second `rc(<closure>)`'s `Rc(V)(value)` ctor hit the FIRST
-      // closure's cached Rc instantiation ("passing __yo_t32 to parameter
-      // of incompatible type __yo_t26", the fn dyn-manual-boxing batch).
-      (aid.starts_with("capture_") && eid.starts_with("capture_")) => (aid.* == eid.*), 
       // A NAMED declaration is never the same type as a different,
       // anonymous one, however alike their fields: `A :: struct(x : i32)`
       // and a `struct(x : i32)` expression. Treating them as one let the
@@ -1204,7 +1251,7 @@ _compat_impl :: (
       }),
       _ => false
     ),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => match(
+    Rc(.EnumT(..)) => match(
       // Resolve empty-variant Self shells (enum.yo) to their finalized
       // forms before comparing — pointer/exact children otherwise see a
       // 0-variant shell vs the real enum (`*(JsonValue)` vs
@@ -1243,6 +1290,8 @@ _compat_impl :: (
         // spelling: a module-level and a CTFE-minted rendition of ONE
         // declaration carry different ids and must keep comparing equal.
         enum_decls_differ(&aid, &eid) => false, 
+        // Nor is an enum over the value 4 one over 5.
+        nominal_values_differ(&aid, &eid) => false, 
         // Lenient mode: equal (or empty) names, EXCEPT when the variant
         // payloads disagree concretely — `Result(i32, AErr)` and
         // `Result(i32, BErr)` are both "Result" but carry different error
@@ -1668,12 +1717,12 @@ _compat_impl :: (
         while(i < apts.len(), {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
           et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          if(!recur(&at, &et, mode, visited), {
+          if(!_refinement_flows(&et, &at, mode) || !recur(&at, &et, mode, visited), {
             return(false);
           });
           i = (i + usize(1));
         });
-        recur(&aret.*, &eret.*, mode, visited)
+        _refinement_flows(&aret.*, &eret.*, mode) && recur(&aret.*, &eret.*, mode, visited)
       },
       _ => false
     ),
@@ -1709,7 +1758,7 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
   // (issues/fixed/the-extern-opaque-scalar-coercion-composes-into-compound-types.md).
   (a_top : TypeValue) = t_refine_inner(actual);
   (e_top : TypeValue) = t_refine_inner(expected);
-  if(match(&e_top, Rc(.ExternOpaqueT(_, _)) => true, _ => false), {
+  if(match(&e_top, Rc(.ExternOpaqueT(..)) => true, _ => false), {
     if(is_numeric_type(&a_top) || is_bool_type(&a_top) || is_c_compatible_type(&a_top) || is_comptime_int_type(&a_top) || is_comptime_float_type(&a_top), {
       return(true);
     });
@@ -1722,6 +1771,130 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
 are_types_compatible_exact :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Identity, ArrayList(String).new())
 );
+// ---------------------------------------------------------------------------
+// Marks: what two identical types agree on, in one word each
+// ---------------------------------------------------------------------------
+/// What every type identical to this one has too, so that a cache rejects most
+/// of its entries without a walk (`type_marks_differ`). `u64(0)` is "not known":
+/// it differs from nothing. A type variable, and a self-shell whose final is not
+/// registered yet, are not known; a type that is known stays as it is.
+TypeMark :: struct(
+  /// The kind, with a struct's field labels, an enum's variant names, and the
+  /// head of a pointee.
+  head : u64,
+  /// The heads of a struct's `n` type arguments: identity compares them
+  /// wherever both sides record as many.
+  args : u64,
+  n : usize,
+  /// The heads of an enum's payloads, in order. Its recorded type arguments
+  /// say less: one that mentions a type variable is not compared.
+  payloads : u64
+);
+derive(TypeMark, Copy, Clone);
+_mark_mix :: (fn(h : u64, x : u64, ensures(r != u64(0))) -> (r : u64))((h ^ x).wrapping_mul(u64(1099511628211)) | u64(1));
+/// A label by its length and its first and last bytes.
+_mark_label :: (fn(h : u64, label : &String, ensures(r != u64(0))) -> (r : u64))({
+  bytes := label.as_bytes();
+  n := bytes.len();
+  if(n == usize(0), _mark_mix(h, u64(1)), _mark_mix(h, (u64(n) << u64(16)) | (u64(bytes(usize(0))) << u64(8)) | u64(bytes(n - usize(1)))))
+});
+_mark_labels :: (fn(from : u64, labels : &ArrayList(String), requires(from != u64(0)), ensures(r != u64(0))) -> (r : u64))({
+  (h : u64) = from;
+  for(labels, label => {
+    h = _mark_label(h, label);
+  });
+  h
+});
+_mark_of_known :: (fn(kind : u64, inner : u64, ensures(r == u64(0) == (inner == u64(0)))) -> (r : u64))(
+  if(inner == u64(0), u64(0), _mark_mix(kind, inner))
+);
+_type_mark_head :: (fn(t : &TypeValue, ensures((r == u64(0)) || !match(t, Rc(.SomeT(..)) => true, _ => false))) -> (r : u64))(
+  match(
+    t,
+    Rc(.RefineT(inner, _)) => recur(&inner.*),
+    Rc(.Unit) => _mark_mix(u64(1), u64(1)),
+    Rc(.BoolT) => _mark_mix(u64(2), u64(1)),
+    Rc(.Usize) => _mark_mix(u64(3), u64(1)),
+    Rc(.Isize) => _mark_mix(u64(4), u64(1)),
+    Rc(.Str) => _mark_mix(u64(5), u64(1)),
+    Rc(.Int(bits, signed)) => _mark_mix(if(signed.*, u64(6), u64(7)), u64(bits.*)),
+    Rc(.Float(bits)) => _mark_mix(u64(8), u64(bits.*)),
+    Rc(.Pointer(inner)) => _mark_of_known(u64(9), recur(&inner.*)),
+    Rc(.Reference(pointee, is_mut, _)) => _mark_of_known(if(is_mut.*, u64(10), u64(11)), recur(&pointee.*)),
+    Rc(.SliceT(elem)) => _mark_of_known(u64(12), recur(&elem.*)),
+    Rc(.Array(elem, _, _)) => _mark_of_known(u64(13), recur(&elem.*)),
+    Rc(.Tuple(_, elems)) => _mark_mix(u64(14), u64(elems.len())),
+    Rc(.Func({ param_types : ps })) => _mark_mix(u64(15), u64(ps.len())),
+    Rc(.DynT(..)) => _mark_mix(u64(16), u64(1)),
+    Rc(.Struct(..)) => {
+      full := resolve_struct_shell(t);
+      match(
+        &full,
+        Rc(.Struct({ field_labels : labels, field_types : tys })) => if(tys.len() == usize(0), u64(0), _mark_labels(u64(17), &labels.*.*.items)),
+        _ => u64(0)
+      )
+    },
+    Rc(.EnumT(..)) => {
+      full := resolve_enum_shell(t);
+      match(
+        &full,
+        Rc(.EnumT(_, _, names, _, _, _, _, _, _, _)) => if(names.len() == usize(0), u64(0), _mark_labels(u64(18), &names.*.*.items)),
+        _ => u64(0)
+      )
+    },
+    _ => u64(0)
+  )
+);
+/// The heads of `tys` in one word; not known when one of them is not.
+_mark_heads :: (fn(from : u64, tys : &ArrayList(TypeValue), ensures((from != u64(0)) || (r == u64(0)))) -> (r : u64))({
+  (h : u64) = from;
+  (i : usize) = usize(0);
+  while((i < tys.len()) && (h != u64(0)), i = (i + usize(1)), {
+    head := match(tys.get(i), .Some(t) => _type_mark_head(t), .None => u64(0));
+    h = _mark_of_known(h, head);
+  });
+  h
+});
+type_mark :: (fn(t : &TypeValue, ensures((r.args == u64(0)) || (r.payloads == u64(0)))) -> (r : TypeMark))({
+  full := resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(t)));
+  head := _type_mark_head(&full);
+  match(
+    &full,
+    Rc(.Struct({ type_arguments : args })) => if(args.len() == usize(0), TypeMark(head : head, args : u64(0), n : usize(0), payloads : u64(0)), TypeMark(head : head, args : _mark_heads(u64(19), &args.*.*.items), n : args.len(), payloads : u64(0))),
+    Rc(.EnumT(_, _, names, fields, _, _, _, _, _, _)) => {
+      (h : u64) = if(names.len() == usize(0), u64(0), u64(20));
+      (i : usize) = usize(0);
+      while((i < fields.len()) && (h != u64(0)), i = (i + usize(1)), {
+        h = match(fields.get(i), .Some(tys) => _mark_heads(_mark_mix(h, u64(i)), &tys.*.items), .None => u64(0));
+      });
+      TypeMark(head : head, args : u64(0), n : usize(0), payloads : h)
+    },
+    _ => TypeMark(head : head, args : u64(0), n : usize(0), payloads : u64(0))
+  )
+});
+_marks_disagree :: (fn(a : u64, b : u64, ensures(!r || ((a != b) && (a != u64(0)) && (b != u64(0))))) -> (r : bool))(
+  (a != b) && (a != u64(0)) && (b != u64(0))
+);
+/// Do the marks say that no era of the one type is an era of the other? What
+/// the memo of compile-time calls asks: it takes two renditions of one enum
+/// declaration for one by their type arguments, whatever their payloads.
+type_heads_differ :: (fn(a : &TypeMark, b : &TypeMark, ensures(!r || (a.head != b.head) || (a.args != b.args))) -> (r : bool))(
+  _marks_disagree(a.head, b.head) || ((a.n == b.n) && _marks_disagree(a.args, b.args))
+);
+/// Do the marks say that the two types are not identical? `false` says nothing.
+type_marks_differ :: (fn(a : &TypeMark, b : &TypeMark, ensures(!r || (a.head != b.head) || (a.args != b.args) || (a.payloads != b.payloads))) -> (r : bool))(
+  type_heads_differ(a, b) || _marks_disagree(a.payloads, b.payloads)
+);
+/// The mark of a compile-time argument that is no type: its text, for a literal
+/// that is compared by its text (`text`), and nothing for any other.
+text_mark :: (fn(text : &String, ensures(r.head != u64(0))) -> (r : TypeMark))(TypeMark(head : (fnv1a64(text) | u64(1)), args : u64(0), n : usize(0), payloads : u64(0)));
+no_mark :: (fn(ensures((r.head == u64(0)) && (r.args == u64(0)) && (r.payloads == u64(0)))) -> (r : TypeMark))(TypeMark(head : u64(0), args : u64(0), n : usize(0), payloads : u64(0)));
+/// `are_types_compatible_exact`, and the same refinements on both: `refine(T, p)`
+/// is identical to itself alone. For the caches that decide what a call builds:
+/// with `F(T)` for `F(refine(T, p))` the predicate was gone.
+are_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))(
+  _same_refinements(actual, expected) && are_types_compatible_exact(actual, expected)
+);
 /// Flow without representation-changing coercions, the relation a pointee
 /// uses: a `Dyn` satisfies a SomeT's bounds. For a receiver matched against a
 /// method's `*(Self)`.
@@ -1731,4 +1904,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);

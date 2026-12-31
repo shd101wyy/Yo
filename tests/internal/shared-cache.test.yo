@@ -1,0 +1,110 @@
+//! What every checkout shares between builds (`src/shared-cache.yo`): these rows
+//! pin what a key and a record hold. Anything that changes an object or an
+//! artifact gives another name or a comparison that fails, and the directory
+//! of the checkout gives neither. The hits and misses of real builds are the
+//! CLI cases `mimalloc-object-cache`, `chunk-cache-*` and `shared-build-*`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options, object_key, directive_lines, rule_files, linked_files, beside_the_list, build_input, BuildInput, _record_text, _parse_record, _is_no_input_of_a_build, _reads_as_c_option } :: import("../../src/shared-cache.yo");
+_flags :: (fn(a : &(str, static), b : &(str, static)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(String.from(a));
+  out.push(String.from(b));
+  out
+});
+_key :: (fn(cc : &(str, static), flags : &ArrayList(String), cwd : &(str, static), text : &(str, static)) -> String)(
+  object_key(String.from(cc), flags, String.from(cwd), String.from("/m/static.c"), String.new(), String.from(text))
+);
+test("the key of a mimalloc object names every input", {
+  flags := _flags("-O2", "--target=x86_64-unknown-linux-gnu");
+  base := _key("clang\nclang version 21.1.7", &flags, "/a", "int x;");
+  assert(base == _key("clang\nclang version 21.1.7", &flags, "/a", "int x;"), "the same inputs give the same key");
+  assert(base != _key("gcc\ngcc 14.3.0", &flags, "/a", "int x;"), "another compiler");
+  assert(base != _key("clang\nclang version 22.1.8", &flags, "/a", "int x;"), "another compiler version");
+  assert(base != _key("clang\nclang version 21.1.7", &flags, "/a", "int y;"), "another source text");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O0", "--target=x86_64-unknown-linux-gnu"), "/a", "int x;"), "another optimization level");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O2", "--target=aarch64-unknown-linux-gnu"), "/a", "int x;"), "another target");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O2", "-fsanitize=address"), "/a", "int x;"), "a sanitizer");
+  assert(base == _key("clang\nclang version 21.1.7", &flags, "/b", "int x;"), "another directory, with no debug information");
+  assert(_key("clang", _flags("-O2", "-I/a/include"), "/a", "int x;") == _key("clang", _flags("-O2", "-I/b/include"), "/a", "int x;"), "an include directory: what it gave is in the text");
+});
+test("a debug object records the directory it was compiled in", {
+  flags := _flags("-O0", "-g");
+  assert(_key("clang", &flags, "/a", "int x;") != _key("clang", &flags, "/b", "int x;"), "another directory");
+});
+test("flags that only the linker reads stay out of the object's compile", {
+  assert(is_link_only_flag(String.from("-L/usr/lib")), "-L");
+  assert(is_link_only_flag(String.from("-lssl")), "-l");
+  assert(is_link_only_flag(String.from("-s")), "-s");
+  assert(is_link_only_flag(String.from("-shared")), "-shared");
+  assert(is_link_only_flag(String.from("-Wl,-rpath,/x")), "-Wl,");
+  assert(!is_link_only_flag(String.from("-static")), "-static decides clang's position independence");
+  assert(!is_link_only_flag(String.from("-std=c11")), "-std");
+  assert(!is_link_only_flag(String.from("-fsanitize=address")), "-fsanitize");
+  assert(!is_link_only_flag(String.from("cc")), "zig's subcommand");
+});
+test("the preprocessor lines of a C text are taken whole", {
+  text := `int a;\n#include <stdio.h>\n  # define TWO \\\n  2\nint b; // # no\n#endif`;
+  assert(directive_lines(&text) == `#include <stdio.h>\n  # define TWO \\\n  2\n#endif\n`, "a continued line, an indented one and the last one");
+});
+_strings :: (fn(text : &(str, static)) -> ArrayList(String))(text.split("|").map(p => p.to_string()).collect(ArrayList(String)));
+_options :: (fn(argv : &(str, static)) -> String)(
+  match(shareable_options(&_strings(argv), &String.from("/w/main.yo"), false), .Some(o) => o.join("|"), .None => String.from("none"))
+);
+test("the options of a shared build leave out where the results go", {
+  assert(_options("yo|compile|/w/main.yo|-o|/w/out/app|--optimize|2") == "/w/main.yo|--optimize|2", "-o");
+  assert(_options("yo|compile|--emit-deps=/w/x.deps|/w/main.yo|--jobs|3|-g") == "/w/main.yo|-g", "--emit-deps and --jobs");
+  assert(_options("yo|compile|--contracts-notice|/w/n|/w/main.yo") == "/w/main.yo", "--contracts-notice");
+  assert(_options("yo|compile|/w/main.yo|-D|A=/w|B") == "/w/main.yo|-D|A=/w|B", "a definition keeps its value");
+});
+test("a compile that does more than make its artifact is not shared", {
+  for("--emit-c|--emit-c-to|--skip-c-compiler|--skip-codegen|--profile|--report|--warm-reuse|--test-harness|--compile-watch-mode|-v".split("|"), o => {
+    assert(match(shareable_options(&_strings("yo|compile|/w/main.yo"), &String.new(), false), .Some(_) => true, .None => false), "without the option");
+    mut(argv) := _strings("yo|compile|/w/main.yo");
+    argv.push(o.to_string());
+    assert(match(shareable_options(&argv, &String.new(), false), .Some(_) => false, .None => true), "with the option");
+  });
+  assert(_options("yo|compile|/w/main.yo|--extern|/w/x.a|y.o") == "/w/main.yo|--extern|/w/x.a|y.o", "an archive and an object");
+  assert(_options("yo|compile|/w/main.yo|--extern|/w/x.c") == "none", "a C file has headers of its own");
+  assert(_options("yo|compile|/w/main.yo|--emit-chunks|auto") == "/w/main.yo|--emit-chunks|auto", "--emit-chunks only divides the C");
+});
+test("a C option that names a file or this processor is not shared", {
+  for("-DX=1|-Iinclude|-O3|-Wall|-Wl,-rpath,/x|-march=x86-64-v3|-fno-inline|-pthread|-std=gnu11|-lfoo".split("|"), f => assert(is_shareable_cflag(&f.to_string()), "an option that says all"));
+  for("-march=native|-mcpu=native|-Wl,-T,x.ld|-fprofile-use=x|-fplugin=x.so|@x|x.c|-B/x|-specs=x|-Wa,x|-include|-Xlinker".split("|"), f => assert(!is_shareable_cflag(&f.to_string()), "an option that does not"));
+});
+test("a debug knob is in the key and a place of files is not", {
+  assert(!_is_no_input_of_a_build(&String.from("YO_DROP_TRACE")), "a knob");
+  assert(!_is_no_input_of_a_build(&String.from("YO_A_NEW_KNOB")), "a knob nobody listed");
+  assert(_is_no_input_of_a_build(&String.from("YO_CACHE_DIR")), "the cache's directory");
+  assert(_reads_as_c_option(&String.from("CPATH")), "an include path");
+  assert(_reads_as_c_option(&String.from("NIX_CFLAGS_COMPILE")), "the options of a wrapper");
+  assert(!_reads_as_c_option(&String.from("HOME")), "any other variable");
+});
+test("a rule of the C compiler lists the headers", {
+  rule := `x.o: /a/x.c /usr/include/stdio.h \\\n  /a/my\\ dir/y.h \\\n /a/z.h\n`;
+  assert(rule_files(&rule, &String.from("/a/x.c")).join("|") == "/usr/include/stdio.h|/a/my dir/y.h|/a/z.h", "continued lines and a space in a name");
+  assert(rule_files(&String.from("x.o:"), &String.new()).is_empty(), "no file");
+});
+test("the linker's list keeps the files that are there", {
+  printed := `yo.toml\n(yo.toml)crt.o\nbuild.yo(member.o)\n/no/such/file.o\n/usr/bin/ld: mode elf_x86_64\n`;
+  assert(linked_files(&printed, &String.from("/cache")).join("|") == "yo.toml|build.yo", "an archive once, no file that is gone");
+  assert(linked_files(&`-lm (yo.toml)\n`, &String.from("/cache")).join("|") == "yo.toml", "a library as an older GNU ld lists it");
+  assert(beside_the_list(&printed).is_empty(), "the list alone");
+  assert(beside_the_list(&`yo.toml\nran clang -static\n`) == "ran clang -static\n", "what the C compiler said is kept");
+});
+test("a record is read back as it was written", {
+  mut(inputs) := ArrayList(BuildInput).new();
+  inputs.push(build_input("yo", &String.from("abc"), &String.from("root:/a b.yo")));
+  inputs.push(build_input("say", &String.from("-"), &String.from("Using system allocator")));
+  text := _record_text(&inputs);
+  back := _parse_record(&text).unwrap();
+  assert(_record_text(&back) == text, "the same text");
+  assert(back(usize(0)).name == "root:/a b.yo", "a name with a space");
+  assert(_parse_record(&String.from("yo abc")).is_none(), "a line cut short is no record");
+});
+test("the directory of a nix shell does not reach the program", {
+  flags := `-rpath /w/a/outputs/out/lib  -L/nix/store/x/lib`;
+  assert(without_shell_output(&flags, &`/w/a/outputs/out`) == `  -L/nix/store/x/lib`, "the shell's own");
+  assert(without_shell_output(&`-rpath /nix/store/y/lib`, &`/nix/store/y`) == `-rpath /nix/store/y/lib`, "a package's");
+});

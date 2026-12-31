@@ -12,17 +12,20 @@
 //!   * SourceNamespace/Trait field-FUNCTION collection is not type-driven —
 //!     types carry no field values; those functions are
 //!     reached from the module StructVal via the expr walker instead.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
+{ panic } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
 { profile_enabled, fnv1a64 } :: import("../../utils.yo");
-{ TypeValue, TypeValueNode, no_types, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, SharedList, no_types, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call_of, make_err_expr, BK_TEST, ast_rewritten_view } :: import("../../expr.yo");
 { ExprInfoTable, expr_info_table_get, lookup_lowering, get_module_level_init_exprs, expr_info_runtime_destructurings, expr_info_capture_type, expr_info_capture_field_inits, expr_info_closure_function_value, expr_info_lowered_to } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_type_value, type_of_eval_value } :: import("../../value.yo");
 { get_func_type } :: import("../../function-value.yo");
+{ gen_type_info_of } :: import("../../evaluator/shared/gen-types.yo");
 {
   is_struct_type,
   is_enum_type,
@@ -35,24 +38,57 @@
   is_some_type,
   is_function_type,
   is_array_type,
+  is_unit_type,
   get_adopted_extern_c_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
+{ is_opaque_value_type, opaque_types_text, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
-{ stable_type_identity } :: import("../../types/type-key.yo");
+{ lookup_recursive_type_ref } :: import("../../evaluator/calls/comptime-fn.yo");
+{ stable_type_identity, nominal_instance_node_id, type_key_memo_check_enabled, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
+{ type_answers_epoch, type_walk_epoch, type_to_string } :: import("../../types/string.yo");
 {
   CodeGenContext,
   type_key,
   get_type_string,
   get_runtime_struct_fields,
-  function_c_name
+  function_c_name,
+  emitted_ids,
+  c_field_name,
+  FfiCheck,
+  FfiCheckForm
 } :: import("../utils/index.yo");
+{ ffi_field_token } :: import("../../evaluator/exprs/c-include.yo");
 // Cross-file cycle: functions/collection imports collect_type from here; we
 // import its find-fn through the indirection call-through (which reads a
 // runtime-set global, so it does not reference find_function_calls_in_expr at
 // import time). The circular-import loader resolves the top-level exports.
 { _call_find_function_calls_in_expr, set_collect_type_fn } :: import("../functions/collection.yo");
 { RefCell } :: import("std/sync/refcell");
+/// Record the header check of each field of the adopted struct `owner`.
+_add_ffi_field_checks :: (fn(owner : &TypeValue, header : &String, context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)({
+  fields := get_runtime_struct_fields(owner);
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    f := fields(i).clone();
+    match(
+      ffi_field_token(owner, &f.label),
+      // A `unit` field has no C member.
+      .Some(tok) => if(!is_unit_type(&f.ty), {
+        context.add_ffi_check(
+          FfiCheck(
+            form : FfiCheckForm.Field(owner : Rc.clone(owner)),
+            c_name : c_field_name(owner, &f.label),
+            ty : Rc.clone(f.ty),
+            token : tok,
+            header : header.clone(),
+            const_args : ArrayList(Option(EvalValue)).new()
+          )
+        );
+      }),
+      .None => ()
+    );
+  });
+});
 /// Intern map for generated C type names. `TypeValue` has no numeric `.id` to
 /// derive a short stable `context.types[id].cName` from, so the codegen C name
 /// was historically the
@@ -74,7 +110,7 @@
 /// Mint the short name for a not-yet-interned key (Phase 2): the hash of the
 /// type's CONTENT with an ordinal fallback on collision.
 _intern_type_c_name_fresh :: (fn(key : &String) -> String)({
-  base := `__yo_t_${fnv1a64(key).to_string()}`;
+  base := `__yo_t_${fnv1a64(emitted_ids(key)).to_string()}`;
   mut(id) := base.clone();
   (mut(ord) : usize) = usize(0);
   (mut(collided) : bool) = true;
@@ -188,8 +224,9 @@ _enum_some_type_is_only_in_function_fields :: (
     _ => false
   )
 );
-/// Collect a single type if it's a user-defined / structural type, registering
-/// it in `context.types` and recursing into its component types.
+/// The keys of the types `collect_type` left out because they hold a type
+/// variable (`_is_open_instance`), so that each is walked once.
+(g_open_type_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 // stable_type_identity → the FIRST type_key a type registered under. A
 // type_key render EVOLVES over a compile (g_struct_cfid_keys
 // first-registration/poison transitions), so one type can reach
@@ -198,6 +235,79 @@ _enum_some_type_is_only_in_function_fields :: (
 // across two C types (passing/initializing mismatches). The stable render
 // never changes, so a second arrival is detected and ALIASED instead.
 (g_stable_to_key : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Whether `collect_named_type` is running: a type that emitted code names
+/// is declared, open or not.
+(mut(g_collect_open_types) : bool) = false;
+/// Collect `type`, which emitted code names (the on-demand hook,
+/// codegen-c.yo), even when it holds a type variable.
+collect_named_type :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
+  saved := g_collect_open_types;
+  g_collect_open_types = true;
+  collect_type(type, context);
+  g_collect_open_types = saved;
+});
+/// Whether `type` is what a type constructor gives for a call of itself while it
+/// runs (`_recursive_placeholder`, evaluator/calls/comptime-fn.yo).
+_stands_for_itself :: (fn(type : &TypeValue) -> bool)(match(type, Rc(.SomeT({ id })) => lookup_recursive_type_ref(id).is_some(), _ => false));
+/// Whether `type` is an instance at a generic definition's own parameters
+/// (`Option(V)`, the map entry `Tuple(K, V)`): a type variable that no value
+/// decides is part of its layout. It comes from the body of a generic
+/// function, which has no C of its own; each specialization has its own types.
+/// A type variable in a function-typed field is erased, so it does not count.
+/// Neither does the one that stands for a constructor inside itself, where
+/// another constructor names it (`Bk(q, p)` in `Nd(p, q)`): the instance is
+/// known, and the program holds values of it.
+_is_open_instance :: (fn(type : &TypeValue, visited : &mut HashSet(String), ensures(is_open || !type_contains_some_type(type) || _stands_for_itself(type))) -> (is_open : bool))({
+  ty := resolve_struct_shell(resolve_enum_shell(type));
+  if(_stands_for_itself(&ty), {
+    return(false);
+  });
+  if(type_contains_some_type(&ty), {
+    return(true);
+  });
+  id := match(&ty, Rc(.Struct({ id })) => id.clone(), Rc(.EnumT({ id })) => id.clone(), _ => String.new());
+  if(!id.is_empty(), {
+    // Substitution keeps an instance's id, so the node carries its arguments.
+    if(!visited.insert(nominal_instance_node_id(&ty)), {
+      return(false);
+    });
+  });
+  match(
+    &ty,
+    Rc(.Pointer(p)) => recur(&p.*, visited),
+    Rc(.Array({ element })) => recur(&element.*, visited),
+    Rc(.Struct(..)) => {
+      fields := get_runtime_struct_fields(&ty);
+      (mut(open) : bool) = false;
+      (mut(i) : usize) = usize(0);
+      while((i < fields.len()) && !open, i = (i + usize(1)), {
+        open = (!is_function_type(&fields(i).ty) && recur(&fields(i).ty, visited));
+      });
+      open
+    },
+    Rc(.Tuple({ field_types })) => _any_open_instance(field_types, visited),
+    Rc(.Union({ field_types })) => _any_open_instance(field_types, visited),
+    Rc(.EnumT({ variant_fields })) => {
+      (mut(open) : bool) = false;
+      (mut(i) : usize) = usize(0);
+      while((i < variant_fields.len()) && !open, i = (i + usize(1)), {
+        open = match(variant_fields.get(i), .Some(fields) => _any_open_instance(&fields, visited), .None => false);
+      });
+      open
+    },
+    _ => false
+  )
+});
+_any_open_instance :: (fn(types : &SharedList(TypeValue), visited : &mut HashSet(String), ensures(!any_open || (types.len() > usize(0)))) -> (any_open : bool))({
+  (mut(open) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while((i < types.len()) && !open, i = (i + usize(1)), {
+    open = match(types.get(i), .Some(t) => (!is_function_type(&t) && _is_open_instance(&t, visited)), .None => false);
+  });
+  open
+});
+/// Collect a single type if it's a user-defined / structural type, registering
+/// it in `context.types` and recursing into its component types.
 /// Whether a nominal value type has a runtime field (a struct's non-`comptime`
 /// field, an enum variant's payload) whose type is comptime-only (`Type`,
 /// `ComptimeList(…)`, `comptime_int`, …). Such a type has no C
@@ -237,7 +347,7 @@ _has_comptime_only_runtime_field :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit)({
+_collect_type_walk :: (fn(type_in : &TypeValue, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
   // Resolve a leaked recursive-enum SELF-SHELL to its final BEFORE collecting, so
   // recursion descends into the FINAL's variant fields (the shell has none) and
   // the empty shell type is never registered/emitted — regardless of whether the
@@ -269,8 +379,12 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
     },
     _ => ()
   );
-  if(context.get_type_entry(type_key(&type)).is_some(), {
+  key := type_key(&type);
+  if(context.get_type_entry(key.clone()).is_some(), {
     return(()); // Already collected this type
+  });
+  if(!g_collect_open_types && g_open_type_keys.with({ &key }(xs) => xs.contains(key)), {
+    return(());
   });
   // A comptime-only record (the reflection `TypeInfo` family) has no C form.
   if(_has_comptime_only_runtime_field(&type), {
@@ -280,6 +394,10 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   // codegen in the supported corpus). Fn/Future/resolved-concrete branches
   // would need env+substitute resolution.
   if(is_some_type(&type), {
+    // An opaque value type is laid out as its hidden type.
+    if(is_opaque_value_type(&type), {
+      collect_type(&resolution_chain_end(&type), context);
+    });
     return(());
   });
   // Skip types that contain SomeType (generic params), except struct/enum
@@ -293,6 +411,10 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       return(());
     });
   });
+  if(!g_collect_open_types && _is_open_instance(&type, &mut HashSet(String).new()), {
+    g_open_type_keys.with_mut({ key }(xs) => xs.insert(key));
+    return(());
+  });
   // Concrete-length arrays lower to a generated `struct { T data[N]; }` wrapper.
   // get_type_string registers it (array_struct_types) but only LAZILY when a
   // value/body references the type — which is AFTER generate_array_struct_
@@ -300,7 +422,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   // collection, so the typedef is emitted before any reference; also collect
   // the element type.
   if(is_array_type(&type), {
-    match(&type, Rc(.Array({ element })) => recur(&element.*, context), _ => ());
+    match(&type, Rc(.Array({ element })) => collect_type(&element.*, context), _ => ());
     _gs := get_type_string(&type, context);
     return(());
   });
@@ -309,7 +431,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   match(
     &type,
     Rc(.SliceT(sl_elem)) => {
-      recur(&sl_elem.*, context);
+      collect_type(&sl_elem.*, context);
       return(());
     },
     _ => ()
@@ -364,6 +486,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         get_adopted_extern_c_type(&type),
         .Some(adopted) => {
           context.register_type(&tk, &type, adopted.c_name.clone(), Option(String).Some(adopted.c_header.clone()));
+          _add_ffi_field_checks(&type, &adopted.c_header, context);
         },
         .None => {
           c_name := _intern_type_c_name(tk.clone());
@@ -376,14 +499,14 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
     match(
       &type,
       Rc(.FutureTraitT({ output : ftc_out })) => if(!is_some_type(&ftc_out.*), {
-        recur(&ftc_out.*, context);
+        collect_type(&ftc_out.*, context);
       }),
       _ => ()
     );
     // Struct fields (skip function-typed fields — emitted inline at call sites).
     match(
       &type,
-      Rc(.Struct(_, _, _, _, _, _, _, _, _, _)) => {
+      Rc(.Struct(..)) => {
         runtime_fields := get_runtime_struct_fields(&type);
         n := runtime_fields.len();
         (mut(i) : usize) = usize(0);
@@ -391,7 +514,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
           match(
             runtime_fields.get(i).cloned(),
             .Some(rf) => if(!is_function_type(&rf.ty), {
-              recur(&rf.ty, context);
+              collect_type(&rf.ty, context);
             }),
             .None => ()
           );
@@ -414,7 +537,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
             match(
               fields.get(fi),
               .Some(ft) => if(!is_function_type(&ft), {
-                recur(&ft, context);
+                collect_type(&ft, context);
               }),
               .None => ()
             );
@@ -432,7 +555,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       Rc(.Tuple({ field_types : tuple_fts })) => {
         (mut(ti) : usize) = usize(0);
         while(ti < tuple_fts.len(), ti = (ti + usize(1)), {
-          match(tuple_fts.get(ti), .Some(tft) => if(!is_function_type(&tft), recur(&tft, context)), .None => ());
+          match(tuple_fts.get(ti), .Some(tft) => if(!is_function_type(&tft), collect_type(&tft, context)), .None => ());
         });
       },
       _ => ()
@@ -444,7 +567,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         n := field_types.len();
         (mut(i) : usize) = usize(0);
         while(i < n, {
-          match(field_types.get(i), .Some(ft) => recur(&ft, context), .None => ());
+          match(field_types.get(i), .Some(ft) => collect_type(&ft, context), .None => ());
           i = (i + usize(1));
         });
       },
@@ -457,7 +580,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         n := required_trait_types.len();
         (mut(i) : usize) = usize(0);
         while(i < n, {
-          match(required_trait_types.get(i), .Some(tt) => recur(&tt, context), .None => ());
+          match(required_trait_types.get(i), .Some(tt) => collect_type(&tt, context), .None => ());
           i = (i + usize(1));
         });
       },
@@ -488,12 +611,12 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
               Rc(.Func({ param_types : __mpt, result : __mres })) => {
                 (__mpi : usize) = usize(0);
                 while(__mpi < __mpt.len(), {
-                  match(slot_pointee_at(&__mpt.*, __mpi), .Some(__pt) => recur(&__pt, context), .None => ());
+                  match(slot_pointee_at(&__mpt.*, __mpi), .Some(__pt) => collect_type(&__pt, context), .None => ());
                   __mpi = (__mpi + usize(1));
                 });
-                recur(&t_slot_pointee(&__mres.*), context);
+                collect_type(&t_slot_pointee(&__mres.*), context);
               },
-              _ => recur(&ft, context)
+              _ => collect_type(&ft, context)
             ),
             .None => ()
           );
@@ -503,6 +626,44 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       _ => ()
     );
   });
+});
+/// What the collection of a type reads: its key, its shape, the facts beside it,
+/// and whether a reference stands in it.
+_collection_epoch :: (fn(ensures(e >= type_walk_epoch())) -> (e : u64))(type_answers_epoch() + type_walk_epoch());
+/// Has `collect_type` been through this very type object? The expressions of a
+/// program share few of them, and each asks.
+_is_collected :: (fn(type : &TypeValue, context : &CodeGenContext, ensures(!r || (context.collected_epoch == _collection_epoch()))) -> (r : bool))(
+  (context.collected_epoch == _collection_epoch()) && type_identity_slot_holds(&context.collected_types, type_identity_slot(&context.collected_types, type), type)
+);
+_note_collected :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensures(!context.collected_types.is_empty())) -> unit)({
+  if((context.collected_epoch != _collection_epoch()) || (context.collected_types.len() >= TYPE_IDENTITY_CACHE_CAP), {
+    context.collected_types.clear();
+    context.collected_epoch = _collection_epoch();
+  });
+  slot := type_identity_slot(&context.collected_types, type);
+  if(!type_identity_slot_holds(&context.collected_types, slot, type), context.collected_types.insert(slot, Rc.clone(type)));
+});
+/// Collect `type` and what it is made of, once for each type object: a second time
+/// adds nothing while nothing recorded about types moves (`_collection_epoch`).
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+collect_type :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
+  // What emitted code names is declared even when it is open: another answer.
+  if(g_collect_open_types, {
+    return(_collect_type_walk(type, context));
+  });
+  if(_is_collected(type, context), {
+    if(type_key_memo_check_enabled(), {
+      (types, arrays) := (context.types.len(), context.array_struct_types.len());
+      _collect_type_walk(type, context);
+      if((types != context.types.len()) || (arrays != context.array_struct_types.len()), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: collect_type(${type_to_string(type)}) adds a type the second time`);
+      });
+    });
+    return(());
+  });
+  epoch := _collection_epoch();
+  _collect_type_walk(type, context);
+  if(epoch == _collection_epoch(), _note_collected(type, context));
 });
 /// Collect any pointer POINTEE found directly in `ft` or one level inside an
 /// enum variant of `ft`. Covers `*(T)` and the nullable-pointer `?(*(T))` (=
@@ -605,14 +766,19 @@ collect_types_from_function_type :: (fn(function_type : &TypeValue, context : &m
         match(forall_types.get(fi), .Some(ft) => collect_type(&ft, context), .None => ());
         fi = (fi + usize(1));
       });
-      collect_type(&t_slot_pointee(&result.*), context);
+      // A result that shows an opaque type names the hidden type of the
+      // definition's own trial. The body, walked apart, and each call have the
+      // instance's.
+      if(opaque_types_text(&t_slot_pointee(&result.*)).len() == usize(0), {
+        collect_type(&t_slot_pointee(&result.*), context);
+      });
     },
     _ => ()
   )
 );
 /// func_id of a FuncVal EvalValue, or "".
-_fv_id :: (fn(v : &EvalValue) -> String)(
-  match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => String.from(""))
+_fv_id :: (fn(v : &EvalValue) -> FuncId)(
+  match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => FuncId.empty())
 );
 /// body AstExpr of a FuncVal EvalValue, or an error placeholder.
 _fv_body :: (fn(v : &EvalValue) -> AstExpr)(
@@ -634,8 +800,12 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
   match(
     &ei_opt,
     .Some(ei) => {
-      // The expression's own type.
+      // The expression's own type; a generator's under its `Impl(...)` too,
+      // which is how its frame is known to be reached (`preregister_gen_frames`).
       collect_type(&ei.ty(), context);
+      if(is_some_type(&ei.ty()), {
+        match(gen_type_info_of(&ei.ty()), .Some(g) => collect_type(&g.ty, context), .None => ());
+      });
       // A function value it resolves to (e.g. a method lookup like `temp.len`).
       match(
         ei.value(),
@@ -729,7 +899,7 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
         i = (i + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => match(
+    Rc(.Atom(..)) => match(
       ei_opt,
       .Some(ei) => if(is_type_value(&ei.value()), {
         match(ei.value(), .Some(v) => match(v, Rc(.TypeVal(t)) => collect_type(&t, context), _ => ()), .None => ());
@@ -794,7 +964,7 @@ collect_required_types :: (fn(module_value : &EvalValue, context : &mut CodeGenC
 /// The emission's skip predicate (`should_skip_function_codegen`,
 /// functions/declarations.yo, which this module cannot import): a function
 /// it skips has no C body.
-SkipEmissionFn :: (fn(func_id : &String, c_name : &String, value : &EvalValue) -> bool);
+SkipEmissionFn :: (fn(func_id : &FuncId, c_name : &String, value : &EvalValue) -> bool);
 /// Collect the types (signature and body) of every registered function not
 /// yet in `processed`, to a fixpoint: a body walk registers the functions it
 /// reaches (the closures it constructs among them), whose types are walked in
@@ -812,16 +982,16 @@ collect_types_of_registered_functions :: (fn(context : &mut CodeGenContext, info
   (found_new : bool) = true;
   while(found_new, {
     found_new = false;
-    keys := ArrayList(String).new();
+    keys := ArrayList(FuncId).new();
     for(&context.functions, (k, _v) => {
-      keys.push(k.clone());
+      keys.push(FuncId.new(k.clone()));
     });
     nk := keys.len();
     (ki : usize) = usize(0);
     while(ki < nk, {
-      key := match(keys.get(ki).cloned(), .Some(k) => k, .None => String.from(""));
-      if(!processed.contains(key.clone()), {
-        processed.insert(key.clone());
+      key := match(keys.get(ki).cloned(), .Some(k) => k, .None => FuncId.empty());
+      if(!processed.contains(key.text()), {
+        processed.insert(key.text().clone());
         found_new = true;
         match(
           context.get_function_entry(key.clone()),
@@ -844,4 +1014,4 @@ collect_types_of_registered_functions :: (fn(context : &mut CodeGenContext, info
 register_collect_type :: (fn() -> unit)(
   set_collect_type_fn(collect_type)
 );
-export(collect_type, collect_types_from_function_type, collect_types_from_expr, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type, _has_comptime_only_runtime_field);
+export(collect_type, collect_named_type, collect_types_from_function_type, collect_types_from_expr, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type, _has_comptime_only_runtime_field);

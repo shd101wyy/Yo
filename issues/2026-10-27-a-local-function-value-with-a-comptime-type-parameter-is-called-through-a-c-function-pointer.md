@@ -31,3 +31,25 @@ Instead it reaches `other_fn_call`'s function-pointer arm, which spells every pa
 callee's type, the comptime `Type` one included. A comptime-parameter function value should
 either be specialized at the call, like the `::` form, or be rejected in the evaluator with a
 diagnostic. It must not be lowered to a C pointer call.
+
+## The same with an `Impl(Fn(...))` parameter (added 2026-12-23)
+
+A parameter typed `Impl(Fn(...))` makes a local function value generic in the same way, and its call fails the same way:
+
+```yo
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  f := (fn(g : Impl(Fn(n : i32) -> i32)) -> i32)(g(i32(1)));
+  k := i32(2);
+  r := f(n => (n + k));
+  println(`${r}`);
+});
+export(main);
+```
+
+```
+error: use of undeclared identifier 'yo_id_4506764023203929692000000'
+error: operand of type '__yo_t_10626792031528009816' (aka 'struct __yo_t_10626792031528009816_struct') where arithmetic or pointer type is required
+```
+
+Written as a module-level `f :: …` the program compiles and prints `3`.

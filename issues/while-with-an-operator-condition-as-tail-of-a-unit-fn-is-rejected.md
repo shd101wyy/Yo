@@ -43,6 +43,16 @@ nothing about the condition is incompatible with anything.
 | `while(flag, { … })` as the tail, expression-form body                 | OK      |
 | `while(ni < ns.len(), { … })` non-tail inside the same fn             | OK      |
 
+Measured again 2026-12-25 with the v0.2.93 seed (the first row) and a v0.2.94 tree binary (all rows): still E0601, and
+it takes more shapes.
+
+| shape | verdict |
+| --- | --- |
+| the operator is in a clause of the head: `while(a, invariant(n >= i32(0)), { … })`, `while(a, decreases(n - i32(1)), { … })`, as the tail | E0601 |
+| `return(while(a, invariant(n >= i32(0)), { … }))` | E0601 |
+| `(u : unit) = while(a, invariant(n >= i32(0)), { … })` | E0601 |
+| `{ while(a, invariant(n >= i32(0)), { … }); }` (a statement) | OK |
+
 So the false rejection needs BOTH the tail position and an infix operator in
 the condition. `match(...)` as the fn-body tail is fine (the retired
 `_attach_early_return_only_drop_to_returns` ended in one for years), so it is

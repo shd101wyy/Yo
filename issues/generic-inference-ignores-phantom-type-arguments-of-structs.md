@@ -38,6 +38,23 @@ is accepted too.
   `type_arguments`. The unification bound `A := i32` for the `i64` chain:
   `Type <struct:capture_…> does not implement required trait Fn(i64) -> i64`.
 
+## A phantom type parameter known only from the result (2026-12-26)
+
+The same gap on the result's side, on a compiler built from `d0bd00e051` and on the released v0.2.94:
+
+```yo
+P :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));
+mku :: (fn(generic(T : Type)) -> P(T))(P(T)(n : usize(3)));
+main :: (fn() -> unit)({
+  (b : P(i32)) = mku();
+  _n := b.n;
+});
+export(main);
+```
+
+is E1301 ("Failed to transpile part of main's body"), and runs when a field of `P` mentions `T`. `b := mku();`, which nothing
+determines, is E1301 too where E0613 is due: `unresolved_own_binder` (`src/evaluator/calls/helper.yo`) walks fields only.
+
 ## Recommendation
 
 Make a struct instance's `type_arguments` per-instantiation the way #1112 made

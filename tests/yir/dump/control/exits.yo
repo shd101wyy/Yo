@@ -1,0 +1,34 @@
+//! `return` in its three spellings and inside its own operand, and `panic`.
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+bare :: (fn(a : bool, d : Owner) -> unit)({
+  if(a, {
+    return;
+  });
+});
+empty :: (fn(a : bool, d : Owner) -> unit)({
+  if(a, {
+    return();
+  });
+});
+/// The returned parameter is moved into the result; the other one is dropped.
+value :: (fn(d : Owner, e : Owner) -> Owner)({
+  return(d);
+});
+/// An exit inside the operand of a `return`: `d` is dropped on both paths.
+inner :: (fn(a : bool, d : Owner) -> i32)({
+  return(
+    cond(
+      a => {
+        return(i32(1));
+      },
+      true => i32(2)
+    )
+  );
+});
+/// A `panic` ends the process: no drop of `d` and no storage end follow it.
+stops :: (fn(a : bool, d : Owner) -> i32)(cond(a => __yo_panic("stop"), true => i32(1)));
+always :: (fn(d : Owner) -> i32)(__yo_panic("always"));
+/// The message is a value and no literal.
+said :: (fn(why : &str) -> i32)(__yo_panic(why));
+export(bare, empty, value, inner, stops, always, said);

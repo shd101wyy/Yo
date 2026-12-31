@@ -1,5 +1,5 @@
 { assert } :: import("std/assert");
-/// Flowability + memory-safety coverage for the STATIC-str model
+/// Memory-safety coverage for the STATIC-str model
 /// (plans/archive/SLICE_REWORK.md).
 ///
 /// After the slice rework, SAFE code cannot construct a value that carries
@@ -7,17 +7,13 @@
 ///   - `str` is the builtin view of STATIC string bytes (literals /
 ///     template segments) — immortal backing, so it is freely copyable,
 ///     storable, returnable: NO flow constraints.
-///   - `String.as_str()` / `ArrayList.as_slice()` are deleted; the
-///     privileged replacements (`raw_bytes()`, `RawSlice(T)`) require
-///     `pragma(Pragma.AllowUnsafe)` via the raw-pointer gates.
+///   - `String.as_str()` / `ArrayList.as_slice()` are deleted; the raw
+///     replacements (`raw_bytes()`, `RawSlice(T)`) are used inside
+///     `unsafe(...)`.
 ///   - Range indexing COPIES (`arr(a..b)` → new ArrayList, String range →
 ///     new String); `str` ranges stay zero-copy static windows.
 ///   - `inout(name) : T` flowability (rules R1–R4) is UNCHANGED and covered
 ///     by tests/ref_*.test.yo.
-///
-/// NOTE: this file must NOT declare `pragma(Pragma.AllowUnsafe);` — the
-/// negatives below pin the SAFE-code gates and would pass vacuously under
-/// the pragma.
 import("std/string");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -59,13 +55,13 @@ test("a str range of a static str is a static &str", {
   assert(w(usize(0) .. usize(3)) == "wor", "window of window");
 });
 // ---------------------------------------------------------------------------
-// Range indexing copies: the old slice-invalidation triggers are gone.
+// Owned range copies: the old slice-invalidation triggers are gone.
 // ---------------------------------------------------------------------------
 test("range copies survive source reassignment and growth", {
   mut(buf) := ArrayList(i32).new();
   buf.push(i32(42));
   buf.push(i32(7));
-  s := buf(usize(0) .. usize(2));
+  s := buf(usize(0) .. usize(2)).to_owned();
   // (a) reassignment of the source — the copy is unaffected
   buf = ArrayList(i32).new();
   // (b) growth/realloc of the source — the copy is unaffected
@@ -77,14 +73,15 @@ test("range copies survive source reassignment and growth", {
   assert(match(s.get(usize(0)).copied(), .Some(v) => (v == i32(42)), .None => false), "copy data stable");
 });
 // ---------------------------------------------------------------------------
-// Privileged raw views are gated: safe code cannot type-annotate a raw
-// pointer, to a slice (`*[u8]`, the old `RawSlice`) or to a value.
+// A raw view is a value any code may hold (`*[u8]`, the old `RawSlice`, or a
+// pointer to a value); reading through one is written inside `unsafe(...)`
+// (VERDICTS-112).
 // ---------------------------------------------------------------------------
+_fl_same_ptr :: (fn(p : *u8, ensures(r == p)) -> (r : *u8))(p);
+_fl_slice_len :: (fn(s : *[u8]) -> usize)(__yo_slice_len(s));
 comptime_expect_error(
-  safe_code_cannot_name_raw_slice :: (fn(s : *[u8]) -> usize)(__yo_slice_len(s))
-);
-comptime_expect_error(
-  safe_code_cannot_name_raw_ptr :: (fn(p : *u8) -> *u8)(p)
+  _fl_read :: (fn(p : *u8) -> u8)(p.*),
+  "is a raw operation"
 );
 // ---------------------------------------------------------------------------
 // `String.as_str()` / `ArrayList.as_slice()` are DELETED — any use fails to

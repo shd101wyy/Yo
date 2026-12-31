@@ -1,0 +1,22 @@
+// expect: accept
+// The right twin of opaque-result-moved-into-a-local: `x` lives as long as `kept`.
+W :: trait(Item : Type, next : (fn(self : &mut Self) -> Option(Self.Item)));
+R :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p)));
+impl(generic(p : Origin), R(p), W(Item : &(i32, p), next : (fn(self : &mut Self) -> Option(&(i32, p)))(.Some(self.at))));
+_mk :: (fn(generic(p : Origin), n : &(i32, p)) -> Impl(W(Item := &(i32, p))))(R(p)(at : n));
+_first :: (fn(generic(I : Type, A : Type), v : I, where(I <: W(Item := A))) -> A)({
+  mut(iter) := v;
+  iter.next().unwrap()
+});
+main :: (fn() -> unit)({
+  z := i32(7);
+  x := i32(9);
+  mut(kept) := &z;
+  if(kept.* == i32(7), {
+    kept = _first(_mk(&x));
+  });
+  if(kept.* != i32(9), {
+    __yo_panic("nine");
+  });
+});
+export(main);

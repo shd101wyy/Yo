@@ -12,7 +12,6 @@
 //! file I/O goes through the async runtime (`std/sys/file`), not these, so
 //! a synchronous call here bypasses the event loop. Additive-by-demand,
 //! follows POSIX.
-pragma(Pragma.AllowUnsafe);
 c_include(
   "<unistd.h>",
   // Types
@@ -22,11 +21,13 @@ c_include(
   pid_t : Type,
   uid_t : Type,
   gid_t : Type,
-  // File descriptor operations
+  // File descriptor operations. The types of `read` and `write` hold every
+  // platform's: `size_t` and `ssize_t` on POSIX, `unsigned int` and `int` on
+  // Windows, which has no `ssize_t`.
   read :
-    (fn(fd : int, buf : *void, count : usize) -> ssize_t),
+    (fn(fd : int, buf : *void, count : u32) -> isize),
   write :
-    (fn(fd : int, buf : *void, count : usize) -> ssize_t),
+    (fn(fd : int, buf : *void, count : u32) -> isize),
   close :
     (fn(fd : int) -> int),
   lseek :
@@ -56,7 +57,7 @@ c_include(
   chdir :
     (fn(path : *char) -> int),
   getcwd :
-    (fn(buf : *char, size : usize) -> ?*char),
+    (fn(buf : *char, size : cond((__yo_process_platform() == "windows") => int, true => usize)) -> ?*char),
   // Read the target of a symbolic link. Returns the number of bytes placed
   // in buf (NOT null-terminated), or -1 on error. Declared with `isize`
   // (ABI-compatible with `ssize_t` on all supported targets) so callers can
@@ -73,12 +74,13 @@ c_include(
   // to any object pointer implicitly — including the doubly-const one — on
   // every platform. Callers build the char** array themselves.
   // (issues/fixed/windows-ucrt-execve-const-qualifiers-break-self-build.md)
+  // The result is an `int` on POSIX and an `intptr_t` on Windows.
   execve :
-    (fn(pathname : *char, argv : *void, envp : *void) -> int),
+    (fn(pathname : *char, argv : *void, envp : *void) -> isize),
   _exit :
     (fn(status : int) -> unit),
   getpid :
-    (fn() -> pid_t),
+    (fn() -> cond((__yo_process_platform() == "windows") => int, true => pid_t)),
   getppid :
     (fn() -> pid_t),
   // User/Group IDs
@@ -101,7 +103,8 @@ c_include(
   X_OK : int,
   F_OK : int,
   // The process environment block: a NULL-terminated array of "KEY=VALUE"
-  // C strings (POSIX `extern char **environ`).
+  // C strings (POSIX `extern char **environ`). Apple's header does not declare
+  // it: read `std/libc/darwin`'s `_NSGetEnviron()` there.
   environ : *?*char
 );
 // Export all unistd functionality

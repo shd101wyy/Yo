@@ -5,7 +5,7 @@
 //! C `print()` would have produced.
 //!
 //! `assemble_chunks` takes the emitter's three buffers plus the recorded byte
-//! ranges and produces one shared header + N linkable translation units. Every
+//! ranges and produces the declarations + N linkable translation units. Every
 //! rule of the linkage split is checked here on SYNTHETIC C text, so a
 //! regression is caught in seconds instead of via a 15-minute chunked
 //! self-build:
@@ -20,8 +20,10 @@
 //!     async state-machine `_set_effect`/`_resume`/`_dispose` class: a
 //!     definition in the header means "duplicate symbol" in every TU);
 //!   - a `static` function defined in the CODE buffer is dequalified to
-//!     external in BOTH its prototype and its definition, so any chunk can
-//!     call it;
+//!     external in BOTH its prototype and its definition when another chunk
+//!     or the header names it, so any chunk can call it;
+//!   - one that only its own chunk names keeps `static`, and its prototype
+//!     moves from the header to that chunk;
 //!   - header-routed ranges (borrow primitives, the RC primitives, the
 //!     constructor/traverse block) travel verbatim into the header;
 //!   - a per-type RC helper name (`__yo_dispose_<T>`, `__yo_drop_<T>`) is
@@ -38,7 +40,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { ChunkRange } :: import("../../src/codegen/utils/index.yo");
-{ assemble_chunks } :: import("../../src/codegen/chunk-assembly.yo");
+{ ChunkAssembly, assemble_chunks } :: import("../../src/codegen/chunk-assembly.yo");
 { Emitter } :: import("../../src/emitter.yo");
 { read_file_sync } :: import("../../src/manifest.yo");
 { panic } :: import("std/assert");
@@ -116,12 +118,11 @@ test("chunked emission: the linkage split assembles a header + N linkable units"
   assert(!hdr.contains(String.from("ext_marker()")), "external declarations-buffer definition BODY must not stay in the header");
   assert(chunk0.contains(String.from("void ext_def_fn(void* p) {")), "relocated external definition should land in chunk 0");
   assert(chunk0.contains(String.from("ext_marker()")), "relocated external definition should carry its body");
-  // 4. A static function defined in the CODE buffer is dequalified on BOTH
-  //    sides so any chunk can call it.
-  assert(hdr.contains(String.from("void proto_only_fn(int a);")), "residue-defined function should get an external prototype");
-  assert(!hdr.contains(String.from("static void proto_only_fn(int a);")), "residue-defined function prototype should lose `static`");
-  assert(chunk0.contains(String.from("void proto_only_fn(int a) {")), "residue definition belongs to chunk 0");
-  assert(!chunk0.contains(String.from("static void proto_only_fn")), "residue definition should lose `static`");
+  // 4. A static function defined in the CODE buffer that no other chunk
+  //    names keeps `static`, and its prototype is in its own chunk.
+  assert(!hdr.contains(String.from("proto_only_fn")), "the header should not declare a function of chunk 0 alone");
+  assert(chunk0.contains(String.from("static void proto_only_fn(int a);")), "chunk 0 should declare its own function");
+  assert(chunk0.contains(String.from("static void proto_only_fn(int a) {")), "residue definition belongs to chunk 0");
   // 5. Header-routed ranges travel verbatim (still static: per-TU copies).
   assert(hdr.contains(String.from("static inline void borrow_x")), "borrow-primitive range should be header-routed and stay static");
   assert(_count_chunks_with(&chunks, String.from("borrow_marker")) == usize(0), "header-routed range must not also appear in a chunk");
@@ -131,14 +132,91 @@ test("chunked emission: the linkage split assembles a header + N linkable units"
   // 7. chunk_globals (split cross-chunk statics) land in chunk 0 ONLY.
   assert(chunk0.contains(String.from("int g_shared;")), "chunk_globals should be defined in chunk 0");
   assert(_count_chunks_with(&chunks, String.from("int g_shared;")) == usize(1), "chunk_globals must be defined exactly once");
-  // 8. Each per-function range lands in EXACTLY ONE chunk, dequalified.
+  // 8. Each per-function range lands in EXACTLY ONE chunk.
   assert(_count_chunks_with(&chunks, String.from("fn_alpha(void)")) == usize(1), "fn_alpha must appear in exactly one chunk");
   assert(_count_chunks_with(&chunks, String.from("fn_beta(void)")) == usize(1), "fn_beta must appear in exactly one chunk");
-  assert(_count_chunks_with(&chunks, String.from("static inline int fn_alpha")) == usize(0), "fn_alpha body should lose `static inline`");
+  assert(_count_chunks_with(&chunks, String.from("static inline int fn_alpha")) == usize(1), "fn_alpha, which nothing else names, should keep `static inline`");
   assert(!hdr.contains(String.from("fn_alpha(void) {")), "a plain function body must not be header-routed");
   // 9. The residue tail (main wrapper) stays in chunk 0, exactly once.
   assert(_count_chunks_with(&chunks, String.from("int main(void) {")) == usize(1), "the main wrapper must appear exactly once");
   assert(chunk0.contains(String.from("int main(void) {")), "the main wrapper belongs to chunk 0 (residue)");
+});
+/// One function of the code buffer: its C name, its module and its C.
+_ModuleFn :: struct(name : String, module : String, text : String);
+/// The emission of `fns` over two chunks by module, with
+/// `decls` as the declarations. Modules "a" and "b" fall in different chunks.
+_two_modules :: (fn(decls : &str, header_code : &str, fns : &ArrayList(_ModuleFn)) -> ChunkAssembly)({
+  mut(code) := String.new();
+  mut(header_ranges) := ArrayList(ChunkRange).new();
+  code.push_str(header_code);
+  header_ranges.push(ChunkRange(c_name : String.from("__header"), start_b : usize(0), end_b : code.len(), module : String.new()));
+  mut(fn_ranges) := ArrayList(ChunkRange).new();
+  for(fns, f => {
+    start := code.len();
+    code.push_str(f.text.as_str());
+    fn_ranges.push(ChunkRange(c_name : f.name.clone(), start_b : start, end_b : code.len(), module : f.module.clone()));
+  });
+  assemble_chunks(String.from(_HEADERS), String.from(decls), &code, &fn_ranges, &header_ranges, String.from(_GLOBALS), usize(2), true)
+});
+test("chunked emission: a function keeps static exactly when only its own chunk names it", {
+  mut(fns) := ArrayList(_ModuleFn).new();
+  fns.push(_ModuleFn(name : String.from("own_fn"), module : String.from("a"), text : String.from("static inline int own_fn(int x) {\n  return x;\n}\n")));
+  fns.push(_ModuleFn(name : String.from("called_fn"), module : String.from("a"), text : String.from("static int called_fn(int x) {\n  return own_fn(x);\n}\n")));
+  fns.push(_ModuleFn(name : String.from("header_fn"), module : String.from("a"), text : String.from("static int header_fn(int x) {\n  return x;\n}\n")));
+  fns.push(_ModuleFn(name : String.from("text_fn"), module : String.from("a"), text : String.from("static int text_fn(int x) {\n  return x;\n}\n")));
+  fns.push(_ModuleFn(name : String.from("guarded_fn"), module : String.from("a"), text : String.from("static int guarded_fn(int x) {\n  return x;\n}\n")));
+  fns.push(_ModuleFn(name : String.from("stub_fn"), module : String.from("a"), text : String.from("__attribute__((error(\"stub\")))\nstatic int stub_fn(int x) {\n  return x;\n}\n")));
+  // `'"'` opens no string: `called_fn` after it is a use.
+  fns.push(_ModuleFn(name : String.from("other_fn"), module : String.from("b"), text : String.from("static int other_fn(int x) {\n  // text_fn(x), it's a comment\n  puts(\"text_fn(\\\"x)\"); /* text_fn */\n  return (x == '\"') ? called_fn(x) : 0;\n}\n")));
+  asm2 := _two_modules(
+    "static inline int own_fn(int x);\nstatic int called_fn(int x);\nstatic int header_fn(int x);\nstatic int text_fn(int x);\n#if defined(X)\nstatic int guarded_fn(int x);\n#endif\n__attribute__((error(\"stub\")))\nstatic int stub_fn(int x);\n",
+    "static inline int inline_in_header(int x) {\n  return header_fn(x);\n}\n",
+    &fns
+  );
+  hdr := asm2.header_text.clone();
+  home := cond(asm2.chunks(usize(0)).contains("called_fn(int x) {") => usize(0), true => usize(1));
+  chunk := asm2.chunks(home).clone();
+  assert(!chunk.contains("other_fn"), "the two modules should be in two chunks");
+  // Only its own chunk names it, or another one in a comment or a string.
+  assert(!hdr.contains("own_fn"), "the header should not declare own_fn");
+  assert(!hdr.contains("text_fn"), "the header should not declare text_fn");
+  assert(chunk.contains("static inline int own_fn(int x);\n"), "own_fn's prototype should be in its chunk, with its qualifiers");
+  assert(chunk.contains("static inline int own_fn(int x) {"), "own_fn should keep `static inline`");
+  assert(chunk.contains("static int text_fn(int x) {"), "a name in a string or a comment is no use");
+  // Another chunk names it, the header names it, or its prototype is under a `#if`.
+  assert(hdr.contains("\nint called_fn(int x);\n"), "the header should declare called_fn without static");
+  assert(chunk.contains("\nint called_fn(int x) {"), "called_fn should lose static");
+  assert(hdr.contains("\nint header_fn(int x);\n"), "the header should declare header_fn without static");
+  assert(chunk.contains("\nint header_fn(int x) {"), "header_fn should lose static");
+  assert(hdr.contains("#if defined(X)\nint guarded_fn(int x);\n#endif\n"), "a prototype under a `#if` stays there");
+  assert(chunk.contains("\nint guarded_fn(int x) {"), "and its function loses static with it");
+  // An `__attribute__` line stays with its own declaration.
+  assert(hdr.contains("__attribute__((error(\"stub\")))\nint stub_fn(int x);\n"), "a prototype under an attribute line stays below it");
+  assert(chunk.contains("__attribute__((error(\"stub\")))\nint stub_fn(int x) {"), "and its function loses static with it");
+});
+test("chunked emission: a function that the unit beside the chunks names is not static", {
+  text := "static int ir_fn(int x) {\n  return x;\n}\nstatic int c_fn(int x) {\n  return x;\n}\n";
+  mut(fn_ranges) := ArrayList(ChunkRange).new();
+  fn_ranges.push(ChunkRange(c_name : String.from("ir_fn"), start_b : usize(0), end_b : text.len(), module : String.new()));
+  none := ArrayList(ChunkRange).new();
+  no_base := Option(String).None;
+  // `printf` is no function of the chunks.
+  ir := Option(ArrayList(String)).Some(ArrayList(String).from([`printf`, `ir_fn`]));
+  asm1 := assemble_chunks(
+    String.from(_HEADERS),
+    String.from("static int ir_fn(int x);\nstatic int c_fn(int x);\n"),
+    String.from(text),
+    &fn_ranges,
+    &none,
+    String.from(_GLOBALS),
+    usize(1),
+    false,
+    &no_base,
+    &ir
+  );
+  assert(asm1.header_text.contains("\nint ir_fn(int x);\n"), "the header should declare ir_fn without static");
+  assert(asm1.chunks(usize(0)).contains("int ir_fn(int x) {") && !asm1.chunks(usize(0)).contains("static int ir_fn(int x) {"), "ir_fn should lose static");
+  assert(asm1.chunks(usize(0)).contains("static int c_fn(int x) {"), "the unit does not name c_fn");
 });
 test("chunked emission: N=1 is degenerate — one unit holding everything", {
   mut(code) := String.new();
@@ -163,6 +241,26 @@ test("chunked emission: N=1 is degenerate — one unit holding everything", {
   assert(only.contains(String.from("fn_alpha(void)")), "N=1 chunk should hold the function bodies");
   assert(only.contains(String.from("int g_shared;")), "N=1 chunk should hold the split globals");
   assert(asm1.header_text.contains(String.from("// decls-marker")), "N=1 header should still carry the declarations");
+});
+test("chunked emission: a chunk's name is quoted in its #line directives", {
+  // A Windows output path has backslashes, and `\\U` in a C string is an error.
+  mut(code) := String.from("#line 00000000 \"placeholder\"\n");
+  start := code.len();
+  code.push_str(_FN_ALPHA);
+  mut(fn_ranges) := ArrayList(ChunkRange).new();
+  fn_ranges.push(ChunkRange(c_name : String.from("fn_alpha"), start_b : start, end_b : code.len(), module : String.new()));
+  asm1 := assemble_chunks(
+    String.from(_HEADERS),
+    String.from(_DECLS),
+    &code,
+    &fn_ranges,
+    ArrayList(ChunkRange).new(),
+    String.from(_GLOBALS),
+    usize(1),
+    false,
+    Option(String).Some(String.from("C:\\Users\\a_chunk"))
+  );
+  assert(asm1.chunks(usize(0)).contains("\"C:\\\\Users\\\\a_chunk000.c\"\n"), "each backslash of the name should be doubled");
 });
 test("chunked emission: more chunks than functions leaves the extra units empty but valid", {
   mut(code) := String.new();

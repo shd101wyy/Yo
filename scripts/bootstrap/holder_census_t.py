@@ -13,7 +13,7 @@ Untracked objects (16 B header) have no traverse_fn and are not counted.
 
 Usage:
   python3 scripts/bootstrap/holder_census_t.py IN.c OUT.c holders_dump.txt
-  clang -std=c11 -fno-strict-aliasing -fwrapv -w -O1 -I$(brew --prefix openssl@3)/include \\
+  clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \\
         -o yo_holders OUT.c -L$(brew --prefix openssl@3)/lib -lssl -lcrypto -lm
   ./yo_holders check src/main.yo --std-path ./std        # writes holders_dump.txt
 Dump rows: `H <objects> <root global> <type>`; `R <objects> <external refs> <type>` for

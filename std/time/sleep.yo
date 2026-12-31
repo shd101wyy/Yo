@@ -7,11 +7,7 @@
 //!
 //! The underlying timers take whole milliseconds, so sub-millisecond
 //! precision in the `Duration` is truncated — a `Duration.from_micros(500)`
-//! sleeps for no time at all. A NEGATIVE `Duration` is worse than that: both
-//! forms cast the millisecond count to an unsigned type, so it becomes a wait
-//! of ~585 million years rather than an immediate return
-//! (`issues/stddoc-io-negative-duration-sleeps-forever.md`). Pass a span you
-//! know to be non-negative until that is fixed.
+//! sleeps for no time at all. A negative `Duration` waits for no time either.
 //!
 //! `interval` is the third form: a repeating tick that does NOT drift, which a
 //! `sleep` in a loop does. See its own doc.
@@ -40,12 +36,10 @@
 //! and `Skip` are deliberately not implemented until a call site needs one,
 //! so the selector that would carry them (a constructor argument, or
 //! `set_missed_tick_behavior`) is an unmade decision in this module's surface.
-//! The other open item is the input contract the two `sleep` forms share:
-//! the millisecond floor and the negative-`Duration` hole above are properties
-//! of the code, not of any signature, and freezing them would freeze the hole.
+//! The other open item is the millisecond floor the two `sleep` forms share:
+//! it is a property of the code, not of any signature.
 //! `sleep` / `sleep_blocking` themselves — the names, the split, and the rule
 //! that async code uses `sleep` — are settled.
-pragma(Pragma.AllowUnsafe);
 { Duration } :: import("./duration");
 { Instant } :: import("./instant");
 IO_timer :: import("../sys/timer");
@@ -56,7 +50,8 @@ extern(
 /// Suspend the current async task for `duration`, letting other tasks on the
 /// event loop run in the meantime.
 sleep :: (fn(duration : Duration, io : Io) -> Impl(Future(unit)))({
-  ms := u64(duration.as_millis());
+  // The timers count unsigned: a negative span must not wrap.
+  ms := cond((duration.as_millis() < i64(0)) => u64(0), true => u64(duration.as_millis()));
   io.async((io : Io) => {
     io.await(IO_timer.sleep(ms, io));
     return(());
@@ -65,7 +60,7 @@ sleep :: (fn(duration : Duration, io : Io) -> Impl(Future(unit)))({
 /// Block the current thread for `duration`. Nothing else runs on this thread
 /// until it returns — inside async code use `sleep` instead.
 sleep_blocking :: (fn(duration : Duration) -> unit)(
-  __yo_ms_sleep(usize(duration.as_millis()))
+  __yo_ms_sleep(cond((duration.as_millis() < i64(0)) => usize(0), true => usize(duration.as_millis())))
 );
 /// A repeating tick — Tokio's `interval`.
 ///

@@ -1,0 +1,64 @@
+// A std operation that keeps a C buffer across its await releases it when the
+// task is aborted there: each case starts one and aborts it before the loop
+// has delivered the operation's completion. The leak verdict judges the file.
+pragma(Pragma.SkipWasm32Emscripten); // no network stack or processes in WASM
+pragma(Pragma.SkipWasm32Wasi); // no network stack or processes in WASM
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Path } :: import("std/path");
+{ TcpListener } :: import("std/net/tcp");
+{ UdpSocket } :: import("std/net/udp");
+{ UnixListener } :: import("std/net/unix");
+{ SocketAddr } :: import("std/net/addr");
+{ exists, try_exists, is_file, is_dir, canonicalize } :: import("std/fs/file");
+{ read_dir, file_type, remove_file } :: import("std/fs/dir");
+{ metadata } :: import("std/fs/metadata");
+{ temp_dir } :: import("std/env");
+{ Command } :: import("std/process/command");
+/// Start `task` and abort it at its first wait.
+_abort_one :: (fn(generic(T : Type), task : Impl(Future(T)), io : Io) -> unit)({
+  h := io.spawn(task);
+  h.abort();
+  _r := h.await();
+});
+// `connect` and `send_to` borrow their socket, so a task owns it.
+_connects :: (fn(sock : UdpSocket, peer : SocketAddr, io : Io) -> Impl(Future(unit)))(
+  io.async({ sock, peer }(e : Io) => {
+    _r := e.await(sock.connect(peer, e));
+  })
+);
+_sends :: (fn(sock : UdpSocket, peer : SocketAddr, io : Io) -> Impl(Future(unit)))(
+  io.async({ sock, peer }(e : Io) => {
+    mut(data) := ArrayList(u8).new();
+    data.push(u8(1));
+    _r := e.await(sock.send_to(&data, peer, e));
+  })
+);
+test("an aborted bind, connect or send releases its socket address", {
+  local := SocketAddr.loopback(u16(0));
+  _abort_one(TcpListener.bind(local, io), io);
+  _abort_one(UdpSocket.bind(local, io), io);
+  first := io.await(UdpSocket.bind(local, io)).expect("unexpected error");
+  second := io.await(UdpSocket.bind(local, io)).expect("unexpected error");
+  peer := first.local_addr();
+  _abort_one(_connects(first, peer, io), io);
+  _abort_one(_sends(second, peer, io), io);
+  path := temp_dir().join(Path.new("yo-aborted-bind.sock"));
+  _abort_one(UnixListener.bind(&path, io), io);
+});
+test("an aborted look at a path releases its buffer", {
+  here := Path.new(".");
+  _abort_one(exists(&here, io), io);
+  _abort_one(try_exists(&here, io), io);
+  _abort_one(is_file(&here, io), io);
+  _abort_one(is_dir(&here, io), io);
+  _abort_one(canonicalize(&here, io), io);
+  _abort_one(metadata(&here, io), io);
+  _abort_one(file_type(&here, io), io);
+  _abort_one(read_dir(&here, io), io);
+});
+test("an aborted command releases its argument and output buffers", {
+  cmd := Command.new("sleep").arg("1");
+  _abort_one(cmd.output(io), io);
+});

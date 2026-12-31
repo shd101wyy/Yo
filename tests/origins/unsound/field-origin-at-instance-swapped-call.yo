@@ -1,0 +1,19 @@
+// expect: E0923
+// The whole program: `f` said it returns `x` and returned `y`, which its caller read after the drop.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+V2 :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &(String, p), b : &(String, q)));
+W :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(v : V2(q, p)));
+f :: (fn(generic(p : Origin, q : Origin), n : &W(p, q), d : &(String, p)) -> &(String, p))(&n.*.v.a.*);
+mk :: (fn(generic(p : Origin, q : Origin), a : &(String, p), b : &(String, q)) -> W(p, q))(W(p, q)(v : V2(q, p)(a : b, b : a)));
+main :: (fn() -> unit)({
+  x := String.from("x, long enough to be on the heap");
+  mut(out) := &x;
+  {
+    y := String.from("y, long enough to be on the heap");
+    n := mk(&x, &y);
+    out = f(&n, &x);
+  };
+  println(&out.*);
+});
+export(main);

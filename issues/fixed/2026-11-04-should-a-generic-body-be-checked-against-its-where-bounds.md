@@ -27,7 +27,7 @@ This compiles and prints `3` (tree binary of develop `8559f3a26`). Ada's contrac
 
 - **Template model (today).**
   - Gains: no bound bookkeeping, and comptime-heavy generic code works.
-  - Costs: a generic's signature does not tell a caller what it needs; an error appears at the call site, inside the body, as with C++ templates; a never-called body is only partially checked (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`); and the verifier cannot reason about a generic body abstractly from its bounds.
+  - Costs: a generic's signature does not tell a caller what it needs; an error appears at the call site, inside the body, as with C++ templates; a never-called body is only partially checked (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`); and the verifier cannot reason about a generic body abstractly from its bounds.
 - **Contract model.**
   - Gains: the signature is the whole interface, errors point at the definition, and the verifier can verify a generic body once against its bounds (`plans/backlog/FORMAL_VERIFICATION.md` generic callees).
   - Costs: every operation needs a trait, including arithmetic. Yo has `Add`/`Integer`-style traits, but bounds would get longer. Comptime-dependent bodies (`T.BYTES`, reflection) need an escape hatch, and std plus `src/` would need a migration sweep (a Generation A warning, then a Generation B error).

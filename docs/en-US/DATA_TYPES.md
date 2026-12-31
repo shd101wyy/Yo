@@ -52,7 +52,7 @@ A type can have the following **Kind**:
 - `ulong` (C unsigned long type)
 - `longlong` (C long long type)
 - `ulonglong` (C unsigned long long type)
-- `longdouble` (C long double type)
+- `longdouble` (C long double type). Its precision is the target's: 64 bits on x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C compiler
 - `void` (C void type, mainly used for pointers like `*(void)`)
 
 #### Type universes:
@@ -102,7 +102,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, range views, `==` and hashing. A `[T]` has no element subscript, but a RANGE of it is a place: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; both require `i < len()`. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
 { assert } :: import("std/assert");
@@ -186,9 +186,50 @@ struct Point {
 };
 ```
 
+### Constants of a struct
+
+A field `name :: value` is a constant of the type. A value does not hold it, a constructor call does not give it, and a pattern does not name it. It is read as `S.name`. When its type is written it is `(comptime(name) : T) = value`.
+
+```yo
+{ assert } :: import("std/assert");
+
+Ring :: struct(
+  capacity :: usize(8),
+  (align : usize) ?= usize(4),
+  (comptime(tag) : i64) = 7,
+  head : usize
+);
+
+main :: (fn() -> unit)({
+  r := Ring(head : usize(2));
+  assert(r.head < Ring.capacity, "read from the type, or from a value: `r.capacity`");
+  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` and `head`");
+});
+export(main);
+```
+
+A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. `name := value` in a struct is error E0647.
+
 ### Changing some fields
 
 To change some fields of a struct value, move the value into a `mut` binding and assign the fields that change. The move takes the whole value, so `base` is gone afterwards (start from `base.clone()` to keep it), and each overwritten field's old value is dropped at its assignment. A field with a default, `(port : i32) ?= i32(8080)`, may be left out of a constructor call.
+
+In a field's default, `Self` is the finished struct, so the default may use its size, its associated functions and its constants. A default that names `Self` is evaluated where a struct is built without the field, and every other name in it is read where the struct is declared. It needs a compile-time value, like any default. A default whose value needs the same default again is E1110.
+
+```yo
+{ assert } :: import("std/assert");
+
+Header :: struct(
+  kind : u32,
+  (size : usize) ?= size_of(Self)
+);
+
+main :: (fn() -> unit)({
+  h := Header(kind : u32(1));
+  assert(h.size == size_of(Header));
+});
+export(main);
+```
 
 ```yo
 { println } :: import("std/fmt");
@@ -253,9 +294,12 @@ i32_array.len(); // 3, compile-time known
 There is no heap-backed slice type in Yo. Views that could dangle when
 the underlying buffer is freed are excluded by construction:
 
-- **Range operations COPY.** On `ArrayList(T)`, `xs(a..b)`
-  and `xs(a..=b)` lower to `slice_copy` / `slice_copy_inclusive` and
-  produce an independent owned value, not a window into the source.
+- **A range is a borrowed window.** On an `Array(T, N)`, an `ArrayList(T)`
+  or a `[T]`, `&xs(a..b)` and `&xs(a..=b)` are a `&[T]` over the same
+  elements, borrowed from `xs`: while it is live, `xs` cannot grow, move or be
+  written. An end past the length clamps to it, and a start past the end
+  gives an empty slice. `xs(a..b).to_owned()` clones the elements into an
+  independent `ArrayList(T)`.
 - **A `&str` is a borrow, checked as one.** `&s(a..b)` on a `str` is a
   `&str` over the same bytes with the origin of `s`, so it cannot outlive
   what `s` borrows; a range of a string literal is `&(str, static)`. A
@@ -276,14 +320,20 @@ list.push(i32(2));
 list.push(i32(3));
 list.push(i32(4));
 
-// Copy of elements 1..3 (end-exclusive) — an independent ArrayList(i32)
-mut(part) := list(usize(1) .. usize(3)); // [2, 3]
+// Elements 1..3 (end-exclusive): a &[i32] over the list's own storage
+view := &list(usize(1) .. usize(3)); // [2, 3]
+assert(view(usize(0)) == i32(2));
 // End-inclusive variant
-part2 := list(usize(1) ..= usize(3)); // [2, 3, 4]
-// Mutating the copy does not affect the source
+view2 := &list(usize(1) ..= usize(3)); // [2, 3, 4]
+assert(view2.len() == usize(3));
+
+// An independent ArrayList(i32)
+mut(part) := list(usize(1) .. usize(3)).to_owned();
 part(usize(0)) = i32(99);
 assert(list(usize(1)) == i32(2));
 ```
+
+A view borrows the list, so a `push` while it is live is E0911. An `Array` takes the same ranges.
 
 ### Array Methods
 
@@ -366,7 +416,37 @@ For more array examples, see `tests/array.test.yo`.
 
 ADT is basically another type of Record with a hidden field `tag` that indicates the variant type.
 
-Therefore, when a value of a variant is decided, we can access the field of the value just like accessing the field of a record.
+Which variant a value holds is known only when the program runs, so a payload is reached by [`match`](./PATTERN_MATCHING.md), whose other arms say what happens when the value holds something else. `e.field` on an enum with more than one variant is error E0411, and the error's help writes the `match`. The declared type decides, not what is known of the value: `e := E.V(...)` followed by `e.field` is this error too.
+
+```yo
+{ assert } :: import("std/assert");
+Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
+radius_or_zero :: (fn(s : &Shape) -> i32)(
+  match(s, .Circle({ radius }) => radius.*, .Rect(..) => i32(0)) // s.radius is E0411
+);
+grow :: (fn(s : &mut Shape) -> unit)(
+  match(
+    s,
+    .Circle({ radius }) => {
+      radius.* = (radius.* + i32(1));
+    },
+    .Rect(..) => ()
+  )
+);
+// One variant: nothing else to hold, so the payload is read and written as a
+// struct's fields are.
+Point :: enum(At(x : i32, y : i32));
+
+main :: (fn() -> unit)({
+  mut(s) := Shape.Circle(radius : i32(2));
+  grow(&mut s);
+  assert(radius_or_zero(&s) == i32(3), "the payload was written in place");
+  mut(p) := Point.At(x : i32(1), y : i32(2));
+  p.x = i32(5);
+  assert((p.x + p.y) == i32(7), "one variant");
+});
+export(main);
+```
 
 There is also some optimization on the ADT. For example, if the ADT has only one variant, the `tag` field will be omitted.
 
@@ -545,7 +625,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 The rules that follow from this:
 
-- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. The `{ ... }` spread is rejected too, so a private field never leaks through it.
+- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. The `{ ... }` spread is rejected too, and so is a `match` pattern that names a private field, so one never leaks through either.
 - To test private members, put the test file **next to the module** (`counter.test.yo` beside `counter.yo`): a sibling may reach them, exactly like Rust's in-file `#[cfg(test)] mod tests`, while tests in another directory exercise the public surface. `yo test <dir>` runs sibling tests; a normal build treats `test(...)` as a no-op.
 - The sibling rule makes a directory a unit: `std/sync/condvar.yo` may call the `_raw_handle_ptr` method that `std/sync/mutex.yo` declares, while `std/thread.yo` may not.
 - The static form `Counter._bump(c, i32(1))` is checked exactly like the instance call, and methods provided by a generic `impl(generic(T), ...)` count as declared where that impl is written.
@@ -782,7 +862,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `lock()`, `borrow()` / `borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with(v => ..)` / `c.with_mut(v => ..)` on `RefCell` | Access is scoped to a closure; there are no guards and no lock poisoning. |
 | `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are capabilities passed as parameters. |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
-| `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
+| `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. `sleep`, `timeout` and `wait_timeout_with` wait no time for one. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
 | `num_bigint::BigUint` (a crate) | `BigNat` (`std/big-nat`) | The name of the domain, a natural number with no sign and no width; `BigInt` is left for a signed type. |
 | `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |

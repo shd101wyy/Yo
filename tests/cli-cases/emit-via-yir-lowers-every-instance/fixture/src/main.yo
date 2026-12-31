@@ -1,0 +1,129 @@
+//! Functions that the lowering took for trials, or refused: each is called, and
+//! each is printed from its lowered body.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ check_bounded } :: import("std/spec/refine");
+C :: c_include("<ctype.h>", tolower : (fn(c : i32) -> i32));
+/// A C function as a compile-time argument.
+apply :: (fn(comptime(f) : (fn(c : i32) -> i32), c : i32) -> i32)(f(c));
+/// An instance at `unit`, whose type variable the body's type does not name.
+id :: (fn(generic(T : Type), x : T) -> T)(x);
+two :: (fn(generic(T : Type), x : T) -> T)(id(x));
+/// A closure that captures a callable parameter, in a box.
+Held :: struct(call : Box(Dyn(Fn(k : i32) -> i32)));
+boxed :: (fn(get : Impl(Fn(k : i32) -> i32)) -> i32)({
+  held := Held(call : dyn(Box.new((k : i32) => (get(k) + i32(1)))));
+  held.call(i32(2))
+});
+/// A parameter whose type holds a generic function.
+Generic :: struct(f : (fn(generic(T : Type), x : T) -> T));
+takes_generic :: (fn(_g : Generic) -> i32)(i32(4));
+holder :: (fn(f : (fn(g : Generic) -> i32)) -> i32)({
+  _held := f;
+  i32(5)
+});
+/// The result is a `::` name for an `Impl(...)`.
+Counter :: Impl(Fn(y : i32) -> i32);
+counter :: (fn(k : i32) -> Counter)({
+  c := Counter({
+    return(k + y);
+  });
+  c
+});
+/// A method that a type constructor's call defines.
+Doubler :: (fn(comptime(T) : Type, where(T <: (Add(T)(Output := T), Copy))) -> comptime(Type))({
+  S :: struct(value : T);
+  impl(
+    S,
+    doubled : (fn(self : &Self) -> T)({
+      twice := (self.value + self.value);
+      twice
+    })
+  );
+  S
+});
+/// A raw pointer read as a handle, in place.
+through_cast :: (fn(p : *u8) -> i32)(unsafe(unsafe.cast(&p, Rc(i32))).*);
+/// The place behind an owner's `Deref`, lent into a tuple.
+view :: (fn(v : &ArrayList(i32)) -> Tuple(&[i32], usize))((&v.*.*, usize(6)));
+/// A struct with a compile-time field, which its C struct does not have.
+Tagged :: struct(a : i32, header :: 1, tag :: "tagged", b : i32);
+tagged :: (fn(a : i32) -> i32)({
+  held := Rc.new(Tagged(a : a, b : i32(2)));
+  value := Tagged(a : i32(3), b : a);
+  held.*.a + (held.*.b * (value.a + value.b))
+});
+/// A body its author left out.
+left_out :: (fn() -> unit)({ ... });
+/// An async function as the argument of a type variable, which is the result
+/// too: only the future that its type returns is not known.
+doubling :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (x * i32(2))));
+/// Such a function lent to a closure's parameter.
+called :: (fn(f : &Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> i32)({
+  task := f(i32(4), io);
+  io.await(task)
+});
+/// A lent closure with a result that is a future only in the instance: the
+/// call passes the closure as the definition takes it.
+answered :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
+/// A result that names an associated type of a type variable, which hides one.
+Num :: trait(get : (fn(self : &Self) -> i32));
+impl(i32, Num(get : (self -> self.*)));
+num :: (fn(k : i32) -> Impl(Num))(k);
+first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+/// A field that holds a function with a compile-time type parameter.
+Typed :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
+typed :: (fn(comptime(T) : Type, x : T) -> T)(x);
+/// An arm that is a reference to a reference, where the slot takes a reference.
+arm :: (fn(x : &i32, y : &i32) -> i32)({
+  through := &x;
+  (r : &i32) = cond(false => y, true => through);
+  r.*
+});
+main :: (fn(io : Io) -> unit)({
+  println(`c ${apply(unsafe(C.tolower), i32(65))}`);
+  two(());
+  println(`unit ${two(runtime(i32(1)))}`);
+  n := runtime(i32(5));
+  println(`boxed ${boxed(k => (k + n))}`);
+  println(`generic ${holder(takes_generic)}`);
+  count := counter(i32(40));
+  println(`named ${count(i32(2))}`);
+  D :: Doubler(i32);
+  d := D(value : i32(4));
+  println(`method ${d.doubled()}`);
+  handle := Rc.new(i32(7));
+  println(`cast ${unsafe(through_cast(unsafe.cast(&handle, *u8)))} ${Rc.strong_count(&handle)}`);
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(1));
+  println(`view ${view(&list).0.len()}`);
+  println(`tagged ${tagged(n)}`);
+  left_out();
+  // Two compile-time functions that call each other: the first has no value
+  // for the second where it is written.
+  comptime(is_even) : (fn(n : i32) -> bool);
+  comptime(is_odd) : (fn(n : i32) -> bool);
+  is_even = _(cond((n == 0) => true, true => is_odd(n - 1)));
+  is_odd = _(cond((n == 0) => false, true => is_even(n - 1)));
+  println(`even ${is_even(10)} ${is_odd(10)}`);
+  println(`bounded ${check_bounded(&i32(50), i32(0), i32(100)).is_some()}`);
+  double := id(doubling);
+  println(`async ${io.await(double(n, io))} ${called(doubling, io)}`);
+  println(`answered ${io.await(answered({ io, n }() => io.async({ n }(io : Io) => (n + i32(1)))))}`);
+  match(
+    first(
+      gen({ n }() => {
+        yield(num(n));
+      })
+    ),
+    .Some(x) => println(`item ${x.get()}`),
+    .None => ()
+  );
+  by_field :: Typed(f : typed);
+  println(`field ${by_field.f(i32, n)}`);
+  println(`arm ${arm(&n, &i32(9))}`);
+});
+export(main);

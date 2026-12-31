@@ -5,16 +5,16 @@
 //! Verbatim move of the cluster formerly in codegen/utils/index.yo:
 //! g_struct_cfid_keys / g_enum_sig_keys / _lookup_or_register_enum_sig /
 //! g_tk_visited / _tk_seen / _type_key_at / type_key.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
-{ type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
-{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive } :: import("./creators.yo");
-{ is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, is_prelude_enum_decl } :: import("./guards.yo");
-{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type } :: import("./utils.yo");
-{ debug_knob } :: import("../utils.yo");
+{ type_to_string, bump_type_key_epoch, type_key_epoch, type_finals_epoch, type_cells_read } :: import("./string.yo");
+{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
+{ is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
+{ is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
+{ debug_knob, parse_raw_int } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -25,6 +25,18 @@ pragma(Pragma.AllowUnsafe);
 /// `ArrayList(TypeValue)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 (g_struct_cfid_keys : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The struct ids a render asked `g_struct_cfid_keys` about and found no key
+/// for: only their keys change when one is recorded.
+(g_struct_cfid_missed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The key recorded for struct id `sid`, as a render reads it.
+_recorded_cfid_key :: (fn(sid : &String, ensures(r.is_some() || (g_struct_cfid_missed.with(m => m.len()) > usize(0)))) -> (r : Option(String)))({
+  key := g_struct_cfid_keys.with({ sid : &sid.* }(m) => m.get(sid).cloned());
+  if(key.is_none() && !g_struct_cfid_missed.with({ sid : &sid.* }(m) => m.contains(sid)), {
+    missed := sid.clone();
+    _ := g_struct_cfid_missed.with_mut({ missed }(m) => m.insert(missed));
+  });
+  key
+});
 
 // Enum structural-signature dedup (the enum analogue of g_struct_cfid_keys).
 // `Struct` carries a `constructor_func_id` + `type_arguments` that give every
@@ -35,13 +47,12 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // C structs (`assigning from incompatible type` when one is stored into the
 // other). Eval mints fresh ids per instantiation (the same divergence the
 // struct cfid scheme already compensates for), so dedup at codegen here: map an enum's STRUCTURAL
-// signature (variant names + discriminants + field-type keys, NO id) to the
-// FIRST-seen full key, and reuse that for later structural duplicates. Single
-// enums are unaffected (they register their own key and get it back), so this is
-// minimal — only genuine duplicates collapse, and only to a C-layout-identical
-// peer. Reference-semantics enums are excluded (they key by id for recursion
+// signature (variant names + discriminants + field-type keys, NO id) to one
+// key, its declaration's head (`_enum_key_head`) and the field keys, and reuse
+// that for later structural duplicates: only genuine duplicates collapse, and
+// only to a C-layout-identical peer. Reference-semantics enums are excluded (they key by id for recursion
 // termination). See issues/fixed/yo-self-iterator-option-identity.md.
-// sig → canonical_key, FIRST registration wins (HashMap — same O(n²)-scan
+// sig → canonical_key (HashMap — same O(n²)-scan
 // fix as g_struct_cfid_keys above).
 //
 // The signature also carries the enum's DECLARATION identity
@@ -66,61 +77,95 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // `Option(T)` temp got the user enum's C struct.
 (g_enum_bare_claims : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 (g_enum_bare_unclaimed : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// The canonical key for an enum of structural signature `bare` and
-/// declaration identity `decl` ("" = none recorded); registers `full_key`
-/// as the canonical on first sight.
+/// Every canonical key and the signature it stands for. A key starts with the
+/// declaration (`_enum_key_head`), which does not say everything a signature
+/// does (two modules of one stem, a discriminant that is a comptime
+/// parameter), so a key that another signature has takes a suffix.
+(g_enum_canonical_sigs : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// `key`, or `key_x<k>` when another signature than `sig` has it.
+_claim_enum_key :: (fn(key : &String, sig : &String, ensures(r.starts_with(key))) -> (r : String))({
+  (mut(candidate) : String) = key.clone();
+  (mut(k) : usize) = usize(1);
+  while(match(g_enum_canonical_sigs.with({ &candidate }(m) => m.get(candidate).cloned()), .Some(owner) => (owner != sig.*), .None => false), {
+    k = (k + usize(1));
+    candidate = `${key.*}_x${k.to_string()}`;
+  });
+  g_enum_canonical_sigs.with_mut({ candidate : candidate.clone(), sig : sig.clone() }(m) => m.insert(candidate, sig));
+  candidate
+});
+/// What the keys of an enum's instances start with: the id without the count
+/// of the instances minted before it (`stable_type_id`'s `_n<k>`). The first
+/// instance keyed gives the class its key, so the count would make the key,
+/// and the C name made of it, change with a module the program does not use.
+_enum_key_head :: (fn(eid : &String, ensures(eid.starts_with(&r))) -> (r : String))(
+  match(
+    eid.rfind("_n"),
+    .Some(at) => {
+      (i : usize) = (at + usize(2));
+      while((i < eid.len()) && (eid.byte_at(i) >= u8(48)) && (eid.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+      counted := ((i > (at + usize(2))) && ((i == eid.len()) || eid.substring(i, eid.len()).starts_with("_x")));
+      if(counted, eid.substring(usize(0), at), eid.clone())
+    },
+    .None => eid.clone()
+  )
+);
+/// The head of the key of the prelude's enum of a given shape (its variant
+/// names and discriminants), for the rendition of it that has no id
+/// (`create_option_type`'s `Option`).
+(g_prelude_enum_heads : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The canonical key for an enum of shape `shape` (variant names and
+/// discriminants), field suffix `fields` and declaration identity `decl` (""
+/// = none recorded), whose id is `eid`.
+// Each table is asked and filled here alone, so a first entry changes no key
+// given before: an earlier enum of that signature would have made the entry,
+// and a claim takes over the key the unclaimed one had. So a new entry leaves
+// the type-key epoch alone.
 // The returned canonical is always a CLONE: a returned String shares the map
 // value's buffer, so an in-place push by any caller would corrupt the
 // canonical (the IoError stage-2 typedef split). Same hardening on the
 // struct cfid-key returns below.
-_lookup_or_register_enum_sig :: (fn(bare : &String, decl : &String, full_key : &String) -> String)(
-  cond(
-    (decl.len() == usize(0)) => match(
-      g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-      .Some(k) => k.clone(),
-      .None => match(
-        g_enum_bare_unclaimed.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-        .Some(k) => k.clone(),
-        .None => {
-          full_key_owned := full_key.clone();
-          bare_owned := bare.clone();
-          g_enum_bare_unclaimed.with_mut({ full_key_owned, bare_owned }(m) => m.insert(bare_owned, full_key_owned.clone()));
-          bump_type_key_epoch();
-          full_key.clone()
-        }
-      )
-    ),
-    true => {
-      sig := `${bare}@${decl}`;
+_lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &String, eid : &String) -> String)({
+  bare := `${shape.*}${fields.*}`;
+  if(decl.len() == usize(0), {
+    return(
       match(
-        g_enum_sig_keys.with({ &sig }(m) => m.get(sig).cloned()),
-        .Some(k) => k.clone(),
-        .None => {
-          canonical := cond(
-            !is_prelude_enum_decl(decl) => full_key.clone(),
-            true => match(
-              g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-              .Some(_) => full_key.clone(),
-              .None => {
-                adopted := match(g_enum_bare_unclaimed.with({ bare : &bare.*, full_key : &full_key.* }(m) => m.get(bare).cloned()), .Some(k) => k.clone(), .None => full_key.clone());
-                bare_owned2 := bare.clone();
-                adopted_owned := adopted.clone();
-                g_enum_bare_claims.with_mut({ bare_owned2, adopted_owned }(m) => m.insert(bare_owned2.clone(), adopted_owned));
-                adopted
-              }
-            )
-          );
-          // Owned captures (`with_mut`'s callback is a by-value parameter).
-          esk_key := sig.clone();
-          esk_val := canonical.clone();
-          g_enum_sig_keys.with_mut({ esk_key, esk_val }(m) => m.insert(esk_key, esk_val));
-          bump_type_key_epoch();
-          canonical
-        }
+        g_enum_bare_claims.with({ &bare }(m) => m.get(bare).cloned()),
+        .Some(k) => k,
+        .None => match(
+          g_enum_bare_unclaimed.with({ &bare }(m) => m.get(bare).cloned()),
+          .Some(k) => k,
+          .None => {
+            head := match(g_prelude_enum_heads.with({ shape : &shape.* }(m) => m.get(shape).cloned()), .Some(h) => h, .None => _enum_key_head(eid));
+            canonical := _claim_enum_key(&`${head}${fields.*}`, &bare);
+            g_enum_bare_unclaimed.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
+            canonical
+          }
+        )
       )
+    );
+  });
+  sig := `${bare}@${decl.*}`;
+  match(
+    g_enum_sig_keys.with({ &sig }(m) => m.get(sig).cloned()),
+    .Some(k) => k,
+    .None => {
+      head := _enum_key_head(eid);
+      prelude_claims := (
+        is_prelude_enum_decl(decl) && !g_enum_bare_claims.with({ &bare }(m) => m.contains_key(bare))
+      );
+      if(is_prelude_enum_decl(decl), {
+        g_prelude_enum_heads.with_mut({ shape : shape.clone(), head : head.clone() }(m) => m.insert(shape, head));
+      });
+      adopted := if(prelude_claims, g_enum_bare_unclaimed.with({ &bare }(m) => m.get(bare).cloned()), Option(String).None);
+      canonical := match(adopted, .Some(k) => k, .None => _claim_enum_key(&`${head}${fields.*}`, &sig));
+      if(prelude_claims, {
+        g_enum_bare_claims.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
+      });
+      g_enum_sig_keys.with_mut({ sig : sig.clone(), canonical : canonical.clone() }(m) => m.insert(sig, canonical));
+      canonical
     }
   )
-);
+});
 
 // Monotonic set of named-type ids currently on the `_type_key_at` expansion
 // path (reset per top-level `type_key` call). A named type re-encountered
@@ -223,6 +268,14 @@ _tk_seen :: (fn(id : &String) -> bool)(
   // self-emit, the #2 string-churn site).
   g_tk_visited.with({ id : &id.* }(xs) => xs.contains(id))
 );
+/// The value arguments of the instance `id` that are known, for its key: no field
+/// need mention one, and `P(u8, 4)` is not `P(u8, 5)`.
+_known_values_part :: (fn(id : &String, ensures(!id.is_empty() || r.is_empty())) -> (r : String))({
+  out := String.new();
+  values := nominal_value_args(id);
+  for(&values.*.items, v => if(!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT), out.push_str(`_v${v.*}`.as_str())));
+  out
+});
 /// Whether a generic instance's argument list holds a `Type` or `unit` slot:
 /// a comptime VALUE argument erased from its key's argument part (see the
 /// Struct arm of `_type_key_at`).
@@ -289,7 +342,7 @@ _tk_arg_id :: (fn(t_in : &TypeValue, depth : usize) -> String)({
       sh_end := resolve_cell_chain(&t);
       match(&sh_end, Rc(.SomeT({ id : _ })) => `t:${sh_tid}`, _ => `t:${sh_tid}>${_tk_arg_id(&sh_end, depth)}`)
     },
-    Rc(.OriginSet(_, _)) => String.from("origin"),
+    Rc(.OriginSet(..)) => String.from("origin"),
     _ => type_to_string(&t)
   )
 });
@@ -301,6 +354,25 @@ _tk_arg_id :: (fn(t_in : &TypeValue, depth : usize) -> String)({
 _tk_enum_targs :: (fn(eid : &String, etas : &SharedList(TypeValue)) -> SharedList(TypeValue))(
   if(etas.len() > usize(0), Rc.clone(etas), enum_final_recorded_args(eid))
 );
+/// `rec:` and the declaration identity of enum id `eid`, or none for an id with
+/// no recorded declaration.
+_tk_enum_head :: (fn(eid : &String, ensures(match(&r, .Some(h) => h.starts_with("rec:"), .None => true))) -> (r : Option(String)))(
+  match(
+    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
+    .Some(h) => .Some(h),
+    .None => match(
+      enum_decl_identity(eid),
+      .Some(decl) => {
+        h := `rec:${decl}`;
+        hk := eid.clone();
+        hv := h.clone();
+        _ := g_tk_cut_heads.with_mut({ hk, hv }(m) => m.insert(hk, hv));
+        .Some(h)
+      },
+      .None => .None
+    )
+  )
+);
 /// How an enum instance renders where the key does not expand it: at a node
 /// the walk already expanded (the recursion cut) and past the depth cap.
 /// `rec:`, its declaration identity and the keys of its type arguments, never
@@ -309,24 +381,7 @@ _tk_enum_targs :: (fn(eid : &String, etas : &SharedList(TypeValue)) -> SharedLis
 /// (plans/reference/TYPE_IDENTITY.md; VERDICTS-77, I2). An id with no recorded
 /// declaration renders as the id.
 _tk_enum_cut :: (fn(eid : &String, cut_tas : &SharedList(TypeValue), depth : usize) -> String)({
-  out := match(
-    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
-    .Some(h) => h,
-    .None => match(
-      enum_decl_identity(eid),
-      .Some(decl) => {
-        h := String.from("rec:");
-        h.push_str(decl.as_str());
-        hk := eid.clone();
-        hv := h.clone();
-        _ := g_tk_cut_heads.with_mut({ hk, hv }(m) => m.insert(hk, hv));
-        h
-      },
-      .None => {
-        return(eid.clone());
-      }
-    )
-  );
+  out := match(_tk_enum_head(eid), .Some(h) => h, .None => return(eid.clone()));
   (i : usize) = usize(0);
   while(i < cut_tas.len(), {
     match(
@@ -410,7 +465,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       });
       if((sid.len() > usize(0)) && _tk_seen(&tk_node), {
         cyc_inner := match(
-          g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned()),
+          _recorded_cfid_key(&sid),
           // A POISONED slot ("!AMBIG" — multiple instantiations share this
           // sid) must NOT leak the sentinel as a key: two different nested
           // types would both render "!AMBIG" and collide (the sentinel
@@ -484,6 +539,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
               );
               tkf = (tkf + usize(1));
             });
+            key.push_str(_known_values_part(&sid).as_str());
           });
           // Record the cfid-key for this struct id so cfid-empty copies use
           // it — but ONLY while the sid maps to ONE instantiation key. When a
@@ -507,7 +563,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 sid_owned2 := sid.clone();
                 key_owned := key.clone();
                 g_struct_cfid_keys.with_mut({ sid_owned2, key_owned }(m) => m.insert(sid_owned2.clone(), key_owned));
-                bump_type_key_epoch();
+                if(g_struct_cfid_missed.with({ &sid }(m) => m.contains(sid)), bump_type_key_epoch(), ());
               }
             );
           });
@@ -527,7 +583,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // must get its own visit fn. Unpoisoned REGISTERED sids
         // (.Some non-poison) behave exactly as before.
         (sid.len() > usize(0)) => {
-          slot := g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned());
+          slot := _recorded_cfid_key(&sid);
           need_structural := match(
             &slot,
             .Some(k) => (k.* == "!AMBIG"),
@@ -608,7 +664,20 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       // would cut at different depths there and key apart (VERDICTS-77, I2).
       // The recursive type inside it is the cut.
       e_guarded := ((eid.len() > usize(0)) && enum_is_recursive(&eid));
-      e_node := if(e_guarded, _tk_node_id(&eid, &e_node_targs), String.new());
+      // Headed by the declaration, as a struct's node is by its constructor and
+      // as the cut is: an instance's id differs between a constructor call and
+      // a substituted copy, and between two calls that differ in an origin
+      // only, which no key holds. Headed by the ids, `L(static)` inside
+      // `L(a)` was expanded once more instead of cut, and the two instances
+      // got two C types
+      // (issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md).
+      // A value argument is erased from the arguments' identities, so such
+      // an instance keeps its id.
+      e_node := cond(
+        !e_guarded => String.new(),
+        _tk_args_value_erased(&e_node_targs) => _tk_node_id(&eid, &e_node_targs),
+        true => _tk_node_id(&match(_tk_enum_head(&eid), .Some(h) => h, .None => eid.clone()), &e_node_targs)
+      );
       if(e_guarded && _tk_seen(&e_node), {
         return(_tk_enum_cut(&eid, &e_node_targs, depth));
       });
@@ -703,7 +772,9 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // arguments its definition-time trial showed no payload depends on),
         // plus a type-variable argument no payload mentions. A resolved variable keys as its resolution, and a
         // non-type argument (`Unit`) adds nothing; an enum with no phantom
-        // position keys exactly as before.
+        // position keys exactly as before. An origin adds nothing either: no key
+        // holds one, and the instance of a signature and the one a call made
+        // may differ in whether the position is recorded.
         e_targs := match(&rs, Rc(.EnumT({ type_arguments : rtas })) => Rc.clone(rtas), _ => no_types());
         if(e_targs.len() > usize(0), {
           e_mask := enum_phantom_positions(&eid);
@@ -711,26 +782,24 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           (pti : usize) = usize(0);
           while(pti < e_targs.len(), {
             pt := match(e_targs.get(pti), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
+            is_origin := match(&pt, Rc(.OriginSet(..)) => true, _ => false);
             pt_masked := match(e_mask.get(pti).copied(), .Some(b) => b, .None => false);
             pt_free_var := match(
               &pt,
               Rc(.SomeT({ id : pt_id, resolution : pt_res })) => (pt_res.is_none() && _tk_somes_have_id(&e_some_phantoms, &pt_id.*)),
               _ => false
             );
-            if((pt_masked && !is_unit_type(&pt)) || pt_free_var, {
+            if((pt_masked && !is_unit_type(&pt) && !is_origin) || pt_free_var, {
               field_part.push_str("_ph:");
               field_part.push_str(recur(resolve_cell_chain(&pt), depth + usize(1)).as_str());
             });
             pti = (pti + usize(1));
           });
+          field_part.push_str(_known_values_part(&eid).as_str());
         });
-        // Full key = id-based (UNCHANGED behavior). This is what a single,
-        // first-seen enum gets.
-        key := eid.clone();
-        key.push_str(field_part.as_str());
         // Reference-semantics enums keep the id-based key verbatim (no structural
         // dedup — their id is load-bearing for recursion termination).
-        if(e_is_ref, key, {
+        if(e_is_ref, `${eid}${field_part}`, {
           // Structural signature = variant names + discriminants + field suffix
           // (NO id). Two generic instantiations of the same enum (e.g. two
           // `Option(i32)` with distinct eval ids) produce the SAME sig and so
@@ -754,9 +823,8 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
             );
             si = (si + usize(1));
           });
-          sig.push_str(field_part.as_str());
           decl := match(enum_decl_identity(&eid), .Some(d) => d, .None => String.new());
-          _lookup_or_register_enum_sig(&sig, &decl, &key)
+          _lookup_or_register_enum_sig(&sig, &field_part, &decl, &eid)
         })
       })
     },
@@ -895,7 +963,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
     // An origin argument of a type constructor's instance (decision 43
     // step 3, N2a): origins are erased from every key, so `_View(x)` and
     // `_View(y)` are one C type.
-    Rc(.OriginSet(_, _)) => String.from("origin"),
+    Rc(.OriginSet(..)) => String.from("origin"),
     // A reference: its mode and its pointee's key, the origin erased
     // (decision 43, N1f-2): `&(T, x)` and `&(T, y)` are one type here,
     // `&T`, `&mut T` and `T` three.
@@ -903,6 +971,8 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       tk_rmut.* => `&mut ${recur(&tk_rp.*, depth + usize(1))}`,
       true => `&${recur(&tk_rp.*, depth + usize(1))}`
     ),
+    // A refinement is no part of a type's identity, as `_compat_impl` has it.
+    Rc(.RefineT(tk_ri, _)) => recur(&tk_ri.*, depth),
     _ => type_to_string(t)
   )
 );
@@ -937,47 +1007,34 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
 /// Past this many handles a cache is cleared before the next insert: it is
 /// only a cache, and an insert shifts the slots above it.
 TYPE_IDENTITY_CACHE_CAP :: usize(16384);
-/// The first slot of `handles` (sorted by address) whose handle's address is
-/// not below `ty`'s.
-type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue) -> usize)({
-  (lo : usize) = usize(0);
-  (hi : usize) = handles.len();
-  while(lo < hi, {
-    mid := (lo + ((hi - lo) / usize(2)));
-    if(match(handles.get(mid).cloned(), .Some(h) => __yo_ptr_lt(&h, ty), .None => false), {
-      lo = (mid + usize(1));
-    }, {
-      hi = mid;
-    });
-  });
-  lo
-});
-/// Whether `handles(slot)` is the handle `ty` itself.
-type_identity_slot_holds :: (fn(handles : &ArrayList(TypeValue), slot : usize, ty : &TypeValue) -> bool)(
-  match(handles.get(slot).cloned(), .Some(h) => __yo_ptr_eq(&h, ty), .None => false)
-);
 /// `type_identity_cacheable`'s own identity memo: handles sorted by address,
 /// whether each mentions no type variable, and the epoch they were judged in.
 (g_tk_cacheable_handles : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_tk_cacheable_answers : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
 (mut(g_tk_cacheable_epoch) : u64) = u64(0);
+(mut(g_type_key_memo_check) : u8) = u8(0);
 /// Whether an identity cache may record `ty`: it mentions no `SomeT`
 /// (`type_mentions_some_type`), so no part of it grows in place. Judged once
-/// per handle and type-key epoch (whether a type mentions a type variable
-/// does not change as a SomeT's trait lists grow).
+/// per handle and epoch of the finals: the walk reads the nodes and the finals of
+/// the shells, and no name; one that read a cell is not remembered (`type_cells_read`). `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each
+/// hit.
 type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
-  if(g_tk_cacheable_epoch != type_key_epoch(), {
+  if(g_tk_cacheable_epoch != type_finals_epoch(), {
     g_tk_cacheable_handles.with_mut(xs => xs.clear());
     g_tk_cacheable_answers.with_mut(xs => xs.clear());
-    g_tk_cacheable_epoch = type_key_epoch();
+    g_tk_cacheable_epoch = type_finals_epoch();
   });
   (slot : usize) = g_tk_cacheable_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_tk_cacheable_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
-    return(match(g_tk_cacheable_answers.with(xs => xs.get(slot).copied()), .Some(a) => a, .None => false));
+    known := match(g_tk_cacheable_answers.with(xs => xs.get(slot).copied()), .Some(a) => a, .None => false);
+    if(type_key_memo_check_enabled() && (known == type_mentions_some_type(ty)), {
+      panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_identity_cacheable(${type_to_string(ty)}): remembered ${known.to_string()}, found again the other`);
+    });
+    return(known);
   });
-  key_epoch := type_key_epoch();
+  (epoch, cells_before) := (type_finals_epoch(), type_cells_read());
   answer := !type_mentions_some_type(ty);
-  if(key_epoch == type_key_epoch(), {
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
     if(g_tk_cacheable_handles.with(_c_len_1) >= TYPE_IDENTITY_CACHE_CAP, {
       g_tk_cacheable_handles.with_mut(xs => xs.clear());
       g_tk_cacheable_answers.with_mut(xs => xs.clear());
@@ -988,7 +1045,6 @@ type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
   });
   answer
 });
-(mut(g_type_key_memo_check) : u8) = u8(0);
 /// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1`: every identity-cache hit is checked
 /// against the string-keyed memo it fronts, and a mismatch aborts.
 type_key_memo_check_enabled :: (fn() -> bool)({
@@ -1159,6 +1215,8 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       out.push_str(")");
       out
     },
+    // A refinement has the C type of the type it refines.
+    Rc(.RefineT(sti_ri, _)) => recur(&sti_ri.*, depth),
     // A reference renders its mode and its POINTEE's identity, never through
     // `type_to_string` (the fallback below): that spells a nominal type by
     // NAME, so `Option(&MathError)` of one declaration and another's rendered
@@ -1291,5 +1349,173 @@ nominal_instance_node_id :: (fn(t : &TypeValue) -> String)(
     _ => String.new()
   )
 );
-export(type_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
-export(TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled);
+/// The text of an integer value argument written as `raw`: its value, so that
+/// `Tag(0x10)` is `Tag(16)`. `raw` itself where it does not fit an `i64`.
+integer_argument_text :: (fn(raw : &String, ensures(parse_raw_int(raw).is_some() || (r == raw.*))) -> (r : String))(
+  match(parse_raw_int(raw), .Some(n) => n.to_string(), .None => raw.clone())
+);
+/// Value parameters by name, each with the text of its value.
+ValueBindings :: struct(names : ArrayList(String), texts : ArrayList(String));
+no_value_bindings :: (fn(ensures(r.names.is_empty())) -> (r : ValueBindings))(ValueBindings(names : ArrayList(String).new(), texts : ArrayList(String).new()));
+/// The text of the value that `bound` gives the parameter `name`.
+_text_of_parameter :: (fn(name : &String, bound : &ValueBindings, ensures(!bound.names.is_empty() || r.is_none())) -> (r : Option(String)))({
+  (k : usize) = usize(0);
+  while((k < bound.names.len()) && (k < bound.texts.len()), k = (k + usize(1)), {
+    if(bound.names(k) == name.*, {
+      return(Option(String).Some(bound.texts(k).clone()));
+    });
+  });
+  Option(String).None
+});
+/// The text of the value parameter that `t` is. None when `t` is not one of `bound`.
+_bound_value_text :: (fn(t : &TypeValue, bound : &ValueBindings, ensures(is_some_type(t) || r.is_none())) -> (r : Option(String)))(
+  match(t, Rc(.SomeT({ name : n })) => _text_of_parameter(n, bound), _ => Option(String).None)
+);
+/// How a trait's argument is named in the instance's key. `Plain`: it holds no
+/// value argument, and `type_key` names it. `Open`: it mentions a parameter that is
+/// not bound.
+_ArgumentName :: enum(Plain, Named(text : String), Open);
+/// The head of a generic instance in an argument's name, empty for a type that is
+/// no instance of a constructor.
+_instance_head :: (fn(t : &TypeValue, ensures(r.is_empty() || !is_some_type(t))) -> (r : String))(
+  match(
+    t,
+    Rc(.Struct({ constructor_func_id : c, type_arguments : tas })) => if(c.is_empty() || (tas.len() == usize(0)), String.new(), `gs_${c}`),
+    Rc(.EnumT({ id : e, type_arguments : tas })) => if(tas.len() == usize(0), String.new(), match(enum_decl_identity(e), .Some(d) => `ge_${d}`, .None => String.new())),
+    _ => String.new()
+  )
+);
+/// The name of `t`. An instance of a constructor over values (`_Grid(u8, 4)`) is
+/// named by its constructor, its type arguments and its value arguments, which its
+/// type arguments do not hold (`nominal_value_args`). `bound` gives the values of
+/// the parameters that `t` still names.
+_argument_name :: (fn(t_in : &TypeValue, bound : &ValueBindings, depth : usize, ensures(!is_some_type(t_in) || !match(&r, .Named(_) => true, _ => false))) -> (r : _ArgumentName))({
+  if(depth > usize(64), {
+    return(_ArgumentName.Open);
+  });
+  t := resolve_enum_shell(resolve_struct_shell(t_in));
+  match(
+    &t,
+    Rc(.Struct({ id, type_arguments : tas }) | .EnumT({ id, type_arguments : tas })) => {
+      head := _instance_head(&t);
+      if(head.is_empty(), {
+        return(_ArgumentName.Plain);
+      });
+      values := nominal_value_args(id);
+      out := `${head}(`;
+      (named : bool) = false;
+      (i : usize) = usize(0);
+      while(i < tas.len(), i = (i + usize(1)), {
+        slot := _tk_resolve_arg_slot(&match(tas.get(i), .Some(a) => a, .None => Rc.new(TypeValueNode.Unit)));
+        value := values.get(i).unwrap_or(String.new());
+        in_slot := match(
+          _bound_value_text(&slot, bound),
+          .Some(text) => _ArgumentName.Named(`=${text}`),
+          .None => cond(
+            (value == OPEN_VALUE_ARGUMENT) => _ArgumentName.Open,
+            !value.is_empty() => _ArgumentName.Named(`=${value}`),
+            // A `unit` that no record tells from an erased value.
+            ((values.len() == usize(0)) && is_unit_type(&slot)) => _ArgumentName.Open,
+            true => recur(&slot, bound, depth + usize(1))
+          )
+        );
+        match(
+          &in_slot,
+          .Plain => {
+            if(type_mentions_open_parameter(&slot), {
+              return(_ArgumentName.Open);
+            });
+            out.push_str(type_key(&slot).as_str());
+          },
+          .Named(text) => {
+            named = true;
+            out.push_str(text.as_str());
+          },
+          .Open => return(_ArgumentName.Open)
+        );
+        out.push_byte(u8(2));
+      });
+      out.push_str(")");
+      if(named, _ArgumentName.Named(out), _ArgumentName.Plain)
+    },
+    // Always by its element and its length, so that a length bound by name and a
+    // written one give one name.
+    Rc(.Array(el, len, len_name)) => {
+      length := cond(
+        len_name.is_empty() => len.to_string(),
+        true => match(_text_of_parameter(len_name, bound), .Some(text) => text, .None => return(_ArgumentName.Open))
+      );
+      match(_named_within(el, bound, depth), .Some(name) => _ArgumentName.Named(`[${name};${length}]`), .None => _ArgumentName.Open)
+    },
+    Rc(.SliceT(el)) => _wrapped_name("slice", el, bound, depth),
+    Rc(.Pointer(el)) => _wrapped_name("*", el, bound, depth),
+    Rc(.Reference(el, is_mut, _)) => _wrapped_name(if(is_mut.*, "&mut ", "&"), el, bound, depth),
+    Rc(.Tuple(labels, types)) => {
+      out := String.from("tup(");
+      (named : bool) = false;
+      (i : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        field := match(types.get(i), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
+        named = (named || match(recur(&field, bound, depth + usize(1)), .Plain => false, _ => true));
+        match(
+          _named_within(&field, bound, depth),
+          .Some(name) => {
+            out.push_str(labels.get(i).unwrap_or(String.new()).as_str());
+            out.push_str(":");
+            out.push_str(name.as_str());
+            out.push_byte(u8(2));
+          },
+          .None => return(_ArgumentName.Open)
+        );
+      });
+      out.push_str(")");
+      if(named, _ArgumentName.Named(out), _ArgumentName.Plain)
+    },
+    _ => _ArgumentName.Plain
+  )
+});
+/// The name of a part of an argument, `type_key`'s where it holds no value argument.
+/// None when it is open.
+_named_within :: (fn(t : &TypeValue, bound : &ValueBindings, depth : usize, ensures(r.is_none() || !is_some_type(t))) -> (r : Option(String)))(
+  match(
+    _argument_name(t, bound, depth + usize(1)),
+    .Named(text) => Option(String).Some(text),
+    .Plain => if(type_mentions_open_parameter(t), Option(String).None, Option(String).Some(type_key(t))),
+    .Open => Option(String).None
+  )
+);
+/// `_argument_name` of the type that `kind` makes of `inner`.
+_wrapped_name :: (fn(kind : &str, inner : &TypeValue, bound : &ValueBindings, depth : usize, ensures(!match(&r, .Named(text) => text.is_empty(), _ => false))) -> (r : _ArgumentName))(
+  match(_argument_name(inner, bound, depth + usize(1)), .Named(text) => _ArgumentName.Named(`${kind}(${text})`), .Plain => _ArgumentName.Plain, .Open => _ArgumentName.Open)
+);
+/// The identity of a trait instance: its constructor, its type arguments
+/// (`Gate(bool)`) and its value arguments (`Tag(usize(3))`; `values` is
+/// `lookup_trait_value_args`' answer), with the value parameters in `bound`
+/// replaced by their values. Empty when an argument mentions a parameter that is
+/// not bound, a type's or a value's (`Array(u8, N)`), or is an open value: such an
+/// instance is not told from another by its arguments.
+trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), values : &ArrayList(String), bound : &ValueBindings, ensures(!args.is_empty() || r.is_empty())) -> (r : String))({
+  if(args.is_empty(), {
+    return(String.new());
+  });
+  out := ctor_fid.clone();
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    value := values.get(i).cloned().unwrap_or(String.new());
+    out.push_byte(u8(1));
+    match(
+      _bound_value_text(&args(i), bound),
+      // The trait's own value argument, `Tag(N)`, named as `Tag(4)` is below.
+      .Some(text) => out.push_str(`=${text}`.as_str()),
+      .None => cond(
+        (value == OPEN_VALUE_ARGUMENT) => return(String.new()),
+        !value.is_empty() => out.push_str(`=${value}`.as_str()),
+        true => match(_named_within(&args(i), bound, usize(0)), .Some(name) => out.push_str(name.as_str()), .None => return(String.new()))
+      )
+    );
+  });
+  out
+});
+export(ValueBindings, no_value_bindings);
+export(type_key, integer_argument_text, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
+export(TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled);

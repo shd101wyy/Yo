@@ -1,0 +1,304 @@
+// Written against the contract rule: each function here is false in some
+// run, in a way that a clause used at the wrong moment, for the wrong way
+// out or for the wrong local would miss. No callee with a contract is walked: each
+// takes an address or calls itself. `main` runs one, by its number, and each stops at the
+// check that is marked. The marks are those of straight.yo.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Pair :: struct(a : usize, b : usize);
+Keeper :: struct(_p : *usize);
+store :: (fn(k : &Keeper) -> unit)({
+  unsafe(consume(k._p.* = usize(9)));
+});
+far :: (fn(n : usize) -> unit)({
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+});
+// It gives back less than it was given.
+counts_down :: (fn(n : usize, ensures(r <= n)) -> (r : usize))({
+  mut(x) := (n / usize(2));
+  p := unsafe(addr_of(x));
+  consume(p);
+  x
+});
+changed_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)(counts_down(n));
+// A failure and a success, with a clause for one of them.
+half :: (
+  fn(
+    n : usize,
+    ensures(match(&r, .Ok(v) => (v.* <= n), .Err(_) => true))
+  ) -> (r : Result(usize, usize))
+)({
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+  if(x > usize(10), {
+    return(.Err(x + usize(0)));
+  });
+  .Ok(x / usize(2))
+});
+passes_on :: (
+  fn(
+    n : usize,
+    ensures(match(&r, .Ok(v) => (v.* <= n), .Err(_) => true))
+  ) -> (r : Result(usize, usize))
+)({
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+  v := try(half(x));
+  .Ok(v)
+});
+failure_wrong :: (
+  fn(
+    n : usize,
+    ensures(r < usize(11)) // wrong
+  ) -> (r : usize)
+)(match(passes_on(n), .Ok(v) => v.min(usize(10)), .Err(e) => e));
+// It returns out of a loop, before the last write and after it.
+first_over :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.a >= old(p.a)), // open
+    ensures(r <= n) // open
+  ) -> (r : usize)
+)({
+  mut(x) := n;
+  q := unsafe(addr_of(x));
+  consume(q);
+  mut(i) := usize(0);
+  while(i < x, i = (i + usize(1)), {
+    p.b = i;
+    if(i == usize(4), {
+      return(i);
+    });
+  });
+  x
+});
+other_field_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.b == old(p.b)) // wrong
+  ) -> unit
+)({
+  _r := first_over(&mut p.*, n);
+});
+way_out_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)(first_over(&mut p.*, n));
+// What is said of a place is over when it has another name that is written.
+sets :: (fn(y : &mut usize, ensures(y.* == usize(1))) -> unit)({
+  far(y.*);
+  mut(one) := usize(1);
+  p := unsafe(addr_of(one));
+  consume(p);
+  y.* = one;
+});
+other_name_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  sets(&mut y.*);
+  store(k);
+  y.*
+});
+// Two calls: the second one writes what the first one said.
+twice_wrong :: (
+  fn(
+    x : &mut usize,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  sets(&mut x.*);
+  a := x.*;
+  adds(&mut x.*);
+  x.* == a
+});
+adds :: (
+  fn(
+    x : &mut usize,
+    requires(x.* < usize(100)),
+    ensures(x.* == (old(x.*) + usize(1)))
+  ) -> unit
+)({
+  mut(one) := usize(1);
+  p := unsafe(addr_of(one));
+  consume(p);
+  x.* = (x.* + one);
+});
+// The snapshot is of the entry of each call, in a loop too.
+adds_in_turns_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(50)),
+    ensures(r <= usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = (i + usize(1)), {
+    if(x < usize(100), adds(&mut x));
+  });
+  x
+});
+// A reference that it gives back, and a write through another one.
+bigger :: (fn(a : &mut usize, b : &mut usize, ensures(r.* >= usize(0))) -> (r : &mut usize))({
+  far(a.*);
+  if(a.* > b.*, a, b)
+});
+given_back_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := n;
+  mut(y) := usize(0);
+  q := bigger(&mut x, &mut y);
+  q.* = usize(7);
+  x
+});
+// It returns by itself, with a clause that is false one call further up.
+climbs :: (fn(n : usize, ensures(r >= n)) -> (r : usize))(if(n > usize(20), n, climbs(n + usize(3))));
+climbs_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= (n + usize(20))) // wrong
+  ) -> (r : usize)
+)(match(climbs(n), r => if(n > usize(100), n, r + usize(1)))); // open
+// A clause reads a cell, which another holder writes.
+sees :: (
+  fn(
+    c : &Cell(usize),
+    ensures(r == c.get()) // open
+  ) -> (r : usize)
+)({
+  mut(x) := c.get();
+  p := unsafe(addr_of(x));
+  consume(p);
+  x
+});
+seen_wrong :: (
+  fn(
+    c : &Cell(usize),
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  a := sees(c);
+  c.set(a.wrapping_add(usize(1)));
+  a == c.get()
+});
+// A clause that counts how often it is asked.
+asked :: (fn(c : &Cell(usize)) -> bool)({
+  c.set(c.get().wrapping_add(usize(1)));
+  true
+});
+is_asked :: (
+  fn(
+    c : &Cell(usize),
+    ensures(c.get() == usize(0)), // open
+    ensures(asked(c))
+  ) -> unit
+)({
+  mut(x) := usize(0);
+  p := unsafe(addr_of(x));
+  consume(p);
+  c.set(x);
+});
+asked_wrong :: (
+  fn(
+    c : &Cell(usize),
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  is_asked(c);
+  c.get()
+});
+// The caller owes a `requires` with what is there at the second call.
+adds_twice_wrong :: (fn(x : &mut usize, requires(x.* < usize(100))) -> unit)({
+  adds(&mut x.*);
+  adds(&mut x.*); // wrong
+});
+// A generic callee says it of its own type's `Eq`.
+Loose :: struct(n : usize);
+impl(Loose, Eq(Loose)((==) : ((_a, _b) -> true)));
+keeps :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(T)), ensures(!r || (a.* == b.*))) -> (r : bool))({
+  far(usize(1));
+  a.* == b.*
+});
+loose_wrong :: (
+  fn(
+    a : usize,
+    b : usize,
+    ensures(!r || (a == b)) // wrong
+  ) -> (r : bool)
+)(keeps(&Loose(n : a), &Loose(n : b)));
+// What it owned is dropped after its check, by a list.
+Last :: struct(_k : Keeper);
+impl(Last, Drop(drop : (self -> store(&self._k))));
+clears :: (fn(all : ArrayList(Last), y : &mut usize, ensures(y.* == usize(0)), ensures(r == all.len())) -> (r : usize))({
+  y.* = usize(0);
+  all.len()
+});
+cleared_wrong :: (
+  fn(
+    all : ArrayList(Last),
+    y : &mut usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  _n := clears(all, &mut y.*);
+  y.*
+});
+// On its own: `main` is too long for the check of the `requires` to be asked there.
+starts_adds_twice :: (fn() -> unit)({
+  mut(z) := usize(99);
+  adds_twice_wrong(&mut z);
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("0"));
+  mut(p) := Pair(a : usize(0), b : usize(77));
+  mut(z) := usize(99);
+  k := unsafe(Keeper(_p : addr_of(z)));
+  c := Cell(usize).new(usize(3));
+  n := usize(9);
+  cond(
+    (which == "1") => println(`${changed_wrong(n)}`),
+    (which == "2") => println(`${failure_wrong(usize(12))}`),
+    (which == "3") => other_field_wrong(&mut p, n),
+    (which == "4") => println(`${way_out_wrong(&mut p, n)}`),
+    (which == "5") => println(`${other_name_wrong(&k, &mut z)}`),
+    (which == "6") => println(`${twice_wrong(&mut z)}`),
+    (which == "7") => println(`${adds_in_turns_wrong(n)}`),
+    (which == "8") => println(`${given_back_wrong(n)}`),
+    (which == "9") => println(`${climbs_wrong(usize(0))}`),
+    (which == "10") => println(`${seen_wrong(&c)}`),
+    (which == "11") => println(`${asked_wrong(&c)}`),
+    (which == "12") => starts_adds_twice(),
+    (which == "13") => println(`${loose_wrong(usize(1), usize(2))}`),
+    true => {
+      mut(all) := ArrayList(Last).new();
+      all.push(Last(_k : unsafe(Keeper(_p : addr_of(z)))));
+      println(`${cleared_wrong(all, &mut z)}`);
+    }
+  );
+});
+export(main);

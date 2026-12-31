@@ -1,0 +1,118 @@
+//! The knob `YO_ABI_CHECK=dump`: the prototypes of a compile, for
+//! `scripts/abi-oracle.sh`, on stderr.
+//!
+//! - Per target the LLVM backend has the C ABI of, a unit: the distinct
+//!   prototypes over the types of this compile, as C that includes nothing,
+//!   and their lowering (`src/codegen/llvm/abi-unit.yo`).
+//! - `// abi names <triple>`: the lowering of each function under its C name,
+//!   for the target compiled for. clang's own lowering of the emitted C must
+//!   agree, so what the LLVM backend lowers is what the C backend declares.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ eprintln } :: import("std/fmt");
+{ debug_knob } :: import("../../utils.yo");
+{ TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../target.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ t_ptr } :: import("../../types/creators.yo");
+{ TypeShape, future_value_shape, type_shape } :: import("../../layout/shape.yo");
+{ CodeGenContext } :: import("../utils/index.yo");
+{ CValue, c_value, dead_byte, is_erased_shape, pointer_value } :: import("../llvm/abi-parts.yo");
+{ abi_family, c_prototype } :: import("../llvm/abi.yo");
+{ sig_is_callable } :: import("../../yir/place-type.yo");
+{ AbiUnit } :: import("../llvm/abi-unit.yo");
+/// A parameter or a result as `generate_function_prototype` spells it.
+/// `Spelled`: a result it was given as C text.
+NotedType :: enum(Of(ty : TypeValue), Spelled(c_type : String));
+derive(NotedType, Clone);
+NotedPrototype :: struct(name : String, params : ArrayList(NotedType), result : NotedType);
+(g_abi_dump : bool) = match(debug_knob(`YO_ABI_CHECK`), .Some(v) => (v == "dump"), .None => false);
+(g_prototypes : RefCell(ArrayList(NotedPrototype))) = RefCell(ArrayList(NotedPrototype)).new(ArrayList(NotedPrototype).new());
+/// The parameters of the C function of `function_type`, in the order of its
+/// prototype: the list the LLVM printer passes by.
+_noted_params :: (fn(function_type : &TypeValue, is_closure : bool, target : &TargetInfo, ensures(!is_closure || !out.is_empty() || !sig_is_callable(function_type))) -> (out : ArrayList(NotedType)))({
+  mut(out) := ArrayList(NotedType).new();
+  match(c_prototype(function_type, is_closure, target), .Some(proto) => for(&proto.types, ty => out.push(NotedType.Of(ty : Rc.clone(ty)))), .None => ());
+  out
+});
+_noted_result :: (fn(function_type : &TypeValue, override : &Option(String), ensures(override.is_none() || match(&r, .Spelled(_) => true, _ => false))) -> (r : NotedType))(
+  match(
+    override,
+    .Some(c_type) => NotedType.Spelled(c_type : c_type.clone()),
+    .None => match(
+      function_type,
+      Rc(.Func({ result : slot })) => {
+        ty := t_slot_pointee(slot);
+        NotedType.Of(ty : cond(t_slot_is_borrow(slot) => t_ptr(&ty), true => ty))
+      },
+      _ => NotedType.Spelled(c_type : `void`)
+    )
+  )
+);
+/// Record that C declares `name` with the signature of `function_type`.
+/// Nothing without the knob.
+note_prototype :: (fn(name : &String, function_type : &TypeValue, override : &Option(String), is_closure : bool, target : &TargetInfo) -> unit)(
+  if(g_abi_dump, {
+    noted := NotedPrototype(name : name.clone(), params : _noted_params(function_type, is_closure, target), result : _noted_result(function_type, override));
+    g_prototypes.with_mut({ noted }(xs) => xs.push(noted));
+  })
+);
+/// The types codegen named, by their C names.
+_types_by_name :: (fn(context : &CodeGenContext, ensures(out.len() <= context.types.len())) -> (out : HashMap(String, TypeValue)))({
+  mut(types) := HashMap(String, TypeValue).new();
+  for(&context.types, (_key, entry) => {
+    types.insert(entry.c_name.clone(), Rc.clone(&entry.ty));
+  });
+  types
+});
+_value_of :: (fn(noted : &NotedType, is_result : bool, context : &CodeGenContext, by_name : &HashMap(String, TypeValue), target : &TargetInfo, ensures(is_result || !is_erased_shape(&v.shape))) -> (v : CValue))(
+  match(
+    noted,
+    .Of(ty) => cond((!is_result && is_erased_shape(&type_shape(ty))) => dead_byte(), true => c_value(ty, target)),
+    .Spelled(c_type) => cond(
+      c_type.ends_with("*") => pointer_value(),
+      (c_type.* == "void") => CValue(shape : TypeShape.Erased, signed : false),
+      true => match(
+        (context.future_values.get(c_type), by_name.get(c_type)),
+        (.Some(info), _) => CValue(shape : future_value_shape(&info.capture_type, &info.lent_labels, &info.lent_types), signed : false),
+        (_, .Some(ty)) => c_value(ty, target),
+        _ => CValue(shape : TypeShape.Unknown(why : `the result type ${c_type} is known by its C name alone`), signed : false)
+      )
+    )
+  )
+);
+/// The unit of `target`: each prototype under its own name when `named`, else
+/// each distinct one with its C declaration.
+_unit :: (fn(context : &CodeGenContext, target : &TargetInfo, named : bool, ensures(out.target.triple == target.triple)) -> (out : AbiUnit))({
+  mut(built) := AbiUnit.new(target);
+  by_name := _types_by_name(context);
+  for(usize(0) .. g_prototypes.with(xs => xs.len()), i => {
+    { name, params, result } := g_prototypes.with({ i }(xs) => NotedPrototype(name : xs(i).name.clone(), params : xs(i).params.clone(), result : xs(i).result.clone()));
+    mut(values) := ArrayList(CValue).new();
+    for(&params, p => values.push(_value_of(p, false, context, &by_name, target)));
+    returned := _value_of(&result, true, context, &by_name, target);
+    if(named, {
+      _done := built.declare(name.as_str(), &values, &returned, false);
+    }, {
+      built.add(&values, &returned, false);
+    });
+  });
+  built
+});
+/// Print the units. Nothing without the knob.
+dump_prototypes :: (fn(context : &CodeGenContext) -> unit)(
+  if(g_abi_dump, {
+    for(
+      SUPPORTED_TARGETS.split(","),
+      triple => match(
+        parse_target(&String.from(triple.trim())),
+        .Ok(target) => if(abi_family(&target).is_some(), eprintln(_unit(context, &target, false).text())),
+        .Err(why) => eprintln(`// abi: ${why}`)
+      )
+    );
+    target := &context.target_info;
+    if(abi_family(target).is_some(), eprintln(`// abi names ${target.triple}\n${_unit(context, target, true).declarations()}`));
+  })
+);
+export(note_prototype, dump_prototypes);

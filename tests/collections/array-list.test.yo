@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { Debug } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
@@ -130,7 +129,7 @@ test("ArrayList index set updates element at valid index", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
-  addr_of(list(usize(1))).* = i32(99);
+  unsafe(addr_of(list(usize(1))).* = i32(99));
   updated := list.get(usize(1)).copied();
   assert(updated.unwrap() == i32(99));
 });
@@ -140,7 +139,7 @@ test("ArrayList index set preserves other elements", {
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  addr_of(list(usize(1))).* = i32(200);
+  unsafe(addr_of(list(usize(1))).* = i32(200));
   assert(list(usize(0)) == i32(1));
   assert(list(usize(1)) == i32(200));
   assert(list(usize(2)) == i32(3));
@@ -305,7 +304,7 @@ test("ArrayList.iter_raw yields POINTERS and does not consume the list", {
   list.push(i32(3));
   mut(sum) := i32(0);
   for(list.iter_raw(), ptr => {
-    sum = (sum + ptr.*);
+    sum = (sum + unsafe(ptr.*));
   });
   assert(sum == i32(6));
   // The list is intact after iter(): into_iter() would have moved it.
@@ -319,7 +318,7 @@ test("ArrayList.iter_raw pointers alias the buffer — writing through one mutat
   list.push(i32(2));
   list.push(i32(3));
   for(list.iter_raw(), ptr => {
-    ptr.* = (ptr.* * i32(10));
+    unsafe(ptr.* = (ptr.* * i32(10)));
   });
   assert(list(usize(0)) == i32(10), "first doubled in place");
   assert(list(usize(1)) == i32(20), "second doubled in place");
@@ -342,7 +341,7 @@ test("ArrayList.iter_raw works on a list of RC strings", {
   list.push(String.from("b"));
   mut(count) := usize(0);
   for(list.iter_raw(), ptr => {
-    assert(ptr.*.len() == usize(1));
+    assert(unsafe(ptr.*.len()) == usize(1));
     count = (count + usize(1));
   });
   assert(count == usize(2));
@@ -358,93 +357,83 @@ test("ArrayList.iter_raw walks backwards through next_back", {
   list.push(i32(2));
   list.push(i32(3));
   mut(it) := list.iter_raw();
-  assert(it.next_back().unwrap().* == i32(3), "last first");
-  assert(it.next().unwrap().* == i32(1), "then the front");
-  assert(it.next_back().unwrap().* == i32(2), "then the middle");
+  assert(unsafe(it.next_back().unwrap().*) == i32(3), "last first");
+  assert(unsafe(it.next().unwrap().*) == i32(1), "then the front");
+  assert(unsafe(it.next_back().unwrap().*) == i32(2), "then the middle");
   assert(it.next().is_none(), "exhausted from both ends");
 });
-// ===== Slice Tests =====
-test("ArrayList.slice creates new list with subset of elements", {
+// ===== Range copies: `list(a .. b).to_owned()` =====
+test("a list's range to_owned is a new list with that subset of elements", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
   list.push(i32(40));
   list.push(i32(50));
-  slice_result := list.slice(usize(1), usize(4));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(1) .. usize(4)).to_owned();
   assert(sliced.len() == usize(3));
   assert(sliced(usize(0)) == i32(20));
   assert(sliced(usize(1)) == i32(30));
   assert(sliced(usize(2)) == i32(40));
 });
-test("ArrayList.slice doesn't modify original list", {
+test("a list's range to_owned doesn't modify the original list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  slice_result := list.slice(usize(0), usize(2));
-  assert(slice_result.is_ok());
+  sliced := list(usize(0) .. usize(2)).to_owned();
+  assert(sliced.len() == usize(2));
   assert(list.len() == usize(3));
   assert(list(usize(0)) == i32(1));
   assert(list(usize(1)) == i32(2));
   assert(list(usize(2)) == i32(3));
 });
-test("ArrayList.slice from beginning", {
+test("a list's range to_owned from the beginning", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
-  slice_result := list.slice(usize(0), usize(2));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(0) .. usize(2)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(10));
   assert(sliced(usize(1)) == i32(20));
 });
-test("ArrayList.slice to end", {
+test("a list's range to_owned to the end", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
   list.push(i32(40));
-  slice_result := list.slice(usize(2), usize(4));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(2) .. usize(4)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(30));
   assert(sliced(usize(1)) == i32(40));
 });
-test("ArrayList.slice empty range creates empty list", {
+test("an empty range of a list copies to an empty list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
-  slice_result := list.slice(usize(1), usize(1));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(1) .. usize(1)).to_owned();
   assert(sliced.len() == usize(0));
 });
-test("ArrayList.slice with start greater than end returns error", {
+test("a list's range with its start past its end is empty", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  slice_result := list.slice(usize(2), usize(1));
-  assert(slice_result.is_err());
+  assert(list(usize(2) .. usize(1)).to_owned().is_empty());
 });
-test("ArrayList.slice with end exceeding length returns error", {
+test("a list's range with its end past the length clamps", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
-  slice_result := list.slice(usize(0), usize(10));
-  assert(slice_result.is_err());
+  sliced := list(usize(0) .. usize(10)).to_owned();
+  assert((sliced.len() == usize(2)) && (sliced(usize(1)) == i32(2)));
 });
-test("ArrayList.slice with start exceeding length returns error", {
+test("a list's range with its start past the length is empty", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
-  slice_result := list.slice(usize(5), usize(6));
-  assert(slice_result.is_err());
+  assert(list(usize(5) .. usize(6)).to_owned().is_empty());
 });
 // ===== Combined Operations Tests =====
 test("ArrayList push after pop maintains correctness", {
@@ -462,7 +451,7 @@ test("ArrayList slice and modify slice doesn't affect original", {
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
-  mut(sliced) := list.slice(usize(0), usize(2)).unwrap();
+  mut(sliced) := list(usize(0) .. usize(2)).to_owned();
   sliced.push(i32(40));
   assert(list.len() == usize(3));
   assert(sliced.len() == usize(3));
@@ -475,9 +464,7 @@ test("ArrayList remove then slice", {
   list.push(i32(20));
   list.push(i32(25));
   list.push(i32(30));
-  slice_result := list.slice(usize(1), usize(5));
-  assert(slice_result.is_ok());
-  mut(sliced) := slice_result.unwrap();
+  mut(sliced) := list(usize(1) .. usize(5)).to_owned();
   sliced.drain(usize(1) .. usize(3));
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(10));
@@ -523,7 +510,7 @@ test("ArrayList operations on list with single element", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(42));
   assert(list(usize(0)) == i32(42));
-  addr_of(list(usize(0))).* = i32(99);
+  unsafe(addr_of(list(usize(0))).* = i32(99));
   assert(list(usize(0)) == i32(99));
   popped := list.pop();
   assert(popped.unwrap() == i32(99));
@@ -596,7 +583,7 @@ test("ArrayList index assignment with Rc replaces and drops the old value", {
   list.push(Rc(i32).new(10));
   list.push(Rc(i32).new(20));
   old_box := Rc(i32).new(99);
-  addr_of(list(usize(1))).* = old_box;
+  unsafe(addr_of(list(usize(1))).* = old_box);
   // Old value (20) should be dropped, new value (99) should be in place
   assert(list(usize(1)).* == i32(99));
 });
@@ -741,7 +728,7 @@ test("ArrayList of String - set replaces and drops old value", {
   mut(list) := ArrayList(String).new();
   list.push(String.from("old_value"));
   list.push(String.from("keep_me"));
-  addr_of(list(usize(0))).* = String.from("new_value");
+  unsafe(addr_of(list(usize(0))).* = String.from("new_value"));
   assert(list(usize(0)) == String.from("new_value"));
   assert(list(usize(1)) == String.from("keep_me"));
   // "old_value" should be properly dropped
@@ -778,7 +765,7 @@ test("ArrayList of String - slice creates independent copy", {
   list.push(String.from("s1"));
   list.push(String.from("s2"));
   list.push(String.from("s3"));
-  sliced := list.slice(usize(0), usize(2)).unwrap();
+  sliced := list(usize(0) .. usize(2)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == String.from("s1"));
   assert(sliced(usize(1)) == String.from("s2"));
@@ -906,10 +893,10 @@ test("Test ArrayList index pointer access", {
   list.push(i32(100));
   list.push(i32(200));
   list.push(i32(300));
-  ptr := addr_of(list(usize(1)));
-  assert(ptr.* == i32(200), "index pointer should return pointer to element");
+  ptr := unsafe(addr_of(list(usize(1))));
+  assert(unsafe(ptr.*) == i32(200), "index pointer should return pointer to element");
   // Modify through pointer
-  ptr.* = i32(999);
+  unsafe(ptr.* = i32(999));
   assert(list(usize(1)) == i32(999), "modification through ptr should work");
 });
 test("Test ArrayList.extend_from_ptr", {
@@ -1156,6 +1143,22 @@ test("insert shifts the tail right and appends at len", {
   assert(l(usize(0)) == i32(0), "insert at 0 becomes the head");
   l.insert(l.len(), i32(9));
   assert(l(l.len() - usize(1)) == i32(9), "insert at len appends");
+});
+test("insert moves owned elements and copies none", {
+  shared := Rc.new(i32(7));
+  mut(l) := ArrayList(Tuple(String, Rc(i32))).new();
+  for(usize(0) .. usize(20), i => l.insert(i / usize(2), (`e${i}`, Rc.clone(shared))));
+  assert(l.len() == usize(20), "twenty inserted");
+  assert(Rc.strong_count(shared) == usize(21), "one handle each, and the first");
+  for(usize(0) .. usize(20), i => {
+    // The odd ones went in one after the other from the front, the even ones
+    // each before the last of them.
+    want := if(i < usize(10), (i * usize(2)) + usize(1), usize(38) - (i * usize(2)));
+    assert(l(i).0 == `e${want}`, "each where it was put");
+  });
+  _gone := l.remove(usize(3));
+  l.clear();
+  assert(Rc.strong_count(shared) == usize(2), "each dropped once");
 });
 test("append drains the other list", {
   mut(a) := ArrayList(i32).new();
@@ -1406,7 +1409,7 @@ test("binary_search_by searches without constructing a T", {
 // copied, and binding the iterator freezes the source (a write through the
 // borrowed owner while it lives is E0911). `_chunk_lens` / `_window_lens`
 // drain an iterator and record the piece lengths; `_at` reads one element of
-// a piece (a `[T]` view has no subscript yet; this file is unsafe-capable).
+// a piece (a `[T]` view has no subscript yet).
 _chunk_lens :: (fn(s : &[i32], size : usize) -> ArrayList(usize))({
   mut(out) := ArrayList(usize).new();
   mut(it) := s.chunks(size);
@@ -1440,9 +1443,9 @@ _window_lens :: (fn(s : &[i32], size : usize) -> ArrayList(usize))({
   out
 });
 _at :: (fn(piece : &[i32], i : usize) -> i32)({
-  p := unsafe(__yo_slice_ptr(piece));
+  p := __yo_slice_ptr(piece);
   // SAFETY: callers pass `i` inside the piece.
-  unsafe(__yo_ptr_add(&p, i)).*
+  unsafe(unsafe(__yo_ptr_add(&p, i)).*)
 });
 test("chunks splits into non-overlapping pieces with a short tail", {
   arr := [i32(0), i32(1), i32(2), i32(3), i32(4), i32(5), i32(6)];
@@ -1533,7 +1536,7 @@ impl(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       p := cond(
         (size > unsafe(state.*.limit)) => Option(*void).None,
-        true => GlobalAllocator.malloc(size)
+        true => unsafe(GlobalAllocator.malloc(size))
       );
       cond(
         p.is_some() => {
@@ -1547,7 +1550,7 @@ impl(
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
       q := cond(
         (new_size > unsafe(state.*.limit)) => Option(*void).None,
-        true => GlobalAllocator.realloc(ptr, new_size)
+        true => unsafe(GlobalAllocator.realloc(ptr, new_size))
       );
       cond(
         q.is_some() => {
@@ -1570,17 +1573,17 @@ impl(
         },
         true => ()
       );
-      GlobalAllocator.free(ptr);
+      unsafe(GlobalAllocator.free(ptr));
     })
   )
 );
 _counts_capped :: (fn(limit : usize) -> _Counts)(_Counts(live : usize(0), requests : usize(0), limit : limit));
 _counts :: (fn() -> _Counts)(_counts_capped(usize(1) << usize(30)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
+_counting :: (fn(c : *_Counts) -> Allocator)(unsafe(Allocator.from_raw(c)));
 test("ArrayList.new(alloc : .Some(a)) keeps its buffer in its allocator through growth", {
   counts := _counts();
-  a := _counting(addr_of(counts));
+  a := unsafe(_counting(addr_of(counts)));
   {
     mut(list) := ArrayList(i32).new(alloc : .Some(a));
     // The owner prefix is the one allocation a placed `new` makes up front.
@@ -1603,7 +1606,7 @@ test("ArrayList.new(alloc : .Some(a)) keeps its buffer in its allocator through 
 test("ArrayList.with_capacity(n, alloc : .Some(a)) reserves inside its allocator", {
   counts := _counts();
   {
-    mut(list) := ArrayList(u64).with_capacity(usize(64), alloc : .Some(_counting(addr_of(counts))));
+    mut(list) := ArrayList(u64).with_capacity(usize(64), alloc : .Some(unsafe(_counting(addr_of(counts)))));
     assert(list.capacity() == usize(64), "capacity");
     before := counts.requests;
     mut(k) := usize(0);
@@ -1617,7 +1620,7 @@ test("ArrayList.with_capacity(n, alloc : .Some(a)) reserves inside its allocator
 });
 test("A cloned list lives in its source's allocator; a plain list stays global", {
   counts := _counts();
-  a := _counting(addr_of(counts));
+  a := unsafe(_counting(addr_of(counts)));
   {
     mut(list) := ArrayList(String).new(alloc : .Some(a));
     list.push(String.from("one"));
@@ -1633,7 +1636,7 @@ test("A cloned list lives in its source's allocator; a plain list stays global",
 });
 test("shrink_to_fit on an empty list keeps its explicit allocator", {
   counts := _counts();
-  a := _counting(addr_of(counts));
+  a := unsafe(_counting(addr_of(counts)));
   {
     mut(list) := ArrayList(i32).new(alloc : .Some(a));
     list.push(i32(1));
@@ -1648,7 +1651,7 @@ test("shrink_to_fit on an empty list keeps its explicit allocator", {
 test("try_push reports an exhausted allocator as OutOfMemory", {
   counts := _counts_capped(usize(256));
   {
-    mut(list) := ArrayList(u64).new(alloc : .Some(_counting(addr_of(counts))));
+    mut(list) := ArrayList(u64).new(alloc : .Some(unsafe(_counting(addr_of(counts)))));
     (mut(full) : bool) = false;
     mut(k) := usize(0);
     while(!full && (k < usize(1000)), {
@@ -1684,7 +1687,7 @@ test("reserve on an empty zero-sized-element list takes the anchor and drops it 
 test("A zero-sized element list in an explicit allocator", {
   counts := _counts();
   {
-    mut(list) := ArrayList(unit).new(alloc : .Some(_counting(addr_of(counts))));
+    mut(list) := ArrayList(unit).new(alloc : .Some(unsafe(_counting(addr_of(counts)))));
     list.push(());
     list.push(());
     assert(list.len() == usize(2), "len");
@@ -1701,7 +1704,7 @@ test("A zero-sized element list in an explicit allocator", {
 test("clone inside a borrowed for does not trip the flag, for a list in an explicit allocator too", {
   counts := _counts();
   {
-    mut(xs) := ArrayList(i32).new(alloc : .Some(_counting(addr_of(counts))));
+    mut(xs) := ArrayList(i32).new(alloc : .Some(unsafe(_counting(addr_of(counts)))));
     xs.push(i32(1));
     xs.push(i32(2));
     ys := xs.clone();
@@ -1728,9 +1731,9 @@ test("the mutators' length contracts hold at the edges: spare_capacity + assume_
   xs.push(i32(1));
   cap := xs.capacity();
   spare := xs.spare_capacity().unwrap();
-  assert(xs.ptr().unwrap().add(usize(1)) == spare, "the spare pointer is ptr() + len()");
-  spare.* = i32(7);
-  xs.assume_init(usize(1), spare);
+  assert(unsafe(xs.ptr().unwrap().add(usize(1))) == spare, "the spare pointer is ptr() + len()");
+  unsafe(spare.* = i32(7));
+  unsafe(xs.assume_init(usize(1), spare));
   assert(xs.len() == usize(2), "assume_init commits the written slot");
   assert(xs(usize(1)) == i32(7), "the committed slot holds what was written");
   assert(xs.capacity() == cap, "no reallocation");
@@ -1843,7 +1846,7 @@ test("extend_from_slice of a list field with itself is E0910; a copy appends", {
   comptime_expect_error({
     mut(o) := _AlCell(xs : ArrayList(String).with_capacity(usize(2)));
     o.xs.extend_from_slice(&o.xs.*)
-  }, "carries a `&` loan");
+  }, "another argument");
   // Full at two, so the first appended element reallocates the buffer.
   mut(o) := _AlCell(xs : ArrayList(String).with_capacity(usize(2)));
   o.xs.push(String.from("a-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"));
@@ -1858,7 +1861,7 @@ test("extend_from_slice of a list field with itself is E0910; a copy appends", {
 // `&mut list.*` is `deref_mut`. `list.m()` is the list's own member;
 // `list.*.m()` is the view's.
 _al_view_sum :: (fn(xs : &[i32]) -> i32)({
-  p := unsafe(__yo_slice_ptr(xs));
+  p := __yo_slice_ptr(xs);
   mut(t) := i32(0);
   mut(i) := usize(0);
   while(i < xs.len(), i = (i + usize(1)), {
@@ -1977,7 +1980,7 @@ test("a live view freezes the list", {
     list := ArrayList(i32).new();
     v := &list.*;
     moved := list;
-    _al_view_sum(v) + moved.*.len()
+    (_al_view_sum(v) == i32(0)) && moved.is_empty()
   }, "Cannot move `list`");
 });
 test("the view needs a writable list, is unsized, and is lent explicitly", {

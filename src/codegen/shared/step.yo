@@ -1,0 +1,87 @@
+//! The frame and the step of a suspended body as data, for both printers of
+//! lowered bodies: the names of the frame's fields and the numbers of its
+//! states (plans/backlog/LOWERED_IR.md §14.4 step 3). A field's index and
+//! offset are the shape's (`src/layout/shape.yo`), found by its name.
+//!
+//! No C text is made here. Imports `std/` and `src/yir/`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, LocalId, PlaceId } :: import("../../yir/body.yo");
+{ has_drop_glue } :: import("../../yir/place-type.yo");
+/// The field that holds the state: 0 before the first step, `k` suspended at
+/// the `suspend` with the number `k`, `STATE_FINISHED` after the end. The step
+/// of a task sets `STATE_RUNNING` while its body runs, since the task can be
+/// aborted by what the body calls: its frame holds nothing then, and the body
+/// drops what it owns.
+STATE_FIELD :: "__yo_fs";
+/// The field that holds the capture record.
+CAPTURE_FIELD :: "__capture";
+STATE_FINISHED :: i32(-1);
+STATE_RUNNING :: i32(-3);
+/// The field of a task's frame that holds the parameter: the `Io` that the
+/// task is started under.
+TASK_PARAM_FIELD :: "__yo_param_0";
+/// The field of a task's cell that holds its `Io`, where the frame's own ends
+/// at the first suspension.
+TASK_IO_FIELD :: "__yo_task_io";
+/// What a step answers: it is suspended, or it has ended.
+STEP_PENDING :: i32(0);
+STEP_READY :: i32(1);
+/// What the names of the two kinds of field below begin with.
+FRAME_LOCAL :: "__yo_l";
+FRAME_LENT :: "__yo_lent_";
+/// The field of the local `l` (`Frame.locals`).
+frame_local_field :: (fn(l : LocalId, ensures(name.starts_with(FRAME_LOCAL))) -> (name : String))(`${FRAME_LOCAL}${l}`);
+/// The field that holds the frame's own copy of what the capture `label`
+/// refers to, a `&T` parameter of the function that made the frame.
+frame_lent_field :: (fn(label : &String, ensures(name.starts_with(FRAME_LENT))) -> (name : String))(`${FRAME_LENT}${label}`);
+/// A place that a frame may hold, and the states in which it does, which rise.
+HeldPlace :: struct(place : PlaceId, states : ArrayList(usize));
+derive(HeldPlace, Clone);
+/// When the local of place `at` is dropped among the locals of `body`: the
+/// newest first, the capture record last.
+_rank :: (fn(body : &Body, at : PlaceId, requires((usize(at) < body.places.len()) && (usize(body.places(usize(at)).local) < body.locals.len())), ensures(rank <= body.locals.len())) -> (rank : usize))({
+  l := body.places(usize(at)).local;
+  if(match(body.signature.captures, .Some(c) => (c == l), .None => false), body.locals.len(), body.locals.len() - usize(1) - usize(l))
+});
+/// What the release of the frame of `body` drops, in order: the places that
+/// some state holds, each once, the newest local first and the captures last.
+/// A body that has returned holds nothing.
+held_places :: (fn(body : &Body, ensures(body.frame.is_some() || held.is_empty())) -> (held : ArrayList(HeldPlace)))({
+  mut(found) := ArrayList(HeldPlace).new();
+  match(
+    &body.frame,
+    .Some(frame) => {
+      for(frame.states.indices(), k => {
+        state := frame.states.index(k);
+        for(&state.holds, at => {
+          (mut(i) : usize) = usize(0);
+          while((i < found.len()) && (found.index(i).place != at.*), {
+            i = (i + usize(1));
+          });
+          if(i == found.len(), {
+            found.push(HeldPlace(place : at.*, states : ArrayList(usize).new()));
+          });
+          found.index_mut(i).states.push(k);
+        });
+      });
+    },
+    .None => ()
+  );
+  // A state's list is in order already: only locals of two states are sorted.
+  mut(held) := ArrayList(HeldPlace).new();
+  for(usize(0) .. (body.locals.len() + usize(1)), r => {
+    for(&found, row => {
+      if(_rank(body, row.place) == r, held.push(row.clone()));
+    });
+  });
+  held
+});
+/// Whether the frame of the task `body` drops the capture record: the literal
+/// has no capture list, so its body is lent the record (`Signature`). The
+/// frame drops it last, whatever its state, and after the body's end too.
+frame_drops_captures :: (fn(body : &Body, ensures(!drops || !body.signature.captures_owned)) -> (drops : bool))(
+  match(body.signature.captures, .Some(c) => (!body.signature.captures_owned && has_drop_glue(&body.locals(usize(c)).ty)), .None => false)
+);
+export(STATE_FIELD, CAPTURE_FIELD, FRAME_LOCAL, FRAME_LENT, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, STEP_PENDING, STEP_READY, TASK_IO_FIELD);
+export(frame_local_field, frame_lent_field, HeldPlace, held_places, frame_drops_captures);

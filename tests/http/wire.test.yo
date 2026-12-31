@@ -6,7 +6,6 @@
 //! bytes belonging to two messages, and a socket cannot be made to do that on
 //! demand. The scripted reader hands out at most `chunk` bytes per call and
 //! counts its calls, so "did this cost a read?" is directly observable.
-pragma(Pragma.AllowUnsafe); // pointer writes into the reader's buffer
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -15,7 +14,7 @@ pragma(Pragma.AllowUnsafe); // pointer writes into the reader's buffer
 { IoError } :: import("std/sys/errors");
 { println } :: import("std/fmt");
 wire :: import("std/http/wire.yo");
-{ parse_response } :: import("std/http/http.yo");
+{ parse_response, HttpError } :: import("std/http/http.yo");
 // A `Read` over a fixed byte script, handing out at most `chunk` bytes per
 // call. `reads` counts the calls, which is how a test asserts that a message
 // already sitting in the carry buffer cost NO read — on a real connection that
@@ -241,8 +240,8 @@ test("a 204 is framed at its headers at every chunk size, Content-Length notwith
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
   plain := io.await(wire.read_http_message_buffered(&r, usize(0), wire.MessageKind.Response, &carry, io)).expect("unexpected error");
   assert(
-    match(plain, .Ok(x) => (x.len() == String.from(_RHEAD).len()), .Err(_) => false),
-    "read as a plain response it stops at EOF, having waited for a body that never came"
+    _is_incomplete(&plain, usize(0), usize(42)),
+    "read as a plain response it waits for a body, and the end of the stream cuts that short"
   );
 });
 test("a body-less response leaves the next message in the carry, and reading it costs no read", {
@@ -399,4 +398,52 @@ test("the framer hands on a close-delimited response at the close, and a chunked
       assert(match(message, .Ok(_) => false, .Err(e) => match(e, .MalformedChunkedBody(_) => true, _ => false)), "a close before the zero chunk is MalformedChunkedBody");
     }
   );
+});
+// What a framer that was given `text` answers to the peer's close.
+_at_close :: (fn(kind : wire.MessageKind, text : &String) -> Result(String, HttpError))({
+  mut(f) := wire.message_framer(kind, usize(0));
+  bytes := text.to_bytes();
+  match(
+    f.resume(&bytes),
+    .Complete(framed) => {
+      { message } := framed;
+      return(message);
+    },
+    .Yielded(_) => ()
+  );
+  nothing := ArrayList(u8).new();
+  match(
+    f.resume(&nothing),
+    .Complete(framed) => {
+      { message } := framed;
+      message
+    },
+    .Yielded(_) => .Err(HttpError.Other(`it asks for more after the close`))
+  )
+});
+_is_incomplete :: (fn(got : &Result(String, HttpError), received : usize, announced : usize) -> bool)(
+  match(got, .Err(.IncompleteBody(r, a)) => ((r.* == received) && (a.* == announced)), _ => false)
+);
+// RFC 9112 §8: a message that the close cuts short is incomplete, and is never handed on as a whole one
+// (issues/fixed/2026-12-28-an-http-body-shorter-than-its-content-length-is-a-success.md).
+test("a message cut short by the close is an error, for a response and for a request", {
+  short := String.from("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789");
+  assert(_is_incomplete(&_at_close(.Response, &short), usize(10), usize(100)), "10 of 100 bytes of a response");
+  none := String.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+  assert(_is_incomplete(&_at_close(.Response, &none), usize(0), usize(5)), "no byte of a response's body");
+  request := String.from("POST /x HTTP/1.1\r\nContent-Length: 6\r\n\r\nhello");
+  assert(_is_incomplete(&_at_close(.Request, &request), usize(5), usize(6)), "5 of 6 bytes of a request");
+  headers := String.from("DELETE /all HTTP/1.1\r\nX-Dry-");
+  assert(match(_at_close(.Request, &headers), .Err(.ConnectionFailed(_)) => true, _ => false), "a header section that did not end");
+  text := HttpError.IncompleteBody(received : usize(10), announced : usize(100)).to_string();
+  assert(text.contains("10 of 100"), `both numbers: ${text}`);
+});
+test("a close after a whole message, or before any, is no error", {
+  whole := String.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+  assert(match(_at_close(.Response, &whole), .Ok(m) => (m == whole), .Err(_) => false), "the whole body");
+  head := String.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+  assert(match(_at_close(.HeadResponse, &head), .Ok(m) => (m == head), .Err(_) => false), "the answer to a HEAD has no body");
+  not_modified := String.from("HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n");
+  assert(match(_at_close(.Response, &not_modified), .Ok(m) => (m == not_modified), .Err(_) => false), "nor has a 304");
+  assert(match(_at_close(.Response, &String.new()), .Ok(m) => m.is_empty(), .Err(_) => false), "a connection that ends between messages");
 });

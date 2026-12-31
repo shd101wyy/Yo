@@ -1,0 +1,643 @@
+//! The recorded lowerings (plans/backlog/LOAN_FACTS_PASS.md §4.2): a node the
+//! evaluator recorded another node for (`expr_info_set_lowered_to`,
+//! `record_lowering`) is lowered as the node it became, never as written.
+//! And a contract clause that runs, which has a record of its own
+//! (`note_clause_check`) and is lowered as one `check` statement.
+//!
+//! **Every place that records a lowering has a row here.**
+//! `scripts/check-yir-records.sh` fails on one that has none, on a row whose
+//! place is gone, and on a kind with no row. A place is a function that calls
+//! one of the two setters, or one that calls a function whose row says
+//! `(wrapper)`. The last word is a variant of `RecordKind`, or the family
+//! file that reads the record from the node's `ExprInfo`, because the node
+//! itself is never lowered.
+//!
+//! ```text
+//! src/evaluator/builtins/try.yo _expand_to (wrapper)
+//! src/evaluator/builtins/try.yo evaluate_try Try
+//! src/evaluator/builtins/try.yo evaluate_try_match Try
+//! src/evaluator/builtins/panic.yo evaluate_source_location SourceLocation
+//! src/evaluator/builtins/derive.yo evaluate_shape_form ShapeForm
+//! src/evaluator/builtins/contracts.yo evaluate_clause_scope ClauseScope
+//! src/evaluator/builtins/ptr-fns.yo evaluate_address_call ResultCall
+//! src/evaluator/utils/closure.yo _expand_clone_to (wrapper)
+//! src/evaluator/utils/closure.yo structural_clone_expansion Clone
+//! src/evaluator/calls/function.yo _try_structural_copy_clone CopyClone
+//! src/evaluator/calls/numeric-type.yo try_to_convert_to_numeric_type Cast
+//! src/evaluator/calls/pointer-type.yo try_to_convert_to_pointer_type Cast
+//! src/evaluator/exprs/assignment.yo evaluate_assignment DerefWrite
+//! src/evaluator/exprs/assignment.yo lower_unreached_contract_exit UnreachedExit
+//! src/evaluator/exprs/initialization-assignment.yo evaluate_reference_repoint_by_move Repoint
+//! src/evaluator/exprs/initialization-assignment.yo evaluate_reference_assign ReferenceAssign
+//! src/evaluator/exprs/initialization-assignment.yo evaluate_annotated_reference_binding AnnotatedBinding
+//! src/evaluator/exprs/initialization-assignment.yo _evaluate_inout_local_binding (bindings.yo)
+//! src/evaluator/exprs/initialization-assignment.yo evaluate_local_borrow_repoint (bindings.yo)
+//! src/evaluator/exprs/match.yo _evaluate_match_impl (match.yo)
+//! src/evaluator/exprs/while.yo evaluate_loop_check ClauseScope
+//! ```
+//!
+//! **Where the statements came from** (LOWERED_IR §5.5). A statement of an
+//! expansion lowers a node nobody wrote: it names the node as written beside
+//! it, and the expansion's reason where it has one (`[try]`,
+//! `[clone-expansion]`, `[contract]`). A statement of an operand the program
+//! wrote is the operand's, and is left as it is.
+{ FuncId } :: import("../../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{
+  AstExpr,
+  ExprId,
+  ast_expr_id,
+  ast_expr_is_atom,
+  ast_expr_is_atom_of,
+  ast_expr_is_fn_call_of,
+  ast_expr_is_local_borrow_mode_call,
+  ast_expr_token,
+  projection_call_tail_mode,
+  BF_DOT,
+  BF_GHOST,
+  BF_PANIC,
+  BF_SOURCE_LOCATION,
+  BF_TRY,
+  BF_TRY_MATCH,
+  BF_YO_AS,
+  BF_YO_CLAUSE_SCOPE,
+  is_loop_check,
+  BK_ASSIGN,
+  BK_BEGIN,
+  BK_COLON,
+  BK_COND,
+  BK_INIT_ASSIGN
+} :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
+{ is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
+{ TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ is_function_type, is_source_location_type, is_unsized_str_type } :: import("../../types/guards.yo");
+{ BodyKind, CheckFail, CheckKind, ClauseId, Label, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt, StmtId } :: import("../../yir/body.yo");
+{ operand_type, step_base } :: import("../../yir/place-type.yo");
+{ ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
+{ get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
+{ lower_const } :: import("./places.yo");
+{ reference_to } :: import("./builtins.yo");
+{ branch_bool, drops_before_exit_check, lower_scoped } :: import("./drops.yo");
+/// What a recorded lowering is, by the node as written and the node it
+/// became.
+RecordKind :: enum(
+  /// `try(e)` is `{ s := e; __yo_try_match(s) }`, and `__yo_try_match(s)` is
+  /// the `match` whose failure arm returns.
+  Try,
+  /// `source_location()` is the constructor call with the site's numbers.
+  SourceLocation,
+  /// `Type.fold_fields(...)` and its siblings: the code for the type's shape.
+  ShapeForm,
+  /// `__yo_clause_scope(id, e)` is `e` as a block of its own, evaluated in
+  /// the scope the clause was declared in. `__yo_loop_check(p)` is the guard
+  /// of `p` as a block of its own, or `{ () }` when `p` cannot run.
+  ClauseScope,
+  /// A reference result written as a call that calls no projection: the call.
+  ResultCall,
+  /// `recv.clone()` of an anonymous record, or of a receiver that is no
+  /// place: the record literal, field by field, or a block that binds the
+  /// receiver first.
+  Clone,
+  /// `recv.clone()` of a `Copy` value or of a `&str`: the receiver, read as
+  /// a new value.
+  CopyClone,
+  /// `i32(x)`, `(*T)(p)`: the `__yo_as` node.
+  Cast,
+  /// `r.* = v` on a reference binding `r`: the assignment `r = v`, which
+  /// writes the referent.
+  DerefWrite,
+  /// A contracted exit's binding whose value never arrives: the value alone.
+  UnreachedExit,
+  /// `a = m` with `m` a reference: the re-point `__yo_mut(a) = m`.
+  Repoint,
+  /// `r = e` with `e` a reference expression: the two statements
+  /// `t := e; r = t`, evaluated in the scope the `=` stands in.
+  ReferenceAssign,
+  /// `(r : &T) = e` with `e` a reference expression: `r := e`.
+  AnnotatedBinding
+);
+derive(RecordKind, Copy, Clone, Eq(RecordKind));
+/// The arguments of a call; none for an atom.
+_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (args : ArrayList(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
+);
+/// The object and the member's name of `object.member(…)`.
+_Method :: struct(object : AstExpr, member : String);
+_method_of :: (fn(node : &AstExpr, ensures(m.is_none() || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (m : Option(_Method)))(
+  match(
+    node,
+    Rc(.FnCall(_, func, _, _, _)) => cond(
+      ast_expr_is_fn_call_of(func, BF_DOT, Option(usize).Some(usize(2))) => {
+        parts := _args_of(func);
+        .Some(_Method(object : Rc.clone(parts(usize(0))), member : ast_expr_token(&parts(usize(1))).*.value.*.clone()))
+      },
+      true => .None
+    ),
+    Rc(.Atom(..)) => .None
+  )
+);
+/// Whether `binding` binds a contracted exit's value
+/// (`is_contract_exit_name`): `(ret : T) = v` or `ret := v`.
+_binds_contract_exit :: (fn(binding : &AstExpr, ensures(!binds || match(binding, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (binds : bool))({
+  args := _args_of(binding);
+  left := match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(false));
+  name := cond(
+    ast_expr_is_fn_call_of(&left, BK_COLON, Option(usize).Some(usize(2))) => Rc.clone(_args_of(&left)(usize(0))),
+    true => Rc.clone(left)
+  );
+  match(&name, Rc(.Atom(_, tok)) => is_contract_exit_name(tok), Rc(.FnCall(..)) => false)
+});
+/// The kind of the assignment `written`, recorded as `became`.
+_assignment_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(match(kind, .Some(k) => ((k != RecordKind.Try) && (k != RecordKind.Cast)), .None => true))) -> (kind : Option(RecordKind)))({
+  two := Option(usize).Some(usize(2));
+  left := match(_args_of(became).get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(became.*));
+  is_typed := match(_args_of(written).get(usize(0)).cloned(), .Some(l) => ast_expr_is_fn_call_of(&l, BK_COLON, two), .None => false);
+  cond(
+    (is_typed && ast_expr_is_fn_call_of(became, BK_INIT_ASSIGN, two)) => .Some(RecordKind.AnnotatedBinding),
+    _binds_contract_exit(written) => .Some(RecordKind.UnreachedExit),
+    (ast_expr_is_fn_call_of(became, BK_ASSIGN, two) && ast_expr_is_local_borrow_mode_call(&left, Option(usize).Some(usize(1)))) => .Some(RecordKind.Repoint),
+    ast_expr_is_fn_call_of(became, BK_ASSIGN, two) => .Some(RecordKind.DerefWrite),
+    ast_expr_is_fn_call_of(became, BK_BEGIN, two) => .Some(RecordKind.ReferenceAssign),
+    true => .None
+  )
+});
+/// The kind of the lowering recorded for `written`, which became `became`.
+/// `.None` for a pair that no recorder of the module's table makes.
+_record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none() || match(written, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (kind : Option(RecordKind)))({
+  one := Option(usize).Some(usize(1));
+  two := Option(usize).Some(usize(2));
+  cond(
+    match(written, Rc(.Atom(..)) => true, Rc(.FnCall(..)) => false) => .None,
+    (ast_expr_is_fn_call_of(written, BF_TRY, one) || ast_expr_is_fn_call_of(written, BF_TRY_MATCH, one)) => .Some(RecordKind.Try),
+    ast_expr_is_fn_call_of(written, BF_SOURCE_LOCATION, Option(usize).Some(usize(0))) => .Some(RecordKind.SourceLocation),
+    (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
+    projection_call_tail_mode(written).is_some() => .Some(RecordKind.ResultCall),
+    (ast_expr_is_fn_call_of(written, BK_ASSIGN, two) || ast_expr_is_fn_call_of(written, BK_INIT_ASSIGN, two)) => _assignment_kind(written, became),
+    ast_expr_is_fn_call_of(became, BF_YO_AS, two) => .Some(RecordKind.Cast),
+    true => match(
+      _method_of(written),
+      .Some(method) => cond(
+        ast_expr_is_atom_of(&method.object, "Type") => .Some(RecordKind.ShapeForm),
+        (method.member != "clone") => .None,
+        (ast_expr_id(&method.object) == ast_expr_id(became)) => .Some(RecordKind.CopyClone),
+        true => .Some(RecordKind.Clone)
+      ),
+      .None => .None
+    )
+  )
+});
+/// The reason of the statements the expansion made, where it has one.
+_reason_of :: (fn(kind : RecordKind, ensures((kind != RecordKind.Cast) || reason.is_none())) -> (reason : Option(Reason)))(
+  match(
+    kind,
+    .Try => .Some(Reason.Try),
+    .Clone => .Some(Reason.CloneExpansion),
+    .ClauseScope => .Some(Reason.Contract),
+    .SourceLocation => .None,
+    .ShapeForm => .None,
+    .ResultCall => .None,
+    .CopyClone => .None,
+    .Cast => .None,
+    .DerefWrite => .None,
+    .UnreachedExit => .None,
+    .Repoint => .None,
+    .ReferenceAssign => .None,
+    .AnnotatedBinding => .None
+  )
+);
+/// Add the id of `node` and of every node below it to `ids`.
+_ids_below :: (fn(node : &AstExpr, ids : &mut HashSet(ExprId), ensures(ids.len() >= old(ids.len()))) -> unit)({
+  _new := ids.insert(ast_expr_id(node));
+  match(
+    node,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      recur(func, ids);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        recur(&args(i), ids);
+      });
+    },
+    Rc(.Atom(..)) => ()
+  );
+});
+/// Give the statements from `from` on that lower a node of the expansion of
+/// `written` their provenance: the node as written, and the kind's reason. A
+/// statement of a node below `written` is the program's own, one with a
+/// `written` belongs to an expansion inside this one, and one with no node
+/// names its reason already.
+///
+/// A clone's expansion holds copies of the receiver, which have the
+/// receiver's tokens and ids of their own, and the nodes of its template
+/// have an `auto-generated://` token. So there the token tells the
+/// receiver's statements from the template's, and a template's statement
+/// takes the token of the call.
+_mark_expansion :: (
+  fn(lx : &mut Lower, written : &AstExpr, from : usize, kind : RecordKind, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> unit
+)({
+  if(from == lx.b.body.provenance.len(), {
+    return(());
+  });
+  reason := _reason_of(kind);
+  id := ast_expr_id(written);
+  tok := ast_expr_token(written);
+  mut(source) := HashSet(ExprId).new();
+  args := _args_of(written);
+  (mut(a) : usize) = usize(0);
+  while(a < args.len(), a = (a + usize(1)), {
+    _ids_below(&args(a), &mut source);
+  });
+  (mut(s) : usize) = from;
+  while(s < lx.b.body.provenance.len(), s = (s + usize(1)), {
+    p := lx.b.body.provenance(s).clone();
+    generated := p.token.*.module_path.*.starts_with("auto-generated://");
+    made_here := match(p.node, .Some(n) => (p.written.is_none() && !source.contains(&n) && ((kind != RecordKind.Clone) || generated)), .None => false);
+    if(made_here, {
+      lx.b.body.provenance(s) = Provenance(
+        node : p.node,
+        written : .Some(id),
+        token : if(generated, Rc.clone(tok), Rc.clone(p.token)),
+        reason : match(p.reason, .Some(given) => Option(Reason).Some(given), .None => reason)
+      );
+    });
+  });
+});
+/// `recv.clone()` of a `Copy` value: the receiver read as an operand, which
+/// is a value of its own wherever it goes (`&x.clone()` lends a temporary,
+/// not `x`). A `&str` receiver may be typed as the `str` it points at, and
+/// the clone is then the reference it is seen through.
+_lower_copy_clone :: (
+  fn(lx : &mut Lower, written : &AstExpr, recv : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  clone_ty := try(lx.type_of(written));
+  recv_ty := try(lx.type_of(recv));
+  if(!t_slot_is_borrow(&clone_ty) || t_slot_is_borrow(&recv_ty), {
+    operand := try(lower_value(lx, recv));
+    return(.Ok(if(lx.reachable, Lowered.Value(operand : operand), Lowered.Never)));
+  });
+  place := try(lower_place(lx, recv));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  match(
+    lx.reference_of(place),
+    .Some(view) => .Ok(Lowered.Value(operand : Operand.Copy(place : view))),
+    .None => .Err(lx.fault("clone-view", `the receiver of a \`&str\` clone is not read through a reference`, written))
+  )
+});
+/// The family's entry: `written` has a recorded lowering
+/// (`expr_info_lowered_to`, else `lookup_lowering`) and `became` is the node
+/// the evaluator evaluated in its place. `__yo_drop` never comes here. A
+/// pair `_record_kind` does not know is the fault `record-kind`.
+lower_recorded :: (
+  fn(
+    lx : &mut Lower,
+    written : &AstExpr,
+    became : &AstExpr,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  kind := match(
+    _record_kind(written, became),
+    .Some(k) => k,
+    .None => return(.Err(lx.fault("record-kind", `src/evaluator/yir-build/lowered.yo has no kind for the lowering recorded here`, written)))
+  );
+  from := lx.b.body.stmts.len();
+  got := match(
+    kind,
+    .CopyClone => try(_lower_copy_clone(lx, written, became)),
+    .ReferenceAssign => {
+      // The evaluator evaluated the two in this scope: no block opens, and
+      // `e`'s temporaries are the enclosing statement's.
+      stmts := _args_of(became);
+      try(lower_effect(lx, &stmts(usize(0))));
+      try(lower_effect(lx, &stmts(usize(1))));
+      if(lx.reachable, lx.deliver_unit(written, want), Lowered.Never)
+    },
+    .AnnotatedBinding => {
+      lx.annotation = _args_of(&_args_of(written)(usize(0))).get(usize(1)).cloned();
+      bound := try(lower(lx, became, want));
+      lx.annotation = Option(AstExpr).None;
+      bound
+    },
+    _ => try(lower(lx, became, want))
+  );
+  _mark_expansion(lx, written, from, kind);
+  // The value stays in the local of `became`. The evaluator can have minted a
+  // temporary for `written` as well and scheduled that one's drop
+  // (`match(&try(e), …)`): both name this local.
+  match(
+    got,
+    .At(place) => {
+      at := lx.b.body.places(usize(place)).clone();
+      if((at.step_count == u32(0)) && (lx.b.body.locals(usize(at.local)).kind == LocalKind.Temp), {
+        lx._bind_minted(written, at.local);
+      });
+    },
+    _ => ()
+  );
+  .Ok(got)
+});
+// ---------------------------------------------------------------------------
+// The clauses the signature writes
+// ---------------------------------------------------------------------------
+/// Give the body the clauses its function's signature writes, in written
+/// order (`Signature.clauses`), and say when the function is `assumed()`. A
+/// signature has one order, `requires`, `ensures`, `decreases`; another is
+/// an error. They are read by the definition's id (`_signature_id`), so an
+/// instance has its definition's clauses, and a literal that takes its
+/// contract from a trait's member has the member's. A body that is no
+/// function's has none, and a function's without an id does not say that its
+/// rows are complete.
+///
+/// `runs` is the splice's own answer (`requires_enforced_flags`,
+/// `ensures_spliced_flags`). A clause about the steps of a generator or a
+/// coroutine does not run in this body: its checks are in the literal's.
+declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  id := match(
+    _signature_id(lx),
+    .Some(registered) => registered,
+    .None => {
+      if(lx.spec.kind == BodyKind.Function, lx.lose_clause());
+      return(());
+    }
+  );
+  if(has_func_assumed_body(&id), {
+    lx.b.assume();
+  });
+  pre := get_func_requires_exprs(&id);
+  pre_runs := requires_enforced_flags(&pre, lx.spec.erased, &lx.infos);
+  for(pre.indices(), i => {
+    _c := lx.b.add_clause(.Requires, ast_expr_id(&pre(i)), &ast_expr_token(&pre(i)), pre_runs(i));
+  });
+  post := get_func_ensures_exprs(&id);
+  post_runs := ensures_spliced_flags(&post, lx.spec.erased, &lx.infos);
+  for(post.indices(), i => {
+    _c := lx.b.add_clause(.Ensures, ast_expr_id(&post(i)), &ast_expr_token(&post(i)), post_runs(i));
+  });
+  match(
+    get_func_decreases_expr(&id),
+    .Some(measure) => {
+      _c := lx.b.add_clause(.Decreases, ast_expr_id(&measure), &ast_expr_token(&measure), false);
+    },
+    .None => ()
+  );
+});
+/// The id under which the signature of the body's function is registered
+/// (`BodySpec.signature_fn`, else its own function value's). In an instance
+/// it is the definition's. `.None` for a body that is no function's.
+_signature_id :: (fn(lx : &Lower, ensures(lx.spec.signature_fn.is_none() || id.is_some())) -> (id : Option(FuncId)))(
+  match(
+    &lx.spec.signature_fn,
+    .Some(registered) => .Some(registered.clone()),
+    .None => match(&lx.spec.func_value, .Some(Rc(.FuncVal(data, _))) => .Some(data.*.*.func_id.clone()), _ => .None)
+  )
+);
+/// Whether a value of type `ty` carries a refinement's promise: `ty` is a
+/// `refine(T, p)`, refers to one, or has one among its elements, its type
+/// arguments or its fields. What a raw pointer points at is not asked.
+_is_refined :: (fn(ty : &TypeValue, ensures(!refined || !is_function_type(ty))) -> (refined : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty.*));
+  mut(seen) := HashSet(String).new();
+  while(work.len() > usize(0), {
+    next := work.remove(work.len() - usize(1));
+    parts := origin_parts(&next);
+    for(parts.*.items.indices(), i => work.push(Rc.clone(parts.*.items(i))));
+    match(
+      &next,
+      Rc(.RefineT(_, predicate)) => if(predicate.len() > usize(0), {
+        return(true);
+      }),
+      Rc(.Reference(pointee, _, _)) => work.push(Rc.clone(pointee.*)),
+      Rc(.ValueSlot(held)) => work.push(Rc.clone(held.*)),
+      Rc(.Struct({ id : id, field_types : fields })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(fields.*.*.items.indices(), i => work.push(Rc.clone(fields.*.*.items(i))));
+      }),
+      Rc(.EnumT({ id : id, variant_fields : variants })) => if(id.is_empty() || seen.insert(id.clone()), {
+        for(variants.*.*.items.indices(), v => {
+          for(variants.*.*.items(v).*.items.indices(), i => work.push(Rc.clone(variants.*.*.items(v).*.items(i))));
+        });
+      }),
+      _ => ()
+    );
+  });
+  false
+});
+/// Give the body the promise of its parameter `param`, the `i`-th label of
+/// the function type, whose slot there is `slot`: a row when the slot is
+/// refined (`_is_refined`). The local's own type has no refinement left. Its
+/// caller owes the promise and the body uses it. Called in the order of the
+/// parameters and before `declare_clauses`, which is the written order.
+declare_promise :: (
+  fn(
+    lx : &mut Lower,
+    param : LocalId,
+    i : usize,
+    slot : &TypeValue,
+    requires((usize(param) < lx.b.body.locals.len()) && (lx.b.body.locals(usize(param)).kind == LocalKind.Param)),
+    ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))
+  ) -> unit
+)({
+  if(!_is_refined(slot), {
+    return(());
+  });
+  declared := match(_signature_id(lx), .Some(id) => get_func_param_type_exprs(&id).get(i).cloned(), .None => .None);
+  node := match(&declared, .Some(.Some(e)) => ast_expr_id(e), _ => ast_expr_id(&lx.spec.root));
+  at := Rc.clone(lx.b.body.locals(usize(param)).decl);
+  _c := lx.b.add_refinement(param, node, &at);
+});
+/// Give the body the fact of the lemma that the specification statement
+/// `node` cites: `ghost(lem(…))`, or `ghost(k := lem(…))`, which names the
+/// lemma's ghost value. The evaluator allows a lemma's call in no other
+/// place of a body. Any other specification leaves no row.
+note_citation :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
+  if(!ast_expr_is_fn_call_of(node, BF_GHOST, Option(usize).Some(usize(1))), {
+    return(());
+  });
+  steps := _args_of(node);
+  bound := if(ast_expr_is_fn_call_of(&steps(usize(0)), BK_INIT_ASSIGN, Option(usize).Some(usize(2))), _args_of(&steps(usize(0))), steps);
+  cited := Rc.clone(bound(bound.len() - usize(1)));
+  callee := match(&cited, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(..)) => return(()));
+  is_lemma := match(callee, .Some(info) => match(info.value(), .Some(Rc(.FuncVal(data, _))) => is_lemma_fn(&data.*.func_id), _ => false), .None => false);
+  if(is_lemma, {
+    _c := lx.b.add_clause(.Lemma, ast_expr_id(&cited), &ast_expr_token(&cited), false);
+  });
+});
+/// The clause of the body's signature whose predicate is the node `clause`,
+/// if the signature has it: a check in a generator's body is of a clause of
+/// the function around it. A loop's clause stands twice in the tree, in the
+/// head and in its check: one node in a body as written and two in an
+/// instance's copy, so there the position `at` finds it.
+_clause_id :: (
+  fn(lx : &Lower, clause : ExprId, at : &Token, ensures(match(id, .Some(c) => ((lx.b.body.signature.clauses(usize(c)).node == clause) || lx.b.body.signature.clauses(usize(c)).region.is_some()), .None => true))) -> (id : Option(ClauseId))
+)({
+  (mut(copied) : Option(ClauseId)) = .None;
+  for(lx.b.body.signature.clauses.indices(), i => {
+    row := lx.b.body.signature.clauses.index(i);
+    if(row.node == clause, {
+      return(.Some(u32(i)));
+    });
+    if(row.region.is_some() && (row.at.*.character == at.*.*.character) && (row.at.*.module_path == at.*.*.module_path), {
+      copied = .Some(u32(i));
+    });
+  });
+  copied
+});
+// ---------------------------------------------------------------------------
+// A clause that runs
+// ---------------------------------------------------------------------------
+/// Whether `node` is the guard a contract clause's run-time check was
+/// spliced as (`note_clause_check`). Asked by the dispatch before `cond` is
+/// routed by its head.
+is_clause_check :: (fn(node : &AstExpr, ensures(!is_check || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (is_check : bool))(
+  ast_expr_is_fn_call_of(node, BK_COND, Option(usize).Some(usize(2))) && lookup_clause_check(node).is_some()
+);
+/// The kind of a check by what its panic says. A clause about a step of a
+/// generator or a coroutine is a precondition of the resume (`accepts`) or a
+/// postcondition of the body (`yields`, `completes`).
+_check_kind :: (fn(label : &String, ensures(kind.is_none() || (label.len() > usize(0)))) -> (kind : Option(CheckKind)))(
+  cond(
+    ((label.* == "requires failed") || (label.* == "accepts failed")) => .Some(CheckKind.Requires),
+    ((label.* == "ensures failed") || (label.* == "yields failed") || (label.* == "completes failed")) => .Some(CheckKind.Ensures),
+    (label.* == "invariant failed") => .Some(CheckKind.Invariant),
+    true => .None
+  )
+);
+/// The arguments of the panic of the check `guard`: the first statement of its
+/// second arm.
+_panic_says :: (fn(lx : &Lower, guard : &AstExpr, ensures(match(&r, .Ok(says) => !says.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+  arm := match(_args_of(guard).get(usize(1)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("clause-check", `the guard has no second arm`, guard))));
+  body := match(_args_of(&arm).get(usize(1)).cloned(), .Some(b) => b, .None => return(.Err(lx.fault("clause-check", `the guard's second arm has no body`, guard))));
+  panics := match(_args_of(&body).get(usize(0)).cloned(), .Some(p) => p, .None => return(.Err(lx.fault("clause-check", `the guard's second arm has no panic`, guard))));
+  says := _args_of(&panics);
+  if(!ast_expr_is_fn_call_of(&panics, BF_PANIC, Option(usize).None) || says.is_empty(), {
+    return(.Err(lx.fault("clause-check", `the guard's second arm does not start with a panic`, guard)));
+  });
+  .Ok(says)
+});
+/// What the check `guard` does when its clause is false: the arguments of
+/// its panic, which is the first statement of its second arm. The message is
+/// a constant. The location, for a guard that names the call's site, is a
+/// read of the parameter that holds it, and the detail is what a `requires`
+/// says itself (`_build_staged_assert_call`). `from` is where the clause's own
+/// statements start.
+_check_fail :: (
+  fn(lx : &mut Lower, guard : &AstExpr, clause : ExprId, from : Option(StmtId), requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(fail) => (fail.clause == clause), .Err(_) => true))) -> (r : Result(CheckFail, Stop))
+)({
+  says := try(_panic_says(lx, guard));
+  message := match(
+    try(lower_const(lx, &says(usize(0)))),
+    .Value(operand) => match(operand, .Const(id) => id, _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))),
+    _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
+  );
+  (mut(location) : Option(Operand)) = .None;
+  (mut(detail) : Option(Operand)) = .None;
+  for(usize(1) .. says.len(), i => {
+    said := try(lower_value(lx, &says(i)));
+    held := operand_type(&lx.b.body, said).ok();
+    if(match(&held, .Some(ty) => is_source_location_type(&step_base(ty)), .None => false), {
+      location = .Some(said);
+      continue;
+    });
+    // `name.as_str()` in no slot is the place behind the reference it returns.
+    detail = .Some(
+      match(
+        said,
+        .Copy(place) => if(match(&held, .Some(ty) => is_unsized_str_type(&step_base(ty)), .None => false), try(reference_to(lx, &says(i), place)), said),
+        _ => said
+      )
+    );
+  });
+  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause, &ast_expr_token(guard)), detail : detail, from : from))
+});
+/// Forget the variables declared from the local `first` on. An `ensures` is
+/// checked at each exit, from copies whose tokens are one: a pattern in it
+/// (`match(&r, .Ok(v) => …)`) declares its variable at every one of them. A
+/// module-level binding a copy named first keeps its local.
+_forget_since :: (fn(lx : &mut Lower, first : usize, ensures(lx.vars.len() <= old(lx.vars.len()))) -> unit)({
+  mut(stays) := ArrayList(bool).with_capacity(lx.b.body.locals.len());
+  (mut(k) : usize) = usize(0);
+  while(k < lx.b.body.locals.len(), k = (k + usize(1)), {
+    kind := lx.b.body.locals(k).kind;
+    stays.push((k < first) || (kind == LocalKind.Global) || (kind == LocalKind.GlobalMut));
+  });
+  lx.vars.keep(&stays);
+});
+/// A run-time clause, `cond({ P } => (), true => panic)`: `P` in a block of
+/// its own, whose temporaries die there, then the `check` with its clause and
+/// what its panic says. A clause the instance decided to be true leaves
+/// nothing.
+lower_clause_check :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  check := match(lookup_clause_check(node), .Some(c) => c, .None => return(.Err(lx.fault("clause-check", `the guard has no recorded clause`, node))));
+  kind := match(_check_kind(&check.label), .Some(k) => k, .None => return(.Err(lx.fault("clause-check", `a clause check says \`${check.label}\`, which is no kind of check`, node))));
+  arm := match(_args_of(node).get(usize(0)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("clause-check", `the guard has no arm`, node))));
+  tested := match(_args_of(&arm).get(usize(0)).cloned(), .Some(t) => t, .None => return(.Err(lx.fault("clause-check", `the guard's arm has no test`, node))));
+  decided := match(lx.info_opt(&tested), .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false), .None => false);
+  if(decided, {
+    return(.Ok(lx.deliver_unit(node, want)));
+  });
+  if(is_exit_check_label(&check.label), {
+    try(drops_before_exit_check(lx));
+  });
+  from := lx.b.body.stmts.len();
+  first := lx.b.body.locals.len();
+  operand := match(
+    try(lower_scoped(lx, &tested, RegionKind.Block, Want.Value)),
+    .Never => return(.Ok(Lowered.Never)),
+    .At(place) => Operand.Copy(place : place),
+    .Value(value) => value,
+    .Done => return(.Err(lx.fault("clause-check", `the clause left no value`, node)))
+  );
+  _forget_since(lx, first);
+  // A message that takes statements of its own is computed when the clause is
+  // false and only then: in an arm of its own, whose check fails. A literal or
+  // a name takes none, whatever the evaluator recorded of it.
+  says := try(_panic_says(lx, node));
+  (mut(is_computed) : bool) = false;
+  for(&says, said => {
+    // An inherited clause says it in the scope it was declared in.
+    text := if(ast_expr_is_fn_call_of(said, BF_YO_CLAUSE_SCOPE, Option(usize).Some(usize(2))), _args_of(said)(usize(1)).clone(), Rc.clone(said));
+    if(!ast_expr_is_atom(&text) && !lowers_to_no_statement(lx, &text), {
+      is_computed = true;
+    });
+  });
+  after := if(is_computed, {
+    holds := lx.forward_target();
+    fails := lx.forward_target();
+    branch_bool(lx, node, operand, holds, fails);
+    lx.patch(fails);
+    _arm := lx.open_region(RegionKind.Arm, node);
+    Option(Label).Some(holds)
+  }, Option(Label).None);
+  fail := try(_check_fail(lx, node, check.clause, if(is_computed, Option(StmtId).None, Option(StmtId).Some(u32(from)))));
+  (mut(s) : usize) = from;
+  while(s < lx.b.body.provenance.len(), s = (s + usize(1)), {
+    p := lx.b.body.provenance(s).clone();
+    if(p.reason.is_none(), {
+      lx.b.body.provenance(s) = Provenance(node : p.node, written : p.written, token : Rc.clone(p.token), reason : .Some(Reason.Contract));
+    });
+  });
+  _s := lx.emit(
+    Stmt.Check(kind : kind, operand : operand, fail : Box.new(fail)),
+    Provenance(node : .Some(ast_expr_id(node)), written : .Some(check.clause), token : ast_expr_token(node), reason : .Some(Reason.Contract))
+  );
+  match(
+    after,
+    .Some(holds) => {
+      _d := lx.diverge(Provenance(node : .Some(ast_expr_id(node)), written : .Some(check.clause), token : ast_expr_token(node), reason : .Some(Reason.Contract)));
+      _c := lx.close_region();
+      lx.patch(holds);
+    },
+    .None => ()
+  );
+  .Ok(lx.deliver_unit(node, want))
+});
+export(lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check);

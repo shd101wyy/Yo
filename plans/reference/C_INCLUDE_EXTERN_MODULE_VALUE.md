@@ -173,8 +173,7 @@ ordered form never was.
 
 ## 4. What does NOT change
 
-- The privilege gate (`pragma(Pragma.AllowUnsafe)`) and the `unsafe(...)`
-  call-site wrap.
+- The `unsafe(...)` call-site wrap.
 - `std/`, `src/`, `tests/` sources — they keep the bare form (§2) and are
   seed-compatible. Value-position forms may be used in `tests/` immediately
   (tests run under the tree-built compiler) and in `std/`/`src/` only after

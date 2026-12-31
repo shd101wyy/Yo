@@ -1,0 +1,21 @@
+//! Tasks that wait for the loop: their frames are embedded in the tasks of the
+//! other modules.
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+/// A wrapper with one wait.
+pause :: (fn(value : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ value }(io : Io) => {
+    io.await(yield_now(io));
+    value
+  })
+);
+/// Two waits, with an owned text held over both.
+measure :: (fn(text : String, io : Io) -> Impl(Future(i32)))(
+  io.async({ text }(io : Io) => {
+    held := `${text}!`;
+    first := io.await(pause(i32(held.len()), io));
+    second := io.await(pause(i32(1), io));
+    first + second + i32(held.len())
+  })
+);
+export(pause, measure);

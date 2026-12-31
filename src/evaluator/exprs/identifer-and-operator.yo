@@ -9,6 +9,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_token, ast_expr_id } :: import("../../expr.yo");
 {
+  is_open_operand_operator,
   new_expr_info,
   expr_info_table_set,
   path_collection_of_name,
@@ -19,25 +20,26 @@
   is_self_lend_forced,
   mark_reference_self_place,
   is_global_allocator_variable,
-  is_global_allocator_address
+  is_global_allocator_address,
+  is_mut_constant
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
-{ Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
-{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture }
+{ Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, split_compile_time_value_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage_resolved, resolve_pending_definition, in_def_time_trial, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture, current_forcing_def }
 :: import("../context.yo");
 { TypeValue, t_slot_is_mut_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { t_unit, t_type, builtin_type_keyword, is_env_first_c_type_name } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_str_reference_type } :: import("../../types/guards.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ EvalValue, create_type_value, create_unknown_val, is_type_value, is_unknown_val }
+{ EvalValue, create_type_value, create_unknown_val, is_type_value }
 :: import("../../value.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE } :: import("../../diagnostics.yo");
+{ TokenAndError, format_error_messages_with_help, format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
+{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE, E_FORWARD_REFERENCE, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
-{ debug_knob, is_temp_variable_name } :: import("../../utils.yo");
+{ debug_knob, is_temp_variable_name, module_text, trace_warm, line_of_row, row_in_text } :: import("../../utils.yo");
 { use_of_moved_value_error, moved_value_type, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
@@ -100,14 +102,14 @@ evaluate_identifier_and_operator :: (
     self_tv := match(self_type_opt, .Some(tv) => Rc.clone(tv), .None => t_unit());
     resolved := if(is_some_type(&self_tv), {
       bound := get_value_of_some_type_from_env(env, &self_tv);
-      if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+      if(trace_warm(), {
         st_r := if(is_some_type(&bound), String.from("<unresolved-some>"), type_key(&bound));
-        eprintln(`[selfatom] path=ctx-some bound=${st_r} loc=${token.*.module_path.*}:${token.*.row.to_string()}:${token.*.column.to_string()}`);
+        eprintln(`[selfatom] path=ctx-some bound=${st_r} loc=${module_text(&token.*.module_path.*)}:${row_in_text(usize(token.*.row))}:${token.*.column.to_string()}`);
       });
       if(is_some_type(&bound), self_tv, bound)
     }, self_tv);
-    if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
-      eprintln(`[selfatom] resolved=${type_key(&resolved)} mod=${env.module_path().*} loc=${token.*.module_path.*}:${token.*.row.to_string()}:${token.*.column.to_string()}`);
+    if(trace_warm(), {
+      eprintln(`[selfatom] resolved=${type_key(&resolved)} mod=${module_text(&env.module_path().*)} loc=${module_text(&token.*.module_path.*)}:${row_in_text(usize(token.*.row))}:${token.*.column.to_string()}`);
     });
     ev := create_type_value(&resolved);
     info := new_expr_info(env, t_type());
@@ -143,9 +145,9 @@ evaluate_identifier_and_operator :: (
   // Variable lookup
   // ------------------------------------------------------------------
   identifier_string := token.*.value.*.clone();
-  if((identifier == "Self") && debug_knob(`YO_DEBUG_WARM`).is_some(), {
+  if((identifier == "Self") && trace_warm(), {
     env_self_cnt := get_variables_from_env(env, String.from("Self")).len();
-    eprintln(`[selfatom] path=env-lookup self_vars=${env_self_cnt.to_string()} mod=${env.module_path().*} loc=${token.*.module_path.*}:${token.*.row.to_string()}:${token.*.column.to_string()}`);
+    eprintln(`[selfatom] path=env-lookup self_vars=${env_self_cnt.to_string()} mod=${module_text(&env.module_path().*)} loc=${module_text(&token.*.module_path.*)}:${row_in_text(usize(token.*.row))}:${token.*.column.to_string()}`);
   });
   mut(found_frame_idx_out) := ArrayList(usize).new();
   found_variable := find_variable_in_env_at(env, &identifier_string, &mut found_frame_idx_out);
@@ -205,8 +207,34 @@ evaluate_identifier_and_operator :: (
         return(.Err(dyn(Box.new(pending_msg))))
       },
       .NotPending => {
-        // Unresolved OPERATOR names keep the soft fallback.
+        // An operator that names nothing is an error, except where an operand's
+        // type is not known yet: a generic body's definition-time trial, or a
+        // specialization keyed on a type variable, or a clause of a generic
+        // function (`note_open_operand_operator`), leaves the call `unit` until
+        // it runs with real types
+        // (issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md).
+        // `...` never stands for a value: as the whole body of a block (`{ ... }`)
+        // it is a body left out, which `_evaluate_begin_expression_impl` takes.
         if(string_is_operator(identifier_string.clone()), {
+          operand_may_be_open := (is_open_operand_operator(ast_expr_id(expr)) || match(&ctx.currently_specializing_function, .Some(spec) => !spec.is_concrete, .None => in_def_time_trial()));
+          if((identifier_string == "...") || !operand_may_be_open, {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message_with_help(
+                        &token,
+                        if(identifier_string == "...", String.from("`...` is not a value"), `No operator \`${identifier_string}\` is defined here`),
+                        if(identifier_string == "...", .Some(String.from("write the expression that was left out; a body that is still to be written is the block `{ ... }`")), Option(String).None)
+                      ),
+                      E_VARIABLE_NOT_FOUND
+                    )
+                  )
+                )
+              )
+            );
+          });
           fallback_info := new_expr_info(env, t_unit());
           fallback_info.set_value(Option(EvalValue).Some(create_unknown_val(t_unit())));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &fallback_info);
@@ -214,7 +242,7 @@ evaluate_identifier_and_operator :: (
         });
         // Ordinary identifiers throw.
         if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[var-miss] name=${identifier_string} env_module=${env.module_path().*} frames=${env.frames_len().to_string()}`);
+          eprintln(`[var-miss] name=${identifier_string} env_module=${module_text(&env.module_path().*)} frames=${env.frames_len().to_string()}`);
         });
         // The suggestion doubles as a MECHANICAL REPAIR: the token IS the
         // name to rewrite (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §2).
@@ -380,6 +408,30 @@ evaluate_identifier_and_operator :: (
       );
     });
   });
+  // The ways out of an unrolled loop left this constant different values, and
+  // the program takes one of them when it runs: a use has nothing to fold to.
+  match(
+    split_compile_time_value_at(variable.*.id()),
+    .Some(way) => {
+      entries := ArrayList(TokenAndError).new();
+      entries.push(TokenAndError(token : token.clone(), error_message : `"${identifier_string}" has no one value here: it is a compile-time constant (a \`::\` binding), and the loop that is unrolled above leaves it another value on each way out. Which way is taken is decided when the program runs.`));
+      entries.push(TokenAndError(token : way, error_message : `This is a way out that leaves it another value than the way before it:`));
+      try(
+        raise_flow_violation(
+          with_code(
+            format_error_messages_with_help(
+              &entries,
+              Option(String).Some(`count what the program needs after the loop in a run-time variable (\`mut(n) := ...;\`, \`n = (n + ...);\` in the loop), or assign \`${identifier_string}\` again before this use`)
+            ),
+            E_COMPTIME_BINDING_RUNTIME_WRITE
+          ),
+          ctx
+        )
+      );
+      return(.Ok(Rc.clone(expr.*)));
+    },
+    .None => ()
+  );
   // A read of a moved value (plans/archive/VALUES_BY_DEFAULT.md §0, §3.4): E0901 at the
   // read, for a field or method access (`f.fd`, `f.close()`) as much as for
   // the bare name, since both evaluate the identifier here. The move site
@@ -421,12 +473,12 @@ evaluate_identifier_and_operator :: (
     rr_kind := match(
       &ctx.expected_type,
       .Some(rr_et) => cond(
-        match(&rr_et.ty, Rc(.Reference(_, _, _)) => true, _ => false) => "reference",
+        match(&rr_et.ty, Rc(.Reference(..)) => true, _ => false) => "reference",
         is_some_type(&rr_et.ty) => {
           rr_b := get_value_of_some_type_from_env(&rr_et.env, &rr_et.ty);
           cond(
             is_some_type(&rr_b) => "binder-unbound",
-            match(&rr_b, Rc(.Reference(_, _, _)) => true, _ => false) => "binder-reference",
+            match(&rr_b, Rc(.Reference(..)) => true, _ => false) => "binder-reference",
             true => "binder-concrete"
           )
         },
@@ -434,13 +486,13 @@ evaluate_identifier_and_operator :: (
       ),
       .None => "none"
     );
-    eprintln(`[ref-read] ${token.*.module_path.*}:${(token.*.row + u32(1)).to_string()}:${(token.*.column + u32(1)).to_string()} ${variable.*.name} ${rr_kind} exempt=${deref_is_exempt}`);
+    eprintln(`[ref-read] ${module_text(&token.*.module_path.*)}:${line_of_row(usize(token.*.row)).to_string()}:${(token.*.column + u32(1)).to_string()} ${variable.*.name} ${rr_kind} exempt=${deref_is_exempt}`);
   });
   // `YO_AUDIT_VARIABLE_TY=1`: a read reference binding's stored mode is the
   // mode the access checks give it (`variable_is_mut_borrow`, which reads a
   // local borrow's `LocalBorrowInfo`; a `&` match's binding is read-only).
   if(g_audit_reference_mode && variable_is_reference_binding(&variable) && (t_slot_is_mut_ref(&variable_slot_type(&variable)) != (variable_is_mut_borrow(&variable) && !variable.*.is_borrow_match_binding())), {
-    eprintln(`[variable-ty] mode mismatch: ${token.*.module_path.*}:${(token.*.row + u32(1)).to_string()}:${(token.*.column + u32(1)).to_string()} ${variable.*.name} stored ${type_to_string(&variable_slot_type(&variable))}`);
+    eprintln(`[variable-ty] mode mismatch: ${module_text(&token.*.module_path.*)}:${line_of_row(usize(token.*.row)).to_string()}:${(token.*.column + u32(1)).to_string()} ${variable.*.name} stored ${type_to_string(&variable_slot_type(&variable))}`);
   });
   // The read rule (decision 43 step 2 N1e-2b, VERDICTS-23 R1): where its
   // position expects a reference (`reference_read_wanted`), a reference
@@ -506,6 +558,34 @@ evaluate_identifier_and_operator :: (
   // overlapping it is live (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
   if(!lb_is_receiver && local_borrows_active(), {
     try(local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx));
+  });
+  // A `::` definition is forced by its first use, so a value it reads from a
+  // module binding that statements reassign would be whatever the statements
+  // before that use left (plans/reference/LAZY_TOPLEVEL_BINDINGS.md rule 7;
+  // issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md).
+  if(variable.*.is_compile_time_only() && (ctx.is_executing && (!ctx.is_validating_function_definition && is_mut_constant(&variable.*.token.*.module_path.*, variable.*.name.clone()))), {
+    match(
+      current_forcing_def(),
+      .Some(def) => if(def.*.name != variable.*.name, {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    &token,
+                    `Definition \`${def.*.name}\` reads the module binding \`${variable.*.name}\`, which statements reassign: its value would depend on statement order (a forward reference to the value a later statement leaves).`,
+                    Option(String).Some(`pass the value as an argument, or bind it without \`mut\``)
+                  ),
+                  E_FORWARD_REFERENCE
+                )
+              )
+            )
+          )
+        );
+      }),
+      .None => ()
+    );
   });
   // Build ExprInfo
   // A self place is the reference as stored: its origin is the binding's

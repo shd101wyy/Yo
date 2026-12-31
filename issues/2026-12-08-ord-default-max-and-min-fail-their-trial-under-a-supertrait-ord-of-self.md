@@ -32,6 +32,12 @@ Verbatim (the `Integer` supertrait lists shortened to `…`):
 
 and the same at `std/prelude.yo:849:31` (`min`). On develop before the change (`Integer` without `Ord(Self)`) the command prints nothing. A user trait declaring `where(Self <: (Eq(Self), Ord(Self)))` in its own module does not reproduce it; only the prelude's own application does.
 
+## Update, 2026-12-26
+
+In v0.2.94 every default of a trait was checked a second time, over a type parameter that the trait bounds, for each application of the trait (`issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md`). Since v0.2.95 only a default that can call a member on a value is, and `Ord`'s call none, so what that check met and swallowed in `cmp`, `max` and `min` (E0610, E0907) is no longer met.
+
+The CLI case prints the two lines of this issue. The other `rhs` lines of its golden are not from `Ord`: fourteen come from the definition-time trials of the prelude's `Integer` members (`checked_mul` and its neighbours), where a `T : Integer` meets `Self`.
+
 ## Root cause
 
 `Ord` is a trait function, `Ord(Rhs)`, whose trait has its own `Self` binder constrained by `Eq(Rhs)`. Its defaults `max` and `min` take `self : Self, other : Self` and call `Self.(<)(&other, &self)`, whose signature is `fn(lhs : &Self, rhs : &Rhs)`: the body is well-typed only when `Rhs` is `Self`, which is what the doc comment assumes ("For an `Ord(Self)` type: `other` is a `Self`").

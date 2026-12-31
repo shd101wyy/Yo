@@ -1,0 +1,200 @@
+//! The names a printed body takes from the rest of the C program: the one
+//! door between the C printer of lowered bodies and the registries of
+//! codegen (plans/backlog/LOWERED_IR.md §14.4, `p-spine`).
+//!
+//! A printer file calls `CNames` and imports nothing of the evaluator and no
+//! `CodeGenContext`. The compiler's implementation is `context.yo`; a test
+//! of a hand-built body brings its own. What is asked here is the C program
+//! (how it spells a type, which symbol it gave a function), never the
+//! program that was compiled: a fact about that one is the body's
+//! (`src/yir/body.yo`), and one that is missing is asked of the form.
+{ FuncId } :: import("../../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ is_unit_type, is_dyn_type, is_struct_type } :: import("../../types/guards.yo");
+{ MemberName } :: import("../../layout/shape.yo");
+/// A function of the program as its prototype was written.
+CSymbol :: struct(
+  name : String,
+  /// The `Func` type the prototype was written from. A call spells its
+  /// operands from this type and its own signature must agree with it
+  /// (`calls.yo`).
+  sig : TypeValue,
+  /// The C type the prototype returns, `void` for none.
+  result : String,
+  /// Its first C parameter is the capture record.
+  takes_captures : bool,
+  /// The future of the C type `result`, where the function returns one that
+  /// its body says and `sig` may not (`Impl(Future(T))`).
+  (future : Option(TypeValue)) ?= .None
+);
+derive(CSymbol, Clone);
+/// The C names of the future of one `io.async`, whose value is what it holds
+/// until it starts and whose cell its constructor makes.
+CFuture :: struct(
+  /// The struct of the cell. `<cell>_init` builds one in place, and
+  /// `<cell>_dispose_in_place` ends it there.
+  cell : String,
+  /// The function that takes the value and returns its cell, started by
+  /// nobody yet; `<constructor>_in` takes an allocator first.
+  constructor : String,
+  /// The captures that lend a parameter, as C members: the value has a copy
+  /// of what each points at, in `__yo_lent_<member>`.
+  lent : ArrayList(String),
+  /// Its body returns. A future whose body never does has no result, also where
+  /// it stands at a slot with an output (`f : Impl(Future(i32))`).
+  returns : bool
+);
+derive(CFuture, Clone);
+/// An `await` of a task's step, with the C of its operands.
+CAwait :: struct(
+  /// The state in which the task waits.
+  state : u32,
+  future_ty : TypeValue,
+  future : String,
+  io_ty : TypeValue,
+  io : String,
+  /// The type of the result and the place it goes to, which holds nothing;
+  /// `.None` for a result without bytes.
+  into : Option(Tuple(TypeValue, String))
+);
+derive(CAwait, Clone);
+/// The statements of an `await`. Without `suspends` the step goes on at once,
+/// and they have no label to come back to.
+CAwaited :: struct(lines : ArrayList(String), suspends : bool);
+CNames :: trait(
+  /// The C type of a value of type `ty`: `void` for a type without values
+  /// or bytes to pass (`unit`, `never`).
+  type_c_name : (fn(self : &mut Self, ty : &TypeValue, ensures(!is_unit_type(ty) || (text == "void"))) -> (text : String)),
+  /// The symbol of the function `FnRef.instance` names, `.None` when the
+  /// program defines none.
+  fn_symbol : (fn(self : &mut Self, instance : &FuncId, ensures(symbol.is_none() || !instance.is_empty())) -> (symbol : Option(CSymbol))),
+  /// What that function is as a value: its name, or the thunk a
+  /// function-typed slot calls it through.
+  fn_value : (fn(self : &mut Self, instance : &FuncId, ensures(value.is_none() || !instance.is_empty())) -> (value : Option(String))),
+  /// The value of the C function `c_name`, declared with the signature `sig`:
+  /// itself, or a thunk of that signature where the header's own type differs
+  /// (a result declared wider than the C one).
+  c_function_value : (fn(self : &mut Self, sig : &TypeValue, c_name : &String, ensures(code.contains(c_name.as_str()))) -> (code : String)),
+  /// The drop glue of `ty`: the C function `static void <name>(T* place)`
+  /// that ends the value at `place`, printed once for each type. Both
+  /// printers call it, and its body is the leaves the tree emitter prints
+  /// inline (`generate_drop_code_for_value`), so a type's drop is written
+  /// once. An unsized value's place is the fat pointer over it, and the glue
+  /// takes the address of that.
+  ///
+  /// Asked only of a type that `has_drop_glue` (`src/yir/place-type.yo`)
+  /// says has glue: that is the answer to "does anything run", and it prints
+  /// nothing. The value is whole. A value that lost a part to a move has no
+  /// `drop` statement of its own: the body drops the parts that are left, one
+  /// statement each. The name is made here and nowhere else, since the C type
+  /// does not tell two types apart (`Box(T)` and `Option(Box(T))` are one
+  /// pointer, and only one of them may be null).
+  drop_glue : (fn(self : &mut Self, ty : &TypeValue, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The path a failed check prints for the module of `at`. A contract's
+  /// clause (`written`) spells it as a `SourceLocation` does, a guard of the
+  /// compiler's as the tree emitter's guards do (`guard_path_text`).
+  site_path : (fn(self : &Self, at : &Token, written : bool, ensures(!written || (path.len() > usize(0)))) -> (path : String)),
+  /// The C member `name` of a value of type `owner`, or of a variant's
+  /// payload in the enum `owner`.
+  member : (fn(self : &Self, owner : &TypeValue, name : &MemberName, ensures(c_name.len() > usize(0))) -> (c_name : String)),
+  /// The program takes the address of the field `name`, of type `ty`, of a
+  /// value of type `owner`, at `at`: a field of a header's struct may have none
+  /// (E0968). True when the C compiler is asked.
+  takes_address : (fn(self : &mut Self, at : &Token, owner : &TypeValue, name : &MemberName, ty : &TypeValue, ensures(!asked || is_struct_type(owner))) -> (asked : bool)),
+  /// Whether the field `name` of the capture record `owner` has the bytes of
+  /// the value its reference is to: a literal that is only lent keeps what it
+  /// captures so.
+  holds_lent_value : (fn(self : &Self, owner : &TypeValue, name : &MemberName, ensures(!held || !is_dyn_type(owner))) -> (held : bool)),
+  /// The C enumerator that tags a value of variant `variant` of `enum_ty`.
+  variant_tag : (fn(self : &Self, enum_ty : &TypeValue, variant : &String, ensures(tag.len() > variant.len())) -> (tag : String)),
+  /// The id of `ty` at run time, as an expression of type `uintptr_t`.
+  type_id : (fn(self : &mut Self, ty : &TypeValue, ensures(id.len() > usize(0))) -> (id : String)),
+  /// The vtable of `payload` erased to the `Dyn` type `dyn_ty`, `.None` when
+  /// the program builds none. `counted` is the counted handle the value was
+  /// erased from (`Rc(V)`, `Arc(V)`, a `ref` object), whose vtable reads the
+  /// payload behind a count; `.None` is a `Box(V)` or a reference.
+  vtable : (fn(self : &mut Self, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue), ensures(name.is_none() || is_dyn_type(dyn_ty))) -> (name : Option(String))),
+  /// The function of the closure whose capture record is `record`.
+  closure_symbol : (fn(self : &mut Self, record : &TypeValue, ensures(symbol.is_none() || !is_dyn_type(record))) -> (symbol : Option(CSymbol))),
+  /// The function a thread or a worker of a pool runs for the closure whose
+  /// capture record is `record`: `void f(void*)` over a copy of the record on
+  /// the heap, which it drops and frees.
+  thread_entry : (fn(self : &mut Self, record : &TypeValue, ensures(name.is_none() || !is_dyn_type(record))) -> (name : Option(String))),
+  /// The object of the static `id` (`Static.id`): a C variable of type
+  /// `c_type` that starts as `init`. One id is one variable, for both
+  /// emitters.
+  static_object : (fn(self : &mut Self, id : &String, c_type : &String, init : &String, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The C lvalue of the module's binding `name`, declared at `at`; `.None`
+  /// when that module has no such variable at run time.
+  global_name : (fn(self : &Self, at : &Token, name : &String, ensures(place.is_none() || (name.len() > usize(0)))) -> (place : Option(String))),
+  /// The type of a pointer to a function of type `sig` (a `Func`), as a cast
+  /// spells it: `R (*)(A, B)`.
+  fn_pointer_type : (fn(self : &mut Self, sig : &TypeValue, ensures(text.contains("(*)"))) -> (text : String)),
+  /// The program has an `asm` in Intel syntax: the C compiler is told. The
+  /// result is what it is told now.
+  use_intel_syntax : (fn(self : &mut Self, ensures(told)) -> (told : bool)),
+  /// The statements that make the place `at` a new generator or coroutine of
+  /// type `ty`, not started, over the capture record `record` (`.None` for one
+  /// without bytes); `.None` when `ty` has no frame.
+  start_frame : (fn(self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String), ensures(lines.is_none() || !is_unit_type(ty))) -> (lines : Option(ArrayList(String)))),
+  /// The function `member` (`next`, `resume` or `drop`) of the generator or
+  /// coroutine type `ty`; `.None` when `ty` has no frame.
+  frame_member : (fn(self : &mut Self, ty : &TypeValue, member : &str, ensures(name.is_none() || !is_unit_type(ty))) -> (name : Option(String))),
+  /// The function a failed check calls. It does not return:
+  ///
+  /// ```c
+  /// _Noreturn static void f(const uint8_t* message, size_t message_len,
+  ///                         const uint8_t* detail, size_t detail_len,
+  ///                         const uint8_t* file, size_t file_len,
+  ///                         uint32_t line, uint32_t column,
+  ///                         uint32_t shown, uint64_t found, uint64_t limit);
+  /// ```
+  ///
+  /// It prints `<message> (at <file>:<line>:<column>)`; a `detail` that is
+  /// not NULL follows the message as `: <detail>`, and with `shown` 1 or 2
+  /// the message is followed by `: <found> not in [0, <limit>)`, the numbers
+  /// read as unsigned for 1 and as signed for 2.
+  check_failed : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The function of a check whose report is a static record:
+  /// `_Noreturn static void f(const CHECK_REPORT* report, uint64_t found,
+  /// uint64_t limit)`. The record's fields are the first nine parameters of
+  /// `check_failed`, in their order.
+  check_failed_with : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The macro `f(a, b, to)` for two values of one unsigned type: it stores
+  /// `a - b` in `*to`, and is true when `a` is not less than `b`.
+  unsigned_difference : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
+  // Futures (F3)
+  /// The future of an `io.async` that a value of type `ty` is, `.None` for a
+  /// value that is no future or is a cell already (`BoxFuture`, `IoFuture`).
+  future_value : (fn(self : &mut Self, ty : &TypeValue, ensures(found.is_none() || !is_unit_type(ty))) -> (found : Option(CFuture))),
+  /// The same for the literal that makes such a value: the program has the
+  /// future's own code from here on (its cell, its constructors, its body).
+  future_literal : (fn(self : &mut Self, ty : &TypeValue, ensures(found.is_none() || !is_unit_type(ty))) -> (found : Option(CFuture))),
+  /// The call of `entry` (`spawn`, `run_until`) of the table of `io_code`, an
+  /// `Io` of type `io_ty`, on the future `future`. `.None` when `io_ty` has no
+  /// such table.
+  io_call : (fn(self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String, ensures(call.is_none() || !is_unit_type(io_ty))) -> (call : Option(String))),
+  /// The body of the future that a value of type `ty` is never waits, so a wait
+  /// for it never suspends.
+  runs_at_once : (fn(self : &mut Self, ty : &TypeValue, ensures(!at_once || !is_unit_type(ty))) -> (at_once : bool)),
+  /// The statements of `wait` in the step being printed: they start the
+  /// future, suspend until it is done, and store its result. `.None` outside
+  /// a task's step.
+  await_lines : (fn(self : &mut Self, wait : &CAwait, ensures(awaited.is_none() || (wait.future.len() > usize(0)))) -> (awaited : Option(CAwaited))),
+  /// A new operation of the loop: in a task's step it is in the frame's place
+  /// for one, and elsewhere it has a cell of its own.
+  new_operation : (fn(self : &mut Self, ensures(code.len() > usize(0))) -> (code : String)),
+  /// The statements that declare `cell`, the cell of the future `future` of
+  /// type `ty`, in the field `member` of the frame whose step is printed.
+  /// `.None` when the future is a cell already, or outside a task's step.
+  scoped_cell : (fn(self : &mut Self, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(lines.is_none() || !is_unit_type(ty))) -> (lines : Option(ArrayList(String)))),
+  /// The statement that runs the task `future` to its end under the `Io` it
+  /// was started with, `.None` in a program without the prelude's `Io`.
+  task_wait : (fn(self : &mut Self, future : &String, ensures(wait.is_none() || (future.len() > usize(0)))) -> (wait : Option(String)))
+);
+/// The C type of a check's report (`CNames.check_failed_with`).
+CHECK_REPORT :: "__yo_ir_report";
+export(CHECK_REPORT, CSymbol, CFuture, CAwait, CAwaited, CNames);

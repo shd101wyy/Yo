@@ -1,0 +1,30 @@
+// expect: accept
+// One generic function, method and recursion, used over `static` and over a
+// local reference: each result has the origins of its own call.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T, n : i32));
+_mk :: (fn(generic(T : Type), x : T, n : i32) -> Tuple(T, i32))((x, n));
+_down :: (fn(generic(T : Type), x : T, n : i32) -> T)(if(n == i32(0), x, recur(x, n - i32(1))));
+impl(generic(T : Type), W(T), get : (fn(self : &Self) -> Tuple(T, i32))((self.x, self.n)));
+main :: (fn() -> unit)({
+  (g : &(str, static)) = "abc";
+  (mut(h) : Tuple(&(str, static), i32)) = ("zzz", i32(0));
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    a := _mk(v, i32(1));
+    b := W(&str)(x : v, n : i32(1));
+    if((a.0.len() + (b.get().0.len() + _down(v, i32(3)).len())) != usize(108), {
+      __yo_panic("local");
+    });
+    h = _mk(g, i32(2));
+    h = W(&(str, static))(x : h.0, n : i32(3)).get();
+    h = (_down(h.0, i32(2)), i32(4));
+  };
+  if((h.0 != "abc") || (h.1 != i32(4)), {
+    __yo_panic("static");
+  });
+});
+export(main);

@@ -6,7 +6,7 @@
 //! use `type_key(...)` directly (the registry key) and the concrete type is
 //! used as-is (no SomeType-resolve step).
 { String } :: import("std/string");
-{ HashMap } :: import("std/collections/hash-map");
+{ OrderedMap } :: import("std/collections/ordered-map");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, no_types } :: import("../../types/definitions.yo");
 { CodeGenContext, DynImplEntry, type_key, dyn_concrete_c_name, dyn_impl_key_suffix } :: import("./index.yo");
@@ -17,7 +17,7 @@
 /// (`_resolve_dyn_trait_values`, evaluator/values/dyn.yo, pushes one per
 /// `TraitT` / `FnTraitT` and none for anything else.)
 _carries_trait_value :: (fn(t : &TypeValue) -> bool)(
-  match(t, Rc(.TraitT(_, _, _, _, _, _)) => true, Rc(.FnTraitT(_, _, _, _, _, _)) => true, _ => false)
+  match(t, Rc(.TraitT(..)) => true, Rc(.FnTraitT(..)) => true, _ => false)
 );
 /// The trait values of `entry` for the traits `tgt` requires, in `tgt`'s
 /// order. Every target trait is one of the source's (the evaluator checked
@@ -103,7 +103,7 @@ register_dyn_upcast_targets :: (fn(context : &mut CodeGenContext) -> unit)({
 });
 /// Fix up dyn impl keys to use C names instead of ids.
 fixup_dyn_impl_keys :: (fn(context : &mut CodeGenContext) -> unit)({
-  new_map := HashMap(String, DynImplEntry).new();
+  new_map := OrderedMap(String, DynImplEntry).new();
   // Drain the current keys (Yo has no for-over-iterator).
   keys := ArrayList(String).new();
   for(&context.dyn_impls, (k, _v) => {

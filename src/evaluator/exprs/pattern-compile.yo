@@ -26,6 +26,7 @@
 //!
 //! Exported symbols: PatternCtx, BindInfo, new_pattern_ctx, compile_pattern,
 //! match_value, arm_is_classic, pattern_const_values
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -51,9 +52,11 @@
 { EvalValue, is_unknown_val, ValueCell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_bool, resolve_enum_shell } :: import("../../types/creators.yo");
-{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module } :: import("../../types/guards.yo");
+{ comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ debug_knob } :: import("../../utils.yo");
+{ declared_field_value } :: import("../types/field.yo");
+{ debug_knob, private_member_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
@@ -355,10 +358,10 @@ new_pattern_ctx :: (fn(arm_id : usize, ct_scrutinee : bool) -> PatternCtx)(
   PatternCtx(arm_id : arm_id, counter : usize(0), ct_scrutinee : ct_scrutinee, binds : ArrayList(BindInfo).new())
 );
 _args_of :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
-  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
 _func_of :: (fn(e : &AstExpr) -> Option(AstExpr))(
-  match(e, Rc(.FnCall(_, f, _, _, _)) => Option(AstExpr).Some(Rc.clone(f.*)), Rc(.Atom(_, _)) => Option(AstExpr).None)
+  match(e, Rc(.FnCall(_, f, _, _, _)) => Option(AstExpr).Some(Rc.clone(f.*)), Rc(.Atom(..)) => Option(AstExpr).None)
 );
 _atom_name :: (fn(e : &AstExpr) -> String)(ast_expr_token(e).*.value.*.clone());
 /// A token for a synthesized node, positioned at `base`.
@@ -467,7 +470,7 @@ _constant_in_scope :: (fn(name : &String, env : &Environment) -> bool)({
     .Some(Rc(.FloatLit(_))) => true,
     .Some(Rc(.BoolVal(_))) => true,
     .Some(Rc(.StrLit(_))) => true,
-    .Some(Rc(.EnumVal(_, _))) => true,
+    .Some(Rc(.EnumVal(..))) => true,
     .Some(_) => false,
     .None => false
   )
@@ -753,8 +756,11 @@ _compile_const_expr :: (
       .None => ()
     );
     const_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(i) => Rc.clone(i.ty()), .None => Rc.clone(position_ty));
+    // `K :: 0.1` against an `f32` scrutinee is the `f32` 0.1, which a literal
+    // pattern already is.
+    at_position := cond(is_float_type(norm_position_type(position_ty)) => try(comptime_value_at_type(&value, &const_ty, norm_position_type(position_ty), ast_expr_token(e))), true => value);
     test_ := try(_make_const_test(e, position_ty, value_opt, pc, env, ctx));
-    return(.Ok(Pattern.Const(value : value, ty : const_ty, src : Rc.clone(e.*), subject : _test_subject(&test_), test : test_)));
+    return(.Ok(Pattern.Const(value : at_position, ty : const_ty, src : Rc.clone(e.*), subject : _test_subject(&test_), test : test_)));
   });
   test_ := try(_make_const_test(e, position_ty, value_opt, pc, env, ctx));
   value := try(_const_value_of(e, e, ctx));
@@ -806,7 +812,17 @@ _compile_range :: (
         )
       )
     });
-    bound_vals.push(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(bv_info) => bv_info.value(), .None => Option(EvalValue).None));
+    bound_vals.push(
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+        .Some(bv_info) => match(
+          bv_info.value(),
+          .Some(bv) => Option(EvalValue).Some(if(is_float_type(norm_position_type(position_ty)), try(comptime_value_at_type(&bv, &bv_info.ty(), norm_position_type(position_ty), ast_expr_token(&b))), bv)),
+          .None => Option(EvalValue).None
+        ),
+        .None => Option(EvalValue).None
+      )
+    );
     bi = (bi + usize(1));
   });
   subject := _next_subject(pc);
@@ -910,6 +926,18 @@ _bind_names_sorted :: (fn(binds : &ArrayList(BindInfo)) -> ArrayList(String))({
   });
   sorted
 });
+/// Give each of `names` the value it has in `from`, none when it is not there.
+_take_values :: (fn(names : &mut ArrayList(BindInfo), from : &ArrayList(BindInfo), ensures(names.len() == old(names.len()))) -> unit)(
+  for(names.indices(), i => {
+    (value : Option(EvalValue)) = Option(EvalValue).None;
+    for(from, b => {
+      if(b.name == names(i).name, {
+        value = b.value.clone();
+      });
+    });
+    names(i).value = value;
+  })
+);
 _same_names :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> bool)({
   if(a.len() != b.len(), {
     return(false);
@@ -1434,6 +1462,71 @@ _compile_tuple :: (
   });
   .Ok(Pattern.Tuple(subs : subs, elem_tys : elem_tys.*.items.clone()))
 });
+/// MEMBER VISIBILITY (plans/reference/MEMBER_VISIBILITY.md): a `_`-prefixed
+/// field may be destructured only inside its type's declaring module or that
+/// module's directory — a spread from outside is rejected too, so a private
+/// field never leaks through `{ ... } := s`. A module value's exports are not
+/// members of a declared type (`is_source_namespace`), so they never block. A
+/// struct pattern of a `match` is held to the rule too.
+/// The access site is the pattern TOKEN's module (lexical), not
+/// `env.module_path` (a call-time generic body carries the caller's).
+reject_private_destructure :: (
+  fn(
+    rhs_type : &TypeValue,
+    label : &String,
+    tok : &Token,
+    // A module's exports are never private.
+    ensures(r.is_ok() || !is_module_type(rhs_type))
+  ) -> (r : Result(unit, AnyError))
+)({
+  pv_type_id := match(
+    rhs_type,
+    Rc(.Struct({ id : pv_sid, is_source_namespace : pv_sns })) => cond(pv_sns.* => String.new(), true => pv_sid.clone()),
+    Rc(.Union(pv_uid, _, _)) => pv_uid.clone(),
+    _ => String.new()
+  );
+  if(private_member_blocked(label, type_decl_module(&pv_type_id), &tok.*.*.module_path.*), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `Cannot destructure field "${label}" of ${type_to_string(rhs_type)} outside its declaring module: it is private`
+            )
+          )
+        )
+      )
+    );
+  });
+  .Ok(())
+});
+/// A destructuring that runs, or a pattern, names the field `i` of `ty`. One
+/// whose declaration gives its value (`tag :: "counter"`) is a constant of the
+/// type: no value holds it, so there is nothing to take out of one
+/// (issues/fixed/2026-12-31-destructuring-a-struct-by-its-constant-field-emits-invalid-c.md).
+reject_constant_field :: (
+  fn(ty : &TypeValue, i : usize, label : &String, tok : &Token, ensures(r.is_ok() || declared_field_value(ty, i).is_some())) -> (r : Result(unit, AnyError))
+)({
+  if(declared_field_value(ty, i).is_none(), {
+    return(.Ok(()));
+  });
+  name := type_to_string(ty);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `"${label.*}" is a constant of ${name} (a \`::\` field), not a part of a value: every value of the type has the same one.`,
+            Option(String).Some(`leave it out here, and read it where it is used: \`${name}.${label.*}\``)
+          ),
+          E_FIELD_NOT_FOUND
+        )
+      )
+    )
+  )
+});
 /// Compile a struct pattern — named `Point(x : 0, y)` (callee names the
 /// struct) or anonymous `{x : p, y}` (the `_(…)` record form) — against a
 /// struct position. Partial: unlisted fields match anything. `ty_named` is
@@ -1532,6 +1625,7 @@ _compile_struct :: (
           )
         )
       });
+      try(reject_private_destructure(struct_ty, &lbl, ast_expr_token(&label_expr)));
       seen_labels.push(lbl.clone());
       expr_info_table_set(
         &ctx.expr_info_table,
@@ -1587,6 +1681,7 @@ _compile_struct :: (
             )
           )
         });
+        try(reject_private_destructure(struct_ty, &lbl, ast_expr_token(&param)));
         seen_labels.push(lbl.clone());
       }, {
         return(
@@ -1603,6 +1698,7 @@ _compile_struct :: (
         )
       });
     });
+    try(reject_constant_field(struct_ty, fidx, &match(labels.get_cloned(fidx), .Some(l) => l, .None => String.new()), &ast_expr_token(&param)));
     fty := match(field_tys.get(fidx), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     fval := match(
       &field_vals,
@@ -1644,7 +1740,7 @@ _struct_type_name_text :: (fn(struct_ty : &TypeValue) -> String)(
 );
 /// The type constructor a wrapper pattern `W(p)` names: its source name and
 /// its function id.
-_WrapperCtor :: struct(name : String, func_id : String);
+_WrapperCtor :: struct(name : String, func_id : FuncId);
 /// The cells a pattern may look through (decision 31): `Rc(p)`, `Arc(p)`,
 /// and V1 step 2's unique `Box(p)`.
 _is_wrapper_ctor_name :: (fn(name : &String) -> bool)(
@@ -1688,7 +1784,7 @@ _wrapper_position_matches :: (fn(position_ty : &TypeValue, ctor : &_WrapperCtor)
   });
   fid := struct_effective_ctor_fid(position_ty);
   if(fid.len() > usize(0), {
-    return(fid == ctor.func_id);
+    return(fid == ctor.func_id.text().*);
   });
   head := ctor.name.clone();
   head.push_str("(");
@@ -1990,6 +2086,9 @@ compile_pattern :: (
     outer_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
     (first_binds : Option(ArrayList(BindInfo))) = Option(ArrayList(BindInfo)).None;
     (first_names : ArrayList(String)) = ArrayList(String).new();
+    // Whether an alternative before takes the value, as far as it is known: then
+    // the names have their values from that one (`_take_values`).
+    (taken : Option(bool)) = Option(bool).Some(false);
     (ai : usize) = usize(0);
     while(ai < alts_ast.len(), {
       alt_ast := match(alts_ast.get(ai).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -1997,6 +2096,12 @@ compile_pattern :: (
       alt := try(compile_pattern(&alt_ast, position_ty, value_opt, pc, env, ctx));
       alt_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
       alt_names := _bind_names_sorted(&alt_binds);
+      takes := if((taken == Option(bool).Some(false)) && value_opt.is_some(), match_value(&alt, value_opt, ctx), taken);
+      here := ((taken == Option(bool).Some(false)) && (takes == Option(bool).Some(true)));
+      taken = takes;
+      if(here && first_binds.is_some(), {
+        match(&mut first_binds, .Some(fb) => _take_values(fb, &alt_binds), .None => ());
+      });
       match(
         &first_binds,
         .None => {
@@ -2027,7 +2132,11 @@ compile_pattern :: (
     match(
       first_binds,
       .Some(fb) => {
-        for(fb, b => {
+        mut(named) := fb;
+        // An alternative that cannot be decided may take the value: the names
+        // have none that is known.
+        if(taken.is_none(), _take_values(&mut named, &ArrayList(BindInfo).new()));
+        for(named, b => {
           pc.binds.push(b);
         });
       },
@@ -2054,19 +2163,36 @@ compile_pattern :: (
   // Everything else is a compile-time constant compared with `==`.
   .Ok(try(_compile_const_expr(e, norm_position_type(position_ty), value_opt, pc, env, ctx)))
 });
+/// Is a known string the string of a pattern? `==` on two `str` is a function
+/// that the evaluator does not run, so its test has no value. Both are kept as
+/// quoted literals with their escapes decoded; `.None` for anything else.
+_same_known_string :: (fn(pattern_value : &EvalValue, value_opt : &Option(EvalValue)) -> Option(bool))(
+  match(
+    pattern_value,
+    Rc(.StrLit(a)) => match(
+      value_opt,
+      .Some(Rc(.StrLit(b))) => cond(
+        (a.starts_with("\"") && b.starts_with("\"")) => Option(bool).Some(a.* == b.*),
+        true => Option(bool).None
+      ),
+      _ => Option(bool).None
+    ),
+    _ => Option(bool).None
+  )
+);
 /// Does the pattern match the known value? `.None` = cannot be decided at
 /// compile time (unknown value, or a comparison that did not fold).
 match_value :: (fn(p : &Pattern, value_opt : &Option(EvalValue), ctx : &EvalContext) -> Option(bool))(
   match(
     p,
     .Wildcard => Option(bool).Some(true),
-    .Bind(_, _, _) => Option(bool).Some(true),
-    .Const(_, _, _, _, test_) => match(
+    .Bind(..) => Option(bool).Some(true),
+    .Const(value, _, _, _, test_) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&test_.*)),
       .Some(ti) => match(
         ti.value(),
-        .Some(v) => match(v, Rc(.BoolVal(b)) => Option(bool).Some(b), _ => Option(bool).None),
-        .None => Option(bool).None
+        .Some(Rc(.BoolVal(b))) => Option(bool).Some(b),
+        _ => _same_known_string(&value.*, value_opt)
       ),
       .None => Option(bool).None
     ),
@@ -2241,7 +2367,7 @@ _classic_variant_sub :: (fn(sub : &Pattern, ast_params : &ArrayList(AstExpr), i 
   match(
     sub,
     .Wildcard => true,
-    .Bind(_, _, _) => true,
+    .Bind(..) => true,
     .Const(_, _, src, _, _) => {
       // The pre-IR emitters compare only POSITIONAL numeric/bool
       // literals in place; a labeled or curly literal was rejected.
@@ -2260,7 +2386,7 @@ _classic_variant_sub :: (fn(sub : &Pattern, ast_params : &ArrayList(AstExpr), i 
 _pattern_is_const_or_or :: (fn(p : &Pattern) -> bool)(
   match(
     p,
-    .Const(_, _, _, _, _) => true,
+    .Const(..) => true,
     .Or(alts) => {
       (ok : bool) = true;
       (i : usize) = usize(0);
@@ -2283,7 +2409,7 @@ arm_is_classic :: (fn(pattern_ast : &AstExpr, p : &Pattern, has_guard : bool, pr
   match(
     p,
     .Wildcard => ast_expr_is_atom_of(pattern_ast, "_"),
-    .Variant(_, _, _, _, _, _, _) => (_ast_is_classic_variant(pattern_ast) && _pattern_subs_classic(p, _args_of(pattern_ast))),
+    .Variant(..) => (_ast_is_classic_variant(pattern_ast) && _pattern_subs_classic(p, _args_of(pattern_ast))),
     _ => false
   )
 });
@@ -2321,4 +2447,4 @@ pattern_const_values :: (fn(p : &Pattern) -> ArrayList(Option(EvalValue)))({
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure, reject_constant_field);

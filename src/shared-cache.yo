@@ -1,0 +1,726 @@
+//! What every checkout on this machine shares between builds, in `objects/`
+//! below the cache directory (`src/cache.yo`):
+//!
+//!   <key>.o               the object of one C unit
+//!   <key>-<inputs>.inputs what a finished artifact was made from
+//!   <key>-<inputs>.out    the artifact
+//!   <key>.facts           what C says of a program's types, and <key>.c the
+//!                         file that asked (src/codegen/llvm/probe.yo)
+//!   <key>.failures        what a report could not prove (src/verifier/prove.yo)
+//!
+//! An object's key is the hash of everything it was made from. An artifact is
+//! found in two steps, because its inputs are known only after it was made:
+//! the key is the hash of what is known before (the compiler, the options, the
+//! environment), and each record under that key lists every input, which is
+//! compared again before the artifact is used. So a hit in one checkout can
+//! come from a build in another, and nothing is ever out of date.
+//!
+//! An entry is written under a name of this process and renamed: no reader
+//! sees half of one, and two builds may make the same one at once.
+//! `prune_shared_cache` keeps the whole under a cap, oldest use first
+//! (plans/backlog/COMPILE_TIME.md §5.5 and §6).
+{ String } :: import("std/string");
+import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ Path } :: import("std/path");
+{ env, current_exe } :: import("std/env");
+{ Command } :: import("std/process/command");
+{ id : process_id } :: import("std/process");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ SystemTime } :: import("std/time/instant");
+{ metadata } :: import("std/fs/metadata");
+{ write_string, copy, set_permissions, FilePermission } :: import("std/fs/file");
+{ create_dir_all, read_dir, remove_file, rename, DirEntry } :: import("std/fs/dir");
+{ utime } :: import("std/sys/time");
+{ get_global_cache_dir, get_objects_dir } :: import("./cache.yo");
+{ file_exists_sync, read_file_sync } :: import("./manifest.yo");
+{ canonical_module_path, module_fs_path, names_no_directory } :: import("./utils.yo");
+// ---------------------------------------------------------------------------
+// What a key is made of
+// ---------------------------------------------------------------------------
+/// The variables a C compiler or linker takes options, directories or a date
+/// from. Those of Nix's compiler wrappers are matched by their prefix.
+_reads_as_c_option :: (fn(name : &String) -> bool)(
+  cond(
+    // Of the shell, not of the compiler: they differ from one shell to the next.
+    name.starts_with("NIX_") => !((name.* == "NIX_BUILD_TOP") || (name.* == "NIX_BUILD_CORES") || (name.* == "NIX_LOG_FD") || (name.* == "NIX_PROFILES") || (name.* == "NIX_SSL_CERT_FILE")),
+    true => (
+      name.starts_with("CLANG_")
+      || name.starts_with("GCC_")
+      || name.starts_with("ZIG_")
+      || name.starts_with("EM_")
+      || name.starts_with("EMCC_")
+      || name.starts_with("PKG_CONFIG_")
+      || (name.* == "CPATH")
+      || (name.* == "C_INCLUDE_PATH")
+      || (name.* == "LIBRARY_PATH")
+      || (name.* == "COMPILER_PATH")
+      || (name.* == "CCC_OVERRIDE_OPTIONS")
+      || (name.* == "SOURCE_DATE_EPOCH")
+      || (name.* == "SDKROOT")
+      || (name.* == "MACOSX_DEPLOYMENT_TARGET")
+      || (name.* == "LD_RUN_PATH")
+      || (name.* == "INCLUDE")
+      || (name.* == "LIB")
+      || (name.* == "CL")
+      || (name.* == "_CL_")
+      || (name.* == "LINK")
+    )
+  )
+);
+/// The `YO_*` variables that cannot reach an artifact: they say where files
+/// are, how to print, or how the process runs. Any other one is in the key, so
+/// a new debug knob is without a line here.
+_is_no_input_of_a_build :: (fn(name : &String, ensures(!r || name.starts_with("YO_"))) -> (r : bool))(
+  (name.* == "YO_CACHE_DIR")
+  || (name.* == "YO_CACHE_MAX")
+  || (name.* == "YO_BUILD_NO_CACHE")
+  || (name.* == "YO_MAIN_STACK_MB")
+  || (name.* == "YO_ORIGINAL_CWD")
+  || (name.* == "YO_VERSION_DISPATCHED")
+  || (name.* == "YO_OFFLINE")
+  || (name.* == "YO_COLOR")
+  || (name.* == "YO_LANG")
+  || (name.* == "YO_ERROR_FORMAT")
+  || (name.* == "YO_ASSUME_MEMORY_MB")
+  || (name.* == "YO_CC_IN_PROCESS")
+  || (name.* == "YO_CC_CHECKED")
+  // The same build with the image of std as without one.
+  || (name.* == "YO_IMAGE")
+  || (name.* == "YO_IMAGE_VERBOSE")
+  // Its content is compared, module by module.
+  || (name.* == "YO_STD")
+);
+_environment_lines :: (fn(wanted : Impl(Fn(name : &String) -> bool), ensures(r.is_empty() || r.contains("="))) -> (r : String))({
+  mut(lines) := ArrayList(String).new();
+  for(env.vars(), v => {
+    if(wanted(&v.0), lines.push(`${v.0}=${v.1}`));
+  });
+  lines.sort();
+  lines.join("\n")
+});
+_only_the_linker_reads :: (fn(name : &String) -> bool)(
+  name.starts_with("NIX_LDFLAGS") || name.starts_with("NIX_BINTOOLS") || (name.* == "LIBRARY_PATH") || (name.* == "LD_RUN_PATH") || (name.* == "LIB") || (name.* == "LINK")
+);
+/// The part of the environment the C compiler and the linker read, one
+/// `NAME=value` a line, in the order of the names.
+c_environment :: (fn() -> String)(_environment_lines(name => _reads_as_c_option(name)));
+/// The part of it that reaches an object.
+_compile_environment :: (fn() -> String)(_environment_lines(name => (_reads_as_c_option(name) && !_only_the_linker_reads(name))));
+/// `flags` (`NIX_LDFLAGS`) as every checkout has them. In `nix develop`, `out`
+/// is `<where the shell was entered>/outputs/out`, a directory nothing makes,
+/// and the shell tells the linker to put its `lib` into every program as a
+/// place to search. In a package's own build `out` is the package.
+without_shell_output :: (fn(flags : &String, out : &String, ensures((r == flags.*) || out.ends_with("/outputs/out"))) -> (r : String))(
+  if(out.ends_with("/outputs/out"), flags.replace(`-rpath ${out}/lib`, ""), flags.clone())
+);
+/// The part of the environment this compiler reads, the debug knobs included.
+yo_environment :: (fn() -> String)(_environment_lines(name => (name.starts_with("YO_") && !_is_no_input_of_a_build(name))));
+/// The preprocessor lines of `text`, a continued one whole.
+directive_lines :: (fn(text : &String, ensures(r.len() <= (text.len() + usize(1)))) -> (r : String))({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  (mut(continued) : bool) = false;
+  n := text.len();
+  while(at < n, {
+    end := text.find("\n", at).unwrap_or(n);
+    (mut(first) : usize) = at;
+    while((first < end) && ((text.byte_at(first) == u8(32)) || (text.byte_at(first) == u8(9))), {
+      first = (first + usize(1));
+    });
+    if(continued || ((first < end) && (text.byte_at(first) == u8(35))), {
+      out.push_str(text.substring(at, end).as_str());
+      out.push_byte(u8(10));
+      continued = ((end > at) && (text.byte_at(end - usize(1)) == u8(92)));
+    });
+    at = (end + usize(1));
+  });
+  out
+});
+_run_tool :: (fn(program : &String, args : &ArrayList(String), io : Io, ensures(r.is_none() || !program.is_empty())) -> (r : Option(ArrayList(u8))))({
+  mut(cmd) := Command.new(program.as_str());
+  for(args, a => {
+    cmd = cmd.arg(a.as_str());
+  });
+  match(io.await(cmd.output(io)), .Ok(out) => if(out.status.success(), Option(ArrayList(u8)).Some(out.stdout.clone()), .None), .Err(_) => .None)
+});
+/// The hash of everything the system's and the program's headers give the C
+/// file `probe` under `flags`: the text and the macros the preprocessor
+/// prints, without the lines that name directories. `.None` when the
+/// preprocessor fails; nothing is shared then.
+headers_hash :: (fn(cc : &String, flags : &ArrayList(String), probe : &String, io : Io, ensures(match(&r, .Some(h) => (h.len() == usize(64)), .None => true))) -> (r : Option(String)))({
+  mut(args) := flags.clone();
+  args.push(String.from("-E"));
+  args.push(String.from("-P"));
+  args.push(String.from("-dD"));
+  args.push(probe.clone());
+  match(_run_tool(cc, &args, io), .Some(text) => .Some(sha256_hex(&text)), .None => .None)
+});
+/// Is `flag` read by the linker alone? The mimalloc object is compiled with
+/// the program's own flags less these, which a `cc -c` only warns about.
+is_link_only_flag :: (fn(flag : &String, ensures(!r || flag.starts_with("-"))) -> (r : bool))(
+  (flag.* == "-s") || (flag.* == "-shared") || flag.starts_with("-L") || flag.starts_with("-l") || flag.starts_with("-Wl,")
+);
+/// The key of the object of the C unit at `unit_path`, whose text hashes to
+/// `unit_hash` and whose headers to `headers`. An include directory is not in
+/// it: what it gave is in `headers`. Debug information records the unit's
+/// path and the working directory `cwd`; without it an object holds the file's
+/// name.
+object_key :: (
+  fn(cc_identity : &String, flags : &ArrayList(String), cwd : &String, unit_path : &String, unit_hash : &String, headers : &String, ensures(r.len() == usize(64))) -> (r : String)
+)({
+  debug_info := flags.iter().any(f => f.starts_with("-g"));
+  place := if(
+    debug_info,
+    `${cwd}\n${unit_path}`,
+    Path.new(unit_path.as_str()).file_name().unwrap_or(unit_path.clone())
+  );
+  kept := flags.iter().filter(f => !f.starts_with("-I")).map(f => f.clone()).collect(ArrayList(String));
+  sha256_hex(`${cc_identity}\n${_compile_environment()}\n${kept.join("\n")}\n${place}\n${headers}\n${unit_hash}\n`.to_bytes())
+});
+// ---------------------------------------------------------------------------
+// The entries
+// ---------------------------------------------------------------------------
+/// The directory of the shared entries, made if absent. `.None` when it cannot
+/// be made: the build then shares nothing.
+shared_objects_dir :: (fn(io : Io) -> Option(String))({
+  dir := get_objects_dir(&get_global_cache_dir());
+  if(io.await(create_dir_all(Path.new(dir.as_str()), io)).is_err(), .None, .Some(dir))
+});
+/// The name a shared entry is written under until it is whole.
+partial_name :: (fn(path : &String, ensures(r.ends_with(".tmp"))) -> (r : String))(`${path}.${process_id()}.tmp`);
+/// Give a whole entry its name.
+finish_shared :: (fn(path : &String, io : Io) -> bool)(io.await(rename(Path.new(partial_name(path).as_str()), Path.new(path.as_str()), io)).is_ok());
+/// Mark a shared entry as used now, for `prune_shared_cache`.
+touch_shared :: (fn(path : &String) -> unit)({
+  now := SystemTime.now();
+  name := path.to_cstr();
+  _set := match(name.ptr(), .Some(p) => unsafe(utime(p, now.secs, now.nanos, now.secs, now.nanos)), .None => i32(0));
+});
+nanoseconds_now :: (fn() -> i64)({
+  now := SystemTime.now();
+  (now.secs * i64(1000000000)) + now.nanos
+});
+/// Was the file at `path` written after the moment `since`, in nanoseconds?
+/// So is one that cannot be read.
+written_after :: (fn(path : &String, since : i64, io : Io) -> bool)(
+  match(
+    io.await(metadata(Path.new(path.as_str()), io)),
+    .Ok(md) => {
+      changed := md.modified();
+      ((changed.secs * i64(1000000000)) + changed.nanos) > since
+    },
+    .Err(_) => true
+  )
+);
+_put_copy :: (fn(from : &String, to : &String, io : Io) -> bool)(
+  io.await(copy(Path.new(from.as_str()), Path.new(partial_name(to).as_str()), io)).is_ok() && finish_shared(to, io)
+);
+_put_text :: (fn(text : &String, to : &String, io : Io) -> bool)(
+  io.await(write_string(Path.new(partial_name(to).as_str()), text.as_str(), io)).is_ok() && finish_shared(to, io)
+);
+/// The shared entry `name` as text.
+kept_text :: (fn(name : &String, io : Io, ensures(r.is_none() || !name.is_empty())) -> (r : Option(String)))({
+  dir := try(shared_objects_dir(io));
+  path := `${dir}/${name}`;
+  match(
+    read_file_sync(&path),
+    .Ok(bytes) => {
+      touch_shared(&path);
+      .Some(String.from_bytes(bytes))
+    },
+    .Err(_) => .None
+  )
+});
+/// Keep `text` as the shared entry `name`, and give the path of its file.
+keep_text :: (fn(name : &String, text : &String, io : Io, ensures(match(&r, .Some(path) => path.ends_with(name.as_str()), .None => true))) -> (r : Option(String)))({
+  dir := try(shared_objects_dir(io));
+  path := `${dir}/${name}`;
+  if(_put_text(text, &path, io), .Some(path), .None)
+});
+_SharedEntry :: struct(path : String, bytes : i64, used : i64);
+/// The cap of the shared entries together, in bytes: `YO_CACHE_MAX`
+/// megabytes, 1024 without it.
+_shared_cache_cap :: (fn() -> i64)(
+  match(env.var("YO_CACHE_MAX"), .Ok(v) => v.parse(i64).ok(), .Err(_) => Option(i64).None).unwrap_or(i64(1024)) * i64(1048576)
+);
+/// Remove the entries used longest ago once all of them are above the cap, and
+/// what a build that died left half written. Looks at most once an hour: the
+/// file `pruned` says when. A build that loses an entry it was about to read
+/// makes it again.
+prune_shared_cache :: (fn(io : Io) -> unit)({
+  root := get_global_cache_dir();
+  stamp := `${root}/pruned`;
+  now := SystemTime.now().secs;
+  match(
+    io.await(metadata(Path.new(stamp.as_str()), io)),
+    .Ok(md) => if((now - md.modified().secs) < i64(3600), {
+      return;
+    }),
+    .Err(_) => ()
+  );
+  if(io.await(write_string(Path.new(stamp.as_str()), "", io)).is_err(), {
+    return;
+  });
+  mut(entries) := ArrayList(_SharedEntry).new();
+  (mut(total) : i64) = i64(0);
+  dir := get_objects_dir(&root);
+  listed := io.await(read_dir(Path.new(dir.as_str()), io)).unwrap_or(ArrayList(DirEntry).new());
+  (mut(li) : usize) = usize(0);
+  while(li < listed.len(), li = (li + usize(1)), {
+    path := `${dir}/${listed(li).file_name}`;
+    md_opt := io.await(metadata(Path.new(path.as_str()), io)).ok();
+    match(
+      md_opt,
+      .Some(md) => {
+        used := md.modified().secs;
+        if(path.ends_with(".tmp") && ((now - used) > i64(86400)), {
+          _gone := io.await(remove_file(Path.new(path.as_str()), io));
+        }, {
+          total = (total + md.len());
+          entries.push(_SharedEntry(path : path, bytes : md.len(), used : used));
+        });
+      },
+      .None => ()
+    );
+  });
+  cap := _shared_cache_cap();
+  if(total <= cap, {
+    return;
+  });
+  entries.sort_by(&mut ((a, b) => a.used.cmp(&b.used)));
+  // To four fifths, so that the next build does not start over.
+  floor := ((cap / i64(5)) * i64(4));
+  (mut(ei) : usize) = usize(0);
+  while((ei < entries.len()) && (total > floor), ei = (ei + usize(1)), {
+    if(io.await(remove_file(Path.new(entries(ei).path.as_str()), io)).is_ok(), {
+      total = (total - entries(ei).bytes);
+    });
+  });
+});
+// ---------------------------------------------------------------------------
+// Finished builds
+// ---------------------------------------------------------------------------
+/// The identity of the running compiler: the hash of its bytes. Hashing it
+/// takes a few tenths of a second, so the answer is kept under the path, size
+/// and time of the file it was read from. `.None` when the file cannot be read.
+compiler_content_id :: (fn(io : Io, ensures(match(&r, .Some(id) => (id.len() == usize(64)), .None => true))) -> (r : Option(String)))({
+  exe := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => return(.None));
+  md := match(io.await(metadata(Path.new(exe.as_str()), io)), .Ok(m) => m, .Err(_) => return(.None));
+  changed := md.modified();
+  dir := match(shared_objects_dir(io), .Some(d) => d, .None => return(.None));
+  note := `${dir}/compiler-${sha256_hex(`${exe}\n${md.len()}\n${changed.secs}.${changed.nanos}`.to_bytes())}.id`;
+  match(
+    read_file_sync(&note).ok(),
+    .Some(bytes) => {
+      known := String.from_bytes(bytes);
+      if(known.len() == usize(64), {
+        touch_shared(&note);
+        return(.Some(known));
+      });
+    },
+    .None => ()
+  );
+  id := sha256_hex(&match(read_file_sync(&exe), .Ok(b) => b, .Err(_) => return(.None)));
+  _kept := _put_text(&id, &note, io);
+  .Some(id)
+});
+/// One line of a record: what it says, its value, and what the value is of.
+///
+///   `yo <sha256> <module>`    a file the evaluator read
+///   `file <sha256> <file>`    a file the C compiler or the linker read
+///   `absent - <file>`         a file that would change what is read
+///   `flag - <option>`         an option the headers are read under
+///   `headers <sha256> <name>` what the C headers give the shared text `name`
+///                             under the options before it
+///   `say - <text>`            a line the compile printed on stdout
+///   `err - <text>`            one on stderr
+///   `unchecked - <clause>`    a clause nothing checks at run time
+///
+/// The last three are no inputs: they are printed again. A file below a
+/// directory that modules are named from has such a name (`named_path`).
+BuildInput :: struct(kind : String, value : String, name : String);
+derive(BuildInput, Clone);
+build_input :: (fn(kind : &str, value : &String, name : &String) -> BuildInput)(BuildInput(kind : String.from(kind), value : value.clone(), name : name.clone()));
+record_line :: (fn(i : &BuildInput, ensures(r.starts_with(&i.kind) && r.ends_with(&i.name))) -> (r : String))(`${i.kind} ${i.value} ${i.name}`);
+parse_record_line :: (fn(line : &String, ensures(match(&r, .Some(i) => (record_line(i) == line.*), .None => true))) -> (r : Option(BuildInput)))({
+  a := match(line.find(" "), .Some(at) => at, .None => return(.None));
+  b := match(line.find(" ", a + usize(1)), .Some(at) => at, .None => return(.None));
+  .Some(BuildInput(kind : line.substring(usize(0), a), value : line.substring(a + usize(1), b), name : line.substring(b + usize(1), line.len())))
+});
+_record_text :: (fn(inputs : &ArrayList(BuildInput), ensures(r.is_empty() == inputs.is_empty())) -> (r : String))(
+  inputs.iter().map(i => `${record_line(i)}\n`).collect(ArrayList(String)).join("")
+);
+/// The inputs a record lists; `.None` for a text that is no whole record.
+_parse_record :: (fn(text : &String, ensures(match(&r, .Some(inputs) => !inputs.is_empty(), .None => true))) -> (r : Option(ArrayList(BuildInput))))({
+  mut(out) := ArrayList(BuildInput).new();
+  for(text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)), line => {
+    if(!line.is_empty(), {
+      out.push(match(parse_record_line(&line), .Some(i) => i, .None => return(.None)));
+    });
+  });
+  if(out.is_empty(), .None, .Some(out))
+});
+/// The absolute path `path` with the name of the directory it lies in, when
+/// modules are named from that one (`root:/lib/x.a`); any other path as it is.
+/// `module_fs_path` gives the path back.
+named_path :: (fn(path : &String, ensures((r == path.*) || names_no_directory(&`${r}/`))) -> (r : String))({
+  if(!path.starts_with("/"), {
+    return(path.clone());
+  });
+  // Asked for a file inside, so that the directory itself has a name too.
+  inside := canonical_module_path(&`${path}/x`);
+  if(names_no_directory(&inside), inside.substring(usize(0), inside.len() - usize(2)), path.clone())
+});
+_named_flag :: (fn(flag : &String, ensures((r == flag.*) || r.starts_with("-I"))) -> (r : String))(if(flag.starts_with("-I/"), `-I${named_path(&flag.substring(usize(2), flag.len()))}`, flag.clone()));
+_flag_of_name :: (fn(flag : &String, ensures((r == flag.*) || r.starts_with("-I"))) -> (r : String))({
+  if(!flag.starts_with("-I"), {
+    return(flag.clone());
+  });
+  dir := flag.substring(usize(2), flag.len());
+  if(!names_no_directory(&`${dir}/`), {
+    return(flag.clone());
+  });
+  // The spelling the flag had, as `named_path` asked for it.
+  inside := module_fs_path(&`${dir}/x`);
+  `-I${inside.substring(usize(0), inside.len() - usize(2))}`
+});
+/// May a C compiler option of `--cflags` be part of a shared build? One that
+/// names a file the record would not list, or that asks for this processor,
+/// may not.
+is_shareable_cflag :: (fn(flag : &String, ensures(!r || flag.is_empty() || flag.starts_with("-"))) -> (r : bool))(
+  flag.is_empty()
+  || flag.starts_with("-D")
+  || flag.starts_with("-U")
+  || (flag.starts_with("-I") && (flag.len() > usize(2)))
+  || flag.starts_with("-O")
+  || flag.starts_with("-g")
+  || flag.starts_with("-l")
+  || flag.starts_with("-L")
+  || flag.starts_with("-std=")
+  || flag.starts_with("-Wl,-rpath,")
+  || (flag.* == "-pthread")
+  || (flag.starts_with("-W") && !flag.starts_with("-Wl,") && !flag.starts_with("-Wa,") && !flag.starts_with("-Wp,"))
+  || (flag.starts_with("-m") && !flag.ends_with("=native"))
+  || (flag.starts_with("-f") && !flag.contains("/") && !flag.starts_with("-fprofile") && !flag.starts_with("-fplugin") && !flag.starts_with("-fpass-plugin"))
+);
+/// The options of a compile as the key of a shared build has them. `.None` for
+/// a compile that does more than make its artifact. An absolute path that only
+/// says where to look has the name of its directory (`named_path`), unless
+/// `in_place`: debug information holds directories. Where the results go is
+/// not in it, but the artifact's file name is: `_share_key` (`src/cli.yo`) adds it.
+shareable_options :: (fn(argv : &ArrayList(String), input : &String, in_place : bool, ensures(match(&r, .Some(options) => (options.len() <= (argv.len() * usize(2))), .None => true))) -> (r : Option(ArrayList(String))))({
+  mut(out) := ArrayList(String).new();
+  (mut(skip) : bool) = false;
+  (mut(looks) : bool) = false;
+  mut(option) := String.new();
+  (mut(i) : usize) = usize(2);
+  while(i < argv.len(), i = (i + usize(1)), {
+    a := argv(i).clone();
+    if(a.starts_with("-"), {
+      at := if(a.starts_with("--"), a.find("="), Option(usize).None);
+      name := match(at, .Some(k) => a.substring(usize(0), k), .None => a.clone());
+      skip = ((name == "-o") || (name == "--emit-deps") || (name == "--contracts-notice") || (name == "--jobs"));
+      option = name.clone();
+      looks = ((name == "-I") || (name == "-L") || (name == "--extern") || (name == "--verify-package"));
+      more := (
+        (name.starts_with("--emit-c") && (name != "--emit-chunks"))
+        || (name == "--emit-llvm")
+        || name.starts_with("--skip-")
+        || name.starts_with("--profile")
+        || name.starts_with("--report")
+        // Its line says what it left out.
+        || (name == "--proved-checks")
+        || name.starts_with("--warm")
+        || name.starts_with("--test-")
+        || (name == "--known-verdicts")
+        || (name == "--compile-watch-mode")
+        || (name == "--compile-timeout-ms")
+        || (name == "--verbose")
+        || (name == "-v")
+      );
+      if(more, {
+        return(.None);
+      });
+      if(!skip, {
+        out.push(name);
+        match(at, .Some(k) => out.push(a.substring(k + usize(1), a.len())), .None => ());
+      }, {
+        // `--emit-deps=x` holds its value.
+        skip = at.is_none();
+      });
+    }, {
+      cond(
+        skip => {
+          skip = false;
+        },
+        (!in_place && (a == input.*)) => out.push(canonical_module_path(&a)),
+        // A C file has headers of its own.
+        ((option == "--extern") && !(a.ends_with(".o") || a.ends_with(".a") || a.ends_with(".so") || a.ends_with(".dylib"))) => {
+          return(.None);
+        },
+        // A program holds the path of a shared library that it was given by path.
+        ((option == "--extern") && !(a.ends_with(".o") || a.ends_with(".a"))) => out.push(a),
+        (!in_place && looks) => out.push(named_path(&a)),
+        true => out.push(a)
+      );
+    });
+  });
+  .Some(out)
+});
+/// The hash of the file at `path`, `.None` when it cannot be read.
+file_hash :: (fn(path : &String) -> Option(String))(match(read_file_sync(path), .Ok(bytes) => .Some(sha256_hex(&bytes)), .Err(_) => .None));
+/// Which of the libraries `names` stand in each of `dirs`, as a hash: a
+/// library that appears before the one that was linked changes it.
+libraries_seen :: (fn(dirs : &ArrayList(String), names : &ArrayList(String), ensures(r.len() == usize(64))) -> (r : String))({
+  mut(seen) := String.new();
+  extensions := "so a dylib tbd".split(" ").map(e => e.to_string()).collect(ArrayList(String));
+  (mut(di) : usize) = usize(0);
+  while(di < dirs.len(), di = (di + usize(1)), {
+    for(names, n => {
+      for(&extensions, ext => {
+        if(file_exists_sync(&`${dirs(di)}/lib${n}.${ext}`), seen.push_str(`${di} ${n}.${ext}\n`.as_str()));
+      });
+    });
+  });
+  sha256_hex(seen.to_bytes())
+});
+/// The executable the command `name` runs, with its size and the time it was
+/// written. The name alone when it is not found.
+tool_identity :: (fn(name : &String, io : Io, ensures(r.len() >= name.len())) -> (r : String))({
+  mut(places) := ArrayList(String).new();
+  if(name.contains("/"), {
+    places.push(name.clone());
+  }, {
+    for(env.var("PATH").unwrap_or(String.new()).split(":").map(d => d.to_string()).collect(ArrayList(String)), dir => {
+      if(!dir.is_empty(), places.push(`${dir}/${name}`));
+    });
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < places.len(), i = (i + usize(1)), {
+    match(
+      io.await(metadata(Path.new(places(i).as_str()), io)).ok(),
+      .Some(md) => if(md.is_file(), {
+        changed := md.modified();
+        return(`${name} ${places(i)} ${md.len()} ${changed.secs}.${changed.nanos}`);
+      }),
+      .None => ()
+    );
+  });
+  name.clone()
+});
+/// What a C compiler prints for one question about its own directories.
+/// `tool` is the first argument of a compiler that is one of several tools.
+ask_compiler :: (fn(cc : &String, tool : &Option(String), question : &str, io : Io, ensures(!r.ends_with("\n"))) -> (r : String))({
+  mut(args) := ArrayList(String).new();
+  match(tool, .Some(t) => args.push(t.clone()), .None => ());
+  args.push(String.from(question));
+  match(_run_tool(cc, &args, io), .Some(out) => String.from_bytes(out).trim().to_string(), .None => String.new())
+});
+/// The directories the linker looks for libraries in, those of the options
+/// first.
+library_directories :: (fn(cc : &String, tool : &Option(String), given : &ArrayList(String), io : Io, ensures(r.len() >= given.len())) -> (r : ArrayList(String)))({
+  mut(out) := given.clone();
+  for(ask_compiler(cc, tool, "-print-search-dirs", io).split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+    match(
+      line.strip_prefix("libraries: ="),
+      .Some(dirs) => out.extend(dirs.split(":").map(d => d.to_string()).collect(ArrayList(String))),
+      .None => ()
+    );
+  });
+  out
+});
+/// The files a rule of `cc -M` lists, the C file itself left out.
+rule_files :: (fn(rule : &String, c_file : &String, ensures(!r.contains(c_file))) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  start := match(rule.find(": "), .Some(at) => (at + usize(2)), .None => return(out));
+  mut(word) := String.new();
+  (mut(i) : usize) = start;
+  while(i <= rule.len(), i = (i + usize(1)), {
+    b := if(i < rule.len(), rule.byte_at(i), u8(10));
+    next := if((i + usize(1)) < rule.len(), rule.byte_at(i + usize(1)), u8(10));
+    cond(
+      // A continued line, or a space that is part of a name.
+      ((b == u8(92)) && ((next == u8(10)) || (next == u8(32)))) => {
+        i = (i + usize(1));
+        if(next == u8(32), word.push_byte(next));
+      },
+      ((b == u8(32)) || (b == u8(10)) || (b == u8(13))) => {
+        if(!word.is_empty() && (word != c_file.*), out.push(word.clone()));
+        word = String.new();
+      },
+      true => word.push_byte(b)
+    );
+  });
+  out
+});
+/// Every header `c_file` reads under `flags`. `.None` when the
+/// preprocessor fails.
+header_files :: (fn(cc : &String, flags : &ArrayList(String), c_file : &String, io : Io, ensures(match(&r, .Some(files) => !files.contains(c_file), .None => true))) -> (r : Option(ArrayList(String))))({
+  mut(args) := flags.clone();
+  args.push(String.from("-M"));
+  args.push(c_file.clone());
+  match(_run_tool(cc, &args, io), .Some(rule) => .Some(rule_files(&String.from_bytes(rule), c_file)), .None => .None)
+});
+/// The file a line of the linker's list (`-t`) names: the path itself, an
+/// archive's member as `(libx.a)member.o` or `libx.a(member.o)`, or a library
+/// as `-lm (/usr/lib/libm.so)`.
+_listed_file :: (fn(line : &String, ensures(r.len() <= line.len())) -> (r : String))({
+  open := line.find("(");
+  if(open.is_some() && (line.starts_with("(") || line.starts_with("-l")), {
+    from := (open.unwrap() + usize(1));
+    return(match(line.find(")", from), .Some(at) => line.substring(from, at), .None => line.clone()));
+  });
+  match(open, .Some(at) => line.substring(usize(0), at), .None => line.clone())
+});
+/// The files the linker read, from what it prints with `-t`. A file that is
+/// gone was the C compiler's own, and a shared object is named by its content.
+linked_files :: (fn(printed : &String, objects_dir : &String, ensures(r.is_empty() || !printed.is_empty())) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  mut(seen) := HashSet(String).new();
+  for(printed.split("\n").map(l => l.trim().to_string()).collect(ArrayList(String)), line => {
+    path := _listed_file(&line);
+    if(!path.is_empty() && !path.starts_with(objects_dir) && file_exists_sync(&path) && seen.insert(path.clone()), out.push(path));
+  });
+  out
+});
+/// The lines of `printed` that are no part of the linker's list: what the C
+/// compiler had to say on its standard output, which the list shares.
+beside_the_list :: (fn(printed : &String, ensures(r.len() <= (printed.len() + usize(1)))) -> (r : String))({
+  mut(out) := String.new();
+  for(printed.split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+    path := _listed_file(&line.trim().to_string());
+    // An object that is gone was the C compiler's temporary file, and GNU ld
+    // begins its list with its mode.
+    if(!path.is_empty() && !line.contains(": mode ") && !path.ends_with(".o") && !path.ends_with(".obj") && !file_exists_sync(&path), {
+      out.push_str(line.as_str());
+      out.push_byte(u8(10));
+    });
+  });
+  out
+});
+/// A build that can be shared: its key, and what it was made from so far.
+BuildShare :: struct(key : String, inputs : ArrayList(BuildInput));
+derive(BuildShare, Clone);
+/// A build that was made before from what is there now: its record, and the
+/// shared file.
+SharedBuild :: struct(inputs : ArrayList(BuildInput), artifact : String);
+/// Is there a shared build whose key begins with `first_half`?
+shared_build_begins :: (fn(first_half : &String, io : Io) -> bool)(
+  io.await(read_dir(Path.new(get_objects_dir(&get_global_cache_dir()).as_str()), io)).unwrap_or(ArrayList(DirEntry).new()).iter().any(e => (e.file_name.starts_with(first_half.as_str()) && e.file_name.ends_with(".inputs")))
+);
+/// The build under `key` whose inputs all are what they were, if there is one.
+find_shared_build :: (fn(key : &String, cc : &String, io : Io, ensures(match(&r, .Some(build) => build.artifact.contains(key.as_str()), .None => true))) -> (r : Option(SharedBuild)))({
+  dir := get_objects_dir(&get_global_cache_dir());
+  listed := io.await(read_dir(Path.new(dir.as_str()), io)).unwrap_or(ArrayList(DirEntry).new());
+  // The records of one key name the same files, so each is read once.
+  mut(now) := HashMap(String, String).new();
+  (mut(li) : usize) = usize(0);
+  while(li < listed.len(), li = (li + usize(1)), {
+    name := listed(li).file_name.clone();
+    if(name.starts_with(`${key}-`) && name.ends_with(".inputs"), {
+      record := `${dir}/${name}`;
+      artifact := `${dir}/${name.substring(usize(0), name.len() - usize(7))}.out`;
+      inputs := match(read_file_sync(&record).ok(), .Some(bytes) => _parse_record(&String.from_bytes(bytes)), .None => .None).unwrap_or(ArrayList(BuildInput).new());
+      (mut(holds) : bool) = (!inputs.is_empty() && file_exists_sync(&artifact));
+      mut(flags) := ArrayList(String).new();
+      (mut(ii) : usize) = usize(0);
+      while(holds && (ii < inputs.len()), ii = (ii + usize(1)), {
+        input := inputs(ii).clone();
+        holds = cond(
+          ((input.kind == "yo") || (input.kind == "file")) => {
+            if(!now.contains_key(&input.name), {
+              now.insert(input.name.clone(), file_hash(&module_fs_path(&input.name)).unwrap_or(String.new()));
+            });
+            now.get(&input.name).cloned().unwrap_or(String.new()) == input.value
+          },
+          (input.kind == "absent") => !file_exists_sync(&module_fs_path(&input.name)),
+          (input.kind == "flag") => {
+            flags.push(_flag_of_name(&input.name));
+            true
+          },
+          (input.kind == "headers") => {
+            text := `${dir}/${input.name}`;
+            touch_shared(&text);
+            match(headers_hash(cc, &flags, &text, io), .Some(h) => (h == input.value), .None => false)
+          },
+          ((input.kind == "say") || (input.kind == "err") || (input.kind == "unchecked")) => true,
+          // A record of a later version: not understood, so not used.
+          true => false
+        );
+      });
+      if(holds, {
+        touch_shared(&record);
+        touch_shared(&artifact);
+        return(.Some(SharedBuild(inputs : inputs, artifact : artifact)));
+      });
+    });
+  });
+  .None
+});
+/// Put a copy of the shared artifact at `output`, whole or not at all.
+use_shared_build :: (fn(build : &SharedBuild, output : &String, io : Io, ensures(!r || file_exists_sync(output))) -> (r : bool))({
+  partial := partial_name(output);
+  if(io.await(copy(Path.new(build.artifact.as_str()), Path.new(partial.as_str()), io)).is_err(), {
+    return(false);
+  });
+  if(!output.ends_with(".a"), {
+    _x := io.await(set_permissions(Path.new(partial.as_str()), FilePermission(mode : u32(0o755)), io));
+  });
+  finish_shared(output, io)
+});
+/// Share the artifact `output` of `share`, whose C units and the headers they
+/// name are `units`, compiled under `flags`; `read` are the
+/// files the C compiler and the linker read.
+/// Nothing is shared when one of the inputs cannot be read any more. The
+/// record is written last, so a record always has its artifact.
+share_build :: (
+  fn(share : &BuildShare, cc : &String, units : &ArrayList(String), flags : &ArrayList(String), read : &ArrayList(String), output : &String, io : Io, requires(units.len() > usize(0)), ensures(!r || !share.key.is_empty())) -> (r : bool)
+)({
+  dir := match(shared_objects_dir(io), .Some(d) => d, .None => return(false));
+  mut(inputs) := share.inputs.clone();
+  mut(probe) := String.new();
+  for(units, u => probe.push_str(directive_lines(&match(read_file_sync(u), .Ok(b) => String.from_bytes(b), .Err(_) => return(false))).as_str()));
+  probe_name := `${sha256_hex(probe.to_bytes())}.c`;
+  probe_path := `${dir}/${probe_name}`;
+  if(!_put_text(&probe, &probe_path, io), {
+    return(false);
+  });
+  // A header beside the C is found before any other.
+  beside := Path.new(units(usize(0)).as_str()).parent().map(d => d.to_string()).unwrap_or(String.from("."));
+  for(probe.split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+    match(
+      line.strip_prefix("#include \"").map(rest => rest.split("\"").next().map(n => n.to_string()).unwrap_or(String.new())),
+      .Some(name) => {
+        at := canonical_module_path(&`${beside}/${name}`);
+        if(!file_exists_sync(&module_fs_path(&at)), inputs.push(build_input("absent", &String.from("-"), &at)));
+      },
+      .None => ()
+    );
+  });
+  mut(seen) := HashSet(String).new();
+  for(read, f => {
+    name := named_path(f);
+    if(seen.insert(name.clone()), {
+      inputs.push(build_input("file", &match(file_hash(f), .Some(h) => h, .None => return(false)), &name));
+    });
+  });
+  for(flags, f => inputs.push(build_input("flag", &String.from("-"), &_named_flag(f))));
+  inputs.push(build_input("headers", &match(headers_hash(cc, flags, &probe_path, io), .Some(h) => h, .None => return(false)), &probe_name));
+  text := _record_text(&inputs);
+  // A line break in a name would read as another input.
+  if(inputs.iter().any(i => i.name.contains("\n")), {
+    return(false);
+  });
+  base := `${dir}/${share.key}-${sha256_hex(text.to_bytes()).substring(usize(0), usize(32))}`;
+  _put_copy(output, &`${base}.out`, io) && _put_text(&text, &`${base}.inputs`, io)
+});
+export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, library_directories, tool_identity, ask_compiler, compiler_content_id);
+export(kept_text, keep_text);
+export(shared_objects_dir, partial_name, finish_shared, touch_shared, prune_shared_cache, nanoseconds_now, written_after);
+export(without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options);
+export(BuildInput, BuildShare, SharedBuild, build_input, record_line, parse_record_line, named_path, header_files, linked_files, beside_the_list, shared_build_begins, find_shared_build, use_shared_build, share_build);
+// Exported for tests/internal/shared-cache.test.yo.
+export(_record_text, _parse_record, rule_files, _is_no_input_of_a_build, _reads_as_c_option);

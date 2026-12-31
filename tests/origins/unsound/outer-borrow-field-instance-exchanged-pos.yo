@@ -1,0 +1,20 @@
+// expect: accept
+// The same exchanged instance, returned under the origin the instance gives the field.
+// issues/fixed/2026-12-24-a-shared-reference-behind-a-mut-reference-field-is-refused-and-a-fields-origin-is-read-as-declared.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+P :: (fn(comptime(a) : Origin, comptime(b) : Origin) -> comptime(Type))(struct(x : &(&mut(ArrayList(i32), a), a), y : &(ArrayList(i32), b)));
+first :: (fn(generic(a : Origin, b : Origin), h : &P(b, a), k : &(ArrayList(i32), a)) -> &(ArrayList(i32), b))(&h.x.*.*);
+main :: (fn() -> unit)({
+  xs := one();
+  mut(ys) := one();
+  i := &mut ys;
+  h := P((ys, i), xs)(x : &i, y : &xs);
+  println(&first(&h, &xs).index(usize(0)).*);
+});
+export(main);

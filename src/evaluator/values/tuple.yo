@@ -25,11 +25,10 @@ import("std/fmt");
   ast_expr_to_string,
   ast_expr_is_fn_call_of,
   make_err_expr,
-  ast_expr_is_atom,
   ast_expr_strip_borrow_marker,
+  ast_expr_names_a_slot,
   ast_place_text,
   BF_ADDRESS_OF,
-  BF_DOT,
   BK_BORROW_MUT,
   BK_TUPLE
 } :: import("../../expr.yo");
@@ -67,6 +66,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { check_tuple_element_lends, check_literal_element_loans } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ require_mut_lend } :: import("../exprs/assignment.yo");
 { comptime_numeric_slot_type, check_comptime_int_expr_fits } :: import("./integer.yo");
 // Local comptime-only check covering the primitive cases the evaluator
 // actually hits for tuple element types today.
@@ -106,7 +106,7 @@ evaluate_tuple_element_value :: (
   (env : Environment) = Rc.clone(env_in);
   // Reject labelled fields: `x: rhs`.
   if(ast_expr_is_fn_call_of(expr, ":", Option(usize).Some(usize(2))), {
-    args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     lhs_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
     return(
       .Err(
@@ -190,7 +190,7 @@ evaluate_tuple_element_value :: (
   // `&r` over a reference binding, or `&h.r` over a reference field, lends
   // its own storage, a `&&T` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
   // §7 P3).
-  if(is_lend && (ast_expr_is_atom(&elem_expr) || ast_expr_is_fn_call_of(&elem_expr, BF_DOT, Option(usize).Some(usize(2)))), {
+  if(is_lend && ast_expr_names_a_slot(&elem_expr), {
     note_self_lend_operand(ast_expr_id(&elem_expr), lend_is_mut);
   });
   // Evaluate the rhs expression with `expected_type` updated for this field.
@@ -208,7 +208,7 @@ evaluate_tuple_element_value :: (
   // The field takes its value as a store does (`transfer_value_into`). A
   // lend stores the place's address and copies no ownership.
   if(!is_lend, {
-    if(!try(settle_literal_component(&evaluated_rhs, "the tuple element", ctx)), {
+    if(!try(settle_literal_component(&evaluated_rhs, "the tuple element", &expected_field_type_opt, ctx)), {
       try(transfer_value_into(&evaluated_rhs, ctx, "field-store"));
     });
   });
@@ -270,6 +270,9 @@ evaluate_tuple_element_value :: (
   // place, a write of it (E0911 against a live borrow), and in a callee's
   // body the `lends_mut` bit of the parameter it is rooted in.
   note_mut_lend_value(ast_expr_id(&evaluated_rhs), is_lend && lend_is_mut);
+  if(is_lend && lend_is_mut, {
+    try(require_mut_lend(&evaluated_rhs, ast_expr_token(&evaluated_rhs), "a tuple's element", &env, ctx));
+  });
   if(is_lend && lend_is_mut && loans_active(), {
     match(
       local_borrow_place_of(&evaluated_rhs, &env, ctx),
@@ -377,7 +380,7 @@ evaluate_tuple_value :: (
       )
     );
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   // Empty tuple → unit value.
   if(args.len() == usize(0), {
     info := new_expr_info(env, Rc.new(TypeValueNode.Unit));

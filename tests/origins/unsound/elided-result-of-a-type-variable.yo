@@ -1,0 +1,19 @@
+// expect: E0911
+// `f`'s elided result is in the union of what `t` holds, and what `T` holds is part of it:
+// at `T := H(x)` the result is the `&x` inside `h`, not only a borrow of `h`. Assigning `x`
+// frees the string `r` points at, so the read after it is a heap-use-after-free.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+long :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+Tr :: trait(get : (fn(self : &Self) -> &String));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(String, p)));
+impl(generic(p : Origin), H(p), Tr(get : (fn(self : &Self) -> &String)(&self.r.*)));
+f :: (fn(generic(T : Type), t : &T, where(T <: Tr)) -> &String)(t.get());
+main :: (fn() -> unit)({
+  mut(x) := long();
+  h := H(x)(r : &x);
+  r := f(&h);
+  x = String.from("q");
+  println(`OUT: ${r.*.clone()}`);
+});
+export(main);

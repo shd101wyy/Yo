@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** WY3 landed (every unproved contract gets the smoke probe). WY4 is decided the other way: assigning a ghost binding is E0929 (row `SPEC_AND_PROOF.ghost-binding-never-assigned`). WY1, WY2 and WY6 lost their premise with the solver; WY1 returns at K6 as a counter-example printed as a test. WH4 (a bounded `forall` runs as a loop) and WH5 (check before prove) are the clause-running and generated-input steps of [`ROADMAP`](../ROADMAP.md), v0.3.1 to v0.3.2. The other candidates are not built.
 >
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status: BACKLOG — research (2026-12-16); nothing adopted until the maintainer decides each item.** Written at
 the maintainer's request of 2026-12-16 for a language-lessons study of Whiley and Why3, in the shape of
@@ -20,8 +20,8 @@ item 2a's `no_fallback` marking), which changes none of the outcomes below. Labe
 **Rulings respected.** Verification overhead does not gate a feature (maintainer, 2026-12-16;
 `DEFAULT_ON_VERIFICATION.D16`). `for` stays and the verifier's coverage of it grows
 ([`VERDICTS-120`](../verdicts/VERDICTS-120-keep-for.md), [`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md)). The
-0.3 surface freezes at v0.2.94, so a slot below is 0.3.x, 0.4 or later. Three rows ask for something before
-the freeze and say so: WH1's ruling, WY3's fix and WY4's E0929 rule. None adds syntax to 0.3.
+language is never frozen (`AGENTS.never-freeze`), so a slot below is an order of work, and where a row says
+"before the freeze" (WH1, WY3, WY4) read "soon".
 
 Companions, which this document builds on and does not repeat:
 [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) (DA1 to DA7),

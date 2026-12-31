@@ -4,8 +4,9 @@
 # and test.yml's musl leg all call this file, so the battery runs exactly what the release runs
 # (VERDICTS-56).
 #
-#   sh scripts/musl-compile.sh <emitted.c> <output-binary> [fast|legacy-arm64|legacy]
+#   sh scripts/musl-compile.sh <emitted.c> <output-binary> [fast|legacy-arm64|legacy] [profile]
 #
+# profile         compiles through scripts/release-profile.sh (the shipped binary only; clang, so not with a legacy recipe).
 # fast (default)  clang -O2 -U_FORTIFY_SOURCE; on x86_64 also links scripts/musl-fastmem.c.
 # legacy-arm64    fast on x86_64, legacy on aarch64.
 # legacy          the pre-v0.2.77 recipe, byte for byte: Alpine cc (GCC) -O2, fortify on.
@@ -25,6 +26,7 @@ set -eu
 SRC=$1
 OUT=$2
 RECIPE=${3:-fast}
+PROFILE=${4:-}
 ARCH=$(uname -m)
 
 case "$RECIPE" in
@@ -40,6 +42,15 @@ echo "musl-compile.sh: recipe=$RECIPE -> $MODE on $ARCH"
 
 PKGS="build-base linux-headers openssl-dev openssl-libs-static"
 if [ "$MODE" = fast ]; then PKGS="$PKGS clang"; fi
+case "$PROFILE:$MODE" in
+  :*) ;;
+  # findutils: busybox's xargs cannot run several programs at once
+  profile:fast) PKGS="$PKGS compiler-rt llvm findutils" ;;
+  *)
+    echo "::error::musl-compile.sh: no '$PROFILE' with recipe '$RECIPE'"
+    exit 1
+    ;;
+esac
 # shellcheck disable=SC2086 # word splitting of the package list is intended
 apk add --no-cache $PKGS
 
@@ -52,7 +63,7 @@ test -f /usr/lib/libssl.a || {
 }
 
 if [ "$MODE" = legacy ]; then
-  cc -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
+  cc -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
     "$SRC" vendor/mimalloc/src/static.c \
     -I vendor/mimalloc/include -DMI_BUILD_RELEASE \
     -static -lssl -lcrypto -lpthread -lm \
@@ -84,11 +95,15 @@ if [ "$ARCH" = x86_64 ]; then
 fi
 
 # shellcheck disable=SC2086 # FASTMEM is empty or one path
-clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 -U_FORTIFY_SOURCE \
+set -- clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -O2 -U_FORTIFY_SOURCE \
   "$SRC" vendor/mimalloc/src/static.c $FASTMEM \
   -I vendor/mimalloc/include -DMI_BUILD_RELEASE \
-  -static -lssl -lcrypto -lpthread -lm \
-  -o "$OUT"
+  -static -lssl -lcrypto -lpthread -lm
+if [ -n "$PROFILE" ]; then
+  LLVM_PROFDATA=$(find /usr/lib/llvm*/bin/llvm-profdata | tail -1) sh scripts/release-profile.sh "$OUT" "$@"
+else
+  "$@" -w -o "$OUT"
+fi
 
 # musl's memcpy.o defines __memcpy_fwd; its presence means musl-fastmem.o lost the link.
 if [ -n "$FASTMEM" ] && nm "$OUT" | grep -q __memcpy_fwd; then

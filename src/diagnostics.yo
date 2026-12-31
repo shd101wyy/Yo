@@ -10,8 +10,10 @@
 //! 0-based internally (the `Token` basis) and RUNE columns, not bytes; the
 //! `+1` is display-only, and the caret padding counts runes so the underline
 //! lands under the right character on lines with multibyte text before it.
+{ module_shown_path, module_text, line_of_row, row_in_text, is_std_module_key, module_fs_path } :: import("./utils.yo");
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
+{ stdout, fflush } :: import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
@@ -35,22 +37,55 @@ set_error_format :: (fn(mode : &String) -> unit)({
   g_error_format = mode.clone();
 });
 error_format :: (fn() -> String)(g_error_format.clone());
+/// Write out what stdout holds: in a pipe or a file it is buffered.
+flush_stdout :: (fn() -> unit)({
+  _rc := unsafe(fflush(.Some(stdout)));
+});
+export(flush_stdout);
 /// Print already-rendered diagnostic text on the right stream: JSON Lines
 /// are DATA (stdout); human/short go to stderr like every compiler's
 /// diagnostics.
 emit_rendered_text :: (fn(text : &String) -> unit)({
   fmt := g_error_format.clone();
+  shown := with_std_directory(text);
   cond(
-    ((fmt == "json") || (fmt == "sarif")) => println(text),
-    true => eprintln(text)
+    ((fmt == "json") || (fmt == "sarif")) => println(&shown),
+    true => {
+      // When both streams go to one place, the error starts on a line of its own, after what
+      // was printed before it.
+      flush_stdout();
+      eprintln(&shown);
+    }
   );
 });
+/// Rendered diagnostics with the path of each file of std in their anchors.
+/// The renderers write such a file by its module's name (`_display_path`),
+/// because evaluation keeps the text of errors it recovered from, and an image
+/// of evaluated std is used where std has another directory.
+with_std_directory :: (fn(text : &String, ensures(text.contains("std:/") || (r.len() == text.len()))) -> (r : String))({
+  if(!text.contains("std:/"), {
+    return(text.clone());
+  });
+  root := module_fs_path(&String.from("std:/"));
+  // A line of the short format starts with its path.
+  anchor := `--> ${root}`;
+  line_start := `\n${root}`;
+  out := text.replace("--> std:/", anchor.as_str()).replace("\nstd:/", line_start.as_str());
+  if(out.starts_with("std:/"), `${root}${out.substring(usize(5), out.len())}`, out)
+});
+(mut(g_stdout_is_data) : bool) = false;
+/// The command prints one JSON document on stdout (`yo check --report --format
+/// json`), so its progress goes to stderr.
+keep_stdout_for_data :: (fn(ensures(g_stdout_is_data)) -> unit)({
+  g_stdout_is_data = true;
+});
 /// Progress chatter (`check: …`): stdout normally, stderr under
-/// `--error-format json` so the data channel stays pure JSON Lines.
+/// `--error-format json` so the data channel stays pure JSON Lines, and once
+/// `keep_stdout_for_data` was called.
 emit_chatter :: (fn(text : &String) -> unit)({
   fmt := g_error_format.clone();
   cond(
-    ((fmt == "json") || (fmt == "sarif")) => eprintln(text),
+    ((fmt == "json") || (fmt == "sarif") || g_stdout_is_data) => eprintln(text),
     true => println(text)
   );
 });
@@ -226,6 +261,22 @@ E_FN_DEFINITION_CAPTURES :: "E0408";
 /// labels and the compiler's `___` names are excepted. Raised at the
 /// declaration (`evaluate_enum_type`, src/evaluator/types/enum.yo).
 E_ENUM_UNDERSCORE_NAME :: "E0409";
+/// A module-level statement that nothing runs: it is not done at compile time,
+/// and the module walk does not record it for the module's initialization, as
+/// it records a binding and an assignment to one. Raised by the walk
+/// (`_reject_statement_nothing_runs`, src/evaluator/values/anonymous-module.yo).
+E_STATEMENT_NOTHING_RUNS :: "E0410";
+/// `e.field` on an enum with more than one variant: the field is of one
+/// variant's payload, and the value may hold another. Decided by the type
+/// alone. Raised by the property access (`_payload_by_field_error`,
+/// src/evaluator/exprs/property-access.yo) and by a destructuring of an enum
+/// (src/evaluator/exprs/destructuring-assignment.yo).
+E_PAYLOAD_BY_FIELD :: "E0411";
+/// A `generic(...)` binder with the name of a type parameter in scope: its
+/// impl's, the trait or type constructor's around it, or an outer function's.
+/// Raised by one walk of a module's syntax, before its evaluation
+/// (`check_type_binder_names`, src/expr-traversal.yo).
+E_TYPE_BINDER_SHADOWS :: "E0412";
 // Types & traits.
 E_INCOMPATIBLE_TYPES :: "E0601";
 E_TRAIT_NOT_IMPLEMENTED :: "E0602";
@@ -239,9 +290,8 @@ E_INVALID_PATTERN :: "E0609";
 /// A call with no matching candidate: a method the receiver type lacks, or
 /// arguments no candidate accepts.
 E_NO_MATCHING_CALL :: "E0610";
-/// Safe mode D7: `unwrap`/`expect`/`unwrap_err` on an Option/Result receiver
-/// in a safe file discards the failure the type carries.
-E_OPTIMISTIC_PANIC :: "E0611";
+// E0611 is retired: `unwrap`, `expect`, `unwrap_err` and `expect_err` state
+// the case they trap on as a `requires` (VERDICTS-112), so no file bans them.
 /// A second impl of one trait for one type (plans/reference/TRAIT_COHERENCE.md).
 E_CONFLICTING_IMPL :: "E0612";
 /// A call's type parameter that no argument and no expected type determines
@@ -337,7 +387,8 @@ E_TWO_FUTURES_ONE_SLOT :: "E0630";
 /// future's concrete type cannot be named. Store a `BoxFuture(T)`, or a
 /// `JoinHandle(T)` for a running task (ALLOCATION_FREE_ASYNC §2,
 /// rejection 3). A field typed `Impl(Iterator(...))` is the same error: a
-/// generator's type cannot be written either (GENERATORS G11).
+/// generator's type cannot be written either (GENERATORS G11), and so is a
+/// field of a struct, an enum or a union typed with any other `Impl(...)`.
 E_IMPL_FUTURE_FIELD :: "E0631";
 /// A `Dyn` whose method (or `Fn` call) returns `Impl(Future(...))`, or a
 /// function-pointer type with that result (a parameter, a binding, a field,
@@ -347,7 +398,8 @@ E_IMPL_FUTURE_FIELD :: "E0631";
 /// same error (GENERATORS G11): return `Box(Dyn(Iterator(...)))`.
 E_ERASED_FUTURE_RESULT :: "E0632";
 /// An `impl` member bound to a function that declares no contract, for a
-/// trait member that carries one: nothing would check the member's contract
+/// trait member that carries one, or that states a clause and leaves out the
+/// guarantee the member states: nothing would check the member's contract
 /// (issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md).
 E_TRAIT_MEMBER_WITHOUT_CONTRACT :: "E0633";
 /// An `impl` member that implements an observer (a `&Self` trait member with
@@ -355,6 +407,18 @@ E_TRAIT_MEMBER_WITHOUT_CONTRACT :: "E0633";
 /// `logic` function's form: a loop, an assignment or an early exit
 /// (plans/backlog/LEXICAL_HANDLERS.md §7.4, OB3).
 E_OBSERVER_FORM :: "E0637";
+/// A `c_include` function, global or field of an adopted struct whose
+/// declared type does not agree with the C header: a value would change on
+/// its way into or out of C, or the arity is wrong. The C compiler decides,
+/// through the header checkers (`emit_ffi_header_checkers`,
+/// src/codegen/functions/ffi-checkers.yo), and the driver reports it at the
+/// declaration (`_ffi_check_failures`, src/cli.yo; VERDICTS-121 Q4).
+E_C_HEADER_MISMATCH :: "E0638";
+/// `p.add(n)`, `p.sub(n)` or `p.offset_from(q)` on a raw pointer whose pointee
+/// has no size to count in: `*void`, a pointer to an opaque extern type, or a
+/// pointer to an unsized type. Raised by `_refuse_unmeasured_pointee`
+/// (src/evaluator/calls/function.yo).
+E_POINTEE_WITHOUT_SIZE :: "E0639";
 /// A generic body uses a type variable in a way no declared bound provides:
 /// an operator, a method, a field, `T.member`, `T(...)`, a numeric
 /// conversion, or a call passing it where the callee requires a bound its
@@ -379,6 +443,36 @@ E_NOT_DERIVABLE :: "E0635";
 /// of arguments. Raised by `evaluate_shape_form`
 /// (src/evaluator/builtins/derive.yo).
 E_SHAPE_FORM :: "E0636";
+/// An argument of an `impl` that no part of it reads: no member `name : value`,
+/// no trait entry `Trait(...)`, no negative impl and no clause (`name :: value`,
+/// a bare `Trait`, a value alone), a member given twice, or a `where(...)` on an
+/// `impl` without type parameters.
+E_IMPL_ARGUMENT :: "E0640";
+/// A negative impl or a `Drop` impl outside the module that declares the type
+/// (plans/reference/TRAIT_COHERENCE.md, rule 2).
+E_IMPL_OUTSIDE_ITS_MODULE :: "E0641";
+/// `A | B` on two types: Yo has no union of types
+/// (plans/backlog/COMPOSABLE_EFFECTS.md §3.2). The help prints the enum.
+E_UNION_OF_TYPES :: "E0642";
+/// A trait impl in a module that declares neither the trait, nor the type, nor
+/// a type argument of either (plans/reference/TRAIT_COHERENCE.md, rule 5).
+E_IMPL_IN_A_THIRD_MODULE :: "E0643";
+/// A function's result or parameter type that holds an `Impl(...)` inside
+/// another type (`-> Option(Impl(Fn() -> i64))`, `q : Option(Impl(Tr))`): the
+/// one type it stands for is known only where the whole type is `Impl(...)`
+/// (issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md).
+E_IMPL_INSIDE_A_TYPE :: "E0644";
+/// A member of a `trait(...)` that is not written `name : Type`, with a default
+/// behind it or not: one with a value (`name := v`, `name = v`, `name :: v`), a
+/// default without a type (`name ?= v`), or a default of an associated type.
+/// Raised by `_evaluate_trait_field` (src/evaluator/types/trait.yo).
+E_TRAIT_MEMBER_FORM :: "E0646";
+/// A binding with both a written type and an operator that takes the type from
+/// the value, `(x : T) := v` or `(x : T) :: v`, as a statement or as a field of a
+/// struct; and a field of a struct that has a value and no type, `tag := v`.
+/// Raised by `typed_binding_error` (src/evaluator/utils.yo) and
+/// `evaluate_type_field` (src/evaluator/types/field.yo).
+E_TYPED_BINDING_FORM :: "E0647";
 // Ownership / moves / effects / async.
 E_USE_OF_MOVED_VALUE :: "E0901";
 E_CANNOT_REASSIGN :: "E0902";
@@ -474,11 +568,13 @@ E_GLOBAL_LENT_TO_CALL :: "E0916";
 E_IMMUTABLE_BINDING_WRITE :: "E0917";
 /// An assignment to a compile-time binding (`G :: v`, `comptime(G) := v`)
 /// that runs when the program runs: a function body writing a module-level
-/// `::` or one of an enclosing function, or a write of a runtime value to a
-/// `::` local. Every use of such a binding is folded to its value while
+/// `::` or one of an enclosing function, a write of a runtime value to a
+/// `::` local, or a write in a branch or loop that a runtime value decides
+/// about, to a binding declared before it. Every use of such a binding is folded to its value while
 /// compiling, so a runtime write would give one name two values
 /// (issues/fixed/2026-10-15-a-module-level-comptime-constant-can-be-assigned-at-runtime.md).
-/// A runtime binding the program can write is declared with `:=`.
+/// So is a read of one that the ways out of an unrolled loop left different
+/// values. A runtime binding the program can write is declared with `:=`.
 E_COMPTIME_BINDING_RUNTIME_WRITE :: "E0918";
 /// A write through a plain `Rc` handle: an assignment to `h.*` or to a place
 /// under it, a `&mut` argument or a `&mut self` receiver whose place crosses
@@ -633,9 +729,11 @@ E_AWAIT_IN_GEN_BODY :: "E0945";
 /// failure as an item and ends the generator.
 E_TRY_IN_GEN_BODY :: "E0946";
 /// A contract clause (`requires`, `ensures`, `decreases`, `assumed()`) on a
-/// function declared by `extern(...)` or `c_include(...)`: a declaration has
-/// no body, so nothing could check the clause
-/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D11a, §2.4 item 7).
+/// function declared by `extern(...)` or `c_include(...)`
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D11a, §2.4 item 7), or on a
+/// function type that is neither a trait member's nor a literal's signature
+/// (SPEC_AND_PROOF.no-contract-on-a-function-type): it has no body, so
+/// nothing could check the clause.
 E_CONTRACT_ON_DECLARATION :: "E0947";
 /// A malformed `yields(g, v => P)` clause (GENERATORS G15, §7): not two
 /// arguments, `g` not the function's labelled iterator result, or `P`
@@ -666,6 +764,24 @@ E_PROJECTION_BORROWS_NO_ARGUMENT :: "E0951";
 /// limit is the compiler's, like the comptime loop budget, and refuses what
 /// would otherwise be a multi-megabyte value or a hang.
 E_COMPTIME_INT_TOO_LARGE :: "E0952";
+/// The written-spec rule of a package that has a `spec-baseline.tsv`
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4): a function that nothing
+/// specifies and no line names, or a line that names no such function.
+E_NO_WRITTEN_SPEC :: "E0953";
+/// A message where a contract clause takes none: only a `requires` condition
+/// carries one, `requires(cond, msg)` (VERDICTS-112.requires-message). Also a
+/// message whose condition cannot run. E0954 and E0955 belong to
+/// VERDICTS-129 and VERDICTS-135.
+E_CLAUSE_MESSAGE :: "E0956";
+/// A second item in a clause that states one thing: a second condition in a
+/// `requires`, a second bound in a `where`, a second binder in a `duck`. Each
+/// has a clause of its own, and the repeats are a conjunction
+/// (VERDICTS-112.one-item-per-clause).
+E_CLAUSE_STATES_ONE_THING :: "E0957";
+/// A type constructor calls itself, in its own body, with another origin for
+/// one of its origin parameters (`next : Option(Box(recur(q, p)))` in
+/// `Nd(p, q)`): the type in progress stands for its own parameters only.
+E_RECURSIVE_ORIGIN_CHANGED :: "E0958";
 /// `global_allocator :: <value>;` outside the root module (the file
 /// `yo compile`/`yo build` is given), or in a library build: one process
 /// heap per program, chosen by the program
@@ -693,6 +809,33 @@ E_LINK_BUNDLED :: "E0965";
 /// library's blocks come from the C library's heap, and the program would
 /// free them into its own (VERDICTS-113 Q3).
 E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY :: "E0966";
+/// A part of an `asm` that the block would not do as written: an argument
+/// after an operand's value, a second `asm_options(…)`, two flags that
+/// contradict, or a `clobber_abi` that is not `"C"` or has no register list on
+/// the target.
+E_ASM_FORM :: "E0967";
+/// A reference or a raw pointer to a field of an adopted struct that the C
+/// header declares as a bit-field, where it cannot be a copy: a `&mut`, or a
+/// `&` that is kept. The C compiler decides, as for E0638: the header checker
+/// of the field's address (`emit_ffi_header_checkers`).
+E_REFERENCE_TO_BIT_FIELD :: "E0968";
+// The `unsafe(...)` boundary (VERDICTS-112, UA-A).
+/// A raw operation written outside `unsafe(...)`: a pointer read or write,
+/// pointer arithmetic, `addr_of`, a reinterpret cast, `asm(...)`, a union
+/// member read, an FFI or runtime-extern call, a function value made of such a
+/// function, a destroying or ownership
+/// builtin, a call whose callee's declared signature takes a type that exposes
+/// `*(T)` (rule P), an unaudited write a thread boundary shares, or a
+/// `Send`/`Sync` claim. The gate is `unsafe_gate`
+/// (src/evaluator/memory-safety.yo).
+E_RAW_OPERATION_OUTSIDE_UNSAFE :: "E1001";
+/// An `unsafe(...)` that wraps no raw operation: the token would only skip a
+/// proof.
+E_EMPTY_UNSAFE :: "E1002";
+/// Rule T: a member of a trait `impl` for a type that exposes `*(T)` contains
+/// `unsafe(...)`. A generic caller reaches it through the trait and cannot be
+/// marked, so the member may not read through the pointer.
+E_UNSAFE_IN_POINTER_TRAIT_IMPL :: "E1003";
 // Comptime.
 E_COMPTIME_ARGUMENT :: "E1101";
 E_COMPTIME_OVERFLOW :: "E1102";
@@ -726,6 +869,10 @@ E_CALLER_LOCATION_POSITION :: "E1108";
 /// is made, so the call is refused, at every such call. Raised by
 /// `check_decided_requires_for_call` (src/evaluator/calls/helper.yo).
 E_COMPTIME_REQUIRES_FALSE :: "E1109";
+/// A struct field's `?=` default that builds the same struct and leaves the
+/// field out: its value needs itself. Raised by `instantiate_field_default`
+/// (src/evaluator/types/field.yo).
+E_FIELD_DEFAULT_CYCLE :: "E1110";
 // Internal codegen (E13xx) — the ICE family. An emitter precondition no
 // source the evaluator accepted can reach; the wrapper is
 // `codegen_fatal` (src/codegen/constants.yo).
@@ -756,6 +903,19 @@ E_NO_MATCHING_VERSION :: "E1505";
 /// by convention (`markdown-yo`); `_` and upper case are accepted, `-` and
 /// `_` are different names.
 E_INVALID_PACKAGE_NAME :: "E1506";
+// The LLVM backend (`--backend llvm`, plans/backlog/LLVM_BACKEND.md §3.9 to
+// §3.11). It never falls back to C by itself, so each error names
+// `--backend c`. Raised in src/backend-options.yo, and E1510 in
+// src/codegen/yir/switch.yo.
+/// The C compiler, given or found, does not read Yo's LLVM IR: gcc, or a clang
+/// below the floor.
+E_BACKEND_COMPILER :: "E1507";
+/// The LLVM backend does not have the target: wasm, or a 32-bit one.
+E_BACKEND_TARGET :: "E1508";
+/// An option that the chosen backend has no place for.
+E_BACKEND_OPTION :: "E1509";
+/// A function that the LLVM printer cannot write.
+E_BACKEND_FUNCTION :: "E1510";
 /// The severity of a diagnostic entry. The FIRST entry of an error group is
 /// the primary (`Error`, or `Warning` once a warnings channel exists);
 /// secondary entries ("value moved here", "Defined here:") are `Note`s.
@@ -833,10 +993,8 @@ _severity_ansi :: (fn(sev : Severity) -> &(str, static))(
 /// scheme and any trailing separator, so the same resolver output spelled
 /// either way compares equal.
 _normalize_path_prefix :: (fn(p : &String) -> String)({
-  out := p.clone();
-  if(out.starts_with(String.from("file://")), {
-    out = out.substring(usize(7), out.len());
-  });
+  // An entry file as typed: `yo check ./std` shows std's own warnings.
+  out := module_shown_path(p);
   while((out.len() > usize(1)) && (out.substring(out.len() - usize(1), out.len()) == "/"), {
     out = out.substring(usize(0), out.len() - usize(1));
   });
@@ -886,19 +1044,26 @@ take_user_warnings :: (fn(std_root : &String, cache_root : &String) -> ArrayList
   });
   kept
 });
-/// Take + render + print the user warnings in the process's current
-/// format; a no-op while the warnings gate is off or nothing survives the
-/// filter. Edges call this wherever warnings should surface: the end of
-/// main, after each watch round, and on the error-exit path (before the
-/// error renders — warnings were emitted first).
-flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
+/// Drop the warnings so far: a copy of this process (`fork.yo`) does not print them again.
+forget_warnings :: (fn() -> unit)({
+  _dropped := take_warnings();
+  _scoped := g_pending_scoped_warnings.with_mut(xs => xs.split_off(usize(0)));
+});
+/// Take the user warnings, rendered in the process's current format; empty
+/// while the warnings gate is off or when nothing survives the filter.
+rendered_user_warnings :: (fn(std_root : &String, cache_root : &String, ensures(g_warnings_enabled || r.is_empty())) -> (r : String))({
   if(!g_warnings_enabled, {
-    return;
+    return(String.new());
   });
   kept := take_user_warnings(std_root, cache_root);
-  if(kept.len() > usize(0), {
-    emit_rendered_text(render_diagnostics_for_mode(&kept));
-  });
+  if(kept.is_empty(), String.new(), render_diagnostics_for_mode(&kept))
+});
+/// Take + render + print the user warnings. Edges call this wherever warnings
+/// should surface: the end of main, after each watch round, and on the
+/// error-exit path (before the error renders — warnings were emitted first).
+flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
+  text := rendered_user_warnings(std_root, cache_root);
+  if(!text.is_empty(), emit_rendered_text(&text));
 });
 /// One diagnostic entry. `source_line` is the source text at `span.row`,
 /// extracted once at construction — the renderer never re-reads files.
@@ -906,13 +1071,9 @@ flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
 /// defaults to none so P1-era construction sites stay unchanged.
 /// A span path as a person reads it: a demand-loaded module's key is a
 /// `file://` URI, which the human and short renderers print as the plain path
-/// (the JSON and SARIF renderers keep the path as recorded).
-_display_path :: (fn(p : &String) -> String)(
-  cond(
-    p.starts_with(`file://`) => p.substring(usize(7), p.len()),
-    true => p.clone()
-  )
-);
+/// (the JSON and SARIF renderers keep the path as recorded). A module of std
+/// stays its name until the text is printed (`with_std_directory`).
+_display_path :: (fn(p : &String) -> String)(if(is_std_module_key(p), p.clone(), module_shown_path(p)));
 Diagnostic :: struct(
   code : Option(String),
   severity : Severity,
@@ -1184,7 +1345,7 @@ _render_block :: (fn(d : &Diagnostic, w : usize, color : bool, out : &mut ArrayL
     mi = (mi + usize(1));
   });
   if(d.span.path.len() > usize(0), {
-    row_plus1 := (d.span.row + usize(1));
+    row_plus1 := line_of_row(usize(d.span.row));
     col_plus1 := (d.span.col + usize(1));
     indent := String.from(" ").repeat(w + usize(1));
     out.push(_colorize(`${indent}--> ${_display_path(&d.span.path)}:${row_plus1}:${col_plus1}`, _ANSI_LOCATION, color));
@@ -1243,7 +1404,7 @@ _render_diagnostics_human_colored :: (
     match(
       diagnostics.get(di).cloned(),
       .Some(d) => {
-        w = _max_usize(w, _row_digits(d.span.row + usize(1)));
+        w = _max_usize(w, _row_digits(line_of_row(usize(d.span.row))));
       },
       .None => ()
     );
@@ -1279,10 +1440,10 @@ render_diagnostics_short :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
         match(
           &d.code,
           .Some(c) => out.push(
-            `${_display_path(&d.span.path)}:${(d.span.row + usize(1))}:${(d.span.col + usize(1))}: ${prefix}[${c}]: ${head}`
+            `${_display_path(&d.span.path)}:${line_of_row(usize(d.span.row))}:${(d.span.col + usize(1))}: ${prefix}[${c}]: ${head}`
           ),
           .None => out.push(
-            `${_display_path(&d.span.path)}:${(d.span.row + usize(1))}:${(d.span.col + usize(1))}: ${prefix}: ${head}`
+            `${_display_path(&d.span.path)}:${line_of_row(usize(d.span.row))}:${(d.span.col + usize(1))}: ${prefix}: ${head}`
           )
         );
       },
@@ -1312,9 +1473,9 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
         span_keys := ArrayList(String).new();
         span_vals := ArrayList(JsonValue).new();
         span_keys.push(String.from("file"));
-        span_vals.push(JsonValue.Str(value : d.span.path.clone()));
+        span_vals.push(JsonValue.Str(value : module_text(&d.span.path)));
         span_keys.push(String.from("row"));
-        span_vals.push(JsonValue.Number(value : f64(d.span.row)));
+        span_vals.push(JsonValue.Number(value : f64(row_in_text(d.span.row))));
         span_keys.push(String.from("col"));
         span_vals.push(JsonValue.Number(value : f64(d.span.col)));
         span_keys.push(String.from("end_col"));
@@ -1347,9 +1508,9 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
               rk := ArrayList(String).new();
               rv := ArrayList(JsonValue).new();
               rk.push(String.from("file"));
-              rv.push(JsonValue.Str(value : r.span.path.clone()));
+              rv.push(JsonValue.Str(value : module_text(&r.span.path)));
               rk.push(String.from("row"));
-              rv.push(JsonValue.Number(value : f64(r.span.row)));
+              rv.push(JsonValue.Number(value : f64(row_in_text(r.span.row))));
               rk.push(String.from("col"));
               rv.push(JsonValue.Number(value : f64(r.span.col)));
               rk.push(String.from("end_col"));
@@ -1364,7 +1525,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
                   sk := ArrayList(String).new();
                   sv := ArrayList(JsonValue).new();
                   sk.push(String.from("row"));
-                  sv.push(JsonValue.Number(value : f64(sp.row)));
+                  sv.push(JsonValue.Number(value : f64(row_in_text(sp.row))));
                   sk.push(String.from("col"));
                   sv.push(JsonValue.Number(value : f64(sp.col)));
                   sk.push(String.from("end_col"));
@@ -1406,7 +1567,7 @@ _sarif_region :: (fn(span : &Span) -> JsonValue)({
   keys := ArrayList(String).new();
   vals := ArrayList(JsonValue).new();
   keys.push(String.from("startLine"));
-  vals.push(JsonValue.Number(value : f64(span.row + usize(1))));
+  vals.push(JsonValue.Number(value : f64(line_of_row(usize(span.row)))));
   keys.push(String.from("startColumn"));
   vals.push(JsonValue.Number(value : f64(span.col + usize(1))));
   keys.push(String.from("endColumn"));
@@ -1506,7 +1667,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
           lkeys := ArrayList(String).new();
           lvals := ArrayList(JsonValue).new();
           lkeys.push(String.from("uri"));
-          lvals.push(JsonValue.Str(value : d.span.path.clone()));
+          lvals.push(JsonValue.Str(value : module_text(&d.span.path)));
           pkeys := ArrayList(String).new();
           pvals := ArrayList(JsonValue).new();
           pkeys.push(String.from("artifactLocation"));
@@ -1536,7 +1697,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
             alkeys := ArrayList(String).new();
             alvals := ArrayList(JsonValue).new();
             alkeys.push(String.from("uri"));
-            alvals.push(JsonValue.Str(value : r.span.path.clone()));
+            alvals.push(JsonValue.Str(value : module_text(&r.span.path)));
             rkeys := ArrayList(String).new();
             rvals := ArrayList(JsonValue).new();
             rkeys.push(String.from("deletedRegion"));
@@ -1635,16 +1796,16 @@ render_diagnostics_for_mode :: (fn(diagnostics : &ArrayList(Diagnostic)) -> Stri
 export(Severity, Span, Diagnostic, Repair);
 export(render_diagnostics_human, render_diagnostics_short, render_diagnostics_json);
 export(render_diagnostics_sarif);
-export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, emit_chatter);
+export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, with_std_directory, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
 export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
-export(take_user_warnings, flush_user_warnings);
+export(forget_warnings, take_user_warnings, flush_user_warnings, rendered_user_warnings);
 export(edit_distance, suggest_name);
 export(register_std_export, lookup_std_exporters, lookup_std_modules_under);
 export(rust_std_name_hint, float_method_import_hint, float_constant_import_hint);
 export(E_UNEXPECTED_TOKEN, E_EXPECTED_TOKEN, E_ADJACENT_OPERATORS, E_UNTERMINATED);
 export(E_UNEXPECTED_CHARACTER, E_UNKNOWN_OPERATOR, E_STRUCT_LITERAL_VS_BLOCK, E_CALL_SYNTAX, E_DELETED_SPELLING, E_COMPOUND_ASSIGNMENT, E_MACRO_SIGNATURE, E_RECORD_SPREAD, E_LONE_CARRIAGE_RETURN);
-export(E_VARIABLE_NOT_FOUND, E_ENUM_VARIANT_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_NOT_DEFINED, E_PRIVATE_MEMBER, E_FIELD_NOT_FOUND, E_RESERVED_NAME, E_FN_DEFINITION_CAPTURES, E_ENUM_UNDERSCORE_NAME);
+export(E_VARIABLE_NOT_FOUND, E_ENUM_VARIANT_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_NOT_DEFINED, E_PRIVATE_MEMBER, E_FIELD_NOT_FOUND, E_RESERVED_NAME, E_FN_DEFINITION_CAPTURES, E_ENUM_UNDERSCORE_NAME, E_STATEMENT_NOTHING_RUNS, E_PAYLOAD_BY_FIELD, E_TYPE_BINDER_SHADOWS);
 export(E_INCOMPATIBLE_TYPES, E_TRAIT_NOT_IMPLEMENTED, E_ARGUMENT_COUNT_MISMATCH);
 export(
   E_RETURN_TYPE_MISMATCH,
@@ -1655,8 +1816,11 @@ export(
   E_INVALID_PATTERN
 );
 export(E_USE_OF_MOVED_VALUE, E_CANNOT_REASSIGN, E_MAYBE_UNINITIALIZED, E_NO_MATCHING_CALL);
-export(E_OPTIMISTIC_PANIC, E_CONFLICTING_IMPL, E_CANNOT_INFER, E_DYN_UNCALLABLE, E_ARGUMENT_LABEL_MISMATCH, E_AMBIGUOUS_METHOD, E_DISCARDED_MUST_USE, E_BARE_CALLABLE_INTO_DYN, E_UNSIZED_BY_VALUE, E_DEREF_OF_VALUE, E_UNSIZING_A_VALUE, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_VARIANT_PATTERN_SHAPE, E_MEMBER_BEHIND_DEREF, E_TRAIT_MEMBER_UNQUALIFIED, E_DUCK_NOT_A_TYPE_BINDER, E_TWO_FUTURES_ONE_SLOT, E_IMPL_FUTURE_FIELD, E_ERASED_FUTURE_RESULT, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM, E_GENERIC_BOUND_MISSING, E_NOT_DERIVABLE, E_SHAPE_FORM);
-export(E_NEVER_FULLY_EVALUATED, E_FORWARD_REFERENCE, E_MOVED_ON_SOME_PATHS, E_WRITE_THROUGH_BORROW, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_EXPLICIT_DESTRUCTOR_CALL, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_COMPTIME_BINDING_RUNTIME_WRITE, E_RC_PAYLOAD_WRITE, E_DEREF_OF_BORROW, E_ADDR_OF_BORROW_PARAM, E_ORIGIN_MISMATCH, E_ORIGIN_NAMES_ITSELF, E_REFERENCE_READ_WITHOUT_DEREF, E_BORROW_OF_NON_PLACE, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_TEMPLATE_SPEC_INVALID, E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_LOGIC_LEMMA_FORM, E_UNBOXED_AWAIT_CYCLE, E_ALLOC_OF_A_BLOCK, E_SCOPED_TASK_NOT_JOINED, E_SPAWN_SCOPED_OUTSIDE_TASK, E_YIELD_PLACEMENT, E_LIVE_ACROSS_YIELD, E_GEN_BODY_FORM, E_GEN_FRAME_CYCLE, E_AWAIT_IN_GEN_BODY, E_TRY_IN_GEN_BODY, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_GLOBAL_ALLOCATOR_BY_VALUE, E_LINK_BUNDLED, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_CONTRACT_ON_DECLARATION, E_YIELDS_FORM, E_FOR_CLAUSE_OUTER_NAME, E_TRIVIAL_DROP_BOUND, E_PROJECTION_BORROWS_NO_ARGUMENT, E_COMPTIME_INT_TOO_LARGE);
-export(E_COMPTIME_ARGUMENT, E_COMPTIME_OVERFLOW, E_COMPTIME_DIVISION_BY_ZERO, E_COMPTIME_RUNTIME_BINDING, E_COMPTIME_PARAM_DEFAULT, E_SPECIALIZATION_DEPTH, E_UNUSABLE_PARAM_DEFAULT, E_CALLER_LOCATION_POSITION, E_COMPTIME_REQUIRES_FALSE);
+export(E_TRAIT_MEMBER_FORM, E_TYPED_BINDING_FORM);
+export(E_UNION_OF_TYPES, E_IMPL_OUTSIDE_ITS_MODULE, E_CONFLICTING_IMPL, E_CANNOT_INFER, E_DYN_UNCALLABLE, E_ARGUMENT_LABEL_MISMATCH, E_AMBIGUOUS_METHOD, E_DISCARDED_MUST_USE, E_BARE_CALLABLE_INTO_DYN, E_UNSIZED_BY_VALUE, E_DEREF_OF_VALUE, E_UNSIZING_A_VALUE, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_VARIANT_PATTERN_SHAPE, E_MEMBER_BEHIND_DEREF, E_TRAIT_MEMBER_UNQUALIFIED, E_DUCK_NOT_A_TYPE_BINDER, E_TWO_FUTURES_ONE_SLOT, E_IMPL_FUTURE_FIELD, E_ERASED_FUTURE_RESULT, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM, E_C_HEADER_MISMATCH, E_POINTEE_WITHOUT_SIZE, E_GENERIC_BOUND_MISSING, E_NOT_DERIVABLE, E_SHAPE_FORM, E_IMPL_ARGUMENT, E_IMPL_IN_A_THIRD_MODULE, E_IMPL_INSIDE_A_TYPE);
+export(E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, E_NO_WRITTEN_SPEC, E_NEVER_FULLY_EVALUATED, E_FORWARD_REFERENCE, E_MOVED_ON_SOME_PATHS, E_WRITE_THROUGH_BORROW, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_EXPLICIT_DESTRUCTOR_CALL, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_COMPTIME_BINDING_RUNTIME_WRITE, E_RC_PAYLOAD_WRITE, E_DEREF_OF_BORROW, E_ADDR_OF_BORROW_PARAM, E_ORIGIN_MISMATCH, E_ORIGIN_NAMES_ITSELF, E_REFERENCE_READ_WITHOUT_DEREF, E_BORROW_OF_NON_PLACE, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_TEMPLATE_SPEC_INVALID, E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_LOGIC_LEMMA_FORM, E_UNBOXED_AWAIT_CYCLE, E_ALLOC_OF_A_BLOCK, E_SCOPED_TASK_NOT_JOINED, E_SPAWN_SCOPED_OUTSIDE_TASK, E_YIELD_PLACEMENT, E_LIVE_ACROSS_YIELD, E_GEN_BODY_FORM, E_GEN_FRAME_CYCLE, E_AWAIT_IN_GEN_BODY, E_TRY_IN_GEN_BODY, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_GLOBAL_ALLOCATOR_BY_VALUE, E_LINK_BUNDLED, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_ASM_FORM, E_REFERENCE_TO_BIT_FIELD, E_CONTRACT_ON_DECLARATION, E_YIELDS_FORM, E_FOR_CLAUSE_OUTER_NAME, E_TRIVIAL_DROP_BOUND, E_PROJECTION_BORROWS_NO_ARGUMENT, E_COMPTIME_INT_TOO_LARGE, E_CLAUSE_MESSAGE, E_CLAUSE_STATES_ONE_THING);
+export(E_RECURSIVE_ORIGIN_CHANGED);
+export(E_COMPTIME_ARGUMENT, E_COMPTIME_OVERFLOW, E_COMPTIME_DIVISION_BY_ZERO, E_COMPTIME_RUNTIME_BINDING, E_COMPTIME_PARAM_DEFAULT, E_SPECIALIZATION_DEPTH, E_UNUSABLE_PARAM_DEFAULT, E_CALLER_LOCATION_POSITION, E_COMPTIME_REQUIRES_FALSE, E_FIELD_DEFAULT_CYCLE);
 export(E_INTERNAL_COMPILER_ERROR);
 export(E_DEP_FETCH_FAILED, E_MANIFEST_NOT_FOUND, E_LOCK_MISMATCH, E_STORE_INTEGRITY_MISMATCH, E_NO_MATCHING_VERSION, E_INVALID_PACKAGE_NAME);
+export(E_BACKEND_COMPILER, E_BACKEND_TARGET, E_BACKEND_OPTION, E_BACKEND_FUNCTION);

@@ -1,0 +1,40 @@
+//! Fields of a reference type: a place is lent, a `&` is copied, a `&mut`
+//! is reborrowed or moved, and a literal gets a place of its own.
+P :: struct(x : i32, y : i32);
+derive(P, Copy, Clone);
+See :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), n : i32));
+Edit :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &mut(i32, p)));
+Text :: struct(s : &(str, static));
+LIMIT :: i32(9);
+UNTYPED :: 7;
+ORIGIN :: P(x : i32(3), y : i32(4));
+ROW :: Array(i32, usize(3))(i32(6), i32(7), i32(8));
+/// `&p` of a place reached through a reference parameter, and of a field.
+lent :: (fn(a : &i32) -> See(a))(See(a)(at : &a.*, n : i32(1)));
+lent_field :: (fn(p : &P) -> See(p))(See(p)(n : p.y, at : &p.x));
+/// The reference itself, copied.
+copied :: (fn(a : &i32) -> See(a))(See(a)(at : a, n : a.*));
+/// A `&mut` reborrowed and moved.
+edited :: (fn(p : &mut P) -> Edit(p))(Edit(p)(at : &mut p.x));
+handed :: (fn(a : &mut i32) -> Edit(a))(Edit(a)(at : a));
+/// Payloads, elements, components.
+some :: (fn(p : &P) -> Option(&(i32, p)))(.Some(&p.x));
+some_mut :: (fn(p : &mut P) -> Option(&mut(i32, p)))(.Some(&mut p.y));
+some_held :: (fn(a : &i32) -> Option(&(i32, a)))(.Some(a));
+pair :: (fn(p : &P) -> Tuple(&(i32, p), &(i32, p)))((&p.x, &p.y));
+listed :: (fn(a : &i32) -> Array(&(i32, a), usize(2)))([a, a]);
+/// A string literal, a `::` constant.
+text :: (fn(_a : i32) -> Text)(Text(s : "text"));
+constant :: (fn(_a : i32) -> Option(&(i32, static)))(.Some(&LIMIT));
+/// A constant lent for as long as a parameter: the evaluator knows the value,
+/// and the payload is still the constant's address.
+constant_for :: (fn(q : &i32) -> Option(&(i32, q)))(.Some(&LIMIT));
+/// A part of a constant is lent out of the constant's own object.
+part_for :: (fn(q : &i32) -> Option(&(i32, q)))(.Some(&ORIGIN.x));
+element_for :: (fn(q : &i32) -> Option(&(i32, q)))(.Some(&ROW(usize(1))));
+/// The arm that the evaluator knows is taken makes the value.
+arm_for :: (fn(q : &i32) -> Option(&(i32, q)))(match(Option(i32).Some(i32(1)), .Some(_n) => .Some(&LIMIT), .None => .None));
+/// The same constant beside a value of this call: the constant's own
+/// address.
+beside :: (fn(a : i32) -> See(static))(See(static)(at : &LIMIT, n : a));
+beside_untyped :: (fn(a : i32) -> See(static))(See(static)(at : &UNTYPED, n : a));

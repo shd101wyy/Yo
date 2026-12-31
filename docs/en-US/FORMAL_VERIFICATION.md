@@ -4,8 +4,9 @@ A contract is checked at run time. `requires`, `ensures` and the other clauses
 on this page are written in a function's signature (or a loop's head),
 type-checked by every command, and asserted when the program runs: a
 `requires` on entry, an `ensures` at every return. A violated clause stops the
-program. No command proves a contract in this release: `check`, `compile` and
-`build` call no solver, and a clause that cannot run is counted, not proved
+program. `check`, `compile` and `build` can also try to prove those checks and
+report which ones they proved ([What is proved](#what-is-proved)); a proved
+check still runs. A clause that cannot run is counted
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
 
 What a section below says a proof owes is what the clause states: the
@@ -54,10 +55,71 @@ is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 
+A function type is no better a place for one. Any function with the signature
+is a value of the type, so nothing would check a clause on the type of a
+parameter, a local, a field or an alias, or on `Fn(...)`: it is E0947 too.
+State the clause on the function that is passed, or assert it where the value
+is called:
+
+```yo
+apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(n));
+```
+
 What a call may change besides its result is its **frame**, and the frame
 of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
 a callee that is not passed it cannot reach it.
+
+### One condition per clause
+
+A clause states one thing: `requires(P)`, `ensures(E)`, a loop's `invariant(I)`,
+a `where(T <: Tr)`, a `duck(T)`. Write a clause for each condition, one after
+the other. They are a conjunction, checked in the order they are written, and a
+failed check names the one that failed:
+
+```yo
+clamp :: (
+  fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures(r >= lo), ensures(r <= hi)) -> (r : i32)
+)(cond((x < lo) => lo, (x > hi) => hi, true => x));
+```
+
+A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
+lexicographically, so it is written once.
+
+### A message on a `requires`
+
+A `requires` that fails is the caller's mistake, so it may say what was asked.
+Its second argument is its message, a `&str`, as in `assert(cond, msg)`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+// requires failed: xs.len() > usize(0): the average of nothing (at main.yo:4:42)
+average :: (fn(xs : &ArrayList(i32), requires(xs.len() > usize(0), "the average of nothing")) -> i32)({
+  mut(sum) := i32(0);
+  for(xs, x => {
+    sum = (sum + x.*);
+  });
+  sum / i32(xs.len())
+});
+
+// Each clause may carry its own, and a message may read the parameters.
+pick :: (
+  fn(lo : usize, hi : usize, why : &str, requires(lo < hi, why), requires(hi <= usize(64), "at most 64")) -> usize
+)(lo + ((hi - lo) / usize(2)));
+```
+
+The report shows the condition and then the message. The message is evaluated
+only when the check fails, and a proof does not read it. It may borrow a
+parameter, but it may not move one: the body runs after the check and owns them.
+A condition decided at compile time shows its message in E1109 when the text is
+known there. An implementation that inherits a trait's `requires` inherits its
+message too.
+
+Only a `requires` carries a message. An `ensures`, an `invariant` or a
+`decreases` that fails is the function's own bug, and its report is the clause.
+A message there, and one on a condition that only a proof reads (it calls a
+`logic` function, quantifies, or belongs to a `lemma`), are E0956.
 
 ### Trait contracts (variance + inheritance)
 
@@ -96,13 +158,18 @@ onto the method value like declared ones, spelled with the method's own
 parameter names and return label (the trait's i-th parameter is the method's
 i-th). The method's body asserts them at run time like declared ones, on
 entry and on every return, so a call through the trait, a `Dyn` or a generic
-bound checks them too. A
-method written as a closure literal and a trait's `?=` default inherit the
-same way. A named function bound to the member does not inherit: as
+bound checks them too. A method written as an arrow function
+(`(self, i) -> i`) and a trait's `?=` default inherit the same way, and so do the per-step clauses (`yields`,
+`accepts`, `completes`), which run at the steps of the `gen` or `coro`
+expression the method ends in. A named function bound to the member does not inherit: as
 `get_impl` above, it declares the contract itself, and the variance
 obligations check that contract against the trait's. Binding a named
 function that declares none is an error (E0633), because nothing would check
 the member's contract.
+A method that states a clause inherits none. When it states a `requires` and
+leaves out what the trait promises, an `ensures` or a per-step clause, that is
+E0633 too: state the promise as well, or state nothing and inherit the whole
+contract.
 The impl's predicates must use the trait's parameter and label spellings; a
 mismatch is an unbound name. Nothing compares the two contracts at run time,
 so the variance obligations are counted `unchecked`; an impl that strengthens
@@ -227,15 +294,15 @@ variable provides) is an error.
 ### Loop invariants
 
 A `while` loop states what it keeps true with an invariant. A loop's clauses are
-arguments in its head, between the condition and the body: `invariant(...)`
-takes comma-separated predicates, and `decreases(M)` may follow it with one
-measure:
+arguments in its head, between the condition and the body: an `invariant(P)`
+for each condition, and `decreases(M)` may follow them with one measure:
 
 ```yo
 sum_to :: (
   fn(
     n : i32,
-    requires(n >= i32(0), n <= i32(1000)),
+    requires(n >= i32(0)),
+    requires(n <= i32(1000)),
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
@@ -243,7 +310,9 @@ sum_to :: (
   mut(acc) := i32(0);
   while(
     i < n,
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    invariant(i >= i32(0)),
+    invariant(i <= n),
+    invariant(acc == ((i * (i + i32(1))) / i32(2))),
     decreases(n - i),
     {
       i = (i + i32(1));
@@ -254,9 +323,9 @@ sum_to :: (
 });
 ```
 
-The head has one shape, `while(cond, [step,] [invariant(...),]
-[decreases(M),] body)`: each clause is written at most once, `invariant`
-comes before `decreases`, and the body is the last argument. A clause is not
+The head has one shape, `while(cond, [step,] [invariant(P),]...
+[decreases(M),] body)`: an `invariant` for each condition, then `decreases` at
+most once, and the body is the last argument. A clause is not
 a statement: an `invariant(...)` or a loop's `decreases(...)` inside a body
 is a compile error that shows the head form. A `while` with a step takes its
 clauses after the step.
@@ -272,9 +341,33 @@ needs about the loop's variables: `i <= n` is what turns `!(i < n)` into
 
 `decreases(n - i)` states that the loop ends: the measure is non-negative
 and drops on every turn. The `n <= i32(1000)` bound is part of the claim:
-without it `acc` can overflow. Neither the invariant nor the measure runs:
-each is type-checked and counted `unchecked`
+without it `acc` can overflow. The measure does not run: it is type-checked
+and counted `unchecked`
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
+
+An invariant that can run is checked at the head of the loop, each time the
+loop gets there: on entry, before the condition is tested, and after every
+turn. A failure ends the process with the clause that is false:
+
+```text
+invariant failed: i <= n (at sum.yo:14:15)
+```
+
+| Where a turn goes | What is checked |
+| --- | --- |
+| to its end | the step runs, then the invariant is checked, then the condition is tested |
+| `continue` | the same: the step, then the check |
+| out, by `break`, `return` or a `try` that leaves | nothing: a loop that is left does not owe its invariant |
+
+A loop that takes no turn is checked once, on entry, and a loop that ends
+because its condition is false was checked just before that test. The check
+reads the loop's variables where they stand; it moves nothing and keeps no
+borrow. `old(e)` in an invariant is the value of `e` when the function (the
+closure, or the body of a generator or a coroutine) that holds the loop began.
+The same holds in an `io.async`, `gen` or `coro` body: the check runs when the
+loop gets to its head, whichever step or resume that is in. A
+`while(comptime(c), …)` is checked at the same places of the turns it is
+written out as.
 
 ### Lexicographic measures
 
@@ -336,7 +429,9 @@ member_frame :: lemma(
       b : ArrayList(i32),
       n : usize,
       v : i32,
-      requires(n <= a.len(), n <= b.len(), forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
       ensures(member(a, n, v) == member(b, n, v)),
       decreases(n)
     ) -> unit
@@ -441,10 +536,14 @@ with the state at the break. `continue` still consumes the element, so the
 invariant holds with one more element produced. The invariant is optional
 (an `ensures` that needs a fact about what the loop built still needs the
 invariant that states it). `invariant(...)` is the one clause a `for`
-takes: it owes no measure, and `decreases(...)` in its head is a compile
+takes, as often as it needs: it owes no measure, and `decreases(...)` in its head is a compile
 error. The clause is typed with the binder's names in scope, so it may name
 what `x =>` binds; a name in it that the binder and the enclosing scope both
-bind is E0949, and the fix is to rename one of them. The read walk
+bind is E0949, and the fix is to rename one of them. An invariant that can run
+is checked before each element is taken, the last time included, when there is
+none left. One that names what the binder binds is checked at the start of each
+turn, about that turn's element, and not at the end, where there is no element.
+The read walk
 `for(&xs, x => …)` reads the same way, the element read as `x.*`.
 
 ### Two lists: `distinct`
@@ -461,12 +560,13 @@ append_all :: (
   fn(
     src : &ArrayList(i32),
     dst : &mut ArrayList(i32),
-    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    requires(distinct(src.*, dst.*)),
+    requires((dst.len() + src.len()) >= dst.len()),
     ensures(dst.len() == (old(dst.len()) + src.len()))
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
+  while(j < src.len(), invariant(j <= src.len()), invariant(dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -504,11 +604,12 @@ clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
 clause is checked in the generator the function's body ends in, after any
 statements before it. A clause that nothing would check is E0948: one inside a
-larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`),
+larger expression (`ensures(A && yields(...))`; write `ensures(A), ensures(yields(...))`),
 one that cannot run (a `forall`, `exists` or `logic` call; in a module
 `check`, `compile` or `build` reads as its own it is accepted and counted
 `unchecked` instead), and one on a body that returns before its `gen`
-expression. So is a clause that reads a `&mut`
+expression or hands that expression to `return`: end the body in the `gen`
+expression itself. So is a clause that reads a `&mut`
 parameter without `old(...)`, or a parameter the generator does not capture as
 itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
 capture named `n` that holds another value (`{ n : m }`) is not the parameter
@@ -516,8 +617,8 @@ the clause is about.
 
 ### A coroutine's steps: `accepts`, `yields`, `completes`
 
-A function that returns a `coro` states what each step does with three clauses
-in the `ensures` of its labelled result: `accepts(c, a => P)` (each resume's
+A function that returns a `coro` states what each step does with three clauses,
+each an `ensures` over its labelled result: `accepts(c, a => P)` (each resume's
 argument), `yields(c, (a, v) => P)` (each value a resume yields) and
 `completes(c, (a, r) => P)` (the result the body ends with), `a` being the
 argument of the resume the step belongs to
@@ -526,7 +627,9 @@ argument of the resume the step belongs to
 ```yo
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -664,11 +767,16 @@ so `Positive(bool)` or `Positive(f64)` is E0602 at the use:
 NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
+A refinement is no part of a type built over it: `ArrayList(NonZeroI32)` is
+`ArrayList(i32)`, and `*NonZeroI32` is `*i32`. Nothing checks or counts what
+such a container holds; state it with a `requires` or an `ensures`. A function
+type keeps the refinements of its parameters and its result.
+
 Composition — `refine(refine(T, p), q)` — acts as the conjunction of
 every predicate in the chain (the type itself stays nested-distinct).
 Values are constructed through the runtime gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return
 `Option(Refined)` — or the trusted casts `unchecked_non_zero(x)` /
-`unchecked(p, x)` (pair with `pragma(Pragma.AllowUnsafe)`). A
+`unchecked(p, x)`, called inside `unsafe(...)`. A
 comptime-returning function requires all parameters comptime, so the
 general wrapper spells its predicate parameter `comptime(p)`; a
 comptime predicate can never be *called* at runtime, which is why the
@@ -687,6 +795,9 @@ value and on each `return(...)` that leaves the function (a `return` inside a
 nested function or closure literal leaves that literal and is not one of
 them). A `return(...)` that `try(...)` puts in the body counts as written
 there. These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
+The check runs after the drops of the body's own locals and before those of the
+parameters, so a clause holds of what the caller finds, whatever a local's
+`Drop` writes. A coroutine's `completes` is checked in the same order.
 A body whose every path returns never reaches its end, so it has no value to
 check: its `return`s are its only exits. A function that returns a reference
 (`-> (r : &T)`, `-> (r : &mut T)`) is checked the same way: `r` is the
@@ -703,7 +814,7 @@ A clause that cannot run never becomes an assert: one that quantifies
 `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls a `logic`
 function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
-`decreases` measure, a loop's `invariant`, and an impl's contract against its
+`decreases` measure, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
 unchecked too. Each of these is type-checked, and the run counts it and
 names the first five by function (file and line) and clause:
@@ -730,6 +841,204 @@ that run and counts none. A test file (`*.test.yo`) is run: under `check`,
 `compile` and `build` only its `law`, `lemma` and `logic` definitions are
 counted. A function whose body did not type-check when its module loaded
 fails the run (`the body did not load`), contracted or not.
+
+## What is proved
+
+`--report` makes `yo check`, `yo compile` and `yo build` try to prove every check
+that a function of the package runs: its `ensures`, the `requires` of each call it
+makes, the `invariant`s of its loops, its `assert`s, and the guards the compiler adds (an index in bounds, an
+operation that does not overflow, a divisor that is not zero, a shift count in range).
+A conversion to a narrower integer has no check and no line: `u8(n)` keeps the low bits.
+State the range in a clause where it matters.
+
+**The program is the same with and without `--report`.** A proved check still runs.
+
+```yo
+at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
+first :: (fn(n : i32) -> i32)(at_least(n));
+second :: (fn(n : i32) -> i32)(if(n > i32(5), at_least(n), i32(0)));
+export(first, second);
+```
+
+```text
+$ yo check src/table.yo --report
+src/table.yo:1:37: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:58: at_least: ensures: proved
+src/table.yo:1:85: at_least: overflow: proved
+src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
+src/table.yo:3:47: second: requires of at_least: proved
+contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
+```
+
+`second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
+Nothing says so in `first`.
+
+Each check has one line and one of four statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `proved` | the compiler found a proof, and the [proof kernel](#checking-a-lean-proof-yo-kernel-check) in this process accepted it for exactly this check |
+| `runs` | the check runs and is not proved; the text in parentheses says why |
+| `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
+| `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
+
+A `panic` that a function calls is no check and has no line. An `unwrap` or an `expect`
+has one: `requires of unwrap`. No line stands for a function whose body the compiler cannot hand to the prover
+yet: its checks run, and the summary does not count them. The checks of a body that
+suspends (`io.async`, `gen`, `coro`) are among them. Its own locals keep their values over an
+`await` or a `yield`; what an `await` gives is any value to the prover. A coroutine's
+`accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
+A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
+A generic function has none when nothing in the files of the command uses it, and the summary
+does not count it: check it together with a file that calls it.
+
+A `proved` line says that this check never fails. It does not say that the function returns:
+a line with `runs`, a `panic`, an allocation that fails and a loop that does not end can each
+stop it. Where a `panic` stands because the place cannot be reached, write
+`assert(false, "why")` there. It has a line, and the line is `proved` when no call gets there.
+
+A proof is about one call in one thread. The prover takes nothing for granted about a value
+that another thread may write, such as an atomic or what a `Mutex` guards, and it believes
+nothing of a C function's result. State what you need there as a check that runs.
+
+`runs` says nothing against the code. The search for a proof is incomplete, and a
+fact that is true but written in no clause is unknown to it: a private field that a
+module always keeps below 64 is one. Writing that fact as a `requires`, or as the
+`ensures` of the function that gives the value, is often what lets the check be
+proved. For a loop it is an `invariant` that runs: the checks in the loop and after it
+may use it. The invariant itself has one line. It is `proved` when it is proved on entry
+and again after a turn, by every way back to the head; otherwise the line says which of
+these has no proof. No verdict is an error, and none changes the exit code.
+
+So write the plain program first, and add a clause where a line says `runs`. The prover needs
+no help with these:
+
+- `+`, `-` and comparisons of integers of every width, conversions between the widths, and a
+  product with a constant (`n * i32(60)`);
+- `/` and `%` by a constant: `((t / u32(60)) * u32(60)) + (t % u32(60))` is `t`, and `x % i32(7)` of a
+  signed `x` is between -6 and 6. By a variable, it knows that `i % n` is below `n` and that `a / n` is at most `a`, for
+  unsigned numbers;
+- the condition of each `if`, `cond`, `match` and `while` on the way to a check, with its `&&`
+  and `||`, and what an early `return` leaves out;
+- the length of a list that nothing writes to, an index from `for(xs.indices(), i => …)`, and a
+  counter that goes up by 1 while it is below a bound: it never passes the bound.
+
+A value that a loop builds up, such as a sum or the best element so far, needs an `invariant`
+that says how large it can be after each turn: `invariant(sum <= (u32(i) * u32(255)))`.
+
+These are the common things the prover does not follow, and a row names the ones it met:
+what a loop changes and no `invariant` says, a raw pointer, a call through a function value, a recursive or a
+long callee, memory that was written through a reference, and a product of two variables.
+
+An extra branch that returns some value where "this cannot happen" does get the check behind
+it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
+
+A call that may write through a raw pointer, `out.push(x)` for one, may have changed what any
+reference points at, the length of a list behind a `&ArrayList(T)` included. The length of a
+slice is a part of the reference itself and stays known. So a loop that reads one list and
+fills another is proved to stay in bounds when it reads through `xs.as_slice()`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
+
+A function's own `requires` is always `runs`: any caller can break it. The same
+clause is a check of its own at each call, named `requires of <callee>`, and there it
+can be proved. An `ensures` has a line for each way out of the function. A generic
+function has its lines once for each instance whose checks differ.
+
+- `--explain <function>` prints that function's checks alone, with the contracted
+  functions whose bodies a proof read.
+- `--format json` prints one object: `summary` (`checks`, `proved`,
+  `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown`, `through`
+  and `obligation`, the hash of what the prover was asked. Several hashes are joined with `+`, and it is `null`
+  where the prover was not asked.
+
+Both are flags of `yo check`. `yo compile --report` and `yo build --report` print the same
+lines as `yo check --report`, one for each check, and the summary. `yo build` prints one
+list and one summary for all its artifacts, and counts a check two artifacts share once.
+
+The `set` in the summary names the set of proved checks. It is a hash of their
+positions in the package and of what each states, so the same source, compiler and
+target give the same one on every machine. No verdict depends on time: each limit of
+the search is a number of steps.
+
+`yo test` proves nothing and runs every check. `yo test --prove-checks` proves the
+checks of the test program first and fails a test in which a proved check fails. Such a
+failure is a fault in the compiler, never in the test.
+
+## Written specs
+
+A package can ask every function for a written spec: what it returns, or what it
+writes through a `&mut` parameter. The package turns the rule on by holding a
+file, `spec-baseline.tsv`, beside its `yo.toml`:
+
+```bash
+yo fix . --spec-baseline
+```
+
+writes the file, with one line for every function that has no written spec yet.
+From then on `yo check`, `yo compile` and `yo build` report E0953 for a function
+that has none and that no line names. There is no flag. A package with no
+baseline file, and a file with no `yo.toml` above it, owe nothing.
+
+A function with a body is specified in one of three ways:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+// By its definition: the body is one expression.
+square :: (fn(x : i32) -> i32)(x * x);
+// By a contract: an `ensures` that names the result and is asserted at run time.
+count_even :: (fn(xs : &ArrayList(i32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  for(xs, x => {
+    if((x.* % i32(2)) == i32(0), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+// By its trait: the clause on the trait's method is every `impl`'s.
+Sized :: trait(
+  size : (fn(self : &Self, ensures(r <= usize(100))) -> (r : usize))
+);
+```
+
+- **A contract** counts when one `ensures` clause is asserted at run time and
+  names the result, or a `&mut` parameter outside `old(...)`. A clause about the
+  inputs alone (`ensures(old(n.*) > i32(0))`) does not say what the function did.
+- **A definition** counts when the function has no contract clause and no `&mut`
+  parameter, and its body is one expression, with `:=` bindings if it needs
+  them: no `mut(...)` binding, loop, assignment, `return`, `try`, `panic`, `assert` or `unsafe(...)`,
+  and no call of itself without a `decreases`.
+- **A trait method** is specified on the trait. The trait owes the clause, and an
+  `impl` owes nothing.
+
+These owe nothing: a function with no value to state (a `unit`,
+`Result(unit, E)` or `Option(unit)` result and no `&mut` parameter), one that does
+not return (`never`), one whose result is suspended (a future, a generator, a
+coroutine), a closure or a function bound inside a body, `main`, a `*.test.yo`
+file, and an `extern(...)` or `c_include(...)` declaration.
+
+Each line of the file is `<module><TAB><name><TAB><reason>`; a method's name is
+`Type.method`, and the reason may be left out. A line with a reason is a waiver,
+for a function with nothing to state; a line without one is debt. The name `*`
+covers every function of the module, and a module that ends in `/` every module
+under it. The file may only shrink: a line whose function is specified, owes
+nothing or does not exist is E0953 too. `yo fix <path> --spec-baseline` removes
+such lines and never adds one; `--dry-run` prints the file it would write.
+
+The rule reads the form of a function. It does not judge whether a clause says
+enough.
 
 ## One kind of exit
 
@@ -834,7 +1143,8 @@ same_members :: law(fn(
   a : &ArrayList(i32),
   b : &ArrayList(i32),
   v : i32,
-  requires(a.len() == b.len(), forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
+  requires(a.len() == b.len()),
+  requires(forall(i : usize, (i < a.len()) ==> (a(i) == b(i)))),
   ensures(member(a, a.len(), v) == member(b, b.len(), v))
 ) -> unit, {
   member_frame(a, b, a.len(), v);
@@ -875,7 +1185,14 @@ it.
 ```bash
 yo kernel check Nat.ndjson
 yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+lean4export Init | yo kernel check -
 ```
+
+The file is read as a stream, one line after the other, and its text is not kept in
+memory. For `-` it is read from standard input, so an export can be checked while it is
+written. A file that ends inside a line is refused. One that ends between two lines is a
+shorter export, and the kernel cannot see that something is missing: in a script, set
+`pipefail`, so that an exporter that fails is an error too.
 
 The exit code is the verdict:
 
@@ -896,8 +1213,13 @@ from an earlier Lean, is read, but its inductive types lack facts that theory
 needs, so a file with an inductive type in it is not judged. Export it again
 with Lean v4.38 or later.
 
-An accepted file rests on the axioms it states, and the report lists them. With
-`--axioms` any other axiom is refused. `propext`, `Classical.choice` and
+An accepted file rests on the axioms that its declarations use, and the report lists
+them. With `--axioms` a declaration that uses any other axiom is refused, in its type
+or in its value, and nothing after it is looked at. An axiom that the file states and
+no declaration uses is reported on a line of its own. No declaration rests on it, so the list does
+not refuse it: an export of all of Lean's `Init` states `sorryAx`, which stands for a
+missing proof, and uses it nowhere. Such an axiom is not a theorem, whatever it is called.
+`propext`, `Classical.choice` and
 `Quot.sound` must also state what they state in Lean. For any other listed name
 the list bounds the name and not the statement: the report prints the name, and
 what the axiom states is for you to look up in the file.

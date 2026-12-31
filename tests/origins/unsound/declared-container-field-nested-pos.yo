@@ -1,0 +1,20 @@
+// expect: accept
+// The field is reached through a second declared holder, by a path and through a reference: every step reads its own instance.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Seen :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(all : ArrayList(&(i32, p))));
+Outer :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(seen : Seen(q)));
+Lent :: (fn(comptime(a) : Origin, comptime(b) : Origin) -> comptime(Type))(struct(s : &mut(Seen(b), a)));
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(o) := Outer(n)(seen : Seen(n)(all : ArrayList(&(i32, n)).new()));
+  o.seen.all.push(&n);
+  {
+    h := Lent(o, n)(s : &mut o.seen);
+    h.s.*.all.push(&n);
+  };
+  r := &mut o;
+  r.seen.all.push(&n);
+  println(&o.seen.all.len());
+});
+export(main);

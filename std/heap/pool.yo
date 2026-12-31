@@ -2,7 +2,6 @@
 //! `std.heap.MemoryPool`.
 //!
 //! ```yo
-//! pragma(Pragma.AllowUnsafe);
 //! { AllocError } :: import("std/allocator");
 //! { MemoryPool } :: import("std/heap/pool");
 //!
@@ -38,8 +37,8 @@
 //!   backing allocator.
 //! - **Single-threaded.** `create` and `destroy` take `&mut self`. A pool
 //!   moves to another thread with its items when `T` is `Send`.
-//! - **Raw pointers.** Items are handed out as `*T`, so a file that uses the
-//!   pool needs `pragma(Pragma.AllowUnsafe);`. Passing `destroy` a pointer
+//! - **Raw pointers.** Items are handed out as `*T`, so reading
+//!   one and calling `destroy` are written inside `unsafe(...)`. Passing `destroy` a pointer
 //!   that this pool's `create` did not return, or one already destroyed, is
 //!   undefined behaviour.
 //!
@@ -49,7 +48,6 @@
 //! `Allocator` value yet: placing a `Box` in a pool waits for A1's
 //! `AllocOps` doors and the slot-table rule a stateful allocator follows
 //! (`plans/verdicts/VERDICTS-79.md` Q1).
-pragma(Pragma.AllowUnsafe);
 { AllocError } :: import("../allocator");
 { panic } :: import("../assert");
 // A free slot: its first word links to the next free slot.
@@ -77,7 +75,7 @@ MemoryPool :: (fn(comptime(T) : Type) -> comptime(Type))(
 // SAFETY: the pool owns its chunks and the items in them; no other value
 // reaches them except through the raw pointers `create` returned, whose use
 // is the caller's contract. Moving the pool to another thread moves its items.
-impl(generic(T : Type), where(T <: Send), MemoryPool(T), Send());
+unsafe(impl(generic(T : Type), where(T <: Send), MemoryPool(T), Send()));
 impl(
   generic(T : Type),
   MemoryPool(T),
@@ -252,7 +250,7 @@ impl(
             // SAFETY: `c` is a chunk of this pool; its header is live.
             chunk := unsafe((*_Chunk)(c).*);
             self._chunks = chunk.next;
-            Allocator.free(.Some(c), chunk.bytes, Self._chunk_align());
+            unsafe(Allocator.free(.Some(c), chunk.bytes, Self._chunk_align()));
           },
           .None => ()
         );

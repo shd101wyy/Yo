@@ -1,0 +1,152 @@
+//! The signature a C compiler gives a function: every parameter and the result
+//! lowered by the C ABI of the target, so that IR and C call each other
+//! (plans/backlog/LLVM_BACKEND.md §3.4, decision LB-D3).
+//!
+//! `lower_signature` answers what the IR signature is and how each value
+//! crosses. A family of rules is a file: `abi-x86-64.yo` (System V),
+//! `abi-aarch64.yo` (AAPCS64 and its variants on macOS and Windows),
+//! `abi-windows.yo` (x64), `abi-wasm.yo`. A 32-bit x86 or Arm target has none
+//! and is an `.Err`. The oracle is clang: `scripts/abi-oracle.sh` compares
+//! the signatures with its own.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TargetInfo } :: import("../../target.yo");
+{ TypeValue, fn_param_slots, slot_pointee_at, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_ptr, t_unit } :: import("../../types/creators.yo");
+{ sig_result } :: import("../../yir/place-type.yo");
+{ CParam, c_params, c_slot_params } :: import("../shared/prototype.yo");
+{ IrType, IrSig, Slot, Writer } :: import("./writer.yo");
+{ CValue, Passing, c_value, dead_byte, is_erased_shape, plain } :: import("./abi-parts.yo");
+{ registers, x86_64_result, x86_64_param } :: import("./abi-x86-64.yo");
+{ aarch64_passing } :: import("./abi-aarch64.yo");
+{ windows_x64_passing } :: import("./abi-windows.yo");
+{ wasm32_passing } :: import("./abi-wasm.yo");
+/// The C prototype of a function with the type of each value it passes.
+Prototype :: struct(
+  /// What each C parameter carries.
+  carries : ArrayList(CParam),
+  /// The type of the value each one is: for a lent one the value's, not the
+  /// reference's. A reference is a pointer here.
+  types : ArrayList(TypeValue),
+  params : ArrayList(CValue),
+  result : TypeValue,
+  returned : CValue
+);
+/// `slot` as C passes it.
+_slot_type :: (fn(slot : &TypeValue) -> TypeValue)({
+  pointee := t_slot_pointee(slot);
+  cond(t_slot_is_borrow(slot) => t_ptr(&pointee), true => pointee)
+});
+/// The prototype of a C function that takes a value of each of `types`, which
+/// carry `carries`, and returns one of `result`.
+prototype_of :: (fn(carries : ArrayList(CParam), types : ArrayList(TypeValue), result : TypeValue, target : &TargetInfo, requires(carries.len() == types.len()), ensures((r.types.len() == r.carries.len()) && (r.params.len() == r.carries.len()))) -> (r : Prototype))({
+  mut(params) := ArrayList(CValue).new();
+  for(&types, ty => {
+    value := c_value(ty, target);
+    params.push(cond(is_erased_shape(&value.shape) => dead_byte(), true => value));
+  });
+  returned := c_value(&result, target);
+  Prototype(carries : carries, types : types, params : params, result : result, returned : returned)
+});
+/// The prototype of a function of type `sig` (a `Func`, or the call of a
+/// closure trait) on `target`; `takes_captures` when it is a closure's. `.None`
+/// when `sig` is no such type.
+c_prototype :: (fn(sig : &TypeValue, takes_captures : bool, target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))(
+  _prototype_over(sig, c_params(sig, takes_captures), target)
+);
+/// The C prototype of a `Dyn` vtable slot of the method type `sig`, the
+/// receiver's parameter first (`c_slot_params`).
+c_slot_prototype :: (fn(sig : &TypeValue, target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))(
+  _prototype_over(sig, c_slot_params(sig), target)
+);
+_prototype_over :: (fn(sig : &TypeValue, carries : ArrayList(CParam), target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))({
+  result := match(sig_result(sig), .Some(slot) => _slot_type(&slot), .None => return(.None));
+  slots := fn_param_slots(sig);
+  address := t_ptr(&t_unit());
+  mut(types) := ArrayList(TypeValue).new();
+  for(
+    &carries,
+    c => types.push(
+      match(
+        (c.carries, c.yo),
+        (.Captures | .Function, _) => Rc.clone(address),
+        (.Lent, .Some(i)) => slot_pointee_at(&slots, i).unwrap_or(Rc.clone(address)),
+        (_, .Some(i)) => match(slots.get(i), .Some(slot) => _slot_type(&slot), .None => Rc.clone(address)),
+        _ => Rc.clone(address)
+      )
+    )
+  );
+  .Some(prototype_of(carries, types, result, target))
+});
+/// A lowered signature. `params` has one entry per C parameter; the IR
+/// parameters are the hidden address of a `Memory` result, then what each
+/// entry says in turn.
+FnAbi :: struct(sig : IrSig, params : ArrayList(Passing), result : Passing);
+derive(FnAbi, Clone);
+/// The rules a target has.
+Family :: enum(SystemV, Aapcs64, WindowsX64, Wasm32);
+derive(Family, Copy, Clone, Eq(Family));
+/// The family of `target`, `.None` when this backend has none for it.
+abi_family :: (fn(target : &TargetInfo) -> Option(Family))(
+  match(
+    (target.arch, target.os),
+    (.X86_64, .Linux | .FreeBSD | .Macos) => .Some(Family.SystemV),
+    (.X86_64, .Windows) => .Some(Family.WindowsX64),
+    (.Aarch64, .Linux | .FreeBSD | .Macos | .Windows) => .Some(Family.Aapcs64),
+    (.Wasm32, _) => .Some(Family.Wasm32),
+    _ => .None
+  )
+);
+/// The slot a result has in the signature.
+_result_slot :: (fn(w : &mut Writer, result : &Passing, ensures(match(result, .Whole(_) => (slot.ty != IrType.Void), _ => true))) -> (slot : Slot))(
+  match(
+    result,
+    (.Nothing | .Memory(_)) => plain(IrType.Void),
+    .Whole(slot) => slot.*,
+    .Parts(parts, _) => cond(
+      (parts.len() == usize(1)) => parts(usize(0)).slot,
+      true => plain(w.struct_type(&parts.iter().map(p => p.slot.ty).collect(ArrayList(IrType))))
+    )
+  )
+);
+/// The signature of a C function of `params` and `result` on `target`.
+/// `variadic`: `params` are the ones the prototype names. An argument beyond
+/// them is passed as its promoted scalar. `.Err` names a type or a target the
+/// rules have no answer for.
+lower_signature :: (fn(w : &mut Writer, params : &ArrayList(CValue), result : &CValue, variadic : bool, target : &TargetInfo, ensures(match(&r, .Ok(abi) => (abi.params.len() == params.len()), .Err(why) => !why.is_empty()))) -> (r : Result(FnAbi, String)))({
+  family := match(abi_family(target), .Some(f) => f, .None => return(.Err(`the C ABI of ${target.triple} is not written yet`)));
+  returned := cond(
+    is_erased_shape(&result.shape) => Passing.Nothing,
+    true => match(
+      family,
+      .SystemV => try(x86_64_result(w, result, target)),
+      .Aapcs64 => try(aarch64_passing(w, result, target, true, variadic)),
+      .WindowsX64 => try(windows_x64_passing(result, target, true)),
+      .Wasm32 => try(wasm32_passing(result, target, true))
+    )
+  );
+  mut(slots) := ArrayList(Slot).new();
+  match(&returned, .Memory(slot) => slots.push(slot.*), _ => ());
+  mut(free) := registers(&returned);
+  mut(passed) := ArrayList(Passing).new();
+  for(params, value => {
+    one := match(
+      family,
+      .SystemV => try(x86_64_param(w, value, target, &mut free)),
+      .Aapcs64 => try(aarch64_passing(w, value, target, false, variadic)),
+      .WindowsX64 => try(windows_x64_passing(value, target, false)),
+      .Wasm32 => try(wasm32_passing(value, target, false))
+    );
+    match(
+      &one,
+      .Nothing => (),
+      (.Whole(slot) | .Memory(slot)) => slots.push(slot.*),
+      .Parts(parts, _) => for(parts, part => slots.push(part.slot))
+    );
+    passed.push(one);
+  });
+  slot := _result_slot(w, &returned);
+  sig := w.signature(&slots, slot, variadic);
+  .Ok(FnAbi(sig : sig, params : passed, result : returned))
+});
+export(Prototype, prototype_of, c_prototype, c_slot_prototype, FnAbi, Family, abi_family, lower_signature);

@@ -1,5 +1,10 @@
 # Parallel compilation: using more than one core
 
+> **Amended 2026-12-27 ([`COMPILE_TIME`](COMPILE_TIME.md) §2.1):** P3 (forked emission) is dropped. Two thirds of the
+> emit phase was one quadratic sort of the type declarations; without it the function bodies are about 5% of an
+> emission. P5's step 3 is done in its first half: a function's C name is a hash of its position, not a number from a
+> counter. P2 was decided against for the self-build on 2026-12-28 (that plan's §7.3).
+
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** P1.1 and P4 step 1 landed, as the status says. Not built: P0 (the idle-machine re-measurement), P1.2, P2 (chunking the self-build), P3 (forked C emission), P4.2 and P4.3 (forked `check <dir>`, which is also EVALUATOR_PERFORMANCE EP16) and P5. P1.3 is superseded by [`EVALUATOR_PERFORMANCE`](EVALUATOR_PERFORMANCE.md). Old names below: `src/main.yo`'s `_TestForkPool` and mimalloc flags are in `src/cli.yo`, `chunk_assembly.yo` is `chunk-assembly.yo`, `markdown_yo` is `markdown-yo`; P5.2's "dup/drop" describes compiler reference counting, which is gone.
 
 **Status: DESIGN; P1.1 and P4 step 1 (`YO_TEST_FORK`, #1427) landed.** Written 2026-10-16 at the maintainer's request:
@@ -195,6 +200,9 @@ These are not parallelism, but every later stage divides the time they leave.
   warm rebuild is a link (`plans/reference/CHUNKED_C_EMISSION.md`).
 - `yo build` turns it on for DEBUG executables only. The compiler's own
   `build.yo` builds `ReleaseSafe`, so the self-build still runs one `clang`.
+- **Decided 2026-12-28: not for the self-build.** Measured on v0.2.95, a compiler linked from chunks runs 17% more
+  instructions than one built from a single file; the causes are in
+  [`COMPILE_TIME`](COMPILE_TIME.md) §7.3. The rest of this section is the proposal as it stood.
 - **The decision:** chunk the self-build's development artifact (`yo build`),
   and keep the single-file emission for the bootstrap fixpoint, the
   portable-C distribution and `release.yml`, which compare or ship it.

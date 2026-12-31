@@ -794,3 +794,39 @@ test("json.stringify escapes every control byte", {
   back := json.parse(out.as_str()).unwrap();
   assert(match(back, .Str(v) => (v == s), _ => false), "the escapes round-trip");
 });
+number_text :: (fn(n : f64) -> String)(json.stringify(.Number(n)));
+test("json.stringify writes a number that reads back as itself", {
+  assert(number_text(f64(123456789)) == `123456789`, "nine digits");
+  assert(number_text(f64(2147483647)) == `2147483647`, "i32.MAX");
+  assert(number_text(f64(9007199254740992.0)) == `9007199254740992`, "2^53");
+  assert(number_text(f64(0.1)) == `0.1`, "no extra digits");
+  assert(number_text(f64(100)) == `100`, "an integer is not written with an exponent");
+  assert(number_text(f64(3.141592653589793)) == `3.141592653589793`, "pi");
+  assert(number_text(f64(0.30000000000000004)) == `0.30000000000000004`, "17 digits");
+});
+test("json.stringify writes null for a number JSON cannot spell", {
+  zero := f64(0);
+  assert(number_text(f64(1) / zero) == `null`, "infinity");
+  assert(number_text(zero / zero) == `null`, "NaN");
+});
+// RFC 8259 §7: the input's own bytes are escaped control characters and UTF-8.
+_parse_string_of :: (fn(byte : u8) -> Result(JsonValue, JsonError))({
+  mut(b) := ArrayList(u8).new();
+  b.push(u8(34));
+  b.push(byte);
+  b.push(u8(34));
+  json.parse_bytes(&b)
+});
+test("json.parse rejects a raw control byte in a string", {
+  assert(match(_parse_string_of(u8(10)), .Err(.UnexpectedChar(c, p)) => ((c == u8(10)) && (p == usize(1))), _ => false), "a raw LF");
+  assert(_parse_string_of(u8(0)).is_err(), "a raw NUL");
+  assert(_parse_string_of(u8(31)).is_err(), "U+001F");
+  assert(_parse_string_of(u8(32)).is_ok(), "a space");
+  assert(_parse_string_of(u8(127)).is_ok(), "DEL is not a control byte to RFC 8259");
+  assert(json.parse("{\"a\tb\":1}").is_err(), "in a key too");
+});
+test("json.parse rejects a string that is not UTF-8", {
+  assert(match(_parse_string_of(u8(0xC3)), .Err(.InvalidUnicode) => true, _ => false), "a truncated sequence");
+  assert(_parse_string_of(u8(0xFF)).is_err(), "a byte UTF-8 never uses");
+  assert(match(json.parse("\"é€\""), .Ok(.Str(s)) => (s == "é€"), _ => false), "UTF-8 is read as it is");
+});

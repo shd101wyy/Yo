@@ -103,9 +103,18 @@ with fields is matched with parentheses:
 | `.Rect(w : p)`, `.Rect({ w, h : p })` | names the fields it needs; the others match anything |
 | `.Rect(..)` | matches the variant whatever its payload and binds nothing |
 
-`..` is written alone in the parentheses. `.Rect(_, _)` also matches every
-`Rect`, and unlike `.Rect(..)` it stops compiling when `Rect` gains a field. A
-bare `.Rect` on a variant with fields, parentheses on a variant without
+`..` is written alone in the parentheses. `.Rect(_, _)` matches the same values
+as `.Rect(..)`, and the two treat the payload alike. They differ when `Rect`
+gains a field: `.Rect(..)` still compiles, `.Rect(_, _)` is an error at every
+arm that writes it. So write `.V(..)` in an arm that looks at none of the
+payload, and write a `_` per field only where a new field has to bring you back
+to the arm. `_` is also how a positional pattern skips some fields and binds
+others (`.Rect(w, _)`), and a variant with one field is as often written
+`.Some(_)` as `.Some(..)`. `yo fix <path> --rest-patterns` writes `.V(..)` for
+every variant pattern that lists two or more `_` and nothing else
+([Repairs and `yo fix`](./ERROR_DIAGNOSTICS.md#repairs-and-yo-fix)).
+
+A bare `.Rect` on a variant with fields, parentheses on a variant without
 fields, and an empty list (`.Rect()`, `.Rect({})`) are errors (E0626) that
 `yo fix` repairs. A `..` anywhere else (`.Rect(w, ..)`, `(1, ..)`,
 `Point(x : 0, ..)`) is E0609: a positional list writes `_` for each element
@@ -169,7 +178,7 @@ leaves :: (fn(t : Tree) -> i32)(
   match(
     t,
     .Node(Rc(.Leaf(a)), Rc(.Leaf(b))) => (a + b),
-    .Node(_, _) => i32(-1),
+    .Node(..) => i32(-1),
     .Leaf(n) => n
   )
 );
@@ -258,6 +267,12 @@ The rules of a consuming `match`:
 - The parts an arm does not bind (`_`, a field it does not list) are dropped
   when the arm is entered. A binding the arm still owns at its end is dropped
   there; one it moves is gone.
+- A value of a type with a `Drop` impl of its own ends whole: its destructor
+  runs once, then its fields are dropped. An arm that binds none of its parts
+  (`_ => …`, `.Closed => …`) drops it when the arm is entered, and one that
+  binds copies of them (`{ n } => n`) at the arm's end. An arm that would move
+  a part out of it is E0901, since the destructor would be skipped: match
+  through a borrow, `match(&x, …)`.
 - Below a reference cell (an `Rc`/`Arc` payload the pattern looks through)
   the bindings borrow, and the handle lives until the arm ends.
 - A use of the scrutinee after a consuming `match` is E0901, whose help names
@@ -275,9 +290,15 @@ function body the arm's names are run-time bindings: `mut(v)` keeps every
 write, and a borrow of `v` ends with the arm. An immutable binding keeps its
 known value, so it can still be an array length.
 
+A temporary the scrutinee creates on the way, such as the value `mk()` returns in
+`match(mk().view(), v => …)`, lives to the end of the `match` when the
+scrutinee's type can hold a reference (`str`, a slice, a raw pointer, a type
+parameter, or a struct or enum with such a part), so an arm can read what it was
+lent. When the type holds none, the temporary may be dropped before the arm runs.
+
 A `mut` place is exclusive while it is live: the arm reads, writes or moves the
 scrutinee only through it (E0911), and `&mut` needs a writable place (a binding
 declared without `mut` is E0917, a temporary is an error). Inside an `io.async` body a place
-lives across an `await`, unless its scrutinee passes through a reference cell
-or a module-level place: another task could reach that place while this one is
-suspended (E0911, the rule for local borrows).
+lives across an `await`, unless its scrutinee is in a `mut` module-level place:
+another task could reach that place while this one is suspended (E0911, the rule
+for local borrows).

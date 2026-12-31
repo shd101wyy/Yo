@@ -50,22 +50,23 @@
   note_try_returns
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering, note_chain_ref_leaves } :: import("../../expr-info.yo");
-{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ Environment, find_variable_in_env, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{ EvalContext, ExpectedTypeCtx, force_pending_impls_of_trait, type_head_of } :: import("../context.yo");
+{ TypeValue, instance_payload_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { resolve_enum_shell } :: import("../../types/creators.yo");
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Token, TokenData } :: import("../../token.yo");
+{ Token, TokenData, token_after } :: import("../../token.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
-{ format_error_message, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_TRY_IN_GEN_BODY } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
-{ result_chain_names } :: import("../utils.yo");
+{ ErrorSource, error_enum_code, is_leaf_error_enum } :: import("../error-enum.yo");
+{ result_chain_names, in_compile_time_fn_body } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
@@ -114,18 +115,20 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
   r := _resolved(t);
   match(
     &r,
-    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
+    Rc(.EnumT({ variant_names : vns })) => {
       // An instantiation renders as its constructor call (`Result(i32, E)`).
       shown := type_to_string(&r);
       first := match(vns.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
       second := match(vns.get_cloned(usize(1)), .Some(n) => n, .None => String.new());
       cond(
         (shown.starts_with("Result(") && (vns.len() == usize(2)) && (first == "Ok") && (second == "Err")) => match(
-          vfs.get(usize(1)),
-          .Some(err_fields) => match(err_fields.get(usize(0)), .Some(et) => _TryShape.OnResult(error : et), .None => _TryShape.Other),
+          instance_payload_types(&r, usize(1)).get(usize(0)),
+          .Some(et) => _TryShape.OnResult(error : et),
           .None => _TryShape.Other
         ),
-        (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
+        // An instantiation first written with the prefix alias (`? :: Option`)
+        // renders as the alias's call (`?(Option(i32))`).
+        ((shown.starts_with("Option(") || shown.starts_with("?(")) && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
         true => _TryShape.Other
       )
     },
@@ -141,15 +144,7 @@ _reference_payload_of :: (
   fn(t : &TypeValue, ensures(match(&r, .Some(p) => t_slot_is_borrow(p), .None => true))) -> (r : Option(TypeValue))
 )({
   at := match(_shape_of(t), .OnResult(_) => usize(0), .OnOption => usize(1), .Other => return(.None));
-  match(
-    &_resolved(t),
-    Rc(.EnumT({ variant_fields : vfs })) => match(
-      vfs.get(at),
-      .Some(fields) => match(fields.get(usize(0)), .Some(p) => if(t_slot_is_borrow(&p), Option(TypeValue).Some(Rc.clone(p)), Option(TypeValue).None), .None => Option(TypeValue).None),
-      .None => Option(TypeValue).None
-    ),
-    _ => Option(TypeValue).None
-  )
+  match(instance_payload_types(&_resolved(t), at).get(usize(0)), .Some(p) => if(t_slot_is_borrow(&p), Option(TypeValue).Some(Rc.clone(p)), Option(TypeValue).None), .None => Option(TypeValue).None)
 });
 _host_of :: (fn(ctx : &EvalContext) -> _TryHost)(
   match(
@@ -202,28 +197,9 @@ _last_token_in :: (fn(e : &AstExpr, at : &Token) -> Token)({
         i = (i + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   best
-});
-/// A token at the end of `last` (its start plus its text's width), carrying
-/// the text `value`. It lies within the `try(...)` call `last` is the
-/// operand's last token of: at most at its closing parenthesis. Not written
-/// by a person (`written` stays false).
-_token_after :: (fn(last : &Token, value : &String) -> Token)({
-  width := u32(last.*.*.value.*.len());
-  Rc.new(
-    TokenData(
-      kind : last.*.*.kind,
-      value : Rc.new(value.clone()),
-      row : last.*.*.row,
-      column : (last.*.*.column + width),
-      character : (last.*.*.character + width),
-      byte_offset : (last.*.*.byte_offset + width),
-      module_path : Rc.clone(last.*.*.module_path),
-      input : Rc.clone(last.*.*.input)
-    )
-  )
 });
 /// `template` with every node re-minted at `at`'s position (fresh ids, each
 /// token keeping its own text and kind) and the atom `hole` replaced by
@@ -304,7 +280,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   operand := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(args.len() == usize(1), Option(AstExpr).Some(Rc.clone(args(usize(0)))), Option(AstExpr).None),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   );
   op := match(
     operand,
@@ -347,9 +323,11 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       g_try_call_tokens.with_mut({ ks : ks.clone(), tok : Rc.clone(tok) }(m) => m.insert(ks, tok));
       subject := `__yo_try_s_${ks}`;
       hole := `__yo_try_operand_${ks}`;
-      template := try(generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
+      // A body that returns a compile-time value has no `:=` (E1104).
+      binds := if(in_compile_time_fn_body(ctx), String.from("::"), String.from(":="));
+      template := try(generate_expr_from_code(&`{ ${subject} ${binds} ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
       // Every synthesized node sits just past the operand's last token.
-      at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
+      at := token_after(&_last_token_in(&op, &tok), &String.from("try"));
       mut(ids) := HashMap(ExprId, ExprId).new();
       built := _place_template(&template, &at, &hole, &Option(AstExpr).Some(Rc.clone(op)), &mut ids);
       g_try_expansions.with_mut({ call_id, built : Rc.clone(built) }(m) => m.insert(call_id, built));
@@ -360,7 +338,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   match(
     &expansion,
     Rc(.FnCall(_, _, Rc(block_args), _, _)) => match(block_args.get(usize(1)).cloned(), .Some(second) => inherit_contracted_site(expr, &second), .None => ()),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   evaluated := try(evaluate_expression_raw(&expansion, env, ctx));
   .Ok(_expand_to(expr, &evaluated, ctx))
@@ -373,7 +351,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   subject_atom := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   );
   subject := match(
     &subject_atom,
@@ -409,7 +387,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   // checked against the function's `completes` clauses first, as a source
   // `return` is (C14).
   completes_checks := match(&host, .GenBody(_) => ArrayList(AstExpr).new(), _ => coro_body_completes_checks());
-  leave := (fn(x : String, checked : bool) -> String)(if(checked, `{ __yo_cv_ret := ${x}; __yo_cv_checks; return(__yo_cv_ret) }`, `return(${x})`));
+  leave := (fn(id : &String, x : String, checked : bool) -> String)(if(checked, `{ __yo_cv_ret_${id} := ${x}; return({ __yo_cv_checks; __yo_cv_ret_${id} }) }`, `return(${x})`));
   shown := type_to_string(&subject_ty);
   // The `match` this call expands to, by the subject's shape.
   code := match(
@@ -450,7 +428,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
         },
         _ => ()
       );
-      `match(${subject}, .Some(__yo_try_v_${ks}) => __yo_try_v_${ks}, .None => ${leave(String.from(".None"), completes_checks.len() > usize(0))})`
+      `match(${subject}, .Some(__yo_try_v_${ks}) => __yo_try_v_${ks}, .None => ${leave(&ks, String.from(".None"), completes_checks.len() > usize(0))})`
     },
     .OnResult(error : src_err) => {
       conv := match(
@@ -524,9 +502,9 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
         .GenBody(_) => if(
           yields_checks.len() == usize(0),
           `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { yield(.Err(${conv})); return(); })`,
-          `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { __yo_yields_item := .Err(${conv}); __yo_yields_checks; yield(__yo_yields_item); return(); })`
+          `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { __yo_yields_item_${ks} := .Err(${conv}); __yo_yields_checks; yield(__yo_yields_item_${ks}); return(); })`
         ),
-        _ => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => ${leave(`.Err(${conv})`, completes_checks.len() > usize(0))})`
+        _ => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => ${leave(&ks, `.Err(${conv})`, completes_checks.len() > usize(0))})`
       )
     }
   );
@@ -543,12 +521,12 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(node_tok));
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed0 := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
-      placed1 := if(yields_checks.len() == usize(0), placed0, fill_yields_checks(&placed0, &yields_checks, &gen_body_yields_item_type(), &String.from("__yo_yields_checks"), &String.from("__yo_yields_item")));
-      placed := if(completes_checks.len() == usize(0), placed1, fill_yields_checks(&placed1, &completes_checks, &coro_body_return_type(), &String.from("__yo_cv_checks"), &String.from("__yo_cv_ret")));
+      placed1 := if(yields_checks.len() == usize(0), placed0, fill_yields_checks(&placed0, &yields_checks, &gen_body_yields_item_type(), &String.from("__yo_yields_checks"), &String.from("__yo_yields_item"), &`__yo_yields_item_${ks}`));
+      placed := if(completes_checks.len() == usize(0), placed1, fill_yields_checks(&placed1, &completes_checks, &coro_body_return_type(), &String.from("__yo_cv_checks"), &String.from("__yo_cv_ret"), &`__yo_cv_ret_${ks}`));
       // In a body with an `ensures`, the `return` checks it (E-0b).
       built := try(check_contracted_lowering(expr, placed));
       // A diagnostic at this exit spells it `try` (the AFA-4c ruling's D3).
-      note_try_returns(&built);
+      note_try_returns(&built, &tok);
       g_try_match_expansions.with_mut({ key : key.clone(), built : Rc.clone(built) }(m) => m.insert(key, built));
       built
     }
@@ -600,23 +578,37 @@ _variants_holding :: (fn(dst : &TypeValue, src : &TypeValue) -> ArrayList(String
 /// `Box(Dyn(Error))`), so the repair can spell it by that name.
 _is_scope_any_error :: (fn(dst : &TypeValue, env : &Environment) -> bool)(
   match(
-    get_variables_from_env(env, &String.from("AnyError")).last().cloned(),
+    find_variable_in_env(env, &String.from("AnyError")),
     .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => are_types_compatible_exact(dst, &t), _ => false),
     .None => false
   )
 );
-/// E0935's first repair (VERDICTS-103): the whole `impl` line when one is
-/// determined, the wrapper variant that holds `src`, or — for `AnyError`,
-/// which converts every `Error` + `Clone` type through std/error's blanket
-/// `From` — the bounds `src` is missing; otherwise the skeleton, and for an
-/// enum with no such variant the suggestion to add one.
-_from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, env : &Environment) -> String)({
+/// E0935's repair, a sentence of the message and what the help shows
+/// (VERDICTS-103; COMPOSABLE_EFFECTS CE-2′).
+_Repair :: struct(advice : String, help : Option(String));
+/// E0935's first repair: the whole `impl` line when one is determined, the
+/// wrapper variant that holds `src`, or — for `AnyError`, which converts every
+/// `Error` + `Clone` type through std/error's blanket `From` — the bounds
+/// `src` is missing. A leaf enum (`is_leaf_error_enum`) stays as it is, and
+/// the help declares the enum over both failures. Otherwise the skeleton, and
+/// for an enum that takes in other failures the suggestion to add a variant.
+_from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, at : &Token, env : &Environment) -> _Repair)({
   if(_is_scope_any_error(dst, env), {
-    return(`Give \`${s}\` \`Error\` and \`Clone\`: every such type converts into \`AnyError\` (std/error's blanket \`From\`)`);
+    return(_Repair(advice : `Give \`${s}\` \`Error\` and \`Clone\`: every such type converts into \`AnyError\` (std/error's blanket \`From\`)`, help : .None));
   });
   holders := _variants_holding(dst, src);
   is_enum := match(&_resolved(dst), Rc(.EnumT(..)) => true, _ => false);
-  cond(
+  if(holders.is_empty() && is_leaf_error_enum(&_resolved(dst)), {
+    source := if(_is_scope_any_error(src, env), String.from("AnyError"), s.clone());
+    code := error_enum_code(&ArrayList(ErrorSource).from([ErrorSource(spelled : d.clone(), ty : _resolved(dst)), ErrorSource(spelled : source, ty : _resolved(src))]), at, env);
+    return(
+      _Repair(
+        advice : `\`${d}\` holds no other failure: leave it as it is, and return an enum with a variant for each of the two from this body`,
+        help : .Some(`declare the enum, and make it this body's error type:\n${code}`)
+      )
+    );
+  });
+  advice := cond(
     (holders.len() == usize(1)) => {
       v := match(holders.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
       `\`${d}.${v}\` holds a \`${s}\`: implement the conversion, \`impl(${d}, From(${s})(from : (e -> .${v}(e))));\` (one \`impl\` statement can list every \`From\` of \`${d}\`)`
@@ -624,8 +616,23 @@ _from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String
     (is_enum && (holders.len() == usize(0))) =>
       `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, give \`${d}\` a variant that holds a \`${s}\``,
     true => `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\``
-  )
+  );
+  _Repair(advice : advice, help : .None)
 });
+/// `dst` implements the trait `from_src`, a `From`, here or further down in its
+/// module: the pending `From` impls of `dst` are forced on a miss.
+_converts_from :: (fn(dst : &TypeValue, from_src : &TypeValue, env : &Environment) -> Result(bool, AnyError))(
+  if(
+    type_implements_trait_bool(dst, from_src, env),
+    .Ok(true),
+    match(
+      force_pending_impls_of_trait(&type_head_of(dst), &String.from("From")),
+      .Error({ msg }) => .Err(dyn(Box.new(msg))),
+      .Forced => .Ok(type_implements_trait_bool(dst, from_src, env)),
+      .NoneForced => .Ok(false)
+    )
+  )
+);
 /// E0935 unless `dst <: From(src)`. A type still open (a generic body's
 /// definition-time trial) is left to the specialization.
 _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
@@ -636,16 +643,12 @@ _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Env
   srcs.push(Rc.clone(src.*));
   match(
     try(apply_type_ctor_via(&String.from("From"), &srcs, env, ctx)),
-    .Some(from_src) => if(!type_implements_trait_bool(dst, &from_src, env), {
+    .Some(from_src) => if(!try(_converts_from(dst, &from_src, env)), {
       d := type_to_string(dst);
       s := type_to_string(src);
-      try(
-        _throw_try(
-          at,
-          `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. ${_from_repair(dst, src, &d, &s, env)}, or convert at the call: \`try(x.map_err(e => …))\`.`,
-          E_TRY_ERROR_NOT_CONVERTIBLE
-        )
-      );
+      repair := _from_repair(dst, src, &d, &s, at, env);
+      message := `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. ${repair.advice}, or convert at the call: \`try(x.map_err(e => …))\`.`;
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(at, &message, &repair.help), E_TRY_ERROR_NOT_CONVERTIBLE)))));
     }),
     .None => ()
   );

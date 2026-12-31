@@ -12,13 +12,12 @@
 //!   - `encode_script` — the full script: determinism options, then the
 //!     content, then the post-check-sat evidence directives
 //!     (get-unsat-core / get-value for the counter-example).
-pragma(Pragma.AllowUnsafe);
 
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ VcSort, VcOp, VcTerm, VcQuantKind, VcQuery, VcFunDecl } :: import("./terms.yo");
+{ VcSort, VcOp, VcTerm, VcQuery, VcFunDecl } :: import("./terms.yo");
 // ============================================================================
 // Name mangling
 // ============================================================================
@@ -106,7 +105,7 @@ _op_name :: (fn(op : VcOp) -> String)(
     // Indexed operators are handled structurally in encode_term.
     .SignExtendOp(_) => String.from("sign_extend"),
     .ZeroExtendOp(_) => String.from("zero_extend"),
-    .ExtractOp(_, _) => String.from("extract"),
+    .ExtractOp(..) => String.from("extract"),
     .IntToBvOp(w) => `(_ int2bv ${w.to_string()})`,
     .Bv2NatOp => String.from("bv2nat"),
     .SeqUnit => String.from("seq.unit"),
@@ -244,10 +243,6 @@ encode_term :: (fn(t : &VcTerm) -> String)(
       (args.len() == usize(0)) => name.clone(),
       true => _encode_ctor_app(&name.*, &args.*)
     ),
-    // NOTE: the child bindings are deliberately NOT named `t` — binding the
-    // scrutinee's own name hit the codegen self-referential-initializer UB
-    // (C11 6.2.1p4; issues/fixed/match-binding-shadows-scrutinee-...) and the
-    // v0.2.29 seed still miscompiles it, breaking every local run.
     // Test renders `(is-<ctor> t)`; Proj renders `(<accessor> t)` where the
     // accessor is the MANGLED `<ctor>_<label>` symbol the datatype's
     // constructor declares (z3 resolves field access by symbol, not

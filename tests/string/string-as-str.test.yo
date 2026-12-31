@@ -53,7 +53,7 @@ comptime_expect_error(
     s := String.from("abc");
     _h := _SasHolder(name : s.as_str());
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `_h`: `_h` is declared over `static` (`_SasHolder`)"
 );
 _sas_keep :: (fn(p : &(str, static)) -> _SasHolder)(_SasHolder(name : p));
 comptime_expect_error(
@@ -61,14 +61,14 @@ comptime_expect_error(
     s := String.from("abc");
     _h := _sas_keep(&s.*);
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `_h`: `_h` is declared over `static` (`_SasHolder`)"
 );
 comptime_expect_error(
   _sas_range_into_static_param :: (fn() -> unit)({
     s := String.from("abc");
     _h := _sas_keep(&s(usize(0) .. usize(2)));
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `_h`: `_h` is declared over `static` (`_SasHolder`)"
 );
 comptime_expect_error(
   _sas_deref_typed_static_local :: (fn() -> unit)({
@@ -76,7 +76,7 @@ comptime_expect_error(
     (l : &(str, static)) = &s.*;
     _n := l.len();
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `l`: `l` is declared over `static` (`&str`)"
 );
 comptime_expect_error(
   _sas_range_typed_static_local :: (fn() -> unit)({
@@ -84,8 +84,17 @@ comptime_expect_error(
     (l : &(str, static)) = &s(usize(0) .. usize(2));
     _n := l.len();
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `l`: `l` is declared over `static` (`&str`)"
 );
+// A type that says `static` is a bound wherever it is written: on the binding, or on
+// the type that `new()` is called on.
+test("a list whose type elides the origin holds a view of a local", {
+  s := String.from("abc");
+  mut(xs) := ArrayList(&str).new();
+  v := s.as_str();
+  xs.push(v);
+  assert(xs(usize(0)).*.len() == usize(3), "the view");
+});
 comptime_expect_error(
   _sas_as_str_into_static_list :: (fn() -> unit)({
     s := String.from("abc");
@@ -93,7 +102,26 @@ comptime_expect_error(
     v := s.as_str();
     xs.push(v);
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `s` in `xs`: `xs` is declared over `static` (`ArrayList(&str)`)"
+);
+comptime_expect_error(
+  _sas_as_str_into_written_static_list :: (fn() -> unit)({
+    s := String.from("abc");
+    (mut(xs) : ArrayList(&(str, static))) = ArrayList(&(str, static)).new();
+    v := s.as_str();
+    xs.push(v);
+  }),
+  "Cannot store a reference to `s` in `xs`: `xs` is declared over `static` (`ArrayList(&str)`)"
+);
+comptime_expect_error(
+  _sas_static_list_of_a_local_returned :: (fn() -> ArrayList(&(str, static)))({
+    s := String.from("abc");
+    mut(xs) := ArrayList(&(str, static)).new();
+    v := s.as_str();
+    xs.push(v);
+    xs
+  }),
+  "Cannot store a reference to `s` in `xs`: `xs` is declared over `static` (`ArrayList(&str)`)"
 );
 comptime_expect_error(
   _sas_drop_while_viewed :: (fn() -> unit)({

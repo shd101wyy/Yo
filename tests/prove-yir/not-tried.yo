@@ -1,0 +1,61 @@
+// Bodies of which no check is tried, because the prover has no rule for
+// something they do: a block of `asm` may write any place (PROOF_KERNEL
+// section 11.3, "Raw pointers"). The marks are those of straight.yo; `main` runs
+// one program, by its number, and each stops at the check that is marked.
+// Whoever makes the prover try these bodies turns the mark into `wrong`: they
+// stay unproved. `suspended_wrong` was one of them.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ arch, Arch } :: import("std/process");
+(mut(kept_at) : ?*u32) = .None;
+poke :: (fn() -> unit)(
+  match(
+    kept_at,
+    .Some(p) => unsafe({
+      p.* = u32.MAX;
+    }),
+    .None => ()
+  )
+);
+asm_wrong :: (
+  fn(
+    ensures(same) // not tried
+  ) -> (same : bool)
+)({
+  mut(x) := u32(1);
+  at := unsafe(addr_of(x));
+  x = u32(2);
+  unsafe(cond((arch == Arch.X86_64) => asm("movl $99, ({0})", in(reg, at), clobber("memory")), true => asm("str wzr, [{0}]", in(reg, at), clobber("memory"))));
+  x == u32(2)
+});
+// The report has a row for an `assert` of std there too.
+asserted_wrong :: (fn() -> unit)({
+  mut(x) := u32(1);
+  at := unsafe(addr_of(x));
+  x = u32(2);
+  unsafe(cond((arch == Arch.X86_64) => asm("movl $99, ({0})", in(reg, at), clobber("memory")), true => asm("str wzr, [{0}]", in(reg, at), clobber("memory"))));
+  assert(x == u32(2), "x is still 2"); // not tried
+});
+suspended_wrong :: (fn(io : Io) -> u32)(
+  io.await(
+    io.async(io => {
+      mut(x) := u32(1);
+      kept_at = .Some(unsafe(addr_of(x)));
+      x = u32(2);
+      io.await(io.async(_io => poke()));
+      x + u32(1) // wrong
+    })
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  cond(
+    (which == "0") => println(`${asm_wrong()}`),
+    (which == "1") => println(`${suspended_wrong(io)}`),
+    (which == "2") => asserted_wrong(),
+    true => ()
+  );
+});
+export(main);

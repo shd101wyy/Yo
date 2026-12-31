@@ -23,3 +23,18 @@ test("call", {
 ## Expected
 
 The scrutinee lends the field of the call's result temporary, which lives until the match ends (the temporary is released after the match, as the test above already checks for `&_scr_tok(i).s` while `String` was a reference type). A fix restores `match(&_scr_tok(i).s, x => x.len())` in `tests/match_structs.test.yo` and adds the reproducer as a test.
+
+## A field behind a handle that an index call gives (2026-12-29)
+
+Still refused at develop `7aab056336` (v0.2.96): the scrutinee is a field of what an element of a list refers to. The same
+place as the argument of a call (`q(&f.args(a).*.v)` with `q : fn(v : &Option(V)) -> bool`) is accepted, and so is the
+match after `n := Rc.clone(f.args(a))`.
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+V :: struct(id : String);
+N :: struct(v : Option(V));
+F :: struct(args : ArrayList(Rc(N)));
+g :: (fn(f : &F, a : usize) -> bool)(match(&f.args(a).*.v, .Some(o) => o.id.is_empty(), .None => false)); // E0901
+```

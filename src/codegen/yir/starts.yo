@@ -1,0 +1,315 @@
+//! What an ordinary body does with a future: the literal of an `io.async`,
+//! the start of a future, and the calls that start or wait for one
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3, piece F3).
+//!
+//! `printer.yo` and `calls.yo` dispatch here. The future's own code, its
+//! frame and its constructors are not this file's: both emitters use one text
+//! for them.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName } :: import("../../layout/shape.yo");
+{ Body, Operand, OperandList, AggregateKind } :: import("../../yir/body.yo");
+{ step_base, sig_result } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CPlace, CValue, Printer, c_type_of, c_type_with_bytes } :: import("./core.yo");
+{ field_member } :: import("./places.yo");
+{ expression_of, aggregate_init } :: import("./constants.yo");
+{ operand_code, type_of_operand } :: import("./values.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// The functions of the run time that no C function of that name is: the tree
+/// emitter writes a start or a wait in their place.
+starts_or_waits :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new") || (name.* == "__yo_io_op_new")
+);
+// ---------------------------------------------------------------------------
+// The allocator
+// ---------------------------------------------------------------------------
+/// The word `word` (`_ctx` or `_vtable`) of an `Allocator`.
+_word_label :: (fn(ty : &TypeValue, word : &str, ensures(match(&label, .Some(found) => found.ends_with(word), .None => true))) -> (label : Option(String)))(
+  match(
+    step_base(ty),
+    Rc(.Struct({ field_labels })) => {
+      for(usize(0) .. field_labels.len(), i => {
+        match(field_labels.get_cloned(i), .Some(name) => if(name == word.*, return(.Some(name))), .None => ());
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// The allocator `o`, an `Option(Allocator)`, as a cell's constructor takes
+/// it: `.None` is the global one.
+alloc_scope :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(match(&r, .Ok(answer) => answer.contains("__yo_alloc_scope_t"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  code := try(operand_code(p, n, body, o));
+  alloc_scope_text(n, &step_base(&try(type_of_operand(body, o))), &code)
+});
+/// The C value `code`, an `Option(Allocator)` of type `ty`, as a cell's
+/// constructor takes it.
+alloc_scope_text :: (fn(n : &mut Dyn(CNames), option : &TypeValue, code : &String, ensures(match(&r, .Ok(answer) => answer.contains("__yo_alloc_scope_t"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  ty := Rc.clone(option.*);
+  refused := _form(`${type_to_string_for_message(&ty)} is no allocator`);
+  some := match(
+    &ty,
+    Rc(.EnumT({ variant_names, variant_fields })) => {
+      (mut(found) : Option(TypeValue)) = .None;
+      for(usize(0) .. variant_names.len(), i => {
+        if(match(variant_names.get_cloned(i), .Some(name) => (name == "Some"), .None => false), {
+          found = variant_fields.get(i).and_then(fields => fields.get(usize(0)));
+        });
+      });
+      found
+    },
+    _ => .None
+  );
+  allocator := match(some, .Some(found) => found, .None => return(.Err(refused)));
+  ctx := match(_word_label(&allocator, "_ctx"), .Some(label) => label, .None => return(.Err(refused)));
+  vtable := match(_word_label(&allocator, "_vtable"), .Some(label) => label, .None => return(.Err(refused)));
+  variant := String.from("Some");
+  held := `${code}.data.${n.member(&ty, &MemberName.Yo(label : variant.clone()))}.${n.member(&ty, &MemberName.Yo(label : String.from("value")))}`;
+  ctx_c := n.member(&allocator, &MemberName.Yo(label : ctx));
+  vtable_c := n.member(&allocator, &MemberName.Yo(label : vtable));
+  .Ok(`((${code}.tag == ${n.variant_tag(&ty, &variant)}) ? (__yo_alloc_scope_t){ (void*)${held}.${ctx_c}, (const void*)${held}.${vtable_c} } : (__yo_alloc_scope_t){ 0, 0 })`)
+});
+/// Whether `o` is the `.None` that stands for an allocator the call leaves
+/// out: the global one.
+_is_left_out :: (fn(body : &Body, o : Operand, ensures(!r || match(o, .Const(_) => true, _ => false))) -> (r : bool))(
+  match(o, .Const(id) => (body.consts.index(usize(id)).text == ".None"), _ => false)
+);
+// ---------------------------------------------------------------------------
+// The start
+// ---------------------------------------------------------------------------
+/// A future as a cell: the C type of the pointer to it, and an expression that
+/// makes it, or reads it when it was made before.
+_Cell :: struct(c_type : String, code : String);
+/// The cell of the future `future`, from the allocator `alloc` when the call
+/// names one.
+_cell_of :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, future : Operand, alloc : Option(Operand), ensures(match(&r, .Ok(cell) => (cell.code.len() > usize(0)), .Err(_) => true))) -> (r : Result(_Cell, Unprinted)))({
+  ty := try(type_of_operand(body, future));
+  code := try(operand_code(p, n, body, future));
+  placed := match(alloc, .Some(o) => if(_is_left_out(body, o), Option(Operand).None, Option(Operand).Some(o)), .None => Option(Operand).None);
+  match(
+    (n.future_value(&ty), placed),
+    (.Some(named), .None) => .Ok(_Cell(c_type : `${named.cell}*`, code : `${named.constructor}(${code})`)),
+    (.Some(named), .Some(o)) => .Ok(_Cell(c_type : `${named.cell}*`, code : `${named.constructor}_in(${try(alloc_scope(p, n, body, o))}, ${code})`)),
+    (.None, .None) => .Ok(_Cell(c_type : try(c_type_with_bytes(n, &ty)), code : code)),
+    (.None, .Some(_)) => .Err(_form(String.from("an allocator for a future that has its cell")))
+  )
+});
+/// The type a call through `sig` gives.
+_given :: (fn(sig : &TypeValue, ensures(match(&r, .Ok(_) => sig_result(sig).is_some(), .Err(_) => true))) -> (r : Result(TypeValue, Unprinted)))(
+  match(sig_result(sig), .Some(slot) => .Ok(slot), .None => .Err(_form(String.from("a start or a wait that is no function"))))
+);
+/// Operand `i` of the call.
+_arg :: (fn(body : &Body, args : OperandList, i : usize, ensures((i < usize(args.count)) == r.is_some())) -> (r : Option(Operand)))(
+  if(i < usize(args.count), .Some(body.operands(usize(args.first) + i)), .None)
+);
+/// `future-start(value)` and `future-start(value, alloc)`: the cell of a
+/// future's value, as the type of `sig` holds it. `BoxFuture.new` is the same
+/// call.
+future_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  future := match(_arg(body, args, usize(0)), .Some(o) => o, .None => return(.Err(_form(String.from("the start of nothing")))));
+  cell := try(_cell_of(p, n, body, future, _arg(body, args, usize(1))));
+  .Ok(CValue.Code(code : `((${try(c_type_with_bytes(n, &try(_given(sig))))})${cell.code})`))
+});
+/// The `Io` operand `o` in a variable of its own, and its type.
+_io_of :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(p.depth == old(p.depth))) -> Result(Tuple(String, TypeValue), Unprinted))({
+  ty := step_base(&try(type_of_operand(body, o)));
+  code := try(operand_code(p, n, body, o));
+  io := p.temp(&try(c_type_with_bytes(n, &ty)));
+  p.line(`${io} = ${code};`.as_str());
+  .Ok((io, ty))
+});
+/// Write the call of `entry` of the table of `io` on the future `future`.
+_through_io :: (fn(p : &mut Printer, n : &mut Dyn(CNames), io : &String, io_ty : &TypeValue, entry : &(str, static), future : &String, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
+  match(
+    n.io_call(io_ty, io, entry, future),
+    .Some(call) => {
+      p.line(`${call};`.as_str());
+      .Ok(())
+    },
+    .None => .Err(_form(`${type_to_string_for_message(io_ty)} is no Io`))
+  )
+);
+/// `io.spawn(future)`: the future starts as a task under `io`, and the handle
+/// takes the one reference to it.
+_spawn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, alloc : Option(Operand), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  cell := try(_cell_of(p, n, body, future, alloc));
+  task := p.temp(&cell.c_type);
+  p.line(`${task} = ${cell.code};`.as_str());
+  _start(p, n, body, sig, &task, io)
+});
+/// `io.spawn_scoped(future)` in a task's step: the cell is in a field of the
+/// task's frame, which this statement has for itself.
+_spawn_scoped :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  ty := try(type_of_operand(body, future));
+  code := try(operand_code(p, n, body, future));
+  number := p.temps;
+  p.temps = (p.temps + usize(1));
+  task := `__yo_t${number}`;
+  match(
+    n.scoped_cell(&`__yo_scoped_${number}`, &ty, &code, &task),
+    .Some(lines) => {
+      for(&lines, l => p.line(l.as_str()));
+      _start(p, n, body, sig, &task, io)
+    },
+    // The future is a cell already.
+    .None => _spawn(p, n, body, sig, future, io, .None)
+  )
+});
+/// Start the cold cell `task` under `io`: the handle that `sig` gives.
+_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, task : &String, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  (io_code, io_ty) := try(_io_of(p, n, body, io));
+  p.line(`__yo_future_set_io((void*)${task}, (const void*)&${io_code}, sizeof(${io_code}));`.as_str());
+  try(_through_io(p, n, &io_code, &io_ty, "spawn", task));
+  handle := step_base(&try(_given(sig)));
+  held := match(
+    &handle,
+    Rc(.Struct({ field_types, is_reference_semantics : false })) => field_types.get(usize(0)),
+    _ => .None
+  );
+  to := match(held, .Some(ty) => try(c_type_with_bytes(n, &ty)), .None => return(.Err(_form(`${type_to_string_for_message(&handle)} is no handle of a task`))));
+  init := try(aggregate_init(n, AggregateKind.Struct, &handle, &ArrayList(Option(String)).from([Option(String).Some(`(${to})${task}`),])));
+  .Ok(CValue.Code(code : expression_of(&try(c_type_with_bytes(n, &handle)), &init)))
+});
+// ---------------------------------------------------------------------------
+// The waits
+// ---------------------------------------------------------------------------
+/// `io.await(future)` outside a task: it blocks until the future is done, moves
+/// the result out and ends the future. The cell of a future that has none yet
+/// is a variable of the statement.
+_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  ty := try(type_of_operand(body, future));
+  code := try(operand_code(p, n, body, future));
+  named := n.future_value(&ty);
+  (task, release) := match(
+    &named,
+    .Some(named) => {
+      cell := p.temp(&named.cell);
+      p.line(`${named.cell}_init(&${cell}, ${code});`.as_str());
+      (`(&${cell})`, `__yo_sm_stack_release((void*)&${cell}, ${named.cell}_dispose_in_place, sizeof(${cell}));`)
+    },
+    .None => {
+      cell := p.temp(&try(c_type_with_bytes(n, &ty)));
+      p.line(`${cell} = ${code};`.as_str());
+      (cell.clone(), `__yo_decr_rc((void*)${cell});`)
+    }
+  );
+  (io_code, io_ty) := try(_io_of(p, n, body, io));
+  // A future that runs already, or an operation, has the `Io` it began with.
+  p.line(`if (${task}->state == 0 && ${task}->vt && ${task}->vt->resume) __yo_future_set_io((void*)${task}, (const void*)&${io_code}, sizeof(${io_code}));`.as_str());
+  try(_through_io(p, n, &io_code, &io_ty, "run_until", &task));
+  given := try(_given(sig));
+  result := match(
+    try(c_type_of(n, &given)),
+    .Some(c_type) => {
+      taken := p.temp(&c_type);
+      if(match(&named, .Some(future) => !future.returns, .None => false), {
+        // The body never returns, so nor does the wait.
+        p.line("__yo_abort();");
+        return(.Ok(CValue.Code(code : taken)));
+      });
+      p.line(`${taken} = ${task}->result;`.as_str());
+      _take(p, &task, &given);
+      CValue.Code(code : taken)
+    },
+    .None => CValue.Nothing
+  );
+  p.line(release.as_str());
+  .Ok(result)
+});
+/// The result of type `ty` was read out of `task`: the task does not drop it.
+_take :: (fn(p : &mut Printer, task : &String, ty : &TypeValue, ensures(p.depth == old(p.depth))) -> unit)(
+  if(type_contains_rc_cell_or_move_only(&step_base(ty)), {
+    p.line(`${task.*}->state = -3;`.as_str());
+  })
+);
+/// The variant `name` of the enum `ty` and the type of its first field.
+_variant :: (fn(ty : &TypeValue, name : &str, ensures(match(&found, .Some(_) => match(ty, Rc(.EnumT(..)) => true, _ => false), .None => true))) -> (found : Option(Tuple(u32, Option(TypeValue)))))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_names, variant_fields })) => {
+      for(usize(0) .. variant_names.len(), i => {
+        if(match(variant_names.get_cloned(i), .Some(label) => (label == name.*), .None => false), {
+          return(.Some((u32(i), variant_fields.get(i).and_then(fields => fields.get(usize(0))))));
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// `handle.await()`: the task runs to its end under its own `Io`, and the
+/// handle's reference to it ends. `.None` is a task that was aborted.
+_join :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, handle : Operand, release : &str, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  handle_ty := step_base(&try(type_of_operand(body, handle)));
+  if(match(&handle_ty, Rc(.Struct({ is_reference_semantics : false })) => false, _ => true), {
+    return(.Err(_form(`${type_to_string_for_message(&handle_ty)} is no handle of a task`)));
+  });
+  given := step_base(&try(_given(sig)));
+  refused := _form(`a join gives ${type_to_string_for_message(&given)}`);
+  (some, held) := match(_variant(&given, "Some"), .Some((v, .Some(ty))) => (v, ty), _ => return(.Err(refused)));
+  none := match(_variant(&given, "None"), .Some((v, .None)) => v, _ => return(.Err(refused)));
+  held_c := try(c_type_of(n, &held));
+  task := p.temp(&String.from("void*"));
+  member := n.member(&handle_ty, &try(field_member(&handle_ty, usize(0))));
+  p.line(`${task} = (void*)${try(operand_code(p, n, body, handle))}.${member};`.as_str());
+  // What every cell of a task with this result begins with.
+  p.line(`struct ${task}_cell { __YO_FUTURE_PREFIX ${match(&held_c, .Some(c_type) => c_type.clone(), .None => String.from("uint8_t"))} result; };`.as_str());
+  cell := p.temp(&`struct ${task}_cell*`);
+  p.line(`${cell} = (struct ${task}_cell*)${task};`.as_str());
+  wait := match(n.task_wait(&task), .Some(text) => text, .None => return(.Err(_form(String.from("a join in a program without an Io")))));
+  p.line(`if (${cell}->state != -1 && ${cell}->state != -2) ${wait}`.as_str());
+  c_type := try(c_type_with_bytes(n, &given));
+  result := if(held_c.is_some(), Option(String).Some(`${cell}->result`), Option(String).None);
+  finished := expression_of(&c_type, &try(aggregate_init(n, AggregateKind.Variant(v : some), &given, &ArrayList(Option(String)).from([result,]))));
+  aborted := expression_of(&c_type, &try(aggregate_init(n, AggregateKind.Variant(v : none), &given, &ArrayList(Option(String)).new())));
+  joined := p.temp(&c_type);
+  p.line(`if (${cell}->state == -1) {`.as_str());
+  p.depth = (p.depth + usize(1));
+  p.line(`${joined} = ${finished};`.as_str());
+  _take(p, &cell, &held);
+  p.depth = (p.depth - usize(1));
+  p.line(`} else ${joined} = ${aborted};`.as_str());
+  p.line(`${release}(${task});`.as_str());
+  .Ok(CValue.Code(code : joined))
+});
+/// The call of `name`, which `starts_or_waits`, with the signature `sig`.
+start_or_wait :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, name : &String, sig : &TypeValue, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  given := (_arg(body, args, usize(0)), _arg(body, args, usize(1)));
+  cond(
+    (name.* == "__yo_box_future_new") => future_start(p, n, body, sig, args),
+    (name.* == "__yo_join_handle_await") => match(given, (.Some(handle), .None) => _join(p, n, body, sig, handle, "__yo_join_handle_release_raw"), _ => .Err(_form(`${name.*} takes one operand`))),
+    // A scoped child's cell is in its parent's frame: the handle's reference is
+    // the last one, and the call checks it.
+    (name.* == "__yo_scoped_join_handle_await") => match(given, (.Some(handle), .None) => _join(p, n, body, sig, handle, "__yo_scoped_join_release"), _ => .Err(_form(`${name.*} takes one operand`))),
+    (name.* == "__yo_io_await") => match(given, (.Some(future), .Some(io)) => _await(p, n, body, sig, future, io), _ => .Err(_form(`${name.*} takes two operands`))),
+    (name.* == "__yo_io_spawn") => match(given, (.Some(future), .Some(io)) => _spawn(p, n, body, sig, future, io, _arg(body, args, usize(2))), _ => .Err(_form(`${name.*} takes a future and an Io`))),
+    (name.* == "__yo_io_spawn_scoped") => match(given, (.Some(future), .Some(io)) => _spawn_scoped(p, n, body, sig, future, io), _ => .Err(_form(`${name.*} takes a future and an Io`))),
+    (name.* == "__yo_io_op_new") => .Ok(CValue.Code(code : n.new_operation())),
+    true => .Err(unprinted(Why.Suspend, `the call of ${name.*}`))
+  )
+});
+// ---------------------------------------------------------------------------
+// The literal
+// ---------------------------------------------------------------------------
+/// Store in `into` the future of an `io.async` literal, not started. `record`
+/// is its capture record, `.None` when the record has no bytes.
+async_literal :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &CPlace, record : &Option(String), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  named := match(n.future_literal(&into.ty), .Some(found) => found, .None => return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal")))));
+  match(
+    record,
+    .Some(code) => {
+      p.line(`${into.code}.__capture = ${code};`.as_str());
+      // The parameters the captures lend end with this call, and the future may
+      // run after it: it reads its own copies.
+      for(&named.lent, label => p.line(`${into.code}.__yo_lent_${label} = *(${into.code}.__capture.${label});`.as_str()));
+    },
+    .None => p.line(`${into.code} = (${try(c_type_with_bytes(n, &into.ty))}){0};`.as_str())
+  );
+  .Ok(())
+});
+export(starts_or_waits, start_or_wait, future_start, async_literal, alloc_scope, alloc_scope_text);

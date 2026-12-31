@@ -1,0 +1,25 @@
+// expect: E0911
+// The closure handed on reads `s` through the one it captures, which still lives when `s` ends.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+run :: (fn(f : &mut Impl(FnMut() -> usize)) -> usize)(f());
+twice :: (fn(keep : &mut Impl(FnMut() -> usize)) -> usize)(
+  run(
+    &mut ({ keep : &mut keep.* }() => (keep() + keep()))
+  )
+);
+main :: (fn() -> unit)({
+  mut(n) := usize(0);
+  z := String.from("a string that outlives the block, long enough for the heap");
+  mut(r) := &z;
+  {
+    s := String.from("a string of the block, also long enough for the heap");
+    r = &s;
+  };
+  (mut(inner) : Impl(FnMut() -> usize)) = ({ r, n : &mut n }() => {
+    n.* = (n.* + r.*.len());
+    n.*
+  });
+  println(&twice(&mut inner));
+});
+export(main);

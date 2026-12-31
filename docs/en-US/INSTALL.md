@@ -1,7 +1,9 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. Yo compiles to C11, so a working C compiler is part of every install.
+to. Yo compiles to C11, or to LLVM IR and C
+([`--backend`](#c-or-llvm-ir---backend)), so a working C compiler is part of every
+install.
 
 ## The install script
 
@@ -16,8 +18,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing. A
-release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing (on
+Linux, [Yo's own C toolchain](#yos-own-c-toolchain-linux) instead of clang when
+the release has one). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -28,9 +31,18 @@ its options:
 | `--prefix=<dir>`           | Install prefix (default `$HOME/.local`)                   |
 | `--from-source`            | Build from the published single-file `yo.c` (see below)   |
 | `--no-deps`, `--no-verify` | Skip the system packages, skip the hello-world check      |
+| `--no-toolchain`           | Do not fetch Yo's own C toolchain                         |
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
+
+The largest file of a release is `std.img`, about 230 MB (32 MB of the download):
+the standard library as the compiler holds it after evaluating it. A run that finds
+it beside `std/` starts from there, so a small program is checked in a fraction of
+a second instead of about ten. It is used only for the compiler, the target and
+the `std/` it was made from; in every other case, and when it is missing, the
+compiler evaluates the standard library itself, with the same result.
+`YO_IMAGE_VERBOSE=1` prints whether it was used, and `YO_IMAGE=off` leaves it out.
 
 The rest of this page is for setting the C toolchain up by hand, or for
 diagnosing a failed install.
@@ -39,7 +51,7 @@ diagnosing a failed install.
 
 ### Linux
 
-Install **Clang** (recommended) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through a ring layer vendored into the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
+Install **Clang** (recommended) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
 
 ```bash
 # Ubuntu/Debian
@@ -54,6 +66,76 @@ $ sudo pacman -S clang pkgconf
 ```
 
 You can also use `gcc` or `zig` instead of `clang` by passing `--cc gcc` or `--cc zig`.
+
+With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
+these versions (the points-to analysis) can make wrong code of a correct program
+([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
+switches it off in its first lines, so your program is right and may run slower.
+The worst case that we measured is a loop that pushes to an `ArrayList`: three
+times the cycles. C sources of your own (`--extern`) are compiled as your
+flags say.
+Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
+only on a machine without it: install `clang`, or use
+[Yo's own toolchain](#yos-own-c-toolchain-linux).
+
+#### Yo's own C toolchain (Linux)
+
+A release can bring its own C toolchain: clang and lld in one program, with the
+C libraries of the Linux targets. It is a separate download that is shared by
+every installed version of `yo` that works with it, and `yo` checks it against a
+hash of its own. `yo toolchain path` says where it is, or that this release has
+none.
+
+```bash
+$ yo toolchain install                  # fetch it (about 45 MB)
+$ yo toolchain install <file>           # or take it from a file, with no network
+$ yo compile main.yo --cc bundled -o app
+$ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
+```
+
+- Without `--cc`, `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
+  `PATH`, and the bundled toolchain when there is none.
+- `--cc bundled` fetches the toolchain when the machine does not have it, except
+  under `YO_OFFLINE=1`.
+- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from either.
+  A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
+  static and contains musl's code (MIT licence), whose notice goes with the program
+  ([what a program contains](./BUILD_SYSTEM.md#licences-of-what-a-program-contains)).
+- The machine's own libraries, OpenSSL for `std/crypto/tls` among them, are found
+  only in a build for the machine's own target. On a musl machine they are needed
+  in their static form (Alpine: `openssl-libs-static`).
+- `--sanitize address|leak|thread|undefined` works for the machine's own `-gnu`
+  target, and `undefined` alone for `-musl`. For readable stack traces, run the
+  program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
+  `yo test` does so by itself.
+- `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
+
+#### C or LLVM IR: `--backend`
+
+`yo compile`, `yo build` and `yo test` take `--backend c` or `--backend llvm`. It
+says how the functions of a program are compiled. `c`, the default, writes all of
+the program as C. `llvm` writes the functions as LLVM IR and the rest (the
+runtime, what C headers define) as C, and one C compiler compiles both.
+
+```bash
+$ yo compile main.yo --backend llvm -o app
+$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names the IR
+```
+
+- `llvm` needs a compiler that reads LLVM IR: clang 18 or newer (Apple clang 17),
+  `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the first of `clang`,
+  `cc` and `zig` on `PATH` that does. With gcc alone the build is an error (E1507).
+- It builds for the 64-bit x86 and Arm targets of Linux, macOS and Windows.
+  WebAssembly goes through C.
+- `yo` never goes over to the other backend by itself. When the LLVM backend cannot
+  compile a function yet, the build stops and names it (E1510); `--backend c`
+  compiles the same program.
+- `--emit-llvm <path>` writes the IR to `<path>` and the C that belongs to it
+  beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to`,
+  `--line-directives` and `--sanitize undefined` are for `--backend c`; the other
+  sanitizers work with both.
+- Not there yet: `--static-library` (E1509), and the line numbers of Yo functions in
+  a debugger.
 
 ### macOS
 
@@ -128,6 +210,10 @@ toolchain and imply `--from-source`:
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+The compiler links OpenSSL, so its development files must be there (Debian and Ubuntu: `libssl-dev`; Fedora:
+`openssl-devel`; macOS: `brew install openssl@3`). On Linux the script installs them with the other
+dependencies; it asks `pkg-config` where they are, and knows Homebrew's place for them.
 
 An install built this way has no `vendor/` directory, so a root that declares
 `Mimalloc` does not build there ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#the-heap)).

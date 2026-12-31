@@ -1,0 +1,22 @@
+//! Closure literals: the capture record, and the literal's body as a body
+//! of its own.
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+/// No capture.
+none :: (fn(_a : i32) -> Impl(Fn(x : i32) -> i32))(x => x);
+/// Implicit captures: copies, and a move.
+copies :: (fn(a : i32, b : i32) -> Impl(Fn() -> Tuple(i32, i32)))(() => (b, a));
+moves :: (fn(o : Owner) -> Impl(Fn() -> i32))(() => o.n);
+/// A list: by value, moved, named, evaluated in the order written.
+by_value :: (fn(a : i32) -> Impl(Fn() -> i32))({ a }() => a);
+owned :: (fn(o : Owner) -> Impl(Fn() -> i32))({ o }() => o.n);
+renamed :: (fn(a : i32, o : Owner) -> Impl(Fn() -> Tuple(i32, i32, i32)))({ zz : a, b : i32(2), a : o }() => (zz, b, a.n));
+/// Borrowed entries: a reborrow, a copied `&`, a moved `&mut`.
+reborrowed :: (fn(o : &Owner) -> Impl(Fn() -> i32))({ o : &o.* }() => o.n);
+reborrowed_mut :: (fn(o : &mut Owner) -> Impl(FnMut() -> i32))({ o : &mut o.* }() => o.n);
+held :: (fn(o : &Owner) -> Impl(Fn() -> i32))({ o }() => o.n);
+held_mut :: (fn(o : &mut Owner) -> Impl(FnMut() -> i32))({ o }() => o.n);
+/// A closure built from its type: `T(e)` is the literal of body `e`.
+Adder :: Impl(Fn(y : i32) -> i32);
+from_type :: (fn(o : Owner) -> Adder)(Adder(o.n));
+from_type_bare :: (fn(_a : i32) -> Adder)(Adder(y));

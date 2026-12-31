@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Landed; moved from `backlog/` on 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`).** GCM-0 to GCM-4 are built (v0.2.84 to v0.2.88), and the rule below is what the compiler enforces (E0634). Two things are not built: the derived-laws row of GCM-4 (a derived `Eq`, `Hash` or `Ord` has a meaning a prover may assume; its consumer is now [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) K4 and later, not Z3), and trial fidelity (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`, open).
+> **Landed; moved from `backlog/` on 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`).** GCM-0 to GCM-4 are built (v0.2.84 to v0.2.88), and the rule below is what the compiler enforces (E0634). Two things are not built: the derived-laws row of GCM-4 (a derived `Eq`, `Hash` or `Ord` has a meaning a prover may assume; its consumer is now [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) K4 and later, not Z3), and trial fidelity (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`, open).
 
 > **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below); GCM-4 (v0.2.88): a generic body is proved against its bounds' contracted members ("GCM-4" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
@@ -381,8 +381,8 @@ contracted body is proved against the member's contract once, in its own task.
   F3): a generic function's clause is soft-evaluated at its own types, and one that fails was dropped, so a
   function whose only clause read a supertrait's member through a subtrait bound was `ok — no obligations`. The
   failure now rides the task (`VerifyTask.clause_failure`) and the driver reports `subset-error` with the error;
-  `tests/spec/fixtures/negative/generic-subtrait-clause-unevaluated.yo`. Reading the supertrait's member through the
-  subtrait bound is v0.2.89 (LH-3).
+  `tests/spec/fixtures/negative/generic-supertrait-clause-false.yo`. Since v0.2.94 that clause evaluates, and a clause
+  that uses a member no bound provides is E0634, so no fixture reaches the report any more.
 - **What stays outside:** a member whose trait declares no clause; a `duck(...)` body, now reported as "checked at
   each instantiation, not proved at its definition" instead of an untyped body; laws a bound states without a
   member call; a struct handler (the struct subset, S5).
@@ -409,8 +409,8 @@ contracted body is proved against the member's contract once, in its own task.
 
 ## Related records
 
-- `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`: the trial's silent cases and false failure (GCM-1's fidelity work).
+- `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`: the trial's silent cases and false failure (GCM-1's fidelity work).
 - `issues/fixed/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md`: the verifier fold that gated `std/spec`'s move to `from_int_literal` (fixed in GCM-1a).
 - `issues/fixed/2026-12-05-an-operator-impl-on-a-primitive-receiver-is-lowered-as-the-c-operator-not-its-body.md`: codegen lowers a primitive operator by its symbol, so an operator body on a primitive receiver never runs (GCM-1b's shift bodies call the builtin and agree with it).
-- `issues/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md`: why the ten `Integer` impls stay below the impls their supertraits need.
+- `issues/fixed/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md`: why the ten `Integer` impls stay below the impls their supertraits need.
 - `issues/questions/2026-12-04-should-a-spec-equality-on-a-type-variable-agree-with-a-hand-written-eq-impl.md`: `==` on an opaque type variable in a spec.

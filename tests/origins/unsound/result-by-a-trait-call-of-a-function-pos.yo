@@ -1,0 +1,36 @@
+// expect: accept
+// result-by-a-trait-call-of-a-function-tied-to-another-origin with one origin
+{ println } :: import("std/fmt");
+{ replace } :: import("std/mem");
+W :: (fn(comptime(A) : Type, comptime(B) : Type, comptime(F) : Type) -> comptime(Type))(struct(seen : Option(A), last : Option(B), f : F));
+Step :: (fn(comptime(B) : Type) -> comptime(Trait))(trait(step : (fn(self : &mut Self) -> Option(B))));
+impl(
+  generic(A : Type, B : Type, F : Type),
+  where(F <: (FnMut(item : A) -> B)),
+  W(A, B, F),
+  Step(B)(
+    step : (fn(self : &mut Self) -> Option(B))({
+      (mut(none) : Option(A)) = .None;
+      match(replace(&mut self.seen, none), .Some(v) => .Some((self.f)(v)), .None => .None)
+    })
+  )
+);
+R :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+mk :: (fn(generic(A : Type, B : Type, F : Type), first : A, last : B, f : F, where(F <: (FnMut(item : A) -> B))) -> W(A, B, F))(W(A, B, F)(seen : .Some(first), last : .Some(last), f : f));
+main :: (fn() -> unit)({
+  x := i32(7);
+  mut(kept) := R(x)(r : &x);
+  {
+    println(&x);
+    mut(w) := mk(R(x)(r : &x), R(x)(r : &x), (v : R(x)) => v);
+    match(
+      w.step(),
+      .Some(v) => {
+        kept = v;
+      },
+      .None => ()
+    );
+  };
+  println(kept.r);
+});
+export(main);

@@ -119,7 +119,7 @@ interface value; the effect row, E-6),
 [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (S5's exit paths are
 E-1v), [`SELF_VERIFICATION`](../backlog/SELF_VERIFICATION.md) (lever L2 withdrawn),
 [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) (the false-proof rules F8 joins),
-[`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) (the release map).
+[`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) (the release map).
 
 ## 1. The target
 

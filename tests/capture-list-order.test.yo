@@ -1,0 +1,111 @@
+//! A capture list's entries are evaluated once each, in the order written, as
+//! a tuple's elements are: an entry that reads a place holds the value the
+//! place had before a later entry's call wrote it.
+//! issues/fixed/2026-12-23-a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place.md
+pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+
+(mut(g_log) : i64) = i64(0);
+_arg :: (fn(digit : i64, value : i32) -> i32)({
+  g_log = ((g_log * i64(10)) + digit);
+  value
+});
+_bump :: (fn(x : &mut i32) -> i32)({
+  x.* = (x.* + i32(10));
+  x.*
+});
+P :: struct(n : i32);
+_bump_field :: (fn(p : &mut P) -> i32)({
+  p.n = (p.n + i32(10));
+  p.n
+});
+_run :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+
+test("a closure's entry is read before a later entry writes its place", {
+  (mut(i) : i32) = i32(1);
+  assert(_run({ a : i, b : _bump(&mut i) }() => ((a * i32(100)) + b)) == i32(111), "a is 1, b is 11");
+  mut(p) := P(n : i32(2));
+  assert(_run({ a : p.n, b : _bump_field(&mut p), c : p.n }() => ((a * i32(10000)) + (b * i32(100)) + c)) == i32(21212), "a is 2, b and c are 12");
+});
+
+test("a boxed closure's entries, too", {
+  (mut(i) : i32) = i32(1);
+  (g : Box(Dyn(Fn() -> i32))) = dyn(Box.new({ a : i, b : _bump(&mut i) }() => ((a * i32(100)) + b)));
+  assert(g() == i32(111), "a is 1, b is 11");
+});
+
+test("the entries run in the order written, whatever their names", {
+  g_log = i64(0);
+  r := _run({ zeta : _arg(i64(1), i32(1)), alpha : _arg(i64(2), i32(2)), mid : _arg(i64(3), i32(3)), beta : _arg(i64(4), i32(4)), y : _arg(i64(5), i32(5)) }() => ((((((((zeta * i32(10)) + alpha) * i32(10)) + mid) * i32(10)) + beta) * i32(10)) + y));
+  assert(r == i32(12345), "each entry in its own field");
+  assert(g_log == i64(12345), "left to right");
+});
+
+test("a moved entry and a call after it", {
+  s := String.from("owned");
+  (mut(i) : i32) = i32(1);
+  r := _run({ s : s, n : i, m : _bump(&mut i) }() => ((i32(s.len()) * i32(1000)) + ((n * i32(100)) + m)));
+  assert(r == i32(5111), "s is moved, n is 1, m is 11");
+});
+
+test("an `io.async` block's entries, without and with a suspension", {
+  (mut(i) : i32) = i32(1);
+  r := io.await(io.async({ a : i, b : _bump(&mut i) }(e : Io) => ((a * i32(100)) + b)));
+  assert(r == i32(111), "no await in the body");
+  (mut(j) : i32) = i32(1);
+  s := io.await(
+    io.async({ a : j, b : _bump(&mut j) }(e : Io) => {
+      e.await(yield_now(e));
+      (a * i32(100)) + b
+    })
+  );
+  assert(s == i32(111), "an await in the body");
+  g_log = i64(0);
+  t := io.await(
+    io.async({ zeta : _arg(i64(1), i32(1)), alpha : _arg(i64(2), i32(2)), mid : _arg(i64(3), i32(3)), beta : _arg(i64(4), i32(4)) }(e : Io) => {
+      e.await(yield_now(e));
+      (((zeta * i32(10)) + alpha) * i32(100)) + ((mid * i32(10)) + beta)
+    })
+  );
+  assert(t == i32(1234), "each entry in its own field");
+  assert(g_log == i64(1234), "left to right");
+});
+
+test("an `io.async` block inside a task", {
+  r := io.await(
+    io.async((e : Io) => {
+      (mut(i) : i32) = i32(1);
+      e.await(yield_now(e));
+      x := e.await(
+        e.async({ a : i, b : _bump(&mut i) }(e2 : Io) => {
+          e2.await(yield_now(e2));
+          (a * i32(100)) + b
+        })
+      );
+      x + i
+    })
+  );
+  assert(r == i32(122), "111 and the bumped 11");
+});
+
+test("a coroutine's and a generator's entries", {
+  (mut(k) : i32) = i32(1);
+  mut(c) := coro({ a : k, b : _bump(&mut k) }(x : i32) => {
+    yield(a);
+    b
+  });
+  assert(match(c.resume(i32(0)), .Yielded(v) => v, .Complete(_) => i32(0)) == i32(1), "a is 1");
+  assert(match(c.resume(i32(0)), .Yielded(_) => i32(0), .Complete(v) => v) == i32(11), "b is 11");
+  (mut(m) : i32) = i32(1);
+  (mut(sum) : i32) = i32(0);
+  for(gen({ a : m, b : _bump(&mut m) }() => {
+    yield(a);
+    yield(b);
+  }), v => {
+    sum = ((sum * i32(100)) + v);
+  });
+  assert(sum == i32(111), "1, then 11");
+});

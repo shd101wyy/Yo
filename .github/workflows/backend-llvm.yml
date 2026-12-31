@@ -1,0 +1,670 @@
+name: LLVM backend
+
+# The gate of the LLVM backend (plans/backlog/LLVM_BACKEND.md §7.2, G-L), as one
+# run on one commit: it says whether LLVM may be the default on a platform. It
+# is no part of `merge-gate` or `native-gate`, and a release does not wait for
+# it.
+#
+#   gh workflow run backend-llvm.yml --ref <branch> [-f backend=llvm] [-f parts=suite,twins]
+#
+# What runs here, every job beside the others once its compiler is there:
+#   - suite: the language suite and std, on Linux (glibc on both chips, musl),
+#     macOS (both chips) and Windows (both chips); under AddressSanitizer where
+#     test.yml and native.yml have it;
+#   - internal: tests/internal, each file a program with the compiler in it;
+#   - tsan: the thread corpus under ThreadSanitizer;
+#   - twins: the compiler built through LLVM against the one built through C,
+#     and the fixpoint through LLVM (scripts/backend-twins.sh);
+#   - clangs: std and a quarter of the suite with each clang from the oldest
+#     that is supported, and with zig;
+#   - repeat: the tests with threads, tasks, processes and sockets, many times
+#     (scripts/repeat-tests.py);
+#   - checks: the suite and std with YO_IR_CHECK, where each access through a
+#     computed address is tested first;
+#   - programs: generated programs, through C and through LLVM, print the same
+#     (scripts/backend-programs.py);
+#   - debug: what gdb, lldb and AddressSanitizer say of a program built with -g
+#     (scripts/check-debug-info.sh);
+#   - ledger: what was left to C on each platform, with its reason. A function
+#     that was left makes the run red.
+# With `auto` a function that the backend cannot print is made through C and
+# counted, so one run lists all of them. With `llvm` it is an error of its file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "auto: a function LLVM cannot print goes through C and is counted; llvm: it is an error"
+        type: choice
+        options: ["auto", "llvm"]
+        default: "auto"
+      parts:
+        description: "The jobs to run, of: suite internal tsan twins clangs repeat checks programs debug"
+        type: string
+        default: "suite internal tsan twins clangs repeat checks programs debug"
+      platforms:
+        description: "The platforms of the suite, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+        type: string
+        default: "linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+      times:
+        description: "How often `repeat` runs each test"
+        type: string
+        default: "200"
+
+concurrency:
+  group: backend-llvm-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # See test.yml's APT_OPTS: every apt-get call needs these.
+  APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
+  YO_MAIN_STACK_MB: "4096"
+  # As on the legs of test.yml: no leak verdicts, all other reports of ASan.
+  YO_TEST_LEAK_VERDICT: "0"
+
+jobs:
+  # What to run, as JSON lists: a matrix cannot be cut by an `if` of its own row.
+  plan:
+    name: What to run
+    runs-on: ubuntu-latest
+    outputs:
+      seed: ${{ steps.plan.outputs.seed }}
+      cross: ${{ steps.plan.outputs.cross }}
+      native: ${{ steps.plan.outputs.native }}
+      linux: ${{ steps.plan.outputs.linux }}
+      musl: ${{ steps.plan.outputs.musl }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          SUITE: ${{ contains(inputs.parts, 'suite') }}
+        run: |
+          python3 -I - >> "$GITHUB_OUTPUT" <<'P'
+          import json, os, re
+          asked = os.environ['PLATFORMS'].replace(',', ' ').split() if os.environ['SUITE'] == 'true' else []
+          TARGETS = {
+              'linux-x64-musl': 'x86_64-unknown-linux-musl',
+              'macos-arm64': 'aarch64-apple-darwin',
+              'macos-x64': 'x86_64-apple-darwin',
+              'windows-x64': 'x86_64-pc-windows-msvc',
+              'windows-arm64': 'aarch64-pc-windows-msvc',
+          }
+          # Five macOS jobs at once is the most the account has.
+          NATIVE = {
+              'macos-arm64': ('macos-latest', 2),
+              'macos-x64': ('macos-26-intel', 3),
+              'windows-x64': ('windows-latest', 4),
+              'windows-arm64': ('windows-11-arm', 4),
+          }
+          LINUX = {'linux-x64': 'ubuntu-latest', 'linux-arm64': 'ubuntu-24.04-arm'}
+          unknown = [p for p in asked if p not in {**TARGETS, **LINUX}]
+          if unknown:
+              raise SystemExit(f'::error::unknown platforms: {unknown}')
+          rows = lambda xs: json.dumps({'include': xs or [{'none': True}]})
+          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in asked if p in TARGETS]))
+          print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in asked if p in NATIVE for i in range(NATIVE[p][1])]))
+          print('linux=' + rows([{'platform': p, 'os': LINUX[p], 'shard': i} for p in asked if p in LINUX for i in range(4)]))
+          print('musl=' + rows([{'shard': i} for p in asked if p == 'linux-x64-musl' for i in range(4)]))
+          # test.yml's pin: this workflow has none of its own for a release to raise.
+          print('seed=' + re.search(r'^ +SEED_VERSION: (v\S+)', open('.github/workflows/test.yml').read(), re.M)[1])
+          P
+
+  stage1:
+    name: Stage 1 (${{ matrix.os }})
+    needs: [plan]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Swap, OpenSSL headers
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+      - name: Stage 1 (cached on the compiler's inputs, the entry of test.yml and native.yml)
+        uses: ./.github/actions/stage1-cached
+        with:
+          seed-version: ${{ needs.plan.outputs.seed }}
+          disable-cache: ${{ vars.YO_CI_NO_BUILD_CACHE }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-stage1-${{ matrix.os }}
+          path: yo-stage1
+          retention-days: 1
+          if-no-files-found: error
+
+  # The C of the compiler for the platforms that no Linux runner can run, as
+  # native.yml's suite-cross-emit writes it (and from its cache).
+  cross-emit:
+    name: The compiler's C (${{ matrix.platform }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && needs.stage1.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - name: Swap
+        if: ${{ !matrix.none }}
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled || true
+      - id: key
+        if: ${{ !matrix.none }}
+        uses: ./.github/actions/compiler-cache-key
+        with:
+          kind: cross-${{ matrix.platform }}
+          recipe: .github/workflows/native.yml
+          seed-version: ${{ needs.plan.outputs.seed }}
+          disable: ${{ vars.YO_CI_NO_BUILD_CACHE }}
+      - id: restore
+        if: ${{ !matrix.none && steps.key.outputs.enabled == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: cross
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none && steps.restore.outputs.cache-hit != 'true' }}
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: Emit
+        if: ${{ !matrix.none && steps.restore.outputs.cache-hit != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x yo-stage1
+          ./yo-stage1 install --locked
+          mkdir -p cross
+          ./yo-stage1 compile src/main.yo --optimize 2 --std-path ./std --target ${{ matrix.target }} \
+            --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.platform }}" > /dev/null
+          ( cd cross && sha256sum "yo-${{ matrix.platform }}.c" > "yo-${{ matrix.platform }}.c.sha256" )
+      - name: The C is intact (a restored entry included)
+        if: ${{ !matrix.none }}
+        run: cd cross && sha256sum -c "yo-${{ matrix.platform }}.c.sha256"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !matrix.none }}
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+          retention-days: 1
+          if-no-files-found: error
+
+  suite-linux:
+    name: suite (${{ matrix.platform }}) shard ${{ matrix.shard }}/4
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'suite') }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.linux) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none }}
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: The language suite, and std on shard 0
+        if: ${{ !matrix.none }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+          YO_LAYOUT_CHECK: "1"
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; export YO_STD="$PWD/std"; mkdir -p logs; set -o pipefail; r=0
+          bash scripts/test-groups.sh ./yo-stage1 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4 \
+            -- --verbose --c-compiler clang 2>&1 | tee logs/suite-${{ matrix.shard }}.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          if [ "${{ matrix.shard }}" = 0 ]; then
+            ./yo-stage1 test ./std --verbose --c-compiler clang 2>&1 | tee logs/std.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          fi
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !matrix.none }}
+        with:
+          name: logs-${{ matrix.platform }}-${{ matrix.shard }}
+          path: logs
+          retention-days: 7
+
+  suite-musl:
+    name: suite (linux-x64-musl) shard ${{ matrix.shard }}/4
+    needs: [plan, cross-emit]
+    if: ${{ !cancelled() && contains(inputs.parts, 'suite') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.musl) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none }}
+        with:
+          name: suite-c-linux-x64-musl
+          path: cross
+      # The compiler is made as the release makes it. The suite needs a newer
+      # Alpine: 3.20 has clang 17, and the oldest that reads the IR is 18. Without
+      # AddressSanitizer, which no leg of ours uses with musl.
+      - name: The language suite, and std on shard 0
+        if: ${{ !matrix.none }}
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh scripts/musl-compile.sh cross/yo-linux-x64-musl.c yo-musl fast
+          mkdir -p logs; r=0
+          # As on the other legs: io_uring, which docker's default profile forbids, and a user who is not root.
+          printf 'FROM alpine:3.22\nRUN apk add --no-cache build-base clang lld bash coreutils linux-headers openssl-dev openssl-libs-static pkgconf git && adduser -D -u %s runner\nUSER runner\n' "$(id -u)" | docker build -t yo-suite -
+          docker run --rm --security-opt seccomp=unconfined -v "$PWD:/w" -w /w -e YO_MAIN_STACK_MB -e YO_BACKEND=${{ inputs.backend }} -e YO_EMIT_REPORT=1 -e YO_STD=/w/std \
+            yo-suite sh -euc '
+              clang --version | head -1
+              r=0
+              bash scripts/test-groups.sh ./yo-musl 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4 \
+                -- --verbose --c-compiler clang --disable-sanitize > logs/suite-${{ matrix.shard }}.log 2>&1 || r=1
+              if [ "${{ matrix.shard }}" = 0 ]; then ./yo-musl test ./std --verbose --c-compiler clang --disable-sanitize > logs/std.log 2>&1 || r=1; fi
+              exit $r' || r=1
+          grep -v 'llvm: \(printed\|left\) \S*:' logs/*.log | tail -400
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !matrix.none }}
+        with:
+          name: logs-linux-x64-musl-${{ matrix.shard }}
+          path: logs
+          retention-days: 7
+
+  suite-native:
+    name: suite (${{ matrix.platform }}) shard ${{ matrix.shard }}/${{ matrix.shards }}
+    needs: [plan, cross-emit]
+    if: ${{ !cancelled() && contains(inputs.parts, 'suite') }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.native) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none }}
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+      - name: Install LLVM/Clang
+        if: runner.os == 'Windows'
+        run: |
+          choco install llvm -y
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      # The commands of native.yml's test-native.
+      - name: Compile the compiler natively
+        if: ${{ !matrix.none }}
+        shell: bash
+        run: |
+          C="cross/yo-${{ matrix.platform }}.c"; FLAGS="-std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2"
+          if [ "$RUNNER_OS" = Windows ]; then
+            clang $FLAGS --target=${{ matrix.target }} "$C" -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+          else
+            SSL="$(brew --prefix openssl@3)"
+            clang $FLAGS "$C" -I"$SSL/include" -L"$SSL/lib" -lssl -lcrypto -o yo-suite
+          fi
+          clang --version | head -1
+      - name: The language suite, and std on shard 0
+        if: ${{ !matrix.none }}
+        shell: bash
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+          YO_LAYOUT_CHECK: "1"
+        run: |
+          YO=./yo-suite; [ -f yo-suite.exe ] && YO=./yo-suite.exe
+          export YO_STD="$PWD/std"; mkdir -p logs; r=0
+          SAN=; [ "${{ matrix.platform }}" = windows-arm64 ] && SAN=--disable-sanitize  # LLVM has no sanitizer runtime there
+          "$YO" test ./tests --exclude tests/internal --exclude tests/cli-cases --verbose --c-compiler clang $SAN --shard ${{ matrix.shard }}/${{ matrix.shards }} 2>&1 \
+            | tee logs/suite-${{ matrix.shard }}.log | grep -v 'llvm: \(printed\|left\) \S*:'
+          [ "${PIPESTATUS[0]}" = 0 ] || r=1
+          if [ "${{ matrix.shard }}" = 0 ]; then
+            "$YO" test ./std --verbose --c-compiler clang $SAN 2>&1 | tee logs/std.log | grep -v 'llvm: \(printed\|left\) \S*:'
+            [ "${PIPESTATUS[0]}" = 0 ] || r=1
+          fi
+          exit $r
+      - name: lldb and AddressSanitizer
+        if: ${{ !cancelled() && !matrix.none && runner.os == 'macOS' && matrix.shard == 0 && contains(inputs.parts, 'debug') }}
+        run: bash scripts/check-debug-info.sh ./yo-suite
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !matrix.none }}
+        with:
+          name: logs-${{ matrix.platform }}-${{ matrix.shard }}
+          path: logs
+          retention-days: 7
+
+  internal:
+    name: internal tests, shard ${{ matrix.shard }}/12
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'internal') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: Swap, OpenSSL headers, the dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; ./yo-stage1 install --locked
+      - name: The files of the shard (test.yml's compiler-internal-tests-selfhosted)
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+        run: |
+          files=$(scripts/bootstrap/differential_shard.sh ${{ matrix.shard }} 12); [ -n "$files" ]
+          export YO_STD="$PWD/std"; mkdir -p logs; r=0
+          for f in $files; do
+            log="logs/$(basename "$f" .test.yo).log"
+            if ./yo-stage1 test "$f" --parallel 1 --verbose --c-compiler clang --compile-timeout-ms 3600000 --timeout 3600 > "$log" 2>&1; then echo "ok $f"; else
+              r=1; echo "::error file=$f::failed with the LLVM backend"; grep -v 'llvm: \(printed\|left\) \S*:' "$log" | tail -60
+            fi
+          done
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-internal-${{ matrix.shard }}
+          path: logs
+          retention-days: 7
+
+  tsan:
+    name: ThreadSanitizer
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'tsan') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: tests/sync and the thread corpus (test.yml's test-tsan)
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; export YO_STD="$PWD/std"; mkdir -p logs; r=0
+          YO_TEST_SANITIZE=thread ./yo-stage1 test ./tests/sync --parallel 1 --verbose --c-compiler clang > logs/sync.log 2>&1 || r=1
+          grep -q -- '-fsanitize=thread' logs/sync.log || r=1
+          BIN=$PWD/yo-stage1 CC=clang OUT=$PWD/logs bash scripts/tsan-thread-corpus.sh || r=1
+          [ $r = 0 ] || grep -v 'llvm: \(printed\|left\) \S*:' logs/sync.log | tail -200
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-tsan-0
+          path: logs
+          retention-days: 7
+
+  twins:
+    name: twin compilers and the fixpoint (${{ matrix.os }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'twins') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: Four emissions, compared
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          YO_BACKEND_ASKED: ${{ inputs.backend }}
+        run: |
+          sudo fallocate -l 12G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled || true
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; ./yo-stage1 install --locked
+          # A runner that runs out of memory dies with no word: the log says how much was left.
+          (while sleep 20; do free -m | awk 'NR==2 {a=$7} NR==3 {print "memory: " a " MB available, " $3 " MB of swap used"}'; done) &
+          bash scripts/backend-twins.sh ./yo-stage1 logs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-twins-${{ matrix.os }}
+          path: logs/*.log
+          retention-days: 7
+
+  clangs:
+    name: std and a quarter of the suite (${{ matrix.cc }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'clangs') }}
+    # The newest Ubuntu for which apt.llvm.org has clang 18, 19 and 20.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [clang-18, clang-19, clang-20, clang-21, clang-22, zig]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: Install ${{ matrix.cc }}
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          mkdir -p cc
+          if [ "${{ matrix.cc }}" = zig ]; then
+            python3 -m pip install --break-system-packages --target zig-wheel ziglang==0.16.0
+            ln -s "$PWD/zig-wheel/ziglang/zig" cc/zig
+          else
+            v=$(echo "${{ matrix.cc }}" | cut -d- -f2)
+            curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh
+            sudo bash llvm.sh "$v"
+            sudo apt-get $APT_OPTS install -y "libclang-rt-$v-dev"
+            ln -s "$(command -v clang-$v)" cc/clang
+          fi
+          echo "$PWD/cc" >> "$GITHUB_PATH"
+      - name: std and the tests
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+        run: |
+          CC=clang; SAN=; [ "${{ matrix.cc }}" = zig ] && { CC=zig; SAN=--disable-sanitize; }
+          if [ $CC = zig ]; then zig cc --version; else clang --version; fi
+          chmod +x yo-stage1; export YO_STD="$PWD/std"; mkdir -p logs; set -o pipefail; r=0
+          bash scripts/test-groups.sh ./yo-stage1 16 ./std -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/std.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          bash scripts/test-groups.sh ./yo-stage1 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4 \
+            -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/suite.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: logs-${{ matrix.cc }}-0
+          path: logs
+          retention-days: 7
+
+  repeat:
+    name: ${{ inputs.times }} runs (${{ matrix.os }}, ${{ matrix.name }}, -O${{ matrix.optimize }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'repeat') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        optimize: [0, 2]
+        name: [threads, tasks, io]
+        include:
+          - { name: threads, files: "tests/sync/*.test.yo tests/thread.test.yo tests/thread-pool.test.yo tests/arc.test.yo tests/send-sync.test.yo tests/cross-thread-wake.test.yo tests/spawn-blocking.test.yo tests/parallelism-soundness.test.yo tests/async/mutex-threads.test.yo tests/async/wake-after-main.test.yo tests/async/channel.test.yo" }
+          - { name: tasks, files: "tests/async/*.test.yo tests/async-*.test.yo tests/coroutines.test.yo tests/generators.test.yo tests/closure-inside-io-async.test.yo tests/match-async-arms.test.yo" }
+          - { name: io, files: "tests/net/*.test.yo tests/io/*.test.yo tests/process/*.test.yo tests/process.test.yo tests/fs/*.test.yo tests/http/*.test.yo" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: Repeat
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; export YO_STD="$PWD/std"
+          python3 -I scripts/repeat-tests.py ./yo-stage1 --times ${{ inputs.times }} --out logs ${{ matrix.files }} \
+            -- --c-compiler clang --optimize ${{ matrix.optimize }} --disable-sanitize --compile-timeout-ms 3600000
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: repeat-${{ matrix.os }}-${{ matrix.name }}-${{ matrix.optimize }}
+          path: logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+  checks:
+    name: suite with YO_IR_CHECK, shard ${{ matrix.shard }}/4
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'checks') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      # Without AddressSanitizer, which would report a null access itself.
+      - name: The language suite, and std on shard 0
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_IR_CHECK: "1"
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; export YO_STD="$PWD/std"; r=0
+          bash scripts/test-groups.sh ./yo-stage1 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4 \
+            -- --verbose --c-compiler clang --disable-sanitize || r=1
+          if [ "${{ matrix.shard }}" = 0 ]; then ./yo-stage1 test ./std --verbose --c-compiler clang --disable-sanitize || r=1; fi
+          exit $r
+
+  programs:
+    name: generated programs (${{ matrix.os }}, from seed ${{ matrix.seed }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'programs') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        seed: [1000, 2000, 3000]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - run: |
+          chmod +x yo-stage1
+          python3 -I scripts/backend-programs.py ./yo-stage1 --seed ${{ matrix.seed }} --count 150 --jobs 4 --keep kept
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: programs-${{ matrix.os }}-${{ matrix.seed }}
+          path: kept
+          if-no-files-found: ignore
+          retention-days: 14
+
+  debug:
+    name: debug information (${{ matrix.platform }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'debug') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-latest }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: gdb and AddressSanitizer
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y gdb llvm
+          chmod +x yo-stage1
+          bash scripts/check-debug-info.sh ./yo-stage1
+
+  ledger:
+    name: What stays in C
+    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, clangs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: logs-*
+          path: got
+      - run: |
+          ls -d got/logs-* > /dev/null 2>&1 || { echo 'No job of this run leaves a log to count.'; exit 0; }
+          mkdir -p logs
+          for d in got/logs-*; do n=$(basename "$d"); n=${n#logs-}; mkdir -p "logs/${n%-*}"; cp -r "$d" "logs/${n%-*}/${n##*-}"; done
+          r=0; python3 -I scripts/llvm-ledger.py logs --none-left > ledger.txt || r=1
+          { echo '```'; cat ledger.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $r

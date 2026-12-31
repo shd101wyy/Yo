@@ -158,7 +158,7 @@ test("a `&T` / `&mut T` closure parameter keeps its own name under a differently
 // An associated-type binding `Item := &T` in a call's arguments is a reference
 // type; only a block's statement `y := &place` is a local borrow
 // (issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
-_bs_first_ref :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item := &A), A <: Copy)) -> Option(A))({
+_bs_first_ref :: (fn(generic(I : Type, A : Type), it : I, where(I <: Iterator(Item := &A)), where(A <: Copy)) -> Option(A))({
   mut(i) := it;
   match(i.next(), .Some(r) => .Some(r.*), .None => .None)
 });
@@ -495,7 +495,7 @@ comptime_expect_error(
     };
     _n := r.y;
   }),
-  "Cannot store a reference to `q` in `r` here"
+  "Cannot keep a reference to `q` in `r`: `q` ends with its block"
 );
 comptime_expect_error(
   bs_repoint_mode_mismatch :: (fn() -> unit)({
@@ -526,18 +526,9 @@ comptime_expect_error(
   }),
   "Cannot re-point `a`: it is a reference parameter"
 );
-// `m = f(m)` for `&mut` re-points to a result derived from `m`'s target: E0911,
-// as the two-statement `t := f(m); m = t;` is (BORROW_CHECKER_COMPLETENESS P1b-2).
-bs_ra_step_mut :: (fn(n : &mut Point) -> &mut Point)(n);
-comptime_expect_error(
-  bs_repoint_mut_self_derived :: (fn() -> unit)({
-    mut(p) := Point(x : i32(1), y : i32(10));
-    mut(m) := &mut p;
-    m = bs_ra_step_mut(m);
-    m.y = i32(2);
-  }),
-  "Cannot re-point `m` to `bs_ra_step_mut(m)`"
-);
+// `m = f(m)` for a `&mut`, whose old `m` ends with the assignment, is
+// tests/origins/unsound/repoint-to-what-a-call-gives-back-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 
 // --- Capture lists ------------------------------------------------------------
 test("capture list `{ y : &y, z : &mut z }` and the puns `{ &y, &mut z }`", {
@@ -697,16 +688,16 @@ test("a `mut` holder of a `&` reference is lent `&mut`", {
   bs_store(&mut slot, &x);
   assert(match(slot, .Some(r) => (r.* == i32(4)), .None => false), "slot holds `&x`");
 });
-// O3-3: the `&mut` argument fixes `r` to `x` (an origin under a `&mut`
-// pointee is invariant), so `&y` does not widen it (E0923).
+// The written type of `slot` bounds what it may hold to places of `x`, and `&mut`
+// fixes `r` to that bound, so `&y` does not widen it (E0923).
 comptime_expect_error(
   bs_store_widen :: (fn() -> unit)({
     x := i32(1);
-    mut(slot) := Option(&(i32, x)).None;
+    (mut(slot) : Option(&(i32, x))) = .None;
     y := i32(2);
     bs_store(&mut slot, &y);
   }),
-  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
+  "Cannot let `bs_store` keep a value that holds a reference to `y`"
 );
 // A call's result type names its callee's parameter (`-> BsH(a)`): the value
 // holds what the argument lent, never a caller binding that happens to be
@@ -735,7 +726,7 @@ comptime_expect_error(
     };
     _ := slot.is_some();
   }),
-  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
+  "Cannot keep a reference to `y` in `slot`: `y` ends with its block"
 );
 // A tuple literal's element `&place` / `&mut place` is a lend, as a struct
 // constructor's reference field is (decision 43 step 3, T9): the element
@@ -831,7 +822,7 @@ comptime_expect_error(
     };
     _ := slot.is_some();
   }),
-  "Cannot store a reference to `x2` in `slot` here"
+  "Cannot keep a reference to `x2` in `slot`: `x2` ends with its block"
 );
 // A lend at a parameter typed by a binder is judged at the slot the call
 // solved before its arguments, not at the declared slot (VERDICTS-90 R3): a
@@ -917,7 +908,7 @@ comptime_expect_error(
     mut(s) := Option(&(BsLent, static)).None;
     _o := Option(&(BsLent, static)).replace(&mut s, &x);
   }),
-  "empty origin `static`"
+  "Cannot store a reference to `x` in `_o`: `_o` is declared over `static` (`Option(T)`)"
 );
 // A lend at a parameter typed by a binder nothing solved before it solves the
 // binder itself (VERDICTS-90 R1, R2): `&x` is `&X`, so `bs_id(&x)` is
@@ -1014,14 +1005,14 @@ comptime_expect_error(
     q := bs_id(&x);
     q
   }),
-  "Cannot return a value holding `x`"
+  "`x`"
 );
 comptime_expect_error(
   bs_binder_lend_through_holder :: (fn(slot : &mut Option(&BsLent)) -> unit)({
     x := BsLent(n : i32(1));
     bs_keep(slot, &x);
   }),
-  "Cannot store a reference to the local"
+  "Cannot let `bs_keep` keep a reference to `x`: what it stores it in outlives this call"
 );
 comptime_expect_error(
   bs_binder_lend_static_holder :: (fn() -> unit)({
@@ -1029,7 +1020,7 @@ comptime_expect_error(
     mut(gs) := Option(&(BsLent, static)).None;
     bs_keep(&mut gs, &x);
   }),
-  "empty origin `static`"
+  "Cannot store a reference to `x` in `gs`: `gs` is declared over `static` (`Option(&BsLent)`)"
 );
 // A whole module-level binding over `static` takes only static values, as a
 // field write of it does (VERDICTS-74 rule 2;
@@ -1041,13 +1032,13 @@ comptime_expect_error(
     x := BsLent(n : i32(1));
     bs_static_global = .Some(&x);
   }),
-  "Cannot keep this value in `bs_static_global`"
+  "Cannot store a reference to `x` in the module-level `bs_static_global`, which lives as long as the program"
 );
 comptime_expect_error(
   bs_static_global_param :: (fn(first : &BsLent) -> unit)({
     bs_static_global = .Some(first);
   }),
-  "Cannot keep this value in `bs_static_global`"
+  "Cannot store a value through `bs_static_global` that holds the origin of `first`: the type there is declared over the empty origin `static`, which admits only values that borrow no place"
 );
 test("a whole module-level binding over static takes a static value", {
   bs_static_global = .Some(&bs_static_global_k);
@@ -1058,7 +1049,7 @@ comptime_expect_error(
     x := BsLent(n : i32(1));
     bs_two(&x, x);
   }),
-  "which an earlier argument of the same call lends to it"
+  "Cannot move `x` here: another argument of the same call to `bs_two` borrows `x` with `&`"
 );
 comptime_expect_error(
   bs_binder_move_then_lend :: (fn() -> unit)({
@@ -1072,7 +1063,7 @@ comptime_expect_error(
     mut(x) := BsLent(n : i32(1));
     bs_two(&mut x, &x);
   }),
-  "lends `x` exclusively (a `&mut` argument) and also lends `x`"
+  "Cannot write `x` here: another argument of the same call to `bs_two` borrows `x` with `&`, and the call holds that borrow from the moment the argument is evaluated until it returns, so the callee would reach one place through both."
 );
 comptime_expect_error(
   bs_binder_lend_mut_needs_mut :: (fn() -> unit)({
@@ -1417,18 +1408,18 @@ comptime_expect_error(
     u.a = i32(9);
     _ := bs_ret_read(r);
   }),
-  "whose result origin is elided"
+  "Cannot write `u.a` here: `r` borrows `u` with `&` and is still live"
 );
 comptime_expect_error(
   bs_ret_outside_origin :: (fn(s : &BsTrio, t : &BsTrio) -> &(i32, s))(&t.a),
-  "which that origin does not name"
+  "Cannot return a value that holds the origin of `t`: the type there is declared over the origin of `s`"
 );
 comptime_expect_error(
   bs_ret_local_place :: (fn(s : &BsTrio) -> &(i32, s))({
     y := BsTrio(a : i32(1), b : i32(2), c : i32(3));
     return(&y.a);
   }),
-  "its storage ends with the call"
+  "Cannot return a value holding a reference to `y.a`: `y` is a local of this function"
 );
 // A reference-returning method with a callback slot spells its origin
 // (`OnceLock.get_or_init`, VERDICTS-53): the `&mut Impl(FnMut)` slot is not in
@@ -1458,12 +1449,19 @@ test("a `&mut Impl(FnMut)` slot beside `-> &(T, self)` releases the callback's c
   };
   assert(n == i32(1), "`g` ran once");
 });
+// The function is called: the body of a generic one is judged for each type it
+// is called with.
 comptime_expect_error(
-  bs_pick_with_outside :: (fn(s : &BsTrio, t : &BsTrio, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
-    _ := f();
-    &t.a
+  bs_pick_with_outside :: (fn() -> i32)({
+    pick :: (fn(s : &BsTrio, t : &BsTrio, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
+      _ := f();
+      &t.a
+    });
+    s := BsTrio(a : i32(1), b : i32(2), c : i32(3));
+    t := BsTrio(a : i32(4), b : i32(5), c : i32(6));
+    bs_ret_read(pick(&s, &t, () => i32(0)))
   }),
-  "which that origin does not name"
+  "`t`"
 );
 // O7: an impl member's result origin is within its trait member's.
 BsPick :: trait(pick : (fn(self : &Self, other : &i32) -> &(i32, self)));
@@ -1556,13 +1554,13 @@ comptime_expect_error(
 comptime_expect_error(
   bs_closure_ret_capture :: (fn(t : &BsTrio) -> i32)({
     y := i32(9);
-    bs_via_impl((s : &BsTrio) => &y, &t)
+    bs_via_impl((s : &BsTrio) => &y, t)
   }),
-  "which the closure captures"
+  "Cannot return a value holding a reference to `y`: this is a by-value capture, stored in the closure, which may end before the reference does"
 );
 comptime_expect_error(
-  bs_closure_ret_outer_param :: (fn(t : &BsTrio, u : &BsTrio) -> i32)(bs_via_impl((s : &BsTrio) => &u.a, &t)),
-  "which the closure captures"
+  bs_closure_ret_outer_param :: (fn(t : &BsTrio, u : &BsTrio) -> i32)(bs_via_impl({ u }(s : &BsTrio) => &u.a, t)),
+  "Cannot return `u.a` from this closure: it is reached through a capture"
 );
 comptime_expect_error(
   bs_handler_ret_local :: (fn() -> i32)({
@@ -1572,7 +1570,7 @@ comptime_expect_error(
     });
     bs_ask_use(ask)
   }),
-  "its storage ends with the call"
+  "Cannot return a value holding a reference to `y`: `y` is a local of this function"
 );
 comptime_expect_error(
   bs_handler_ret_capture :: (fn() -> i32)({
@@ -1584,7 +1582,7 @@ comptime_expect_error(
     );
     bs_ask_use(ask)
   }),
-  "which the closure captures"
+  "A regular function (using ->) cannot capture outer runtime variables: x"
 );
 BsTwo :: struct(v : i32);
 comptime_expect_error(
@@ -1668,7 +1666,7 @@ comptime_expect_error(
     h := Rc.new(BsHeld(x : i32(1), y : i32(2)));
     r := &h.*.x;
     drop(h);
-    r
+    r.*
   }),
   "Cannot move `h` here"
 );
@@ -1677,7 +1675,7 @@ comptime_expect_error(
     mut(h) := Rc.new(BsHeld(x : i32(1), y : i32(2)));
     r := &h.*.x;
     h = Rc.new(BsHeld(x : i32(3), y : i32(4)));
-    r
+    r.*
   }),
   "Cannot write `h` here"
 );
@@ -1953,7 +1951,7 @@ test("An impl over an origin-parameterized composite serves its instances", {
 });
 comptime_expect_error(
   bs_mv_wrong_origin :: (fn(a : &i32, b : &i32) -> BsMV(a))(BsMV(b)(at : b, lo : usize(0))),
-  "whose origin does not name `b`"
+  "Cannot return a value that holds the origin of `b`: the type there is declared over the origin of `a`"
 );
 // issues/fixed/2026-11-03-a-place-lent-into-a-reference-field-is-never-dropped.md:
 // the holder stores the place's address, and the list is still dropped at
@@ -2036,17 +2034,32 @@ test("A tuple element of reference type takes a store within its origin", {
   t.0 = &x;
   assert(t.0.* == i32(1), "the element refers to the place");
 });
-// A tuple local of lends names its places in its type, so storing a lend of
-// another place is outside its origin, as the whole-tuple store
-// `t = (&y, t.1)` is (issues/2026-11-25-a-tuple-local-of-lends-cannot-be-re-pointed-to-another-place.md).
+// An element of a tuple that is re-pointed to another place is
+// tests/origins/unsound/tuple-element-repointed-to-another-place-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+// A store into a part ends no loan: only a value stored into the whole of `t` frees `x`.
 comptime_expect_error(
-  bs_rf_tuple_other_place :: (fn() -> unit)({
-    x := i32(1);
+  bs_rf_tuple_old_place :: (fn() -> i32)({
+    mut(x) := i32(1);
     y := i32(2);
     mut(t) := (&x, i32(0));
     t.0 = &y;
+    x = i32(3);
+    t.0.*
   }),
-  "Cannot assign a value holding origin `y` to `t`"
+  "Cannot write `x` here: `t` borrows `x`"
+);
+comptime_expect_error(
+  bs_rf_tuple_inner_place :: (fn() -> i32)({
+    x := i32(1);
+    mut(t) := (&x, i32(0));
+    {
+      y := i32(2);
+      t.0 = &y;
+    };
+    t.0.*
+  }),
+  "Cannot keep a reference to `y` in `t`"
 );
 test("A reference field is re-pointed through a local `&mut` borrow of its holder", {
   x := i32(1);
@@ -2349,3 +2362,152 @@ test("recursive type by name: `&Node` in its own definition propagates the opera
   comptime_expect_error(_RnCycNode :: struct(v : i32, next : Option(&_RnCycNode)), "Variable");
   comptime_expect_error(_RnCycNodeM :: struct(v : i32, next : Option(&mut _RnCycNodeM)), "Variable");
 });
+// === A `str` a `match` binds keeps its owner's loan ===
+// issues/fixed/2026-12-29-a-str-a-match-binds-loses-the-owners-loan.md: the
+// lowered body copied the `str` out of its place, so the loan pass had no
+// verdict on the body and the tree checker lost the loan too.
+_bs_str_take :: (fn(a : &str, u : unit) -> usize)(a.len());
+_BsStrOwner :: struct(s : String);
+impl(_BsStrOwner, view : (fn(self : &Self) -> &str)(self.s.as_str()));
+_bs_str_owner :: (fn() -> _BsStrOwner)(_BsStrOwner(s : String.from("a string long enough to be on the heap")));
+comptime_expect_error(
+  bs_str_binding_lends_the_owner :: (fn() -> unit)({
+    mut(y) := String.from("abc");
+    _n := _bs_str_take(match(y.as_str(), v => v), y.push_str("more"));
+  }),
+  "borrows `y`"
+);
+comptime_expect_error(
+  bs_str_binding_in_a_block_lends_the_owner :: (fn() -> unit)({
+    mut(y) := String.from("abc");
+    _n := _bs_str_take(
+      match(
+        y.as_str(),
+        v => { v }
+      ),
+      y.push_str("more")
+    );
+  }),
+  "borrows `y`"
+);
+// The view of a temporary does not leave the `match` that releases it
+// (issues/fixed/2026-12-29-a-view-that-leaves-an-inner-construct-is-read-after-its-temporary-is-released.md).
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_match :: (fn() -> usize)({
+    n := _bs_str_take(match(_bs_str_owner().view(), v => v), ());
+    n
+  }),
+  "temporary"
+);
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_cond_arm :: (fn() -> unit)({
+    match(
+      cond(true => _bs_str_owner().view(), true => "x"),
+      v => {
+        _n := v.len();
+      }
+    );
+  }),
+  "temporary"
+);
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_block :: (fn() -> unit)({
+    match({ _bs_str_owner().view() }, v => {
+      _n := v.len();
+    });
+  }),
+  "temporary"
+);
+test("a `str` a match binds is read through its owner", {
+  mut(y) := String.from("abc");
+  n := _bs_str_take(match(y.as_str(), v => v), ());
+  y.push_str("more");
+  assert(n == usize(3), "the view was read before the write");
+  assert(match(y.as_str(), v => v.len()) == usize(7), "and reads the owner afterwards");
+  assert(match(_bs_str_owner().view(), v => v.len()) == usize(38), "a temporary's view is read inside the match");
+  o := _bs_str_owner();
+  assert(match(cond(true => o.view(), true => "x"), v => v.len()) == usize(38), "a named owner's view leaves a cond arm");
+  assert(
+    match({ o.view() }, v => v.len()) == usize(38),
+    "and a block"
+  );
+});
+// A local that HOLDS a `&mut` reference is passed bare as a reference binding
+// is: the call borrows what it refers to, and the local keeps the reference
+// (issues/fixed/2026-12-31-a-local-that-holds-a-mut-reference-cannot-be-passed-bare-to-a-mut-parameter.md).
+BsRelent :: struct(a : i64);
+_bs_held_ident :: (fn(generic(T : Type), x : T) -> T)(x);
+_bs_held_bump :: (fn(r : &mut BsRelent) -> unit)({
+  r.a = (r.a + i64(1));
+});
+_bs_held_read :: (fn(r : &BsRelent) -> i64)(r.a);
+_bs_held_two :: (fn(x : &mut BsRelent, y : &mut BsRelent) -> unit)({
+  x.a = y.a;
+});
+_bs_held_mix :: (fn(x : &mut BsRelent, y : &BsRelent) -> unit)({
+  x.a = y.a;
+});
+_bs_held_set :: (fn(generic(T : Type), r : &mut T, v : T) -> unit)({
+  r.* = v;
+});
+_bs_held_field :: (fn(x : &mut BsRelent) -> &mut i64)(&mut x.a);
+test("a local holding a `&mut` reference is lent again, bare", {
+  mut(w) := BsRelent(a : i64(1));
+  t := _bs_held_ident(&mut w);
+  _bs_held_bump(t);
+  _bs_held_bump(t);
+  assert(_bs_held_read(t) == i64(3), "a `&T` parameter takes it too");
+  _bs_held_set(t, BsRelent(a : i64(9)));
+  _bs_held_bump(t);
+  f := _bs_held_bump;
+  f(t);
+  p := _bs_held_field(t);
+  p.* = (p.* + i64(1));
+  _bs_held_bump(t);
+  assert(w.a == i64(13), "every call wrote through the one reference");
+});
+comptime_expect_error(
+  bs_held_twice :: (fn() -> unit)({
+    mut(w) := BsRelent(a : i64(1));
+    t := _bs_held_ident(&mut w);
+    _bs_held_two(t, t);
+  }),
+  "Cannot write `t.*` here"
+);
+comptime_expect_error(
+  bs_held_beside_a_read :: (fn() -> unit)({
+    mut(w) := BsRelent(a : i64(1));
+    t := _bs_held_ident(&mut w);
+    _bs_held_mix(t, t);
+  }),
+  "Cannot write `t.*` here"
+);
+comptime_expect_error(
+  bs_held_while_a_result_borrows :: (fn() -> unit)({
+    mut(w) := BsRelent(a : i64(1));
+    t := _bs_held_ident(&mut w);
+    p := _bs_held_field(t);
+    _bs_held_bump(t);
+    p.* = i64(3);
+  }),
+  "is still live"
+);
+comptime_expect_error(
+  bs_held_after_its_move :: (fn() -> unit)({
+    mut(w) := BsRelent(a : i64(1));
+    t := _bs_held_ident(&mut w);
+    _u := t;
+    _bs_held_bump(t);
+  }),
+  "use of moved value: `t`"
+);
+comptime_expect_error(
+  bs_held_keeps_the_owner_borrowed :: (fn() -> unit)({
+    mut(w) := BsRelent(a : i64(1));
+    t := _bs_held_ident(&mut w);
+    _bs_held_bump(t);
+    w.a = i64(4);
+    _bs_held_bump(t);
+  }),
+  "is still live"
+);

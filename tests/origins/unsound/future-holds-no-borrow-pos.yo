@@ -1,0 +1,41 @@
+// expect: accept
+// A future that captures owned or static values holds nothing of the parameter `h`: it outlives what `h` holds, and it is
+// spawned.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+H :: struct(r : &String);
+S :: struct(r : &(str, static));
+_owned :: (fn(s : String, io : Io) -> Impl(Future(unit)))(
+  io.async({ s }(io : Io) => {
+    println(`${s}`);
+  })
+);
+_text :: (fn(r : &(str, static), io : Io) -> Impl(Future(unit)))(
+  io.async({ r }(io : Io) => {
+    println(`${r}`);
+  })
+);
+_count :: (fn(h : H, io : Io) -> Impl(Future(unit)))({
+  n := h.r.len();
+  io.async({ n }(io : Io) => {
+    println(`${n}`);
+  })
+});
+_clone :: (fn(h : H, io : Io) -> Impl(Future(unit)))(_owned(h.r.*.clone(), io));
+_static :: (fn(s : S, io : Io) -> Impl(Future(unit)))(_text(s.r, io));
+main :: (fn(io : Io) -> unit)({
+  f := {
+    y := String.from("a string of the block, long enough for the heap");
+    _count(H(r : &y), io)
+  };
+  g := {
+    y := String.from("a string of the block, long enough for the heap");
+    _clone(H(r : &y), io)
+  };
+  io.await(f);
+  io.await(g);
+  y := String.from("a string of main, long enough for the heap");
+  _j := io.spawn(_clone(H(r : &y), io));
+  _k := io.spawn(_static(S(r : "text"), io));
+});
+export(main);

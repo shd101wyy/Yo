@@ -51,7 +51,7 @@ Other expressions of the callee, right before and after: an `ensures`, a `requir
 `where` clause, a parameter type and a result type. A `requires` over compile-time values was wrong in the same way:
 [2026-12-23-a-requires-decided-at-the-call-reads-the-callers-self.md](2026-12-23-a-requires-decided-at-the-call-reads-the-callers-self.md).
 A struct field's default is another bug:
-[2026-12-23-self-in-a-struct-fields-default-is-an-empty-type.md](../2026-12-23-self-in-a-struct-fields-default-is-an-empty-type.md).
+[2026-12-23-self-in-a-struct-fields-default-is-an-empty-type.md](2026-12-23-self-in-a-struct-fields-default-is-an-empty-type.md).
 
 No default in `src/` or `std/` names `Self`.
 

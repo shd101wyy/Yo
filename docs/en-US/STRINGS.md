@@ -124,7 +124,7 @@ decode.
 ## Element access: `s(i)` and `byte_at(i)`
 
 `byte_at(i)` returns the **byte** at offset `i` as a `u8` — byte-level access
-into the UTF-8 buffer, no boundary requirement — and panics past the end.
+into the UTF-8 buffer, no rune boundary needed — and requires `i < s.len()`.
 `get_byte(i)` is the checked form: `.None` past the end (Rust's
 `s.as_bytes().get(i)`). Both read the string in place. Decoding is `at(i)`.
 
@@ -242,7 +242,7 @@ The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
 field, a result, a typed local or a collection element of that type rejects it
-(E0923). To keep the text after the string is gone, copy it out with
+(E0912 when the string is a local, E0923 when it came in as a parameter). To keep the text after the string is gone, copy it out with
 `s.substring(a, b)` or `String.from(v)`.
 
 ```yo
@@ -259,7 +259,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-```yo expect=E0923
+```yo expect=E0912
 { String } :: import("std/string");
 
 Named :: struct(name : &(str, static));
@@ -417,7 +417,7 @@ Two comptime-specific points:
 
 ```yo
 s := "Hello"; // s : &(str, static) — a string literal is a view of static bytes.
-(s2 : *u8) = "Hi"; // You can explicitly declare a C string pointer (unsafe-capable files only).
+(s2 : *u8) = "Hi"; // You can explicitly declare a C string pointer.
 s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ```
 
@@ -609,6 +609,20 @@ pi := f64(3.14159);
 Width is counted in CHARACTERS, and zero padding on a number goes between the
 sign or radix prefix and the digits (`${i32(-(42)):08}` is `-0000042`, not
 `000-0042`).
+
+A float without a precision (`${x}`, `x.to_string()`, `println(&x)`, its `Debug`, and the text of
+`json.stringify` and `toml.stringify`) has the fewest digits that read back as the same value at
+its own width, so nothing is lost. A value below 0.0001 in magnitude, or of 1e15 or more with fewer
+digits than places before the point, is written with an exponent; a whole number has no point (TOML
+adds `.0`). NaN and the infinities are `NaN`, `inf` and `-inf` (`null` in JSON).
+
+```yo
+`${f64(3.141592653589793)}`; // "3.141592653589793"
+`${f64(0.1) + f64(0.2)}`; // "0.30000000000000004"
+`${f32(0.1)}`; // "0.1"
+`${f64(1.0)} ${f64(1000000.0)}`; // "1 1000000"
+`${f64(0.00001)} ${f64(1e15)}`; // "1e-05 1e+15"
+```
 
 Numbers read the spec: sign, radix and zero fill as well as width, fill and alignment. Every other
 `Display` value (text, `bool`, `Option`, `Result`, `ArrayList`, a type of your own) is written as

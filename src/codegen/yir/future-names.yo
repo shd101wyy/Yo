@@ -1,0 +1,111 @@
+//! What the C printer of lowered bodies asks of the C program about futures
+//! (`CNames`, "Futures (F3)"): `context.yo` answers with these.
+{ String } :: import("std/string");
+{ AstExpr } :: import("../../expr.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ is_never_type } :: import("../../types/guards.yo");
+{ extract_future_trait_from_type } :: import("../../evaluator/trait-checking.yo");
+{ resolution_chain_end } :: import("../../types/utils.yo");
+{ some_t_requires_future } :: import("../../layout/shape.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ get_type_string, io_vtable_struct_of, io_vtable_future_call, FutureValueInfo } :: import("../utils/index.yo");
+{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ define_async_future } :: import("../exprs/async.yo");
+{ emit_lowered_await, emit_scoped_child_place } :: import("../async/state-machine.yo");
+{ Emitter } :: import("../../emitter.yo");
+{ ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
+{ CAwait, CAwaited, CFuture } :: import("./names.yo");
+/// The C type of a value of type `ty`. A local may keep the slot of the
+/// signature it was typed by. The future of a literal that borrows its captures
+/// says which record it hides, and it is the future all the same: the C type
+/// `get_type_string` gives is the record's.
+value_c_type :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(c_type.len() > usize(0))) -> (c_type : String))({
+  held := match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty));
+  if(some_t_requires_future(&held), {
+    match(
+      context.base.get_type_c_name(type_key(&held)),
+      .Some(name) => if(context.base.future_values.contains_key(&name), {
+        return(name);
+      }),
+      .None => ()
+    );
+  });
+  get_type_string(&held, &mut context.base)
+});
+/// What the program knows of the future value of type `ty`.
+_info_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&info, .Some(found) => (found.cell_struct.len() > usize(0)), .None => true))) -> (info : Option(FutureValueInfo)))({
+  c_type := value_c_type(context, ty);
+  context.base.future_values.get(&c_type).cloned()
+});
+/// The body of the future of `literal` returns: its output is not `never`.
+_returns :: (fn(context : &FunctionGenerationContext, literal : &AstExpr, ensures(returns || context.base.get_expr_info(literal).is_some())) -> (returns : bool))(
+  match(
+    context.base.get_expr_info(literal).and_then(info => extract_future_trait_from_type(&info.ty())),
+    .Some(Rc(.FutureTraitT({ output }))) => !is_never_type(&resolution_chain_end(&output)),
+    _ => true
+  )
+);
+_names_of :: (fn(context : &FunctionGenerationContext, info : &FutureValueInfo, ensures(names.lent.len() == info.lent_labels.len())) -> (names : CFuture))(
+  CFuture(cell : info.cell_struct.clone(), constructor : info.constructor.clone(), lent : info.lent_labels.clone(), returns : _returns(context, &info.literal))
+);
+future_value_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&found, .Some(names) => (names.cell.len() > usize(0)), .None => true))) -> (found : Option(CFuture)))(
+  match(_info_of(context, ty), .Some(info) => .Some(_names_of(context, &info)), .None => .None)
+);
+future_literal_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&found, .Some(names) => (names.cell.len() > usize(0)), .None => true))) -> (found : Option(CFuture)))({
+  info := match(_info_of(context, ty), .Some(found) => found, .None => return(.None));
+  define_async_future(&info.literal, context);
+  .Some(_names_of(context, &info))
+});
+io_call_of :: (fn(io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String, ensures(match(&call, .Some(text) => text.contains(entry), .None => true))) -> (call : Option(String)))(
+  if(io_vtable_struct_of(io_ty).is_some(), .Some(io_vtable_future_call(io_code, io_ty, entry, future)), .None)
+);
+/// The task's `Io` is in its root frame (`__yo_task_io`). An operation's cell
+/// has none, and the thread's own loop drives it.
+task_wait_of :: (fn(context : &mut FunctionGenerationContext, future : &String, ensures(match(&wait, .Some(text) => text.contains(future.as_str()), .None => true))) -> (wait : Option(String)))({
+  io_ty := match(&context.base.io_type, .Some(ty) => Rc.clone(ty), .None => return(.None));
+  io := String.from("__yo_io");
+  run := match(io_call_of(&io_ty, &io, "run_until", future), .Some(call) => call, .None => return(.None));
+  context.uses_task_io = true;
+  .Some(`{ ${get_type_string(&io_ty, &mut context.base)} ${io}; if (__yo_task_io(${future.*}, &${io}, sizeof(${io}))) ${run}; else __yo_io_run_until(${future.*}); }`)
+});
+runs_at_once_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(!at_once || !context.base.frame_infos.is_empty())) -> (at_once : bool))({
+  c_type := value_c_type(context, ty);
+  // A literal that stands in the body being printed may have no code yet.
+  if(!context.base.frame_infos.contains_key(&c_type), match(_info_of(context, ty), .Some(info) => define_async_future(&info.literal, context), .None => ()));
+  match(context.base.frame_infos.get(&c_type), .Some(info) => info.is_sync, .None => false)
+});
+await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, ensures(match(&awaited, .Some(written) => (written.lines.len() > usize(0)), .None => true))) -> (awaited : Option(CAwaited)))({
+  if(context.sm_inline_lowering.is_none(), {
+    return(.None);
+  });
+  c_type := value_c_type(context, &wait.future_ty);
+  returns := match(_info_of(context, &wait.future_ty), .Some(info) => _returns(context, &info.literal), .None => true);
+  (result_ty, to) := match(&wait.into, .Some(into) => (Rc.clone(into.0), Option(String).Some(into.1.clone())), .None => (t_unit(), Option(String).None));
+  // The body of a future that never returns gives nothing to take.
+  taken := if(returns, to, Option(String).None);
+  before := replace(&mut context.base.emitter, Emitter.scratch());
+  suspends := emit_lowered_await(usize(wait.state), &wait.future_ty, &c_type, &wait.future, &wait.io_ty, &wait.io, &result_ty, &taken, context);
+  mut(lines) := _written(context, before);
+  if(!returns, lines.push(String.from("  __yo_abort();")));
+  .Some(CAwaited(lines : lines, suspends : suspends))
+});
+/// The lines written to the scratch emitter of `context`, which gets the
+/// emitter `before` back. The statements around a future are the tree
+/// emitter's, which writes them.
+_written :: (fn(context : &mut FunctionGenerationContext, before : Emitter, ensures(context.base.emitter.code.len() == old(before.code.len()))) -> ArrayList(String))({
+  mut(written) := replace(&mut context.base.emitter, before);
+  written.print().split("\n").map(line => line.to_string()).filter(line => !line.trim().is_empty()).collect(ArrayList(String))
+});
+scoped_cell_of :: (fn(context : &mut FunctionGenerationContext, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(match(&lines, .Some(text) => (text.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String))))({
+  if(context.sm_inline_lowering.is_none(), {
+    return(.None);
+  });
+  c_type := value_c_type(context, ty);
+  before := replace(&mut context.base.emitter, Emitter.scratch());
+  placed := emit_scoped_child_place(member, &c_type, future, cell, &String.from("  "), context);
+  lines := _written(context, before);
+  if(placed, .Some(lines), .None)
+});
+export(value_c_type, future_value_of, future_literal_of, runs_at_once_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of);

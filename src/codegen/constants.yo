@@ -17,7 +17,7 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeTag } :: import("../types/tags.yo");
 { Token } :: import("../token.yo");
-{ format_error_message, format_coded_error } :: import("../error.yo");
+{ format_error_message, format_error_message_with_help, format_coded_error } :: import("../error.yo");
 { E_INTERNAL_COMPILER_ERROR } :: import("../diagnostics.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -25,7 +25,7 @@
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `Option(AnyError)` (1 use)
-_c_is_none_1 :: (fn(o : &Option(AnyError)) -> bool)(o.is_none());
+_c_is_none_1 :: (fn(o : &Option(AnyError), ensures(r == o.is_none())) -> (r : bool))(o.is_none());
 {
   BF_YO_OP_ADD,
   BF_YO_OP_SUB,
@@ -260,9 +260,32 @@ codegen_fatal_expr :: (fn(message : &String) -> String)({
 codegen_user_error :: (fn(tok : &Token, message : &String) -> unit)({
   _record_codegen_error(dyn(Box.new(format_error_message(tok, message))));
 });
+/// `codegen_user_error` with the code its raise site names, and what to do.
+codegen_coded_error :: (fn(tok : &Token, code : &(str, static), message : &String, help : &str) -> unit)({
+  mut(err) := format_error_message_with_help(tok, message, &Option(String).Some(String.from(help)));
+  err.diagnostics(usize(0)).code = Option(String).Some(String.from(code));
+  _record_codegen_error(dyn(Box.new(err)));
+});
 /// Record a user error that is already formatted (an evaluator diagnostic
 /// codegen reports on the evaluator's behalf, with its own code and span).
 codegen_report_error :: (fn(err : AnyError) -> unit)({
   _record_codegen_error(err);
 });
-export(is_builtin_yo_inline_function, clear_codegen_error, raise_codegen_error, codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error);
+/// Every C file starts with it: the points-to analysis of a gcc with a known
+/// fault in it (`gcc_is_affected`, src/gcc-fault.yo) is switched off. It
+/// has two faults that make wrong code of valid C: gcc 11 to 15 lose the
+/// pointer field of a struct that is copied out of a larger one, so the
+/// increment of a cloned `Option(Id)`'s count was deleted as a dead store, and
+/// gcc 15 and 16 have PR 128198. In the C and not on the command line, so that
+/// it reaches whoever compiles the C themselves; clang is asked for nothing.
+/// `warn_of_gcc_fault` (src/gcc-fault.yo) tells the user.
+/// issues/fixed/2026-12-30-gcc-deletes-the-increment-of-a-cloned-count.md
+NO_POINTS_TO_ANALYSIS_IN_GCC :: "#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 14 || (__GNUC__ == 14 && __GNUC_MINOR__ < 4) || __GNUC__ == 15 || __GNUC__ == 16)\n#pragma GCC optimize (\"no-tree-pta\")\n#endif";
+/// The C refuses a pointer where a number is meant and the reverse, however it
+/// is compiled: the printer that writes one passed an address for a number
+/// (issues/2026-12-31-the-tree-emitter-passes-an-address-for-a-number-when-a-pattern-takes-the-name-of-a-variable.md),
+/// and the C compiler's warning was read by nobody. A cast that is meant goes
+/// through `uintptr_t`. It stands after the `#include` lines, so a header of the
+/// user's answers to the flags of the command line alone.
+NO_POINTER_IS_A_NUMBER :: "#if defined(__GNUC__)\n#pragma GCC diagnostic error \"-Wpointer-to-int-cast\"\n#pragma GCC diagnostic error \"-Wint-to-pointer-cast\"\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic error \"-Wincompatible-pointer-types\"\n#endif";
+export(NO_POINTER_IS_A_NUMBER, NO_POINTS_TO_ANALYSIS_IN_GCC, is_builtin_yo_inline_function, clear_codegen_error, raise_codegen_error, codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error, codegen_coded_error);

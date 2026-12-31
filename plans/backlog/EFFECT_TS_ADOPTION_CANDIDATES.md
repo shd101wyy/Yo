@@ -1,6 +1,6 @@
 # What to take from Effect: adoption candidates checked against the tree
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** FX1 and FX6 step 1 landed. FX6 step 2 is [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md) SG-1 and is not built. FX2 to FX5 and FX7 to FX12 are not built: FX2's v0.2.85 slot passed, and FX7's precondition (COROUTINES C-4) has shipped. The S2 found while probing is still open: `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (it blocks `retry` and `map_concurrent`). §4's rows that name `derive_rule` are void (RM-3).
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** FX1 and FX6 step 1 landed. FX6 step 2 is [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md) SG-1 and is not built. FX2 to FX5 and FX7 to FX12 are not built: FX2's v0.2.85 slot passed, and FX7's precondition (COROUTINES C-4) has shipped. The S2 found while probing is still open: `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (it blocks `retry` and `map_concurrent`). §4's rows that name `derive_rule` are void (RM-3).
 
 **Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b in two halves: the blanket `AnyError` impl landed in v0.2.89 beside the six per-enum ones, which were deleted in v0.2.90 on the v0.2.89 seed that carries the witness-member fix; FX1 is done). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided. Related: [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) (research, 2026-12-18) asks the wider question, whether Effect's composition of `E` and `R` can be had in Yo. Its error channel was decided on 2026-12-18 as §5 here has it, a declared enum and no union type; it revises §5's `R`-channel row if the rest is adopted.
 
@@ -13,7 +13,7 @@ of the candidate catalogues
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the
 same filter (§0 of the Rust document) and the same discipline: each candidate
 ends with a verdict and with what would decide it, and the catalogue is
-pull-only (`POST_VBD_PLAN.md` rule 4). *Judgment* marks an assessment.
+pull-only (`plans/README.md`). *Judgment* marks an assessment.
 
 **Sources and their limits.** The Effect claims were read on 2026-12-03 from
 effect.website and from the `Effect-TS/effect` repository; the list is at the
@@ -378,7 +378,7 @@ Listed so nobody proposes it again.
 | A layer swapped for a test | A different value passed: an `Io` decorator, a `&Dyn(Trait)` | `tests/async/io-interface.test.yo` |
 | `Schema.decode`, `encode` | `derive(T, ToJson, FromJson)`, `decode(T, &s)`, `s.parse(T)`. FX5 is the gap | `std/encoding/json.yo` |
 | `Logger`: levels, a replaceable logger, a minimum level | `std/log`: `set_level`, `Sink`, targets, `*_lazy`, `YO_LOG` | `std/log.yo` |
-| `Duration`: "non-negative spans of time" ([Duration][e-duration]) | `Duration`, signed today; the open question is `issues/stddoc-io-negative-duration-sleeps-forever.md` | `std/time/duration.yo` |
+| `Duration`: "non-negative spans of time" ([Duration][e-duration]) | `Duration`, signed today; the open question is `issues/fixed/stddoc-io-negative-duration-sleeps-forever.md` | `std/time/duration.yo` |
 | `Effect.cached`, `once` *(names from memory)* | `Once`, `OnceLock` | `std/sync/once.yo` |
 | JavaScript is single-threaded, so fibers interleave only at suspension points | One event loop per thread; "async state needs no mutexes or atomics" | `pack/context.md` |
 | One version number for every package in v4 ([`MIGRATION.md`][e-migration]) | std is bundled with the compiler binary | `AGENTS.md`, "Build & test" |
@@ -594,9 +594,10 @@ and run (`ok 42 after retries`, three failures then a success, through
 
 - The natural signature, `op : Impl(Fn() -> Impl(Future(Result(T, E))))`, is
   rejected: the binder under the future stays abstract. Filed as
-  `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md`
+  `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md`
   (S2). The form above, with the future as a binder bounded in `where`, is
-  the workaround and the probe uses it.
+  the workaround and the probe uses it. Fixed in v0.2.96: the natural
+  signature works.
 - An `op` that borrows a local (`{ &mut left }() => …`) cannot be captured by
   the retry's future: E0909, correctly. An attempt owns what it needs or
   shares it through an `Rc`.
@@ -1285,7 +1286,7 @@ FX5's steps 2 and 3, FX6's report and FX9 to FX12 wait for their triggers.
 
 | Finding | Probe | Severity | Issue |
 | --- | --- | --- | --- |
-| A binder under the future result of a closure parameter stays abstract: `f : Impl(Fn() -> Impl(Future(Option(T), Io)))` awaits to `Option(T)` even when the instance has `T = i32`. Blocks the natural signature of `retry` (FX2) and `map_concurrent` (FX4); a `where`-bounded binder for the future works | `m2`–`m6` | S2 | `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` |
+| A binder under the future result of a closure parameter stays abstract: `f : Impl(Fn() -> Impl(Future(Option(T), Io)))` awaits to `Option(T)` even when the instance has `T = i32`. Blocks the natural signature of `retry` (FX2) and `map_concurrent` (FX4); a `where`-bounded binder for the future works. **Fixed in v0.2.96.** | `m2`–`m6` | S2 | `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` |
 | The ambient set is unnamed, and `Thread(T).spawn` grants an `Io` to a function that holds none | `p1` | a design question | `issues/fixed/2026-12-03-what-may-a-function-with-no-io-parameter-still-do.md` |
 
 ## Sources

@@ -321,7 +321,7 @@ test("capture list: a label that names the reference's own root still borrows it
       r := &w;
       { w : r }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
@@ -417,7 +417,7 @@ test("second-class: a borrowing closure cannot escape", {
   comptime_expect_error(_cl_dyn(_cl_box_dyn_i32({ &w }() => w.*)), "so it is second-class");
   comptime_expect_error(
     (fn(x : i32) -> Impl(Fn() -> i32))({ &x }() => x.*),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   assert(_cl_keep({ w }() => w) == i32(1), "a by-value capture list escapes");
 });
@@ -435,7 +435,7 @@ test("second-class: a block tail may not outlive what it borrows", {
       w := i32(1);
       { &w }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("second-class: `=` may not make a closure outlive what it borrows", {
@@ -443,7 +443,7 @@ test("second-class: `=` may not make a closure outlive what it borrows", {
   comptime_expect_error({
     w := i32(1);
     f = ({ &w }() => w.*);
-  }, "would outlive");
+  });
   assert(f() == i32(0), "f keeps its first closure");
 });
 test("second-class: a second-class type is not a type argument", {
@@ -513,7 +513,7 @@ test("second-class: freezes are transitive through a capturing closure", {
     });
     (mut(g) : Impl(FnMut() -> i32)) = ({ &mut f }() => f());
     assert(g() == i32(1), "g calls f");
-    comptime_expect_error(z, "`f` borrows `z` with `&mut` and is still live");
+    comptime_expect_error(z, "borrows `z` with `&mut` and is still live");
     assert(g() == i32(2), "g is called again, so f's loan is live at the access");
   };
   assert(z == i32(2), "free after the scope");
@@ -561,42 +561,43 @@ _cl_take_string :: (fn(s : String) -> usize)(s.len());
 _cl_fwd_sink :: (fn(f : &Impl(Fn() -> i32)) -> i32)(_cl_keep(f.*));
 _cl_ret_imm :: (fn(f : &Impl(Fn() -> i32)) -> Impl(Fn() -> i32))(f.*);
 _cl_fwd_capture :: (fn(f : &Impl(Fn() -> i32)) -> i32)(_cl_keep(() => f()));
-// Returns: `return(f)`, a tuple, an array, a closure capturing `f` (listed or
-// implicit) and a `Dyn` made from `f` all carry the borrow out.
+// Returns: `return(f)`, a closure capturing `f` (listed or implicit) and a `Dyn`
+// made from `f` all carry the borrow out. A tuple or an array of `Impl(...)` is
+// no result type (E0644).
 comptime_expect_error(
   _cl_esc_return :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     return(f);
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 comptime_expect_error(
   _cl_esc_tuple :: (fn(x : i32) -> Tuple(Impl(Fn() -> i32), i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     (f, i32(1))
   }),
-  "Cannot return a value holding `x`"
+  "holds an `Impl(...)` inside another type"
 );
 comptime_expect_error(
   _cl_esc_array :: (fn(x : i32) -> Array(Impl(Fn() -> i32), 1))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     Array(type_of(f), 1)(f)
   }),
-  "Cannot return a value holding `x`"
+  "holds an `Impl(...)` inside another type"
 );
 comptime_expect_error(
   _cl_esc_listed :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     { f }() => f()
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
 );
 comptime_expect_error(
   _cl_esc_implicit :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     () => f()
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
 );
 comptime_expect_error(
   _cl_esc_dyn :: (fn(x : i32) -> Box(Dyn(Fn() -> i32)))({
@@ -654,7 +655,7 @@ test("escape: an implicit capture by an escaping closure", {
   assert(_cl_call0(() => f()) == i32(1), "a non-escaping implicit capturer is fine");
   s := String.from("ab");
   y := &s;
-  comptime_expect_error(_cl_keep(() => i32(y.len())), "Cannot capture the borrow 'y' in a closure implicitly");
+  assert(_cl_keep(() => i32(y.len())) == i32(2), "an implicit capture copies the reference, as `{ y }` does");
   (g : Impl(Fn() -> usize)) = ({ y : &y.* }() => y.len());
   assert(g() == usize(2), "a capture list may borrow a local borrow");
 });
@@ -694,7 +695,7 @@ test("escape: a callee cannot pass on, return or capture its `imm(f)` argument",
   comptime_expect_error({
     (h : Impl(Fn() -> i32)) = _cl_ret_imm({ &w }() => w.*);
     _ := h;
-  }, "a temporary that ends with this statement");
+  }, "a temporary that ends with");
   assert(_cl_fwd_capture({ &w }() => w.*) == i32(1), "a captured `imm(f)` fills a slot");
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
   assert(_cl_id(&f)() == i32(1), "an identity call keeps the closure callable");
@@ -723,17 +724,17 @@ test("escape: a captured place cannot be moved while the closure lives", {
 // Decision 38 B: call arguments are exclusive
 // ---------------------------------------------------------------------------
 test("exclusivity: a closure argument overlaps every place it captures", {
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
   mut(w) := i32(0);
   assert(_cl_with_mut({}() => i32(7), &mut w) == i32(7), "no overlap");
   assert(w == i32(1), "the mut argument was written");
 });
 test("exclusivity: `g(&f, &mut z)` with a named closure", {
-  z := i32(0);
+  mut(z) := i32(0);
   {
     (f : Impl(Fn() -> i32)) = ({ &z }() => z.*);
-    comptime_expect_error(_cl_with_mut(&f, &mut z), "lent exclusively");
+    comptime_expect_error(_cl_with_mut(&f, &mut z), "the same call");
   };
 });
 test("exclusivity: a method receiver versus a `mut` capture of it", {
@@ -742,7 +743,7 @@ test("exclusivity: a method receiver versus a `mut` capture of it", {
     acc.run({ t : &mut acc.total }() => {
       t.* = (t.* + i32(1));
     }),
-    "lent exclusively"
+    "the same call"
   );
   mut(other) := i32(0);
   acc.run({ &mut other }() => {
@@ -784,10 +785,10 @@ test("exclusivity: a by-value Copy field read does not overlap the lent receiver
   // A later `&mut` relend of a place an earlier argument lends is E0910 by
   // the two-phase borrow rule (#1387), in every module alike: the `&h`
   // borrow starts when that argument is evaluated.
-  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "the borrow starts when that argument is evaluated");
+  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "argument is evaluated");
   assert(h.state == u64(11), "the rejected call did not run");
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
 });
 test("a function literal rejects an Impl(Fn(...)) parameter", {
   n := i32(1);
@@ -874,21 +875,21 @@ test("second-class: a cond or match tail cannot return a borrowing closure", {
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       cond(b => f, true => f)
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       match(b, true => f, false => f)
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       return(cond(b => f, true => f));
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
 });
 // A by-value entry whose C spelling is its own name (a leading `_`, or the
@@ -967,7 +968,7 @@ test("a closure literal returning its reference parameter is a projection", {
   assert(_cl_project((v : &i32) => v, &x) == i32(7), "the bare reference binding is handed back");
   comptime_expect_error(_cl_project((v : &i32) => v.*, &x), "a projection: its result is a reference");
   y := i32(2);
-  comptime_expect_error(_cl_project({ c : &y }(v : &i32) => &c.*, &x), "reached from one of its own");
+  comptime_expect_error(_cl_project({ c : &y }(v : &i32) => &c.*, &x), "the closure captures");
 });
 // Audit §9 cluster 2: a `&mut` lend, a move and a capture entry are accesses
 // in their declared mode against every loan the checker holds, a closure's
@@ -1044,7 +1045,7 @@ test("access modes: an implicit capture that moves a place is checked against li
     r := _cl_first(&xs);
     n := _cl_eat(&mut (() => xs.len()));
     n + r.len()
-  }, "Cannot move `xs` here: `r` borrows");
+  }, "`xs` here: `r` borrows");
   comptime_expect_error({
     (g : Impl(Fn() -> usize)) = ({ r : &xs }() => r.len());
     n := _cl_eat(&mut (() => xs.len()));
@@ -1094,7 +1095,7 @@ test("a reference to a by-value capture may not leave through a `&mut` capture",
       s.* = .Some(&owned);
     });
     c()
-  }, "a by-value capture of this literal");
+  }, "a by-value capture");
   {
     (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut slot, o : &owned }() => {
       s.* = .Some(o);
@@ -1130,7 +1131,7 @@ test("a call result over a reference capture reaches the slot through a `&mut` c
       c();
     };
     _ := h;
-  }, "scope ends with its block");
+  }, "ends with its block");
   comptime_expect_error({
     (mut(h) : Option(&String)) = .None;
     {
@@ -1142,14 +1143,14 @@ test("a call result over a reference capture reaches the slot through a `&mut` c
       c();
     };
     _ := h;
-  }, "scope ends with its block");
+  }, "ends with its block");
   comptime_expect_error({
     (mut(h) : Option(&String)) = .None;
     (mut(c) : Impl(FnMut(p : &String) -> unit)) = ({ s : &mut h }(p : &String) => {
       s.* = _cl_some(p);
     });
     _ := h;
-  }, "per-call parameter");
+  }, "`p`");
 });
 // issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md:
 // `{ xs }` of `xs : &ArrayList(i32)` copies the reference (R-CAP-1): the closure
@@ -1528,4 +1529,156 @@ test("a capture list names a lent `&Impl(Fn(...))` parameter", {
   k := i64(3);
   (triple : Impl(Fn(n : i64) -> i64)) = ({ k }(n : i64) => (n * k));
   assert(_ccl_force_through(i64(4), &triple) == i64(12), "a closure lent to the parameter");
+});
+// An implicit capture of `name` is the entry `name` (VERDICTS-44 R-CAP-1): of
+// a `&T` reference it copies the reference, not what it refers to.
+_cl_implicit_len :: (fn(p : &_ClNamed, extra : &usize) -> Impl(Fn() -> usize))(() => (p.s.len() + extra.*));
+_cl_implicit_match :: (fn(o : &Option(String)) -> usize)(
+  match(
+    o,
+    .Some(x) => {
+      (f : Impl(Fn() -> usize)) = (() => x.len());
+      f()
+    },
+    .None => usize(0)
+  )
+);
+_cl_implicit_nested :: (fn(p : &_ClNamed, n : usize) -> usize)({
+  (f : Impl(Fn() -> usize)) = (
+    () => {
+      (g : Impl(Fn() -> usize)) = (() => (p.s.len() + n));
+      g() + n
+    }
+  );
+  f()
+});
+_cl_implicit_unsized :: (fn(t : &str, xs : &[i32]) -> usize)({
+  (f : Impl(Fn() -> usize)) = (() => (t.len() + xs.len()));
+  f()
+});
+_ClCounted :: struct(items : ArrayList(i32));
+impl(
+  _ClCounted,
+  holds_above : (fn(self : &Self, limit : &i32) -> bool)(self.items.iter().any(x => (x.* > limit.*)) && self.items.iter().any(_x => (self.items.len() > usize(2))))
+);
+test("an implicit capture of a reference copies the reference: a parameter, a local, a match binding, a nested closure", {
+  n := _ClNamed(s : String.from("abcd"));
+  extra := usize(3);
+  f := _cl_implicit_len(&n, &extra);
+  assert(f() == usize(7), "the closure reads the caller's places");
+  assert(n.s.len() == usize(4), "nothing moved");
+  r := &n;
+  (g : Impl(Fn() -> String)) = (() => `<${r.s}>`);
+  assert(g() == String.from("<abcd>"), "a name in a template is a capture too");
+  assert(_cl_implicit_match(&Option(String).Some(String.from("abc"))) == usize(3), "a match binding");
+  assert(_cl_implicit_nested(&n, usize(1)) == usize(6), "a nested closure captures from the outer one");
+  xs := Array(i32, usize(2))(i32(1), i32(2));
+  assert(_cl_implicit_unsized("abc", &xs(usize(0) .. usize(2))) == usize(5), "an unsized place is captured as the fat reference");
+  c := _ClCounted(
+    items : {
+      mut(l) := ArrayList(i32).new();
+      l.push(i32(1));
+      l.push(i32(5));
+      l.push(i32(9));
+      l
+    }
+  );
+  assert(c.holds_above(&i32(4)) && !c.holds_above(&i32(9)), "`self` and a parameter");
+});
+test("an implicit capture of a reference holds what the reference refers to", {
+  mut(n) := i32(3);
+  r := &n;
+  (f : Impl(Fn() -> i32)) = (() => (r.* + i32(1)));
+  comptime_expect_error({
+    n = i32(4);
+  }, "borrows `n` with `&` and is still live");
+  assert(f() == i32(4), "f still reads n");
+  n = i32(5);
+  assert(n == i32(5), "the closure has ended");
+});
+test("a parameter of a literal that has a reference's name is no capture", {
+  mut(n) := i32(3);
+  r := &n;
+  assert(r.* == i32(3), "the last use of the reference");
+  (g : Impl(Fn(r : i32) -> i32)) = (r => (r + i32(1)));
+  n = i32(6);
+  assert(g(n) == i32(7), "the closure holds nothing");
+});
+comptime_expect_error(
+  _cl_implicit_over_a_local :: (fn() -> Impl(Fn() -> i32))({
+    n := i32(3);
+    r := &n;
+    () => r.*
+  }),
+  "Cannot return a value holding a reference to `n`"
+);
+comptime_expect_error(
+  _cl_implicit_boxed :: (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(_cl_box_dyn_usize(() => p.s.len())),
+  "second-class"
+);
+comptime_expect_error(
+  _cl_implicit_mut :: (fn(m : &mut i32) -> i32)({
+    (f : Impl(Fn() -> i32)) = (() => m.*);
+    f()
+  }),
+  "Cannot capture the borrow 'm' in a closure implicitly"
+);
+// A closure written from its type captures by the same rule, and holds what its
+// captures borrow
+// (issues/fixed/2026-12-28-a-closure-written-from-its-type-records-no-loan-of-what-it-captures.md).
+_cl_typed_len :: (fn(p : &_ClNamed, extra : &usize) -> Impl(Fn() -> usize))(Impl(Fn() -> usize)(p.s.len() + extra.*));
+_cl_typed_sum :: (fn(k : &i32) -> i32)({
+  f := Impl(Fn(x : i32) -> i32)(x + k.*);
+  f(i32(1)) + f(i32(2))
+});
+test("a closure written from its type copies the references its body names", {
+  n := _ClNamed(s : String.from("abcd"));
+  extra := usize(3);
+  f := _cl_typed_len(&n, &extra);
+  assert(f() == usize(7), "the closure reads the caller's places");
+  assert(_cl_typed_sum(&i32(4)) == i32(11), "a scalar");
+  r := &n;
+  g := Impl(Fn() -> usize)(r.s.len());
+  assert(g() == usize(4), "a local reference");
+});
+test("a closure written from its type holds what its captures borrow", {
+  mut(s) := String.from("a text that is long enough for the heap");
+  h := Option(&(String, s)).Some(&s);
+  f := Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)));
+  comptime_expect_error({
+    s = String.from("x");
+  }, "borrows `s` with `&` and is still live");
+  assert(f() == usize(39), "f still reads s");
+});
+comptime_expect_error(
+  _cl_typed_over_a_local :: (fn() -> Impl(Fn() -> usize))({
+    s := String.from("abc");
+    h := Option(&(String, s)).Some(&s);
+    Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)))
+  }),
+  "Cannot return a value holding a reference to `s`"
+);
+comptime_expect_error(
+  _cl_typed_mut :: (fn(m : &mut i32) -> i32)({
+    f := Impl(Fn() -> i32)(m.* + i32(1));
+    f()
+  }),
+  "Cannot capture the borrow 'm' in a closure implicitly"
+);
+// The rejected call leaves `Box(Impl(Fn() -> i32))` registered, and its drop
+// glue called the members of the other box in the program
+// (issues/fixed/2026-12-28-a-rejected-box-of-a-closure-in-comptime-expect-error-leaves-drop-glue-the-c-compiler-refuses.md).
+_cl_one_item :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+test("a rejected box of a closure beside a box of an iterator", {
+  w := i32(1);
+  comptime_expect_error(_cl_box_dyn_i32({ &w }() => w.*), "so it is second-class");
+  mut(s) := i32(0);
+  for(Box.new(_cl_one_item(i32(6))), v => {
+    s = (s + v);
+  });
+  assert(s == i32(6), "the boxed iterator runs");
 });

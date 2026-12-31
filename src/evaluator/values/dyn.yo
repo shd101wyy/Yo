@@ -6,7 +6,7 @@
 //!     plain value is E0620 (decision 49 S3b).
 //!   - Concrete `.trait` field access is NOT available; only SomeT, DynT,
 //!     and expected-DynType-from-context are supported.
-pragma(Pragma.AllowUnsafe);
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr-info.yo");
 { Environment, Variable, synthetic_token, get_variables_from_env, add_variable_to_env, by_value_param_owns, variable_value_type, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ is_std_module } :: import("../memory-safety.yo");
 { function_reaches_non_send_global, d1_note_thread_reach, d1_type_drop_reach } :: import("../effects/mutation-summary.yo");
 { EvalContext, ExpectedTypeCtx, ArgEntry, ArgValues, VarArgEntry, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_func_val, create_type_value, create_unknown_val, no_opt_values, shared_opt_values } :: import("../../value.yo");
@@ -47,7 +47,7 @@ pragma(Pragma.AllowUnsafe);
 { attach_temp_variable_to_expr, transfer_value_into, reject_second_class_escape, judge_capture_fnmut_at_fn_slot } :: import("../utils.yo");
 { closure_identity_of } :: import("../utils/closure.yo");
 { get_type_trait_methods_for_type, type_id_or_empty, get_trait_default } :: import("./type-trait-methods.yo");
-{ find_methods_from_generic_impls, MethodCandidate, _substitute_self_in_method_ty } :: import("./impl.yo");
+{ find_methods_from_generic_impls, MethodCandidate, candidate_trait_id, _substitute_self_in_method_ty } :: import("./impl.yo");
 { AnyError } :: import("std/error");
 { _eval_builtin_args } :: import("../builtins/sizeof.yo");
 /// Build the ordered TraitVal evidence for a DynType over a concrete value
@@ -451,8 +451,8 @@ _require_dyn_traits_implemented :: (
       dfn_is_fn := is_function_type(&fv_payload);
       dfn_note := cond(
         (dfn_is_fn && type_implements_trait_bool(fv_payload.clone(), &dfn_req, env)) => Option(String).None,
-        dfn_is_fn => match(function_value_slot_mismatch(dyn_type, &fv_payload), .Some(dfn_m) => Option(String).Some(dfn_m), .None => Option(String).Some(String.from(""))),
-        true => function_value_slot_mismatch(dyn_type, &fv_payload)
+        dfn_is_fn => match(function_value_slot_mismatch(dyn_type, &fv_payload, false), .Some(dfn_m) => Option(String).Some(dfn_m), .None => Option(String).Some(String.from(""))),
+        true => function_value_slot_mismatch(dyn_type, &fv_payload, false)
       );
       match(
         dfn_note,
@@ -488,7 +488,7 @@ _require_dyn_traits_implemented :: (
             continue;
           }
         );
-        req_is_nominal := match(&req, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false);
+        req_is_nominal := match(&req, Rc(.TraitT(..)) => true, _ => false);
         req_judged := match(&req, Rc(.TraitT(name : rjn)) => _name_in(&fv_judged_names, &rjn.*), _ => false);
         if(req_is_nominal && !req_judged && !type_implements_trait_bool(check_ty.clone(), req.clone(), env), {
           // Prefer the trait's declared NAME; an anonymous trait has none, and
@@ -581,7 +581,8 @@ _require_send_dyn_methods_reach_no_global :: (
     env : &Environment
   ) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(token.*.*.module_path.*.clone())), {
+  // std's trait objects are D1's audited base.
+  if(is_std_module(&token.*.*.module_path.*), {
     return(.Ok(()));
   });
   // D1 covers a `Sync` trait object as well as a `Send` one (decision 38 E).
@@ -732,11 +733,11 @@ _reject_dyn_borrowing_future_methods :: (
 /// via the get_trait_default fall-through. Returns `fv` unchanged when it is not
 /// a FuncVal or not the default.
 _monomorphize_default_fv :: (
-  fn(fv : &EvalValue, default_fid : &String, value_type : &TypeValue, caller_env : &Environment, ctx : &mut EvalContext) -> Result(EvalValue, AnyError)
+  fn(fv : &EvalValue, default_fid : &FuncId, value_type : &TypeValue, caller_env : &Environment, ctx : &mut EvalContext) -> Result(EvalValue, AnyError)
 )(
   cond(
     !is_func_val(fv) => .Ok(Rc.clone(fv.*)),
-    (default_fid.* == String.new()) => .Ok(Rc.clone(fv.*)),
+    default_fid.is_empty() => .Ok(Rc.clone(fv.*)),
     match(fv, Rc(.FuncVal(__mfv, _)) => (__mfv.*.*.func_id == default_fid.*), _ => false) => {
       default_ft := get_func_type(default_fid.clone());
       // Every parameter is a runtime argument of its declared type, `Self`
@@ -831,7 +832,7 @@ _generic_impl_method_for_dyn :: (
   while(ci < cands.len(), {
     match(
       cands.get(ci).cloned(),
-      .Some(c) => if(c.method_value.is_some() && (picked.is_none() || (c.source_trait_id == trait_id.*)), {
+      .Some(c) => if(c.method_value.is_some() && (picked.is_none() || (candidate_trait_id(&c) == trait_id.*)), {
         picked = Option(MethodCandidate).Some(c);
       }),
       .None => ()
@@ -975,7 +976,7 @@ _synthesize_dyn_clone_fn :: (fn(payload_in : &TypeValue, dyn_type : &TypeValue, 
   match(
     generic_fv,
     .Some(fv) => {
-      fid := match(Rc.clone(fv), Rc(.FuncVal(sfd, _)) => sfd.*.func_id.clone(), _ => String.new());
+      fid := match(Rc.clone(fv), Rc(.FuncVal(sfd, _)) => sfd.*.func_id.clone(), _ => FuncId.empty());
       fn_ty := get_func_type(&fid);
       recv_name := String.from("__yo_dyn_clone_source");
       caller_env.push_frame(false);
@@ -1139,8 +1140,8 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
                 // there) or via the get_trait_default fall-through.
                 default_fid_for_field := match(
                   get_trait_default(trait_id.clone(), fname.clone()),
-                  .Some(dfv) => if(is_func_val(&dfv), match(dfv, Rc(.FuncVal(__dfvd, _)) => __dfvd.*.func_id.clone(), _ => String.new()), String.new()),
-                  .None => String.new()
+                  .Some(dfv) => if(is_func_val(&dfv), match(dfv, Rc(.FuncVal(__dfvd, _)) => __dfvd.*.func_id.clone(), _ => FuncId.empty()), FuncId.empty()),
+                  .None => FuncId.empty()
                 );
                 resolved_field := match(
                   exact,
@@ -1291,7 +1292,7 @@ _reject_weaker_closure_into_dyn :: (fn(target : &Option(ExpectedTypeCtx), writte
     target,
     .Some(t) => match(
       &t.ty,
-      Rc(.DynT(_, _, _, _)) => match(extract_fn_trait_from_type(&t.ty), .Some(tf) => match(tf, Rc(.FnTraitT(base_name : tb)) => tb.clone(), _ => String.from("")), .None => String.from("")),
+      Rc(.DynT(..)) => match(extract_fn_trait_from_type(&t.ty), .Some(tf) => match(tf, Rc(.FnTraitT(base_name : tb)) => tb.clone(), _ => String.from("")), .None => String.from("")),
       _ => String.from("")
     ),
     .None => String.from("")
@@ -1445,11 +1446,11 @@ _written_cell_new :: (fn(written : &AstExpr) -> bool)(
       match(
         w_callee,
         Rc(.FnCall(_, _, Rc(w_dot), _, _)) => (match(w_dot.get(usize(1)).cloned(), .Some(Rc(.Atom(_, m_tok))) => (m_tok.*.value.* == "new"), _ => false) && match(w_dot.get(usize(0)).cloned(), .Some(Rc(.Atom(_, r_tok))) => ((r_tok.*.value.* == "Box") || (r_tok.*.value.* == "Rc") || (r_tok.*.value.* == "Arc")), _ => false)),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       ),
       false
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// The type of the value a written `Box.new(v)`, `Rc.new(v)` or `Arc.new(v)`
@@ -1463,7 +1464,7 @@ _written_cell_payload_type :: (fn(written : &AstExpr, ctx : &EvalContext) -> Opt
     match(
       written,
       Rc(.FnCall(_, _, Rc(w_args), _, _)) => match(w_args.get(usize(0)).cloned(), .Some(w_a0) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&w_a0)), .Some(w_ai) => Option(TypeValue).Some(Rc.clone(w_ai.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None),
-      Rc(.Atom(_, _)) => Option(TypeValue).None
+      Rc(.Atom(..)) => Option(TypeValue).None
     )
   )
 );
@@ -1615,7 +1616,7 @@ _evaluate_dyn_erasure :: (
     ctx.expected_type.clone(),
     .Some(et) => match(
       &et.ty,
-      Rc(.DynT(_, _, _, _)) => {
+      Rc(.DynT(..)) => {
         w_ty := match(t_dyn_payload_wrapper(&et.ty, env.frames_len()), .Some(w) => w, .None => Rc.clone(et.ty));
         (exp_ty : TypeValue) = Rc.clone(w_ty);
         // dyn(Rc.new(<closure>)) special case, also `Arc.new` and with an

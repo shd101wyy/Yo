@@ -1,0 +1,66 @@
+//! `MaybeUninit(T)` never drops what its slot holds, as Rust's: the slot may
+//! never have been written, and a written one is given an owner by
+//! `assume_init` alone.
+//! issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+(mut(g_mu_dropped) : i32) = i32(0);
+_Fd :: struct(n : i32);
+impl(
+  _Fd,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_mu_dropped = (g_mu_dropped + (self.n + i32(1)));
+    })
+  )
+);
+_Slot :: struct(fd : MaybeUninit(_Fd), name : String);
+test("a slot never written drops nothing", {
+  before := g_mu_dropped;
+  {
+    m := MaybeUninit(_Fd).new();
+    b := MaybeUninit(Box(String)).new();
+    moved := b;
+  };
+  assert(g_mu_dropped == before, "no `drop` of a value no constructor made");
+});
+test("a slot written and not taken keeps its value undropped", {
+  before := g_mu_dropped;
+  {
+    mut(m) := MaybeUninit(_Fd).new();
+    unsafe(__yo_ptr_write(m.as_ptr(), _Fd(n : i32(5))));
+  };
+  assert(g_mu_dropped == before, "`assume_init` was not called");
+});
+test("a value taken by assume_init is dropped once", {
+  before := g_mu_dropped;
+  {
+    mut(m) := MaybeUninit(_Fd).new();
+    p := m.as_ptr();
+    unsafe(__yo_ptr_write(p, _Fd(n : i32(5))));
+    fd := unsafe(m.assume_init(p));
+    assert(fd.n == i32(5), "the value written");
+    comptime_expect_error({
+      again := unsafe(m.assume_init(p));
+    }, "use of moved value");
+  };
+  assert(g_mu_dropped == (before + i32(6)), "its owner drops it");
+  mut(s) := MaybeUninit(String).new();
+  q := s.as_ptr();
+  unsafe(__yo_ptr_write(q, String.from("a string that owns its buffer")));
+  t := unsafe(s.assume_init(q));
+  assert(t.len() == usize(29), "the string written, freed once by `t`");
+});
+test("a slot inside another value", {
+  before := g_mu_dropped;
+  {
+    s := _Slot(fd : MaybeUninit(_Fd).new(), name : String.from("the other field owns memory"));
+    mut(xs) := ArrayList(MaybeUninit(_Fd)).new();
+    xs.push(MaybeUninit(_Fd).new());
+    o := Option(MaybeUninit(_Fd)).Some(MaybeUninit(_Fd).new());
+    n := match(o, .Some(_) => i32(1), .None => i32(0));
+    assert((n == i32(1)) && (s.name.len() == usize(27)), "the values are whole");
+  };
+  assert(g_mu_dropped == before, "no part of it runs a `drop`");
+});

@@ -1,0 +1,17 @@
+// expect: accept
+// The function that drops the future is called by the function that makes it.
+// It captured a plain reference, so its drop reads nothing.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+run :: (fn(n : i32, io : Io) -> unit)({
+  mut(t) := String.from("hello heap string");
+  g := mk(&t, n, io);
+  t = String.from("other");
+  println(&t);
+});
+mk :: (fn(s : &String, n : i32, io : Io) -> Impl(Future(usize)))({
+  if(n > i32(0), run(n - i32(1), io));
+  io.async({ s }(_io : Io) => s.len())
+});
+main :: (fn(io : Io) -> unit)(run(i32(1), io));
+export(main);

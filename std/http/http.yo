@@ -27,7 +27,6 @@
 //! `get_header` among its D2 violations. Removing the pair is breaking, so
 //! it waits for a window; the multimap and `StatusCode` themselves are
 //! expected to stay.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { Display } :: import("../fmt");
@@ -188,7 +187,7 @@ impl(
   /// the map's own list (D26): pushing to it changes the map, and the borrow
   /// lives only while the map is not otherwise touched. Before B11 the list
   /// was a detached snapshot — a copy is now spelled `entries().clone()`.
-  entries : (fn(self : &Self) -> &ArrayList(HttpHeader))(addr_of(self._entries))
+  entries : (fn(self : &Self) -> &ArrayList(HttpHeader))(unsafe(addr_of(self._entries)))
 );
 impl(
   HeaderMap,
@@ -357,6 +356,7 @@ impl(
       (self.code == u16(403)) => `Forbidden`,
       (self.code == u16(404)) => `Not Found`,
       (self.code == u16(405)) => `Method Not Allowed`,
+      (self.code == u16(407)) => `Proxy Authentication Required`,
       (self.code == u16(408)) => `Request Timeout`,
       (self.code == u16(409)) => `Conflict`,
       (self.code == u16(410)) => `Gone`,
@@ -675,6 +675,10 @@ parse_response :: (fn(raw : &str) -> Result(HttpResponse, HttpParseError))({
 /// `HttpRequest`. The body is taken verbatim — `read_http_message` has
 /// already decoded chunked framing when it read the message. Errors name the
 /// defect (`Invalid request line`, unknown method, unsupported HTTP version).
+///
+/// A header line with whitespace before its colon, or starting with
+/// whitespace, is `.InvalidHeaderLine` (RFC 9112 §5), which `HttpServer`
+/// answers with `400`.
 parse_request :: (fn(raw : &str) -> Result(HttpRequest, HttpParseError))({
   header_end := match(raw.find(`\r\n\r\n`), .Some(p) => p, .None => raw.len());
   head := String.from(&raw(usize(0) .. header_end));
@@ -728,10 +732,26 @@ parse_request :: (fn(raw : &str) -> Result(HttpRequest, HttpParseError))({
   mut(j) := usize(1);
   while(j < lines.len(), j = (j + usize(1)), {
     // Read in place; only the error copies the line out.
+    cond(
+      // RFC 9112 §2.2 and §5.2: a line that starts with whitespace.
+      (lines(j).starts_with(` `) || lines(j).starts_with(`\t`)) => {
+        return(.Err(HttpParseError.InvalidHeaderLine(lines(j).clone())));
+      },
+      true => ()
+    );
     match(
       lines(j).find(`:`),
       .Some(colon) => {
-        hname := lines(j).substring(usize(0), colon).trim().to_string();
+        // RFC 9112 §5.1: a server rejects whitespace before the colon. The
+        // framer reads `Content-Length : 5` as no `Content-Length` at all.
+        before := lines(j).substring(usize(0), colon);
+        cond(
+          (before.ends_with(` `) || before.ends_with(`\t`)) => {
+            return(.Err(HttpParseError.InvalidHeaderLine(lines(j).clone())));
+          },
+          true => ()
+        );
+        hname := before.trim().to_string();
         hval := lines(j).substring(colon + usize(1), lines(j).len()).trim().to_string();
         req.headers.append(hname.as_str(), hval.as_str());
       },
@@ -753,8 +773,10 @@ HttpError :: enum(
   /// The URL could not be parsed.
   InvalidUrl(msg : String),
   /// The whole request (every connect, write, read and redirect hop) did not
-  /// finish within `FetchOptions.timeout`. Never raised without one.
-  Timeout,
+  /// finish within `FetchOptions.timeout`. Never raised without one. `peer` is
+  /// what the request was talking to: `host:port`, and the proxy if it went
+  /// through one.
+  Timeout(peer : String),
   /// The server kept redirecting past `FetchOptions.max_redirects` hops.
   TooManyRedirects,
   /// The URL scheme is neither `http` nor `https` (`https` speaks real TLS
@@ -774,6 +796,17 @@ HttpError :: enum(
   /// body-less message, so it is raised instead of being read as "absent".
   /// `msg` names the defect.
   MalformedContentLength(msg : String),
+  /// The peer closed the connection after `received` of the `announced` bytes
+  /// of a body with a `Content-Length`. RFC 9112 §8: the message is
+  /// incomplete, and what arrived must not be taken for the whole.
+  IncompleteBody(received : usize, announced : usize),
+  /// The proxy setting this request would use names no usable proxy. `msg`
+  /// names the setting (the environment variable, say) and never shows its
+  /// value, which can hold a password.
+  InvalidProxy(msg : String),
+  /// `proxy` answered the `CONNECT` for `target` (both `host:port`) with
+  /// `status` instead of opening the tunnel.
+  ProxyRefused(proxy : String, target : String, status : StatusCode),
   /// An unclassified HTTP error.
   Other(msg : String)
 );
@@ -787,12 +820,15 @@ impl(
           self,
           .ConnectionFailed(msg) => `HTTP connection failed: ${msg}`,
           .InvalidUrl(msg) => `Invalid URL: ${msg}`,
-          .Timeout => `HTTP request timed out`,
+          .Timeout(peer) => `HTTP request timed out: ${peer}`,
           .TooManyRedirects => `Too many redirects`,
           .UnsupportedScheme(scheme) => `Unsupported scheme: ${scheme}`,
           .ResponseTooLarge => `Response too large`,
           .MalformedChunkedBody(msg) => `Malformed chunked body: ${msg}`,
           .MalformedContentLength(msg) => `Malformed Content-Length: ${msg}`,
+          .IncompleteBody(received, announced) => `Incomplete body: the connection closed after ${received} of ${announced} bytes`,
+          .InvalidProxy(msg) => `Invalid proxy: ${msg}`,
+          .ProxyRefused(proxy, target, status) => `The proxy ${proxy} refused the connection to ${target}: ${status} ${status.reason()}${cond((status.as_u16() == u16(407)) => ` (it needs credentials in its URL: http://user:password@${proxy})`, true => ``)}`,
           .Other(msg) => `HTTP error: ${msg}`
         )
       )

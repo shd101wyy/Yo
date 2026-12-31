@@ -1,0 +1,189 @@
+//! A store, a read and a call through the address of a `::` constant in code
+//! that runs are operations of the program: the compiler performs none of
+//! them. The constant's name still reads the compile-time value.
+//! issues/fixed/2026-12-26-a-store-through-addr-of-a-constant-runs-at-compile-time-in-a-function-body.md
+{ assert } :: import("std/assert");
+Pair :: struct(a : i32, b : i32);
+derive(Pair, Copy, Clone);
+rd :: (fn(p : *i32) -> i32)(unsafe(p.*));
+wr :: (fn(p : *i32, v : i32) -> unit)({
+  unsafe(p.* = v);
+});
+_IN_IF :: i32(9);
+store_if :: (fn(yes : bool) -> unit)(
+  if(yes, {
+    unsafe(addr_of(_IN_IF).* = i32(8));
+  })
+);
+test("a store in an arm that is not taken does not happen", {
+  store_if(false);
+  assert(unsafe(rd(addr_of(_IN_IF))) == i32(9), "not stored");
+  store_if(true);
+  assert(unsafe(rd(addr_of(_IN_IF))) == i32(8), "stored");
+});
+_IN_MATCH :: i32(9);
+store_match :: (fn(which : Option(i32)) -> unit)(
+  match(
+    which,
+    .Some(v) => {
+      unsafe(addr_of(_IN_MATCH).* = v);
+    },
+    .None => ()
+  )
+);
+test("a store in a match arm happens when the arm runs", {
+  store_match(.None);
+  assert(unsafe(rd(addr_of(_IN_MATCH))) == i32(9), "not stored");
+  store_match(.Some(i32(4)));
+  assert(unsafe(rd(addr_of(_IN_MATCH))) == i32(4), "stored");
+});
+_IN_LOOP :: i32(1);
+test("a store in a loop happens on each turn", {
+  mut(i) := i32(0);
+  while(i < i32(5), i = (i + i32(1)), {
+    unsafe(addr_of(_IN_LOOP).* = (addr_of(_IN_LOOP).* * i32(2)));
+  });
+  assert(unsafe(rd(addr_of(_IN_LOOP))) == i32(32), "five turns");
+});
+_ZERO_TURNS :: i32(1);
+store_times :: (fn(n : i32) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, i = (i + i32(1)), {
+    unsafe(addr_of(_ZERO_TURNS).* = i32(7));
+  });
+});
+test("a store in a loop of no turns does not happen", {
+  store_times(i32(0));
+  assert(unsafe(rd(addr_of(_ZERO_TURNS))) == i32(1), "no turn");
+});
+_NEVER :: i32(9);
+never_called :: (fn() -> unit)({
+  unsafe(addr_of(_NEVER).* = i32(8));
+});
+test("a store in a function that is never called does not happen", {
+  assert(unsafe(rd(addr_of(_NEVER))) == i32(9), "not stored");
+});
+_CALLED_LATE :: i32(9);
+store_late :: (fn() -> unit)({
+  unsafe(addr_of(_CALLED_LATE).* = i32(8));
+});
+test("a store happens when its function is called", {
+  before := unsafe(rd(addr_of(_CALLED_LATE)));
+  store_late();
+  assert(before == i32(9), "before the call");
+  assert(unsafe(rd(addr_of(_CALLED_LATE))) == i32(8), "after the call");
+});
+_GENERIC :: i32(9);
+store_generic :: (fn(generic(T : Type), yes : bool, value : T) -> T)({
+  if(yes, {
+    unsafe(addr_of(_GENERIC).* = i32(8));
+  });
+  value
+});
+test("a store in a generic function happens when it runs", {
+  assert(store_generic(false, u8(3)) == u8(3), "its result");
+  assert(unsafe(rd(addr_of(_GENERIC))) == i32(9), "not stored");
+  assert(store_generic(true, i64(3)) == i64(3), "its result");
+  assert(unsafe(rd(addr_of(_GENERIC))) == i32(8), "stored");
+});
+_CLOSURE :: i32(9);
+run_if :: (fn(yes : bool, f : Impl(Fn() -> unit)) -> unit)(if(yes, f()));
+test("a store in a closure happens when it is called", {
+  run_if(false, () => {
+    unsafe(addr_of(_CLOSURE).* = i32(8));
+  });
+  assert(unsafe(rd(addr_of(_CLOSURE))) == i32(9), "not stored");
+  run_if(true, () => {
+    unsafe(addr_of(_CLOSURE).* = i32(8));
+  });
+  assert(unsafe(rd(addr_of(_CLOSURE))) == i32(8), "stored");
+});
+_METHOD :: i32(9);
+Setter :: (fn(comptime(T) : Type) -> comptime(Type))({
+  Self :: struct(value : T);
+  impl(
+    Self,
+    set : (fn(self : &Self, yes : bool) -> unit)(
+      if(yes, {
+        unsafe(addr_of(_METHOD).* = i32(8));
+      })
+    )
+  );
+  Self
+});
+test("a store in a method that a type constructor declares happens when it runs", {
+  s := Setter(u8)(value : u8(1));
+  s.set(false);
+  assert(unsafe(rd(addr_of(_METHOD))) == i32(9), "not stored");
+  s.set(true);
+  assert(unsafe(rd(addr_of(_METHOD))) == i32(8), "stored");
+});
+_READ :: i32(9);
+test("a read in place sees the store a call made", {
+  assert(unsafe(addr_of(_READ).*) == i32(9), "before");
+  unsafe(wr(addr_of(_READ), i32(7)));
+  assert(unsafe(addr_of(_READ).*) == i32(7), "after");
+  assert(_READ == i32(9), "the name is the compile-time value");
+});
+_BOUND :: i32(9);
+test("a store through a pointer bound to a name", {
+  p := unsafe(addr_of(_BOUND));
+  unsafe(p.* = i32(6));
+  assert(unsafe(addr_of(_BOUND).*) == i32(6), "in place");
+  assert(unsafe(rd(p)) == i32(6), "through a call");
+});
+_PAIR :: Pair(a : i32(1), b : i32(2));
+_LIST :: [i32(1), i32(2), i32(3)];
+test("a store to a part of a constant", {
+  unsafe({
+    addr_of(_PAIR).*.b = i32(5);
+    addr_of(_LIST).*(usize(1)) = i32(6);
+    addr_of(_LIST(usize(2))).* = i32(7);
+  });
+  pair := unsafe(addr_of(_PAIR).*);
+  assert((pair.a == i32(1)) && (pair.b == i32(5)), "the field");
+  assert(unsafe(rd(addr_of(_PAIR.b))) == i32(5), "through the field's address");
+  assert(unsafe(addr_of(_LIST).*(usize(1))) == i32(6), "the element");
+  assert(unsafe(rd(addr_of(_LIST(usize(2))))) == i32(7), "through the element's address");
+});
+_TARGET :: i32(9);
+_POINTER :: unsafe(addr_of(_TARGET));
+Holder :: struct(at : *i32);
+_HOLDER :: Holder(at : unsafe(addr_of(_TARGET)));
+store_pointer :: (fn(yes : bool) -> unit)(
+  if(yes, {
+    unsafe(_POINTER.* = i32(8));
+  }, {
+    unsafe(_HOLDER.at.* = i32(7));
+  })
+);
+test("a store through a constant pointer", {
+  assert(unsafe(_POINTER.*) == i32(9), "before");
+  store_pointer(true);
+  assert(unsafe(_HOLDER.at.*) == i32(8), "through the pointer");
+  store_pointer(false);
+  assert(unsafe(_POINTER.*) == i32(7), "through the field");
+});
+_ARGUMENT :: i32(9);
+store_at :: (fn(comptime(p) : *i32, yes : bool) -> unit)(
+  if(yes, {
+    unsafe(p.* = i32(8));
+  })
+);
+test("a store through a compile-time pointer parameter", {
+  unsafe(store_at(addr_of(_ARGUMENT), false));
+  assert(unsafe(addr_of(_ARGUMENT).*) == i32(9), "not stored");
+  unsafe(store_at(addr_of(_ARGUMENT), true));
+  assert(unsafe(addr_of(_ARGUMENT).*) == i32(8), "stored");
+});
+doubled :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(m) :: n;
+  unsafe(addr_of(m).* = (addr_of(m).* * i32(2)));
+  m
+});
+_DOUBLED :: doubled(i32(21));
+_SEEN :: unsafe(addr_of(_DOUBLED).*);
+test("a compile-time evaluation stores and reads as before", {
+  assert(_DOUBLED == i32(42), "a store in a compile-time function");
+  assert(_SEEN == i32(42), "a read in a module's initializer");
+});

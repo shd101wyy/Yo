@@ -1,0 +1,24 @@
+// A scrutinee that is lent: `&`, `&mut`, a reference binding matched bare,
+// and the parts an arm binds by reference, by copy (a reference payload) and
+// through a cell.
+Node :: struct(label : i32, next : Option(Box(i32)));
+label_of :: (fn(o : &Option(Node), other : &i32) -> &i32)(match(o, .Some(n) => &n.label, .None => other));
+lent :: (fn(o : Option(Box(i32)), other : i32) -> i32)(match(&o, .Some(b) => b.*.*, .None => other));
+nothing_bound :: (fn(o : Option(Box(i32))) -> bool)(match(&o, .Some(_) => true, .None => false));
+part_mut :: (fn(o : &mut Option(i32), other : &mut i32) -> &mut i32)(match(o, .Some(x) => x, .None => other));
+payload_ref :: (fn(o : &Option(&i32), other : i32) -> i32)(match(o, .Some(r) => r.*, .None => other));
+payload_mut_ref :: (fn(o : &Option(&mut i32), other : i32) -> i32)(match(o, .Some(r) => r.*, .None => other));
+through_box :: (fn(o : &Option(Box(Node))) -> i32)(match(o, .Some(Box(n)) => n.label, .None => i32(0)));
+// `mut(name)` over a part that is plain data and not `Copy`: the arm's own
+// value, made of the part's fields.
+Line :: struct(length : i32, width : i32);
+own_copy :: (fn(o : &Option(Line)) -> i32)(
+  match(
+    o,
+    .Some(mut(l)) => {
+      l.width = i32(5);
+      l.width
+    },
+    .None => i32(0)
+  )
+);

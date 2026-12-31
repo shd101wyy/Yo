@@ -1,0 +1,101 @@
+//! A bare `return` in a task releases what `return()` does: every live local,
+//! whether it has a frame slot (live across a suspension) or is a C local of
+//! the step, whatever its type.
+//! issues/fixed/2026-12-23-a-bare-return-in-a-task-drops-no-option-local-that-has-no-frame-slot.md
+pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+E :: enum(One(d : D), Two(a : D, b : D), None);
+_positive :: (fn(n : i32) -> bool)(n > i32(0));
+
+_option :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    (d : Option(D)) = .Some(D(n : i32(1)));
+    if(_positive(k), {
+      return;
+    });
+    assert(d.is_some(), "still here");
+  })
+);
+_many :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    kept := D(n : i32(1000));
+    e.await(yield_now(e));
+    (o : Option(D)) = .Some(D(n : i32(1)));
+    (v : E) = E.Two(D(n : i32(10)), D(n : i32(20)));
+    t := (D(n : i32(100)), i32(1));
+    (r : Result(D, i32)) = .Ok(D(n : i32(200)));
+    if(_positive(k), {
+      return;
+    });
+    e.await(yield_now(e));
+    assert(o.is_some() && r.is_ok() && (t.1 == i32(1)) && match(&v, .None => false, _ => true) && (kept.n == i32(1000)), "still here");
+  })
+);
+_moved :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    (d : Option(D)) = .Some(D(n : i32(1)));
+    (o : Option(D)) = .Some(D(n : i32(10)));
+    _taken := d;
+    if(_positive(k), {
+      return;
+    });
+    assert(o.is_some(), "still here");
+  })
+);
+_in_a_loop :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < i32(5), {
+      e.await(yield_now(e));
+      (d : Option(D)) = .Some(D(n : i32(1)));
+      if(i == k, {
+        return;
+      });
+      assert(d.is_some(), "still here");
+      i = (i + i32(1));
+    });
+  })
+);
+_check :: (fn(task : Impl(Future(unit)), expected : i32, io : Io) -> unit)({
+  g_drops = i32(0);
+  h := io.spawn(task);
+  _r := h.await();
+  assert(g_drops == expected, "each value once");
+});
+
+test("a bare return drops an Option local with no frame slot", {
+  _check(_option(i32(1), io), i32(1), io);
+  _check(_option(i32(0), io), i32(1), io);
+  g_drops = i32(0);
+  io.await(_option(i32(1), io));
+  assert(g_drops == i32(1), "awaited in place");
+});
+
+test("a bare return drops an enum, a tuple, a Result and a local with a slot", {
+  _check(_many(i32(1), io), i32(1331), io);
+  _check(_many(i32(0), io), i32(1331), io);
+});
+
+test("a bare return drops a moved value once, through its new owner", {
+  _check(_moved(i32(1), io), i32(11), io);
+});
+
+test("a bare return in a loop drops the round's local", {
+  _check(_in_a_loop(i32(2), io), i32(3), io);
+  _check(_in_a_loop(i32(9), io), i32(5), io);
+});

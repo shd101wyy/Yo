@@ -1,0 +1,2396 @@
+//! YIR, the lowered form of one evaluated body: its tables and the
+//! constructors that build one (plans/backlog/LOWERED_IR.md §5).
+//!
+//! A `Body` is a handful of arrays. Every id is a dense index into one of
+//! them, a path is a range of `steps`, an operand list a range of `operands`
+//! and a target list a range of `targets`, so a body holds no pointer into
+//! another body and frees as one value. It holds ids and types and never an
+//! evaluator value: a callee is a function id with its signature types, a
+//! constant is a node id with its type and its text.
+//!
+//! `src/yir/` imports `std/`, `src/expr.yo`, `src/token.yo`, `src/utils.yo`
+//! and `src/types/` (all of it but `env-lookup.yo` and `flowability.yo`), and
+//! nothing of the evaluator or of codegen. The builder that lowers a tree
+//! into a body is `src/evaluator/yir-build/`; this file only gives it the
+//! constructors (`BodyBuilder`).
+//!
+//! The readers of a body, each in its own file: `place-type.yo` (the type of
+//! a place and of an operand), `graph.yo` (successors and predecessors),
+//! `dump.yo` (the text), `validate.yo` (the rules V1 to V13).
+//!
+//! Every `match` over `Step`, `Operand`, `Callee`, `Rvalue` and `Stmt` in
+//! `src/yir/` is written without a `_` arm: a new form fails to compile until
+//! each reader handles it.
+{ FuncId } :: import("../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ replace } :: import("std/mem");
+{ Token } :: import("../token.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
+{ display_module_path, line_of_row } :: import("../utils.yo");
+{ TypeValue } :: import("../types/definitions.yo");
+{ are_types_compatible_exact } :: import("../types/compatibility.yo");
+{ first_type_visit, kept_free_some_types, resolution_chain_end } :: import("../types/utils.yo");
+// ---------------------------------------------------------------------------
+// Ids
+// ---------------------------------------------------------------------------
+/// An index into `Body.locals`. Printed `_N`.
+LocalId :: u32;
+/// An index into `Body.places`. A place is interned: one path of one local
+/// has one id in its body.
+PlaceId :: u32;
+/// An index into `Body.stmts`, in emission order. Printed `sN`.
+StmtId :: u32;
+/// An index into `Body.regions`. Printed `rN`; region 0 is the body.
+RegionId :: u32;
+/// An index into `Body.consts`.
+ConstId :: u32;
+/// An index into `Body.fns`.
+FnRefId :: u32;
+/// An index into `Body.statics`.
+StaticId :: u32;
+/// An index into `Body.data`. Printed `dN`.
+DataId :: u32;
+/// An index into `Body.members`.
+MemberId :: u32;
+/// An index into `Signature.origins`.
+OriginId :: u32;
+/// An index into `Signature.clauses`. Printed `cN`.
+ClauseId :: u32;
+/// A jump target that may not be emitted yet (`BodyBuilder.new_label`). While
+/// a body is under construction every `StmtId` that names a target (a
+/// `jump`, a `branch`, a two-phase `ref`'s activation) holds a `Label`;
+/// `BodyBuilder.finish` replaces each by the statement it was bound to.
+Label :: u32;
+/// What a label that was never bound resolves to: no statement has this id,
+/// so rule V1 refuses the body.
+NO_STMT :: u32(4294967295);
+// ---------------------------------------------------------------------------
+// A body's key
+// ---------------------------------------------------------------------------
+/// What identifies a body: the ROOT NODE of the evaluated body and the
+/// instance it was evaluated for. Not a function id: a concrete body is
+/// evaluated under a throwaway function value with a fresh id, and each
+/// specialization is a fresh clone of the body's nodes, so the root node is
+/// what the evaluator's hook and codegen both see. `instance` is the
+/// specialization and the impl's generic bindings as text (empty for a body
+/// that is no instance), kept apart from the node because a node id is per
+/// process.
+///
+/// `function` is the function id of this body as a caller's `FnRef.instance`
+/// names it: the specialization's in an instance of a generic function, the
+/// function value's own otherwise, none for a body no call reaches by an id
+/// (a module's initializer, a test). It is how a reader of two bodies finds
+/// a callee's. Like the node it is one process's, so the dump and a content
+/// hash leave it out.
+BodyKey :: struct(root : ExprId, at : Token, instance : String, (function : Option(FuncId)) ?= .None);
+derive(BodyKey, Clone);
+/// `tok` as `<module>:<row>:<column>`, rows and columns from 1, the module
+/// as diagnostics spell it (`display_module_path`: relative to the working
+/// directory when the file is under it). A token of code the compiler
+/// generated has no file: its module path is the pseudo-path
+/// `auto-generated://` followed by the generated text itself, several
+/// lines of it. That module is spelled `auto-generated`, so a position, and
+/// with it a body's key, is always one line.
+token_position :: (fn(tok : &Token, ensures(r.len() >= usize(4))) -> (r : String))(
+  cond(
+    tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) => `auto-generated:${line_of_row(usize(tok.*.*.row))}:${tok.*.*.column + u32(1)}`,
+    true => `${display_module_path(&tok.*.*.module_path.*)}:${line_of_row(usize(tok.*.*.row))}:${tok.*.*.column + u32(1)}`
+  )
+);
+/// The key of the body rooted at `root`, as every knob prints it:
+/// `<module>:<row>:<column>#<node>`. The node id is per process, so a golden
+/// prints `token_position` and the instance and leaves the id out.
+body_key :: (fn(root : &AstExpr, ensures(r.len() >= usize(6))) -> (r : String))(
+  `${token_position(&ast_expr_token(root))}#${ast_expr_id(root)}`
+);
+// ---------------------------------------------------------------------------
+// Kinds and phases
+// ---------------------------------------------------------------------------
+/// What a body is the body of. Printed `fn`, `closure`, `async`, `gen`,
+/// `coro`, `init` (a module-level initializer) and `test`.
+BodyKind :: enum(Function, Closure, Async, Generator, Coroutine, Init, Test);
+derive(BodyKind, Copy, Clone, Eq(BodyKind));
+/// How far a body has come (LOWERED_IR §5.6). `Built`: what the builder
+/// returns. `Checked`: rule V8 holds too. `Emit`: closed, complete, without a
+/// rejection or a two-phase mark, and every `suspend` has its state number.
+Phase :: enum(Built, Checked, Emit);
+derive(Phase, Copy, Clone, Eq(Phase));
+// ---------------------------------------------------------------------------
+// Locals and places
+// ---------------------------------------------------------------------------
+/// A local's kind (LOAN_FACTS_PASS §3). `Temp` holds a sub-expression's
+/// value. `Hidden` is a local no source name has: a `for` cursor or source,
+/// a step pin, a `match`'s scrutinee, a `keeps` or `unbound` part, a `try`
+/// payload. `Old` is the value an assignment replaced. `Captures` is the
+/// capture record of a literal's body. `Global` and `GlobalMut` are
+/// module-level bindings the body names. `Frame` is a local the frames pass
+/// moved into the frame of an `async`, `gen` or `coro` body; what it was
+/// before is read from the signature (`local_role`).
+LocalKind :: enum(Param, Named, Temp, Hidden, Old, Captures, Result, Global, GlobalMut, Frame);
+derive(LocalKind, Copy, Clone, Eq(LocalKind));
+/// One local. `ty` is the evaluator's type, the slot type for a reference
+/// binding (`&T`, not `T`). `decl` is the declaration token, for a temporary
+/// the token of the sub-expression it holds. `storage` is the region that
+/// owns its storage (the body's for a parameter, the result, the capture
+/// record and a global). `place` is the interned place of the whole local.
+Local :: struct(kind : LocalKind, ty : TypeValue, name : Option(String), decl : Token, storage : RegionId, place : PlaceId);
+derive(Local, Clone);
+/// The owning handle a `deref-own` step looks through.
+OwnKind :: enum(Box, Rc, Arc);
+derive(OwnKind, Copy, Clone, Eq(OwnKind));
+/// One step of a path. `Field(i)` is field `i` of a struct, tuple, union or
+/// capture record, counted in the type's own `field_types`. `Payload(v, i)`
+/// is field `i` of variant `v` of an enum. `Index(at)` is the element of an
+/// array or slice at the index the local `at` holds. `DerefRef(is_mut)` goes
+/// through a `&T` (`false`) or a `&mut T` (`true`): the flag is the
+/// reference's kind, not the access's. `DerefOwn` goes through a `Box`, `Rc`
+/// or `Arc` to its payload, `DerefRaw` through a raw pointer. A user `Deref`
+/// or `Index` impl is a call, never a step.
+Step :: enum(
+  Field(i : u32),
+  Payload(variant : u32, i : u32),
+  Index(at : LocalId),
+  DerefRef(is_mut : bool),
+  DerefOwn(handle : OwnKind),
+  DerefRaw
+);
+derive(Step, Copy, Clone, Eq(Step));
+/// A local and a path: `step_count` steps of `Body.steps` from `first_step`.
+/// Its type is never stored: `place_type` (`place-type.yo`) computes it from
+/// the local's type and the path, so the two cannot disagree.
+Place :: struct(local : LocalId, first_step : u32, step_count : u32);
+derive(Place, Copy, Clone, Eq(Place));
+// ---------------------------------------------------------------------------
+// Operands, callees and rvalues
+// ---------------------------------------------------------------------------
+/// What a statement reads without a statement of its own. `Copy` is legal
+/// only at a `Copy` type; `Move` leaves the place uninitialized. `Const`
+/// names an entry of `Body.consts`, `Func` the address of a function
+/// (`Body.fns`) and `Static` the address of a static object
+/// (`Body.statics`).
+Operand :: enum(
+  Copy(place : PlaceId),
+  Move(place : PlaceId),
+  Const(id : ConstId),
+  Func(f : FnRefId),
+  Static(id : StaticId)
+);
+derive(Operand, Copy, Clone, Eq(Operand));
+/// A range of `Body.operands`.
+OperandList :: struct(first : u32, count : u32);
+derive(OperandList, Copy, Clone, Eq(OperandList));
+/// A range of `Body.targets`.
+TargetList :: struct(first : u32, count : u32);
+derive(TargetList, Copy, Clone, Eq(TargetList));
+/// A range of `Body.place_lists`.
+PlaceList :: struct(first : u32, count : u32);
+derive(PlaceList, Copy, Clone, Eq(PlaceList));
+/// What a constant is. `Value` is a compile-time value of the node (a
+/// literal, a folded expression, a `::` constant). `Made` is a constant the
+/// lowering made, which no node of the program has (the `0` and `-1` of a
+/// guard, a shift's width, a check's message): its value is the constant's
+/// `text` read in its type, an integer in decimal or a string's bytes as
+/// they are, and its `node` is only the node it was made for, which an
+/// emitter never evaluates. `SizeOf`, `AlignOf` and `TypeId` are
+/// `size_of(T)`, `align_of(T)` and `type_id(T)` of the type `of`: an emitter
+/// spells them from the type (`sizeof(opaque_t)`, the address of the type's
+/// id), since the evaluator does not always know their value.
+ConstKind :: enum(Value, Made, SizeOf(of : TypeValue), AlignOf(of : TypeValue), TypeId(of : TypeValue));
+derive(ConstKind, Clone);
+/// A constant: what it is, the node it came from, its type and the text the
+/// dump prints after the type (`const i32 0` has the text `0`). The builder
+/// fills the text, so a body prints from itself alone. `value` is the
+/// constant as data, a row of `Body.data` of the constant's own type: a
+/// reader of an aggregate or of a string writes it from there and never
+/// parses the text. A scalar has none (its text is its value), and so has a
+/// `()`. `.None` until the lowering says it (`BodyBuilder.set_const_value`).
+Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
+derive(Const, Clone);
+/// One binder of a definition and the type it is bound to at a use: a
+/// `generic(T : Type)` binder, a binder of the impl the definition is in,
+/// or a compile-time type parameter (`comptime(T) : Type`), which is no
+/// `forall` label of the function type and is an entry all the same. A
+/// binder of a value (`generic(N : usize)`) has the type `unit`, as in the
+/// type arguments an instance records: no origin is in it. The
+/// name is the binder's, so nobody matches a type to its binder by
+/// position. A binder the builder cannot find a type for is its error,
+/// never a missing entry.
+TypeArg :: struct(name : String, ty : TypeValue);
+derive(TypeArg, Clone);
+/// A range of `Body.headers`: the headers that declare one C name, in the
+/// order the program included them.
+HeaderList :: struct(first : u32, count : u32);
+derive(HeaderList, Copy, Clone, Eq(HeaderList));
+/// Where a function's code or an object's storage is. The body says it, so
+/// that no reader tells an extern apart by looking a name up in a registry
+/// of the evaluator, and a reader that does not write C knows what it must
+/// ask C for.
+///
+/// - `Yo`: a body of the program (`FnRef.instance` names it).
+/// - `CSymbol`: `extern("c", …)`. `symbol` is the linker's name; the
+///   program declares it itself and no header does.
+/// - `CHeader`: `c_include("<h>", …)`. `spelling` is what C source writes
+///   and `headers` the headers that declare it, one at least. It may be a
+///   function, a macro, an inline function, an enumerator or an lvalue macro
+///   (`errno`, `EAGAIN`, `stdout`, `SIZE_MAX`), so it is NOT a linker
+///   symbol: only C code that includes the headers can call it, read it or
+///   take its address.
+///   A `Func` operand that names one is its address, which C gives when
+///   the name is a function and refuses when it is a macro: the
+///   program's error, and C's diagnostic.
+/// - `Runtime`: `extern("Yo", …)` and the objects of Yo's run time.
+///   `symbol` is the run time's name for it.
+Linkage :: enum(Yo, CSymbol(symbol : String), CHeader(spelling : String, headers : HeaderList), Runtime(symbol : String));
+derive(Linkage, Clone);
+/// Whether `linkage` is not the program's own: the thing is an extern.
+linkage_is_extern :: (fn(linkage : &Linkage, ensures(is_extern == match(linkage, .Yo => false, _ => true))) -> (is_extern : bool))(
+  match(
+    linkage,
+    .Yo => false,
+    .CSymbol(_) => true,
+    .CHeader(..) => true,
+    .Runtime(_) => true
+  )
+);
+/// A C object a body names (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`, the
+/// run time's allocator): `local` is the `global` local that stands for it
+/// and `linkage` says what it is, never `Yo`. Its storage is not the
+/// program's: it holds a value on entry and the body never ends it, which is
+/// all the loans pass needs of it and why it is a `global` local to every
+/// reader that does not print it.
+CObject :: struct(local : LocalId, linkage : Linkage);
+derive(CObject, Clone);
+/// A function a body calls or takes the address of. `def` is the
+/// DEFINITION's function id and `def_sig` its signature, with its origin
+/// parameters: the loans pass reads a call from these and never from a
+/// specialization's slots (LOAN_FACTS_PASS §4.6). `type_args` are the
+/// binders of the definition with the types they are bound to at this use
+/// (`TypeArg`), a range of `Body.type_args`. `sig` is the signature so
+/// instantiated: what rule V4 checks the operands and the result against
+/// and what an emitter declares.
+///
+/// Both signatures are `Func` types over the RUN-TIME parameters alone, in
+/// one order: a compile-time parameter has no operand, and which parameter
+/// of a definition is compile-time is only in the evaluator's side table.
+/// So operand `i` of a call meets parameter `i` of `sig` and of `def_sig`,
+/// and rule V4 refuses a `FnRef` whose two signatures differ in their
+/// number of parameters, or whose `sig` has a slot that is not `def_sig`'s
+/// under `type_args`.
+///
+/// The declared origin parameters of `def_sig` are its
+/// `FuncMeta.origin_labels`, and each reference slot's origin names them.
+/// `instance` is the specialization's function id once the callee is
+/// resolved; rule V12 wants it in a complete body unless the definition is
+/// an `extern`. `name` is what the dump prints. For a method of a generic
+/// impl `def_sig` names the impl's binders as well as the function's own,
+/// and `type_args` holds the impl's bindings first, then the function's.
+///
+/// A method that implements a trait's member is read by the member as the
+/// trait writes it, or as the bound writes it where the receiver is typed
+/// by a type parameter: `def_sig` is then that signature and `type_args`
+/// binds `Self` and the names it uses, while `def` stays the impl's
+/// function id and `sig` the instantiated signature of what is called.
+/// `def_sig` is the impl's own signature when the member names a binder of
+/// the impl besides `Self` (the impl's header ties it to the receiver, and
+/// the trait's member does not), when a name the member uses has no
+/// binding at the call, or when the impl takes a parameter another way
+/// than the trait writes it.
+///
+/// A member of a type whose impl is not finished where the body is evaluated
+/// (`cmp`, called by the `<=` above it in one `impl`) has no `instance`, and its
+/// `def` is `<type id>.<name>`: the type's table of members has the function
+/// when the program is evaluated.
+///
+/// `linkage` says where the callee's code is (`Linkage`). An extern has no
+/// `instance`, its `def` is the name its declaration gives it and its two
+/// signatures are one type; how it is called is read from `linkage` alone.
+///
+/// `result_holds` is what the callee's body gave its opaque result
+/// (`Impl(...)`), when the loans pass has judged that body: the origin
+/// parameters of `def_sig` and the parameters, by name, whose loans it
+/// holds, none for a result that borrows nothing. `.None` when no body was
+/// read, and then the result may hold what every parameter does. The dump
+/// leaves it out.
+///
+/// `of_trait` is the trait whose member an impl's function is, as that impl
+/// writes the trait: a `def_sig` that is the trait's own has a `Self` with no
+/// bound, and this is the one it has. The dump leaves it out.
+FnRef :: struct(
+  name : String,
+  def : FuncId,
+  def_sig : TypeValue,
+  sig : TypeValue,
+  first_type_arg : u32,
+  type_arg_count : u32,
+  instance : Option(FuncId),
+  (linkage : Linkage) ?= .Yo,
+  (result_holds : Option(ArrayList(String))) ?= .None,
+  (of_trait : Option(TypeValue)) ?= .None
+);
+derive(FnRef, Clone);
+/// A static object a body takes the address of: a string literal's bytes, a
+/// compile-time constant that is addressed, a vtable. `id` is the name the
+/// evaluator gives it, and one id is one object, always a whole one: a body has
+/// one row for it, however often it names it. A part of a constant has no row
+/// of its own. In a statement `&P.b.n` is a place through the reference to `P`:
+/// `t = use(static P)`, `ref(&, t.*.b.n)`; in data it is `DataKind.Address`
+/// with a path. Two objects may hold equal data and are still two, and a
+/// program may write one through `addr_of` (an atomic counter of a module), so
+/// a reader neither merges them by content nor takes them for read-only
+/// memory. `ty` is the type of the operand (a pointer or a reference with the
+/// `static` origin) and `text` what the dump prints in the operand. `value` is what the object holds, a row of `Body.data` whose
+/// type is `ty`'s pointee: with it a reader writes the object from the body
+/// alone. `.None` until the lowering says it (`BodyBuilder.set_static_value`);
+/// a reader that needs the bytes of such a static does not print the body.
+Static :: struct(id : String, ty : TypeValue, text : String, (value : Option(DataId)) ?= .None);
+derive(Static, Clone);
+/// A range of `Body.data_items`: the parts of one known value, in order.
+DataList :: struct(first : u32, count : u32);
+derive(DataList, Copy, Clone, Eq(DataList));
+/// What a value that is known before the program runs is, as data
+/// (LOWERED_IR §5.1; asked by the LLVM reader, 2026-12-25).
+///
+/// - `Scalar`: an integer, a float, a boolean or a raw pointer's bits.
+///   `text` is read in the row's type as a constant's text is (`Const`). At
+///   a type of a C header it is the number that initializes the object
+///   (`atomic_size_t(usize(0))`).
+/// - `Bytes`: the bytes of a `str` or of a compile-time string (the message
+///   of a check), as they are in memory: no quotes, no escapes, no
+///   terminator.
+/// - `Parts`: a struct, a tuple, an array, a variant of an enum or a field
+///   of a union, built as the `aggregate` rvalue of the same kind builds it
+///   from operands of the parts' types (`AggregateKind`); the parts are
+///   earlier rows.
+/// - `Func`: the address of a function of the body's `fns`.
+/// - `Address`: the address of static `s` of the body, in the row's type, a
+///   reference or a raw pointer. `path` leads to a part of it: at each step the
+///   index of a field of a struct or a tuple, in the type's own order, or of an
+///   element of an array (`part_type`). Empty: the whole object. A wide one (`&str`, a slice) has the
+///   object's length as its second word: the number of bytes of a `Bytes`,
+///   of elements of an array.
+/// - `Zeroed`: every byte of the type is 0 (`prim(zeroed)`).
+DataKind :: enum(Scalar(text : String), Bytes(bytes : String), Parts(kind : AggregateKind, parts : DataList), Func(f : FnRefId), Address(s : StaticId, path : ArrayList(u32)), Zeroed);
+derive(DataKind, Clone);
+/// One known value: its type and what it is.
+Data :: struct(ty : TypeValue, kind : DataKind);
+derive(Data, Clone);
+/// A trait member called through a `Dyn`: the trait's id, the member's label
+/// and the member's signature as the trait declares it (a `Func` type whose
+/// first parameter is the receiver).
+DynMember :: struct(trait_id : String, label : String, sig : TypeValue);
+derive(DynMember, Clone);
+/// Which closure trait a closure call goes through: the receiver is lent `&`
+/// for `Fn`, lent `&mut` for `FnMut` and moved for `FnOnce` (decision 37).
+ClosureTrait :: enum(Fn, FnMut, FnOnce);
+derive(ClosureTrait, Copy, Clone, Eq(ClosureTrait));
+/// A function of the run time that no definition of the program has: an
+/// emitter spells each itself. The counts of a counted cell (`RcIncr`,
+/// `RcDecr`, their atomic twins, `RcForgetPayload`), the allocation of a
+/// cell from its payload and its allocator (`CellNew`, `AtomicCellNew`), a
+/// generator's and a coroutine's steps (`GenNext`, `GenDrop`,
+/// `CoroResume`), the start of a future (`FutureStart`), `Panic` (the
+/// message and the location; a `diverge` follows it), and the C library
+/// calls the builtins make (`MsSleep`, `Errno`, `GetRandom`,
+/// `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`, `VaStart`).
+///
+/// `FutureStart` makes the cell of an `io.async` instance's future: its
+/// operands are the future's value, moved, and the allocator when the start
+/// is placed (`alloc : a`), and its `sig` goes from the value's type to the
+/// type that holds the cell. `BoxFuture.new(f)` is this call, with the
+/// result `BoxFuture(T)`; `io.spawn(f)` of a value is this call into a
+/// temporary of type `BoxFuture(T)`, which the spawn then takes. A store or
+/// a `return` that puts a value where a cell is held is this call into a
+/// temporary and then an ordinary `use(move t)`: no store starts a future
+/// by itself. Only `suspend(await)` takes a value that is not started, and
+/// starts it as part of the await.
+RuntimeFn :: enum(
+  RcIncr,
+  RcDecr,
+  RcIncrAtomic,
+  RcDecrAtomic,
+  RcForgetPayload,
+  CellNew,
+  AtomicCellNew,
+  GenNext,
+  GenDrop,
+  CoroResume,
+  FutureStart,
+  Panic,
+  MsSleep,
+  Errno,
+  GetRandom,
+  Arc4RandomBuf,
+  BcryptGenRandom,
+  GetEntropy,
+  VaStart
+);
+derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
+/// What a `call` calls. `Direct` names an entry of `Body.fns`. `Indirect`
+/// calls the function value its operand holds, whose type is the exact
+/// function type; `def_sig` is that type as the DEFINITION writes it when
+/// the value is, or is read out of, a parameter of a generic body
+/// (`f : (fn(x : &T) -> T)` at `T := H`: the operand's type says `H` twice
+/// and only `def_sig` says that the result is the type variable, so it holds
+/// what `T` holds and not the reference `x`). Anywhere else `def_sig` is the
+/// operand's own type. The loans pass reads the call from `def_sig`, as it
+/// reads a `Closure`'s; rule V4 wants both callable with one number of
+/// parameters. `Dyn` calls a trait member through the receiver operand's
+/// vtable. `Closure` calls a closure through its trait; `sig` is the trait's
+/// `call` member as the slot's type instantiates it (an `FnTraitT`), and
+/// `def_sig` the same member as the DEFINITION writes the slot: when the
+/// receiver is a parameter of a generic body, `sig` has the instance's types
+/// and only `def_sig` says which type variable a slot or the result is at
+/// (`f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))`). Anywhere else the two
+/// are one type. The loans pass reads the call from `def_sig`, as it reads
+/// a `FnRef` (LOAN_FACTS_PASS §4.6); rule V4 wants both callable with one
+/// number of parameters. For
+/// `Dyn` and `Closure` the receiver is the callee's own operand and is not
+/// repeated in the call's operand list; it is evaluated before them
+/// (`call_operands`). `Runtime` calls a function of the run time; `sig` is
+/// the builtin's type as the evaluator typed this call (a `Func`).
+Callee :: enum(
+  Direct(f : FnRefId),
+  Indirect(target : Operand, def_sig : TypeValue),
+  Dyn(member : MemberId, recv : Operand),
+  Closure(trait_ : ClosureTrait, recv : Operand, sig : TypeValue, def_sig : TypeValue),
+  Runtime(f : RuntimeFn, sig : TypeValue)
+);
+derive(Callee, Clone);
+/// What an `aggregate` builds. Its operands are the fields in the type's own
+/// order: a struct's, the variant's payload, a tuple's, an array's elements,
+/// a capture record's entries. `ArrayFill` has one operand, which every
+/// element of the array is a copy of (`Array(T, n).fill(v)`). `Union` has
+/// one operand too: the value of field `i`, the one field a union literal
+/// writes (`U(field : v)`). `FutureOf` is the future of `io.async(f)` over a
+/// VALUE `f`, a function or a closure: its one operand is `f`, which the
+/// future holds and calls when it first runs, and its type is the future's.
+/// The body of `f` is lowered where it is written. An `io.async` of a literal
+/// is the literal's `Captures`.
+AggregateKind :: enum(Struct, Variant(v : u32), Tuple, Array, ArrayFill, Captures, Union(i : u32), FutureOf);
+derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
+/// The operators of the primitive types. Each is TOTAL on the operands that
+/// reach it: an operation that can trap is a `check` statement and then the
+/// operator (`check(overflow, …)` then `Add`, `check(div-zero, …)` then
+/// `Div`, `check(shift, …)` then `Shl`).
+///
+/// `Add`, `Sub`, `Mul` and `Neg` wrap on integers and are IEEE on floats.
+/// `AddFits`, `SubFits` and `MulFits` are true when the exact result is
+/// representable in the operands' integer type: the operand of the overflow
+/// `check`. `Div` and `Rem` truncate. `Eq` to `Ge` compare two integers,
+/// floats, bools or pointers of one type. `Not` is on `bool`; `BitAnd`,
+/// `BitOr` and `BitXor` are on integers and on `bool`; `BitNot`, `Shl` and
+/// `Shr` on integers (the shift count is any integer type). `PtrAdd` and
+/// `PtrSub` offset a raw pointer by a `usize` count of elements, `PtrDiff`
+/// is the `isize` count of elements between two. The pointee has a size: an
+/// element of size 0 moves the address by 0, and a `check(div-zero, …)` that
+/// fails stands before a `PtrDiff` over one.
+///
+/// Over a fat reference or pointer (to a slice, a `str` or a `Dyn`):
+/// `DataPtr` is its address word as a thin raw pointer, `FatFromParts`
+/// builds one from an address and a length, `SizeOfVal` and `AlignOfVal`
+/// read the size and the alignment of what it points at from its metadata,
+/// and `DynTypeId` is the type id in a `Dyn`'s vtable. `Zeroed` has no
+/// operand: a value of the rvalue's type whose bytes are all zero.
+///
+/// An rvalue states its result type, and rule V4 checks it against the
+/// operator. The census of the `BF_*` heads
+/// (`src/evaluator/yir-build/kinds.yo`) asks for additions.
+///
+/// **What each operator means.** No operator has a meaning that the
+/// target's C compiler chooses: a reader that writes C gets these meanings
+/// from C and `-fwrapv`, and any other reader writes each one out. Two
+/// things only C answers: the cast `Foreign`, and a `SizeOf` or `AlignOf`
+/// constant of an extern C type. The width and signedness of a C interop
+/// integer (`int`, `long`, `char`) and the format of `long double` are the
+/// target's, one answer for each triple, and no compiler's choice.
+///
+/// - Integers are two's complement at the width of their type. `Add`,
+///   `Sub`, `Mul` and `Neg` give the low bits of the exact result, for a
+///   signed type too. `AddFits`, `SubFits` and `MulFits` have no trap and
+///   no wrap: they are the truth of "the exact result is a value of the
+///   type".
+/// - `Div` rounds toward zero and `Rem` is what it leaves, with the sign of
+///   the dividend. A zero divisor never reaches either, nor does `MIN` with
+///   `-1` reach a signed one: the lowering puts a `check(div-zero)` and, for
+///   a signed type, a `check(overflow)` before them. A reader that drops a
+///   check it has proved may then rely on the operands it proved, and on
+///   nothing else: where no check stands and none was proved, the operator
+///   has no meaning at those operands, and a printer must not invent one.
+/// - `Shl` drops the bits shifted out and fills with zero. `Shr` fills with
+///   zero on an unsigned type and with the sign bit on a signed one
+///   (arithmetic). A count below zero or of the width or more never reaches
+///   them: `check(shift)` stands before, under the rule above.
+/// - `BitAnd`, `BitOr`, `BitXor` and `BitNot` are bitwise on integers; on
+///   `bool` the first three are the logical ones without a short circuit,
+///   and `Not` is the other value.
+/// - `f32` and `f64` are IEEE 754 binary32 and binary64, round to nearest
+///   even, no trap: `Div` by zero is an infinity or a NaN and `Rem` is C's `fmod`.
+///   `Eq` to `Ge` are the ordered comparisons, false when an operand is a
+///   NaN, and `Ne` is true then.
+///   Each `Add`, `Sub`, `Mul`, `Div` and `Rem`, and each conversion to a
+///   float, rounds ONCE, by itself: a reader never fuses two of them into
+///   one rounding (`(a * b) + c` is a product, rounded, and then a sum,
+///   rounded), nor computes one at a wider precision. A fused result comes
+///   only from a call of std's `mul_add`. A reader that writes C says so
+///   to the C compiler (`-ffp-contract=off`), which fuses otherwise where
+///   the target has the instruction.
+/// - `Eq` to `Ge` on two integers compare their values in the type's
+///   signedness; on `bool`, false is below true; on two raw pointers they
+///   compare the ADDRESSES as unsigned numbers, whatever objects the two
+///   point into (a comparison of pointers is safe code).
+/// - `PtrAdd` and `PtrSub` move the address by the count times the
+///   pointee's size. The result is inside the object the operand points
+///   into, or one element past its end: the `unsafe(...)` that wrote the
+///   operation promised so, and outside that the operator has no meaning.
+///   Over a pointee of size 0 (`*unit`, which generic code reaches:
+///   `HashSet(T)` is `HashMap(T, unit)`) they leave the address as it is;
+///   the count is still evaluated, and no reader moves such a pointer by a
+///   byte, as C does for `void*`.
+///   `PtrDiff` takes two pointers into one object and is the exact count of
+///   elements between them; two that are not a whole number of elements
+///   apart, or not of one object, have none. Over a pointee of size 0 it
+///   has no answer at all, and it is never 0 silently: the lowering guards
+///   it as it guards a division, with a `check` of kind `div-zero` (the
+///   divisor is the pointee's size) whose operand is the constant false at
+///   such an instance and whose message is "pointer difference over a
+///   zero-sized type". The `PtrDiff` after that check never runs, and a
+///   reader prints a value of its type for it without dividing.
+///   A pointee with no size at all (`*void`, an opaque extern type) reaches
+///   none of the three: the evaluator refuses the operation, whose help
+///   says to cast to `*u8`, so no body has one.
+PrimOp :: enum(
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Rem,
+  Neg,
+  AddFits,
+  SubFits,
+  MulFits,
+  Eq,
+  Ne,
+  Lt,
+  Le,
+  Gt,
+  Ge,
+  Not,
+  BitAnd,
+  BitOr,
+  BitXor,
+  BitNot,
+  Shl,
+  Shr,
+  PtrAdd,
+  PtrSub,
+  PtrDiff,
+  DataPtr,
+  FatFromParts,
+  SizeOfVal,
+  AlignOfVal,
+  DynTypeId,
+  Zeroed
+);
+derive(PrimOp, Copy, Clone, Eq(PrimOp));
+/// The conversions that are not calls. The numeric ones convert a value
+/// (`IntToInt` truncates or extends, the range check before it is a
+/// `check(narrow, …)`). `PtrToPtr` changes a raw pointer's pointee,
+/// `RefToPtr` makes a raw pointer of a reference. `Unsize` turns a pointer
+/// to a sized value into a fat pointer to its unsized view (`unsize(&arr)`),
+/// `DynErase` a pointer or owning handle into the same over a `Dyn`
+/// (`dyn(p)`), `DynUpcast` a `Dyn` pointer into one over fewer traits, and
+/// `DynDowncast` a `Dyn` pointer or owning handle into the same over its
+/// payload type, legal after the type-id test (`DynTypeId`); each keeps the
+/// pointer kind. `Transparent` reinterprets between a newtype or a
+/// refinement and what it wraps. `Foreign` is C's conversion between a
+/// scalar and an extern C type, or between two of those (`u32(getpid())`
+/// over `pid_t : Type`): the C compiler converts the value, and the body
+/// does not know the extern type's width or class, so it is none of the
+/// numeric kinds and not the same bytes.
+///
+/// **What each numeric conversion means**, by the same rule as the
+/// operators: none is left to the target's C compiler but `Foreign`.
+///
+/// - `IntToInt` to a narrower type keeps the low bits; to a wider one it
+///   extends by the SOURCE's signedness (zero for unsigned, the sign bit for
+///   signed); at one width it keeps the bits.
+/// - `IntToFloat` is the nearest float, ties to even. `FloatToFloat`
+///   widens exactly and narrows to the nearest, ties to even; a value
+///   beyond the narrower type's range is an infinity, and a NaN stays one.
+/// - `FloatToInt` rounds toward zero and SATURATES: a value below the
+///   type's `MIN` is `MIN`, one above its `MAX` is `MAX`, and a NaN is 0.
+///   It never traps and has no undefined operand.
+/// - `BoolToInt` is 0 for false and 1 for true.
+/// - `PtrToInt` is the address as a number of the pointer's width and
+///   `IntToPtr` the pointer whose address the number is. What may be read
+///   or written through an `IntToPtr` result is the `unsafe(...)` code's
+///   to know; the conversion itself has every operand.
+/// - `PtrToPtr`, `RefToPtr` and `Transparent` keep the bits.
+CastKind :: enum(
+  IntToInt,
+  IntToFloat,
+  FloatToInt,
+  FloatToFloat,
+  BoolToInt,
+  PtrToPtr,
+  PtrToInt,
+  IntToPtr,
+  RefToPtr,
+  Unsize,
+  DynErase,
+  DynUpcast,
+  DynDowncast,
+  Transparent,
+  Foreign
+);
+derive(CastKind, Copy, Clone, Eq(CastKind));
+/// What an `assign` computes (LOWERED_IR §5.3).
+///
+/// `Ref` makes a reference to `place`; a two-phase `&mut` (a call's argument
+/// or receiver) names in `activation` the `call` statement that activates
+/// it. `AddrOf` makes a raw pointer and no loan. `Discriminant` is the INDEX
+/// of the variant an enum place holds, in declaration order, as a `usize`.
+/// `Len` is the element count of an array or slice place or the byte count
+/// of a `str` place, a `usize`. `Prim` states its result type.
+/// `Opaque` is "the value node `node` computes from these operands, in this
+/// order": the operator stays in the tree, and a body that holds one is not
+/// `complete`.
+Rvalue :: enum(
+  Use(operand : Operand),
+  Ref(is_mut : bool, place : PlaceId, activation : Option(StmtId)),
+  AddrOf(place : PlaceId),
+  Aggregate(kind : AggregateKind, ty : TypeValue, operands : OperandList),
+  Call(callee : Callee, args : OperandList),
+  Discriminant(place : PlaceId),
+  Len(place : PlaceId),
+  Prim(op : PrimOp, ty : TypeValue, operands : OperandList),
+  Cast(kind : CastKind, operand : Operand, ty : TypeValue),
+  Opaque(node : ExprId, ty : TypeValue, operands : OperandList)
+);
+derive(Rvalue, Clone);
+// ---------------------------------------------------------------------------
+// Inline assembly
+// ---------------------------------------------------------------------------
+/// The direction of an `asm` operand, with Rust's names: `In` is read, `Out`
+/// is written and may be written before every input is read, `LateOut` is
+/// written after every input is read (so it may share a register with one),
+/// `InOut` and `InLateOut` are both in one register. `Const` is a
+/// compile-time integer and `Sym` a function, each written into the
+/// template's text and held in no register.
+AsmDirection :: enum(In, Out, LateOut, InOut, InLateOut, Const, Sym);
+derive(AsmDirection, Copy, Clone, Eq(AsmDirection));
+/// Where an operand lives. `Class` is a register class by the name the
+/// program writes (`reg`, `reg_byte`, `reg_abcd`, `xmm_reg`, `ymm_reg`,
+/// `imm`, `mem`), `Register` one register by its name (`"rax"`), `Raw` a
+/// constraint of the C compiler as written (`raw("rm")`; the direction adds
+/// what it adds). A `Const` and a `Sym` operand live `Nowhere`. What a class
+/// or a register is on the target is the reader's table, not the body's.
+AsmWhere :: enum(Class(name : String), Register(name : String), Raw(constraint : String), Nowhere);
+derive(AsmWhere, Clone);
+/// One operand of an `asm`, in the order written, which is the order a
+/// positional placeholder counts in. `name` is what a `{name}` placeholder
+/// calls it. `input` is the index, in the statement's `ins`, of the value
+/// it is given (`In`, `InOut`, `InLateOut`; for a `Const` the constant, for
+/// a `Sym` the `Func` operand), and `output` the index, in the statement's
+/// `outs`, of the place it writes (`Out`, `LateOut`, `InOut`, `InLateOut`).
+/// Its type is that operand's or that place's.
+AsmOperand :: struct(direction : AsmDirection, name : Option(String), place : AsmWhere, input : Option(u32), output : Option(u32));
+derive(AsmOperand, Clone);
+/// A piece of an `asm` template: literal text, with `{{`, `}}` and `%`
+/// already the characters they stand for, or the operand at `index` among
+/// the block's operands with the register modifier the program wrote
+/// (`{0:w}`), none when it wrote none. No reader parses braces.
+AsmPiece :: enum(Text(text : String), Operand(index : u32, modifier : Option(String)));
+derive(AsmPiece, Clone);
+/// What an `asm` changes besides its outputs: `Name` is `"memory"`, `"cc"`
+/// or a register, as `clobber(…)` lists it, and `Abi` every register a
+/// function of that calling convention may change (`clobber_abi("C")`),
+/// which registers those are being the target's.
+AsmClobber :: enum(Name(name : String), Abi(name : String));
+derive(AsmClobber, Clone);
+/// The options of an `asm` (`asm_options(…)`). `pure`: the block may be
+/// dropped or merged when its outputs are unused; without it the block is
+/// always emitted. `intel_syntax`: the template is in Intel syntax.
+/// `noreturn` is the statement's own `noreturn`. The other four are what
+/// the program states of the block and no reader has to act on.
+AsmOptions :: struct(pure : bool, intel_syntax : bool, noreturn : bool, nomem : bool, readonly : bool, nostack : bool, preserves_flags : bool);
+derive(AsmOptions, Copy, Clone, Eq(AsmOptions));
+/// All of one `asm` statement that is not its operands' values and its
+/// outputs' places: the row of `Body.asms` whose `template` is the
+/// statement's template constant, which no two statements share. With it a
+/// reader prints the block from the body alone, and the tree's `asm` node
+/// is not read again (LOWERED_IR §5.3).
+AsmBlock :: struct(template : ConstId, pieces : ArrayList(AsmPiece), operands : ArrayList(AsmOperand), clobbers : ArrayList(AsmClobber), options : AsmOptions);
+derive(AsmBlock, Clone);
+/// `global_asm(…)` written in the body at `at`: assembly of the whole file, of
+/// which one copy stands in the program however many bodies hold it.
+FileAsm :: struct(at : Token, text : String);
+derive(FileAsm, Clone);
+/// The pieces of the template `text` (the program's strings, joined with
+/// newlines) over operands named `names`, in written order. `{name}` and
+/// `{N}` are an operand, `{name:mod}` the same with a modifier, `{{` and
+/// `}}` a literal brace, a lone `}` itself, and every other character is
+/// literal. The error says which placeholder names no operand or is not
+/// closed; the evaluator has refused such a program already.
+asm_pieces :: (
+  fn(text : &String, names : &ArrayList(Option(String)), ensures(match(&r, .Ok(pieces) => (text.len() == usize(0) == (pieces.len() == usize(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(ArrayList(AsmPiece), String))
+)({
+  mut(pieces) := ArrayList(AsmPiece).new();
+  mut(run) := String.new();
+  n := text.len();
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    c := match(text.get_byte(i), .Some(b) => b, .None => u8(0));
+    next := match(text.get_byte(i + usize(1)), .Some(b) => b, .None => u8(0));
+    cond(
+      ((c == u8(123)) && (next == u8(123))) => {
+        run.push_byte(u8(123));
+        i = (i + usize(2));
+      },
+      (c == u8(123)) => {
+        mut(key) := String.new();
+        mut(modifier) := String.new();
+        (mut(seen_colon) : bool) = false;
+        (mut(closed) : bool) = false;
+        i = (i + usize(1));
+        while((i < n) && !closed, {
+          b := match(text.get_byte(i), .Some(x) => x, .None => u8(0));
+          cond(
+            (b == u8(125)) => {
+              closed = true;
+            },
+            seen_colon => modifier.push_byte(b),
+            (b == u8(58)) => {
+              seen_colon = true;
+            },
+            true => key.push_byte(b)
+          );
+          i = (i + usize(1));
+        });
+        if(!closed, {
+          return(.Err(`the placeholder {${key} is not closed`));
+        });
+        (mut(found) : Option(usize)) = match(key.parse(usize).ok(), .Some(at) => if(at < names.len(), Option(usize).Some(at), Option(usize).None), .None => Option(usize).None);
+        (mut(k) : usize) = usize(0);
+        while(found.is_none() && (k < names.len()), k = (k + usize(1)), {
+          if(match(&names(k), .Some(name) => (name.* == key), .None => false), {
+            found = Option(usize).Some(k);
+          });
+        });
+        match(
+          found,
+          .Some(at) => {
+            if(run.len() > usize(0), {
+              pieces.push(AsmPiece.Text(text : run.clone()));
+              run = String.new();
+            });
+            pieces.push(AsmPiece.Operand(index : u32(at), modifier : if(modifier.len() > usize(0), Option(String).Some(modifier), Option(String).None)));
+          },
+          .None => return(.Err(`the placeholder {${key}} names no operand`))
+        );
+      },
+      (c == u8(125)) => {
+        run.push_byte(u8(125));
+        i = (i + if(next == u8(125), usize(2), usize(1)));
+      },
+      true => {
+        run.push_byte(c);
+        i = (i + usize(1));
+      }
+    );
+  });
+  if(run.len() > usize(0), {
+    pieces.push(AsmPiece.Text(text : run));
+  });
+  .Ok(pieces)
+});
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+/// Why a `drop` stands where it stands: at its block's end, on an exit
+/// (`return`, `break`, `continue`), for the value an assignment replaced, at
+/// the end of a `match` arm, right after the statement that lent a
+/// temporary, or because the program wrote `drop(x)` or `consume(x)`.
+DropWhy :: enum(Scope, Exit, OldValue, ArmEnd, Statement, Consume);
+derive(DropWhy, Copy, Clone, Eq(DropWhy));
+/// What a `check` guards: a contract clause that runs, or an implicit guard.
+/// Its operand is a `bool`; false ends the process.
+CheckKind :: enum(Requires, Ensures, Invariant, Assert, Bounds, Overflow, DivZero, Shift, Narrow);
+derive(CheckKind, Copy, Clone, Eq(CheckKind));
+/// The value a `bounds` or a `shift` check tested and the limit it tested
+/// it against, two integers of one type: an index and the length, a shift
+/// count and the width.
+CheckShown :: struct(found : Operand, limit : Operand);
+derive(CheckShown, Copy, Clone, Eq(CheckShown));
+/// What a `check` does when its operand is false: it panics, and this is
+/// what the panic says. `clause` is the clause's or the guarded node's id.
+/// `message` is a string constant, the panic's message. `location` is the
+/// site the panic reports when that is not the check's own token: a
+/// `requires` is the caller's to keep, so its panic reports the call's site,
+/// which the function receives in a parameter (the operand is a read of
+/// it). `shown` is what a `bounds` or a `shift` check prints after its
+/// message, `<message>: <found> not in [0, <limit>)`; no other kind has it.
+/// `detail` is the `&str` a `requires` carries as its own message, which the
+/// panic prints after `message`: `<message>: <detail>`. The operands of
+/// `location`, `shown` and `detail` are read only on the failing path, and
+/// they count as reads of their places all the same (`stmt_accesses`).
+///
+/// `id` is the written clause a contract's check tests
+/// (`Signature.clauses`): what names the check in two processes, where
+/// `clause` is one process's node. A guard has none and is named by its kind
+/// and its token (`check_id`).
+///
+/// `from` is the first of the statements that are there for this check alone:
+/// they compute its operand, stand right before it, and nothing else reads what
+/// they compute (rule V13). `.None` says nothing of them.
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown), (id : Option(ClauseId)) ?= .None, (detail : Option(Operand)) ?= .None, (from : Option(StmtId)) ?= .None);
+derive(CheckFail, Copy, Clone, Eq(CheckFail));
+/// Where a body gives control back and is entered again.
+/// What a `Suspend` waits for. An `await` starts the future under `io`, which
+/// it reads before the future; a `yield` has none.
+SuspendKind :: enum(Await(io : Operand), Yield);
+derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
+/// One statement (LOWERED_IR §5.3). Evaluation order is statement order.
+///
+/// `Assign` stores an rvalue's value in a place; with no `dest` the rvalue is
+/// evaluated for its effect and its type is `unit` or `never`. `Read` is an
+/// access whose value no statement uses. `Drop` runs the place's drop glue
+/// and leaves it uninitialized; `uses_origins` says that the glue reaches a
+/// user `Drop`, which may read what the value's references point at.
+/// `StorageDead` ends a local's storage. `Check` ends the process when its
+/// operand is false, with the panic its `fail` describes (`CheckFail`).
+/// `Suspend` gives control back: an `await` polls the future `value` (a
+/// move) under its kind's `io` and stores its result in `dest` (none for
+/// `unit`); a `yield` hands
+/// out the item `value`, and in a `coro` `dest` is the hidden local that
+/// takes the resume argument (none in a `gen`). The `io` and then the value
+/// are read before the suspension and `dest` is stored after it; what is live across the
+/// suspension is what is live between the two. `state` is the state number,
+/// present once the frames pass has run; an `await` without one then waits for
+/// a future that runs to its end when it starts. `Branch` goes to `targets(0)` when
+/// its `bool` operand is true and to `targets(1)` when it is false; an
+/// n-way `branch` goes to `targets(i)` when its operand is `i`, and that
+/// operand is a copy of a temporary whose one assignment is the
+/// `discriminant` of an enum place with exactly `targets.count` variants. `Asm` is an inline-assembly statement: its
+/// template is a constant's text, `ins` are read in order, each place of
+/// `outs` is then written whole, and one that does not return ends its path.
+/// What else the block is (its operands' directions and registers, the
+/// template in pieces, the clobbers, the options) is the row of `Body.asms`
+/// that names the template (`AsmBlock`, `asm_of`).
+/// `Diverge` ends the process and runs no drop: it follows a `panic` (a
+/// call of `RuntimeFn.Panic` with the message and the location) and any
+/// other call of type `never`, and it stands where no run comes, past the
+/// tests of the last arm of an exhaustive `match`.
+Stmt :: enum(
+  Assign(dest : Option(PlaceId), rv : Rvalue),
+  Read(place : PlaceId),
+  Drop(place : PlaceId, why : DropWhy, uses_origins : bool),
+  StorageDead(local : LocalId),
+  /// What it reports is in a cell of its own: it would be the largest payload of a
+  /// statement, and few statements are a check.
+  Check(kind : CheckKind, operand : Operand, fail : Box(CheckFail)),
+  Suspend(kind : SuspendKind, state : Option(u32), value : Option(Operand), dest : Option(PlaceId)),
+  Asm(template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool),
+  Branch(operand : Operand, targets : TargetList),
+  Jump(target : StmtId),
+  Return,
+  Diverge
+);
+derive(Stmt, Clone);
+/// Why a statement that no source node asked for exists (LOWERED_IR §5.5).
+/// The dump prints it in brackets: `[drop-scope]`, `[drop-exit]`,
+/// `[drop-arm]`, `[drop-stmt]`, `[old-value]`, `[try]`, `[contract]`,
+/// `[clone-expansion]`, `[step-pin]`, `[guard-rebind]`, `[frame]`.
+Reason :: enum(DropScope, DropExit, DropArm, DropStmt, OldValue, Try, Contract, CloneExpansion, StepPin, GuardRebind, Frame);
+derive(Reason, Copy, Clone, Eq(Reason));
+/// Where a statement came from. `node` is the node it lowers and `token`
+/// that node's token; for a recorded lowering `written` is the node as the
+/// program wrote it and `node` the node it became. A statement no node asked
+/// for has no `node` and names its `reason`; its token is where the reason
+/// arose (the block's end, the exit, the assignment).
+Provenance :: struct(node : Option(ExprId), written : Option(ExprId), token : Token, reason : Option(Reason));
+derive(Provenance, Clone);
+// ---------------------------------------------------------------------------
+// Regions
+// ---------------------------------------------------------------------------
+/// A region's kind (LOWERED_IR §5.4). `Block` is a `{ … }`, a one-expression
+/// block, or a whole `cond`, `match`, `&&` or `||`. `Arm` is what a `branch`
+/// enters: a `cond` or `match` arm, the right operand of `&&` or `||`, a
+/// loop's body. `Loop` is a whole `while`: its condition, its body arm and
+/// its step, with the back edge to its first statement.
+RegionKind :: enum(Body, Block, Arm, Loop);
+derive(RegionKind, Copy, Clone, Eq(RegionKind));
+/// A range of consecutive statements, `first` up to but not including
+/// `end`. An empty region has `first == end`.
+Region :: struct(kind : RegionKind, first : StmtId, end : StmtId, parent : Option(RegionId));
+derive(Region, Copy, Clone, Eq(Region));
+// ---------------------------------------------------------------------------
+// The signature
+// ---------------------------------------------------------------------------
+/// What a named origin of a body is (LOAN_FACTS_PASS §3): a declared
+/// `generic(p : Origin)`, a parameter's elided position, a result position,
+/// a capture's position, a closure parameter's per-call origin, a
+/// coroutine's per-resume origin, or `static`. `Item` is a position of what
+/// the body's `yield`s hand out: one origin for the item type of the body,
+/// which every `yield`'s item has. Like a result it is the caller's for as
+/// long as it likes (LOAN_FACTS_PASS §5.4); a `coro`'s final value is a
+/// `Result`.
+OriginKind :: enum(Declared, Param, Result, Item, Capture, PerCall, PerResume, Static);
+derive(OriginKind, Copy, Clone, Eq(OriginKind));
+/// A named origin of a body. The dump prints it `'name`.
+NamedOrigin :: struct(name : String, kind : OriginKind);
+derive(NamedOrigin, Clone);
+/// What the signature grants between two named origins: `sub ⊆ sup`.
+/// `by_literal`: nothing makes the row true but the literal the body belongs
+/// to, by a flow between two of its captures, and it makes it only for the
+/// pairs the body asks for (LOAN_FACTS_PASS §5.6). A row that is also granted
+/// some other way is not one.
+Known :: struct(sub : OriginId, sup : OriginId, (by_literal : bool) ?= false);
+derive(Known, Copy, Clone, Eq(Known));
+/// What an origin position of a local's type is, when it is not an ordinary
+/// variable of the loans pass: a named origin of the signature (a
+/// parameter's elided or spelled position, a result position, a capture's),
+/// or a bound, the places whose loans alone may flow in (a local's spelled
+/// origin `(ra : &(i32, x))`, a container's declared union).
+PositionOrigin :: enum(Named(origin : OriginId), Bound(places : PlaceList));
+derive(PositionOrigin, Copy, Clone, Eq(PositionOrigin));
+/// One origin position of one local: `position` is its index in the order
+/// of `positions(T)` (`src/evaluator/loans/relate.yo`) over the local's
+/// type. The builder writes a row for each position the evaluator resolved
+/// to a named origin or a bound, so that no reader redoes elision or
+/// resolves an origin's name; a position with no row is an ordinary
+/// variable.
+PositionRow :: struct(local : LocalId, position : u32, what : PositionOrigin);
+derive(PositionRow, Copy, Clone, Eq(PositionRow));
+/// The kind of a written clause. `Decreases` is never run, so no `check`
+/// has it. `Refinement` and `Lemma` are the two facts a body uses that no
+/// clause of its own states: the promise of a refined parameter
+/// (`d : &refine(i32, non_zero)`; the caller's duty, the body's premise),
+/// and the fact of a lemma the body cites with `ghost(lem(…))`. Neither
+/// runs. With a `requires` that cannot run they are everything a body
+/// assumes without checking it, as rows: a reader may call a body refuted
+/// only when it has used each of them.
+ClauseKind :: enum(Requires, Ensures, Invariant, Decreases, Refinement, Lemma);
+derive(ClauseKind, Copy, Clone, Eq(ClauseKind));
+/// One clause as the program wrote it (PROOF_KERNEL §11.4, Y4 and Y5): a
+/// clause of the function's signature, or of one loop when `region` names
+/// that loop's region. `index` is its place among the clauses its owner
+/// wrote, every kind counted, from 0 in written order; with the kind and
+/// the owner it names the clause in any process (`clause_name`). `at` is
+/// the clause's token and `node` its node, one process's id, which the dump
+/// and the content hash leave out. `runs`: the clause is checked at run
+/// time, so it has `check` statements (`clause_checks`) unless no path
+/// reaches one; a clause that cannot run (a quantifier, `==>`, a `logic`
+/// call, a `decreases`) has none and is read from the source. `about` is
+/// the parameter a `Refinement` is the promise of, and `.None` for every
+/// other kind; a `Refinement` and a `Lemma` are the function's (no
+/// `region`), a refinement's `node` and `at` are its parameter's
+/// declaration and a lemma's the citation.
+Clause :: struct(kind : ClauseKind, index : u32, node : ExprId, at : Token, runs : bool, region : Option(RegionId), (about : Option(LocalId)) ?= .None);
+derive(Clause, Clone);
+/// A `loop` region's loop (PROOF_KERNEL §11.4, Y5): its node, one process's
+/// id, and its token. Its clauses are the rows of `Signature.clauses` whose
+/// `region` it is (`loop_clauses`).
+LoopRow :: struct(region : RegionId, node : ExprId, at : Token);
+derive(LoopRow, Clone);
+/// A body's signature: the parameter locals in order, the result local, the
+/// capture record's local when the body is a literal's, the named origins
+/// and what is known between them.
+///
+/// `captures_owned`: the body owns its capture record. A literal's body is
+/// lent the record of the closure it is called on, so it neither ends the
+/// record nor is asked to (rule V8), and the closure's owner drops it. Only
+/// a body that is called once and takes the record with it owns it: an
+/// `FnOnce` literal's. It ends what it captured, like a parameter.
+///
+/// `clauses`: the written clauses of the function and of its loops, the
+/// function's first. `assumed`: the function is `assumed()`, so its clauses
+/// are trusted where it is called and nothing proves them of its body.
+/// `clauses_recorded`: the builder wrote a row for every clause of the
+/// function and its loops, for every refined parameter and for every lemma
+/// the body cites. Only then does a table with no row that cannot run say
+/// that the body assumes nothing; while it is false the table may be
+/// missing rows and says nothing by what it lacks.
+Signature :: struct(
+  params : ArrayList(LocalId),
+  result : LocalId,
+  captures : Option(LocalId),
+  captures_owned : bool,
+  origins : ArrayList(NamedOrigin),
+  known : ArrayList(Known),
+  clauses : ArrayList(Clause),
+  assumed : bool,
+  (clauses_recorded : bool) ?= false
+);
+derive(Signature, Clone);
+/// What the checker rejected in this body under the knob: the diagnostic
+/// code and where. A body with one is never emitted.
+Rejection :: struct(code : String, token : Token);
+derive(Rejection, Clone);
+// ---------------------------------------------------------------------------
+// The body
+// ---------------------------------------------------------------------------
+/// What a frame holds in one state: the places that hold a value with drop
+/// glue, in the order in which they are dropped when the body is abandoned
+/// there. `stmt` is the `suspend` of the state, `.None` for state 0, before
+/// the first statement.
+FrameState :: struct(stmt : Option(StmtId), holds : ArrayList(PlaceId));
+derive(FrameState, Clone);
+/// Where a body that suspends keeps what outlives a suspension
+/// (`frames.yo`). `locals` are its fields, in field order; the capture record
+/// is in the frame too and not in the list, and so is the parameter of an
+/// `async` body. `states(k)` is the state with the
+/// number `k` (`Stmt.Suspend`). A body that has returned holds nothing.
+/// `param_ends` says that nothing reads the parameter of an `async` body once
+/// the body has suspended. `kept` are fields of the capture record that a step
+/// may read once and keep: scalars that no statement assigns or lends, read in
+/// a loop that suspends. The frame has them too.
+Frame :: struct(locals : ArrayList(LocalId), states : ArrayList(FrameState), param_ends : bool, kept : ArrayList(PlaceId));
+derive(Frame, Clone);
+/// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
+/// `closed`: no local's type names an open type variable. `complete`: no
+/// `opaque` rvalue is left. `future_instances` holds the ids of the type
+/// variables that are the future of an `io.async` instance themselves: such
+/// a variable is a closed type though no resolution stands behind it, and
+/// only the evaluator's await graph knows which they are, so the builder
+/// names them (`BodyBuilder.name_future_instance`).
+///
+/// `headers` is the table `HeaderList` ranges over. `c_objects` has one row
+/// for each C object the body names (`CObject`). `externs_named`: the
+/// builder gave every extern callee its `linkage` and every C object its
+/// row (`BodyBuilder.name_externs`). While it is false a `Yo` linkage and a
+/// `global` local with no row say nothing: the callee may be an extern and
+/// the local a C object all the same.
+///
+/// `slot_literals` names the locals that hold the record of a closure
+/// literal whose body is judged by the slot the literal is given to, as the
+/// callee's definition writes that slot (LOAN_FACTS_PASS §4.6): the literal
+/// stands where a parameter of the callee wants a function value, so what
+/// its result may hold is what the slot says and no more. A record that is
+/// not named here is judged as now, by the literal's own body. Only the
+/// loans pass reads the table; to every other reader such a local is the
+/// record it holds.
+///
+/// `data` holds the values that are known before the program runs and that
+/// a reader must write out: what a static holds (`Static.value`), and a
+/// constant that is no scalar (`Const.value`). `data_items` is the table
+/// `DataList` ranges over. `consts_valued`: every constant of kind `Value`
+/// that is an aggregate or a string has its row, the template of an asm
+/// statement apart (`BodyBuilder.value_consts`). While it is false a constant with no row
+/// says nothing.
+Body :: struct(
+  key : BodyKey,
+  name : String,
+  kind : BodyKind,
+  phase : Phase,
+  closed : bool,
+  complete : bool,
+  signature : Signature,
+  locals : ArrayList(Local),
+  places : ArrayList(Place),
+  steps : ArrayList(Step),
+  stmts : ArrayList(Stmt),
+  provenance : ArrayList(Provenance),
+  regions : ArrayList(Region),
+  operands : ArrayList(Operand),
+  targets : ArrayList(StmtId),
+  place_lists : ArrayList(PlaceId),
+  positions : ArrayList(PositionRow),
+  consts : ArrayList(Const),
+  fns : ArrayList(FnRef),
+  type_args : ArrayList(TypeArg),
+  statics : ArrayList(Static),
+  members : ArrayList(DynMember),
+  rejections : ArrayList(Rejection),
+  future_instances : ArrayList(String),
+  loops : ArrayList(LoopRow),
+  headers : ArrayList(String),
+  c_objects : ArrayList(CObject),
+  asms : ArrayList(AsmBlock),
+  file_asms : ArrayList(FileAsm),
+  slot_literals : ArrayList(LocalId),
+  data : ArrayList(Data),
+  data_items : ArrayList(DataId),
+  (externs_named : bool) ?= false,
+  (consts_valued : bool) ?= false,
+  /// The frame, once the frames pass has laid it out.
+  (frame : Option(Frame)) ?= .None,
+  /// The position of each statement, in a body that is kept for a printer
+  /// alone (`for_printing`): it has no `provenance`.
+  tokens : ArrayList(Token)
+);
+/// Whether local `l` holds the record of a literal that is judged by the
+/// slot it is given to (`Body.slot_literals`).
+judged_by_slot :: (fn(body : &Body, l : LocalId, ensures(!judged || (body.slot_literals.len() > usize(0)))) -> (judged : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.slot_literals.len(), i = (i + usize(1)), {
+    if(body.slot_literals.index(i).* == l, {
+      return(true);
+    });
+  });
+  false
+});
+derive(Body, Clone);
+/// Where statement `s` came from in the program's text.
+stmt_token :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!body.tokens.is_empty() || Rc.ptr_eq(&token, &body.provenance.index(usize(s)).token))) -> (token : Token))(
+  if(body.tokens.is_empty(), Rc.clone(body.provenance.index(usize(s)).token), Rc.clone(body.tokens.index(usize(s))))
+);
+/// Leave `body` with what a printer reads. Of the provenance that is the
+/// positions; the clauses, the origins and what is known between them, the
+/// loops, the type arguments and the texts of the statics are for the readers
+/// that judge or show a body. Codegen holds the bodies of the whole program at
+/// once.
+for_printing :: (fn(body : &mut Body, ensures((body.provenance.len() == usize(0)) && (body.tokens.len() == old(body.provenance.len())))) -> unit)({
+  mut(tokens) := ArrayList(Token).with_capacity(body.provenance.len());
+  for(&body.provenance, p => tokens.push(Rc.clone(p.token)));
+  body.tokens = tokens;
+  body.provenance = ArrayList(Provenance).new();
+  body.signature.origins = ArrayList(NamedOrigin).new();
+  body.signature.known = ArrayList(Known).new();
+  body.signature.clauses = ArrayList(Clause).new();
+  body.signature.clauses_recorded = false;
+  body.positions = ArrayList(PositionRow).new();
+  body.loops = ArrayList(LoopRow).new();
+  body.slot_literals = ArrayList(LocalId).new();
+  body.type_args = ArrayList(TypeArg).new();
+  for(body.fns.indices(), i => {
+    row := body.fns.index_mut(i);
+    row.first_type_arg = u32(0);
+    row.type_arg_count = u32(0);
+    row.result_holds = .None;
+    row.of_trait = .None;
+    row.def_sig = Rc.clone(row.sig);
+  });
+  for(body.statics.indices(), i => {
+    body.statics.index_mut(i).text = String.new();
+  });
+});
+/// The row of `Body.asms` of the `asm` statement whose template constant is
+/// `template`: its index, `.None` when the body has none for it.
+asm_of :: (fn(body : &Body, template : ConstId, ensures(match(found, .Some(at) => (at < body.asms.len()), .None => true))) -> (found : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.asms.len(), i = (i + usize(1)), {
+    if(body.asms.index(i).template == template, {
+      return(.Some(i));
+    });
+  });
+  .None
+});
+/// What the C object that local `l` stands for is, `.None` when `l` is no C
+/// object of the body (or the body has not named its externs yet).
+c_object_of :: (
+  fn(body : &Body, l : LocalId, ensures(linkage.is_none() || (body.c_objects.len() > usize(0)))) -> (linkage : Option(Linkage))
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < body.c_objects.len(), i = (i + usize(1)), {
+    if(body.c_objects.index(i).local == l, {
+      return(.Some(body.c_objects.index(i).linkage.clone()));
+    });
+  });
+  .None
+});
+/// What a local is to its body, whatever its kind has become: `Frame` keeps
+/// no trace of what the local was, and the signature does.
+LocalRole :: enum(Param, Result, Captures, Global, Owned);
+derive(LocalRole, Copy, Clone, Eq(LocalRole));
+/// The role of local `l`: a parameter, the result or the capture record when
+/// the signature lists it so, a global by its kind, and otherwise a local
+/// whose storage the body owns (`Named`, `Temp`, `Hidden`, `Old`, or any of
+/// them after the frames pass). A parameter, the capture record and a global
+/// are initialized on entry. Only an `Owned` local has a `storage_dead`.
+local_role :: (
+  fn(
+    body : &Body,
+    l : LocalId,
+    requires(usize(l) < body.locals.len()),
+    ensures(role == LocalRole.Result == (body.signature.result == l))
+  ) -> (role : LocalRole)
+)({
+  if(body.signature.result == l, {
+    return(LocalRole.Result);
+  });
+  if(match(body.signature.captures, .Some(c) => (c == l), .None => false), {
+    return(LocalRole.Captures);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < body.signature.params.len(), i = (i + usize(1)), {
+    if(body.signature.params(i) == l, {
+      return(LocalRole.Param);
+    });
+  });
+  match(
+    body.locals(usize(l)).kind,
+    .Global => LocalRole.Global,
+    .GlobalMut => LocalRole.Global,
+    .Param => LocalRole.Owned,
+    .Named => LocalRole.Owned,
+    .Temp => LocalRole.Owned,
+    .Hidden => LocalRole.Owned,
+    .Old => LocalRole.Owned,
+    .Captures => LocalRole.Owned,
+    .Result => LocalRole.Owned,
+    .Frame => LocalRole.Owned
+  )
+});
+/// The innermost region that holds statement `s`, by a walk of the region
+/// table: the last region in the table whose range holds `s` (a child is
+/// always after its parent). Region 0 when none does.
+region_of_stmt :: (
+  fn(body : &Body, s : StmtId, ensures((body.regions.len() == usize(0)) || (usize(r) < body.regions.len()))) -> (r : RegionId)
+)({
+  (mut(found) : RegionId) = u32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < body.regions.len(), i = (i + usize(1)), {
+    reg := body.regions(i);
+    if((reg.first <= s) && (s < reg.end), {
+      found = u32(i);
+    });
+  });
+  found
+});
+/// The operands a statement's `call` rvalue evaluates, in evaluation order:
+/// the callee's own operand first (an indirect target, a `Dyn` or closure
+/// receiver), then the call's operand list.
+call_operands :: (
+  fn(body : &Body, callee : &Callee, args : OperandList, out : &mut ArrayList(Operand), ensures(out.len() >= (old(out.len()) + usize(args.count)))) -> unit
+)({
+  match(
+    callee,
+    .Direct(_) => (),
+    .Indirect(target, _) => out.push(target.*),
+    .Dyn(_, recv) => out.push(recv.*),
+    .Closure(_, recv, _, _) => out.push(recv.*),
+    .Runtime(..) => ()
+  );
+  (mut(i) : u32) = u32(0);
+  while(i < args.count, i = (i + u32(1)), {
+    out.push(body.operands(usize(args.first + i)));
+  });
+});
+/// The operands an rvalue evaluates, in evaluation order. A `ref`, an
+/// `addr_of`, a `discriminant` and a `len` read a place and no operand.
+rvalue_operands :: (fn(body : &Body, rv : &Rvalue, out : &mut ArrayList(Operand), ensures(out.len() >= old(out.len()))) -> unit)({
+  match(
+    rv,
+    .Use(operand) => out.push(operand.*),
+    .Ref(..) => (),
+    .AddrOf(_) => (),
+    .Aggregate(_, _, operands) => _push_operand_list(body, operands.*, out),
+    .Call(callee, args) => call_operands(body, callee, args.*, out),
+    .Discriminant(_) => (),
+    .Len(_) => (),
+    .Prim(_, _, operands) => _push_operand_list(body, operands.*, out),
+    .Cast(_, operand, _) => out.push(operand.*),
+    .Opaque(_, _, operands) => _push_operand_list(body, operands.*, out)
+  );
+});
+_push_operand_list :: (
+  fn(body : &Body, list : OperandList, out : &mut ArrayList(Operand), ensures(out.len() == (old(out.len()) + usize(list.count)))) -> unit
+)({
+  (mut(i) : u32) = u32(0);
+  while(i < list.count, i = (i + u32(1)), {
+    out.push(body.operands(usize(list.first + i)));
+  });
+});
+/// How a statement touches a place. `Index` is the read of the local an
+/// `index` step names, made each time a place with that step is reached.
+AccessKind :: enum(Copy, Move, Read, Index, Ref(is_mut : bool), AddrOf, Assign, Drop(uses_origins : bool), StorageDead);
+derive(AccessKind, Copy, Clone, Eq(AccessKind));
+/// One access of a statement.
+Access :: struct(place : PlaceId, kind : AccessKind);
+derive(Access, Copy, Clone, Eq(Access));
+/// Push the read of each local an `index` step of `place` names.
+_push_index_reads :: (fn(body : &Body, place : PlaceId, out : &mut ArrayList(Access), ensures(out.len() >= old(out.len()))) -> unit)({
+  pl := body.places(usize(place));
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    match(
+      body.steps(usize(pl.first_step + i)),
+      .Field(_) => (),
+      .Payload(..) => (),
+      .Index(at) => out.push(Access(place : body.locals(usize(at)).place, kind : AccessKind.Index)),
+      .DerefRef(_) => (),
+      .DerefOwn(_) => (),
+      .DerefRaw => ()
+    );
+  });
+});
+_push_place_access :: (
+  fn(body : &Body, place : PlaceId, kind : AccessKind, out : &mut ArrayList(Access), ensures(out.len() > old(out.len()))) -> unit
+)({
+  _push_index_reads(body, place, out);
+  out.push(Access(place : place, kind : kind));
+});
+_push_operand_access :: (fn(body : &Body, operand : Operand, out : &mut ArrayList(Access), ensures(out.len() >= old(out.len()))) -> unit)({
+  match(
+    operand,
+    .Copy(place) => _push_place_access(body, place, AccessKind.Copy, out),
+    .Move(place) => _push_place_access(body, place, AccessKind.Move, out),
+    .Const(_) => (),
+    .Func(_) => (),
+    .Static(_) => ()
+  );
+});
+/// Every access statement `s` makes, in the order it makes them: the
+/// operands in evaluation order, then the place an rvalue reads, then the
+/// store. Each place is preceded by the reads of the locals its `index`
+/// steps name. A `branch` and a `check` access their operand; a `suspend`
+/// reads its value before the suspension and stores its `dest` after it.
+/// One function says what a statement touches, so that the validator, liveness and the
+/// loans pass cannot disagree about it. Needs a body rule V1 accepts.
+stmt_accesses :: (
+  fn(body : &Body, s : StmtId, out : &mut ArrayList(Access), requires(usize(s) < body.stmts.len()), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => {
+      operands := ArrayList(Operand).new();
+      rvalue_operands(body, rv, &mut operands);
+      (mut(i) : usize) = usize(0);
+      while(i < operands.len(), i = (i + usize(1)), {
+        _push_operand_access(body, operands(i), out);
+      });
+      match(
+        rv,
+        .Use(_) => (),
+        .Ref(is_mut, place, _) => _push_place_access(body, place.*, AccessKind.Ref(is_mut.*), out),
+        .AddrOf(place) => _push_place_access(body, place.*, AccessKind.AddrOf, out),
+        .Aggregate(..) => (),
+        .Call(..) => (),
+        .Discriminant(place) => _push_place_access(body, place.*, AccessKind.Read, out),
+        .Len(place) => _push_place_access(body, place.*, AccessKind.Read, out),
+        .Prim(..) => (),
+        .Cast(..) => (),
+        .Opaque(..) => ()
+      );
+      match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
+    },
+    .Read(place) => _push_place_access(body, place.*, AccessKind.Read, out),
+    .Drop(place, _, uses_origins) => _push_place_access(body, place.*, AccessKind.Drop(uses_origins.*), out),
+    .StorageDead(local) => out.push(Access(place : body.locals(usize(local.*)).place, kind : AccessKind.StorageDead)),
+    .Check(_, operand, fail) => {
+      _push_operand_access(body, operand.*, out);
+      match(fail.*.*.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+      match(fail.*.*.detail, .Some(said) => _push_operand_access(body, said, out), .None => ());
+      match(
+        fail.*.*.shown,
+        .Some(shown) => {
+          _push_operand_access(body, shown.found, out);
+          _push_operand_access(body, shown.limit, out);
+        },
+        .None => ()
+      );
+    },
+    .Suspend(kind, _, value, dest) => {
+      match(kind.*, .Await(io) => _push_operand_access(body, io, out), .Yield => ());
+      match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
+      match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
+    },
+    .Asm(_, ins, outs, _) => {
+      (mut(i) : u32) = u32(0);
+      while(i < ins.count, i = (i + u32(1)), {
+        _push_operand_access(body, body.operands(usize(ins.first + i)), out);
+      });
+      i = u32(0);
+      while(i < outs.count, i = (i + u32(1)), {
+        _push_place_access(body, body.place_lists(usize(outs.first + i)), AccessKind.Assign, out);
+      });
+    },
+    .Branch(operand, _) => _push_operand_access(body, operand.*, out),
+    .Jump(_) => (),
+    .Return => (),
+    .Diverge => ()
+  );
+});
+// ---------------------------------------------------------------------------
+// Provenance
+// ---------------------------------------------------------------------------
+/// The provenance of a statement that lowers node `node`.
+prov :: (fn(node : ExprId, token : &Token, ensures(p.reason.is_none() && p.written.is_none())) -> (p : Provenance))(
+  Provenance(node : .Some(node), written : .None, token : Rc.clone(token), reason : .None)
+);
+/// The provenance of a statement no node asked for: its reason, and the
+/// token where the reason arose.
+prov_synth :: (fn(token : &Token, reason : Reason, ensures(p.node.is_none() && p.reason.is_some())) -> (p : Provenance))(
+  Provenance(node : .None, written : .None, token : Rc.clone(token), reason : .Some(reason))
+);
+// ---------------------------------------------------------------------------
+// The clauses
+// ---------------------------------------------------------------------------
+/// The clauses `owner` wrote, in written order: the function's signature
+/// (`.None`) or the loop whose region it is.
+owner_clauses :: (fn(body : &Body, owner : Option(RegionId), ensures(ids.len() <= body.signature.clauses.len())) -> (ids : ArrayList(ClauseId)))({
+  mut(ids) := ArrayList(ClauseId).new();
+  (mut(i) : usize) = usize(0);
+  while(i < body.signature.clauses.len(), i = (i + usize(1)), {
+    same := match(
+      body.signature.clauses.index(i).region,
+      .Some(r) => match(owner, .Some(o) => (r == o), .None => false),
+      .None => owner.is_none()
+    );
+    if(same, {
+      ids.push(u32(i));
+    });
+  });
+  ids
+});
+/// The row of `Body.loops` that names the loop of `region`, when one does.
+loop_row :: (fn(body : &Body, region : RegionId, ensures(match(row, .Some(i) => (i < body.loops.len()), .None => true))) -> (row : Option(usize)))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.loops.len(), i = (i + usize(1)), {
+    if(body.loops.index(i).region == region, {
+      return(.Some(i));
+    });
+  });
+  .None
+});
+/// The `check` statements that test the clause `clause`, in statement order
+/// (PROOF_KERNEL §11.4, Y4). None for a clause that does not run, and none
+/// where no path of the body reaches its check.
+clause_checks :: (fn(body : &Body, clause : ClauseId, ensures(stmts.len() <= body.stmts.len())) -> (stmts : ArrayList(StmtId)))({
+  mut(stmts) := ArrayList(StmtId).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    tested := match(
+      &body.stmts(s),
+      .Assign(..) => Option(ClauseId).None,
+      .Read(_) => Option(ClauseId).None,
+      .Drop(..) => Option(ClauseId).None,
+      .StorageDead(_) => Option(ClauseId).None,
+      .Check(_, _, fail) => fail.*.*.id,
+      .Suspend(..) => Option(ClauseId).None,
+      .Asm(..) => Option(ClauseId).None,
+      .Branch(..) => Option(ClauseId).None,
+      .Jump(_) => Option(ClauseId).None,
+      .Return => Option(ClauseId).None,
+      .Diverge => Option(ClauseId).None
+    );
+    if(match(tested, .Some(id) => (id == clause), .None => false), {
+      stmts.push(u32(s));
+    });
+  });
+  stmts
+});
+// ---------------------------------------------------------------------------
+// The constructors
+// ---------------------------------------------------------------------------
+/// Builds one body, for a walk that emits in order and for a test that
+/// writes a body by hand.
+///
+/// - `BodyBuilder.new` starts a body with its `body` region open and its
+///   result local `_0`.
+/// - `add_local` adds a local owned by the innermost open region (a
+///   parameter, the capture record and a global by the body).
+/// - `place_of`, `place` and `project` intern a place: the same local and
+///   path give the same id.
+/// - `operand_list` and `targets` add a list.
+/// - `open_region` and `close_region` nest regions by construction.
+/// - `new_label` names a jump target that is not emitted yet and `bind`
+///   gives it the next statement pushed; `push` and its wrappers emit a
+///   statement with its provenance and return its id.
+/// - `finish` closes the regions still open, replaces every label by its
+///   statement, computes `closed` and `complete`, and returns the body in
+///   phase `Built`.
+///
+/// A body it returns can break rule V1 in one way only: a label that was
+/// never bound, or bound after the last statement, is a target no statement
+/// has.
+BodyBuilder :: struct(
+  body : Body,
+  /// The open regions, outermost first.
+  open : ArrayList(RegionId),
+  /// A place's key (`_place_key`) to its id.
+  interned : HashMap(String, PlaceId),
+  /// Each label's statement, `NO_STMT` until bound.
+  labels : ArrayList(StmtId)
+);
+/// The interning key of a place: its local and each step, in text.
+_place_key :: (fn(local : LocalId, steps : &ArrayList(Step), ensures(key.len() > usize(0))) -> (key : String))({
+  mut(key) := `${local}`;
+  (mut(i) : usize) = usize(0);
+  while(i < steps.len(), i = (i + usize(1)), {
+    match(
+      steps(i),
+      .Field(f) => key.push_str(`.f${f}`.as_str()),
+      .Payload(v, f) => key.push_str(`.v${v}.${f}`.as_str()),
+      .Index(at) => key.push_str(`[${at}]`.as_str()),
+      .DerefRef(is_mut) => key.push_str(if(is_mut, ".*mut", ".*")),
+      .DerefOwn(handle) => key.push_str(match(handle, .Box => ".*box", .Rc => ".*rc", .Arc => ".*arc")),
+      .DerefRaw => key.push_str(".*raw")
+    );
+  });
+  key
+});
+/// A body with no table filled.
+empty_body :: (fn(key : BodyKey, name : String, kind : BodyKind, ensures(body.stmts.is_empty() && body.locals.is_empty())) -> (body : Body))(
+  Body(
+    key : key,
+    name : name,
+    kind : kind,
+    phase : Phase.Built,
+    closed : false,
+    complete : false,
+    signature : Signature(
+      params : ArrayList(LocalId).new(),
+      result : u32(0),
+      captures : .None,
+      captures_owned : false,
+      origins : ArrayList(NamedOrigin).new(),
+      known : ArrayList(Known).new(),
+      clauses : ArrayList(Clause).new(),
+      assumed : false
+    ),
+    locals : ArrayList(Local).new(),
+    places : ArrayList(Place).new(),
+    steps : ArrayList(Step).new(),
+    stmts : ArrayList(Stmt).new(),
+    provenance : ArrayList(Provenance).new(),
+    regions : ArrayList(Region).new(),
+    operands : ArrayList(Operand).new(),
+    targets : ArrayList(StmtId).new(),
+    place_lists : ArrayList(PlaceId).new(),
+    positions : ArrayList(PositionRow).new(),
+    consts : ArrayList(Const).new(),
+    fns : ArrayList(FnRef).new(),
+    type_args : ArrayList(TypeArg).new(),
+    statics : ArrayList(Static).new(),
+    members : ArrayList(DynMember).new(),
+    rejections : ArrayList(Rejection).new(),
+    future_instances : ArrayList(String).new(),
+    tokens : ArrayList(Token).new(),
+    loops : ArrayList(LoopRow).new(),
+    headers : ArrayList(String).new(),
+    c_objects : ArrayList(CObject).new(),
+    asms : ArrayList(AsmBlock).new(),
+    file_asms : ArrayList(FileAsm).new(),
+    slot_literals : ArrayList(LocalId).new(),
+    data : ArrayList(Data).new(),
+    data_items : ArrayList(DataId).new()
+  )
+);
+impl(
+  BodyBuilder,
+  /// Start the body `name` with key `key`: region `r0` (the body) is open
+  /// and local `_0` is the result, of type `result_ty`, declared at
+  /// `result_decl`.
+  new : (
+    fn(
+      key : BodyKey,
+      name : String,
+      kind : BodyKind,
+      result_ty : &TypeValue,
+      result_decl : &Token,
+      ensures((b.body.locals.len() == usize(1)) && (b.body.regions.len() == usize(1)) && (b.open.len() == usize(1)) && (b.body.signature.result == u32(0)))
+    ) -> (b : Self)
+  )({
+    mut(b) := Self(
+      body : empty_body(key, name, kind),
+      open : ArrayList(RegionId).new(),
+      interned : HashMap(String, PlaceId).new(),
+      labels : ArrayList(StmtId).new()
+    );
+    b.body.regions.push(Region(kind : RegionKind.Body, first : u32(0), end : u32(0), parent : .None));
+    b.open.push(u32(0));
+    b._new_local(LocalKind.Result, result_ty, .None, result_decl, u32(0));
+    b
+  }),
+  /// Add a local with its whole place interned.
+  _new_local : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      name : Option(String),
+      decl : &Token,
+      storage : RegionId,
+      ensures((usize(l) == old(self.body.locals.len())) && (self.body.locals.len() == (usize(l) + usize(1))))
+    ) -> (l : LocalId)
+  )({
+    l := u32(self.body.locals.len());
+    whole := u32(self.body.places.len());
+    self.body.places.push(Place(local : l, first_step : u32(self.body.steps.len()), step_count : u32(0)));
+    self.interned.insert(_place_key(l, &ArrayList(Step).new()), whole);
+    self.body.locals.push(Local(kind : kind, ty : Rc.clone(ty), name : name, decl : Rc.clone(decl), storage : storage, place : whole));
+    l
+  }),
+  /// Add a local of kind `kind`. A `Param` is appended to the signature's
+  /// parameters and a `Captures` local becomes the signature's capture
+  /// record; those two and a global are owned by the body, every other local
+  /// by the innermost open region. The result local exists already (`_0`),
+  /// and `Frame` is a kind only the frames pass gives.
+  add_local : (
+    fn(
+      self : &mut Self,
+      kind : LocalKind,
+      ty : &TypeValue,
+      name : Option(String),
+      decl : &Token,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.open.len() > usize(0))),
+      ensures((usize(l) == old(self.body.locals.len())) && (self.body.locals.len() == (usize(l) + usize(1))))
+    ) -> (l : LocalId)
+  )({
+    innermost := self.open(self.open.len() - usize(1));
+    storage := match(
+      kind,
+      .Param => u32(0),
+      .Captures => u32(0),
+      .Global => u32(0),
+      .GlobalMut => u32(0),
+      .Named => innermost,
+      .Temp => innermost,
+      .Hidden => innermost,
+      .Old => innermost,
+      .Result => u32(0),
+      .Frame => u32(0)
+    );
+    l := self._new_local(kind, ty, name, decl, storage);
+    match(
+      kind,
+      .Param => self.body.signature.params.push(l),
+      .Captures => {
+        self.body.signature.captures = .Some(l);
+      },
+      .Global => (),
+      .GlobalMut => (),
+      .Named => (),
+      .Temp => (),
+      .Hidden => (),
+      .Old => (),
+      .Result => (),
+      .Frame => ()
+    );
+    l
+  }),
+  /// The body owns its capture record (`Signature.captures_owned`): it is an
+  /// `FnOnce` literal's.
+  own_captures : (fn(self : &mut Self, requires(self.body.signature.captures.is_some()), ensures(self.body.signature.captures_owned)) -> unit)({
+    self.body.signature.captures_owned = true;
+  }),
+  /// The function is `assumed()` (`Signature.assumed`).
+  assume : (fn(self : &mut Self, ensures(self.body.signature.assumed)) -> unit)({
+    self.body.signature.assumed = true;
+  }),
+  /// Every clause, every refined parameter's promise and every cited lemma
+  /// of the body has its row (`Signature.clauses_recorded`): the builder
+  /// says so once, after the last of them.
+  record_clauses : (fn(self : &mut Self, ensures(self.body.signature.clauses_recorded)) -> unit)({
+    self.body.signature.clauses_recorded = true;
+  }),
+  /// Add a clause of the function's signature, in written order: its index
+  /// is the number of the signature's clauses added before it. A lemma the
+  /// body cites is added where the walk meets the citation; a refined
+  /// parameter's promise has its own method (`add_refinement`).
+  add_clause : (
+    fn(
+      self : &mut Self,
+      kind : ClauseKind,
+      node : ExprId,
+      at : &Token,
+      runs : bool,
+      requires((kind != ClauseKind.Refinement) && (!runs || ((kind != ClauseKind.Decreases) && (kind != ClauseKind.Lemma)))),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .None).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : kind, index : index, node : node, at : Rc.clone(at), runs : runs, region : .None));
+    id
+  }),
+  /// Add the promise of the refined parameter `param`: a row of kind
+  /// `Refinement` that cannot run, about that parameter, among the
+  /// signature's clauses.
+  add_refinement : (
+    fn(
+      self : &mut Self,
+      param : LocalId,
+      node : ExprId,
+      at : &Token,
+      requires((usize(param) < self.body.locals.len()) && (self.body.locals(usize(param)).kind == LocalKind.Param)),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .None).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : ClauseKind.Refinement, index : index, node : node, at : Rc.clone(at), runs : false, region : .None, about : .Some(param)));
+    id
+  }),
+  /// Name the loop of the `loop` region `region`: its node and its token.
+  /// One call a loop, before its clauses (a second row of one region is
+  /// refused by rule V1).
+  add_loop : (
+    fn(
+      self : &mut Self,
+      region : RegionId,
+      node : ExprId,
+      at : &Token,
+      requires((usize(region) < self.body.regions.len()) && (self.body.regions(usize(region)).kind == RegionKind.Loop)),
+      ensures(self.body.loops.len() == (old(self.body.loops.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.loops.push(LoopRow(region : region, node : node, at : Rc.clone(at)));
+  }),
+  /// Add a clause of the loop whose region is `region`, in written order:
+  /// its index is the number of that loop's clauses added before it. The
+  /// loop is named first (`add_loop`; rule V1 refuses a clause of a region
+  /// no row names).
+  add_loop_clause : (
+    fn(
+      self : &mut Self,
+      region : RegionId,
+      kind : ClauseKind,
+      node : ExprId,
+      at : &Token,
+      runs : bool,
+      requires((kind != ClauseKind.Refinement) && (kind != ClauseKind.Lemma) && (!runs || (kind != ClauseKind.Decreases)) && (usize(region) < self.body.regions.len())),
+      ensures((usize(id) == old(self.body.signature.clauses.len())) && (self.body.signature.clauses.len() == (usize(id) + usize(1))))
+    ) -> (id : ClauseId)
+  )({
+    index := u32(owner_clauses(&self.body, .Some(region)).len());
+    id := u32(self.body.signature.clauses.len());
+    self.body.signature.clauses.push(Clause(kind : kind, index : index, node : node, at : Rc.clone(at), runs : runs, region : .Some(region)));
+    id
+  }),
+  /// The place of the whole local `l`.
+  place_of : (
+    fn(self : &Self, l : LocalId, requires(usize(l) < self.body.locals.len()), ensures(self.body.places(usize(p)).step_count == u32(0))) -> (p : PlaceId)
+  )(self.body.locals(usize(l)).place),
+  /// The place `local` followed by `steps`, interned: the same local and
+  /// steps give the same id.
+  place : (
+    fn(
+      self : &mut Self,
+      local : LocalId,
+      steps : &ArrayList(Step),
+      requires(usize(local) < self.body.locals.len()),
+      ensures((usize(p) < self.body.places.len()) && (usize(self.body.places(usize(p)).step_count) == steps.len()))
+    ) -> (p : PlaceId)
+  )({
+    key := _place_key(local, steps);
+    match(
+      self.interned.get(key.clone()).copied(),
+      .Some(found) => found,
+      .None => {
+        p := u32(self.body.places.len());
+        first := u32(self.body.steps.len());
+        (mut(i) : usize) = usize(0);
+        while(i < steps.len(), i = (i + usize(1)), {
+          self.body.steps.push(steps(i));
+        });
+        self.body.places.push(Place(local : local, first_step : first, step_count : u32(steps.len())));
+        self.interned.insert(key, p);
+        p
+      }
+    )
+  }),
+  /// The place `base` followed by one more step, interned.
+  project : (
+    fn(
+      self : &mut Self,
+      base : PlaceId,
+      step : Step,
+      requires(usize(base) < self.body.places.len()),
+      ensures(self.body.places(usize(p)).step_count == (old(self.body.places(usize(base)).step_count) + u32(1)))
+    ) -> (p : PlaceId)
+  )({
+    pl := self.body.places(usize(base));
+    mut(steps) := ArrayList(Step).with_capacity(usize(pl.step_count) + usize(1));
+    (mut(i) : u32) = u32(0);
+    while(i < pl.step_count, i = (i + u32(1)), {
+      steps.push(self.body.steps(usize(pl.first_step + i)));
+    });
+    steps.push(step);
+    self.place(pl.local, &steps)
+  }),
+  /// Add an operand list.
+  operand_list : (
+    fn(self : &mut Self, operands : &ArrayList(Operand), ensures((usize(list.count) == operands.len()) && (usize(list.first + list.count) == self.body.operands.len()))) -> (list : OperandList)
+  )({
+    first := u32(self.body.operands.len());
+    (mut(i) : usize) = usize(0);
+    while(i < operands.len(), i = (i + usize(1)), {
+      self.body.operands.push(operands(i));
+    });
+    OperandList(first : first, count : u32(operands.len()))
+  }),
+  /// The empty operand list.
+  no_operands : (fn(self : &Self, ensures(list.count == u32(0))) -> (list : OperandList))(
+    OperandList(first : u32(self.body.operands.len()), count : u32(0))
+  ),
+  /// Add a target list: the labels a `branch` goes to, in the order of
+  /// `Stmt.Branch`.
+  targets : (
+    fn(self : &mut Self, labels : &ArrayList(Label), ensures((usize(list.count) == labels.len()) && (usize(list.first + list.count) == self.body.targets.len()))) -> (list : TargetList)
+  )({
+    first := u32(self.body.targets.len());
+    (mut(i) : usize) = usize(0);
+    while(i < labels.len(), i = (i + usize(1)), {
+      self.body.targets.push(labels(i));
+    });
+    TargetList(first : first, count : u32(labels.len()))
+  }),
+  /// Add a place list: the places an `asm` writes, or a bound's places.
+  place_list : (
+    fn(self : &mut Self, places : &ArrayList(PlaceId), ensures((usize(list.count) == places.len()) && (usize(list.first + list.count) == self.body.place_lists.len()))) -> (list : PlaceList)
+  )({
+    first := u32(self.body.place_lists.len());
+    (mut(i) : usize) = usize(0);
+    while(i < places.len(), i = (i + usize(1)), {
+      self.body.place_lists.push(places(i));
+    });
+    PlaceList(first : first, count : u32(places.len()))
+  }),
+  /// Add a constant value: the node, its type and the text the dump prints.
+  add_const : (fn(self : &mut Self, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId))({
+    self.body.consts.push(Const(kind : ConstKind.Value, node : node, ty : Rc.clone(ty), text : text));
+    u32(self.body.consts.len() - usize(1))
+  }),
+  /// Add a constant the lowering made (`ConstKind.Made`): `text` is its
+  /// value, read in `ty`, and `node` the node it was made for.
+  add_made_const : (fn(self : &mut Self, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId))({
+    self.body.consts.push(Const(kind : ConstKind.Made, node : node, ty : Rc.clone(ty), text : text));
+    u32(self.body.consts.len() - usize(1))
+  }),
+  /// Add a constant of a kind with a meaning (`ConstKind`): `size_of(T)`,
+  /// `align_of(T)`, `type_id(T)`.
+  add_const_of : (
+    fn(self : &mut Self, kind : ConstKind, node : ExprId, ty : &TypeValue, text : String, ensures(usize(id) == old(self.body.consts.len()))) -> (id : ConstId)
+  )({
+    self.body.consts.push(Const(kind : kind, node : node, ty : Rc.clone(ty), text : text));
+    u32(self.body.consts.len() - usize(1))
+  }),
+  /// Add a function the body calls or takes the address of (`FnRef`).
+  add_fn : (
+    fn(
+      self : &mut Self,
+      name : String,
+      def : FuncId,
+      def_sig : &TypeValue,
+      sig : &TypeValue,
+      type_args : &ArrayList(TypeArg),
+      instance : Option(FuncId),
+      ensures((usize(id) == old(self.body.fns.len())) && (usize(self.body.fns(usize(id)).type_arg_count) == type_args.len()))
+    ) -> (id : FnRefId)
+  )({
+    first := u32(self.body.type_args.len());
+    (mut(i) : usize) = usize(0);
+    while(i < type_args.len(), i = (i + usize(1)), {
+      self.body.type_args.push(type_args.index(i).clone());
+    });
+    self.body.fns.push(
+      FnRef(
+        name : name,
+        def : def,
+        def_sig : Rc.clone(def_sig),
+        sig : Rc.clone(sig),
+        first_type_arg : first,
+        type_arg_count : u32(type_args.len()),
+        instance : instance
+      )
+    );
+    u32(self.body.fns.len() - usize(1))
+  }),
+  /// The linkage of a name that headers declare (`Linkage.CHeader`):
+  /// `spelling` is what C source writes, `headers` the headers that declare
+  /// it, in the order the program included them.
+  c_header : (
+    fn(
+      self : &mut Self,
+      spelling : String,
+      headers : &ArrayList(String),
+      requires(headers.len() > usize(0)),
+      ensures(self.body.headers.len() == (old(self.body.headers.len()) + headers.len()))
+    ) -> (linkage : Linkage)
+  )({
+    first := u32(self.body.headers.len());
+    (mut(i) : usize) = usize(0);
+    while(i < headers.len(), i = (i + usize(1)), {
+      self.body.headers.push(headers.index(i).clone());
+    });
+    Linkage.CHeader(spelling : spelling, headers : HeaderList(first : first, count : u32(headers.len())))
+  }),
+  /// Say where the code of function `f` is: an extern callee gets the
+  /// linkage its declaration gives it.
+  set_fn_linkage : (fn(self : &mut Self, f : FnRefId, linkage : Linkage, requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).linkage = linkage;
+  }),
+  /// What the opaque result of `f` holds (`FnRef.result_holds`).
+  set_fn_result_holds : (fn(self : &mut Self, f : FnRefId, names : ArrayList(String), requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).result_holds = .Some(names);
+  }),
+  /// The trait whose member `f` is (`FnRef.of_trait`).
+  set_fn_trait : (fn(self : &mut Self, f : FnRefId, of : TypeValue, requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).of_trait = .Some(of);
+  }),
+  /// The `global` local `local` stands for a C object whose linkage is
+  /// `linkage` (`CObject`): said once, when the local is entered.
+  add_c_object : (
+    fn(self : &mut Self, local : LocalId, linkage : Linkage, requires((usize(local) < self.body.locals.len()) && linkage_is_extern(&linkage)), ensures(self.body.c_objects.len() == (old(self.body.c_objects.len()) + usize(1)))) -> unit
+  )({
+    self.body.c_objects.push(CObject(local : local, linkage : linkage));
+  }),
+  /// The record that local `local` holds is a literal's, and the literal is
+  /// judged by the slot it is given to (`Body.slot_literals`): said once,
+  /// where the lowering gives the record to the call.
+  judge_by_slot : (
+    fn(self : &mut Self, local : LocalId, requires(usize(local) < self.body.locals.len()), ensures(self.body.slot_literals.len() == (old(self.body.slot_literals.len()) + usize(1)))) -> unit
+  )({
+    self.body.slot_literals.push(local);
+  }),
+  /// Say what the `asm` statement whose template constant is `template`
+  /// is, beside its values and its places (`AsmBlock`): once for a
+  /// statement, where the statement is emitted.
+  add_asm : (
+    fn(
+      self : &mut Self,
+      template : ConstId,
+      pieces : ArrayList(AsmPiece),
+      operands : ArrayList(AsmOperand),
+      clobbers : ArrayList(AsmClobber),
+      options : AsmOptions,
+      requires(usize(template) < self.body.consts.len()),
+      ensures(self.body.asms.len() == (old(self.body.asms.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.asms.push(AsmBlock(template : template, pieces : pieces, operands : operands, clobbers : clobbers, options : options));
+  }),
+  add_file_asm : (fn(self : &mut Self, at : Token, text : String, ensures(self.body.file_asms.len() == (old(self.body.file_asms.len()) + usize(1)))) -> unit)({
+    self.body.file_asms.push(FileAsm(at : at, text : text));
+  }),
+  /// Every extern callee of the body has its linkage and every C object
+  /// its row (`Body.externs_named`): the builder says so once, when the
+  /// body's last statement is lowered.
+  name_externs : (fn(self : &mut Self, ensures(self.body.externs_named)) -> unit)({
+    self.body.externs_named = true;
+  }),
+  /// The static object `id` the body takes the address of (`Static`): the row
+  /// it has already, or a new one. An object has one type, so an id asked for
+  /// at a second type gets a second row, which rule V1 refuses.
+  add_static : (fn(self : &mut Self, id : String, ty : &TypeValue, text : String, ensures((usize(sid) < self.body.statics.len()) && (self.body.statics.len() <= (old(self.body.statics.len()) + usize(1))))) -> (sid : StaticId))({
+    (mut(i) : usize) = usize(0);
+    while(i < self.body.statics.len(), i = (i + usize(1)), {
+      if((self.body.statics(i).id == id) && are_types_compatible_exact(&self.body.statics(i).ty, ty), {
+        return(u32(i));
+      });
+    });
+    self.body.statics.push(Static(id : id, ty : Rc.clone(ty), text : text));
+    u32(self.body.statics.len() - usize(1))
+  }),
+  /// Add the parts of a known value, in order (`DataList`).
+  data_list : (
+    fn(self : &mut Self, items : &ArrayList(DataId), ensures((usize(list.count) == items.len()) && (usize(list.first + list.count) == self.body.data_items.len()))) -> (list : DataList)
+  )({
+    first := u32(self.body.data_items.len());
+    (mut(i) : usize) = usize(0);
+    while(i < items.len(), i = (i + usize(1)), {
+      self.body.data_items.push(items(i));
+    });
+    DataList(first : first, count : u32(items.len()))
+  }),
+  /// Add a known value of type `ty` (`Data`); the parts of a `Parts` are
+  /// added first.
+  add_data : (fn(self : &mut Self, ty : &TypeValue, kind : DataKind, ensures(usize(id) == old(self.body.data.len()))) -> (id : DataId))({
+    self.body.data.push(Data(ty : Rc.clone(ty), kind : kind));
+    u32(self.body.data.len() - usize(1))
+  }),
+  /// Say what static `s` holds: the known value `value`, whose type is the
+  /// pointee of the static's type.
+  set_static_value : (
+    fn(
+      self : &mut Self,
+      s : StaticId,
+      value : DataId,
+      requires((usize(s) < self.body.statics.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.statics.len() == old(self.body.statics.len()))
+    ) -> unit
+  )({
+    self.body.statics(usize(s)).value = .Some(value);
+  }),
+  /// Say what constant `c` is: the known value `value`, of the constant's own
+  /// type.
+  set_const_value : (
+    fn(
+      self : &mut Self,
+      c : ConstId,
+      value : DataId,
+      requires((usize(c) < self.body.consts.len()) && (usize(value) < self.body.data.len())),
+      ensures(self.body.consts.len() == old(self.body.consts.len()))
+    ) -> unit
+  )({
+    self.body.consts(usize(c)).value = .Some(value);
+  }),
+  /// Every constant of kind `Value` that is an aggregate or a string has its
+  /// data (`Body.consts_valued`): the builder says so once, when the body's
+  /// last statement is lowered.
+  value_consts : (fn(self : &mut Self, ensures(self.body.consts_valued)) -> unit)({
+    self.body.consts_valued = true;
+  }),
+  /// Add a trait member a `Dyn` call names (`DynMember`).
+  add_member : (
+    fn(self : &mut Self, trait_id : String, label : String, sig : &TypeValue, ensures(usize(id) == old(self.body.members.len()))) -> (id : MemberId)
+  )({
+    self.body.members.push(DynMember(trait_id : trait_id, label : label, sig : Rc.clone(sig)));
+    u32(self.body.members.len() - usize(1))
+  }),
+  /// Add a named origin of the signature.
+  add_origin : (fn(self : &mut Self, name : String, kind : OriginKind, ensures(usize(id) == old(self.body.signature.origins.len()))) -> (id : OriginId))({
+    self.body.signature.origins.push(NamedOrigin(name : name, kind : kind));
+    u32(self.body.signature.origins.len() - usize(1))
+  }),
+  /// Record what the signature grants: `sub ⊆ sup`.
+  add_known : (
+    fn(
+      self : &mut Self,
+      sub : OriginId,
+      sup : OriginId,
+      requires((usize(sub) < self.body.signature.origins.len()) && (usize(sup) < self.body.signature.origins.len())),
+      ensures(self.body.signature.known.len() == (old(self.body.signature.known.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.signature.known.push(Known(sub : sub, sup : sup));
+  }),
+  /// Record `sub ⊆ sup` between two captures, which the literal makes true
+  /// where the body asks for it (`Known.by_literal`).
+  add_known_by_literal : (
+    fn(
+      self : &mut Self,
+      sub : OriginId,
+      sup : OriginId,
+      requires((usize(sub) < self.body.signature.origins.len()) && (usize(sup) < self.body.signature.origins.len())),
+      ensures(self.body.signature.known.len() == (old(self.body.signature.known.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.signature.known.push(Known(sub : sub, sup : sup, by_literal : true));
+  }),
+  /// Say that origin position `position` of local `local`'s type is the
+  /// named origin `origin` (`PositionRow`).
+  add_position_origin : (
+    fn(
+      self : &mut Self,
+      local : LocalId,
+      position : u32,
+      origin : OriginId,
+      requires((usize(local) < self.body.locals.len()) && (usize(origin) < self.body.signature.origins.len())),
+      ensures(self.body.positions.len() == (old(self.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.positions.push(PositionRow(local : local, position : position, what : PositionOrigin.Named(origin)));
+  }),
+  /// Say that origin position `position` of local `local`'s type is bound
+  /// to `places`: only loans of these places may flow in (`PositionRow`).
+  add_position_bound : (
+    fn(
+      self : &mut Self,
+      local : LocalId,
+      position : u32,
+      places : &ArrayList(PlaceId),
+      requires(usize(local) < self.body.locals.len()),
+      ensures(self.body.positions.len() == (old(self.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    list := self.place_list(places);
+    self.body.positions.push(PositionRow(local : local, position : position, what : PositionOrigin.Bound(list)));
+  }),
+  /// Open a region of kind `kind` inside the innermost open one. Its first
+  /// statement is the next one pushed.
+  open_region : (
+    fn(
+      self : &mut Self,
+      kind : RegionKind,
+      requires((kind != RegionKind.Body) && (self.open.len() > usize(0))),
+      ensures((usize(r) == old(self.body.regions.len())) && (self.open.len() == (old(self.open.len()) + usize(1))))
+    ) -> (r : RegionId)
+  )({
+    r := u32(self.body.regions.len());
+    at := u32(self.body.stmts.len());
+    parent := self.open(self.open.len() - usize(1));
+    self.body.regions.push(Region(kind : kind, first : at, end : at, parent : .Some(parent)));
+    self.open.push(r);
+    r
+  }),
+  /// Close the innermost open region: it ends before the next statement
+  /// pushed. The body region is closed by `finish`.
+  close_region : (
+    fn(self : &mut Self, requires(self.open.len() > usize(1)), ensures(self.open.len() == (old(self.open.len()) - usize(1)))) -> (r : RegionId)
+  )({
+    r := self.open(self.open.len() - usize(1));
+    self.open.pop();
+    self.body.regions(usize(r)).end = u32(self.body.stmts.len());
+    r
+  }),
+  /// A new jump target, not bound to a statement yet.
+  new_label : (fn(self : &mut Self, ensures(usize(l) == old(self.labels.len()))) -> (l : Label))({
+    self.labels.push(NO_STMT);
+    u32(self.labels.len() - usize(1))
+  }),
+  /// Bind `label` to the next statement pushed. A label is bound once.
+  bind : (
+    fn(
+      self : &mut Self,
+      label : Label,
+      requires((usize(label) < self.labels.len()) && (self.labels(usize(label)) == NO_STMT)),
+      ensures(usize(self.labels(usize(label))) == self.body.stmts.len())
+    ) -> unit
+  )({
+    self.labels(usize(label)) = u32(self.body.stmts.len());
+  }),
+  /// A new label bound to the next statement pushed: a loop's head.
+  here : (fn(self : &mut Self, ensures(usize(self.labels(usize(l))) == self.body.stmts.len())) -> (l : Label))({
+    l := self.new_label();
+    self.bind(l);
+    l
+  }),
+  /// Push a statement with its provenance. A `Jump`'s target, a `Branch`'s
+  /// targets (`targets`) and a two-phase `Ref`'s activation hold labels.
+  push : (
+    fn(
+      self : &mut Self,
+      stmt : Stmt,
+      provenance : Provenance,
+      requires(self.open.len() > usize(0)),
+      ensures((usize(s) == old(self.body.stmts.len())) && (self.body.provenance.len() == self.body.stmts.len()))
+    ) -> (s : StmtId)
+  )({
+    self.body.stmts.push(stmt);
+    self.body.provenance.push(provenance);
+    u32(self.body.stmts.len() - usize(1))
+  }),
+  /// Push `dest = rv`.
+  assign : (
+    fn(self : &mut Self, dest : PlaceId, rv : Rvalue, provenance : Provenance, requires(self.open.len() > usize(0)), ensures(usize(s) == old(self.body.stmts.len()))) -> (s : StmtId)
+  )(self.push(Stmt.Assign(dest : .Some(dest), rv : rv), provenance)),
+  /// Push an rvalue evaluated for its effect.
+  eval : (fn(self : &mut Self, rv : Rvalue, provenance : Provenance, requires(self.open.len() > usize(0)), ensures(usize(s) == old(self.body.stmts.len()))) -> (s : StmtId))(
+    self.push(Stmt.Assign(dest : .None, rv : rv), provenance)
+  ),
+  /// Push a `branch` on `operand` to `labels`.
+  branch : (
+    fn(self : &mut Self, operand : Operand, labels : &ArrayList(Label), provenance : Provenance, requires(self.open.len() > usize(0)), ensures(usize(s) == old(self.body.stmts.len()))) -> (s : StmtId)
+  )({
+    list := self.targets(labels);
+    self.push(Stmt.Branch(operand : operand, targets : list), provenance)
+  }),
+  /// Push a `jump` to `label`.
+  jump : (fn(self : &mut Self, label : Label, provenance : Provenance, requires(self.open.len() > usize(0)), ensures(usize(s) == old(self.body.stmts.len()))) -> (s : StmtId))(
+    self.push(Stmt.Jump(target : label), provenance)
+  ),
+  /// The statement `label` is bound to, `NO_STMT` when it never was.
+  _resolve : (fn(self : &Self, label : Label, ensures((s == NO_STMT) || (usize(s) <= self.body.stmts.len()))) -> (s : StmtId))(
+    cond(
+      (usize(label) < self.labels.len()) => self.labels(usize(label)),
+      true => NO_STMT
+    )
+  ),
+  /// Name the type variable `id` as the future of an `io.async` instance
+  /// itself (`Body.future_instances`). Before `finish`, which reads the
+  /// names for `closed`.
+  name_future_instance : (
+    fn(self : &mut Self, id : String, ensures((self.body.future_instances.len() >= old(self.body.future_instances.len())) && (self.body.future_instances.len() > usize(0)))) -> unit
+  )({
+    if(!self.body.future_instances.contains(&id), {
+      self.body.future_instances.push(id);
+    });
+  }),
+  /// Finish the body: close every region still open, replace each label by
+  /// its statement, compute `closed` and `complete`, set phase `Built`.
+  finish : (
+    fn(self : Self, ensures((body.phase == Phase.Built) && (body.provenance.len() == body.stmts.len()) && (body.regions(usize(0)).end == u32(body.stmts.len())))) -> (body : Body)
+  )({
+    mut(b) := self;
+    n := u32(b.body.stmts.len());
+    while(b.open.len() > usize(0), {
+      r := b.open(b.open.len() - usize(1));
+      b.open.pop();
+      b.body.regions(usize(r)).end = n;
+    });
+    (mut(t) : usize) = usize(0);
+    while(t < b.body.targets.len(), t = (t + usize(1)), {
+      b.body.targets(t) = b._resolve(b.body.targets(t));
+    });
+    (mut(complete) : bool) = true;
+    (mut(i) : usize) = usize(0);
+    while(i < b.body.stmts.len(), i = (i + usize(1)), {
+      patched := match(
+        &b.body.stmts(i),
+        .Assign(dest, rv) => match(
+          rv,
+          .Use(_) => Option(Stmt).None,
+          .Ref(is_mut, place, activation) => match(
+            activation,
+            .Some(label) => Option(Stmt).Some(Stmt.Assign(dest : dest.*, rv : Rvalue.Ref(is_mut : is_mut.*, place : place.*, activation : .Some(b._resolve(label.*))))),
+            .None => Option(Stmt).None
+          ),
+          .AddrOf(_) => Option(Stmt).None,
+          .Aggregate(..) => Option(Stmt).None,
+          .Call(..) => Option(Stmt).None,
+          .Discriminant(_) => Option(Stmt).None,
+          .Len(_) => Option(Stmt).None,
+          .Prim(..) => Option(Stmt).None,
+          .Cast(..) => Option(Stmt).None,
+          .Opaque(..) => {
+            complete = false;
+            Option(Stmt).None
+          }
+        ),
+        .Read(_) => Option(Stmt).None,
+        .Drop(..) => Option(Stmt).None,
+        .StorageDead(_) => Option(Stmt).None,
+        .Check(..) => Option(Stmt).None,
+        .Suspend(..) => Option(Stmt).None,
+        .Asm(..) => Option(Stmt).None,
+        .Branch(..) => Option(Stmt).None,
+        .Jump(label) => Option(Stmt).Some(Stmt.Jump(target : b._resolve(label.*))),
+        .Return => Option(Stmt).None,
+        .Diverge => Option(Stmt).None
+      );
+      match(
+        patched,
+        .Some(stmt) => {
+          b.body.stmts(i) = stmt;
+        },
+        .None => ()
+      );
+    });
+    b.body.complete = complete;
+    b.body.closed = body_is_closed(&b.body);
+    b.body.phase = Phase.Built;
+    // Codegen holds the bodies of the whole program at once.
+    fit(&mut b.body.locals);
+    fit(&mut b.body.places);
+    fit(&mut b.body.steps);
+    fit(&mut b.body.stmts);
+    fit(&mut b.body.provenance);
+    fit(&mut b.body.regions);
+    fit(&mut b.body.operands);
+    fit(&mut b.body.targets);
+    fit(&mut b.body.place_lists);
+    fit(&mut b.body.positions);
+    fit(&mut b.body.consts);
+    fit(&mut b.body.fns);
+    fit(&mut b.body.type_args);
+    fit(&mut b.body.statics);
+    fit(&mut b.body.members);
+    fit(&mut b.body.loops);
+    fit(&mut b.body.headers);
+    fit(&mut b.body.c_objects);
+    fit(&mut b.body.data);
+    fit(&mut b.body.data_items);
+    match(b, { body : done, open : _, interned : _, labels : _ } => done)
+  })
+);
+/// Move `list` into a buffer of its own length; the result is the room that is
+/// left in it. `T` has bytes. `shrink_to_fit` reallocates, and an allocator may
+/// answer that with the same block.
+fit :: (fn(generic(T : Type), list : &mut ArrayList(T), ensures(spare == usize(0))) -> (spare : usize))({
+  if(list.len() < list.capacity(), {
+    mut(exact) := ArrayList(T).with_capacity(list.len());
+    for(replace(list, ArrayList(T).new()), item => exact.push(item));
+    list.* = exact;
+  });
+  list.capacity() - list.len()
+});
+/// `ty` names no open type variable. An opaque slot (`Impl(...)`) is read
+/// through its hidden type, as `relate` reads it: one whose hidden type is
+/// known in this instance is closed when that type is, and one whose hidden
+/// type is still unknown is open like any type variable, whatever its name.
+/// A variable that `instances` names is the future of an `io.async`
+/// instance: a type of its own, closed where a chain ends in it.
+_type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(closed || (kept_free_some_types(ty).len() > usize(0)))) -> (closed : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := kept_free_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          hidden := resolution_chain_end(&somes(i));
+          match(
+            &hidden,
+            Rc(.SomeT({ id : end })) => if(!instances.contains(end), {
+              return(false);
+            }),
+            _ => ()
+          );
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(hidden);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  true
+});
+/// No local's type names an open type variable, the body's
+/// `future_instances` being none: what `Body.closed` says.
+body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
+  // Many locals share a type: each is read once.
+  mut(met) := ArrayList(TypeValue).new();
+  (mut(i) : usize) = usize(0);
+  while(i < body.locals.len(), i = (i + usize(1)), {
+    if(first_type_visit(&mut met, &body.locals(i).ty) && !_type_is_closed(&body.locals(i).ty, &body.future_instances), {
+      return(false);
+    });
+  });
+  true
+});
+/// No statement holds an `opaque` rvalue: what `Body.complete` says.
+body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > usize(0)))) -> (complete : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    is_opaque := match(
+      &body.stmts(i),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(_) => false,
+        .Ref(..) => false,
+        .AddrOf(_) => false,
+        .Aggregate(..) => false,
+        .Call(..) => false,
+        .Discriminant(_) => false,
+        .Len(_) => false,
+        .Prim(..) => false,
+        .Cast(..) => false,
+        .Opaque(..) => true
+      ),
+      .Read(_) => false,
+      .Drop(..) => false,
+      .StorageDead(_) => false,
+      .Check(..) => false,
+      .Suspend(..) => false,
+      .Asm(..) => false,
+      .Branch(..) => false,
+      .Jump(_) => false,
+      .Return => false,
+      .Diverge => false
+    );
+    if(is_opaque, {
+      return(false);
+    });
+  });
+  true
+});
+export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId, OriginId, Label, NO_STMT);
+export(BodyKey, token_position, body_key);
+export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
+export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
+export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
+export(DataId, DataList, DataKind, Data);
+export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, FileAsm, asm_pieces, asm_of);
+export(AggregateKind, PrimOp, CastKind, Rvalue);
+export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(FrameState, Frame);
+export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, fit, Body, empty_body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
+export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
+export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
+export(prov, prov_synth, BodyBuilder, body_is_closed, body_is_complete);

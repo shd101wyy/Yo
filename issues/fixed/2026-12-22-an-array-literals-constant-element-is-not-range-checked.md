@@ -45,7 +45,7 @@ With an unbounded `comptime_int` ([`VERDICTS-126`](../../plans/verdicts/VERDICTS
 
 The array literal and the constructor form check each element with `check_comptime_int_expr_fits` (`src/evaluator/values/integer.yo`) once the element type is known. A run-time index into an array of untyped constants checks every element against the element type the array is emitted with, because the index picks one at run time. Each is E1102.
 
-A named array constant that enters a typed array slot whole is another path and is open: [`issues/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md`](../2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md).
+A named array constant that enters a typed array slot whole is another path, fixed on 2026-12-23: [`issues/fixed/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md`](2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md).
 
 ## Test
 

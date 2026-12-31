@@ -21,6 +21,11 @@ on:
           - fast
           - legacy-arm64
           - legacy
+      profile:
+        description: "Compile the shipped compilers with a profile made in this run (scripts/release-profile.sh). Rollback only: false = plain -O2, and needed with a legacy musl_recipe."
+        required: true
+        default: true
+        type: boolean
 
 # One release at a time: a second dispatch computes the same version and dies
 # at `git push` (or worse, half-publishes). A running release is never
@@ -37,7 +42,7 @@ env:
   # lockstep by the auto-bump in publish-release below and the consistency
   # guard in test.yml's `changes` job
   # (plans/backlog/SEED_VERSION_AUTOMATION.md).
-  SEED_VERSION: v0.2.92
+  SEED_VERSION: v0.2.97
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -416,7 +421,7 @@ jobs:
             The `yo-v*-<os>-<arch>.tar.gz` assets attached below are this commit's
             self-hosted compiler, built by the PREVIOUS release's compiler — the
             seed (`bin/yo` + `std/` + `vendor/mimalloc/` +
-            `pack` + LICENSE). The
+            `pack` + LICENSE and THIRD-PARTY-NOTICES). The
             TypeScript compiler that used to build them was retired in P2.5 and
             is frozen at the `src-attic-final` tag. See
             `plans/archive/SELF_HOSTING_COMPLETION.md` Phase 2 for the trust chain and
@@ -478,7 +483,7 @@ jobs:
   # self-hosted binary "one last time" per platform; the tarballs attached to
   # the release are what the 2.3 CI migration downloads instead of setting up
   # bun/node. Bundle layout: <name>/bin/yo, <name>/std/, <name>/vendor/mimalloc/,
-  # <name>/pack, <name>/LICENSE.md (init templates are
+  # <name>/pack, <name>/LICENSE.md, <name>/THIRD-PARTY-NOTICES.txt (init templates are
   # generated inline by the binary — nothing else to ship).
   # CI consumers extract it, put bin/ on PATH, and set YO_STD to the bundled
   # std/. The Linux bundles are static musl only (2026-08-20; see the
@@ -797,12 +802,16 @@ jobs:
             echo "::error::pkg-config could not resolve brew openssl@3 — cannot weak-link the bundle"
             exit 1
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
-            "cross/yo-${{ matrix.target }}.c" \
-            $SSL_FLAGS \
-            -Wl,-weak_library,"$SSL_LIBDIR/libssl.3.dylib" \
-            -Wl,-weak_library,"$SSL_LIBDIR/libcrypto.3.dylib" \
-            -o yo-seed
+          CC=(clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -O2
+            "cross/yo-${{ matrix.target }}.c"
+            $SSL_FLAGS
+            -Wl,-weak_library,"$SSL_LIBDIR/libssl.3.dylib"
+            -Wl,-weak_library,"$SSL_LIBDIR/libcrypto.3.dylib")
+          if [ "${{ inputs.profile }}" = true ]; then
+            LLVM_PROFDATA="xcrun llvm-profdata" sh scripts/release-profile.sh yo-seed "${CC[@]}"
+          else
+            "${CC[@]}" -w -o yo-seed
+          fi
           ./yo-seed --version
 
       # Windows: mimalloc flavor, so the vendored allocator IS in the link
@@ -836,11 +845,17 @@ jobs:
           else
             ALLOC_ARGS=()
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
-            --target=${{ matrix.clang_target }} \
-            "cross/yo-${{ matrix.target }}.c" "${ALLOC_ARGS[@]}" \
-            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 \
-            -o yo-seed.exe
+          CC=(clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -O2
+            --target=${{ matrix.clang_target }}
+            "cross/yo-${{ matrix.target }}.c" "${ALLOC_ARGS[@]}"
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32)
+          # windows-arm64 is compiled without a profile: LLVM's installer has no counting runtime for arm64, and the
+          # counts of windows-x64 do not fit about 1,700 of its functions.
+          if [ "${{ inputs.profile && matrix.target != 'windows-arm64' }}" = true ]; then
+            sh scripts/release-profile.sh yo-seed.exe "${CC[@]}"
+          else
+            "${CC[@]}" -w -o yo-seed.exe
+          fi
           ./yo-seed.exe --version
 
       # Assert the binary got the allocator it ASKED for. Until 2026-10-24 the
@@ -876,26 +891,8 @@ jobs:
           . scripts/release_asset_triple.sh
           ASSET=$(asset_triple "${{ matrix.target }}")
           BUNDLE="yo-v${{ needs.release.outputs.version }}-$ASSET"
-          mkdir -p "$BUNDLE/bin"
-          if [ -f yo-seed.exe ]; then cp yo-seed.exe "$BUNDLE/bin/yo.exe"; else cp yo-seed "$BUNDLE/bin/yo"; fi
-          cp -R std "$BUNDLE/std"
-          # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
-          find "$BUNDLE/std" -name "*.test.yo" -delete
-          # vendor/mimalloc must ship as a SIBLING of std (see the native
-          # legs' comment).
-          mkdir -p "$BUNDLE/vendor"
-          cp -R vendor/mimalloc "$BUNDLE/vendor/mimalloc"
-          # The agent context pack rides along so `yo context` works from an
-          # installed bundle: the exe-walk-up looks for pack/context.md
-          # beside the version dir, the same way it resolves std/.
-          cp -R pack "$BUNDLE/pack"
-          # The English manuals ride along so `yo context --docs` / `--doc
-          # <name>` print the copy matching this toolchain: the exe-walk-up
-          # looks for docs/en-US/ beside the version dir, like pack/.
-          mkdir -p "$BUNDLE/docs"
-          cp -R docs/en-US "$BUNDLE/docs/en-US"
-          cp LICENSE.md "$BUNDLE/"
-          tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          if [ -f yo-seed.exe ]; then EXE=yo-seed.exe; else EXE=yo-seed; fi
+          bash scripts/assemble-bundle.sh "$BUNDLE" "$EXE"
           echo "BUNDLE=$BUNDLE" >> $GITHUB_ENV
 
       # Same native smoke as the other legs: the bundle must prove itself
@@ -916,6 +913,7 @@ jobs:
           if [ -f hello.exe ]; then OUT=$(./hello.exe); else OUT=$(./hello); fi
           echo "smoke output: $OUT"
           test "$OUT" = "hello from the yo seed"
+          bash "$GITHUB_WORKSPACE/scripts/bundle-std-image.sh" smoke "$BUNDLE_DIR"
           # The pack lookup walks up from the binary: $BUNDLE_DIR/pack must
           # answer `yo context` from OUTSIDE the checkout, like YO_STD.
           CTX=$(YO_STD="$BUNDLE_DIR/std" "$YO" context | head -1)
@@ -1113,9 +1111,10 @@ jobs:
       - name: "C -> static SHIPPED binary, inside Alpine (musl)"
         env:
           MUSL_RECIPE: ${{ inputs.musl_recipe }}
+          PROFILE: ${{ inputs.profile && 'profile' || '' }}
         run: |
-          docker run --rm -v "$PWD:/w" -w /w -e MUSL_RECIPE alpine:3.20 \
-            sh -euc 'sh scripts/musl-compile.sh yo-musl.c yo-musl "$MUSL_RECIPE"'
+          docker run --rm -v "$PWD:/w" -w /w -e MUSL_RECIPE -e PROFILE alpine:3.20 \
+            sh -euc 'sh scripts/musl-compile.sh yo-musl.c yo-musl "$MUSL_RECIPE" "$PROFILE"'
           file yo-musl | tee file.txt
           grep -q "statically linked" file.txt || {
             echo "::error::musl bundle is not statically linked"; exit 1; }
@@ -1160,27 +1159,7 @@ jobs:
           . scripts/release_asset_triple.sh
           ASSET=$(asset_triple "${{ matrix.target }}")
           BUNDLE="yo-v${{ needs.release.outputs.version }}-$ASSET"
-          mkdir -p "$BUNDLE/bin"
-          cp yo-musl "$BUNDLE/bin/yo"
-          cp -R std "$BUNDLE/std"
-          # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
-          find "$BUNDLE/std" -name "*.test.yo" -delete
-          # vendor/mimalloc must ship as a SIBLING of std: both compilers
-          # resolve it as dirname(std)/vendor, and mimalloc is the DEFAULT
-          # allocator, so a bundle without it cannot compile anything.
-          mkdir -p "$BUNDLE/vendor"
-          cp -R vendor/mimalloc "$BUNDLE/vendor/mimalloc"
-          # The agent context pack rides along so `yo context` works from an
-          # installed bundle: the exe-walk-up looks for pack/context.md
-          # beside the version dir, the same way it resolves std/.
-          cp -R pack "$BUNDLE/pack"
-          # The English manuals ride along so `yo context --docs` / `--doc
-          # <name>` print the copy matching this toolchain: the exe-walk-up
-          # looks for docs/en-US/ beside the version dir, like pack/.
-          mkdir -p "$BUNDLE/docs"
-          cp -R docs/en-US "$BUNDLE/docs/en-US"
-          cp LICENSE.md "$BUNDLE/"
-          tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          bash scripts/assemble-bundle.sh "$BUNDLE" yo-musl
           echo "BUNDLE=$BUNDLE" >> $GITHUB_ENV
 
       # Smoked ON Alpine, because Alpine is the entire point of this bundle —
@@ -1215,6 +1194,16 @@ jobs:
               if [ -f hello.exe ]; then OUT=$(./hello.exe); else OUT=$(./hello); fi
               echo "smoke output: $OUT"
               test "$OUT" = "hello from the yo seed"
+              YO_STD=/w/$BUNDLE/std YO_IMAGE_VERBOSE=1 $YO check hello.yo > image.log 2>&1 || { cat image.log; exit 1; }
+              # The image is written on the glibc host, whose target is another
+              # one than Alpine: here a run evaluates std and says why.
+              if grep -qx "image: used" image.log; then
+                echo "std image smoke: used"
+              elif [ -f /w/$BUNDLE/std.img ]; then
+                echo "std image smoke: in the bundle, for the glibc target only"
+              else
+                echo "std image smoke: NO IMAGE OF STD in the bundle, every run evaluates std"
+              fi
               # The pack lookup walks up from the binary: /w/$BUNDLE/pack must
               # answer `yo context` from OUTSIDE the checkout.
               CTX=$(YO_STD=/w/$BUNDLE/std $YO context | head -1)
@@ -1246,6 +1235,7 @@ jobs:
           OUT=$(./hello)
           echo "smoke output: $OUT"
           test "$OUT" = "hello from the yo seed"
+          bash "$GITHUB_WORKSPACE/scripts/bundle-std-image.sh" smoke "$BUNDLE_DIR"
           # The pack lookup walks up from the binary: $BUNDLE_DIR/pack must
           # answer `yo context` from OUTSIDE the checkout, like YO_STD.
           CTX=$(YO_STD="$BUNDLE_DIR/std" "$BUNDLE_DIR/bin/yo" context | head -1)
@@ -1361,6 +1351,14 @@ jobs:
           gcc -std=c11 -fsyntax-only -w $(pkg-config --cflags openssl) yo.c \
             || { echo "::error::assembled yo.c does not even parse on linux-x64"; exit 1; }
 
+          # It must also LINK with what install.sh --from-source links, or a new library in the compiler reaches users
+          # as undefined references. -O0: only the symbols matter here.
+          # shellcheck disable=SC2046
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O0 yo.c -o yo-linked \
+            $(sh scripts/install.sh --print-link-flags yo.c) \
+            || { echo "::error::yo.c does not link with the flags of scripts/install.sh (link_flags)"; exit 1; }
+          rm yo-linked
+
           # PER-TARGET SPLIT (plans/reference/PORTABLE_C_DISTRIBUTION.md): each arm is a
           # complete translation unit, so it ships as its own artifact — a
           # user downloads ~6 MiB instead of the ~30 MiB merged file, for a
@@ -1375,7 +1373,7 @@ jobs:
           . scripts/release_asset_triple.sh
           for arm in arms/*.c; do
             t=$(basename "$arm" .c)
-            gzip -9 -c "$arm" > "yo-v${VER}-$(asset_triple "$t").c.gz"
+            bash scripts/pack-portable-c.sh "$arm" "yo-v${VER}-$(asset_triple "$t").c.gz"
           done
           ls -la yo-v*.c.gz
           gh release upload "v${VER}" yo-v${VER}-*.c.gz --clobber

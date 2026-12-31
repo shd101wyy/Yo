@@ -11,21 +11,22 @@
 //! hard-generic checks, resolved-concrete lookups; and the
 //! dispose-methods-from-generic-impls collection.
 //! See issues/retired/codegen-port-type-model-gaps.md.
-pragma(Pragma.AllowUnsafe);
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, make_err_expr, BK_TEST, BF_DOT, BF_COMPTIME_EXPECT_ERROR, BF_UPCAST, ast_rewritten_view, synthesized_drop_code, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, make_err_expr, BK_TEST, BF_DOT, BF_COMPTIME_EXPECT_ERROR, BF_UPCAST, BK_INIT_ASSIGN, BK_CONST, BK_C_INCLUDE, ast_rewritten_view, synthesized_drop_code, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { get_type_trait_methods_by_name, type_id_or_empty, register_type_trait_method, MethodEntry } :: import("../../evaluator/values/type-trait-methods.yo");
 { ExprInfoTable, ExprInfo, expr_info_table_get, is_extern_c_global, extern_c_global_c_name, lookup_method_callee_value, lookup_lowering, expr_info_closure_function_value, expr_info_capture_field_inits, expr_info_dyn_call_trait_values, unsize_reference_mode, get_module_level_init_exprs, expr_info_index_method_value, expr_info_lowered_to, scope_variables, global_allocator_decl } :: import("../../expr-info.yo");
 { EvalValue, ValueCell, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations } :: import("../../function-value.yo");
-{ type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
-{ CodeGenContext, DynImplEntry, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
+{ get_all_some_types, is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
+{ CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
-{ canonical_module_path, debug_knob } :: import("../../utils.yo");
+{ canonical_module_path, debug_knob, module_text } :: import("../../utils.yo");
 { index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
 // Dispose synthesis (collect_dispose_methods) drives the evaluator: these are
 // the normal codegen->evaluator direction (the evaluator is codegen-free, so no
@@ -36,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { find_methods_from_generic_impls, get_trait_key, get_base_trait_key } :: import("../../evaluator/values/impl.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { get_func_param_comptime } :: import("../../evaluator/types/function.yo");
-{ get_c_include_for_extern, get_c_includes_for_extern, ffi_check_on, ffi_census_all, ffi_census_entries } :: import("../../evaluator/exprs/c-include.yo");
+{ get_c_include_for_extern, get_c_includes_for_extern, FfiDecl, find_ffi_decl, ffi_check_all, all_ffi_decls } :: import("../../evaluator/exprs/c-include.yo");
 // Auto-derived __yo_drop_glue synthesis (collect_dispose_methods): synthesize the
 // recursive RC-field-drop function from the struct's fields, parse + evaluate it,
 // register it as the type's __yo_drop_glue method. parser.yo
@@ -128,7 +129,7 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
         i = (i + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   // Lowering.
   match(
@@ -197,7 +198,7 @@ collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenCo
           field_values.get(i),
           .Some(fv) => cond(
             (is_func_val(&fv) && !is_module_namespace) => {
-              func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => String.from(""));
+              func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
               if(!context.has_function(func_id.clone()), {
                 context.register_function(func_id.clone(), &fv, function_c_name(&func_id));
                 body := match(fv, Rc(.FuncVal(__fvd2, _)) => Rc.clone(__fvd2.*.body), _ => make_err_expr());
@@ -221,8 +222,55 @@ collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenCo
 _callee_token_value :: (fn(expr : &AstExpr) -> String)(
   match(
     expr,
-    Rc(.FnCall(_, func_box, _, _, _)) => match(func_box, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
-    Rc(.Atom(_, _)) => String.from("")
+    Rc(.FnCall(_, func_box, _, _, _)) => match(func_box, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
+    Rc(.Atom(..)) => String.from("")
+  )
+);
+/// Record the header check of the declaration `d`, as `form`.
+_add_ffi_check_of :: (fn(d : &FfiDecl, form : FfiCheckForm, const_args : ArrayList(Option(EvalValue)), context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)(
+  context.add_ffi_check(FfiCheck(form : form, c_name : d.name.clone(), ty : Rc.clone(d.ty), token : Rc.clone(d.token), header : d.header.clone(), const_args : const_args))
+);
+/// The call `expr` uses the `c_include` function `c_name`: record its header
+/// check, with the constants this call passes for `comptime(...)` parameters.
+_check_ffi_callee :: (fn(ty : &TypeValue, c_name : &String, expr : &AstExpr, context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)({
+  d := match(find_ffi_decl(c_name, ty), .Some(x) => x, .None => return(()));
+  match(
+    expr,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      // `c.printf(…)` names the function in the property of the access.
+      name_atom := match(callee, Rc(.FnCall(_, _, Rc(access), _, _)) => match(access.last(), .Some(a) => ast_expr_id(a), .None => ast_expr_id(callee)), Rc(.Atom(..)) => ast_expr_id(callee));
+      context.ffi_non_value_atoms.insert(name_atom);
+      consts := ArrayList(Option(EvalValue)).new();
+      (i : usize) = usize(0);
+      while(i < d.comptime_params.len(), i = (i + usize(1)), {
+        consts.push(
+          if(
+            d.comptime_params(i),
+            match(args.get(i), .Some(a) => match(context.get_expr_info(a), .Some(ei) => ei.value(), .None => Option(EvalValue).None), .None => Option(EvalValue).None),
+            Option(EvalValue).None
+          )
+        );
+      });
+      _add_ffi_check_of(&d, FfiCheckForm.Call, consts, context);
+    },
+    Rc(.Atom(..)) => ()
+  );
+});
+/// Every atom of `expr` names a member and uses none: the binding side of a
+/// definition (`{ abs } :: c_include(...)`) or the members a `c_include` lists.
+_note_ffi_names :: (fn(expr : &AstExpr, context : &mut CodeGenContext, ensures(context.ffi_non_value_atoms.len() >= old(context.ffi_non_value_atoms.len()))) -> unit)(
+  match(
+    expr,
+    Rc(.Atom(id, _)) => {
+      context.ffi_non_value_atoms.insert(id.*);
+    },
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      _note_ffi_names(callee, context);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        _note_ffi_names(&args(i), context);
+      });
+    }
   )
 );
 /// Register the callee as an extern "c"/"yo" function when its type carries
@@ -271,6 +319,9 @@ _register_extern_fn_callee :: (
           // binding it) gets every one of them — the registration slot holds
           // one, the rest go straight to the include set.
           _add_all_c_includes(get_c_includes_for_extern(&c_name), context);
+          if(lang.* == "c", {
+            _check_ffi_callee(cei_ty, &c_name, expr, context);
+          });
         });
       },
       .None => ()
@@ -328,55 +379,52 @@ _register_extern_global_header :: (
   );
   if(extern_c_global_matches(name.clone(), &resolved_ty), {
     _add_all_c_includes(get_c_includes_for_extern(extern_c_global_c_name(name)), context);
-    // A `Type` member (`atomic_size_t : Type`) declares a C type: nothing to convert.
-    if(ffi_check_on() && !is_function_type(&resolved_ty) && !is_type_parameter_type(&resolved_ty), {
-      context.ffi_check_globals.insert(extern_c_global_c_name(name), Rc.clone(resolved_ty));
+    // A `Type` member (`atomic_size_t : Type`) declares a C type: nothing to
+    // check. A Yo function (`GlobalAllocator.aligned_alloc`) can have the name
+    // and the parameters of a C one: only the C one's type is marked extern.
+    is_callee := context.ffi_non_value_atoms.contains(&key);
+    is_yo_fn := (is_function_type(&resolved_ty) && !_type_is_extern(&resolved_ty));
+    if(!is_type_parameter_type(&resolved_ty) && !is_callee && !is_yo_fn, {
+      match(
+        find_ffi_decl(extern_c_global_c_name(name), &resolved_ty),
+        .Some(d) => _add_ffi_check_of(&d, if(is_function_type(&d.ty), FfiCheckForm.Value, FfiCheckForm.Global), ArrayList(Option(EvalValue)).new(), context),
+        .None => ()
+      );
     });
   });
 });
-/// The header-checker census (VERDICTS-121 Q4, `YO_DEBUG_FFI_CHECK=all`):
-/// every `c_include` function, global and adopted struct of every loaded
-/// module (`ffi_census_entries`) is registered as if the program used it, so
-/// `emit_ffi_header_checkers` checks each against its header. A function
-/// takes a census id of its own: two modules may declare one C symbol with
-/// different types, and each declaration is checked.
-register_ffi_census :: (
-  fn(context : &mut CodeGenContext, ensures(context.ffi_check_globals.len() >= old(context.ffi_check_globals.len()))) -> unit
-)({
-  if(!ffi_census_all(), {
+/// Under `YO_DEBUG_FFI_CHECK=all`, record the header check of every
+/// `c_include` declaration the program loads, used or not, with the types
+/// and the header it needs: how a library's declarations are checked against
+/// a platform's headers.
+register_all_ffi_decls :: (fn(context : &mut CodeGenContext, ensures(context.ffi_checks.len() >= old(context.ffi_checks.len()))) -> unit)({
+  if(!ffi_check_all(), {
     return(());
   });
-  entries := ffi_census_entries();
+  decls := all_ffi_decls();
   (i : usize) = usize(0);
-  while(i < entries.len(), i = (i + usize(1)), {
-    e := match(entries.get(i).cloned(), .Some(x) => x, .None => continue);
-    cond(
-      (e.kind == "fn") => {
-        context.register_extern_function(`ffi-census:${i.to_string()}:${e.name}`, &e.ty, &e.name, &Option(String).Some(e.header.clone()));
-        match(
-          &e.ty,
-          Rc(.Func({ param_types : fc_pts, result : fc_res })) => {
-            (pi : usize) = usize(0);
-            while(pi < fc_pts.len(), pi = (pi + usize(1)), {
-              match(slot_pointee_at(&fc_pts.*, pi), .Some(pt) => _call_collect_type(&pt, context), .None => ());
-            });
-            _call_collect_type(&t_slot_pointee(&fc_res.*), context);
-          },
-          _ => ()
-        );
+  while(i < decls.len(), i = (i + usize(1)), {
+    d := decls(i).clone();
+    context.add_c_include(&d.header);
+    match(
+      &d.ty,
+      Rc(.Func({ param_types, result })) => {
+        (pi : usize) = usize(0);
+        while(pi < param_types.len(), pi = (pi + usize(1)), {
+          match(slot_pointee_at(&param_types.*, pi), .Some(pt) => _call_collect_type(&pt, context), .None => ());
+        });
+        _call_collect_type(&t_slot_pointee(&result.*), context);
       },
-      (e.kind == "global") => {
-        context.ffi_check_globals.insert(e.name.clone(), Rc.clone(e.ty));
-        _call_collect_type(&e.ty, context);
-        context.add_c_include(&e.header);
-      },
-      true => _call_collect_type(&e.ty, context)
+      _ => _call_collect_type(&d.ty, context)
     );
+    if(!d.adopts, {
+      _add_ffi_check_of(&d, if(is_function_type(&d.ty), FfiCheckForm.Call, FfiCheckForm.Global), ArrayList(Option(EvalValue)).new(), context);
+    });
   });
 });
 /// func_id of a FuncVal EvalValue, or "".
-_func_val_id :: (fn(v : &EvalValue) -> String)(
-  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => String.from(""))
+_func_val_id :: (fn(v : &EvalValue) -> FuncId)(
+  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => FuncId.empty())
 );
 /// body AstExpr of a FuncVal EvalValue, or an error placeholder.
 _func_val_body :: (fn(v : &EvalValue) -> AstExpr)(
@@ -453,7 +501,7 @@ _is_generic_unspecialized_func :: (fn(v : &EvalValue) -> bool)({
 /// without this gate the specialized wrapper body
 /// would be wrongly dropped (undeclared symbol). Concrete-signature functions
 /// are emitted.
-_func_has_some_param :: (fn(fid : &String) -> bool)(
+_func_has_some_param :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ param_types })) => {
@@ -637,11 +685,11 @@ _collect_functions_in_value :: (fn(value : &EvalValue, context : &mut CodeGenCon
     (depth > u32(64)) => (),
     true => match(
       value,
-      Rc(.FuncVal(_, _)) => _collect_required_function_field(&String.from("global_allocator"), value, context, info, false),
+      Rc(.FuncVal(..)) => _collect_required_function_field(&String.from("global_allocator"), value, context, info, false),
       Rc(.StructVal(_, _, fields)) => _collect_functions_in_cell(fields, context, info, depth),
       Rc(.TupleVal(fields)) => _collect_functions_in_cell(fields, context, info, depth),
       Rc(.ArrayVal(elements)) => _collect_functions_in_cell(elements, context, info, depth),
-      Rc(.PtrVal(target, _, _)) => _collect_functions_in_cell(target, context, info, depth),
+      Rc(.PtrVal(target, _, _, _)) => _collect_functions_in_cell(target, context, info, depth),
       Rc(.EnumVal(_, payload)) => {
         (mut(i) : usize) = usize(0);
         while(i < payload.len(), {
@@ -679,10 +727,24 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     ),
     .None => ()
   );
+  // A C function used as a value (an argument, a stored function pointer)
+  // needs its prototype as a called one does.
+  if(ast_expr_is_atom(expr) || ast_expr_is_fn_call_of(expr, BF_DOT, Option(usize).Some(usize(2))), {
+    match(&ei_opt, .Some(ei) => _register_extern_fn_callee(&ei.ty(), expr, context), .None => ());
+  });
   // Skip test / comptime_expect_error blocks — no C codegen.
   if(ast_expr_is_fn_call(expr) && (ast_expr_is_fn_call_of(expr, BK_TEST, .None) || ast_expr_is_fn_call_of(expr, BF_COMPTIME_EXPECT_ERROR, .None)), {
     return(());
   });
+  match(
+    expr,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
+      (ast_expr_is_fn_call_of(expr, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(expr, BK_CONST, Option(usize).Some(usize(2)))) => _note_ffi_names(&parts(usize(0)), context),
+      ast_expr_is_fn_call_of(expr, BK_C_INCLUDE, .None) => _note_ffi_names(expr, context),
+      true => ()
+    ),
+    Rc(.Atom(..)) => ()
+  );
   // `upcast(d, Dyn(Tgt))`: record the (source, target) pair, so every vtable
   // of the source gets a `__yo_up_<Tgt>` slot and every (concrete, source)
   // impl a (concrete, target) one (`register_dyn_upcast_targets`).
@@ -690,7 +752,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     match(
       &ei_opt,
       .Some(uei) => match(
-        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
+        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None),
         .Some(usrc) => match(
           expr_info_table_get(info, ast_expr_id(&usrc)),
           .Some(usei) => {
@@ -809,7 +871,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       // gets a C name (the same collection the dyn path does for
       // trait-value methods).
       if(ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))), {
-        cdot_args := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+        cdot_args := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
         recv_ty := match(cdot_args.get(usize(0)).cloned(), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => Rc.clone(ri.ty()), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
         cmname := match(cdot_args.get(usize(1)).cloned(), .Some(m) => if(ast_expr_is_atom(&m), ast_expr_text(&m).*.clone(), String.from("")), .None => String.from(""));
         // A STATIC receiver (`Self.method` / `P.method`, no instance — e.g. a
@@ -896,14 +958,11 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           );
         });
       });
-      // Generic-impl fallback + REWRITTEN value-calls (`v(range)` → slice_copy):
-      // the registry misses generic-impl methods, AND a range-index value-call
-      // the evaluator rewrote to a slice_copy/slice_copy_inclusive METHOD
-      // dispatch keeps its ORIGINAL non-dot callee `v` in the source AST, so
+      // Generic-impl fallback: the registry misses generic-impl methods, so
       // neither the dot-registry path above nor the callee-ExprInfo path below
       // collects the resolved method. The evaluator stashed the resolved method
       // FuncVal in the method-callee VALUE side-table keyed by this call's expr
-      // id — collect it (+ recurse its body) for EVERY FnCall (dot or not) so its
+      // id — collect it (+ recurse its body) so its
       // prototype/body are emitted and codegen's dispatch (same side-table)
       // resolves to a real C function. Idempotent (has_function-guarded).
       match(
@@ -931,7 +990,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
                 context.has_function(_func_val_id(&fv)) => (),
                 (expr_contains_unknown_value(_func_val_body(&fv), info) && _func_has_some_param(_func_val_id(&fv))) => {
                   if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-                    eprintln(`[collect-skip] unknown+some_param fid=${_func_val_id(&fv)} at ${ast_expr_token(expr).*.module_path.*}:${ast_expr_token(expr).*.row.to_string()}`);
+                    eprintln(`[collect-skip] unknown+some_param fid=${_func_val_id(&fv)} at ${module_text(&ast_expr_token(expr).*.module_path.*)}:${ast_expr_token(expr).*.row.to_string()}`);
                   });
                 },
                 true => {
@@ -1072,8 +1131,8 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
             // to the source arg for non-auto-boxed dyns.
             varg_opt := match(
               &ei.runtime_arg_exprs_in_order(),
-              .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)),
-              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)
+              .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None)),
+              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None)
             );
             match(
               varg_opt,
@@ -1108,10 +1167,14 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
                     if(unsize_reference_mode(ast_expr_id(expr)).is_none(), {
                       match(
                         unique_box_payload_type(&vty),
-                        .Some(bxp) => if(!is_some_type(&bxp), {
-                          bx_key := `${type_key(bxp.clone())}_${type_key(&arm_dyn_ty)}${dyn_impl_key_suffix(true, &bxp)}`;
-                          context.register_dyn_impl(&bx_key, DynImplEntry(dyn_type : Rc.clone(&arm_dyn_ty), concrete_type : Rc.clone(bxp), data_type : Rc.clone(bxp), trait_values : tvs.clone(), payload_convention : true));
-                        }),
+                        .Some(bxt) => {
+                          // An opaque payload's impls are its hidden type's.
+                          bxp := if(is_opaque_value_type(&bxt), resolution_chain_end(&bxt), bxt);
+                          if(!is_some_type(&bxp), {
+                            bx_key := `${type_key(bxp.clone())}_${type_key(&arm_dyn_ty)}${dyn_impl_key_suffix(true, &bxp)}`;
+                            context.register_dyn_impl(&bx_key, DynImplEntry(dyn_type : Rc.clone(&arm_dyn_ty), concrete_type : Rc.clone(bxp), data_type : Rc.clone(bxp), trait_values : tvs.clone(), payload_convention : true));
+                          });
+                        },
                         .None => ()
                       );
                     });
@@ -1587,6 +1650,14 @@ _synthesize_and_register_value_dispose :: (
   try(_eval_and_register_rc_method(base, ctx, module_env, info, ct, `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${_destructor_call_code()}() })`, String.from(DROP_GLUE_METHOD_LABEL)));
   .Ok(())
 });
+/// `ty` holds an `Impl(Fn(...))` that no closure fills. `type_contains_some_type`
+/// calls such a type concrete, but no value has it: `Box(Impl(Fn() -> i32))` is
+/// what a call rejected inside `comptime_expect_error` leaves registered. The
+/// calls in its drop glue were bound to another payload's specializations
+/// (issues/fixed/2026-12-28-a-rejected-box-of-a-closure-in-comptime-expect-error-leaves-drop-glue-the-c-compiler-refuses.md).
+_holds_open_closure_type :: (fn(ty : &TypeValue) -> bool)(
+  get_all_some_types(ty).iter().any(st => (extract_fn_trait_from_type(st).is_some() && is_some_type(&resolution_chain_end(st))))
+);
 /// Codegen pass: auto-derive + register the `__yo_drop_glue` method for every concrete RC
 /// struct and ref-enum type that lacks one (and the user destructor of every move-only
 /// value type, `_synthesize_and_register_value_dispose`), so freeing such a value recursively drops its RC fields
@@ -1617,7 +1688,7 @@ collect_dispose_methods :: (
     // never be emitted.
     // A cell handle (`Rc`, `Arc`) is not move-only, yet its `Drop` impl is
     // its release: its dispose is registered like a move-only value's.
-    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && (type_is_move_only(&entry.ty) || cell_handle_view(&entry.ty).is_some())))) && !type_contains_some_type_deep(&entry.ty), {
+    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && (type_is_move_only(&entry.ty) || cell_handle_view(&entry.ty).is_some())))) && !type_contains_some_type_deep(&entry.ty) && !_holds_open_closure_type(&entry.ty), {
       // An interim `__yo_cell(Dyn)` (VERDICTS-61 decision 1) is released by
       // its handle's `Drop` (`Rc`'s, `Arc`'s), whose decrement frees the
       // counted block the vtable's payload lives in, never through a
@@ -1660,7 +1731,7 @@ export(
   find_function_calls_in_expr,
   _call_find_function_calls_in_expr,
   set_collect_type_fn,
-  register_ffi_census,
+  register_all_ffi_decls,
   collect_dispose_methods,
   register_find_function_calls_in_expr,
   collect_global_allocator_functions

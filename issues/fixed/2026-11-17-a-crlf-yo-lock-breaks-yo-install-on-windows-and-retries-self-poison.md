@@ -26,7 +26,7 @@ Two separate mistakes.
    character of the comment, and TOML allows no control character there. The CR LF of every other line was already
    accepted.
 2. The regenerated lock is written to `yo.lock.tmp` and renamed over `yo.lock`, and std's `rename` does not replace
-   an existing file on Windows: `issues/2026-12-23-rename-does-not-replace-an-existing-file-on-windows.md`.
+   an existing file on Windows: `issues/fixed/2026-12-23-rename-does-not-replace-an-existing-file-on-windows.md`.
 
 ## Fix
 

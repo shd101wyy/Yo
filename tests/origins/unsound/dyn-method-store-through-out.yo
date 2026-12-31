@@ -1,0 +1,32 @@
+// expect: E0911
+// A `Dyn` member may store one argument through another's `&mut`: the holder keeps the loan after the call.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+O :: trait(put : (fn(generic(p : Origin), self : &Self, x : &(str, p), out : &mut Option(&(str, p))) -> unit));
+Z :: struct(n : i32);
+impl(
+  Z,
+  O(
+    put : (fn(generic(p : Origin), self : &Self, x : &(str, p), out : &mut Option(&(str, p))) -> unit)({
+      out.* = .Some(x);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  (mut(h) : Option(&str)) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    (d : Box(Dyn(O))) = dyn(Box.new(Z(n : i32(1))));
+    d.*.put(v, &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

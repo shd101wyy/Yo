@@ -29,7 +29,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token, TokenKind, is_reserved_operator_name } :: import("../token.yo");
 { tokenize } :: import("../lexer.yo");
-{ AstExpr, ast_expr_id, ast_expr_to_string, classify_atom_roles } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_as_written, classify_atom_roles } :: import("../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_doc_comment } :: import("../expr-info.yo");
 { get_variables_from_env, Variable, variable_doc_comment, variable_value_type } :: import("../env.yo");
 { type_to_string } :: import("../types/string.yo");
@@ -108,7 +108,7 @@ _render_contract_block :: (
     match(
       reqs.get(ri).cloned(),
       .Some(r) => {
-        sb.write_str(`\n- requires: ${ast_expr_to_string(&r)}`.as_str());
+        sb.write_str(`\n- requires: ${ast_expr_as_written(&r)}`.as_str());
       },
       .None => ()
     );
@@ -119,7 +119,7 @@ _render_contract_block :: (
     match(
       enss.get(ei).cloned(),
       .Some(e) => {
-        sb.write_str(`\n- ensures: ${ast_expr_to_string(&e)}`.as_str());
+        sb.write_str(`\n- ensures: ${ast_expr_as_written(&e)}`.as_str());
       },
       .None => ()
     );
@@ -279,9 +279,9 @@ _find_member_access :: (
 )({
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, func_box, Rc(args), is_infix, _)) => {
-      is_dot := match(func_box, Rc(.Atom(_, t)) => (t.*.*.value.* == "."), Rc(.FnCall(_, _, _, _, _)) => false);
+      is_dot := match(func_box, Rc(.Atom(_, t)) => (t.*.*.value.* == "."), Rc(.FnCall(..)) => false);
       if(is_dot, {
         (i : usize) = cond(is_infix.* => usize(1), true => usize(0));
         while(i < args.len(), {
@@ -291,7 +291,7 @@ _find_member_access :: (
               mt := match(
                 a,
                 Rc(.Atom(_, at)) => Rc.clone(at),
-                Rc(.FnCall(_, mf, _, _, ct)) => match(mf, Rc(.Atom(_, ft)) => Rc.clone(ft), Rc(.FnCall(_, _, _, _, _)) => Rc.clone(ct))
+                Rc(.FnCall(_, mf, _, _, ct)) => match(mf, Rc(.Atom(_, ft)) => Rc.clone(ft), Rc(.FnCall(..)) => Rc.clone(ct))
               );
               if((mt.*.row == target.*.*.row) && (mt.*.column == target.*.*.column) && (mt.*.value.* == target.*.*.value.*), {
                 out.push(Rc.clone(e.*));

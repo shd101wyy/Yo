@@ -3,7 +3,6 @@
 //!
 //! Evaluates anonymous struct literals: `_(field1: val1, field2: val2, ...)`.
 //! `autoDeriveTraitsAndAddRcFunctionsForStructType` is a no-op stub (Phase 3).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -34,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { check_literal_element_loans } :: import("../calls/function.yo");
 { is_valid_variable_name } :: import("../utils.yo");
-{ transfer_value_into, settle_literal_component, attach_temp_variable_to_expr } :: import("../utils.yo");
+{ transfer_value_into, settle_literal_component, note_literal_name, clear_literal_name, attach_temp_variable_to_expr } :: import("../utils.yo");
 { stable_type_id } :: import("../../utils.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
@@ -58,7 +57,7 @@ evaluate_anonymous_struct_value :: (
   func_expr := match(
     expr,
     Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(.Err(dyn(Box.new(format_error_message(&tok, String.from("evaluate_anonymous_struct_value: expected FnCall"))))))
     }
   );
@@ -66,7 +65,7 @@ evaluate_anonymous_struct_value :: (
     ast_expr_is_atom(&func_expr) && match(
       Rc.clone(func_expr),
       Rc(.Atom(_, ftok)) => (ftok.*.value.* == BK_ANON_STRUCT),
-      Rc(.FnCall(_, _, _, _, _)) => false
+      Rc(.FnCall(..)) => false
     )
   );
   if(!is_underscore, {
@@ -83,7 +82,7 @@ evaluate_anonymous_struct_value :: (
       )
     );
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   // Generate unique struct id. Phase 2: occurrence-indexed at this literal's
   // source position — every evaluation still mints a FRESH id (distinct
   // anonymous-struct instantiations must never share, see struct.yo's twin),
@@ -120,7 +119,7 @@ evaluate_anonymous_struct_value :: (
     // `__yo_imm(y)` / `__yo_mut(z)` (the puns `&y` / `&mut z`, or the label
     // of `y : &p`) is a capture-list borrow entry (decision 35): it means
     // something only before a closure's parameters.
-    entry_label := if(ast_expr_is_fn_call_of(&arg, ":", Option(usize).Some(usize(2))), match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(ea), _, _)) => match(ea.get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(arg)), Rc(.Atom(_, _)) => Rc.clone(arg)), Rc.clone(arg));
+    entry_label := if(ast_expr_is_fn_call_of(&arg, ":", Option(usize).Some(usize(2))), match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(ea), _, _)) => match(ea.get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(arg)), Rc(.Atom(..)) => Rc.clone(arg)), Rc.clone(arg));
     if(ast_expr_is_capture_mode_entry(&arg) || ast_expr_is_capture_mode_entry(&entry_label), {
       return(
         .Err(
@@ -139,13 +138,13 @@ evaluate_anonymous_struct_value :: (
     is_labeled := (
       ast_expr_is_fn_call(&arg) &&
         ast_expr_is_fn_call_of(&arg, ":", Option(usize).Some(usize(2))) &&
-          match(Rc.clone(arg), Rc(.FnCall(_, _, _, finfix, _)) => finfix, Rc(.Atom(_, _)) => false)
+          match(Rc.clone(arg), Rc(.FnCall(_, _, _, finfix, _)) => finfix, Rc(.Atom(..)) => false)
     );
     (label_opt : Option(String)) = Option(String).None;
     (value_expr : AstExpr) = Rc.clone(arg);
     (label_arg_expr : AstExpr) = make_err_expr();
     if(is_labeled, {
-      fa := match(arg, Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      fa := match(arg, Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       lae := match(fa.get(usize(0)).cloned(), .Some(a2) => a2, .None => make_err_expr());
       label_arg_expr = Rc.clone(lae);
       value_expr = match(fa.get(usize(1)).cloned(), .Some(a2) => a2, .None => make_err_expr());
@@ -163,18 +162,20 @@ evaluate_anonymous_struct_value :: (
           )
         );
       });
-      lstr := match(lae, Rc(.Atom(_, ltok)) => ltok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from(""));
+      lstr := match(lae, Rc(.Atom(_, ltok)) => ltok.*.value.*.clone(), Rc(.FnCall(..)) => String.from(""));
       label_opt = Option(String).Some(lstr);
     });
     // Evaluate the value expression with SelfType = prelim_ty
     old_self := ctx.self_type.clone();
     ctx.self_type = Option(TypeValue).Some(Rc.clone(prelim_ty));
     evaluated_arg_gout := ArrayList(AstExpr).new();
+    note_literal_name(&value_expr, false);
     evaluated_arg_gerr := evaluate_expression_guarded(&value_expr, &cur_env, ctx, &mut evaluated_arg_gout);
+    clear_literal_name();
     ctx.self_type = old_self;
     match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => return(.Err(evaluated_arg_ge)), .None => ());
     evaluated_arg := match(evaluated_arg_gout.get(usize(0)).cloned(), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
-    if(!try(settle_literal_component(&evaluated_arg, "the record field", ctx)), {
+    if(!try(settle_literal_component(&evaluated_arg, "the record field", &Option(TypeValue).None, ctx)), {
       try(transfer_value_into(&evaluated_arg, ctx, "field-store"));
     });
     // Extract info from expr_info_table

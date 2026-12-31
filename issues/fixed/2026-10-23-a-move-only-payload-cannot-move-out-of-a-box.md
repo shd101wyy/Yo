@@ -35,7 +35,7 @@ move or `Box::into_inner`:
 - `Rc` and `Arc` solve the same problem for `try_unwrap` with the builtin
   `__yo_rc_forget_payload`. `Box` has no counterpart, and std has no
   `forget`: `MaybeUninit` drops its payload
-  (`issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`).
+  (`issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`).
 
 ## Fix directions
 

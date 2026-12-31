@@ -31,7 +31,6 @@
 //!   unknown  ⇒ Unproven (budget); `(get-info :reason-unknown)` and
 //!              `(get-info :rlimit)` say whether the budget or the
 //!              wall-clock backstop stopped it
-pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { env, temp_dir } :: import("std/env");
@@ -90,9 +89,9 @@ z3_binary_path :: (fn() -> String)({
 _z3_exists_sync :: (fn(path : &String) -> bool)({
   path_buf := path.to_cstr();
   cstr := path_buf.ptr().unwrap();
-  buf := malloc(usize(512)).unwrap();
+  buf := unsafe(malloc(usize(512))).unwrap();
   status := unsafe(stat.stat((*char)(cstr), buf));
-  free(.Some(buf));
+  unsafe(free(.Some(buf)));
   status == int(0)
 });
 /// Read a whole file synchronously; `.None` on any failure (the caller
@@ -105,14 +104,12 @@ _z3_read_file_sync :: (fn(path : &String) -> Option(String))({
     return(Option(String).None);
   });
   result := ArrayList(u8).new();
-  buf := (*u8)(malloc(usize(4096)).unwrap());
+  buf := (*u8)(unsafe(malloc(usize(4096))).unwrap());
   while(true, {
-    // i64 immediately: `ssize_t` has no nameable constructor, but casting
-    // its RESULT is fine (module-manager.yo's note).
-    n := i64(unsafe(unistd.read(fd, (*void)(buf), usize(4096))));
+    n := i64(unsafe(unistd.read(fd, (*void)(buf), u32(4096))));
     cond(
       (n < i64(0)) => {
-        free(.Some((*void)(buf)));
+        unsafe(free(.Some((*void)(buf))));
         unsafe(unistd.close(fd));
         return(Option(String).None);
       },
@@ -120,13 +117,13 @@ _z3_read_file_sync :: (fn(path : &String) -> Option(String))({
       true => {
         (i : usize) = usize(0);
         while(i < usize(n), {
-          result.push((buf.add(i)).*);
+          result.push(unsafe((buf.add(i)).*));
           i = (i + usize(1));
         });
       }
     );
   });
-  free(.Some((*void)(buf)));
+  unsafe(free(.Some((*void)(buf))));
   unsafe(unistd.close(fd));
   match(
     String.from_utf8(result),
@@ -151,7 +148,7 @@ _z3_write_file_sync :: (fn(path : &String, contents : &String) -> bool)({
       bptr := match(
         contents.ptr(),
         .Some(p) => p,
-        .None => (*u8)(malloc(usize(1)).unwrap())
+        .None => (*u8)(unsafe(malloc(usize(1))).unwrap())
       );
       wrote := unsafe(stdio.fwrite((*void)(bptr), usize(1), contents.len(), fh));
       unsafe(stdio.fclose(fh));
@@ -266,7 +263,7 @@ probe_solver_at :: (fn(path : &String) -> SolverProbe)({
 (mut(g_solver_probe) : Option(SolverProbe)) = Option(SolverProbe).None;
 /// The solver this process uses: `explicit` (a `--solver-path`) when given,
 /// else discovery. Probed once per process and path; later calls return the
-/// first answer until `forget_solver_probe`.
+/// first answer.
 probe_solver :: (fn(explicit : &Option(String)) -> SolverProbe)({
   key := match(explicit, .Some(p) => p.clone(), .None => String.new());
   same := match(g_solver_probe_key.clone(), .Some(k) => (k == key), .None => false);
@@ -291,12 +288,6 @@ probe_solver :: (fn(explicit : &Option(String)) -> SolverProbe)({
   g_solver_probe_key = Option(String).Some(key);
   g_solver_probe = Option(SolverProbe).Some(probe.clone());
   probe
-});
-/// Drop the memoized probe, so the next `probe_solver` looks again (after an
-/// install put a solver in place).
-forget_solver_probe :: (fn() -> unit)({
-  g_solver_probe_key = Option(String).None;
-  g_solver_probe = Option(SolverProbe).None;
 });
 // ============================================================================
 // The query protocol
@@ -875,7 +866,6 @@ export(
   SolverProbe,
   probe_solver_at,
   probe_solver,
-  forget_solver_probe,
   run_z3_script,
   run_z3_scripts,
   _z3_exists_sync,

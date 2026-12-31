@@ -1,0 +1,25 @@
+// expect: E0912
+// The list over the caller's origin was given a reference to a local, and gives it back.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+L :: ArrayList(String);
+own :: (fn() -> L)({
+  mut(l) := L.new();
+  l.push(String.from("a string that is long enough for the heap"));
+  l
+});
+popped :: (fn(generic(p : Origin), t : &mut Option(&(L, p)), x : &(L, p)) -> unit)({
+  y := own();
+  mut(l) := ArrayList(&(L, p)).new();
+  l.push(x);
+  l.push(&y);
+  t.* = l.pop();
+});
+main :: (fn() -> unit)({
+  x := own();
+  mut(o) := Option(&L).Some(&x);
+  popped(&mut o, &x);
+  match(o, .Some(r) => println(&r(usize(0))), .None => ());
+});
+export(main);

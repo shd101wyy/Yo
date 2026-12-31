@@ -10,33 +10,38 @@
 //! async/await runtime, parallelism runtime, GC/RC runtime functions
 //! (__yo_incr_rc/__yo_decr_rc/__yo_malloc/…), object + closure constructor
 //! functions.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ read_file_sync } :: import("../../manifest.yo");
+{ read_file_sync, find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
+{ Path } :: import("std/path");
 { panic } :: import("std/assert");
 { Emitter } :: import("../../emitter.yo");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
+{ is_test_part_body } :: import("../../test-harness.yo");
 { AstExpr, ast_expr_id, ast_expr_token, ast_expr_text, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, make_err_expr, BK_BEGIN, BK_RETURN, BK_ASSIGN, BK_INIT_ASSIGN } :: import("../../expr.yo");
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at, t_slot_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
-{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
+{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local, dropped_record_at } :: import("../../expr-info.yo");
 { HollowBodyError, SpecInstantiation, trial_body_site, lookup_generic_trial_error, lookup_spec_instantiation, emitted_block_statements } :: import("../../expr-info.yo");
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
-{ is_temp_variable_name, debug_knob } :: import("../../utils.yo");
-{ is_target_posix, is_target_windows } :: import("../../target.yo");
+{ is_temp_variable_name, debug_knob, site_text, trace_warm, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
+{ is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
+{ PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value } :: import("../utils/index.yo");
+{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
+{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { generate_implicit_return_statement } :: import("../exprs/return.yo");
 { generate_deferred_drop_expressions } :: import("../exprs/drop-dup.yo");
-{ _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
+{ _flush_stmt_temp_drops } :: import("../exprs/begin.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { eprintln } :: import("std/fmt");
 { generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
@@ -47,6 +52,8 @@
 { generate_ref_struct_constructor_functions, generate_ref_enum_constructor_functions, generate_closure_constructor_functions } :: import("./constructors.yo");
 { codegen_fatal, codegen_report_error } :: import("../constants.yo");
 { replace } :: import("std/mem");
+{ trace_body_begin, trace_body_end, trace_scope_end } :: import("../utils/drop-trace.yo");
+{ print_function_via_llvm, print_function_via_yir, print_initializer_via_yir, settle_left } :: import("../yir/switch.yo");
 
 // Insert `attr_line` on its own line immediately before the FIRST declaration
 // of `c_name` (clang requires the GNU error attribute on the first
@@ -149,7 +156,7 @@ _attr_scan :: (fn(hay : &String, limit : usize, nb : &String, attr_line : &Strin
 
 /// Args of a FnCall (empty for an Atom).
 _args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
-  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
 /// Shallow-copy a deferred-drop/dup expr list into a FRESH ArrayList (same AstExpr
 /// refs, independent list). `context.pending_deferred_drops` is MUTATED as drops are
@@ -186,8 +193,10 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
   // expected `T` (SomeT) whose resolution is unit rendered a `void` C
   // signature while `is_unit_type(SomeT)=false` sent the body down the
   // value-returning tail path — "void function should not return a value"
-  // (the async_await/worker void-closure class).
-  result_is_unit := match(function_type, Rc(.Func({ result : r })) => is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&r.*))), _ => true);
+  // (the async_await/worker void-closure class). A reference to a unit
+  // (`-> &unit`) is a pointer, a value like any other
+  // (issues/fixed/2026-12-25-a-function-that-returns-a-reference-to-a-unit-emits-no-return.md).
+  result_is_unit := match(function_type, Rc(.Func({ result : r })) => (!fn_result_is_ref(function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&r.*)))), _ => true);
   if(ast_expr_is_fn_call_of(body_expr, BK_BEGIN, Option(usize).None), {
     match(
       context.base.get_expr_info(body_expr),
@@ -244,7 +253,7 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
                 context.base.get_expr_info(&arg),
                 .Some(aei) => {
                   nxt := args.get(i + usize(1)).cloned();
-                  _flush_stmt_lent_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
+                  _flush_stmt_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
                 },
                 .None => ()
               );
@@ -488,6 +497,15 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       if(rc_write_audit_enabled(), {
         audit_rc_writes(&func_id, &body_box, &context.base.info_table);
       });
+      // The net under `forget_trial_records`: the body's entries were dropped, and
+      // the function is not one that only its instances stand for.
+      match(
+        dropped_record_at(&body_box),
+        .Some(at) => if(!fid_fully_specialized(func_id.clone()), {
+          codegen_fatal(`The records of the body at ${at} were dropped as a trial's, and ${c_function_name.*} is emitted from them`);
+        }),
+        .None => ()
+      );
       // Impl(Future(T))-returning async fns: override the C return type with the
       // returned io.async block's state-machine struct. MUST match the forward
       // declaration's override (generate_function_
@@ -520,7 +538,10 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // the definition disagree ("conflicting types for 'fn_yo_id_…'").
       decl_body := Option(AstExpr).Some(Rc.clone(body_box));
       async_override := _return_type_override(&function_type, &decl_body, &mut context.base);
+      check_opaque_result_record(&func_id, &function_type, &decl_body, &async_override, &mut context.base);
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
+      // A function the LLVM module has is a prototype here and no definition.
+      if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), return(()));
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
       // Non-exported functions are `static inline` and exported ones carry no
       // linkage prefix. There is no third arm for RC helpers: one keyed on a
@@ -648,7 +669,12 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       prev_scope_ref := context.base.emitter.scope_ref.clone();
       context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
       context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
-      generate_function_body(&body_box, &function_type, String.from("  "), context);
+      trace_body_begin(&body_box, func_id.text(), c_function_name);
+      if(!print_function_via_yir(&body_box, &func_id, &function_type, c_function_name, context), {
+        generate_function_body(&body_box, &function_type, String.from("  "), context);
+      });
+      trace_scope_end(&body_box, context);
+      trace_body_end();
       context.base.emitter.declared_ref = prev_emitter_ref;
       context.base.emitter.scope_ref = prev_scope_ref;
       context.current_closure_captures = prev_caps;
@@ -771,15 +797,18 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // of returning whatever was in the return register. Measured: 6 such
       // functions in the tests/ batch corpus today.
       // See issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md.
-      if(stub_found_ftt && (c_function_name.* == "__yo_user_main"), {
+      // The functions `yo test --together` runs a file's tests through are
+      // entry points of the same kind.
+      if(stub_found_ftt && ((c_function_name.* == "__yo_user_main") || is_test_part_body(&body_box)), {
         codegen_fatal(
           `Failed to transpile part of main's body — the emitted C for "${c_function_name}" contains an untranspiled expression, so the program would run without it`
         );
       });
       stub_is_superseded := fid_fully_specialized(func_id.clone());
+      settle_left(&func_id, stub_found_ftt || stub_is_superseded);
       stub_ret_unit := match(
-        function_type,
-        Rc(.Func({ result : stub_r })) => is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r))),
+        &function_type,
+        Rc(.Func({ result : stub_r })) => (!fn_result_is_ref(&function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r.*)))),
         _ => true
       );
       // Phase 6 step 3 (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md): a SPECIALIZATION that
@@ -795,7 +824,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         stub_rec := lookup_generic_trial_error(stub_site.clone());
         if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
           eprintln(
-            `[ftt-stub] kind=${cond(stub_is_superseded => String.from("superseded"), !stub_ret_unit => String.from("value"), true => String.from("unit"))} fn=${c_function_name.clone()} site=${stub_site} spec=${stub_inst.is_some().to_string()} recorded=${stub_rec.is_some().to_string()}`
+            `[ftt-stub] kind=${cond(stub_is_superseded => String.from("superseded"), !stub_ret_unit => String.from("value"), true => String.from("unit"))} fn=${c_function_name.clone()} site=${site_text(&stub_site)} spec=${stub_inst.is_some().to_string()} recorded=${stub_rec.is_some().to_string()}`
           );
         });
         if(!stub_is_superseded, {
@@ -828,7 +857,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         // Truncate at the marker, in place. stub_mark_b is a byte offset taken
         // at an emission point (a char boundary), so this is byte-exact with
         // the former `substring(0, stub_mark)` and copies nothing.
-        if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+        if(trace_warm(), {
           pb := &context.base.emitter.code;
           // The rewrite below TRUNCATES the body at the marker, destroying the
           // evidence of WHICH expression failed — print a window AROUND the
@@ -907,6 +936,23 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
     _ => ()
   )
 );
+/// Write the definition of the function `entry`.
+_write_function :: (fn(entry : &CodegenFunctionEntry, context : &mut FunctionGenerationContext, ensures(context.base.chunk_fn_ranges.len() >= old(context.base.chunk_fn_ranges.len()))) -> unit)({
+  // Chunked emission: record this function's `code`-buffer byte
+  // range AFTER the call returns — generate_function may truncate
+  // the buffer tail (superseded-stub rewrite), so the extent is
+  // final only then. Ranges are non-overlapping and ascending.
+  fn_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
+  generate_function(&entry.value, &entry.c_name, context);
+  // A function boundary: spill finished code (a no-op without a
+  // spill file, which chunk mode never opens).
+  context.base.emitter.spill_code_if_large();
+  if(context.base.chunk_mode, {
+    context.base.chunk_fn_ranges.push(
+      ChunkRange(c_name : entry.c_name.clone(), start_b : fn_start, end_b : context.base.emitter.code.len(), module : entry.def_module.clone())
+    );
+  });
+});
 /// Generate all collected functions.
 generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   context.base.emitter.emit_string_line(String.from("// Function implementations"));
@@ -934,7 +980,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
   });
   generate_atomic_gc_runtime_functions(context);
   // Chunked emission: the constructor/traverse block is routed VERBATIM into
-  // the shared header (per-TU `static` copies — constructors are called from
+  // the shared declarations (per-TU `static` copies — constructors are called from
   // every chunk, and each TU's constructors take the address of that TU's own
   // traverse copy, which is only ever CALLED through the stored pointer).
   ctor_block_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
@@ -956,7 +1002,11 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
     match(
       context.base.function_order.get(fi).cloned(),
       .Some(fid) => match(
-        context.base.get_function_entry(&fid),
+        // Not by `get_function_entry`: this is the list and no use of the
+        // function, and what is asked there counts as named by the C
+        // (`take_lookups`). A refused `coro` literal, which is skipped here,
+        // was taken for one that the next function calls.
+        context.base.functions.get(fid.text()).cloned(),
         .Some(entry) => {
           // Skip function bodies using the SAME predicate as the prototype loop
           // (declarations.yo). The two MUST agree: a function whose prototype is
@@ -964,20 +1014,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
           // function" / "static declaration follows non-static" at call sites
           // preceding the definition.
           if(!should_skip_function_codegen(&fid, entry.c_name.clone(), &entry.value), {
-            // Chunked emission: record this function's `code`-buffer byte
-            // range AFTER the call returns — generate_function may truncate
-            // the buffer tail (superseded-stub rewrite), so the extent is
-            // final only then. Ranges are non-overlapping and ascending.
-            fn_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
-            generate_function(&entry.value, &entry.c_name, context);
-            // A function boundary: spill finished code (a no-op without a
-            // spill file, which chunk mode never opens).
-            context.base.emitter.spill_code_if_large();
-            if(context.base.chunk_mode, {
-              context.base.chunk_fn_ranges.push(
-                ChunkRange(c_name : entry.c_name.clone(), start_b : fn_start, end_b : context.base.emitter.code.len(), module : entry.def_module.clone())
-              );
-            });
+            _write_function(&entry, context);
           });
         },
         .None => ()
@@ -991,7 +1028,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
 /// native Io (`__yo_io_native()`) for an `io : Io` parameter, every other
 /// runtime parameter zero-initialized as `(<cType>){0}` (`entry_param_c_value`).
 /// (Evidence-param mains are unimplemented.)
-_main_call_args :: (fn(main_func_id : &String, context : &mut FunctionGenerationContext) -> String)({
+_main_call_args :: (fn(main_func_id : &FuncId, context : &mut FunctionGenerationContext) -> String)({
   pts := match(get_func_type(main_func_id), Rc(.Func({ param_types : pt })) => Rc.clone(pt), _ => no_types());
   out := String.from("(");
   n := pts.len();
@@ -1045,7 +1082,7 @@ _std_io_vtable :: (fn(io : &TypeValue) -> Option(TypeValue))(
 /// `__yo_io_native`, which every entry point that hands an `io : Io` to its
 /// body calls (`entry_param_c_value`), and the native table
 /// `__yo_io_native_vtable` (`extern("Yo", __yo_io_native_vtable :
-/// IoVTable)`; extern in the shared header under chunked emission, defined
+/// IoVTable)`; extern in the shared declarations under chunked emission, defined
 /// in chunk 0). Nothing without an `Io` type.
 emit_io_native_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   io := match(_registered_std_io_type(context), .Some(t) => t, .None => return());
@@ -1160,9 +1197,9 @@ emit_io_native_definitions :: (fn(context : &mut CodeGenContext) -> unit)({
   });
   out.push_str(`${if(context.chunk_mode, String.new(), String.from("static "))}${vt_c} __yo_io_native_vtable = {\n${inits}};\n`.as_str());
   io_shell := resolve_struct_shell(&io);
-  ctx_ty := match(_io_field_type(&io_shell, "ctx"), .Some(t) => t, .None => t_unit());
-  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`.as_str());
-  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("vtable"))} = &__yo_io_native_vtable;\n`.as_str());
+  ctx_ty := match(_io_field_type(&io_shell, &String.from("_ctx")), .Some(t) => t, .None => t_unit());
+  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("_ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`.as_str());
+  io_body.push_str(`  io.${c_field_name(&io_shell, &String.from("_vtable"))} = &__yo_io_native_vtable;\n`.as_str());
   out.push_str(
     `static ${io_c.clone()} __yo_io_native(void) {
   ${io_c} io;
@@ -1174,13 +1211,13 @@ ${io_body}  return io;
   context.emitter.emit_string(&out);
 });
 /// The type of `io`'s runtime field `label`.
-_io_field_type :: (fn(io : &TypeValue, label : &(str, static)) -> Option(TypeValue))({
+_io_field_type :: (fn(io : &TypeValue, label : &String) -> Option(TypeValue))({
   fields := get_runtime_struct_fields(io);
   (i : usize) = usize(0);
   while(i < fields.len(), {
     match(
       fields.get(i).cloned(),
-      .Some(f) => if(f.label == label, {
+      .Some(f) => if(f.label == label.*, {
         return(Option(TypeValue).Some(f.ty.clone()));
       }),
       .None => ()
@@ -1207,7 +1244,12 @@ ModuleLevelVarEntry :: struct(
   is_thread_local : bool,
   /// The C type of the storage, kept so `generate_main_wrapper` can emit the
   /// accessor's return type without re-resolving the ExprInfo.
-  c_type_str : String
+  c_type_str : String,
+  /// The variable's name in Yo and its module, for the table of module
+  /// variables (`_emit_module_variable_table`).
+  yo_name : String,
+  module_path : String,
+  ty : TypeValue
 );
 derive(ModuleLevelVarEntry, Clone);
 /// Resolve the variable atom of a module-level init expr — for `x := v` the LHS
@@ -1367,7 +1409,10 @@ emit_module_level_variable_declarations :: (
                   rhs : rhs,
                   init_expr : init_expr,
                   is_thread_local : mg_is_tl,
-                  c_type_str : c_type_str
+                  c_type_str : c_type_str,
+                  yo_name : var_name,
+                  module_path : mg_decl_path.*.clone(),
+                  ty : vi.ty()
                 )
               );
             });
@@ -1378,6 +1423,130 @@ emit_module_level_variable_declarations :: (
     i = (i + usize(1));
   });
   result
+});
+/// The last two components of a module's path: enough to name a module of one
+/// program, and the same in every checkout.
+_last_two_components :: (fn(path : &String, ensures(path.ends_with(&r))) -> (r : String))({
+  (mut(i) : usize) = path.len();
+  (mut(slashes) : usize) = usize(0);
+  while(i > usize(0), i = (i - usize(1)), {
+    if(path.byte_at(i - usize(1)) == u8(47), {
+      slashes = (slashes + usize(1));
+      if(slashes == usize(2), {
+        break;
+      });
+    });
+  });
+  path.substring(i, path.len())
+});
+/// The variable of the compiler that codegen points at the table of all module
+/// variables of the program: rows of an address, a size in bytes and a
+/// NUL-terminated name, and a row of zeros at the end. The name is the last two
+/// components of the module's path, `:` and the variable, with `dependency/` in
+/// front for a module of another package. Thread-locals are left out. The image of std is written from it (`src/std-image.yo`). In a compiler
+/// that an older one built, which does not know the name, it stays `.None`.
+MODULE_VARIABLE_TABLE :: "g_module_variable_table";
+/// The variable of the compiler that codegen points at the padding of the types
+/// of those variables (`src/layout/padding.yo`), for the target: the rows' words,
+/// where each row starts, its name, and the row of each variable in the order of
+/// the table above.
+MODULE_PADDING_TABLE :: "g_module_padding_table";
+_TABLE_MODULE :: "src/std-image.yo";
+/// The manifest of the package that the module `path` is of. `.None` for std.
+_manifest_of_module :: (fn(path : &String, ensures(match(&r, .Some(m) => m.ends_with(MANIFEST_FILENAME), .None => true))) -> (r : Option(String)))(
+  if(is_std_module_key(path), .None, match(Path.new(canonical_module_file(path).as_str()).parent(), .Some(dir) => find_manifest(&dir.to_string()), .None => .None))
+);
+/// `values` as the elements of a C array of `long long`, some to a line.
+_c_words :: (fn(values : &ArrayList(i64), ensures(r.len() >= values.len())) -> (r : String))({
+  mut(out) := String.new();
+  for(values.indices(), i => {
+    out.push_str(values(i).to_string().as_str());
+    out.push_str(if((i % usize(16)) == usize(15), ",\n", ","));
+  });
+  out
+});
+/// A type's name as the text of a C string: a message shows it, nothing reads it.
+_c_name_text :: (fn(name : &String, ensures(r.len() <= name.len())) -> (r : String))({
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while((i < name.len()) && (i < usize(160)), i = (i + usize(1)), {
+    b := name.byte_at(i);
+    if((b >= u8(32)) && (b < u8(127)) && (b != u8(34)) && (b != u8(92)) && (b != u8(63)), out.push_str(name.substring(i, i + usize(1)).as_str()));
+  });
+  out
+});
+_emit_module_padding_table :: (fn(entry : &ModuleLevelVarEntry, roots : &ArrayList(TypeValue), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  mut(table) := PaddingTable.new(get_current_target());
+  mut(ids) := ArrayList(i64).with_capacity(roots.len());
+  for(roots, t => ids.push(i64(table.row_of(t))));
+  table.finish();
+  starts := table.starts.iter().map(s => i64(s.*)).collect(ArrayList(i64));
+  names := table.names.iter().map(n => `"${_c_name_text(n)}",`).collect(ArrayList(String));
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_words[] = {${_c_words(&table.words)}0};`);
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_starts[] = {${_c_words(&starts)}0};`);
+  context.base.emitter.emit_string_line(`  static const char* const __yo_padding_names[] = {${names.join("\n")}NULL};`);
+  context.base.emitter.emit_string_line(`  static const long long __yo_padding_roots[] = {${_c_words(&ids)}0};`);
+  context.base.emitter.emit_string_line(`  static const struct { const void* words; const void* starts; const void* names; const void* roots; size_t n_words; size_t n_rows; size_t n_roots; } __yo_padding_table = { __yo_padding_words, __yo_padding_starts, __yo_padding_names, __yo_padding_roots, ${table.words.len()}, ${starts.len()}, ${ids.len()} };`);
+  context.base.emitter.emit_string_line(`  ${entry.c_var_name} = (${entry.c_type_str})&__yo_padding_table;`);
+});
+_emit_module_variable_table :: (fn(module_vars : &ArrayList(ModuleLevelVarEntry), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  match(
+    module_vars.iter().position(v => ((v.yo_name == MODULE_VARIABLE_TABLE) && v.module_path.ends_with(_TABLE_MODULE))),
+    .None => (),
+    .Some(at) => {
+      context.base.emitter.emit_string_line(String.from("  static const struct { void* address; size_t size; const char* name; } __yo_module_variable_rows[] = {"));
+      own := _manifest_of_module(&module_vars(at).module_path);
+      mut(seen) := HashSet(String).new();
+      mut(roots) := ArrayList(TypeValue).new();
+      for(module_vars, v => {
+        if(!v.*.is_thread_local && seen.insert(v.*.c_var_name.clone()), {
+          roots.push(Rc.clone(v.*.ty));
+          package := _manifest_of_module(&v.*.module_path);
+          origin := if(package.is_some() && (package != own), "dependency/", "");
+          context.base.emitter.emit_string_line(`    { &${v.*.c_var_name}, sizeof(${v.*.c_var_name}), "${origin}${_last_two_components(&v.*.module_path)}:${v.*.yo_name}" },`);
+        });
+      });
+      context.base.emitter.emit_string_line(String.from("    { NULL, 0, NULL }"));
+      context.base.emitter.emit_string_line(String.from("  };"));
+      table := module_vars(at).clone();
+      context.base.emitter.emit_string_line(`  ${table.c_var_name} = (${table.c_type_str})__yo_module_variable_rows;`);
+      match(
+        module_vars.iter().position(v => ((v.yo_name == MODULE_PADDING_TABLE) && v.module_path.ends_with(_TABLE_MODULE))),
+        .Some(p) => _emit_module_padding_table(&module_vars(p), &roots, context),
+        .None => ()
+      );
+    }
+  );
+});
+/// What codegen recorded of the C function around a helper, put back by
+/// `_close_c_helper`.
+_OuterCFunction :: struct(
+  declared : Rc(RefCell(HashSet(String))),
+  scopes : Rc(RefCell(ArrayList(String))),
+  declared_ref : Option(Rc(RefCell(HashSet(String)))),
+  scope_ref : Option(Rc(RefCell(ArrayList(String))))
+);
+/// Record the names and the blocks of the C function that opens here (the
+/// helper that runs module-level initializers), as `generate_function_body`'s
+/// caller does for a Yo function: a block's scope-end drops skip a temp whose
+/// declaration is in no open block, so without it they dropped none
+/// (issues/fixed/2026-12-25-a-temporary-in-a-block-of-a-module-level-initializer-leaks.md).
+_open_c_helper :: (fn(context : &mut FunctionGenerationContext, ensures(context.base.emitter.scope_ref.is_some() && context.base.emitter.declared_ref.is_some())) -> _OuterCFunction)({
+  declared := Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
+  scopes := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  _OuterCFunction(
+    declared : replace(&mut context.base.declared_c_var_names, Rc.clone(declared)),
+    scopes : replace(&mut context.base.declared_scopes, Rc.clone(scopes)),
+    declared_ref : replace(&mut context.base.emitter.declared_ref, .Some(declared)),
+    scope_ref : replace(&mut context.base.emitter.scope_ref, .Some(scopes))
+  )
+});
+_close_c_helper :: (fn(context : &mut FunctionGenerationContext, outer : _OuterCFunction, ensures(context.base.emitter.scope_ref.is_some() == old(outer.scope_ref.is_some()))) -> unit)({
+  { declared, scopes, declared_ref, scope_ref } := outer;
+  context.base.declared_c_var_names = declared;
+  context.base.declared_scopes = scopes;
+  context.base.emitter.declared_ref = declared_ref;
+  context.base.emitter.scope_ref = scope_ref;
 });
 /// Emit the lazy per-thread accessor for every thread-local in `module_vars`.
 ///
@@ -1435,15 +1604,20 @@ emit_thread_local_accessors :: (
         // documents this constraint — "a `void` helper so an effectful
         // initializer's `return;` is valid" — and the accessor was written
         // from that code without carrying the reason across.
-        context.base.emitter.emit_string_line(`${linkage}void ${mv.c_var_name}__tl_init_fn(void) {`);
-        rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-        context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
-        // Same scope-end flush as `__yo_main_module_init` above: the lazy
-        // accessor's helper has no begin epilogue either, so the statement's
-        // intermediate temps (init-node drops) must be released here or they
-        // leak on every thread's first touch.
-        generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
-        context.base.emitter.emit_string_line(String.from("}"));
+        init_fn := `${linkage}void ${mv.c_var_name}__tl_init_fn`;
+        if(!print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &init_fn, context), {
+          context.base.emitter.emit_string_line(`${init_fn}(void) {`);
+          outer := _open_c_helper(context);
+          rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
+          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
+          // Same scope-end flush as `__yo_main_module_init` above: the lazy
+          // accessor's helper has no begin epilogue either, so the statement's
+          // intermediate temps (init-node drops) must be released here or they
+          // leak on every thread's first touch.
+          generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
+          _close_c_helper(context, outer);
+          context.base.emitter.emit_string_line(String.from("}"));
+        });
         context.base.emitter.emit_string_line(`${linkage}${mv.c_type_str}* ${mv.c_var_name}__tl_get(void) {`);
         context.base.emitter.emit_string_line(`  if (!${mv.c_var_name}__tl_init) {`);
         context.base.emitter.emit_string_line(`    ${mv.c_var_name}__tl_init = true;`);
@@ -1471,11 +1645,11 @@ emit_thread_local_accessors :: (
 /// empty), evidence-param mains (Phase 5).
 generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_vars : &ArrayList(ModuleLevelVarEntry)) -> unit)({
   // Find __yo_user_main and its func_id.
-  (main_func_id : String) = String.from("");
+  (main_func_id : FuncId) = FuncId.empty();
   (found : bool) = false;
   for(&context.base.functions, (fid, _e) => {
     match(
-      context.base.get_function_entry(fid),
+      context.base.get_function_entry(FuncId.new(fid.clone())),
       .Some(entry) => if(entry.c_name == "__yo_user_main", {
         match(
           Rc.clone(entry.value),
@@ -1537,6 +1711,16 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   // fresh empty list so the initializer's result is MOVED into the global (never
   // dropped — module globals outlive the program body).
   if(has_module_vars, {
+    // An initializer printed from its lowered body is a C function of its own,
+    // which the helper calls in its place: `<name>` here, `.None` for one that
+    // the tree emitter writes into the helper.
+    init_fns := ArrayList(Option(String)).new();
+    for(module_vars.indices(), at => {
+      mv := module_vars.index(at);
+      name := `${mv.c_var_name}__init_${at}`;
+      printed := (!mv.is_thread_local && print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &`static void ${name}`, context));
+      init_fns.push(if(printed, Option(String).Some(name), Option(String).None));
+    });
     saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
     context.base.emitter.emit_string(
@@ -1558,11 +1742,21 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
         rti = (rti + usize(1));
       });
     });
+    outer := _open_c_helper(context);
     (mvi : usize) = usize(0);
     while(mvi < module_vars.len(), {
       match(
         module_vars.get(mvi).cloned(),
         .Some(mv) => if(!mv.is_thread_local, {
+          match(
+            &init_fns(mvi),
+            .Some(name) => {
+              context.base.emitter.emit_string_line(`  ${name}();`);
+              mvi = (mvi + usize(1));
+              continue;
+            },
+            .None => ()
+          );
           rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
           context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
           // The statement's scope-end flush. In a function body the enclosing
@@ -1581,6 +1775,8 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
       );
       mvi = (mvi + usize(1));
     });
+    _emit_module_variable_table(module_vars, context);
+    _close_c_helper(context, outer);
     context.base.emitter.emit_string_line(String.from("}"));
     context.pending_deferred_drops = saved_pending;
   });
@@ -1591,6 +1787,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
 // Program body runs on a large-stack worker thread (see generateMainWrapper).
 static void* __yo_main_thread_entry(void* __yo_unused_arg) {
   (void)__yo_unused_arg;
+  __yo_is_main_thread = true;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
 ${thread_exit}${dbg_mark}  return NULL;
@@ -1638,6 +1835,7 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
 // Worker entry - DWORD WINAPI, the Windows analogue of POSIX void*(void*).
 static DWORD WINAPI __yo_main_thread_entry(LPVOID __yo_unused_arg) {
   (void)__yo_unused_arg;
+  __yo_is_main_thread = true;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
 ${thread_exit}${dbg_mark}  return 0;
@@ -1734,6 +1932,19 @@ ${thread_exit}${dbg_mark}${heap_report_call}  return 0;
     });
   });
 });
-export(generate_function_body, generate_function, generate_all_functions, generate_main_wrapper);
+/// Write the functions that only a value needs (`CodeGenContext.value_functions`),
+/// after everything that can write a function value.
+generate_value_functions :: (fn(context : &mut FunctionGenerationContext, ensures(context.base.value_functions.len() >= old(context.base.value_functions.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < context.base.value_functions.len(), {
+    match(
+      context.base.functions.get(context.base.value_functions(i).text()).cloned(),
+      .Some(entry) => _write_function(&entry, context),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+});
+export(generate_function_body, generate_function, generate_all_functions, generate_value_functions, generate_main_wrapper);
 export(io_native_needs_reactor, emit_io_native_declarations, emit_io_native_definitions);
 export(ModuleLevelVarEntry, emit_module_level_variable_declarations, emit_thread_local_accessors);

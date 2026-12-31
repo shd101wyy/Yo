@@ -1,0 +1,81 @@
+//! A generic function or method that calls itself by its name calls the
+//! instance its arguments ask for, with each argument at its own slot.
+//! issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md
+//! issues/fixed/2026-12-26-a-recursion-past-a-comptime-parameter-lends-its-arguments-at-the-wrong-slots.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+Count :: struct(i : i32, n : i32);
+impl(
+  Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      if(self.i >= self.n, return(.None));
+      v := self.i;
+      self.i = (self.i + i32(1));
+      .Some(v)
+    })
+  )
+);
+Skip :: (fn(comptime(I) : Type) -> comptime(Type))(struct(inner : I, skip : i32));
+impl(
+  generic(I : Type, A : Type),
+  where(I <: Iterator(Item := A)),
+  Skip(I),
+  Iterator(
+    Item : A,
+    next : (fn(self : &mut Self) -> Option(A))({
+      if(self.skip > i32(0), {
+        self.skip = (self.skip - i32(1));
+        _ := self.inner.next();
+        return(self.next());
+      });
+      self.inner.next()
+    })
+  )
+);
+test("a generic trait impl's method", {
+  mut(s) := Skip(Count)(inner : Count(i : i32(0), n : i32(5)), skip : i32(2));
+  assert(s.next() == Option(i32).Some(i32(2)), "past the skipped items");
+  assert(s.next() == Option(i32).Some(i32(3)), "the next one");
+  mut(t) := Skip(Skip(Count))(inner : Skip(Count)(inner : Count(i : i32(0), n : i32(5)), skip : i32(1)), skip : i32(2));
+  assert(t.next() == Option(i32).Some(i32(3)), "a skip over a skip");
+});
+
+Cell2 :: (fn(comptime(U) : Type) -> comptime(Type))(struct(u : U));
+impl(
+  generic(U : Type),
+  Cell2(U),
+  /// Calls itself at its own instance and at another one of its own binder.
+  sizes : (fn(generic(V : Type), self : &Self, v : V, n : usize, where(V <: Copy)) -> usize)(
+    cond(
+      (n == usize(0)) => size_of(V),
+      (n == usize(1)) => (self.sizes(u8(0), usize(0)) + size_of(V)),
+      true => (self.sizes(v, n - usize(1)) + size_of(U))
+    )
+  )
+);
+test("a method with a binder of its own, at two instances", {
+  c := Cell2(u32)(u : u32(0));
+  assert(c.sizes(u64(0), usize(3)) == usize(17), "4 + 4 + (1 + 8)");
+  assert(c.sizes(u16(0), usize(1)) == usize(3), "1 + 2");
+});
+
+_adds :: (fn(comptime(U) : Type, n : i32, out : &mut i32, tag : &String) -> usize)({
+  out.* = (out.* + n);
+  if(n <= i32(0), size_of(U) + tag.len(), _adds(U, n - i32(1), &mut out.*, tag) + usize(1))
+});
+_picks :: (fn(comptime(U) : Type, comptime(N) : usize, xs : &mut Array(i32, 3), k : usize) -> usize)({
+  xs.*(k) = i32(N);
+  if(k == usize(0), size_of(U), _picks(U, N, &mut xs.*, k - usize(1)))
+});
+test("reference parameters after a comptime one", {
+  mut(o) := i32(0);
+  assert(_adds(u8, i32(4), &mut o, &String.from("ab")) == usize(7), "4 calls, 1 byte, 2 bytes");
+  assert(o == i32(10), "each call wrote the caller's variable");
+  assert(_adds(u64, i32(0), &mut o, &String.new()) == usize(8), "no recursion taken");
+  mut(xs) := [i32(0), i32(0), i32(0)];
+  assert(_picks(u16, usize(7), &mut xs, usize(2)) == usize(2), "two comptime parameters");
+  assert((xs(usize(0)) == i32(7)) && (xs(usize(1)) == i32(7)) && (xs(usize(2)) == i32(7)), "every element");
+});

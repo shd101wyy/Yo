@@ -8,11 +8,13 @@
 //!
 //! `allow_partial_module` is a parameter of the walk (see the note in
 //! `_run_module_walk`: it is not implemented there).
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { scope_release_depth, scope_release_set_depth } :: import("../../expr-info.yo");
+{ reject_idle_tests } :: import("../test-body.yo");
+{ loan_errors_swallowed, no_verdict_error } :: import("../loans/rejections.yo");
+{ unanswered_error } :: import("../loans/expected.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
@@ -25,13 +27,36 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_fn_call_of,
   ast_expr_is_atom_of,
   make_err_expr,
-  BK_EXPORT
+  BK_EXPORT,
+  BK_IMPORT,
+  BK_IMPL_LOWER,
+  BK_TEST,
+  BK_EXTERN,
+  BK_C_INCLUDE,
+  BK_CONST,
+  BK_COLON,
+  BK_ASSIGN,
+  BK_INIT_ASSIGN,
+  BK_BEGIN,
+  BK_TUPLE,
+  BK_COND,
+  BK_MATCH,
+  BK_WHILE,
+  BF_DERIVE,
+  BF_PRAGMA,
+  BF_LINK_BUNDLED,
+  BF_GLOBAL_ASM,
+  BF_COMPTIME_ASSERT,
+  BF_COMPTIME_EXPECT_ERROR,
+  BF_COMPTIME_PRINT
 } :: import("../../expr.yo");
 {
   new_expr_info,
   expr_info_table_get,
   expr_info_table_set,
   record_module_level_init_expr,
+  expr_info_is_compile_time_only_assignment,
+  lookup_method_callee_type,
   take_active_where_trait_ids,
   restore_active_where_trait_ids
 } :: import("../../expr-info.yo");
@@ -44,9 +69,9 @@ pragma(Pragma.AllowUnsafe);
 (g_module_level_static_names : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 { TypeValue, TypeValueNode, shared_list, no_types } :: import("../../types/definitions.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
-{ is_module_type } :: import("../../types/guards.yo");
+{ is_module_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalValue, EvalValueNode, value_cell_new } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, value_cell_new, is_unknown_val } :: import("../../value.yo");
 {
   register_sns_module,
   record_module_ordered_read,
@@ -66,24 +91,29 @@ pragma(Pragma.AllowUnsafe);
   walk_pending_def_at,
   push_forcing_def,
   pop_forcing_def,
+  after_impl_statement,
   module_walk_force_env,
   module_frame_variable,
   resolve_pending_definition,
   set_force_pending_def_fn,
+  module_statement_evaluated,
   set_in_def_time_trial,
   forcing_depths,
   truncate_forcing_depths,
-  ExpectedTypeCtx
+  ExpectedTypeCtx,
+  judge_module_end
 } :: import("../context.yo");
-{ stable_sns_module_id } :: import("../../utils.yo");
+{ stable_sns_module_id, module_text, line_of_row } :: import("../../utils.yo");
+{ constant_object_key, is_constant_data, member_object, record_member_object } :: import("../../constant-object.yo");
 { registration_owner, set_registration_owner } :: import("./type-trait-methods.yo");
 { loading_key_for_module } :: import("../module-loader.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { is_valid_variable_name } :: import("../utils.yo");
-{ format_error_message, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
-{ E_MODULE_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
-{ is_overload_set_capable_file } :: import("../memory-safety.yo");
+{ format_error_message, format_error_message_with_help, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
+{ E_MODULE_FIELD_NOT_FOUND, E_STATEMENT_NOTHING_RUNS } :: import("../../diagnostics.yo");
+{ is_overload_set_capable_file, judge_pending_unsafe_wraps } :: import("../memory-safety.yo");
+{ raise_pass_errors } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 /// Result type for `evaluate_anonymous_module_begin_exprs`.
 AnonModuleResult :: struct(
@@ -185,7 +215,7 @@ _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(
     .Some(c) => c,
     .None => return(
       Option(String).Some(
-        `internal error: forcing \`${def.*.*.name}\` after module \`${walk.*.*.module_path}\` finished its walk and released its evaluation context (only \`check --watch\` and \`yo lsp\` retain it)`
+        `internal error: forcing \`${def.*.*.name}\` after module \`${module_text(&walk.*.*.module_path)}\` finished its walk and released its evaluation context (only \`check --watch\` and \`yo lsp\` retain it)`
       )
     )
   );
@@ -195,6 +225,7 @@ _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(
   set_module_walk(&walk.*.*.begin_exprs_snapshot());
   set_module_walk_index(def.*.*.index);
   prev_trial := set_in_def_time_trial(false);
+  prev_loans := loan_errors_swallowed(false);
   saved_where := take_active_where_trait_ids();
   ___cf := _take_force_failure();
   // The forced statement may have thrown mid-way (an impl abandoned in its
@@ -216,14 +247,15 @@ _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(
   truncate_forcing_depths(force_depths);
   restore_active_where_trait_ids(&saved_where);
   ___rt := set_in_def_time_trial(prev_trial);
+  ___rl := loan_errors_swallowed(prev_loans);
   restore_module_walk(&prev_mod_exprs, prev_mod_idx);
   match(
     _take_force_failure(),
     .Some(msg) => Option(String).Some(
       cond(
-        def.*.*.is_derive() => `${msg}\n  note: \`derive(${def.*.*.name}, …)\` (line ${(def.*.*.row() + usize(1)).to_string()}) was evaluated here because a method or trait of \`${def.*.*.name}\` is used before that derive in the source`,
-        def.*.*.is_impl => `${msg}\n  note: \`impl(${def.*.*.name}, …)\` (line ${(def.*.*.row() + usize(1)).to_string()}) was evaluated here because a method or trait of \`${def.*.*.name}\` is used before that impl in the source`,
-        true => `${msg}\n  note: \`${def.*.*.name}\` (line ${(def.*.*.row() + usize(1)).to_string()}) was evaluated here because it is referenced before its definition in the source`
+        def.*.*.is_derive() => `${msg}\n  note: \`derive(${def.*.*.name}, …)\` (line ${line_of_row(usize(def.*.*.row())).to_string()}) was evaluated here because a method or trait of \`${def.*.*.name}\` is used before that derive in the source`,
+        def.*.*.is_impl => `${msg}\n  note: \`impl(${def.*.*.name}, …)\` (line ${line_of_row(usize(def.*.*.row())).to_string()}) was evaluated here because a method or trait of \`${def.*.*.name}\` is used before that impl in the source`,
+        true => `${msg}\n  note: \`${def.*.*.name}\` (line ${line_of_row(usize(def.*.*.row())).to_string()}) was evaluated here because it is referenced before its definition in the source`
       )
     ),
     .None => Option(String).None
@@ -233,6 +265,89 @@ _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(
 /// call statements do not execute at import).
 register_pending_definition_forcer :: (fn() -> unit)({
   set_force_pending_def_fn(_force_pending_def_impl);
+});
+/// The forms a module evaluates at compile time, for its definitions or for a
+/// check. A form that is not here, and is no compile-time call or constant, is
+/// refused where the walk did not record it.
+_is_compile_time_form :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, BK_CONST, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_IMPORT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_EXPORT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_DERIVE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_TEST, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_PRAGMA, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_EXTERN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_C_INCLUDE, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_LINK_BUNDLED, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_GLOBAL_ASM, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_ASSERT, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_EXPECT_ERROR, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_COMPTIME_PRINT, Option(usize).None) || match(e, Rc(.FnCall(_, Rc(.Atom(_, tok)), _, _, _)) => tok.*.*.value.*.starts_with("__yo_build_"), _ => false)
+);
+/// `e` has a value the compiler knows.
+_has_known_value :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some())) -> (r : bool))(
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(info) => match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false), .None => false)
+);
+/// `e`, evaluated at the top level of a module, has done all it does. A
+/// constant has, and so has a compile-time form or a call of a compile-time
+/// function. The value `()` alone proves nothing: a run-time call of a `-> unit`
+/// function has it too.
+_is_done_at_compile_time :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(r || ast_expr_is_fn_call(e))) -> (r : bool))({
+  if(ast_expr_is_atom(e) || _is_compile_time_form(e), {
+    return(true);
+  });
+  (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(..)) => return(true));
+  // A block, a choice or a loop is done when its tests are decided and each
+  // part of it that was evaluated is done.
+  is_choice := ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None);
+  is_loop := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
+  if(is_choice || is_loop || ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None), {
+    (i : usize) = usize(0);
+    while(i < args.len(), i = (i + usize(1)), {
+      (decision, part) := match(
+        &args(i),
+        Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), (arm(usize(0)).clone(), arm(usize(1)).clone()), (args(i).clone(), args(i).clone())),
+        Rc(.Atom(..)) => (args(i).clone(), args(i).clone())
+      );
+      evaluated := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&part)).is_some();
+      undecided := ((is_choice || (is_loop && (i == usize(0)))) && !_has_known_value(&decision, ctx));
+      if(evaluated && (undecided || !recur(&part, ctx)), {
+        return(false);
+      });
+    });
+    return(true);
+  });
+  if(!_has_known_value(e, ctx), {
+    return(false);
+  });
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => ei, .None => return(false));
+  if(!is_unit_type(&info.ty()), {
+    return(true);
+  });
+  if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))), {
+    return(match(expr_info_is_compile_time_only_assignment(&info), .Some(b) => b, .None => false));
+  });
+  if(ast_expr_is_fn_call_of(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
+    return(_has_known_value(&args(usize(1)), ctx));
+  });
+  // A method call has its callee's type under the call.
+  callee_type := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)),
+    .Some(ci) => if(is_function_type(&ci.ty()), Option(TypeValue).Some(Rc.clone(ci.ty())), lookup_method_callee_type(ast_expr_id(e))),
+    .None => lookup_method_callee_type(ast_expr_id(e))
+  );
+  match(&callee_type, .Some(ct) => is_function_type_and_returns_comptime_value(ct), .None => false)
+});
+/// A module-level statement the walk did not record for the module's
+/// initialization is evaluated at compile time only. One that is not done then
+/// (a run-time call, `if` or `while`, an assignment to a field) would be lost,
+/// so it is E0410, whatever its form.
+_reject_statement_nothing_runs :: (fn(stmt : &AstExpr, done : bool, ensures(r.is_ok() == done)) -> (r : Result(unit, AnyError)))({
+  if(done, {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(stmt),
+            `Nothing runs this module-level statement: it is not evaluated at compile time, and at run time a module only initializes its bindings (\`x := e\`, \`(x : T) = e\`, and \`x = e\` on one of them).`,
+            Option(String).Some(`write it in \`main\`, or in a function that \`main\` calls`)
+          ),
+          E_STATEMENT_NOTHING_RUNS
+        )
+      )
+    )
+  )
 });
 _evaluate_anonymous_module_begin_exprs_inner :: (
   fn(
@@ -251,6 +366,9 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   field_types := ArrayList(TypeValue).new();
   module_names := ArrayList(String).new();
   module_vals := ArrayList(EvalValue).new();
+  // The objects of the exported constants, by member name.
+  member_names := ArrayList(String).new();
+  member_objects := ArrayList(String).new();
   (partial_error : Option(String)) = Option(String).None;
   (should_stop : bool) = false;
   // P0 forward-reference plumbing (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.6):
@@ -284,6 +402,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   n := begin_exprs.len();
   while((i < n) && !should_stop, {
     set_module_walk_index(i);
+    match(&walk_opt, .Some(w) => w.*.*.set_reached(i), .None => ());
     match(
       begin_exprs.get(i).cloned(),
       .None => {
@@ -338,7 +457,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
           skip_statement,
           (),
           if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BK_EXPORT, .None), {
-            export_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+            export_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
             (j : usize) = usize(0);
             nj := export_args.len();
             while((j < nj) && !should_stop, {
@@ -534,7 +653,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       );
                       // Iterate over fields of the extended module and add non-excluded ones
                       match(
-                        ext_mod_type,
+                        Rc.clone(ext_mod_type),
                         Rc(.Struct({ id : ext_sns_id, field_labels : efls, field_types : efts })) => {
                           // Phase 3 (§6): a spread re-publishes the extended
                           // module's slots as COPIES — the in-place slot patch
@@ -583,6 +702,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               field_types.push(Rc.clone(ext_type));
                               module_names.push(ext_label.clone());
                               module_vals.push(Rc.clone(ext_val));
+                              match(
+                                member_object(&ext_mod_type, &ext_label),
+                                .Some(object) => {
+                                  member_names.push(ext_label.clone());
+                                  member_objects.push(object);
+                                },
+                                .None => ()
+                              );
                               // Set ExprInfo on export_expr (last field wins).
                               out_info := new_expr_info(&env, &ext_type);
                               out_info.set_value(.Some(ext_val));
@@ -807,6 +934,10 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       field_labels.push(variable_name.clone());
                       field_types.push(variable_value_type(&the_var));
                       module_names.push(variable_name.clone());
+                      if(is_constant_data(&the_val), {
+                        member_names.push(variable_name.clone());
+                        member_objects.push(constant_object_key(&the_var));
+                      });
                       module_vals.push(the_val);
                       // Set ExprInfo on export_expr
                       out_info := new_expr_info(&env, &variable_value_type(&the_var));
@@ -849,6 +980,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
             //                         `g_size_of_type_fn = Some(get_size_of_type)`
             //                         slot wiring from the module init — every
             //                         sizeof() fold then fails.
+            (recorded : bool) = false;
             if(ast_expr_is_fn_call(&evaluated), {
               if(ast_expr_is_fn_call_of(&evaluated, ":=", Option(usize).Some(usize(2))), {
                 init_args := match(Rc.clone(evaluated), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
@@ -859,6 +991,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     lhs_info_opt,
                     .Some(li) => if(li.value().is_none(), {
                       record_module_level_init_expr(&evaluated);
+                      recorded = true;
                       try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&init_lhs).*.clone()));
                     }),
@@ -876,6 +1009,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     binding_lhs := match(binding_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                     if(ast_expr_is_atom(&binding_lhs), {
                       record_module_level_init_expr(&evaluated);
+                      recorded = true;
                       try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&binding_lhs).*.clone()));
                     });
@@ -884,6 +1018,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     if(ast_expr_is_atom(&assign_lhs), {
                       if(g_module_level_static_names.with(s => s.contains(ast_expr_token(&assign_lhs).*.value.*)), {
                         record_module_level_init_expr(&evaluated);
+                        recorded = true;
                         try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       });
                     });
@@ -891,6 +1026,13 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                 });
               });
             });
+            if(!recorded, {
+              try(_reject_statement_nothing_runs(&expr, _is_done_at_compile_time(&evaluated, ctx)));
+            });
+            // The statement is recorded and its drops are attached: the YIR
+            // builder's hook, which tests its knob first.
+            module_statement_evaluated(&evaluated, ctx);
+            try(raise_pass_errors(ctx));
           })
         );
         // Settle the entry evaluated at its own position.
@@ -908,6 +1050,9 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
               );
             });
             pop_forcing_def();
+            if(def.*.is_impl, {
+              try(after_impl_statement());
+            });
           }),
           .None => ()
         );
@@ -941,6 +1086,10 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   // plans/archive/MODULE_AS_STRUCT_ALIGNMENT.md.
   sns_id := stable_sns_module_id(&env.module_path().*);
   register_sns_module(sns_id.clone(), &env.module_path().*);
+  (mut(mo) : usize) = usize(0);
+  while(mo < member_objects.len(), mo = (mo + usize(1)), {
+    record_member_object(&sns_id, &member_names(mo), member_objects(mo).clone());
+  });
   module_type := Rc.new(
     TypeValueNode.Struct(
       sns_id.clone(),
@@ -1020,11 +1169,10 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
     match(
       snapshot_env.frame_at(fi),
       .Some(fr) => {
-        fv := fr.variables();
         (i : usize) = usize(0);
-        while(i < fv.len(), {
+        while(i < fr.variables_len(), {
           match(
-            fv.get(i).cloned(),
+            fr.variable_at(i),
             .Some(v) => {
               minted_here := match(
                 v.*.initialized_at_token(),
@@ -1142,6 +1290,7 @@ evaluate_anonymous_module_begin_exprs :: (
     defer_definitions : bool
   ) -> Result(AnonModuleResult, AnyError)
 )({
+  if(defer_definitions, try(reject_idle_tests(begin_exprs)));
   depths := forcing_depths();
   // An impl abandoned in its field loop leaves its working-trait bindings
   // (`Output : i32`) installed; the abort edge restores them with the forcing
@@ -1169,6 +1318,21 @@ evaluate_anonymous_module_begin_exprs :: (
     },
     .None => ()
   );
+  // E1002 for a wrap evaluated in this walk that no gate used: a module
+  // file's walk has evaluated every function body and judged each result and
+  // store (VERDICTS-112).
+  // E0612 for two impls that an impl of this module made overlap: every impl of
+  // the file is registered now.
+  if(defer_definitions, {
+    match(judge_module_end(), .Some(e0612) => return(.Err(e0612)), .None => ());
+    match(judge_pending_unsafe_wraps(), .Some(e1002) => return(.Err(e1002)), .None => ());
+    // The outermost walk is the program's: whatever calls a function has been
+    // evaluated.
+    if(prev_mod_exprs.is_none(), {
+      match(no_verdict_error(), .Some(fault) => return(.Err(dyn(Box.new(fault)))), .None => ());
+      match(unanswered_error(), .Some(waiting) => return(.Err(dyn(Box.new(waiting)))), .None => ());
+    });
+  });
   .Ok(result)
 });
 export(AnonModuleResult);

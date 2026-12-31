@@ -6,6 +6,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_slot_is_value_ref } :: import("./definitions.yo");
 { RefCell } :: import("std/sync/refcell");
 
@@ -22,8 +23,14 @@ import("std/fmt");
 // nothing but `type_to_string` reads it, so identity is untouched
 // (issues/fixed/lsp-shows-internal-type-placeholders-to-users.md).
 (g_type_display_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The type ids `type_to_string` asked a display name of and got none (it
+/// printed the id), and the nameless traits whose members it printed: a name
+/// registered later, or a further member, changes what it prints. For an id
+/// nobody asked about it changes nothing that was printed before.
+(g_type_display_missed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// The type-key epoch: bumped whenever a registry that `type_key`
-/// (types/type-key.yo) reads gains or changes an entry. `type_key` and
+/// (types/type-key.yo) reads gains or changes an entry that an earlier render
+/// can have read, as missing or with its earlier value. `type_key` and
 /// `type_to_string` of one `TypeValue` handle are functions of the handle's
 /// node and of these registries: this table, the struct/enum finals, the
 /// phantom-position tables (types/creators.yo), and the cfid-key and
@@ -31,15 +38,15 @@ import("std/fmt");
 /// `SomeT` the node does not change while the handle is alive, so within one
 /// epoch such a handle always renders the same, and a memo keyed by
 /// `type_key` may be fronted by an identity cache that is cleared when the
-/// epoch moves (`type_identity_slot`, types/type-key.yo).
+/// epoch moves (`type_identity_slot`, types/utils.yo).
 (mut(g_type_key_epoch) : u64) = u64(0);
 bump_type_key_epoch :: (fn() -> unit)({
   g_type_key_epoch = (g_type_key_epoch + u64(1));
 });
 type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
 /// The type-shape epoch: bumped whenever something a structural walk of a
-/// `TypeValue` handle can read, other than the handle's own immutable nodes,
-/// gains or changes an entry: the shell finals (`register_enum_final`,
+/// `TypeValue` handle can have read, other than the handle's own immutable
+/// nodes, gains or changes an entry: the shell finals (`register_enum_final`,
 /// `stamp_enum_final_type_arguments`, `register_struct_final`,
 /// `register_shell_subst_final`, types/creators.yo), and the two mutable
 /// cells inside a type, a `SomeT`'s bounds and a trait's body, which
@@ -49,10 +56,124 @@ type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
 /// stamped with this epoch. It is not `g_type_key_epoch`, which `type_key`
 /// moves when it registers a signature.
 (mut(g_type_shape_epoch) : u64) = u64(0);
+/// The part of the type-shape epoch that is about the shell finals alone. The bounds
+/// of a type variable and the members of a trait grow with nearly every declaration,
+/// a final that somebody asked for is rare: the memo of a walk that read neither
+/// (`type_cells_read`) is stamped with this one.
+(mut(g_type_finals_epoch) : u64) = u64(0);
+bump_type_finals_epoch :: (fn(ensures(g_type_finals_epoch > old(g_type_finals_epoch))) -> unit)({
+  g_type_finals_epoch = (g_type_finals_epoch + u64(1));
+});
+type_finals_epoch :: (fn(ensures(e == g_type_finals_epoch)) -> (e : u64))(g_type_finals_epoch);
+/// How many times a walk of a type's nodes read what only the type-shape epoch
+/// covers: the bounds of a variable (`is_opaque_value_type`, types/utils.yo), and a
+/// substituted final, whose key spells them (`shell_subst_final`, types/creators.yo).
+(mut(g_type_cells_read) : u64) = u64(0);
+note_type_cell_read :: (fn(ensures(g_type_cells_read > old(g_type_cells_read))) -> unit)({
+  g_type_cells_read = (g_type_cells_read + u64(1));
+});
+type_cells_read :: (fn(ensures(n == g_type_cells_read)) -> (n : u64))(g_type_cells_read);
 bump_type_shape_epoch :: (fn() -> unit)({
   g_type_shape_epoch = (g_type_shape_epoch + u64(1));
 });
-type_shape_epoch :: (fn() -> u64)(g_type_shape_epoch);
+type_shape_epoch :: (fn(ensures(e >= g_type_finals_epoch)) -> (e : u64))(g_type_shape_epoch + g_type_finals_epoch);
+/// The epoch of the facts that the type walk of the loan pass alone reads (`TypeWalk`,
+/// evaluator/loans/relate.yo): the borrows and the modes of a capture struct, that a
+/// struct is a generator's, the bounds of an `Impl(...)`. It moves as `type_facts_epoch`
+/// does, for a fact that was asked for and was not there, and is apart from it because
+/// no other memo rests on these.
+(mut(g_type_walk_epoch) : u64) = u64(0);
+bump_type_walk_epoch :: (fn(ensures(g_type_walk_epoch == (old(g_type_walk_epoch) + u64(1)))) -> unit)({
+  g_type_walk_epoch = (g_type_walk_epoch + u64(1));
+});
+type_walk_epoch :: (fn(ensures(epoch == g_type_walk_epoch)) -> (epoch : u64))(g_type_walk_epoch);
+/// What is recorded beside a type, under the id of its declaration or instance, and
+/// is no part of a key or of the type's shape. One bit for each table.
+TypeFact :: enum(
+  /// The name a binding gave it (`type_binding_name`, types/creators.yo).
+  BindingName,
+  /// The arguments a struct's final was stamped with, and the value arguments of an
+  /// instance (types/creators.yo).
+  Arguments,
+  /// The constructor that made it: `lookup_struct_ctor_fid`,
+  /// `lookup_trait_ctor_fid` (expr-info.yo), `lookup_enum_cfid` (value.yo).
+  Constructor,
+  /// The value of a constructor (`lookup_type_ctor_value`, value.yo).
+  ConstructorValue,
+  /// An enum's declaration (types/guards.yo).
+  Declaration,
+  /// Its module (`type_decl_module`, types/guards.yo).
+  Module,
+  /// Whether the closure of a capture struct is `Send`, `Sync`, `Acyclic`
+  /// (evaluator/utils/closure.yo).
+  Captures,
+  /// The borrows of a capture struct (`capture_struct_borrows`, types/utils.yo).
+  Borrows,
+  /// The modes of its fields (`capture_mode`, types/utils.yo).
+  CaptureModes,
+  /// That a struct is a generator's (`is_gen_struct_type`, types/utils.yo).
+  Generator,
+  /// One more bound of a variable, by the variable's id. Whoever asks notes it as
+  /// missing whatever the bounds are, for they may grow.
+  Bounds,
+  /// The instance over type variables of a constructor, by the constructor's id
+  /// (`lookup_ctor_over_variables`, value.yo).
+  OverVariables
+);
+derive(TypeFact, Copy, Clone);
+_type_fact_bit :: (fn(fact : TypeFact, ensures(b != u32(0))) -> (b : u32))(
+  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64), .Borrows => u32(128), .CaptureModes => u32(256), .Generator => u32(512), .Bounds => u32(1024), .OverVariables => u32(2048))
+);
+/// The facts that somebody asked for and did not find, by id. Recording any other
+/// fact changes no answer that was given before.
+(g_type_facts_missed : RefCell(HashMap(String, u32))) = RefCell(HashMap(String, u32)).new(HashMap(String, u32).new());
+(mut(g_type_facts_epoch) : u64) = u64(0);
+_type_facts_missed_of :: (fn(id : &String, ensures(g_type_facts_missed.with(m => m.len()) >= if(bits == u32(0), usize(0), usize(1)))) -> (bits : u32))(
+  g_type_facts_missed.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(u32(0))
+);
+/// Note that `fact` was asked of `id` and is not recorded; true the first time.
+note_type_fact_missing :: (fn(fact : TypeFact, id : &String, ensures(!first || (g_type_facts_missed.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  bits := _type_facts_missed_of(id);
+  first := ((bits & _type_fact_bit(fact)) == u32(0));
+  if(first, {
+    key := id.clone();
+    all := (bits | _type_fact_bit(fact));
+    _ := g_type_facts_missed.with_mut({ key, all }(m) => m.insert(key, all));
+  });
+  first
+});
+/// `fact` is now recorded for `id`, where nothing was. An enum's declaration is a
+/// part of its key too, and five of the facts are the type walk's alone.
+type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch >= old(g_type_facts_epoch))) -> unit)(
+  if((_type_facts_missed_of(id) & _type_fact_bit(fact)) != u32(0), {
+    match(
+      fact,
+      .Borrows => bump_type_walk_epoch(),
+      .CaptureModes => bump_type_walk_epoch(),
+      .Generator => bump_type_walk_epoch(),
+      .Bounds => bump_type_walk_epoch(),
+      .OverVariables => bump_type_walk_epoch(),
+      .Declaration => {
+        type_fact_changed();
+        bump_type_key_epoch();
+      },
+      _ => type_fact_changed()
+    );
+  })
+);
+/// A recorded fact has another value.
+type_fact_changed :: (fn(ensures(g_type_facts_epoch > old(g_type_facts_epoch))) -> unit)({
+  g_type_facts_epoch = (g_type_facts_epoch + u64(1));
+});
+type_facts_epoch :: (fn(ensures(e == g_type_facts_epoch)) -> (e : u64))(g_type_facts_epoch);
+/// The epoch of an answer about one closed type object that reads its nodes, the finals
+/// of its shells and the facts beside it, and nothing of its key: a key moves more
+/// often, for what another type's declaration adds to it.
+type_parts_epoch :: (fn(ensures(e >= g_type_facts_epoch)) -> (e : u64))(g_type_finals_epoch + g_type_facts_epoch);
+/// The epoch of a memo whose answer may read anything about a closed type: its
+/// key, its shape and the facts beside it. Each part only grows, so the sum is
+/// the same only when each part is. The impls have their own, `trait_impl_epoch`.
+type_answers_epoch :: (fn(ensures(e >= g_type_facts_epoch)) -> (e : u64))(g_type_key_epoch + type_shape_epoch() + g_type_facts_epoch);
 /// Record `display` (`Ctor(Arg, …)`) for the type with id `type_id`. The
 /// first registration wins — one id is minted by one constructor call.
 register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit)({
@@ -61,12 +182,34 @@ register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit
     tdn_key := type_id_.clone();
     tdn_val := display.clone();
     _prev := g_type_display_names.with_mut({ tdn_key, tdn_val }(m) => m.insert(tdn_key, tdn_val));
-    bump_type_key_epoch();
+    type_text_moved(type_id_);
   });
 });
+/// Note that a render of type `id` depends on a name or a member it may still
+/// get; true when it is the first time.
+_note_type_text :: (fn(id : &String, ensures(!first || (g_type_display_missed.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  first := !g_type_display_missed.with({ id : &id.* }(m) => m.contains(id));
+  if(first, {
+    missed := id.clone();
+    _ := g_type_display_missed.with_mut({ missed }(m) => m.insert(missed));
+  });
+  first
+});
+/// What `type_to_string` prints for the type `id` changed: a name was
+/// registered, or a nameless trait got a member.
+type_text_moved :: (fn(id : &String, ensures(type_key_epoch() >= old(type_key_epoch()))) -> unit)(
+  if(g_type_display_missed.with({ id : &id.* }(m) => m.contains(id)), bump_type_key_epoch(), ())
+);
 /// The registered display name for `type_id`, if any.
 type_display_name :: (fn(type_id_ : &String) -> Option(String))(
-  g_type_display_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned())
+  match(
+    g_type_display_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := _note_type_text(type_id_);
+      Option(String).None
+    }
+  )
 );
 /// One id serves every origin of a constructor instance (decision 43 step 3,
 /// N2a T3: the memo erases origins), so the first call's display names the
@@ -95,7 +238,7 @@ _display_with_own_origins :: (fn(id : &String, tas : &SharedList(TypeValue)) -> 
       tas.*.*.items.get(ti).cloned(),
       .Some(ta) => match(
         &ta,
-        Rc(.OriginSet(_, _)) => {
+        Rc(.OriginSet(..)) => {
           out = out.replacen(&mark, type_to_string(&ta).as_str(), usize(1));
         },
         _ => ()
@@ -110,6 +253,7 @@ _display_with_own_origins :: (fn(id : &String, tas : &SharedList(TypeValue)) -> 
 clear_type_display_names :: (fn() -> unit)({
   g_type_display_names.with_mut(m => m.clear());
   g_type_display_origin_templates.with_mut(m => m.clear());
+  g_type_display_missed.with_mut(m => m.clear());
   bump_type_key_epoch();
 });
 /// Is `s` already on the expansion path? (`visited`, see `_tts`.)
@@ -356,6 +500,7 @@ _tts :: (fn(t : &TypeValue, _d : usize, visited : &mut ArrayList(String)) -> Str
         if(n.len() > usize(0), {
           return(n.clone());
         });
+        _ := _note_type_text(&t_id.*);
         if(fls.len() == usize(0), {
           return(n.clone());
         });
@@ -553,7 +698,8 @@ type_to_string :: (fn(t : &TypeValue) -> String)(
   _tts(t, usize(0), ArrayList(String).new())
 );
 /// `ty` as a diagnostic names it: an anonymous record by its fields
-/// (`struct(b : B, k : i32)`), everything else exactly as `type_to_string`.
+/// (`struct(b : B, k : i32)`), also behind a reference, everything else
+/// exactly as `type_to_string`.
 /// The plain renderer prints an anonymous record's internal declaration id
 /// (`<struct:struct_decl_...>`), which names nothing a user wrote
 /// (issues/fixed/2026-10-22-clone-of-an-anonymous-record-element-copies-the-element-first.md).
@@ -582,6 +728,8 @@ type_to_string_for_message :: (fn(t : &TypeValue) -> String)({
         `struct(${body})`
       }
     ),
+    // A reference to a record: the record is named the same way.
+    Rc(.Reference(tfm_to, tfm_mut, _)) => match(tfm_to, Rc(.Struct(..)) => `${if(tfm_mut.*, "&mut ", "&")}${recur(tfm_to)}`, _ => type_to_string(t)),
     _ => type_to_string(t)
   );
   shown
@@ -597,5 +745,6 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
   _tts(t, usize(36), ArrayList(String).new())
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
-export(register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch);
+export(register_type_display_name, type_text_moved, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
+export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_finals_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, bump_type_walk_epoch, type_walk_epoch);
+export(TypeFact, type_facts_epoch, type_parts_epoch, note_type_fact_missing, type_fact_added, type_fact_changed, type_answers_epoch);

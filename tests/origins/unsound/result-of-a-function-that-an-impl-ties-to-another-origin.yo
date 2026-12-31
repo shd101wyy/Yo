@@ -1,0 +1,23 @@
+// expect: E0911
+// The function gives back its item where the struct wants another origin's
+{ println } :: import("std/fmt");
+H :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+W :: (fn(comptime(A) : Type, comptime(B) : Type, comptime(F) : Type) -> comptime(Type))(struct(seen : Option(A), last : Option(B), f : F));
+impl(
+  generic(A : Type, B : Type, F : Type),
+  where(F <: (FnMut(item : A) -> B)),
+  W(A, B, F),
+  step : (fn(self : &mut Self, item : A) -> B)((self.f)(item))
+);
+mk :: (fn(generic(A : Type, B : Type, F : Type), first : A, last : B, f : F, where(F <: (FnMut(item : A) -> B))) -> W(A, B, F))(W(A, B, F)(seen : .Some(first), last : .Some(last), f : f));
+main :: (fn() -> unit)({
+  x := i32(7);
+  mut(kept) := H(x)(r : &x);
+  {
+    y := i32(8);
+    mut(w) := mk(H(y)(r : &y), H(x)(r : &x), (v : H(y)) => v);
+    kept = w.step(H(y)(r : &y));
+  };
+  println(kept.r);
+});
+export(main);

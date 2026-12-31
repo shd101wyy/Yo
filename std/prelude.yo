@@ -32,8 +32,8 @@
 //! is the target's, and `_USIZE_BYTES` derives it the way `usize.BITS`
 //! derives the bit width. `BYTES` is declared through the `ByteWidth` trait
 //! rather than inherently beside `BITS`, because an inherent associated
-//! constant does not resolve in a length position
-//! (`issues/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`).
+//! constant did not resolve in a length position when this was declared
+//! (`issues/fixed/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`).
 //! This is additive for callers — same names, same meanings — but the methods
 //! are defined in a different place, so a doc link may move.
 // === Foundational traits ===
@@ -43,41 +43,26 @@
 /// Examples: `i32`, `bool`, `Type`, `comptime_int`, `comptime_float`, `comptime_str`.
 /// Non-examples: `int`, `ushort` (runtime-only types).
 Comptime :: trait(
-  id := "Comptime"
 );
 export(Comptime);
 /// Runtime trait — indicates a type that can be used at runtime.
 /// Examples: `i32`, `bool`, `*(i32)`, `void`.
 /// Non-examples: `comptime_int`, `comptime_float`, `comptime_str`, `Type` (compile-time-only types).
 Runtime :: trait(
-  id := "Runtime"
 );
 export(Runtime);
 
-// === Pragma — file-level privilege flags ===
-//
-// `Pragma` is defined here (right after the foundational traits and
-// BEFORE any extern/asm/pointer-op site) so the prelude can declare
-// its own `pragma(Pragma.AllowUnsafe);` via ordinary evaluation. The
-// prelude is the foundation of Yo's unsafe-capable machinery
-// (raw-pointer impls, FFI declarations, the async runtime, …); the
-// pragma must be registered before the first extern/asm/pointer-op
-// declaration fires the Phase C gates.
+// === Pragma — file-level flags ===
 //
 // `SkipPrelude` is recognized via a separate AST-level pre-scan that
 // runs before the prelude loads (chicken-and-egg: a file with
 // `pragma(Pragma.SkipPrelude);` doesn't have the prelude in scope).
 // All other pragma variants are validated by ordinary evaluation
-// against this enum. See plans/reference/MEMORY_SAFETY.md.
-/// File-level privilege flag for the `pragma(...)` builtin. Declared
-/// at the top of a Yo file (e.g. `pragma(Pragma.AllowUnsafe);`) to
-/// opt the file into compiler-recognized behaviors. See
-/// plans/reference/MEMORY_SAFETY.md.
+// against this enum.
+/// File-level flag for the `pragma(...)` builtin: a directive to the module
+/// loader or the test runner, declared at the top of a Yo file (e.g.
+/// `pragma(Pragma.SkipWasm);`).
 Pragma :: enum(
-  /// File is permitted to use raw pointer ops, `unsafe(...)`,
-  /// `asm(...)`, and `extern(...)`. Without this, those constructs
-  /// produce compile errors.
-  AllowUnsafe,
   /// Disable the auto-import of `std/prelude`. Used by the prelude
   /// itself, and by any tool/test that wants to bootstrap manually.
   /// Recognized at the AST level before the prelude loads.
@@ -106,11 +91,9 @@ Pragma :: enum(
 );
 export(Pragma);
 
-// Prelude opts itself out of the implicit self-prelude import and into
-// unsafe-capable mode. The calls evaluate normally against the `Pragma`
-// enum defined just above.
+// Prelude opts itself out of the implicit self-prelude import. The call
+// evaluates normally against the `Pragma` enum defined just above.
 pragma(Pragma.SkipPrelude);
-pragma(Pragma.AllowUnsafe);
 // === Builtin Yo functions ===
 extern(
   "Yo",
@@ -228,10 +211,8 @@ export(unsafe);
 /// `Weak`), every component is `Send`, and it holds no raw pointer and no
 /// borrow. An `Arc` is `Send` iff its payload is `Send` and `Sync`, because
 /// its copies share one payload. Raw pointers are neither `Send` nor `Sync`
-/// unless a type opts in, with `impl(T, Send())` under
-/// `pragma(Pragma.AllowUnsafe)`.
+/// unless a type that holds one opts in, with `unsafe(impl(T, Send()))`.
 Send :: trait(
-  id := "Send"
 );
 export(Send);
 /// Sync trait — copies of a value of this type may be READ from several
@@ -240,11 +221,9 @@ export(Send);
 /// Derived like `Send`, over shared reads instead of a move: plain data,
 /// atomic cells (`Arc`, `Atomic*`, `Mutex`) and values composed of them are
 /// `Sync`; a non-atomic reference cell is not, and neither is a raw pointer
-/// unless a type opts in with `impl(T, Sync())` under
-/// `pragma(Pragma.AllowUnsafe)`. A closure is `Sync` iff its captured state
+/// unless a type that holds one opts in with `unsafe(impl(T, Sync()))`. A closure is `Sync` iff its captured state
 /// is. `Dyn(Trait)` is `Sync` only as `Dyn(Trait, Sync)`.
 Sync :: trait(
-  id := "Sync"
 );
 export(Sync);
 /// Acyclic — a type whose values cannot reach a reference cycle: no cycle of
@@ -255,7 +234,6 @@ export(Sync);
 /// `impl(T, !Acyclic)` opts a type out. A `where(T <: Acyclic)` bound is how
 /// an API promises its values cannot leak a cycle; nothing in std requires it.
 Acyclic :: trait(
-  id := "Acyclic"
 );
 export(Acyclic);
 /// Drop trait — the destructor, Rust's `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md
@@ -274,7 +252,6 @@ export(Acyclic);
 /// Calling `drop` by hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error
 /// E0915, as it is in Rust; the free function `drop(x)` ends a value early.
 Drop :: trait(
-  id := "Drop",
   /// Release the resources `self` owns. Called automatically, exactly once,
   /// when the value's owner drops it or the last reference to it goes away;
   /// never called directly (E0915). The receiver is `self : &mut Self`, as
@@ -295,7 +272,7 @@ export(drop);
 /// treat it as uninitialized: not read it, not drop it again, only overwrite
 /// it (`consume(p.* = v)`) or free it. This is how a collection destroys an
 /// element it owns through a raw pointer. Like every raw-pointer operation it
-/// needs `pragma(Pragma.AllowUnsafe)`; safe code ends a value with `drop(x)`.
+/// is written inside `unsafe(...)`; safe code ends a value with `drop(x)`.
 drop_in_place :: (fn(generic(T : ?Sized), p : *T) -> unit)(
   // SAFETY: the caller owns the live value at `p` and gives it up here.
   unsafe(__yo_drop_in_place(p))
@@ -308,8 +285,8 @@ export(drop_in_place);
 // global vtable (plans/archive/VALUES_BY_DEFAULT.md §3.11). A block is placed by an
 // `alloc` argument at its creation site, else it is global
 // (plans/reference/ALLOCATOR_PLACEMENT.md).
-/// The functions behind an `Allocator`. Implementing one needs
-/// `pragma(Pragma.AllowUnsafe)`.
+/// The functions behind an `Allocator`. Implementing one is unsafe code:
+/// each function works on the raw block it is given.
 ///
 /// Allocator interface version 2, Zig's `std.mem.Allocator` calls:
 ///
@@ -335,18 +312,19 @@ AllocatorVTable :: struct(
 );
 /// An allocator value: an opaque context plus an immortal vtable. Two words,
 /// copied freely; it is not reference counted, because an allocator must not
-/// itself need an allocator.
+/// itself need an allocator. The words are private to std: `Allocator.from` and
+/// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
-  ctx : ?*void,
-  vtable : *AllocatorVTable
+  _ctx : ?*void,
+  _vtable : *AllocatorVTable
 );
 // The audited base (plans/reference/PARALLELISM_RULES.md D1/D9): a bare `fn`
 // field is never `Send` on its own, so without this no allocator could cross
 // into a spawn body. Every std vtable function reaches no thread-affine
 // global and every std implementor guards its `ctx`; a user implementor is
-// under `AllowUnsafe` and carries the same obligation.
-impl(Allocator, Send());
-impl(Allocator, Sync());
+// unsafe code and carries the same obligation.
+unsafe(impl(Allocator, Send()));
+unsafe(impl(Allocator, Sync()));
 export(AllocatorVTable, Allocator);
 /// Index trait — enables `container(idx)` subscript syntax at runtime: a read
 /// of `container(idx)` calls `index`, a read projection (decision 24) that
@@ -357,7 +335,9 @@ export(AllocatorVTable, Allocator);
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    /// Whether `idx` names an element. The default says the contract states no bound.
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 /// IndexMut trait — the write half of `Index`: `container(idx) = v`, a field
@@ -367,7 +347,10 @@ Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 export(Index, IndexMut);
@@ -740,7 +723,7 @@ Eq ::
       ((!=) : (fn(lhs : &Self, rhs : &Rhs) -> bool)) ?=
         (
           (lhs, rhs) ->
-            not(Self.(==)(lhs, rhs))
+            not(unsafe(Self.(==)(lhs, rhs)))
         )
     )
   );
@@ -829,8 +812,8 @@ Ord :: (
       (
         (lhs, rhs) ->
           cond(
-            Self.(<)(lhs, rhs) => Ordering.Less,
-            Self.(==)(lhs, rhs) => Ordering.Equal,
+            unsafe(Self.(<)(lhs, rhs)) => Ordering.Less,
+            unsafe(Self.(==)(lhs, rhs)) => Ordering.Equal,
             true => Ordering.Greater
           )
       ),
@@ -840,7 +823,7 @@ Ord :: (
       (
         (self, other) ->
           cond(
-            Self.(<)(&other, &self) => self,
+            unsafe(Self.(<)(&other, &self)) => self,
             true => other
           )
       ),
@@ -850,7 +833,7 @@ Ord :: (
       (
         (self, other) ->
           cond(
-            Self.(<)(&other, &self) => other,
+            unsafe(Self.(<)(&other, &self)) => other,
             true => self
           )
       ),
@@ -956,28 +939,28 @@ Hasher :: trait(
     (
       (self, v) -> {
         b := v;
-        self.write(addr_of(b), usize(1));
+        self.write(unsafe(addr_of(b)), usize(1));
       }
     ),
   (write_u16 : (fn(self : &mut Self, v : u16) -> unit)) ?=
     (
       (self, v) -> {
         b := v;
-        self.write(unsafe.cast(addr_of(b), *u8), usize(2));
+        self.write(unsafe.cast(unsafe(addr_of(b)), *u8), usize(2));
       }
     ),
   (write_u32 : (fn(self : &mut Self, v : u32) -> unit)) ?=
     (
       (self, v) -> {
         b := v;
-        self.write(unsafe.cast(addr_of(b), *u8), usize(4));
+        self.write(unsafe.cast(unsafe(addr_of(b)), *u8), usize(4));
       }
     ),
   (write_u64 : (fn(self : &mut Self, v : u64) -> unit)) ?=
     (
       (self, v) -> {
         b := v;
-        self.write(unsafe.cast(addr_of(b), *u8), usize(8));
+        self.write(unsafe.cast(unsafe(addr_of(b)), *u8), usize(8));
       }
     ),
   (write_usize : (fn(self : &mut Self, v : usize) -> unit)) ?= ((self, v) -> self.write_u64(u64(v))),
@@ -1077,7 +1060,6 @@ export(Clone);
 /// impl; `[T]` does where `T` is `Clone`, and a `Dyn` whose trait list names
 /// `Clone` does through its vtable.
 CloneInto :: trait(
-  id := "CloneInto",
   /// Write a clone of `self` into the uninitialized slot `dst`, which has
   /// room for `size_of_val(self)` bytes at `align_of_val(self)`.
   clone_into : (fn(self : &Self, dst : *Self) -> unit)
@@ -1126,7 +1108,6 @@ impl(
 /// rule: a named type without it is then moved at its last use, and a later
 /// use is E0901.
 Copy :: trait(
-  id := "Copy",
   where(Self <: Clone)
 );
 export(Copy);
@@ -1209,8 +1190,8 @@ export(ComptimeToString);
 /// unit
 impl(unit, Comptime());
 impl(unit, Runtime());
-impl(unit, Send());
-impl(unit, Sync());
+unsafe(impl(unit, Send()));
+unsafe(impl(unit, Sync()));
 // `unit` is a zero-sized type with exactly one value, so — as Rust's `()` —
 // it implements the derivable traits trivially. Without these, `derive(Eq)`
 // (or Ord/Hash/Clone) over a struct with a `unit` field fails: the generated
@@ -1243,8 +1224,8 @@ impl(unit, Copy());
 impl(unit, Default(default : (fn() -> Self)(())));
 /// void
 impl(void, Runtime());
-impl(void, Send());
-impl(void, Sync());
+unsafe(impl(void, Send()));
+unsafe(impl(void, Sync()));
 /// comptime_int
 impl(comptime_int, Comptime());
 impl(
@@ -1589,8 +1570,8 @@ impl(
 _comptime_string :: comptime_str;
 export(comptime_str : _comptime_string);
 /// bool
-impl(bool, Send());
-impl(bool, Sync());
+unsafe(impl(bool, Send()));
+unsafe(impl(bool, Sync()));
 impl(
   bool,
   Eq(bool)(
@@ -1658,8 +1639,8 @@ impl(
 _boolean :: bool;
 export(bool : _boolean);
 /// i8
-impl(i8, Send());
-impl(i8, Sync());
+unsafe(impl(i8, Send()));
+unsafe(impl(i8, Sync()));
 impl(i8, Comptime());
 impl(i8, Runtime());
 impl(
@@ -1974,8 +1955,8 @@ impl(
 _i8 :: i8;
 export(i8 : _i8);
 /// i16
-impl(i16, Send());
-impl(i16, Sync());
+unsafe(impl(i16, Send()));
+unsafe(impl(i16, Sync()));
 impl(i16, Comptime());
 impl(i16, Runtime());
 impl(
@@ -2288,8 +2269,8 @@ impl(
 _i16 :: i16;
 export(i16 : _i16);
 /// i32
-impl(i32, Send());
-impl(i32, Sync());
+unsafe(impl(i32, Send()));
+unsafe(impl(i32, Sync()));
 impl(i32, Comptime());
 impl(i32, Runtime());
 impl(
@@ -2604,8 +2585,8 @@ impl(
 _i32 :: i32;
 export(i32 : _i32);
 /// i64
-impl(i64, Send());
-impl(i64, Sync());
+unsafe(impl(i64, Send()));
+unsafe(impl(i64, Sync()));
 impl(i64, Comptime());
 impl(i64, Runtime());
 impl(
@@ -2918,8 +2899,8 @@ impl(
 _i64 :: i64;
 export(i64 : _i64);
 /// u8
-impl(u8, Send());
-impl(u8, Sync());
+unsafe(impl(u8, Send()));
+unsafe(impl(u8, Sync()));
 impl(u8, Comptime());
 impl(u8, Runtime());
 impl(
@@ -3215,8 +3196,8 @@ impl(
 _u8 :: u8;
 export(u8 : _u8);
 /// u16
-impl(u16, Send());
-impl(u16, Sync());
+unsafe(impl(u16, Send()));
+unsafe(impl(u16, Sync()));
 impl(u16, Comptime());
 impl(u16, Runtime());
 impl(
@@ -3512,8 +3493,8 @@ impl(
 _u16 :: u16;
 export(u16 : _u16);
 /// u32
-impl(u32, Send());
-impl(u32, Sync());
+unsafe(impl(u32, Send()));
+unsafe(impl(u32, Sync()));
 impl(u32, Comptime());
 impl(u32, Runtime());
 impl(
@@ -3775,8 +3756,8 @@ impl(
 _u32 :: u32;
 export(u32 : _u32);
 /// u64
-impl(u64, Send());
-impl(u64, Sync());
+unsafe(impl(u64, Send()));
+unsafe(impl(u64, Sync()));
 impl(u64, Comptime());
 impl(u64, Runtime());
 impl(
@@ -4071,8 +4052,8 @@ impl(
 _u64 :: u64;
 export(u64 : _u64);
 /// f32
-impl(f32, Send());
-impl(f32, Sync());
+unsafe(impl(f32, Send()));
+unsafe(impl(f32, Sync()));
 impl(f32, Comptime());
 impl(f32, Runtime());
 impl(
@@ -4276,8 +4257,8 @@ impl(
 _f32 :: f32;
 export(f32 : _f32);
 /// f64
-impl(f64, Send());
-impl(f64, Sync());
+unsafe(impl(f64, Send()));
+unsafe(impl(f64, Sync()));
 impl(f64, Comptime());
 impl(f64, Runtime());
 impl(
@@ -4473,8 +4454,8 @@ impl(
 _f64 :: f64;
 export(f64 : _f64);
 /// isize
-impl(isize, Send());
-impl(isize, Sync());
+unsafe(impl(isize, Send()));
+unsafe(impl(isize, Sync()));
 impl(isize, Comptime());
 impl(isize, Runtime());
 impl(
@@ -4787,8 +4768,8 @@ impl(
 _isize :: isize;
 export(isize : _isize);
 /// usize
-impl(usize, Send());
-impl(usize, Sync());
+unsafe(impl(usize, Send()));
+unsafe(impl(usize, Sync()));
 impl(usize, Comptime());
 impl(usize, Runtime());
 impl(
@@ -5414,14 +5395,14 @@ impl(
   ),
   /// `self / rhs`, or `.None` on divide-by-zero and on `MIN / -1`.
   ///
-  /// `rhs == -1` is spelled `0 - rhs == 1` rather than
+  /// `rhs == -1` is spelled `rhs + 1 == 0` rather than
   /// `T.from_int_literal(-1)`: a negative literal is out of range at the
-  /// unsigned specializations, and the `rhs < 0` guard short-circuits before
-  /// the subtraction there.
+  /// unsigned specializations. `rhs < 0` goes first, so the sum always fits;
+  /// `0 - rhs` would not for `rhs == T.MIN`.
   checked_div : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self / rhs)
     )
   ),
@@ -5429,7 +5410,7 @@ impl(
   checked_rem : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self % rhs)
     )
   ),
@@ -5645,13 +5626,13 @@ impl(
   /// ONLY input where it differs from `/` is `T.MIN / -1`, whose true
   /// quotient does not fit; that wraps back to `T.MIN`.
   ///
-  /// The `-1` test is spelled `rhs < 0 && 0 - rhs == 1`, not `rhs == 0 - 1`:
+  /// The `-1` test is spelled `rhs < 0 && rhs + 1 == 0`, not `rhs == 0 - 1`:
   /// on an unsigned instantiation `0 - 1` is a comptime overflow and a
-  /// HARD ERROR, while `rhs < 0` short-circuits before the subtraction is
-  /// ever evaluated. `checked_div` above already uses that idiom.
+  /// HARD ERROR. `checked_div` above already uses that idiom. `0 - rhs`
+  /// would overflow where `rhs` is `T.MIN` itself.
   wrapping_div : (fn(self : T, rhs : T) -> T)(
     cond(
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => T.MIN,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => T.MIN,
       true => (self / rhs)
     )
   ),
@@ -5660,7 +5641,7 @@ impl(
   /// mathematical remainder is `0`.
   wrapping_rem : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.from_int_literal(0),
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((rhs.* + T.from_int_literal(1)) == T.from_int_literal(0))) => T.from_int_literal(0),
       true => (self.* % rhs.*)
     )
   ),
@@ -5668,7 +5649,7 @@ impl(
   /// `T.MIN / -1` saturates to `T.MAX`; every other quotient already fits.
   saturating_div : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.MAX,
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((rhs.* + T.from_int_literal(1)) == T.from_int_literal(0))) => T.MAX,
       true => (self.* / rhs.*)
     )
   ),
@@ -5684,7 +5665,7 @@ impl(
   checked_div_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self.div_euclid(rhs))
     )
   ),
@@ -5694,7 +5675,7 @@ impl(
   checked_rem_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
       (rhs == T.from_int_literal(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((rhs + T.from_int_literal(1)) == T.from_int_literal(0))) => Option(T).None,
       true => Option(T).Some(self.rem_euclid(rhs))
     )
   ),
@@ -5801,7 +5782,6 @@ impl(
 /// covers all ten. It declares unary `-` (`Neg`), which only the signed half
 /// has.
 SignedInteger :: trait(
-  id := "SignedInteger",
   where(Self <: Neg(Output := Self))
 );
 export(SignedInteger);
@@ -5855,7 +5835,6 @@ impl(
 /// `u64(255)` (the receiver's own bits, never sign-extended), and
 /// `i8.from_bits_u64(u64(511))` is `i8(-1)` (the low 8 bits).
 UnsignedCounterpart :: trait(
-  id := "UnsignedCounterpart",
   Unsigned : Type,
   /// The same bits as the unsigned type — Rust's `cast_unsigned`.
   cast_unsigned : (fn(self : Self) -> Self.Unsigned),
@@ -6019,10 +5998,10 @@ _rotate_right_u64 :: (fn(x : u64, n : u32, bits : u32) -> u64)(
 );
 /// The width in BYTES, as a TRAIT member so it can be read from a TYPE
 /// position — `-> Array(u8, T.BYTES)`. `BITS` is an inherent associated
-/// constant and works in a VALUE position; an inherent constant does NOT
-/// resolve as an `Array` length, so this one is declared through a trait
-/// (issues/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md).
-ByteWidth :: trait(id := "ByteWidth", BYTES : usize);
+/// constant and works in a VALUE position; an inherent constant did NOT
+/// resolve as an `Array` length when this was declared through a trait
+/// (issues/fixed/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md).
+ByteWidth :: trait(BYTES : usize);
 export(ByteWidth);
 _USIZE_BYTES :: cond((usize.MAX == usize(4294967295)) => usize(4), true => usize(8));
 impl(u8, ByteWidth(BYTES : usize(1)));
@@ -6089,7 +6068,6 @@ impl(
 /// defines it on. `is_power_of_two` on a signed type would have to answer for
 /// negative receivers, and Rust simply does not offer it there.
 UnsignedInteger :: trait(
-  id := "UnsignedInteger"
 );
 export(UnsignedInteger);
 impl(u8, UnsignedInteger());
@@ -6387,8 +6365,8 @@ impl(
   )
 );
 /// char
-impl(char, Send());
-impl(char, Sync());
+unsafe(impl(char, Send()));
+unsafe(impl(char, Sync()));
 impl(char, Runtime());
 impl(
   char,
@@ -6492,8 +6470,8 @@ impl(char, Copy());
 _char :: char;
 export(char : _char);
 /// int
-impl(int, Send());
-impl(int, Sync());
+unsafe(impl(int, Send()));
+unsafe(impl(int, Sync()));
 impl(int, Runtime());
 impl(
   int,
@@ -6597,8 +6575,8 @@ impl(int, Copy());
 _int :: int;
 export(int : _int);
 /// uint
-impl(uint, Send());
-impl(uint, Sync());
+unsafe(impl(uint, Send()));
+unsafe(impl(uint, Sync()));
 impl(uint, Runtime());
 impl(
   uint,
@@ -6695,8 +6673,8 @@ impl(uint, Copy());
 _uint :: uint;
 export(uint : _uint);
 /// short
-impl(short, Send());
-impl(short, Sync());
+unsafe(impl(short, Send()));
+unsafe(impl(short, Sync()));
 impl(short, Runtime());
 impl(
   short,
@@ -6800,8 +6778,8 @@ impl(short, Copy());
 _short :: short;
 export(short : _short);
 /// ushort
-impl(ushort, Send());
-impl(ushort, Sync());
+unsafe(impl(ushort, Send()));
+unsafe(impl(ushort, Sync()));
 impl(ushort, Runtime());
 impl(
   ushort,
@@ -6898,8 +6876,8 @@ impl(ushort, Copy());
 _ushort :: ushort;
 export(ushort : _ushort);
 /// long
-impl(long, Send());
-impl(long, Sync());
+unsafe(impl(long, Send()));
+unsafe(impl(long, Sync()));
 impl(long, Runtime());
 impl(
   long,
@@ -7003,8 +6981,8 @@ impl(long, Copy());
 _long :: long;
 export(long : _long);
 /// ulong
-impl(ulong, Send());
-impl(ulong, Sync());
+unsafe(impl(ulong, Send()));
+unsafe(impl(ulong, Sync()));
 impl(ulong, Runtime());
 impl(
   ulong,
@@ -7101,8 +7079,8 @@ impl(ulong, Copy());
 _ulong :: ulong;
 export(ulong : _ulong);
 /// longlong
-impl(longlong, Send());
-impl(longlong, Sync());
+unsafe(impl(longlong, Send()));
+unsafe(impl(longlong, Sync()));
 impl(longlong, Runtime());
 impl(
   longlong,
@@ -7206,8 +7184,8 @@ impl(longlong, Copy());
 _longlong :: longlong;
 export(longlong : _longlong);
 /// ulonglong
-impl(ulonglong, Send());
-impl(ulonglong, Sync());
+unsafe(impl(ulonglong, Send()));
+unsafe(impl(ulonglong, Sync()));
 impl(ulonglong, Runtime());
 impl(
   ulonglong,
@@ -7304,8 +7282,8 @@ impl(ulonglong, Copy());
 _ulonglong :: ulonglong;
 export(ulonglong : _ulonglong);
 /// longdouble
-impl(longdouble, Send());
-impl(longdouble, Sync());
+unsafe(impl(longdouble, Send()));
+unsafe(impl(longdouble, Sync()));
 impl(longdouble, Runtime());
 impl(
   longdouble,
@@ -7399,8 +7377,8 @@ export(longdouble : _longdouble);
 /// Ptr
 // A raw pointer *(T) is neither Send nor Sync (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 38 E): nothing says who owns the pointee or who else reads it. A
-// type that holds one opts in with `impl(T, Send())` / `impl(T, Sync())`
-// under pragma(Pragma.AllowUnsafe), with a SAFETY comment. Its `Acyclic` is
+// type that holds one opts in with `unsafe(impl(T, Send()))` /
+// `unsafe(impl(T, Sync()))`, with a SAFETY comment. Its `Acyclic` is
 // its pointee's: the strong-cycle reach walk follows a raw pointer, since an
 // owned buffer (`?*E`, `Box`'s `*V`) is one.
 impl(generic(T : Type), where(T <: Comptime), *T, Comptime());
@@ -7493,8 +7471,8 @@ impl(
 // is Send because an array value is copied across threads (each thread
 // gets an independent copy). Its `Acyclic` is its element's, which the
 // strong-cycle reach walk answers.
-impl(generic(T : Type, U : usize), where(T <: Send), Array(T, U), Send());
-impl(generic(T : Type, U : usize), where(T <: Sync), Array(T, U), Sync());
+unsafe(impl(generic(T : Type, U : usize), where(T <: Send), Array(T, U), Send()));
+unsafe(impl(generic(T : Type, U : usize), where(T <: Sync), Array(T, U), Sync()));
 impl(generic(T : Type, U : usize), where(T <: Comptime), Array(T, U), Comptime());
 impl(generic(T : Type, U : usize), where(T <: Runtime), Array(T, U), Runtime());
 /// `Array(T, U)`'s `Default` — N copies of `T.default()`, built at RUN TIME.
@@ -7596,10 +7574,10 @@ impl(
     p := (*T)(raw);
     (mut(i) : usize) = usize(0);
     while(i < U, {
-      (p.add(i)).* = val.*;
+      unsafe((p.add(i)).* = val.*);
       i = (i + usize(1));
     });
-    mu.assume_init(raw)
+    unsafe(mu.assume_init(raw))
   })
 );
 /// Array Index impls
@@ -7612,8 +7590,9 @@ impl(
   Array(T, N),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
-      __yo_array_index(addr_of(self.*), idx)
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(N > idx.*),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &Self.Output)(
+      unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
 );
@@ -7622,8 +7601,10 @@ impl(
   Array(T, N),
   IndexMut(usize)(
     Output : T,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)(
-      __yo_array_index(addr_of(self.*), idx)
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "array: index out of bounds")) -> &mut Self.Output
+    )(
+      unsafe(__yo_array_index(addr_of(self.*), idx))
     )
   )
 );
@@ -7753,9 +7734,9 @@ impl(
       p := (*T)(raw);
       (mut(i) : usize) = usize(0);
       while(i < U, i = (i + usize(1)), {
-        __yo_ptr_write(p.add(i), self(i).clone());
+        unsafe(__yo_ptr_write(p.add(i), self(i).clone()));
       });
-      mu.assume_init(raw)
+      unsafe(mu.assume_init(raw))
     })
   )
 );
@@ -7772,7 +7753,8 @@ impl(
 );
 impl(
   generic(A : Type, B : Type),
-  where(A <: Clone, B <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
   Tuple(A, B),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone()))
@@ -7780,7 +7762,9 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Clone, B <: Clone, C <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
   Tuple(A, B, C),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone()))
@@ -7788,7 +7772,10 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
   Tuple(A, B, C, D),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone()))
@@ -7796,7 +7783,11 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
   Tuple(A, B, C, D, E),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone()))
@@ -7804,7 +7795,12 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
   Tuple(A, B, C, D, E, F),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone()))
@@ -7812,7 +7808,13 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
   Tuple(A, B, C, D, E, F, G),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone()))
@@ -7820,7 +7822,14 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type, H : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone, H <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
+  where(H <: Clone),
   Tuple(A, B, C, D, E, F, G, H),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone()))
@@ -7828,7 +7837,15 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type, H : Type, I : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone, H <: Clone, I <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
+  where(H <: Clone),
+  where(I <: Clone),
   Tuple(A, B, C, D, E, F, G, H, I),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone()))
@@ -7836,7 +7853,16 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type, H : Type, I : Type, J : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone, H <: Clone, I <: Clone, J <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
+  where(H <: Clone),
+  where(I <: Clone),
+  where(J <: Clone),
   Tuple(A, B, C, D, E, F, G, H, I, J),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone()))
@@ -7844,7 +7870,17 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type, H : Type, I : Type, J : Type, K : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone, H <: Clone, I <: Clone, J <: Clone, K <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
+  where(H <: Clone),
+  where(I <: Clone),
+  where(J <: Clone),
+  where(K <: Clone),
   Tuple(A, B, C, D, E, F, G, H, I, J, K),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone(), self.10.clone()))
@@ -7852,7 +7888,18 @@ impl(
 );
 impl(
   generic(A : Type, B : Type, C : Type, D : Type, E : Type, F : Type, G : Type, H : Type, I : Type, J : Type, K : Type, L : Type),
-  where(A <: Clone, B <: Clone, C <: Clone, D <: Clone, E <: Clone, F <: Clone, G <: Clone, H <: Clone, I <: Clone, J <: Clone, K <: Clone, L <: Clone),
+  where(A <: Clone),
+  where(B <: Clone),
+  where(C <: Clone),
+  where(D <: Clone),
+  where(E <: Clone),
+  where(F <: Clone),
+  where(G <: Clone),
+  where(H <: Clone),
+  where(I <: Clone),
+  where(J <: Clone),
+  where(K <: Clone),
+  where(L <: Clone),
   Tuple(A, B, C, D, E, F, G, H, I, J, K, L),
   Clone(
     clone : (self -> (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone(), self.10.clone(), self.11.clone()))
@@ -7914,7 +7961,7 @@ impl(
     // slice, which the `&Self` receiver keeps alive.
     a := unsafe(__yo_slice_from_raw_parts(p, mid));
     b := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, mid), n - mid));
-    (&a.*, &b.*)
+    unsafe((&a.*, &b.*))
   }),
   /// The first `mid` elements and the rest, two `&mut [T]` that borrow
   /// `self` exclusively together, so each half is written while the other
@@ -7929,44 +7976,39 @@ impl(
     // inside the slice, which the `&mut Self` receiver lends exclusively.
     a := unsafe(__yo_slice_from_raw_parts(p, mid));
     b := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, mid), n - mid));
-    (&mut a.*, &mut b.*)
+    unsafe((&mut a.*, &mut b.*))
   })
 );
-/// `bs(i)` reads byte `i` of a `[u8]` (what `s.as_bytes()` lends); an index
-/// at or past `len()` panics (safe mode checks every subscript), as on
-/// `ArrayList`. The impl is `[u8]`'s alone: a generic `[T]` impl types the
-/// element as the impl's own `T`
-/// (issues/fixed/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+/// `xs(i)` reads element `i` of a slice, and requires `i < len()`, as on
+/// `ArrayList`.
 impl(
-  [u8],
+  generic(T : Type),
+  [T],
   Index(usize)(
-    Output : u8,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
-      p := unsafe(__yo_slice_ptr(self));
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+    Output : T,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < __yo_slice_len(self)),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &Self.Output)({
+      p := __yo_slice_ptr(self);
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&Self` receiver keeps alive.
-      unsafe(__yo_ptr_add(&p, idx))
+      __yo_ptr_add(&p, idx)
     })
   )
 );
-/// `bs(i) = v` writes byte `i` of a `&mut [u8]` (what a reader fills); an
-/// index at or past `len()` panics, as `Index`'s does. `[u8]`'s alone, for
-/// the reason its `Index` is.
+/// `xs(i) = v` writes element `i` of a `&mut [T]`, and requires `i < len()`,
+/// as `Index` does.
 impl(
-  [u8],
+  generic(T : Type),
+  [T],
   IndexMut(usize)(
-    Output : u8,
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)({
-      if(idx >= __yo_slice_len(self), {
-        __yo_panic("slice: index out of bounds");
-      });
-      p := unsafe(__yo_slice_ptr(self));
-      // SAFETY: `idx < len`, so the element is inside the slice, which the
+    Output : T,
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "slice: index out of bounds")) -> &mut Self.Output
+    )({
+      p := __yo_slice_ptr(self);
+      // SAFETY: the clause is `idx < len`, so the element is inside the slice, which the
       // `&mut Self` receiver lends exclusively.
-      unsafe(__yo_ptr_add(&p, idx))
+      __yo_ptr_add(&p, idx)
     })
   )
 );
@@ -7999,7 +8041,7 @@ impl(
           // keeps borrowed for the iterator's life.
           a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), e - self._index));
           self._index = e;
-          Option(&([T], p)).Some(&a.*)
+          unsafe(Option(&([T], p)).Some(&a.*))
         }
       )
     })
@@ -8030,7 +8072,7 @@ impl(
           // source, which `_src` keeps borrowed for the iterator's life.
           a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), self._size));
           self._index = (self._index + usize(1));
-          Option(&([T], p)).Some(&a.*)
+          unsafe(Option(&([T], p)).Some(&a.*))
         }
       )
     })
@@ -8068,8 +8110,7 @@ impl(
 /// `<[T]>::index::<Range<usize>>`): `&s(a .. b)` lends it with the
 /// receiver's origin, so a window of a list's view is a `&[T]` borrowed from
 /// the list. An end past `len()` clamps to it, and a start past the end
-/// gives the empty view — `str`'s range policy. (A range of an `ArrayList`
-/// or an `Array` VALUE still copies: `slice_copy`.)
+/// gives the empty view — `str`'s range policy.
 impl(
   generic(T : Type),
   [T],
@@ -8083,7 +8124,7 @@ impl(
       // SAFETY: `[st, e)` lies inside the slice, which the `&Self` receiver
       // keeps alive.
       view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
-      addr_of(view.*)
+      unsafe(addr_of(view.*))
     })
   ),
   Index(RangeInclusive(usize))(
@@ -8095,7 +8136,7 @@ impl(
       p := unsafe(__yo_slice_ptr(self));
       // SAFETY: as the half-open arm.
       view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
-      addr_of(view.*)
+      unsafe(addr_of(view.*))
     })
   )
 );
@@ -8224,7 +8265,7 @@ impl(
   /// SAFETY: callers must guarantee the bytes are static: they outlive every
   /// use of the view.
   from_raw_parts : (fn(ptr : *u8, length : usize) -> &(str, static))(
-    __yo_str_from_raw_parts(ptr, length)
+    unsafe(__yo_str_from_raw_parts(ptr, length))
   ),
   /// Return the length in bytes.
   len : (fn(self : &Self) -> usize)(
@@ -8240,7 +8281,7 @@ impl(
     // SAFETY: a `str` is `len()` initialized bytes at `ptr()`, and the view
     // borrows `self` (the elided origin of `-> &[u8]`).
     view := unsafe(__yo_slice_from_raw_parts(__yo_str_ptr(self), __yo_str_len(self)));
-    &view.*
+    unsafe(addr_of(view.*))
   })
 );
 /// A range of a `str` is the `str` place over the same bytes (byte offsets,
@@ -8254,8 +8295,8 @@ impl(
     index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
       e := cond((r.end > self.len()) => self.len(), true => r.end);
       st := cond((r.start > e) => e, true => r.start);
-      window := __yo_str_from_raw_parts(self.ptr().add(st), e - st);
-      addr_of(window.*)
+      window := unsafe(__yo_str_from_raw_parts(self.ptr().add(st), e - st));
+      unsafe(addr_of(window.*))
     })
   )
 );
@@ -8266,8 +8307,8 @@ impl(
     index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
       e := cond(((r.end + usize(1)) > self.len()) => self.len(), true => (r.end + usize(1)));
       st := cond((r.start > e) => e, true => r.start);
-      window := __yo_str_from_raw_parts(self.ptr().add(st), e - st);
-      addr_of(window.*)
+      window := unsafe(__yo_str_from_raw_parts(self.ptr().add(st), e - st));
+      unsafe(addr_of(window.*))
     })
   )
 );
@@ -8282,6 +8323,21 @@ impl(
   )
 );
 impl(str, Copy());
+/// `str` hashes as `String` does (its bytes, then the `0xFF` terminator), so a
+/// `HashMap(String, V)` or `HashSet(String)` is probed with a `&str`.
+impl(
+  str,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      len := self.len();
+      cond(
+        (len > usize(0)) => hasher.write(self.ptr(), len),
+        true => ()
+      );
+      hasher.write_u8(u8(255));
+    })
+  )
+);
 impl(
   str,
   Eq(str)(
@@ -8728,7 +8784,7 @@ impl(TypeInfo, Comptime());
 impl(
   TypeInfo,
   is_struct : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
-    match(self, .Struct(_, _) => true, _ => false)
+    match(self, .Struct(..) => true, _ => false)
   ),
   is_enum : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
     match(self, .Enum(_) => true, _ => false)
@@ -8740,7 +8796,7 @@ impl(
     match(self, .Tuple(_) => true, _ => false)
   ),
   is_array : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
-    match(self, .Array(_, _) => true, _ => false)
+    match(self, .Array(..) => true, _ => false)
   ),
   is_str : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
     match(self, .Str => true, _ => false)
@@ -8752,7 +8808,7 @@ impl(
     match(self, .Ptr(_) => true, _ => false)
   ),
   is_trait : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
-    match(self, .Trait(_, _) => true, _ => false)
+    match(self, .Trait(..) => true, _ => false)
   ),
   is_void : (fn(comptime(self) : TypeInfo) -> comptime(bool))(
     match(self, .Void => true, _ => false)
@@ -8910,9 +8966,9 @@ Option :: (fn(comptime(T) : Type) -> comptime(Type))(
 impl(
   generic(T : Type),
   Option(T),
-  /// Extract the contained value, panicking with a message at the caller's
-  /// site if `None`.
-  unwrap : (fn(self : Self, (loc : SourceLocation) ?= caller_location()) -> T)(
+  /// Extract the contained value. The caller keeps `self.is_some()`: a
+  /// `None` panics at the caller's site.
+  unwrap : (fn(self : Self, (loc : SourceLocation) ?= caller_location(), requires(self.is_some())) -> T)(
     match(
       self,
       .Some(value) => value,
@@ -9037,9 +9093,10 @@ impl(
       .None => f()
     )
   ),
-  /// Extract the contained value, panicking with `msg` at the caller's site
-  /// if `None`.
-  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location()) -> T)(
+  /// Extract the contained value. The caller keeps `self.is_some()`. `msg`
+  /// says why the value is there: on a `None` the failed check prints it after
+  /// the clause, with the caller's site.
+  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_some(), msg)) -> T)(
     match(
       self,
       .Some(value) => value,
@@ -9118,8 +9175,8 @@ impl(
 /// `Option(A)` — Rust's `Option<&T>::cloned`: `xs.get(i).cloned()`.
 ///
 /// The parameter is `A`, not `T`: an impl on `Option(&T)` whose parameter is
-/// named like `Option`'s own loses its bound inside a `.Some(r)` arm
-/// (issues/2026-12-07-an-impl-on-option-of-a-reference-whose-parameter-is-named-t-loses-its-bound-in-a-match-arm.md).
+/// named like `Option`'s own lost its bound inside a `.Some(r)` arm
+/// (issues/fixed/2026-12-07-an-impl-on-option-of-a-reference-whose-parameter-is-named-t-loses-its-bound-in-a-match-arm.md).
 impl(
   generic(A : Type),
   where(A <: Clone),
@@ -9179,16 +9236,16 @@ impl(
   /// Take the value out of the option, leaving `None` in its place.
   take : (fn(self : &mut Self) -> Option(T))({
     // A bitwise move out and in: a move-only payload is never copied.
-    p := addr_of(self.*);
-    old_ := __yo_ptr_read(p);
-    __yo_ptr_write(p, Option(T).None);
+    p := unsafe(addr_of(self.*));
+    old_ := unsafe(__yo_ptr_read(p));
+    unsafe(__yo_ptr_write(p, Option(T).None));
     old_
   }),
   /// Replace the contained value with `Some(value)`, returning the old option.
   replace : (fn(self : &mut Self, value : T) -> Option(T))({
-    p := addr_of(self.*);
-    old_ := __yo_ptr_read(p);
-    __yo_ptr_write(p, Option(T).Some(value));
+    p := unsafe(addr_of(self.*));
+    old_ := unsafe(__yo_ptr_read(p));
+    unsafe(__yo_ptr_write(p, Option(T).Some(value)));
     old_
   })
 );
@@ -9296,16 +9353,18 @@ Result :: (fn(comptime(OkType) : Type, comptime(ErrorType) : Type) -> comptime(T
 impl(
   generic(OkType : Type, ErrorType : Type),
   Result(OkType, ErrorType),
-  /// Extract the `Ok` value, panicking at the caller's site if `Err`.
-  unwrap : (fn(self : Self, (loc : SourceLocation) ?= caller_location()) -> OkType)(
+  /// Extract the `Ok` value. The caller keeps `self.is_ok()`: an `Err`
+  /// panics at the caller's site.
+  unwrap : (fn(self : Self, (loc : SourceLocation) ?= caller_location(), requires(self.is_ok())) -> OkType)(
     match(
       self,
       .Ok(value) => value,
       .Err(_) => __yo_panic("Called unwrap on an Error value", loc)
     )
   ),
-  /// Extract the `Err` value, panicking at the caller's site if `Ok`.
-  unwrap_err : (fn(self : Self, (loc : SourceLocation) ?= caller_location()) -> ErrorType)(
+  /// Extract the `Err` value. The caller keeps `self.is_err()`: an `Ok`
+  /// panics at the caller's site.
+  unwrap_err : (fn(self : Self, (loc : SourceLocation) ?= caller_location(), requires(self.is_err())) -> ErrorType)(
     match(
       self,
       .Err(error) => error,
@@ -9442,18 +9501,20 @@ impl(
       .Err(_) => or_value
     )
   ),
-  /// Extract the `Ok` value, panicking with `msg` at the caller's site if
-  /// `Err`.
-  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location()) -> OkType)(
+  /// Extract the `Ok` value. The caller keeps `self.is_ok()`. `msg` says why
+  /// the value is there: on an `Err` the failed check prints it after the
+  /// clause, with the caller's site.
+  expect : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_ok(), msg)) -> OkType)(
     match(
       self,
       .Ok(value) => value,
       .Err(_) => __yo_panic(msg, loc)
     )
   ),
-  /// Extract the `Err` value, panicking with `msg` at the caller's site if
-  /// `Ok`.
-  expect_err : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location()) -> ErrorType)(
+  /// Extract the `Err` value. The caller keeps `self.is_err()`. `msg` says why
+  /// the error is there: on an `Ok` the failed check prints it after the
+  /// clause, with the caller's site.
+  expect_err : (fn(self : Self, msg : &str, (loc : SourceLocation) ?= caller_location(), requires(self.is_err(), msg)) -> ErrorType)(
     match(
       self,
       .Err(error) => error,
@@ -9589,11 +9650,12 @@ impl(
   )
 );
 /// `Result(OkType, ErrorType)` implements `Comptime` when both types implement `Comptime`.
-impl(generic(OkType : Type, ErrorType : Type), where(OkType <: Comptime, ErrorType <: Comptime), Result(OkType, ErrorType), Comptime());
+impl(generic(OkType : Type, ErrorType : Type), where(OkType <: Comptime), where(ErrorType <: Comptime), Result(OkType, ErrorType), Comptime());
 /// Compile-time methods for `Result(OkType, ErrorType)`.
 impl(
   generic(OkType : Type, ErrorType : Type),
-  where(OkType <: Comptime, ErrorType <: Comptime),
+  where(OkType <: Comptime),
+  where(ErrorType <: Comptime),
   Result(OkType, ErrorType),
   /// Compile-time unwrap — panics at compile-time if `Err`.
   comptime_unwrap : (fn(comptime(self) : Self) -> comptime(OkType))(
@@ -9760,17 +9822,19 @@ impl(
 /// `Eq` for a 2-tuple: every element equal.
 impl(
   generic(A : Type, B : Type),
-  where(A <: Eq(A), B <: Eq(B)),
+  where(A <: Eq(A)),
+  where(B <: Eq(B)),
   Tuple(A, B),
   Eq(Self)(
-    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1))
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(A.(==)(&lhs.0, &rhs.0) && B.(==)(&lhs.1, &rhs.1))
   )
 );
 /// Lexicographic `Ord` for a 2-tuple: the first element that differs decides,
 /// by that element's `cmp` (so a float element's order is total).
 impl(
   generic(A : Type, B : Type),
-  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B))),
+  where(A <: (Eq(A), Ord(A))),
+  where(B <: (Eq(B), Ord(B))),
   Tuple(A, B),
   Ord(Self)(
     (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
@@ -9790,7 +9854,8 @@ impl(
 /// length prefix is needed).
 impl(
   generic(A : Type, B : Type),
-  where(A <: Hash, B <: Hash),
+  where(A <: Hash),
+  where(B <: Hash),
   Tuple(A, B),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
@@ -9802,7 +9867,8 @@ impl(
 /// `Default` for a 2-tuple: every element's default.
 impl(
   generic(A : Type, B : Type),
-  where(A <: Default, B <: Default),
+  where(A <: Default),
+  where(B <: Default),
   Tuple(A, B),
   Default(
     default : (fn() -> Self)((A.default(), B.default()))
@@ -9811,17 +9877,21 @@ impl(
 /// `Eq` for a 3-tuple: every element equal.
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Eq(A), B <: Eq(B), C <: Eq(C)),
+  where(A <: Eq(A)),
+  where(B <: Eq(B)),
+  where(C <: Eq(C)),
   Tuple(A, B, C),
   Eq(Self)(
-    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1) && (lhs.2 == rhs.2))
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(A.(==)(&lhs.0, &rhs.0) && B.(==)(&lhs.1, &rhs.1) && C.(==)(&lhs.2, &rhs.2))
   )
 );
 /// Lexicographic `Ord` for a 3-tuple: the first element that differs decides,
 /// by that element's `cmp` (so a float element's order is total).
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B)), C <: (Eq(C), Ord(C))),
+  where(A <: (Eq(A), Ord(A))),
+  where(B <: (Eq(B), Ord(B))),
+  where(C <: (Eq(C), Ord(C))),
   Tuple(A, B, C),
   Ord(Self)(
     (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
@@ -9845,7 +9915,9 @@ impl(
 /// length prefix is needed).
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Hash, B <: Hash, C <: Hash),
+  where(A <: Hash),
+  where(B <: Hash),
+  where(C <: Hash),
   Tuple(A, B, C),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
@@ -9858,7 +9930,9 @@ impl(
 /// `Default` for a 3-tuple: every element's default.
 impl(
   generic(A : Type, B : Type, C : Type),
-  where(A <: Default, B <: Default, C <: Default),
+  where(A <: Default),
+  where(B <: Default),
+  where(C <: Default),
   Tuple(A, B, C),
   Default(
     default : (fn() -> Self)((A.default(), B.default(), C.default()))
@@ -9867,17 +9941,23 @@ impl(
 /// `Eq` for a 4-tuple: every element equal.
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Eq(A), B <: Eq(B), C <: Eq(C), D <: Eq(D)),
+  where(A <: Eq(A)),
+  where(B <: Eq(B)),
+  where(C <: Eq(C)),
+  where(D <: Eq(D)),
   Tuple(A, B, C, D),
   Eq(Self)(
-    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1) && (lhs.2 == rhs.2) && (lhs.3 == rhs.3))
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(A.(==)(&lhs.0, &rhs.0) && B.(==)(&lhs.1, &rhs.1) && C.(==)(&lhs.2, &rhs.2) && D.(==)(&lhs.3, &rhs.3))
   )
 );
 /// Lexicographic `Ord` for a 4-tuple: the first element that differs decides,
 /// by that element's `cmp` (so a float element's order is total).
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B)), C <: (Eq(C), Ord(C)), D <: (Eq(D), Ord(D))),
+  where(A <: (Eq(A), Ord(A))),
+  where(B <: (Eq(B), Ord(B))),
+  where(C <: (Eq(C), Ord(C))),
+  where(D <: (Eq(D), Ord(D))),
   Tuple(A, B, C, D),
   Ord(Self)(
     (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
@@ -9905,7 +9985,10 @@ impl(
 /// length prefix is needed).
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Hash, B <: Hash, C <: Hash, D <: Hash),
+  where(A <: Hash),
+  where(B <: Hash),
+  where(C <: Hash),
+  where(D <: Hash),
   Tuple(A, B, C, D),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
@@ -9919,7 +10002,10 @@ impl(
 /// `Default` for a 4-tuple: every element's default.
 impl(
   generic(A : Type, B : Type, C : Type, D : Type),
-  where(A <: Default, B <: Default, C <: Default, D <: Default),
+  where(A <: Default),
+  where(B <: Default),
+  where(C <: Default),
+  where(D <: Default),
   Tuple(A, B, C, D),
   Default(
     default : (fn() -> Self)((A.default(), B.default(), C.default(), D.default()))
@@ -9928,7 +10014,8 @@ impl(
 /// Clone for `Result(T, E)` — clones the inner value or error.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Clone, E <: Clone),
+  where(T <: Clone),
+  where(E <: Clone),
   Result(T, E),
   Clone(
     clone : (
@@ -9942,9 +10029,9 @@ impl(
   )
 );
 /// `Result(T, E)` is `Copy` when both payloads are (decision 36).
-impl(generic(T : Type, E : Type), where(T <: Copy, E <: Copy), Result(T, E), Copy());
+impl(generic(T : Type, E : Type), where(T <: Copy), where(E <: Copy), Result(T, E), Copy());
 // These types take `Copy` here: a `derive` is an ordered statement, so it
-// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator.ctx` is a
+// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator._ctx` is a
 // `?*void`).
 derive(Pragma, Copy, Clone);
 derive(AllocatorVTable, Copy, Clone);
@@ -10014,7 +10101,8 @@ derive(generic(T : Type), where(T <: Copy), Reverse(T), Copy);
 /// Equality for `Result(T, E)` — variants must match and inner values must be equal.
 impl(
   generic(T : Type, E : Type),
-  where(T <: Eq(T), E <: Eq(E)),
+  where(T <: Eq(T)),
+  where(E <: Eq(E)),
   Result(T, E),
   Eq(Result(T, E))(
     (==) : (
@@ -10039,7 +10127,8 @@ impl(
 /// (plans/archive/STD_API_AUDIT.md D3.7).
 impl(
   generic(T : Type, E : Type),
-  where(T <: Ord(T), E <: Ord(E)),
+  where(T <: Ord(T)),
+  where(E <: Ord(E)),
   Result(T, E),
   Ord(Result(T, E))(
     (<) : (
@@ -10128,7 +10217,8 @@ impl(
 /// (plans/archive/STD_API_AUDIT.md D3.7).
 impl(
   generic(T : Type, E : Type),
-  where(T <: Hash, E <: Hash),
+  where(T <: Hash),
+  where(E <: Hash),
   Result(T, E),
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
@@ -10176,7 +10266,7 @@ export(Result);
 /// assert(b.* == a.*, "a and b name the same value");
 /// ```
 Rc :: (fn(comptime(V) : ?Sized, where(V <: Escapable)) -> comptime(Type))(
-  newtype(_cell : __yo_cell(V))
+  newtype(_cell : unsafe(__yo_cell(V)))
 );
 /// The constructor of `Rc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
 /// `Rc.new(value)`, or `Rc(T).new(value)` with the type written; left out,
@@ -10211,7 +10301,7 @@ impl(
     // declared result as its type, and for a `dyn(...)` closure that captures
     // a parameter of a generic function that type is unbound, a second C type
     // for the result (issues/fixed/2026-10-22-a-dyn-closure-in-a-generic-fn-boxes-through-a-cell-typed-by-the-unbound-return.md).
-    cell := Rc(V)(__yo_cell(V)(value, alloc));
+    cell := Rc(V)(unsafe(__yo_cell(V))(value, alloc));
     cell
   })
 );
@@ -10263,8 +10353,8 @@ impl(
       // SAFETY: an `Rc` handle is the address of its live cell. The
       // increment is the count `from_raw` hands to the new handle.
       cell := unsafe(unsafe.cast(self, *T));
-      consume(__yo_incr_rc((*void)(cell)));
-      Self.from_raw(cell)
+      consume(unsafe(__yo_incr_rc((*void)(cell))));
+      unsafe(Self.from_raw(cell))
     })
   )
 );
@@ -10276,8 +10366,8 @@ impl(
   /// counts: Rust's `Rc::from_raw`. `p` is the address of a live `Rc` cell
   /// (what `unsafe.cast(&h, *T)` reads from a handle `h`), and the caller
   /// gives up one count it holds on that cell: the handle returned releases
-  /// it when it is dropped. Taking `*T`, it is called only from a
-  /// `pragma(Pragma.AllowUnsafe)` file.
+  /// it when it is dropped. Taking `*T`, it is called inside
+  /// `unsafe(...)`.
   from_raw : (fn(p : *T) -> Self)(
     // SAFETY: an `Rc` handle is its cell's address, so the handle's bytes
     // are `p`'s.
@@ -10296,7 +10386,7 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the handle owns one count on its live cell, released here.
       cell := unsafe(unsafe.cast(self, *T));
-      __yo_decr_rc((*void)(cell));
+      unsafe(__yo_decr_rc((*void)(cell)));
     })
   )
 );
@@ -10372,7 +10462,7 @@ impl(
         // SAFETY: `self` is the cell's only reference, so nothing else reads
         // the payload; it is moved out bitwise, and the cell, released with
         // `self`, no longer drops it.
-        payload := __yo_ptr_read(addr_of(self.*));
+        payload := unsafe(__yo_ptr_read(addr_of(self.*)));
         __yo_rc_forget_payload(&self);
         .Ok(payload)
       },
@@ -10406,20 +10496,20 @@ impl(
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
     cond(
-      ((__yo_rc_weak_strong_count((*void)(cell)) == usize(1)) && (__yo_rc_weak_weak_count((*void)(cell)) == usize(0))) => .Some(Rc._payload_mut(self)),
+      ((unsafe(__yo_rc_weak_strong_count((*void)(cell))) == usize(1)) && (unsafe(__yo_rc_weak_weak_count((*void)(cell))) == usize(0))) => .Some(Rc._payload_mut(self)),
       true => .None
     )
   }),
   /// The allocator the cell belongs to: the one `Rc.new` placed it in, or
   /// `.None` for the global allocator. Spelled `Rc.allocator(h)`: a payload
   /// with its own `allocator` is reached through the handle as `h.*`.
-  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+  allocator : (fn(self : &Self, ensures(r.is_some() == unsafe(__yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T))))).is_some())) -> (r : Option(Allocator)))({
     // SAFETY: an `Rc` handle is the address of its live cell, whose owner
     // record never changes after construction.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
-      __yo_rc_owner_vtable(cell),
-      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      unsafe(__yo_rc_owner_vtable(cell)),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -10453,15 +10543,15 @@ impl(
     cell := unsafe(unsafe.cast(self, *T));
     owner := Rc.allocator(self);
     cond(
-      (__yo_rc_weak_strong_count((*void)(cell)) != usize(1)) => {
+      (unsafe(__yo_rc_weak_strong_count((*void)(cell))) != usize(1)) => {
         self.* = Rc.new(unsafe(self._cell.*).clone(), alloc : owner);
       },
-      (__yo_rc_weak_weak_count((*void)(cell)) != usize(0)) => {
+      (unsafe(__yo_rc_weak_weak_count((*void)(cell))) != usize(0)) => {
         // SAFETY: `self` is the cell's only strong handle, so nothing else
         // reads the payload: it moves out bitwise and the cell stops owning
         // it. The assignment's release of the old cell then hands it to the
         // `Weak` handles as dead without dropping the payload.
-        payload := __yo_ptr_read(unsafe(addr_of(self._cell.*)));
+        payload := unsafe(__yo_ptr_read(unsafe(addr_of(self._cell.*))));
         __yo_rc_forget_payload(self);
         self.* = Rc.new(payload, alloc : owner);
       },
@@ -10538,7 +10628,7 @@ impl(
   downgrade : (fn(self : &Self) -> Weak(T))({
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_rc_weak_retain((*void)(cell));
+    unsafe(__yo_rc_weak_retain((*void)(cell)));
     Weak(T)(.Some(cell))
   })
 );
@@ -10552,15 +10642,28 @@ impl(
   strong_count : (fn(self : &Self) -> usize)({
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_rc_weak_strong_count((*void)(cell))
+    unsafe(__yo_rc_weak_strong_count((*void)(cell)))
   }),
   /// The number of `Weak` handles to the cell: Rust's `Rc::weak_count`;
   /// `usize.MAX` when the count saturated.
   weak_count : (fn(self : &Self) -> usize)({
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_rc_weak_weak_count((*void)(cell))
-  })
+    unsafe(__yo_rc_weak_weak_count((*void)(cell)))
+  }),
+  /// Whether `self` and `other` are handles to one cell: Rust's
+  /// `Rc::ptr_eq`. `==` compares the payloads, never the cells. Called
+  /// through the type, `Rc.ptr_eq(&a, &b)`, as `Rc.strong_count` is.
+  ///
+  /// ```yo
+  /// a := Rc.new(i32(1));
+  /// assert(Rc.ptr_eq(&a, &Rc.clone(a)), "a clone is a second handle");
+  /// assert(!Rc.ptr_eq(&a, &Rc.new(i32(1))), "an equal payload in another cell");
+  /// ```
+  ptr_eq : (fn(self : &Self, other : &Self) -> bool)(
+    // SAFETY: a handle is the address of its cell; the two are compared, not read.
+    unsafe(__yo_ptr_eq((*void)(unsafe.cast(self, *T)), (*void)(unsafe.cast(other, *T))))
+  )
 );
 impl(
   generic(T : Type),
@@ -10579,7 +10682,7 @@ impl(
       .Some(cell) => cond(
         // SAFETY: the upgrade raised the strong count `from_raw` hands to
         // the new handle.
-        __yo_rc_weak_upgrade((*void)(cell)) => .Some(Rc.from_raw(cell)),
+        unsafe(__yo_rc_weak_upgrade((*void)(cell))) => .Some(unsafe(Rc.from_raw(cell))),
         true => .None
       ),
       .None => .None
@@ -10588,13 +10691,13 @@ impl(
   /// The number of `Rc` handles to the cell: 0 once the payload is gone,
   /// and for `Weak.new()`.
   strong_count : (fn(self : &Self) -> usize)(
-    match(self._cell, .Some(cell) => __yo_rc_weak_strong_count((*void)(cell)), .None => usize(0))
+    match(self._cell, .Some(cell) => unsafe(__yo_rc_weak_strong_count((*void)(cell))), .None => usize(0))
   ),
   /// The number of `Weak` handles to the cell, this one included: 0 once the
   /// payload is gone (as Rust's), and for `Weak.new()`; `usize.MAX` when the
   /// count saturated.
   weak_count : (fn(self : &Self) -> usize)(
-    match(self._cell, .Some(cell) => __yo_rc_weak_weak_count((*void)(cell)), .None => usize(0))
+    match(self._cell, .Some(cell) => unsafe(__yo_rc_weak_weak_count((*void)(cell))), .None => usize(0))
   ),
   /// Whether `self` and `other` name the same cell (two `Weak.new()` do).
   ptr_eq : (fn(self : &Self, other : &Self) -> bool)(
@@ -10611,7 +10714,7 @@ impl(
   Weak(T),
   Clone(
     clone : (fn(self : &Self) -> Self)({
-      match(self._cell, .Some(cell) => __yo_rc_weak_retain((*void)(cell)), .None => ());
+      match(self._cell, .Some(cell) => unsafe(__yo_rc_weak_retain((*void)(cell))), .None => ());
       Weak(T)(self._cell)
     })
   )
@@ -10632,7 +10735,7 @@ impl(
     /// was the last handle. A zeroed `Weak` (a task slot never stored) names
     /// no cell, and dropping it is a no-op, as for `Box`.
     drop : (fn(self : &mut Self) -> unit)(
-      match(self._cell, .Some(cell) => __yo_rc_weak_release((*void)(cell)), .None => ())
+      match(self._cell, .Some(cell) => unsafe(__yo_rc_weak_release((*void)(cell))), .None => ())
     )
   )
 );
@@ -10752,16 +10855,18 @@ impl(
         // zero-sized payload still takes the prefix, so that `allocator`
         // can answer.
         span := _box_owner_span(al);
-        raw := match(
-          a.vtable.*.alloc(a.ctx, span + size_of(T), span),
-          .Some(b) => b,
-          .None => __yo_panic("Box.new: out of memory")
+        raw := unsafe(
+          match(
+            a._vtable.*.alloc(a._ctx, span + size_of(T), span),
+            .Some(b) => b,
+            .None => __yo_panic("Box.new: out of memory")
+          )
         );
         payload := unsafe((*u8)(raw).add(span));
         // SAFETY: `raw` is a fresh block of `span + size_of(T)` bytes
         // aligned to `span`, so the record and the payload lie inside it,
         // each aligned.
-        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
         unsafe(unsafe.cast(addr_of(payload), *usize).*)
       },
       .None => cond(
@@ -10769,15 +10874,15 @@ impl(
         true => {
           raw := match(
             cond(
-              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, (((size_of(T) + al) - usize(1)) / al) * al),
+              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, size_of(T)),
               true => __yo_malloc(size_of(T))
             ),
             .Some(b) => b,
             .None => __yo_panic("Box.new: out of memory")
           );
           // SAFETY: `raw` is a fresh block of at least `size_of(T)` bytes
-          // aligned to `max(16, al)` (the aligned family's size is rounded
-          // up to a multiple of `al`, as C11's `aligned_alloc` requires).
+          // aligned to `max(16, al)`. C11's `aligned_alloc` requires a size
+          // that is a multiple of `al`, and the size of a type is one.
           unsafe(unsafe.cast(addr_of(raw), *usize).*)
         }
       )
@@ -10806,7 +10911,7 @@ impl(
     // overwritten (dropping nothing) with the zeroed box, whose drop is a
     // no-op, so the payload is neither dropped nor freed twice.
     value := unsafe(__yo_ptr_read(cell));
-    Box(T)._free_cell(cell, placed);
+    unsafe(Box(T)._free_cell(cell, placed));
     unsafe(__yo_ptr_write(unsafe.cast(addr_of(b), *usize), usize(0)));
     value
   })
@@ -10841,7 +10946,7 @@ impl(
       Self._is_placed(self) => {
         // SAFETY: a placed payload's owner record is the 16 bytes before it.
         owner := unsafe((*_BoxOwner)(unsafe((*u8)(Self._payload(self)).sub(_BOX_OWNER_SIZE))).*);
-        .Some(Allocator(ctx : owner.ctx, vtable : owner.vtable))
+        .Some(Allocator(_ctx : owner.ctx, _vtable : owner.vtable))
       },
       true => .None
     )
@@ -10860,11 +10965,11 @@ impl(
         // SAFETY: a placed payload's owner record is the 16 bytes before it,
         // at the end of the block's `span`-byte prefix.
         owner := unsafe((*_BoxOwner)(unsafe(payload.sub(_BOX_OWNER_SIZE))).*);
-        owner.vtable.*.free(owner.ctx, .Some((*void)(unsafe(payload.sub(span)))), span + sz, span);
+        unsafe(owner.vtable.*.free(owner.ctx, .Some((*void)(unsafe(payload.sub(span)))), span + sz, span));
       },
       (sz == usize(0)) => (),
-      (al > _BOX_MALLOC_ALIGN) => __yo_aligned_free(.Some((*void)(payload)), al),
-      true => __yo_free(.Some((*void)(payload)))
+      (al > _BOX_MALLOC_ALIGN) => unsafe(__yo_aligned_free(.Some((*void)(payload)), al)),
+      true => unsafe(__yo_free(.Some((*void)(payload))))
     );
   }),
   /// Free the cell of a box whose payload a call has consumed: the release
@@ -10875,7 +10980,7 @@ impl(
     mut(b) := self;
     cell := Box(T)._payload(&b);
     placed := Box(T)._is_placed(&b);
-    Box(T)._free_cell(cell, placed);
+    unsafe(Box(T)._free_cell(cell, placed));
     // SAFETY: the cell is freed; the zeroed box's drop is a no-op.
     unsafe(__yo_ptr_write(unsafe.cast(addr_of(b), *usize), usize(0)));
   })
@@ -10901,7 +11006,7 @@ impl(
           cell := Self._payload(self);
           // SAFETY: the box is the cell's only owner, and this runs once.
           unsafe(drop_in_place(cell));
-          Self._free_cell(cell, Self._is_placed(self));
+          unsafe(Self._free_cell(cell, Self._is_placed(self)));
         }
       )
     )
@@ -10925,15 +11030,17 @@ impl(
         Box(T).allocator(self),
         .Some(a) => {
           span := _box_owner_span(al);
-          raw := match(
-            a.vtable.*.alloc(a.ctx, span + sz, span),
-            .Some(b) => b,
-            .None => __yo_panic("Box.clone: out of memory")
+          raw := unsafe(
+            match(
+              a._vtable.*.alloc(a._ctx, span + sz, span),
+              .Some(b) => b,
+              .None => __yo_panic("Box.clone: out of memory")
+            )
           );
           payload := unsafe((*u8)(raw).add(span));
           // SAFETY: `raw` is a fresh block of `span + sz` bytes aligned to
           // `span`.
-          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
           unsafe(unsafe.cast(addr_of(payload), *usize).*)
         },
         .None => cond(
@@ -10962,8 +11069,10 @@ impl(
       // the call records no ExprInfo of its own and codegen marks it; a
       // binding's initializer evaluates it (the params-only shape worked
       // from the start).
-      (src_ref : &T) = &src.*;
-      unsafe((T <: CloneInto).clone_into(src_ref, dst));
+      unsafe({
+        (src_ref : &T) = &src.*;
+        (T <: CloneInto).clone_into(src_ref, dst);
+      });
       (mut(out) : *T) = dst;
       (tagged : usize) = cond(placed => (addr | _BOX_PLACED), true => addr);
       unsafe(consume(unsafe.cast(addr_of(out), *usize).* = tagged));
@@ -11034,8 +11143,8 @@ impl(
 // The box is its payload's only owner, so moving the box moves the payload
 // (§3.8): it is `Send`/`Sync` exactly when the payload is. The raw `_cell`
 // field derives neither (decision 38 E); `Acyclic` derives from the pointee.
-impl(generic(T : ?Sized), where(T <: Send), Box(T), Send());
-impl(generic(T : ?Sized), where(T <: Sync), Box(T), Sync());
+unsafe(impl(generic(T : ?Sized), where(T <: Send), Box(T), Send()));
+unsafe(impl(generic(T : ?Sized), where(T <: Sync), Box(T), Sync()));
 export(Box);
 /// === UnsafeCell ===
 /// `UnsafeCell(T)`: the one interior-mutability primitive, Rust's
@@ -11055,7 +11164,7 @@ export(Box);
 ///   as the caller's address, never a copy, so `get` reaches the caller's
 ///   cell;
 /// - it is not `Sync`: a type holding one is `Sync` only by declaring its
-///   own synchronization, `impl(T, Sync())` under `pragma(Pragma.AllowUnsafe)`.
+///   own synchronization, `unsafe(impl(T, Sync()))`.
 ///
 /// `get` and `raw_get` hand out a raw pointer; reading or writing through it
 /// is unsafe code, which keeps the cell's accesses exclusive. `get_mut` and
@@ -11063,7 +11172,6 @@ export(Box);
 /// other access.
 ///
 /// ```yo
-/// pragma(Pragma.AllowUnsafe);
 /// c := UnsafeCell.new(i32(1));
 /// p := c.get();
 /// unsafe(consume(p.* = i32(2)));
@@ -11078,10 +11186,10 @@ impl(
   /// A new cell holding `value`.
   new : (fn(value : T) -> UnsafeCell(T))(UnsafeCell(T)(_value : value)),
   /// A pointer to the payload, through a shared borrow — Rust's `get`.
-  get : (fn(self : &Self) -> *T)(addr_of(self._value)),
+  get : (fn(self : &Self) -> *T)(unsafe(addr_of(self._value))),
   /// A pointer to the payload of the cell `this` points to, with no borrow
   /// of the cell — Rust's `raw_get`.
-  raw_get : (fn(this : *Self) -> *T)(addr_of(this.*._value)),
+  raw_get : (fn(this : *Self) -> *T)(unsafe(addr_of(this.*._value))),
   /// The payload, lent exclusively — Rust's `get_mut`.
   get_mut : (fn(self : &mut Self) -> &mut T)(&mut self._value),
   /// The payload, consuming the cell — Rust's `into_inner`.
@@ -11111,7 +11219,7 @@ export(UnsafeCell);
 /// assert(a.* == i32(42), "inner value is 42");
 /// ```
 Arc :: (fn(comptime(V) : ?Sized, where(V <: (Send, Sync, Escapable))) -> comptime(Type))(
-  newtype(_cell : __yo_atomic_cell(V))
+  newtype(_cell : unsafe(__yo_atomic_cell(V)))
 );
 /// The constructor of `Arc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
 /// `Arc.new(value)`, or `Arc(T).new(value)` with the type written; left out,
@@ -11135,7 +11243,7 @@ impl(
     // allocator itself, as `Rc.new`'s does, and the handle is bound, not the
     // body's tail, for `Rc.new`'s reason
     // (issues/fixed/2026-10-22-a-dyn-closure-in-a-generic-fn-boxes-through-a-cell-typed-by-the-unbound-return.md).
-    cell := Arc(V)(__yo_atomic_cell(V)(value, alloc));
+    cell := Arc(V)(unsafe(__yo_atomic_cell(V))(value, alloc));
     cell
   })
 );
@@ -11147,8 +11255,8 @@ impl(
 // impls are explicit because the atomic-object derivation asks the payload
 // TYPE for `Sync`, and an `Impl(Fn(...))` payload answers only by value
 // (its captures), so `Arc(Impl(Fn() -> unit))` would not derive `Send`.
-impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Send());
-impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Sync());
+unsafe(impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Send()));
+unsafe(impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Sync()));
 /// `Clone` — a second handle to the same cell, as Rust's `Arc::clone`: an
 /// atomic count bump (plans/reference/VALUES_AND_OWNERSHIP.md decision 17). A copy of a
 /// handle is a new owner, so it is spelled where it is made, `Arc.clone(a)`;
@@ -11164,8 +11272,8 @@ impl(
       // SAFETY: an `Arc` handle is the address of its live cell. The atomic
       // increment is the count `from_raw` hands to the new handle.
       cell := unsafe(unsafe.cast(self, *T));
-      consume(__yo_incr_rc_atomic((*void)(cell)));
-      Self.from_raw(cell)
+      consume(unsafe(__yo_incr_rc_atomic((*void)(cell))));
+      unsafe(Self.from_raw(cell))
     })
   )
 );
@@ -11176,8 +11284,8 @@ impl(
   /// The handle to the cell `p` addresses, taking over one of its strong
   /// counts: Rust's `Arc::from_raw`. `p` is the address of a live `Arc`
   /// cell, and the caller gives up one count it holds on that cell, as for
-  /// `Rc.from_raw`. Taking `*T`, it is called only from a
-  /// `pragma(Pragma.AllowUnsafe)` file.
+  /// `Rc.from_raw`. Taking `*T`, it is called inside
+  /// `unsafe(...)`.
   from_raw : (fn(p : *T) -> Self)(
     // SAFETY: an `Arc` handle is its cell's address, so the handle's bytes
     // are `p`'s.
@@ -11196,7 +11304,7 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the handle owns one count on its live cell, released here.
       cell := unsafe(unsafe.cast(self, *T));
-      __yo_decr_rc_atomic((*void)(cell));
+      unsafe(__yo_decr_rc_atomic((*void)(cell)));
     })
   )
 );
@@ -11295,13 +11403,13 @@ impl(
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := (*void)(unsafe(unsafe.cast(&self, *T)));
     cond(
-      __yo_arc_lock_unique(cell) => {
+      unsafe(__yo_arc_lock_unique(cell)) => {
         // SAFETY: the lock left a strong count of 0, so `self` is the cell's
         // only strong handle on every thread and no `ArcWeak` upgrades: the
         // payload is moved out bitwise, and the cell goes to the `ArcWeak`
         // handles as dead (freed now if there is none) without dropping it.
-        payload := __yo_ptr_read(addr_of(self.*));
-        __yo_arc_release_locked((*void)(addr_of(self)));
+        payload := unsafe(__yo_ptr_read(addr_of(self.*)));
+        unsafe(__yo_arc_release_locked((*void)(addr_of(self))));
         .Ok(payload)
       },
       true => .Err(self)
@@ -11325,11 +11433,11 @@ impl(
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     cond(
-      __yo_arc_lock_unique(cell) => {
-        unique := (__yo_arc_weak_count_raw(cell) == usize(0));
-        __yo_arc_unlock_unique(cell);
+      unsafe(__yo_arc_lock_unique(cell)) => {
+        unique := (unsafe(__yo_arc_weak_count_raw(cell)) == usize(0));
+        unsafe(__yo_arc_unlock_unique(cell));
         cond(
-          unique => .Some(Arc._payload_mut(self)),
+          unique => .Some(unsafe(Arc._payload_mut(self))),
           true => .None
         )
       },
@@ -11339,13 +11447,13 @@ impl(
   /// The allocator the cell belongs to: the one `Arc.new` placed it in, or
   /// `.None` for the global allocator. Spelled `Arc.allocator(h)`: a payload
   /// with its own `allocator` is reached through the handle as `h.*`.
-  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+  allocator : (fn(self : &Self, ensures(r.is_some() == unsafe(__yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T))))).is_some())) -> (r : Option(Allocator)))({
     // SAFETY: an `Arc` handle is the address of its live cell, whose owner
     // record never changes after construction.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
-      __yo_rc_owner_vtable(cell),
-      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      unsafe(__yo_rc_owner_vtable(cell)),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -11371,20 +11479,20 @@ impl(
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     owner := Arc.allocator(self);
     cond(
-      __yo_arc_lock_unique(cell) => {
+      unsafe(__yo_arc_lock_unique(cell)) => {
         // The weak count is read while no upgrade can succeed. Zero stays
         // zero after the unlock: a new `ArcWeak` takes a strong handle (only
         // `self`) or another `ArcWeak`.
         cond(
-          (__yo_arc_weak_count_raw(cell) == usize(0)) => __yo_arc_unlock_unique(cell),
+          (unsafe(__yo_arc_weak_count_raw(cell)) == usize(0)) => unsafe(__yo_arc_unlock_unique(cell)),
           true => {
             // SAFETY: the lock left a strong count of 0, so `self` is the
             // cell's only strong handle on every thread and no `ArcWeak`
             // upgrades: the payload moves out bitwise, the cell goes to the
             // `ArcWeak` handles as dead without dropping it, and the handle's
             // slot, cleared by the release, takes the fresh cell.
-            payload := __yo_ptr_read(unsafe(addr_of(self._cell.*)));
-            __yo_arc_release_locked((*void)(addr_of(self.*)));
+            payload := unsafe(__yo_ptr_read(unsafe(addr_of(self._cell.*))));
+            unsafe(__yo_arc_release_locked((*void)(addr_of(self.*))));
             self.* = Arc.new(payload, alloc : owner);
           }
         );
@@ -11449,8 +11557,8 @@ ArcWeak :: (fn(comptime(V) : ?Sized, where(V <: (Send, Sync, Escapable))) -> com
 // The counts are atomic and the payload is `Send` and `Sync`, so any thread
 // may hold, upgrade or drop the handle. The raw `_cell` field derives
 // neither, so the impls are stated.
-impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), ArcWeak(T), Send());
-impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), ArcWeak(T), Sync());
+unsafe(impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), ArcWeak(T), Send()));
+unsafe(impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), ArcWeak(T), Sync()));
 impl(
   generic(T : ?Sized),
   where(T <: (Send, Sync, Escapable)),
@@ -11460,7 +11568,7 @@ impl(
   downgrade : (fn(self : &Self) -> ArcWeak(T))({
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_arc_weak_retain((*void)(cell));
+    unsafe(__yo_arc_weak_retain((*void)(cell)));
     ArcWeak(T)(.Some(cell))
   })
 );
@@ -11474,7 +11582,7 @@ impl(
   strong_count : (fn(self : &Self) -> usize)({
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_arc_weak_strong_count((*void)(cell))
+    unsafe(__yo_arc_weak_strong_count((*void)(cell)))
   }),
   /// The number of `ArcWeak` handles to the cell: Rust's
   /// `Arc::weak_count`; `usize.MAX` when the count saturated. Another
@@ -11482,8 +11590,21 @@ impl(
   weak_count : (fn(self : &Self) -> usize)({
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_arc_weak_weak_count((*void)(cell))
-  })
+    unsafe(__yo_arc_weak_weak_count((*void)(cell)))
+  }),
+  /// Whether `self` and `other` are handles to one cell: Rust's
+  /// `Arc::ptr_eq`. `==` compares the payloads, never the cells. Called
+  /// through the type, `Arc.ptr_eq(&a, &b)`, as `Arc.strong_count` is.
+  ///
+  /// ```yo
+  /// a := Arc.new(i32(1));
+  /// assert(Arc.ptr_eq(&a, &Arc.clone(a)), "a clone is a second handle");
+  /// assert(!Arc.ptr_eq(&a, &Arc.new(i32(1))), "an equal payload in another cell");
+  /// ```
+  ptr_eq : (fn(self : &Self, other : &Self) -> bool)(
+    // SAFETY: a handle is the address of its cell; the two are compared, not read.
+    unsafe(__yo_ptr_eq((*void)(unsafe.cast(self, *T)), (*void)(unsafe.cast(other, *T))))
+  )
 );
 impl(
   generic(T : Type),
@@ -11503,7 +11624,7 @@ impl(
       .Some(cell) => cond(
         // SAFETY: the upgrade raised the strong count `from_raw` hands to
         // the new handle.
-        __yo_arc_weak_upgrade((*void)(cell)) => .Some(Arc.from_raw(cell)),
+        unsafe(__yo_arc_weak_upgrade((*void)(cell))) => .Some(unsafe(Arc.from_raw(cell))),
         true => .None
       ),
       .None => .None
@@ -11512,13 +11633,13 @@ impl(
   /// The number of `Arc` handles to the cell: 0 once the payload is gone,
   /// and for `ArcWeak.new()`. Another thread may change it at any time.
   strong_count : (fn(self : &Self) -> usize)(
-    match(self._cell, .Some(cell) => __yo_arc_weak_strong_count((*void)(cell)), .None => usize(0))
+    match(self._cell, .Some(cell) => unsafe(__yo_arc_weak_strong_count((*void)(cell))), .None => usize(0))
   ),
   /// The number of `ArcWeak` handles to the cell, this one included: 0 once
   /// the payload is gone, and for `ArcWeak.new()`; `usize.MAX` when the count
   /// saturated. Another thread may change it at any time.
   weak_count : (fn(self : &Self) -> usize)(
-    match(self._cell, .Some(cell) => __yo_arc_weak_weak_count((*void)(cell)), .None => usize(0))
+    match(self._cell, .Some(cell) => unsafe(__yo_arc_weak_weak_count((*void)(cell))), .None => usize(0))
   ),
   /// Whether `self` and `other` name the same cell (two `ArcWeak.new()` do).
   ptr_eq : (fn(self : &Self, other : &Self) -> bool)(
@@ -11536,7 +11657,7 @@ impl(
   ArcWeak(T),
   Clone(
     clone : (fn(self : &Self) -> Self)({
-      match(self._cell, .Some(cell) => __yo_arc_weak_retain((*void)(cell)), .None => ());
+      match(self._cell, .Some(cell) => unsafe(__yo_arc_weak_retain((*void)(cell))), .None => ());
       ArcWeak(T)(self._cell)
     })
   )
@@ -11558,7 +11679,7 @@ impl(
     /// One `ArcWeak` fewer; the cell is freed when its payload is gone and
     /// this was the last handle. A zeroed handle names no cell.
     drop : (fn(self : &mut Self) -> unit)(
-      match(self._cell, .Some(cell) => __yo_arc_weak_release((*void)(cell)), .None => ())
+      match(self._cell, .Some(cell) => unsafe(__yo_arc_weak_release((*void)(cell))), .None => ())
     )
   )
 );
@@ -11595,7 +11716,6 @@ export(ArcWeak);
 /// assert(v.len() == usize(3), "an array's view is a slice");
 /// ```
 Deref :: trait(
-  id := "Deref",
   /// The place type `w.*` names; usually unsized.
   Target : ?Sized,
   /// The place `w.*` names, lent shared.
@@ -11605,7 +11725,6 @@ Deref :: trait(
 /// exclusively. A `DerefMut` impl needs a `Deref` impl with the same
 /// `Target`, as `IndexMut` shares `Index`'s `Output`.
 DerefMut :: trait(
-  id := "DerefMut",
   /// The place type `w.*` names: the `Deref` impl's.
   Target : ?Sized,
   /// The place `w.*` names, lent exclusively.
@@ -11617,6 +11736,25 @@ impl(generic(T : ?Sized), Box(T), Deref(Target : T, deref : (fn(self : &Self) ->
 impl(generic(T : ?Sized), Box(T), DerefMut(Target : T, deref_mut : (fn(self : &mut Self) -> &mut Self.Target)(&mut self.*.*)));
 impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Deref(Target : T, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*)));
 impl(generic(T : Type, N : usize), Array(T, N), Deref(Target : [T], deref : (fn(self : &Self) -> &Self.Target)(&unsize(&self.*).*)));
+/// A range of an array is the `[T]` place over those elements, with `[T]`'s
+/// clamping: `&arr(a .. b)` lends it, `arr(a .. b).to_owned()` copies it into
+/// an `ArrayList`.
+impl(
+  generic(T : Type, N : usize),
+  Array(T, N),
+  Index(Range(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
+);
+impl(
+  generic(T : Type, N : usize),
+  Array(T, N),
+  Index(RangeInclusive(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
+);
 impl(generic(T : Type, N : usize), Array(T, N), DerefMut(Target : [T], deref_mut : (fn(self : &mut Self) -> &mut Self.Target)(&mut unsize(&mut self.*).*)));
 /// === MaybeUninit ===
 extern(
@@ -11637,7 +11775,7 @@ extern(
 /// Useful for FFI or low-level patterns where a value must be
 /// allocated first and initialized later (e.g., by a C function).
 /// `assume_init` takes the `as_ptr()` result as a witness — a pointer only
-/// unsafe-capable code can hold — so safe code cannot read the uninitialized
+/// unsafe code can hold — so safe code cannot read the uninitialized
 /// slot (issues/fixed/safe-code-reads-uninitialized-memory-through-maybeuninit-assume-init.md).
 ///
 /// ## Example
@@ -11653,6 +11791,10 @@ extern(
 /// time(.Some(ptr));
 /// timer := uninitialized_timer.assume_init(ptr);
 /// ```
+///
+/// Its end runs nothing, whatever `T` has: a slot never written holds no
+/// value, and a value written and never taken by `assume_init` is not dropped
+/// (`maybe_uninit_payload_type` in the compiler knows the type).
 ///
 /// The payload field `_value` is private to the prelude (E0405 elsewhere),
 /// and `MaybeUninit(T)` is `Clone` and `Copy` only for a `Copy` payload, as
@@ -11674,14 +11816,14 @@ impl(
   new : (fn() -> Self)(__yo_maybe_uninit_new(Self)),
   /// Get a mutable pointer to the underlying value.
   as_ptr : (fn(self : &mut Self) -> *BaseType)(
-    __yo_maybe_uninit_as_ptr(Self, BaseType, addr_of(self.*))
+    unsafe(__yo_maybe_uninit_as_ptr(Self, BaseType, addr_of(self.*)))
   ),
   /// Assume the value is initialized and extract it. **Undefined behavior if
   /// not initialized.** The `written` witness is the `as_ptr()` result you
-  /// initialized through: a raw pointer only unsafe-capable code can hold, so
+  /// initialized through: a raw pointer only unsafe code can hold, so
   /// safe code cannot reach the uninitialized read. It is not inspected.
   assume_init : (fn(self : Self, written : &*BaseType) -> BaseType)(
-    __yo_maybe_uninit_assume_init(Self, BaseType, &self, written)
+    unsafe(__yo_maybe_uninit_assume_init(Self, BaseType, &self, written))
   ),
   /// Test-support probe for the member-visibility rule (E0405): a `_`-prefixed
   /// method declared in the PRELUDE is private to this module exactly like one
@@ -11836,9 +11978,13 @@ export(FromIterator);
 /// === Array Iterator ===
 /// Value iterator for Array(T, N) — yields elements by value. Backs
 /// the for-macro value form `for(arr, x => body)` via `into_iter`.
+///
+/// It owns the array, and each element MOVES out of its slot, so a move-only
+/// `T` works. Dropping the iterator drops the elements it has not yielded.
 _ArrayIter :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
   struct(
-    _arr : Array(T, N),
+    // `.Some` for the iterator's whole life; its `Drop` forgets the array.
+    _arr : Option(Array(T, N)),
     _index : usize,
     /// How many elements `next_back` has already taken off the END. A COUNTER
     /// rather than a back cursor, so it initialises from a plain `usize(0)`
@@ -11847,16 +11993,12 @@ _ArrayIter :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
     _back_taken : usize
   )
 );
-// Copy when its elements are (decision 36). Written out: a generic derive
-// cannot find `Array(T, N)`'s conditional impls under its own `where`
-// (issues/fixed/a-generic-derive-cannot-clone-a-field-whose-type-is-a-generic-container-of-its-parameter.md).
 impl(
   generic(T : Type, N : usize),
   where(T <: Copy),
   _ArrayIter(T, N),
   Clone(clone : (self -> Self(_arr : self._arr, _index : self._index, _back_taken : self._back_taken)))
 );
-impl(generic(T : Type, N : usize), where(T <: Copy), _ArrayIter(T, N), Copy());
 impl(
   generic(T : Type, N : usize),
   _ArrayIter(T, N),
@@ -11866,9 +12008,10 @@ impl(
       cond(
         ((self._index + self._back_taken) >= N) => .None,
         true => {
-          out := self._arr(self._index);
-          self._index = (self._index + usize(1));
-          .Some(out)
+          at := self._index;
+          self._index = (at + usize(1));
+          // SAFETY: the slot is behind `_index` now, which nothing reads again.
+          match(&mut self._arr, .Some(a) => unsafe(Option(T).Some(__yo_ptr_read(addr_of(a.*(at))))), .None => .None)
         }
       )
     )
@@ -11884,10 +12027,33 @@ impl(
         ((self._index + self._back_taken) >= N) => .None,
         true => {
           self._back_taken = (self._back_taken + usize(1));
-          .Some(self._arr(N - self._back_taken))
+          at := (N - self._back_taken);
+          // SAFETY: as `next`, from the far end.
+          match(&mut self._arr, .Some(a) => unsafe(Option(T).Some(__yo_ptr_read(addr_of(a.*(at))))), .None => .None)
         }
       )
     )
+  )
+);
+impl(
+  generic(T : Type, N : usize),
+  _ArrayIter(T, N),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(
+        &mut self._arr,
+        .Some(a) => {
+          end := (N - self._back_taken);
+          (mut(i) : usize) = self._index;
+          while(i < end, i = (i + usize(1)), {
+            unsafe(drop_in_place(addr_of(a.*(i))));
+          });
+        },
+        .None => ()
+      );
+      // Every element is moved out or dropped now: forget the array.
+      unsafe(__yo_ptr_write(addr_of(self._arr), .None));
+    })
   )
 );
 impl(
@@ -11897,8 +12063,87 @@ impl(
     Item : T,
     IntoIter : _ArrayIter(T, N),
     into_iter : (fn(self : Self) -> _ArrayIter(T, N))(
-      _ArrayIter(T, N)(_arr : self, _index : usize(0), _back_taken : usize(0))
+      _ArrayIter(T, N)(_arr : .Some(self), _index : usize(0), _back_taken : usize(0))
     )
+  )
+);
+// The borrowed walks of an array, `for(&arr, x => …)` and `for(&mut arr, …)`,
+// as Rust's `IntoIterator for &[T; N]` does: over the array's `[T]` view.
+_SliceIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  _SliceIter(T, p),
+  Iterator(
+    Item : &(T, p),
+    next : (fn(self : &mut Self) -> Option(&(T, p)))(
+      cond(
+        (self._index >= __yo_slice_len(&self._src.*)) => .None,
+        true => {
+          at := self._index;
+          self._index = (at + usize(1));
+          .Some(self._src.index(at))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  [T],
+  _walk : (fn(self : &Self) -> _SliceIter(T, self))(_SliceIter(T, self)(_src : self, _index : usize(0)))
+);
+impl(
+  generic(T : Type, N : usize, p : Origin),
+  &(Array(T, N), p),
+  IntoIterator(
+    Item : &(T, p),
+    IntoIter : _SliceIter(T, p),
+    into_iter : (fn(self : Self) -> _SliceIter(T, p))(self.*.*._walk())
+  )
+);
+// The write walk. The position only moves forward, so no two yielded
+// references alias.
+_SliceIterMut :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &mut([T], p),
+    _index : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  _SliceIterMut(T, p),
+  Iterator(
+    Item : &mut(T, p),
+    next : (fn(self : &mut Self) -> Option(&mut(T, p)))(
+      cond(
+        (self._index >= __yo_slice_len(&self._src.*)) => .None,
+        true => {
+          at := self._index;
+          self._index = (at + usize(1));
+          // SAFETY: `at < len`, and the slice is lent exclusively for `p`.
+          unsafe(.Some(&mut __yo_slice_ptr(&self._src.*).add(at).*))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  [T],
+  _walk_mut : (fn(self : &mut Self) -> _SliceIterMut(T, self))(_SliceIterMut(T, self)(_src : self, _index : usize(0)))
+);
+impl(
+  generic(T : Type, N : usize, p : Origin),
+  &mut(Array(T, N), p),
+  IntoIterator(
+    Item : &mut(T, p),
+    IntoIter : _SliceIterMut(T, p),
+    into_iter : (fn(self : Self) -> _SliceIterMut(T, p))(self.*.*._walk_mut())
   )
 );
 /// TryFrom trait — fallible conversion from one type to another.
@@ -12161,7 +12406,7 @@ impl(
   )
 );
 /// `value` as a `T`, or `TryFromIntError.OutOfRange` when it does not fit.
-_try_int :: (fn(generic(S : Type), comptime(T) : Type, value : S, where(S <: _IntWiden, T <: _IntWiden)) -> Result(T, TryFromIntError))({
+_try_int :: (fn(generic(S : Type), comptime(T) : Type, value : S, where(S <: _IntWiden), where(T <: _IntWiden)) -> Result(T, TryFromIntError))({
   (neg, mag) := S._to_wide(&value);
   match(
     T._from_wide(neg, mag),
@@ -12171,7 +12416,8 @@ _try_int :: (fn(generic(S : Type), comptime(T) : Type, value : S, where(S <: _In
 });
 impl(
   generic(S : Type, T : Type),
-  where(S <: _IntWiden, T <: _IntWiden),
+  where(S <: _IntWiden),
+  where(T <: _IntWiden),
   T,
   TryFrom(S)(
     Error : TryFromIntError,
@@ -12180,7 +12426,8 @@ impl(
 );
 impl(
   generic(S : Type, T : Type),
-  where(S <: _IntWiden, T <: _IntWiden),
+  where(S <: _IntWiden),
+  where(T <: _IntWiden),
   S,
   TryInto(T)(
     Error : TryFromIntError,
@@ -12255,7 +12502,8 @@ derive(generic(I : Type, B : Type, F : Type), where(I <: Clone, F <: Clone), Ite
 derive(generic(I : Type, B : Type, F : Type), where(I <: Copy, F <: Copy), IterMap(I, B, F), Copy);
 impl(
   generic(I : Type, A : Type, B : Type, F : Type),
-  where(I <: Iterator(Item := A), F <: (FnMut(item : A) -> B)),
+  where(I <: Iterator(Item := A)),
+  where(F <: (FnMut(item : A) -> B)),
   IterMap(I, B, F),
   Iterator(
     Item : B,
@@ -12285,7 +12533,8 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterFilter(I,
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterFilter(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool)),
+  where(I <: Iterator(Item := A)),
+  where(F <: (FnMut(item : &A) -> bool)),
   IterFilter(I, F),
   Iterator(
     Item : A,
@@ -12428,7 +12677,8 @@ derive(generic(I : Type, J : Type), where(I <: Clone, J <: Clone), IterZip(I, J)
 derive(generic(I : Type, J : Type), where(I <: Copy, J <: Copy), IterZip(I, J), Copy);
 impl(
   generic(I : Type, J : Type, A : Type, B : Type),
-  where(I <: Iterator(Item := A), J <: Iterator(Item := B)),
+  where(I <: Iterator(Item := A)),
+  where(J <: Iterator(Item := B)),
   IterZip(I, J),
   Iterator(
     Item : Tuple(A, B),
@@ -12460,7 +12710,8 @@ derive(generic(I : Type, J : Type), where(I <: Clone, J <: Clone), IterChain(I, 
 derive(generic(I : Type, J : Type), where(I <: Copy, J <: Copy), IterChain(I, J), Copy);
 impl(
   generic(I : Type, J : Type, A : Type),
-  where(I <: Iterator(Item := A), J <: Iterator(Item := A)),
+  where(I <: Iterator(Item := A)),
+  where(J <: Iterator(Item := A)),
   IterChain(I, J),
   Iterator(
     Item : A,
@@ -12504,7 +12755,8 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterTakeWhile
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterTakeWhile(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool)),
+  where(I <: Iterator(Item := A)),
+  where(F <: (FnMut(item : &A) -> bool)),
   IterTakeWhile(I, F),
   Iterator(
     Item : A,
@@ -12549,7 +12801,8 @@ derive(generic(I : Type, F : Type), where(I <: Clone, F <: Clone), IterSkipWhile
 derive(generic(I : Type, F : Type), where(I <: Copy, F <: Copy), IterSkipWhile(I, F), Copy);
 impl(
   generic(I : Type, A : Type, F : Type),
-  where(I <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool)),
+  where(I <: Iterator(Item := A)),
+  where(F <: (FnMut(item : &A) -> bool)),
   IterSkipWhile(I, F),
   Iterator(
     Item : A,
@@ -12592,7 +12845,8 @@ derive(generic(I : Type, B : Type, F : Type), where(I <: Clone, F <: Clone), Ite
 derive(generic(I : Type, B : Type, F : Type), where(I <: Copy, F <: Copy), IterFilterMap(I, B, F), Copy);
 impl(
   generic(I : Type, A : Type, B : Type, F : Type),
-  where(I <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B))),
+  where(I <: Iterator(Item := A)),
+  where(F <: (FnMut(item : A) -> Option(B))),
   IterFilterMap(I, B, F),
   Iterator(
     Item : B,
@@ -12624,10 +12878,6 @@ export(IterFilterMap);
 // ---------------------------------------------------------------------------
 // IterCloned / IterCopied
 // ---------------------------------------------------------------------------
-/// `&A` as a type function, until `SEED_VERSION` reads `Item := &A` as a type, not as a local borrow
-/// `y := &place` (fixed in v0.2.83,
-/// issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
-_RefTo :: (fn(comptime(A) : Type) -> comptime(Type))(&A);
 /// Lazy iterator over an iterator of references that yields a clone of each
 /// referent — Rust's `Cloned`. Created by `.cloned()`:
 /// `m.keys().cloned().collect(ArrayList(K))`.
@@ -12638,7 +12888,8 @@ derive(generic(I : Type), where(I <: Clone), IterCloned(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCloned(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := _RefTo(A)), A <: Clone),
+  where(I <: Iterator(Item := &A)),
+  where(A <: Clone),
   IterCloned(I),
   Iterator(
     Item : A,
@@ -12661,7 +12912,8 @@ derive(generic(I : Type), where(I <: Clone), IterCopied(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCopied(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := _RefTo(A)), A <: Copy),
+  where(I <: Iterator(Item := &A)),
+  where(A <: Copy),
   IterCopied(I),
   Iterator(
     Item : A,
@@ -12814,7 +13066,9 @@ IterFlatten :: (fn(comptime(I) : Type, comptime(J) : Type) -> comptime(Type))(
 );
 impl(
   generic(I : Type, U : Type, B : Type, J : Type),
-  where(I <: Iterator(Item := U), U <: IntoIterator(Item := B, IntoIter := J), J <: Iterator(Item := B)),
+  where(I <: Iterator(Item := U)),
+  where(U <: IntoIterator(Item := B, IntoIter := J)),
+  where(J <: Iterator(Item := B)),
   IterFlatten(I, J),
   Iterator(
     Item : B,
@@ -13799,12 +14053,14 @@ impl(
 // ---------------------------------------------------------------------------
 // Blanket methods — added to all types implementing Iterator
 // ---------------------------------------------------------------------------
-/// Blanket `into_iter` — every `Iterator` is its own `IntoIterator`,
-/// returning `self`. This lets `for(combinator_chain, x => body)`
-/// expand to `combinator_chain.into_iter().next()` uniformly with
-/// `for(coll, x => body)` — the macro always calls `.into_iter()`
-/// for the value-iteration form, and for an iterator we hand back
-/// self. See plans/archive/ITERATOR_REDESIGN.md.
+/// Blanket `into_iter` — every `Iterator` has the METHOD, returning `self`.
+/// This lets `for(combinator_chain, x => body)` expand to
+/// `combinator_chain.into_iter().next()` uniformly with `for(coll, x => body)`:
+/// `for` always calls `.into_iter()` for the value-iteration form, and for an
+/// iterator we hand back self. It is no `IntoIterator` impl, so a
+/// `where(I <: IntoIterator(…))` bound does not accept an iterator
+/// (issues/blanket-into-iter-is-not-an-intoiterator-impl.md).
+/// See plans/archive/ITERATOR_REDESIGN.md.
 impl(
   generic(I : Type),
   where(I <: Iterator),
@@ -13821,7 +14077,8 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> B))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> B))
     ) -> IterMap(Self, B, F)
   )(
     IterMap(Self, B, F)(_inner : self, _f : f)
@@ -13834,7 +14091,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> bool))
     ) -> IterFilter(Self, F)
   )(
     IterFilter(Self, F)(_inner : self, _f : f)
@@ -13877,7 +14135,8 @@ impl(
       generic(A : Type, J : Type, B : Type),
       self : Self,
       other : J,
-      where(Self <: Iterator(Item := A), J <: Iterator(Item := B))
+      where(Self <: Iterator(Item := A)),
+      where(J <: Iterator(Item := B))
     ) -> IterZip(Self, J)
   )(
     IterZip(Self, J)(_left : self, _right : other)
@@ -13889,7 +14148,8 @@ impl(
       self : Self,
       init : Acc,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(acc : Acc, item : A) -> Acc))
     ) -> Acc
   )({
     mut(acc) := init;
@@ -13915,7 +14175,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> unit))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> unit))
     ) -> unit
   )({
     mut(iter) := self;
@@ -13960,7 +14221,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
     mut(result) := false;
@@ -13990,7 +14252,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
     mut(result) := true;
@@ -14020,7 +14283,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> bool))
     ) -> Option(A)
   )({
     (mut(found) : Option(A)) = .None;
@@ -14050,7 +14314,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       pred : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> bool))
     ) -> Option(usize)
   )({
     (mut(found) : Option(usize)) = .None;
@@ -14138,7 +14403,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A), A <: (Add(A), Default))
+      where(Self <: Iterator(Item := A)),
+      where(A <: (Add(A), Default))
     ) -> A
   )({
     (mut(acc) : A) = (A <: Default).default();
@@ -14162,7 +14428,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A), A <: Ord(A))
+      where(Self <: Iterator(Item := A)),
+      where(A <: Ord(A))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14194,7 +14461,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A), A <: Ord(A))
+      where(Self <: Iterator(Item := A)),
+      where(A <: Ord(A))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14226,7 +14494,8 @@ impl(
       generic(A : Type, J : Type),
       self : Self,
       other : J,
-      where(Self <: Iterator(Item := A), J <: Iterator(Item := A))
+      where(Self <: Iterator(Item := A)),
+      where(J <: Iterator(Item := A))
     ) -> IterChain(Self, J)
   )(
     IterChain(Self, J)(_first : self, _second : other, _first_done : false)
@@ -14237,7 +14506,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> bool))
     ) -> IterTakeWhile(Self, F)
   )(
     IterTakeWhile(Self, F)(_inner : self, _f : f, _done : false)
@@ -14248,7 +14518,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> bool))
     ) -> IterSkipWhile(Self, F)
   )(
     IterSkipWhile(Self, F)(_inner : self, _f : f, _skipping : true)
@@ -14259,7 +14530,8 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> Option(B)))
     ) -> IterFilterMap(Self, B, F)
   )(
     IterFilterMap(Self, B, F)(_inner : self, _f : f)
@@ -14270,7 +14542,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := _RefTo(A)), A <: Clone)
+      where(Self <: Iterator(Item := &A)),
+      where(A <: Clone)
     ) -> IterCloned(Self)
   )(
     IterCloned(Self)(_inner : self)
@@ -14281,7 +14554,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := _RefTo(A)), A <: Copy)
+      where(Self <: Iterator(Item := &A)),
+      where(A <: Copy)
     ) -> IterCopied(Self)
   )(
     IterCopied(Self)(_inner : self)
@@ -14360,7 +14634,9 @@ impl(
       generic(A : Type, U : Type, F : Type, B : Type, J : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> U), U <: IntoIterator(Item := B, IntoIter := J))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> U)),
+      where(U <: IntoIterator(Item := B, IntoIter := J))
     ) -> IterFlatten(IterMap(Self, U, F), J)
   )(
     IterFlatten(IterMap(Self, U, F), J)(_inner : IterMap(Self, U, F)(_inner : self, _f : f), _front : .None)
@@ -14371,7 +14647,8 @@ impl(
     fn(
       generic(A : Type, B : Type, J : Type),
       self : Self,
-      where(Self <: Iterator(Item := A), A <: IntoIterator(Item := B, IntoIter := J))
+      where(Self <: Iterator(Item := A)),
+      where(A <: IntoIterator(Item := B, IntoIter := J))
     ) -> IterFlatten(Self, J)
   )(
     IterFlatten(Self, J)(_inner : self, _front : .None)
@@ -14383,7 +14660,8 @@ impl(
       generic(A : Type, B : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : A) -> Option(B)))
     ) -> Option(B)
   )({
     (mut(found) : Option(B)) = .None;
@@ -14415,7 +14693,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(acc : A, item : A) -> A))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(acc : A, item : A) -> A))
     ) -> Option(A)
   )({
     mut(iter) := self;
@@ -14446,7 +14725,9 @@ impl(
       generic(A : Type, K : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> K)),
+      where(K <: Ord(K))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14484,7 +14765,9 @@ impl(
       generic(A : Type, K : Type, F : Type),
       self : Self,
       f : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> K)),
+      where(K <: Ord(K))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14533,7 +14816,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       compare : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14577,7 +14861,8 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       compare : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
     (mut(best) : Option(A)) = .None;
@@ -14609,7 +14894,8 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := A), A <: (Mul(A), One))
+      where(Self <: Iterator(Item := A)),
+      where(A <: (Mul(A), One))
     ) -> A
   )({
     (mut(acc) : A) = (A <: One).one();
@@ -14636,7 +14922,9 @@ impl(
       self : Self,
       comptime(C) : Type,
       pred : F,
-      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool), C <: FromIterator)
+      where(Self <: Iterator(Item := A)),
+      where(F <: (FnMut(item : &A) -> bool)),
+      where(C <: FromIterator)
     ) -> Tuple(C, C)
   )({
     (mut(yes) : C) = (C <: FromIterator).from_iter_new();
@@ -14680,7 +14968,9 @@ impl(
       self : Self,
       comptime(CA) : Type,
       comptime(CB) : Type,
-      where(Self <: Iterator(Item := Tuple(A, B)), CA <: FromIterator, CB <: FromIterator)
+      where(Self <: Iterator(Item := Tuple(A, B))),
+      where(CA <: FromIterator),
+      where(CB <: FromIterator)
     ) -> Tuple(CA, CB)
   )({
     (mut(left) : CA) = (CA <: FromIterator).from_iter_new();
@@ -14744,8 +15034,8 @@ derive(FutureState, Copy, Clone);
 // SAFETY: FutureState is a plain enum of integer values (Cold, Running, Completed,
 // Aborted) with no heap allocations. It is trivially Send.
 impl(FutureState, Runtime());
-impl(FutureState, Send());
-impl(FutureState, Sync());
+unsafe(impl(FutureState, Send()));
+unsafe(impl(FutureState, Sync()));
 impl(
   FutureState,
   Eq(FutureState)(
@@ -14874,7 +15164,7 @@ export(IoOp);
 /// The operations behind an `Io`: an immortal table of functions, each
 /// taking the `Io`'s `ctx` first (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §2). `std/sys` is the one caller: every operation there takes `io` and
-/// calls `io.vtable.*.<op>(io.ctx, …)`. The native table is the compiler's
+/// calls `io._vtable.*.<op>(io._ctx, …)`. The native table is the compiler's
 /// (`Io.native()`); the entries below are the ones it fills.
 ///
 /// The executor entries take a task's future prefix pointer (§3): `spawn`
@@ -14924,7 +15214,8 @@ IoVTable :: struct(
   socket : (fn(ctx : ?*void, op : *IoOp, domain : i32, sock_type : i32, protocol : i32) -> unit),
   bind : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : u32) -> unit),
   listen : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, backlog : i32) -> unit),
-  accept : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : *u32) -> unit),
+  /// `addr` and `addrlen` are `.None` when the caller does not ask for the peer's address.
+  accept : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : ?*u8, addrlen : ?*u32) -> unit),
   connect : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : u32) -> unit),
   send : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize, flags : i32) -> unit),
   stream_write : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize) -> unit),
@@ -14967,13 +15258,13 @@ export(IoVTable);
 /// (`println`, `Instant.now`, `sleep_blocking`).
 ///
 /// An `Io` is valid only on the thread whose loop `ctx` names, which is what
-/// `!Send` and `!Sync` enforce. In safe code it is an opaque handle: it is
-/// passed and copied, never constructed.
+/// `!Send` and `!Sync` enforce. It is an opaque handle: its two words are
+/// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
-  ctx : ?*void,
+  _ctx : ?*void,
   /// The operations, each called with `ctx` first.
-  vtable : *IoVTable
+  _vtable : *IoVTable
 );
 // Io is NOT Send: the event loop it names is per-thread (AGENTS.md), so an Io
 // sent to another thread would submit to a loop that thread does not run.
@@ -14992,6 +15283,20 @@ extern(
 );
 impl(
   Io,
+  /// The `Io` over a hand-made executor: `vtable` with `ctx` as the first
+  /// argument of each of its operations. Nothing is checked: the table and
+  /// what `ctx` points at must outlive every copy of the value and every task
+  /// started under it, and must not move while either exists. It takes raw
+  /// pointers, so a call is written inside `unsafe(...)`.
+  from_raw : (
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r._ctx == ctx, r._vtable == vtable)) -> (r : Io)
+  )(Io(_ctx : ctx, _vtable : vtable)),
+  /// The loop this `Io` names: the first argument of every operation of
+  /// `raw_vtable()`.
+  raw_ctx : (fn(self : Self, ensures(r == self._ctx)) -> (r : ?*void))(self._ctx),
+  /// The operations of this `Io`:
+  /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
+  raw_vtable : (fn(self : Self, ensures(r == self._vtable)) -> (r : *IoVTable))(self._vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).
@@ -15019,8 +15324,8 @@ impl(
   /// The calling thread's native `Io`: its loop and the compiler's native
   /// table. It is what `main`, a `Thread` and a pool worker are handed, and
   /// what a program that drives async code from a sync `main` builds. It is a
-  /// runtime entry point: a file that calls it declares
-  /// `pragma(Pragma.AllowUnsafe)`; everything else takes `io` as an argument.
+  /// runtime entry point: a call is written
+  /// `unsafe(Io.native())`; everything else takes `io` as an argument.
   native : __yo_io_native
 );
 // The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md §2):
@@ -15074,7 +15379,7 @@ impl(
   /// unawaited task is detached, and keeps running until it finishes.
   Drop(
     drop : (fn(self : &mut Self) -> unit)(
-      __yo_join_handle_release_raw((*void)(self.__future))
+      unsafe(__yo_join_handle_release_raw((*void)(self.__future)))
     )
   )
 );
@@ -15084,7 +15389,7 @@ impl(
   /// The task's current `FutureState`, read without blocking or driving the
   /// event loop (unlike `await`, which polls the loop to completion).
   state : (fn(self : &JoinHandle(T)) -> FutureState)(
-    __yo_join_handle_state_raw((*void)(self.__future))
+    unsafe(__yo_join_handle_state_raw((*void)(self.__future)))
   ),
   /// The task's future as an untyped pointer, for the runtime externs that
   /// take a task (`std/async`'s join waits, `__yo_join_wait_add`). The
@@ -15093,7 +15398,7 @@ impl(
   as_ptr : (fn(self : &JoinHandle(T)) -> *void)((*void)(self.__future)),
   /// True once the task is terminal — `Completed` or `Aborted`.
   is_finished : (fn(self : &JoinHandle(T)) -> bool)({
-    s := __yo_join_handle_state_raw((*void)(self.__future));
+    s := unsafe(__yo_join_handle_state_raw((*void)(self.__future)));
     (s == FutureState.Completed) || (s == FutureState.Aborted)
   }),
   /// Cancel the task: a non-terminal task is marked `Aborted` and will not
@@ -15116,7 +15421,7 @@ impl(
   /// was joining through a handle keeps running. A raw `IoFuture` spawned
   /// directly is cancelled the same way.
   abort : (fn(self : &JoinHandle(T)) -> unit)(
-    __yo_join_handle_abort_raw((*void)(self.__future))
+    unsafe(__yo_join_handle_abort_raw((*void)(self.__future)))
   )
 );
 /// The end of a scoped child's join (`ScopedJoinHandle.join`, `std/async`):
@@ -15135,8 +15440,8 @@ impl(
   /// reference.
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      __yo_join_handle_abort_raw((*void)(self.__future));
-      __yo_join_handle_release_raw((*void)(self.__future));
+      unsafe(__yo_join_handle_abort_raw((*void)(self.__future)));
+      unsafe(__yo_join_handle_release_raw((*void)(self.__future)));
     })
   )
 );
@@ -15145,7 +15450,7 @@ impl(
   ScopedJoinHandle(T),
   /// The child's current `FutureState`, read without blocking.
   state : (fn(self : &ScopedJoinHandle(T)) -> FutureState)(
-    __yo_join_handle_state_raw((*void)(self.__future))
+    unsafe(__yo_join_handle_state_raw((*void)(self.__future)))
   ),
   /// The child's task as an untyped pointer, for the runtime externs that
   /// take a task (`std/async`'s join waits). Valid while the handle is.
@@ -15154,7 +15459,7 @@ impl(
   /// be joined: the join returns `.None` once the child's operation can no
   /// longer touch what the child borrows.
   abort : (fn(self : &ScopedJoinHandle(T)) -> unit)(
-    __yo_join_handle_abort_raw((*void)(self.__future))
+    unsafe(__yo_join_handle_abort_raw((*void)(self.__future)))
   )
 );
 /// `dyn(...)`'s cell constructor: a recognized `dyn(Rc.new(<closure>, alloc :
@@ -15177,7 +15482,7 @@ __yo_rc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?=
   // generic FUNCTION's binder resolves it to the capture struct
   // (`_prelude_cell_constructor`, src/evaluator/values/dyn.yo). The handle is
   // bound for `Rc.new`'s reason.
-  cell := Rc(V)(__yo_cell(V)(value, alloc));
+  cell := Rc(V)(unsafe(__yo_cell(V))(value, alloc));
   cell
 });
 /// `dyn(...)`'s owning box constructor (decision 49 S2):
@@ -15201,7 +15506,7 @@ __yo_box_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?
 __yo_arc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?= .None, where(V <: (Send, Sync)), where(V <: Escapable)) -> Arc(V))({
   // `Arc.new`'s body, kept as `dyn(...)`'s constructor for a Send target, for
   // `__yo_rc_cell`'s reason.
-  cell := Arc(V)(__yo_atomic_cell(V)(value, alloc));
+  cell := Arc(V)(unsafe(__yo_atomic_cell(V))(value, alloc));
   cell
 });
 /// Escapable trait — a value of this type carries no origin, so it may
@@ -15217,7 +15522,6 @@ __yo_arc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?
 /// `where(T <: Escapable)`, so a caller passing an origin-carrying type is
 /// rejected at the call (E0909) instead of inside the specialization.
 Escapable :: trait(
-  id := "Escapable"
 );
 export(Escapable);
 /// TrivialDrop trait — a type whose values own nothing an arena's reset or
@@ -15236,7 +15540,6 @@ export(Escapable);
 /// `where(T <: TrivialDrop)`, so a caller passing an owning type is rejected
 /// at the call (E0950) instead of inside the specialization.
 TrivialDrop :: trait(
-  id := "TrivialDrop"
 );
 export(TrivialDrop);
 /// Sized trait — a type whose values have a size known at compile time
@@ -15249,7 +15552,6 @@ export(TrivialDrop);
 /// binder carries `where(T <: Sized)` implicitly; `generic(T : ?Sized)` drops
 /// it, and `where(T <: Sized)` restates it on one method of a `?Sized` impl.
 Sized :: trait(
-  id := "Sized"
 );
 export(Sized);
 /// `try(expr)`'s error conversion: the `.Err` of a `Result(T, S)` operand

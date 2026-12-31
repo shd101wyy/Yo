@@ -1,0 +1,19 @@
+// expect: E0923
+// `H` writes no `&`: a field's type hides the origin.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+R :: struct(r : &i32);
+H :: struct(own : Box(i32), inner : R);
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(H, Dupl(dupl : (fn(self : &Self) -> Self)(H(own : Box.new(i32(1)), inner : R(r : &self.own.*)))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(own : Box.new(i32(2)), inner : R(r : &n));
+  {
+    mut(h) := H(own : Box.new(i32(7)), inner : R(r : &n));
+    keep = via(&mut h);
+  };
+  println(&keep.inner.r.*);
+});
+export(main);

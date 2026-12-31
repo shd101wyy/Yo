@@ -10,9 +10,8 @@ It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 A statically typed, expression-oriented language compiled to C11, with no
 garbage collector: one owner per value, the last use moves it, copies are
 explicit (`.clone()`) unless `Copy`; a borrow checker checks every reference
-(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. Async runs one
-event loop per thread. No operator precedence, no overloading; diagnostics
-carry repairs.
+(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. No operator
+precedence, no overloading.
 
 ## The toolchain loop
 
@@ -75,7 +74,7 @@ export(main);
   `label : value` inside is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
   is a one-element array (`[x]` is a slice).
-- Control flow is calls: `cond(...)`, `match(...)`, `while(c, [invariant(p),] body)`,
+- Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
   `return(v)`, `return()`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block
   ending in `;` is `unit`). `return(...)` is the last expression of its block,
@@ -117,7 +116,7 @@ impl(
   flip : (fn(self : Self) -> Self)(Point(x : self.y, y : self.x)) // inherent
 );
 
-// A generic function: T is inferred from the argument.
+// T is inferred.
 describe :: (fn(generic(T : Type), x : &T, where(T <: Display)) -> String)(
   `<${x.to_string()}>`
 );
@@ -134,19 +133,22 @@ export(main);
 - Constructors take named fields. Variants are declared without a dot
   (`enum(Leaf, Node(v : i32))`) and built or matched with one (`.Some(v)`). A
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
-- Operators are trait methods (`Eq`, `Ord`, `Add`, ...).
+- Operators are trait methods (`Eq`, `Ord`, `Add`, ...); an `Index` impl
+  states its bound in `has_index`.
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
   `debug_string()` come with `Display` and `Debug`.
-- `impl(...)` statements end with `;`. A generic impl:
-  `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
+- `impl(...)` statements end with `;`. Generic:
+  `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`. An impl of
+  a trait stands beside the trait, the type or a type argument of one (E0643).
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
+  `-> Option(Impl(Tr))` is E0644.
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`). Use `T` only via its bounds
   (E0634); a `T` literal: `T.from_int_literal(0)`.
-- A generic type is a compile-time function, used as `Pair(i32)`:
+- A generic type is a compile-time function (`Pair(i32)`):
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
   declares its locals with `::` (E1104); `mut(x) :: v` makes one reassignable.
@@ -178,9 +180,9 @@ export(main);
 Account :: struct(name : String, balance : i64);
 derive(Account, Clone); // String is Clone, not Copy
 
-balance_of :: (fn(a : &Account) -> i64)(a.balance); // reads
+balance_of :: (fn(a : &Account) -> i64)(a.balance);
 deposit :: (fn(a : &mut Account, amount : i64) -> unit)({
-  a.balance = (a.balance + amount); // writes the caller's value
+  a.balance = (a.balance + amount);
 });
 // Takes ownership; the pattern moves the field out.
 close :: (fn(a : Account) -> String)(
@@ -201,14 +203,15 @@ export(main);
 ## References and the borrow checker
 
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
-  `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
+  `x : &mut T` exclusive. The call repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
   passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is `&&T`.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
+  In a tuple or `Box.new`, copy `f -> &T` as `f(&x).*`.
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
-  its last use and freezes its place meanwhile: no write or move under `&`,
+  its last use and freezes its place: no write or move under `&`,
   no access except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows.
@@ -217,7 +220,7 @@ export(main);
   lends with a `&mut` (`f(&mut s, &s)`, or `f(x, g(x))` if both lend `&mut`)
   are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
-  argument stays frozen while the result lives); a reference to a local cannot
+  argument is frozen while the result lives); a reference to a local cannot
   escape (E0912).
 - **Origins** are Yo's lifetimes, usually elided: `-> &(i32, s)` borrows
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
@@ -273,10 +276,10 @@ Shape :: enum(Circle(r : i32), Rect(w : i32, h : i32), Empty);
 
 area :: (fn(s : &Shape) -> i32)(
   match(
-    s, // matching through a reference: bindings are references
+    s, // through a reference, bindings are references
     .Circle(r) => (r.* * r.* * i32(3)),
     (.Rect({ w, h }) && (w.* > i32(0))) => (w.* * h.*), // pick fields; guard
-    .Rect(_, _) => i32(0),
+    .Rect(..) => i32(0),
     .Empty => i32(0)
   )
 );
@@ -299,11 +302,12 @@ export(main);
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
-  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
-  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626,
-  which `yo fix` repairs.
-- Exhaustiveness is checked (E0607 names the missing case); an arm that can
-  never run is E0608. A bare name binds unless it is a `::` constant in scope.
+  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, `.Rect(..)` (any payload; not
+  `(_, _)`, see `yo fix --rest-patterns`). Other `..`: E0609. Bare `.Rect`,
+  `.Rect()`, `.Empty(..)`: E0626.
+- A missing case is E0607, an arm that never runs E0608. A bare name binds
+  unless it is a `::` constant.
+- `e.field` needs a one-variant enum (E0411); else `match`.
 
 ## Closures
 
@@ -314,7 +318,7 @@ apply_twice :: (fn(f : Impl(Fn(x : i32) -> i32), x : i32) -> i32)(f(f(x)));
 
 main :: (fn() -> unit)({
   k := i32(10);
-  // No capture list: the closure captures what it names, by value.
+  // No capture list: it captures what it names, by value (`&T`: the reference).
   assert(apply_twice(x => (x + k), i32(1)) == i32(21), "captured k");
 
   mut(total) := i32(0);
@@ -345,26 +349,27 @@ export(main);
 - `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (bare `str` there is E0619). A
-  backtick literal is an owned `String` (line ends LF) with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
-  `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
-  are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
-  `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
-  views; `split*`/`rsplit` lazy views (`collect(ArrayList(&str))`).
+  backtick literal is an owned `String` (line ends LF); `${x}`: `Display`,
+  floats in the fewest digits that read back; `${x:>8}`, `${f:.2}`: Rust
+  format specs (E0931); `${x:?}`: `Debug`.
+  `String` is a value (`mut(s)` to mutate); byte indices. `as_str()`,
+  `&s.*`, `&s(a..b)` lend a `&str` (never `&(str, static)`, E0923). Readers
+  lend: `trim*`/`strip_*`/`split_once` views; `split*`/`rsplit` lazy views
+  (`collect(ArrayList(&str))`).
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
   std/error). std's I/O fails with `IoError`.
-- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
-  enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
-  an `Option`, the `.Some` value or `return(.None)`. Same kind both sides
-  (E0934); not in `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
-- Several error enums: a variant holding each, and
-  `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
-- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
-  work for every `T`.
-- `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
-  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs; a panic ends the process).
+- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the fn,
+  closure or `io.async` body (`From`-converted, else E0935); on an `Option`,
+  the value or `return(.None)`. Same kind both sides (E0934); not in
+  `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
+- Several error enums: a new enum `E`, a variant holding each, and
+  `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`; no `A | B` (E0642).
+  Widen `E`: a `From(E)` that matches variant to variant. Narrow it: `match`,
+  handle one, return the rest in a smaller enum.
+- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` does not.
+- `unwrap`/`expect` end the process, like `assert`/`panic`: for bugs only.
 
 ```yo
 { assert } :: import("std/assert");
@@ -406,7 +411,7 @@ export(main);
 - `Box`, `Rc`, `Arc`, tuples (2 to 4), collections: `Display`/`Debug`/`Eq`/`Ord`/`Hash` by element.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
-- `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
+- `Rc.strong_count(&h)`, `Rc.ptr_eq(&a, &b)` (`Arc` too).
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync` types are move-only. Share as `Arc(Mutex(T))`: clone per thread, capture by value; `a.*.with_lock(v => ...)`. `RefCell` is single-threaded; shared `Copy` state is `Cell(T)` (`get()`, `set(v)`).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
@@ -455,7 +460,6 @@ export(main);
   `try(io.await(f))`. `Dyn(Future(...))` is E0614: keep tasks as
   `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
-- `Impl(Future(T))` is one concrete future: differing or recursive futures are boxed, `BoxFuture.new(f)` (E0630, E0936).
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. What suspends/submits takes it (`File.open`, `sleep`,
@@ -467,7 +471,7 @@ export(main);
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    io.await(yield_now(io)); // suspends this task; others run
+    io.await(yield_now(io));
     n * i32(2)
   })
 );
@@ -475,14 +479,15 @@ double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 main :: (fn(io : Io) -> unit)({
   a := io.spawn(double_later(i32(1), io)); // a JoinHandle
   b := io.await(double_later(i32(5), io));
-  ra := match(a.await(), .Some(v) => v, .None => i32(0)); // .None: aborted
+  ra := match(a.await(), .Some(v) => v, .None => i32(0));
   assert((ra == i32(2)) && (b == i32(10)), "both tasks ran");
 });
 export(main);
 ```
 
-- Threads (`Thread`, `ThreadPool` in `std/thread`; `Channel` in
-  `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
+- CPU parallelism: `Thread`, `ThreadPool` (`std/thread`), `Channel`
+  (`std/sync/channel`); only `Send` values cross. `unsafe(impl(T, Send()))`
+  vouches that `drop` is thread-safe.
 
 ## Suspendable bodies: `gen` and `coro`
 
@@ -495,33 +500,34 @@ export(main);
   then panics. Park one as `Option(type_of(c))`.
 - `yield` is in the body itself (E0941); no borrow of a local or by-value
   capture lives across it (E0942): consume with `for(xs, ..)`. A
-  recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
+  recursive `gen` boxes its call (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts.
 
 ## Unsafe code and FFI
 
-Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
-(`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
+Any file may hold `*(T)`. A raw operation goes in `unsafe(...)` with a
+`// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
+`C.f` as value, a call whose parameter exposes `*(T)` (no `_` field).
+`unsafe(p.* = i32(1))`; if empty, E1002 (`--doc FFI`).
+- `c_include` types match the header (E0638).
+- Raw pointers are untracked: a handle to others' storage holds
+  `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
-Wrap each such operation in `unsafe(...)` (required for C calls) with a
-`// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
-`yo context --doc FFI`.
 
 ## Modules, projects, tests
 
 - `{ a, b } :: import("std/...")` picks names, `m :: import("./m.yo")` binds
-  the module, `{ ... } :: import("m")` takes everything; a bare `import("m");`
+  the module, `{ ... } :: import("m")` takes all; `import("m");`
   binds nothing. The prelude is implicit.
-- File, directory and package names are kebab-case
+- File, directory, package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
   (E0405); a `_x` enum variant or payload label is E0409 (opaque: a
   `newtype(_v : Repr)` over an unexported enum).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
-  them, and `import("dep/...")` resolves through the nearest manifest.
-- Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
-  in the prelude:
+  them; `import("dep/...")` uses the nearest manifest.
+- Tests live in `*.test.yo`. `assert` is not in the prelude:
 
 ```yo
 { assert } :: import("std/assert");
@@ -555,9 +561,10 @@ gets a help line with the Yo spelling.
 
 ## Where to look next
 
-- `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. A contract is checked at run time; no command
-  proves one in this release (`--doc FORMAL_VERIFICATION`). A `requires` on
-  compile-time values alone is decided per call (`false`: E1109).
+- `yo context --docs` lists manuals, `--doc INDEX` maps topics.
+  Contracts run; `check --report` shows which are proved;
+  E0953 wants one (`--doc FORMAL_VERIFICATION`). One item a clause (E0957):
+  `requires(a, "why"), requires(b)`; so `ensures`, `invariant`, `where`,
+  `duck`. A `requires` on compile-time values is decided per call (E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

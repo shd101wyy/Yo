@@ -1,0 +1,33 @@
+// expect: E0911
+// The twin: the source ends first.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Slot :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Pull :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(pull : (fn(self : &Self) -> E)));
+impl(generic(E : Type), where(E <: Copy), Slot(E), Pull(E)(pull : (fn(self : &Self) -> E)(self.v)));
+Fill :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(fill : (fn(self : &Self, to : &mut E) -> unit)));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Slot(E),
+  Fill(E)(
+    fill : (fn(self : &Self, to : &mut E) -> unit)({
+      to.* = self.v;
+    })
+  )
+);
+filled :: (fn(generic(T : Type, S : Type), s : &S, t : T, where(T <: Copy), where(S <: Fill(T))) -> T)({
+  mut(out) := t;
+  s.fill(&mut out);
+  out
+});
+main :: (fn() -> unit)({
+  y := String.from("the string that lives on, long enough for the heap");
+  r := {
+    x := String.from("a string long enough for the heap, quite long");
+    s := Slot(&String)(v : &x);
+    filled(&s, &y)
+  };
+  println(r);
+});
+export(main);

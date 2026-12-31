@@ -1,10 +1,8 @@
-// `__yo_ptr_eq` checks that every token of a parse shares one source cell.
-pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { StringBuilder } :: import("std/string/string-builder");
-{ AstExpr, ast_expr_to_string, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
+{ AstExpr, ast_expr_to_string, ast_expr_as_written, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
 { parse, extract_source_line, make_parse_error, generate_expr_from_code } :: import("../../src/parser.yo");
 { render_diagnostics_human } :: import("../../src/diagnostics.yo");
 { Token, TokenKind, TokenData } :: import("../../src/token.yo");
@@ -239,7 +237,7 @@ test("Parse method call obj.method(x)", {
   );
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
-  assert_str_eq(ast_expr_to_string(&e), `(obj.method)(x)`, "method call");
+  assert_str_eq(ast_expr_to_string(&e), `obj.method(x)`, "method call");
 });
 test("Parse chained member access a.b.c", {
   prog := match(
@@ -846,7 +844,7 @@ _parse_ts :: (fn(inner : &(str, static)) -> String)({
 });
 test("Peel a format spec off a MULTIBYTE template expression", {
   cut :: (fn(got : String, expr : &(str, static), spec : &(str, static)) -> bool)(
-    got.contains(`spec_begin)("${spec}")`) && got.contains(`(${expr}.fmt)(`)
+    got.contains(`spec_begin("${spec}")`) && got.contains(`${expr}.fmt(`)
   );
   assert(cut(_parse_ts("${x:>8}"), "x", ">8"), "ASCII control case");
   assert(cut(_parse_ts("${名前:>8}"), "名前", ">8"), "3-byte runes before the colon");
@@ -857,40 +855,40 @@ test("Peel a format spec off a MULTIBYTE template expression", {
 test("A spaced colon-pair stays a colon-pair with multibyte content", {
   // The `space before the colon` guard reads `tc(k - 2)`, a RUNE index; the
   // whole point of S4 is that the cut that follows agrees with it.
-  assert_str_eq(_parse_ts("${名前 : y}"), `((名前 : y).to_string)()`, "spaced colon is not a spec");
-  assert_str_eq(_parse_ts("${名前}"), `(名前.to_string)()`, "no spec at all");
+  assert_str_eq(_parse_ts("${名前 : y}"), `(名前 : y).to_string()`, "spaced colon is not a spec");
+  assert_str_eq(_parse_ts("${名前}"), `名前.to_string()`, "no spec at all");
 });
 test("Peeling survives multibyte literal text around the interpolation", {
   // A template of several parts lowers to one formatter block: an empty
   // formatter, then every part written into it in order.
   got := _parse_ts("中${名前:>8}文");
-  assert(got.contains(`("".formatter)()`), `the formatter starts empty: ${got}`);
-  assert(got.contains(`write_str)("中")`), `the first literal part is written from its bytes: ${got}`);
-  assert(got.contains(`spec_begin)(">8")`), `the spec'd part opens its frame: ${got}`);
-  assert(got.contains(`(名前.fmt)(`), `the spec'd part is written by its fmt: ${got}`);
-  assert(got.contains(`spec_end)(`), `the spec'd part closes its frame: ${got}`);
-  assert(got.contains(`write_str)("文")`), `the last literal part is written from its bytes: ${got}`);
+  assert(got.contains(`"".formatter()`), `the formatter starts empty: ${got}`);
+  assert(got.contains(`write_str("中")`), `the first literal part is written from its bytes: ${got}`);
+  assert(got.contains(`spec_begin(">8")`), `the spec'd part opens its frame: ${got}`);
+  assert(got.contains(`名前.fmt(`), `the spec'd part is written by its fmt: ${got}`);
+  assert(got.contains(`spec_end(`), `the spec'd part closes its frame: ${got}`);
+  assert(got.contains(`write_str("文")`), `the last literal part is written from its bytes: ${got}`);
 });
 test("A template lowers to to_string for one part, to a Formatter for several", {
-  assert_str_eq(_parse_ts("${x}"), `(x.to_string)()`, "one interpolated part");
-  assert_str_eq(_parse_ts("lit"), `("lit".to_string)()`, "one literal part");
+  assert_str_eq(_parse_ts("${x}"), `x.to_string()`, "one interpolated part");
+  assert_str_eq(_parse_ts("lit"), `"lit".to_string()`, "one literal part");
   got := _parse_ts("a${x}b");
-  assert(got.contains(`("".formatter)()`), `the formatter starts empty: ${got}`);
-  assert(got.contains(`write_str)("a")`), `a literal part is written by write_str: ${got}`);
-  assert(got.contains(`(x.fmt)(`), `an interpolated part is written by its fmt: ${got}`);
-  assert(got.contains(`finish)()`), `the block yields the formatter's finish(): ${got}`);
+  assert(got.contains(`"".formatter()`), `the formatter starts empty: ${got}`);
+  assert(got.contains(`write_str("a")`), `a literal part is written by write_str: ${got}`);
+  assert(got.contains(`x.fmt(`), `an interpolated part is written by its fmt: ${got}`);
+  assert(got.contains(`finish()`), `the block yields the formatter's finish(): ${got}`);
   assert(!got.contains(`append_to`), `nothing is appended through append_to: ${got}`);
 });
 test("A spec'd part is written in a spec frame; a trailing ? selects Debug", {
   one := _parse_ts("${x:>8}");
-  assert(one.contains(`("".formatter)()`), `a one-part spec'd template is a formatter block too: ${one}`);
+  assert(one.contains(`"".formatter()`), `a one-part spec'd template is a formatter block too: ${one}`);
   assert(!one.contains(`format)`), `no part goes through a format call: ${one}`);
   dbg := _parse_ts("${x:?}");
-  assert(dbg.contains(`(x.debug_fmt)(`), `?: the part is written by debug_fmt: ${dbg}`);
+  assert(dbg.contains(`x.debug_fmt(`), `?: the part is written by debug_fmt: ${dbg}`);
   assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
   wide := _parse_ts("a${x:>8?}");
-  assert(wide.contains(`spec_begin)(">8")`), `the spec before ? opens a frame: ${wide}`);
-  assert(wide.contains(`(x.debug_fmt)(`), `and the part is written by debug_fmt: ${wide}`);
+  assert(wide.contains(`spec_begin(">8")`), `the spec before ? opens a frame: ${wide}`);
+  assert(wide.contains(`x.debug_fmt(`), `and the part is written by debug_fmt: ${wide}`);
 });
 // ─── A template's literal spec is checked at compile time (E0931) ───────────
 // Through a template the spec is ALWAYS a literal, so the parser validates it
@@ -939,7 +937,7 @@ test("More malformed specs: what the grammar does not admit", {
   _expect_e0931(&String.from("x := 1;\ny := `${n:>8.2q?}`;"), "q");
 });
 test("Every spec form the grammar admits still parses exactly as before", {
-  cut :: (fn(got : String, spec : &(str, static)) -> bool)(got.contains(`spec_begin)("${spec}")`));
+  cut :: (fn(got : String, spec : &(str, static)) -> bool)(got.contains(`spec_begin("${spec}")`));
   // width, precision alone, each align, fill+align, `+`, `#`, `0`, each
   // kind, and the stages combined in grammar order.
   assert(cut(_parse_ts("${x:8}"), "8"), "width");
@@ -960,9 +958,9 @@ test("Every spec form the grammar admits still parses exactly as before", {
   assert(cut(_parse_ts("${x:<>}"), "<>"), "fill `<` with align `>`");
   // The two shapes that must keep parsing EXACTLY as on the base: no spec
   // at all, and the empty spec through a bare `?`.
-  assert_str_eq(_parse_ts("${x}"), `(x.to_string)()`, "no spec at all");
+  assert_str_eq(_parse_ts("${x}"), `x.to_string()`, "no spec at all");
   dbg := _parse_ts("${x:?}");
-  assert(dbg.contains(`(x.debug_fmt)(`), `a bare ? is still debug_fmt: ${dbg}`);
+  assert(dbg.contains(`x.debug_fmt(`), `a bare ? is still debug_fmt: ${dbg}`);
   assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
 });
 test("Reject adjacent different operators without parentheses", {
@@ -1022,6 +1020,94 @@ _expect_e0003 :: (fn(src : &String, want : &String) -> unit)({
       assert(false, "this mix has no canonical grouping");
     });
   });
+});
+// ─── A missing `;` (E0008, issue #2882) ─────────────────────────────────────
+// issues/fixed/2026-12-29-a-missing-semicolon-is-reported-as-another-mistake.md
+/// `src` lacks a `;` whose insertion is the only repair.
+_expect_missing_semicolon :: (fn(src : &String) -> unit)({
+  s := _parse_error_text(src);
+  if(!s.contains(`error[E0008]: missing \`;\`: the statement before the next line must end with \`;\``), {
+    println(`missing-\`;\` diagnostic expected for ${src}, got: ${s}`);
+    assert(false, "a missing `;` must be named");
+  });
+  r := _parse_error_repair(src);
+  if(r != ";", {
+    println(`repair for ${src}: ${r}`);
+    assert(false, "inserting `;` must be the repair");
+  });
+});
+/// `src` fails with a message holding `want`, and nothing repairs it.
+_expect_no_repair :: (fn(src : &String, want : &String) -> unit)({
+  s := _parse_error_text(src);
+  if(!s.contains(want), {
+    println(`expected "${want}" for ${src}, got: ${s}`);
+    assert(false, "wrong diagnostic");
+  });
+  r := _parse_error_repair(src);
+  if(r != "<no repair>", {
+    println(`repair for ${src}: ${r}`);
+    assert(false, "no single edit fixes this");
+  });
+});
+/// `src` fails, and the diagnostic does not speak of a `;`.
+_expect_no_semicolon_advice :: (fn(src : &String) -> unit)({
+  s := _parse_error_text(src);
+  assert(s.len() > usize(0), "expected a parse error");
+  if(s.contains(`\`;\``), {
+    println(`\`;\` advised for ${src}: ${s}`);
+    assert(false, "the missing token is not a `;`");
+  });
+  assert(_parse_error_repair(src) == "<no repair>", "no repair");
+});
+test("a missing `;` is named and repaired where a line break ends the statement", {
+  _expect_missing_semicolon(&`main :: (fn() -> unit)({\n  println("a")\n  println("b")\n});`);
+  _expect_missing_semicolon(&`a :: i32(1)\nb :: i32(2)`);
+  _expect_missing_semicolon(&`f({ x := i32(1)\n  return(x); })`);
+  _expect_missing_semicolon(&`{ a(); b()\n\n  c() }`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (y : i32) = i32(2);\n}`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (a, b) := pair;\n}`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (*p).x = x;\n}`);
+});
+test("the diagnostic of a missing `;` stands at the end of the statement", {
+  s := _parse_error_text(&`main :: (fn() -> unit)({\n  println("a")\n  println("b")\n});`);
+  assert(s.contains(`--> test.yo:2:15`), "points after `println(\"a\")`");
+});
+test("a missing `;` is named without a repair where another edit is possible", {
+  _expect_no_repair(&`{ x := i32(1) // one\n  y();\n}`, &`must end with \`;\`, written before the comment`);
+  _expect_no_repair(&`{ a()\n  // the second\n  b();\n}`, &`written before the comment`);
+  _expect_no_repair(&`{ println("a")\n  { b(); }\n}`, &`if it begins a block of its own, the statement before it must end with \`;\``);
+  _expect_no_repair(&`main :: (fn() -> unit)\n({ a(); });`, &`if this \`(\` begins a statement of its own`);
+  _expect_no_repair(&`{ x := i32(1)\n  (x + 1).to_string();\n}`, &`whitespace before '(' is not allowed in function calls`);
+});
+test("where `;` is not the missing token the call-syntax messages stay", {
+  // The same line.
+  _expect_no_semicolon_advice(&`{ helper (); }`);
+  _expect_no_semicolon_advice(&`{ println("a") println("b"); }`);
+  // Inside parentheses, a list, a record and a field list.
+  _expect_no_semicolon_advice(&`f(a()\n  b())`);
+  _expect_no_semicolon_advice(&`f(a(),\n  b()\n  c())`);
+  _expect_no_semicolon_advice(&`x := [a()\n  b()];`);
+  _expect_no_semicolon_advice(&`x := .{ a : f()\n  b : g() };`);
+  _expect_no_semicolon_advice(&`x := { a(),\n  b()\n  c() };`);
+  _expect_no_semicolon_advice(&`{ a\n  b } := s;`);
+  _expect_no_semicolon_advice(&`{ a : c\n  b } := s;`);
+  // A template string's interpolation holds one expression.
+  _expect_no_semicolon_advice(&`x := \`v \${a()\n  b()}\`;`);
+  // A foreign function head: `{` is no statement of its own.
+  _expect_no_semicolon_advice(&`add :: (a : i32) -> i32\n{ return a; }`);
+});
+test("E0003 adds the missing-`;` hint when a prefix operator begins a line", {
+  hint := `If \`-i32(2)\` is its own statement, end the line before it with \`;\`.`;
+  s := _parse_error_text(&`{ x := i32(1)\n  -i32(2)\n}`);
+  assert(s.contains(`error[E0003]`), "E0003");
+  assert(s.contains(&hint), "the hint names the line's operand");
+  assert(_parse_error_repair(&`{ x := i32(1)\n  -i32(2)\n}`) == "<no repair>", "a chain may be meant");
+  assert(_parse_error_text(&`{ a()\n  *p = v;\n}`).contains(`If \`*p\` is its own statement`), "the left operator");
+  // Not where the operator does not begin a line, cannot begin a statement,
+  // or stands inside parentheses.
+  assert(!_parse_error_text(&`x := i32(1) -i32(2);`).contains(`its own statement`), "one line");
+  assert(!_parse_error_text(&`x := i32(1)\n  + i32(2);`).contains(`its own statement`), "`+` begins no statement");
+  assert(!_parse_error_text(&`f(x := a\n  -b)`).contains(`its own statement`), "a call argument");
 });
 // ─── E0010: compound assignment ─────────────────────────────────────────────
 // issues/fixed/2026-11-25-compound-assignment-is-reported-as-a-paren-less-call.md
@@ -1285,7 +1371,7 @@ _d47_at :: (fn(src : &String, path : &String) -> AstExpr)({
   )
 });
 _d47_arg :: (fn(e : &AstExpr, i : usize) -> AstExpr)(
-  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(i).cloned(), .Some(x) => x, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr())
+  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(i).cloned(), .Some(x) => x, .None => make_err_expr()), Rc(.Atom(..)) => make_err_expr())
 );
 _d47_marked :: (fn(name : &AstExpr) -> bool)({
   t := ast_expr_token(name);
@@ -1303,13 +1389,8 @@ test("decision 47: a binder's mut(name) is stripped at desugar", {
   assert_str_eq(_d42(`(comptime(mut(x)) : i32) = 1`), _d42(`(comptime(x) : i32) = 1`), "(comptime(mut(x)) : T) = v");
   assert_str_eq(_d42(`(mut(g) : i32)`), _d42(`(g : i32)`), "a module-level (mut(G) : T); statement");
   assert_str_eq(_d42(`{ (mut(u) : i32); u = 1; u }`), _d42(`{ (u : i32); u = 1; u }`), "a (mut(x) : T); statement in a block");
-  // A BARE marked field stays POSITIONAL: the parser pair-ifies only bare
-  // atoms (`{ x, y: 2 }` → `_(x: x, y: 2)`, parser.yo's anon-struct build), so
-  // `mut(b)` — a call — is never pair-ified and the stripped `b` keeps index
-  // binding. That is the tree the old in-place `strip_mut_marker` left, while
-  // `{ a, b }` binds `b` by its LABEL — the two renders were never equal
-  // (issues/2026-10-31-a-mut-marked-bare-field-in-a-record-destructure-binds-positionally.md).
-  assert_str_eq(_d42(`{ a, mut(b) } := s`), `_(a : a, b) := s`, "a destructuring field");
+  // The marker does not change what the field names.
+  assert_str_eq(_d42(`{ a, mut(b) } := s`), _d42(`{ a, b } := s`), "a destructuring field");
   assert_str_eq(_d42(`{ x : a, y : mut(b) } := s`), _d42(`{ x : a, y : b } := s`), "a renamed destructuring field");
   assert_str_eq(_d42(`(a, mut(b)) := t`), _d42(`(a, b) := t`), "a tuple destructuring field");
   assert_str_eq(_d42(`match(o, .Some(mut(v)) => v, .None => 0)`), _d42(`match(o, .Some(v) => v, .None => 0)`), "a variant payload");
@@ -1342,7 +1423,7 @@ test("decision 47: the stripped names are recorded by their token", {
   b := _d47_arg(&_d47_arg(&_d47_arg(&ds, usize(0)), usize(1)), usize(1));
   assert(_d47_marked(&b), "a renamed destructuring field records its new name");
   dsb := _d47_at(`{ a, mut(b) } := s`, `d47_g.yo`);
-  bb := _d47_arg(&_d47_arg(&dsb, usize(0)), usize(1));
+  bb := _d47_arg(&_d47_arg(&_d47_arg(&dsb, usize(0)), usize(1)), usize(1));
   assert(_d47_marked(&bb), "a bare destructuring field records its name");
 });
 test("decision 47: a parameter, a closure, a named argument, a guard and a malformed marker keep mut(...)", {
@@ -1564,4 +1645,26 @@ test("same-text tokens share one interned value cell", {
   assert(_all_share_cell(&parens, &paren_cell), "two ( tokens share one cell");
   assert(_all_share_cell(&_value_cells_of(&toks_b, "("), &paren_cell), "( tokens share across lexings");
   assert(!unsafe(__yo_ptr_eq(&foo_cell, &paren_cell)), "different texts hold different cells");
+});
+// A message to the user names no local that the parser makes.
+test("A template string is printed as it is written", {
+  mut(sources) := ArrayList(String).new();
+  sources.push("text == `<${x:>4}> \"\\${x}\" \\` ${f(\"a\")}`".to_string());
+  sources.push("`${a:?}${b:08.3?}`".to_string());
+  sources.push("f(a, `${`in ${n}`} out`)".to_string());
+  sources.push("`${a + b} c`".to_string());
+  for(sources, source => {
+    prog := match(
+      parse(source.clone(), `test.yo`),
+      .Ok(v) => v,
+      .Err(_) => {
+        assert(false, "unexpected parse error");
+        return(());
+      }
+    );
+    // The import of `std/fmt` that a template needs stands before it.
+    e := prog(prog.len() - usize(1)).clone();
+    assert(ast_expr_to_string(&e).contains("__yo_tpl_"), "the parser makes calls of a template");
+    assert_str_eq(ast_expr_as_written(&e), &source, "as written");
+  });
 });

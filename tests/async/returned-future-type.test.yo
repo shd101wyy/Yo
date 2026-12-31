@@ -1,0 +1,82 @@
+//! A function that builds several futures returns the one its body returns,
+//! declared with that future's type.
+//! issues/fixed/2026-12-23-a-function-that-builds-two-futures-is-declared-with-the-first-ones-type.md
+pragma(Pragma.SkipWasm32Emscripten);
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+
+_one :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    n
+  })
+);
+_later_call :: (fn(io : Io) -> Impl(Future(i32)))({
+  helper := io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(7)
+  });
+  _h := helper;
+  _one(i32(5), io)
+});
+_later_block :: (fn(io : Io) -> Impl(Future(i32)))({
+  first := io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(1)
+  });
+  k := i32(40);
+  second := io.async({ k, first }(e : Io) => {
+    e.await(yield_now(e));
+    k + e.await(first)
+  });
+  second
+});
+_early :: (fn(io : Io) -> Impl(Future(i32)))({
+  text := String.from("a text on the heap that the first future owns");
+  first := io.async({ text }(e : Io) => {
+    e.await(yield_now(e));
+    i32(text.len())
+  });
+  n := io.await(first);
+  return(_one(n, io));
+});
+_through :: (fn(io : Io) -> Impl(Future(i32)))(_later_block(io));
+_generic :: (fn(generic(T : Type), v : T, io : Io) -> Impl(Future(T)))({
+  _unused := io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(3)
+  });
+  io.async({ v }(e : Io) => {
+    e.await(yield_now(e));
+    v
+  })
+});
+
+test("the returned future is a call's, after a block of its own", {
+  assert(io.await(_later_call(io)) == i32(5), "the call's value");
+});
+test("the returned future is the second block, which captured the first", {
+  assert(io.await(_later_block(io)) == i32(41), "both ran");
+  assert(io.await(_through(io)) == i32(41), "through a function that passes it on");
+});
+test("the returned future of a function that awaited its first one", {
+  assert(io.await(_early(io)) == i32(45), "the first one's result");
+});
+test("a generic function that builds a future it does not return", {
+  assert(io.await(_generic(i64(6), io)) == i64(6), "an i64");
+  assert(io.await(_generic(String.from("text"), io)) == `text`, "a String");
+});
+test("spawned and awaited in a task", {
+  r := io.await(
+    io.async((e : Io) => {
+      a := e.await(_later_call(e));
+      b := e.await(_later_block(e));
+      a + b
+    })
+  );
+  assert(r == i32(46), "in a task");
+  h := io.spawn(_later_block(io));
+  assert(match(h.await(), .Some(v) => v, .None => i32(0)) == i32(41), "spawned");
+});

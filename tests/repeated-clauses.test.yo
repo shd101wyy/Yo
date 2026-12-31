@@ -1,0 +1,93 @@
+// A clause states one thing and may be repeated wherever it is allowed; the
+// repeats are a conjunction (VERDICTS-112.one-item-per-clause). What a failed
+// check prints is tests/cli-cases/repeated-clauses-are-a-conjunction.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+Area :: trait(area : (fn(self : &Self) -> i32));
+Name :: trait(name : (fn(self : &Self) -> String));
+Square :: struct(side : i32);
+impl(Square, Area(area : (fn(self : &Self) -> i32)(self.side * self.side)));
+impl(Square, Name(name : (fn(self : &Self) -> String)(String.from("square"))));
+derive(Square, Clone);
+
+test("where and duck repeat in a function signature", {
+  both :: (
+    fn(generic(T : Type, U : Type), a : &T, b : &U, where(T <: Area), where(T <: Name), where(U <: Clone), duck(U)) -> i32
+  )({
+    _b := b.clone();
+    a.area() + i32(a.name().len())
+  });
+  assert(both(&Square(side : i32(3)), &i32(1)) == i32(15), "9 and the six letters");
+  // Every clause is checked at the call: `i32` has no `Name`.
+  comptime_expect_error(both(&i32(3), &i32(1)), "Area");
+  binders :: (fn(generic(T : Type, U : Type), _a : &T, _b : &U, duck(T), duck(U)) -> usize)(size_of(T) + size_of(U));
+  assert(binders(&i32(1), &i64(2)) == usize(12), "4 + 8");
+});
+
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type, where(A <: Clone), where(B <: Clone)) -> comptime(Type))(struct(a : A, b : B));
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Area),
+  where(A <: Clone),
+  where(B <: (Area, Clone)),
+  Pair(A, B),
+  total : (fn(self : &Self) -> i32)(self.a.area() + self.b.area())
+);
+// After the receiver too.
+impl(generic(A : Type, B : Type), Pair(A, B), where(A <: (Name, Clone)), where(B <: Clone), duck(A), duck(B), label : (fn(self : &Self) -> String)(self.a.name()));
+
+test("where and duck repeat in a type constructor and an impl header", {
+  p := Pair(Square, Square)(a : Square(side : i32(2)), b : Square(side : i32(3)));
+  assert(p.total() == i32(13), "4 + 9");
+  assert(p.label() == "square", "the label of the first");
+});
+
+// A trait's bounds are the last arguments, one clause each.
+Shown :: trait(shown : (fn(self : &Self) -> String), where(Self <: Area), where(Self <: Name));
+impl(Square, Shown(shown : (fn(self : &Self) -> String)(`${self.name()} of ${self.area()}`)));
+Bare :: struct(n : i32);
+impl(Bare, Area(area : (fn(self : &Self) -> i32)(self.n)));
+
+test("where repeats in a trait, and each bound is owed", {
+  assert(Square(side : i32(4)).shown() == "square of 16", "both supertraits are read");
+  comptime_expect_error(
+    impl(Bare, Shown(shown : (fn(self : &Self) -> String)(String.from("bare")))),
+    "Name"
+  );
+  comptime_expect_error({
+    Late :: trait(where(Self <: Area), late : (fn(self : &Self) -> i32), where(Self <: Name));
+    Late;
+  }, "must be the last arguments in a trait definition");
+});
+
+Two :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+derive(generic(A : Type, B : Type), where(A <: Clone), where(B <: Clone), Two(A, B), Clone);
+// Before and after the target: one conjunction.
+derive(generic(A : Type, B : Type), where(A <: Eq(A)), Two(A, B), where(B <: Eq(B)), Eq(Two(A, B)));
+NoEq :: struct(n : i32);
+
+test("where repeats in a derive, before and after the target", {
+  t := Two(i32, String)(a : i32(1), b : String.from("two"));
+  assert(t.clone() == t, "cloned and compared");
+  comptime_expect_error({
+    u := Two(i32, NoEq)(a : i32(1), b : NoEq(n : i32(2)));
+    v := Two(i32, NoEq)(a : i32(1), b : NoEq(n : i32(2)));
+    u == v
+  }, "Eq");
+});
+
+Gauge :: trait(
+  read : (
+    fn(self : &Self, at : i32, requires(at >= i32(0)), requires(at < i32(10), "ten marks"), ensures(r >= i32(0)), ensures(r <= i32(100))) -> (r : i32)
+  )
+);
+Tenths :: struct(scale : i32);
+impl(Tenths, Gauge(read : (fn(self : &Self, mark : i32) -> i32)(mark * self.scale)));
+
+test("requires and ensures repeat, stated and inherited from a trait", {
+  assert(Tenths(scale : i32(5)).read(i32(3)) == i32(15), "all four hold");
+  narrow :: (
+    fn(x : i64, requires(x >= i64(0)), requires(x < i64(256), "one byte"), ensures(i64(r) == x), ensures(r >= u8(0))) -> (r : u8)
+  )(u8(x));
+  assert(narrow(i64(200)) == u8(200), "in range");
+});

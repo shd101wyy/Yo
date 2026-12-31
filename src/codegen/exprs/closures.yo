@@ -1,4 +1,5 @@
 //! Closure construction + capture emission.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
@@ -217,7 +218,7 @@ _sm_moved_capture_read :: (fn(expr : &AstExpr, label : &String, sm_code : String
           while((mi < ms.len()) && !moved, mi = (mi + usize(1)), {
             match(
               ms.get(mi).cloned(),
-              .Some(m) => if(!m.arm_drop && !m.after && ((m.moved_at.*.module_path == tok.*.module_path) && ((m.moved_at.*.row == tok.*.row) && (m.moved_at.*.column == tok.*.column))), {
+              .Some(m) => if(!m.arm_drop && m.joined.is_none() && ((m.moved_at.*.module_path == tok.*.module_path) && ((m.moved_at.*.row == tok.*.row) && (m.moved_at.*.column == tok.*.column))), {
                 moved = true;
               }),
               .None => ()
@@ -275,7 +276,10 @@ _capture_field_type :: (fn(capture_ty : &TypeValue, fi : usize, ensures(is_struc
     _ => Rc.new(TypeValueNode.Unit)
   )
 );
-generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+///
+/// `entry_codes` is the C of the capture list's entries, in the order written
+/// (`capture_list_entry_codes`, other-fn-call.yo).
+generate_closure_construction :: (fn(expr : &AstExpr, entry_codes : &ArrayList(String), indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("Missing closure metadata"))));
   // A capture-record rebuild (a closure's clone) has no function value: its
   // code is the receiver's, whose call mapping is already registered.
@@ -290,8 +294,8 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
   // as a bare Func/FnTraitT, so the FnTrait may be absent; fall back to the
   // recorded type itself. Only the evidence path needs the precise call type.
   call_type_opt := extract_fn_trait_from_type(&ei.ty());
-  fid := match(closure_fv, .Some(Rc(.FuncVal(__fvd1, _))) => __fvd1.*.func_id.clone(), _ => String.from(""));
-  function_c_name := match(context.base.functions.get(&fid).cloned(), .Some(fe) => fe.c_name.clone(), .None => if(is_rebuild, String.new(), return(codegen_fatal_expr(String.from("Closure implementation function not found in context")))));
+  fid := match(closure_fv, .Some(Rc(.FuncVal(__fvd1, _))) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
+  function_c_name := match(context.base.functions.get(fid.text()).cloned(), .Some(fe) => fe.c_name.clone(), .None => if(is_rebuild, String.new(), return(codegen_fatal_expr(String.from("Closure implementation function not found in context")))));
   if(is_dyn_type(&ei.ty()), {
     return(codegen_fatal_expr(String.from("Dyn(Fn(...)) closure construction not yet ported")));
   });
@@ -315,11 +319,21 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
     data.push_str(capture_c_name.as_str());
     data.push_str("){ ");
     (fi : usize) = usize(0);
+    (mut(first) : bool) = true;
     while(fi < field_labels.len(), {
+      // A unit field is erased from the capture struct, so it takes no
+      // initializer; an entry that computes a unit has run as a statement
+      // (`capture_list_entry_codes`)
+      // (issues/fixed/2026-12-28-a-unit-in-a-closures-capture-list-emits-an-initializer-for-an-erased-field.md).
+      if(is_unit_type(&_capture_field_type(&capture_ty, fi)), {
+        fi = (fi + usize(1));
+        continue;
+      });
       label := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-      if(fi > usize(0), {
+      if(!first, {
         data.push_str(", ");
       });
+      first = false;
       data.push_str(".");
       data.push_str(sanitize_for_c_identifier(label.clone(), false).as_str());
       data.push_str(" = ");
@@ -334,7 +348,7 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
             match(
               inits.get(ci).cloned(),
               .Some(cfi) => if(cfi.label == label, {
-                init_code := _call_generate_expr(&cfi.init, indent.clone(), context);
+                init_code := entry_codes(ci).clone();
                 field_code = Option(String).Some(
                   if(
                     cfi.is_borrow,
@@ -413,7 +427,7 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
       .Some(cvn) => get_variable_name_for_codegen_at(ast_expr_id(expr), &cvn.*, Option(Environment).Some(ei.env())),
       .None => {
         t := String.from("__capture_");
-        t.push_str(fid.as_str());
+        t.push_str(fid.text().as_str());
         t.push_str("_");
         n := g_closure_capture_counter;
         g_closure_capture_counter = (n + usize(1));
@@ -440,7 +454,10 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
           &context.state_machine_variables,
           .Some(smv) => match(
             sm_slot_of(ast_expr_id(expr), &ei.env(), &cvn2.*, &smv.*, &context.variable_id_remapping, &context.state_machine_field_aliases, &context.sm_capture_slot),
-            .Some(slot) => context.base.emitter.emit_string_line(`${indent.clone()}${slot} = ${temp.clone()};`),
+            .Some(slot) => {
+              context.base.emitter.emit_string_line(`${indent.clone()}${slot} = ${temp.clone()};`);
+              match(sm_move_flag_of(&slot), .Some(flag) => context.base.emitter.emit_string_line(`${indent.clone()}${flag} = 0;`), .None => ());
+            },
             .None => ()
           ),
           .None => ()
@@ -534,7 +551,8 @@ _enclosing_closure_capture_read :: (fn(key : ExprId, name : &String, env : &Envi
 /// call-site lookup misses. The capture struct comes from the
 /// get_closure_capture_info side-table (keyed by func_id).
 register_impl_closure_call_mappings :: (fn(context : &mut FunctionGenerationContext) -> unit)({
-  for(&context.base.functions, (fid, entry) => {
+  for(&context.base.functions, (id, entry) => {
+    fid := FuncId.new(id.clone());
     if(is_closure_fn(fid.clone()), {
       match(
         get_closure_capture_info(fid.clone()),

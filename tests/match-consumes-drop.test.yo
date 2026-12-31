@@ -1,0 +1,172 @@
+//! A by-value `match` of a type with a user `Drop` ends the value whole: its
+//! destructor runs once, then its fields go. An arm that binds none of the
+//! parts drops it when the arm is entered, one that copies parts out keeps it
+//! to the arm's end, and one that would move a part out is E0901, as a
+//! destructuring is.
+//! issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+(g_md_log : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+_note :: (fn(n : i32) -> unit)(g_md_log.with_mut({ n }(l) => l.push(n)));
+/// What was dropped since the last call, as one number: 1 then 2 is 12.
+_dropped :: (fn() -> i32)({
+  (mut(sum) : i32) = i32(0);
+  g_md_log.with_mut({ s : &mut sum }(l) => {
+    for(&l.*, n => {
+      s.* = ((s.* * i32(10)) + n.*);
+    });
+    l.clear();
+  });
+  sum
+});
+/// Holds memory of its own, so the sanitizer sees a drop too many or too few.
+Guard :: struct(name : String, n : i32);
+impl(
+  Guard,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      assert(self.name.len() == usize(5), "the guard is whole when it is dropped");
+      _note(self.n);
+    })
+  )
+);
+_guard :: (fn(n : i32) -> Guard)(Guard(name : String.from("guard"), n : n));
+State :: enum(Idle, Open(name : String), Count(n : i32));
+impl(State, Drop(drop : (fn(self : &mut Self) -> unit)(_note(match(self, .Idle => i32(1), .Open(_) => i32(2), .Count(_) => i32(3))))));
+_state :: (fn(k : i32) -> State)(
+  cond(
+    (k == i32(0)) => .Idle,
+    (k == i32(1)) => .Open(String.from("a name of some length")),
+    true => .Count(k)
+  )
+);
+Flag :: enum(Up, Down);
+impl(Flag, Drop(drop : (fn(self : &mut Self) -> unit)(_note(i32(4)))));
+Pair :: struct(first : Guard, state : State, tag : i32);
+Meter :: struct(n : i32);
+impl(Meter, Drop(drop : (fn(self : &mut Self) -> unit)(_note(self.n))));
+
+test("an arm that copies a part out keeps the value to the arm's end", {
+  g := _guard(i32(7));
+  r := match(g, { n } => {
+    _note(i32(9));
+    n
+  });
+  assert(r == i32(7), "the part is a copy");
+  assert(_dropped() == i32(97), "dropped once, at the arm's end");
+  assert(
+    match(_guard(i32(6)), { n } => n) == i32(6),
+    "a temporary"
+  );
+  assert(_dropped() == i32(6), "a temporary is dropped once");
+});
+test("an arm that binds no part drops the value when it is entered", {
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    r := match(
+      _state(k),
+      .Idle => {
+        _note(i32(9));
+        i32(10)
+      },
+      .Open(_) => {
+        _note(i32(9));
+        i32(20)
+      },
+      .Count(_) => {
+        _note(i32(9));
+        i32(30)
+      }
+    );
+    assert(r == ((k + i32(1)) * i32(10)), "the arm of the variant ran");
+    assert(_dropped() == (((k + i32(1)) * i32(10)) + i32(9)), "dropped once, before the body");
+  });
+  w := _guard(i32(5));
+  assert(match(w, _ => i32(1)) == i32(1), "a wildcard");
+  assert(_dropped() == i32(5), "a wildcard drops it once, as before");
+});
+test("an enum with no payload, a value known at compile time, and an or-pattern", {
+  f := if(runtime(true), Flag.Up, Flag.Down);
+  assert(match(f, .Up => i32(1), .Down => i32(2)) == i32(1), "a simple enum");
+  assert(_dropped() == i32(4), "a simple enum is dropped once");
+  assert(match(Flag.Down, .Up => i32(1), .Down => i32(2)) == i32(2), "a known variant");
+  assert(_dropped() == i32(4), "a known variant is dropped once");
+  assert(
+    match(Meter(n : i32(6)), { n } => n) == i32(6),
+    "a known struct"
+  );
+  assert(_dropped() == i32(6), "a known struct is dropped once");
+  assert(match(Option(Meter).Some(Meter(n : i32(7))), .Some(m) => i32(1), .None => i32(2)) == i32(1), "a known payload, bound");
+  assert(_dropped() == i32(7), "a known payload is dropped once");
+  assert(match(Option(Meter).Some(Meter(n : i32(8))), .Some(_) => i32(1), .None => i32(2)) == i32(1), "a known payload, unbound");
+  assert(_dropped() == i32(8), "a known payload the arm leaves unbound is dropped once");
+  assert(match(_state(runtime(i32(1))), (.Idle | .Open(_)) => i32(1), .Count(n) => n) == i32(1), "an or-pattern");
+  assert(_dropped() == i32(2), "an or-pattern looks into one value, dropped whole");
+});
+// issues/fixed/2026-12-28-an-enum-without-payloads-that-implements-drop-emits-invalid-c.md
+test("an enum without payloads is dropped at its scope's end", {
+  {
+    f := if(runtime(true), Flag.Up, Flag.Down);
+    h := (Flag.Up, i32(1));
+  };
+  assert(_dropped() == i32(44), "the local and the tuple's element");
+});
+test("a value inside the matched one", {
+  o := Option(State).Some(_state(runtime(i32(8))));
+  assert(match(o, .Some(.Count(n)) => n, .Some(_) => i32(-1), .None => i32(0)) == i32(8), "a payload with a `Drop`");
+  assert(_dropped() == i32(3), "the payload is dropped once");
+  p := Pair(first : _guard(i32(5)), state : _state(runtime(i32(0))), tag : i32(6));
+  r := match(p, { first, state : .Idle, tag } => {
+    _note(tag);
+    first.n
+  }, { tag } => tag);
+  assert(r == i32(5), "a part whose own type has a `Drop` moves out of one that has none");
+  assert(_dropped() == i32(165), "the state on entry, the bound guard at the end");
+});
+_leaves :: (fn(s : State, k : i32) -> i32)({
+  r := match(
+    s,
+    (.Count(n) && (n > i32(5))) => {
+      if(k == i32(1), return(n));
+      _note(i32(9));
+      n
+    },
+    .Count(n) => -n,
+    _ => i32(0)
+  );
+  _note(i32(8));
+  r
+});
+test("a guard, and an exit inside the arm", {
+  assert(_leaves(_state(i32(7)), i32(0)) == i32(7), "the arm's end");
+  assert(_dropped() == i32(938), "dropped at the arm's end");
+  assert(_leaves(_state(i32(7)), i32(1)) == i32(7), "a return");
+  assert(_dropped() == i32(3), "dropped by the return");
+  assert(_leaves(_state(i32(4)), i32(0)) == i32(-4), "a guard that fails leaves the value to the next arm");
+  assert(_dropped() == i32(38), "dropped once by the next arm");
+});
+test("a match through a borrow drops nothing", {
+  g := _guard(i32(7));
+  assert(
+    match(&g, { name, n } => (n.* + i32(name.len()))) == i32(12),
+    "both parts are borrowed"
+  );
+  assert(_dropped() == i32(0), "`g` lives on");
+  drop(g);
+  assert(_dropped() == i32(7), "`g` is dropped by its owner");
+});
+test("an arm that would move a part out is E0901", {
+  comptime_expect_error({
+    g := _guard(i32(1));
+    s := match(g, { name, n } => name);
+  }, "implements `Drop`: moving its fields out would skip its destructor");
+  comptime_expect_error({
+    s := match(_state(i32(1)), .Open(name) => name, _ => String.new());
+  }, "implements `Drop`");
+  comptime_expect_error({
+    o := Option(State).Some(_state(i32(1)));
+    s := match(o, .Some(.Open(name)) => name, _ => String.new());
+  }, "Cannot move `name`");
+});

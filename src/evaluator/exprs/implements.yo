@@ -2,7 +2,6 @@
 //! `Trait`": a bound in `where(...)`, and as an expression the impl it names
 //! (`(T <: Tr).m(a)`). Yo has no subtyping; `<:` is never a relation between
 //! two types.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -16,7 +15,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
 { Environment, env_adopt } :: import("../../env.yo");
-{ EvalContext, force_pending_impls_for_type_name, type_head_name_for_impl_forcing } :: import("../context.yo");
+{ EvalContext, force_pending_impls_for_type_name, type_head_of } :: import("../context.yo");
 { EvalValueNode } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -64,7 +63,7 @@ evaluate_implements :: (
       .Some(a) => a,
       .None => make_err_expr()
     ),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   rhs_expr := match(
     expr,
@@ -73,7 +72,7 @@ evaluate_implements :: (
       .Some(a) => a,
       .None => make_err_expr()
     ),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   // Evaluate the LHS (the type parameter or concrete type).
   evaluated_lhs := try(evaluate_expression_raw(&lhs_expr, &env, ctx));
@@ -161,7 +160,7 @@ evaluate_implements :: (
     rhs_args := match(
       Rc.clone(rhs_expr),
       Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     (i : usize) = usize(0);
     while(i < rhs_args.len(), {
@@ -180,7 +179,7 @@ evaluate_implements :: (
             .Some(a) => a,
             .None => make_err_expr()
           ),
-          Rc(.Atom(_, _)) => make_err_expr()
+          Rc(.Atom(..)) => make_err_expr()
         ),
         trait_expr
       );
@@ -200,7 +199,7 @@ evaluate_implements :: (
           .Some(a) => a,
           .None => make_err_expr()
         ),
-        Rc(.Atom(_, _)) => make_err_expr()
+        Rc(.Atom(..)) => make_err_expr()
       ),
       Rc.clone(rhs_expr)
     );
@@ -387,7 +386,7 @@ evaluate_implements :: (
       // of the LHS type before rejecting the witness.
       if(!lhs_implements, {
         match(
-          force_pending_impls_for_type_name(type_head_name_for_impl_forcing(&lhs_ty), Option(String).None),
+          force_pending_impls_for_type_name(type_head_of(&lhs_ty), Option(String).None),
           .Forced => {
             lhs_implements = type_implements_trait_bool(&lhs_ty, &trait_ty, &env);
           },

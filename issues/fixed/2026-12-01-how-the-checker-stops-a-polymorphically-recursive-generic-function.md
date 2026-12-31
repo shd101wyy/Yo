@@ -89,4 +89,4 @@ definition-time check nests `Option` over the abstract `T`, whose cost doubles p
 the `grow` case.
 
 The sibling this limit does not cover, unbounded compile-time *function* recursion, is filed as
-`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md` (S2).
+`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md` (S2).

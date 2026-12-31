@@ -1,0 +1,431 @@
+//! Every task still pending when its thread's program body returns is aborted
+//! and released: its locals are dropped, whatever it waits for
+//! (docs/en-US/ASYNC_AWAIT.md; issues/fixed/2026-12-28-a-task-parked-on-a-park-when-its-thread-ends-is-not-released.md,
+//! issues/fixed/2026-12-28-a-program-whose-task-sleeps-in-a-helper-aborts-when-main-returns.md,
+//! issues/fixed/2026-12-28-on-windows-a-task-in-a-socket-operation-when-its-thread-ends-is-not-released.md).
+//!
+//! Each task holds one `Held`, whose drop counts. The release runs after the
+//! body of the test, so an `atexit` handler compares the count: a missed task
+//! ends the process with a panic on every target, with or without a leak
+//! verdict.
+pragma(Pragma.SkipWasm32Emscripten); // `atexit`, and OS threads
+pragma(Pragma.SkipWasm32Wasi);
+{ assert, panic } :: import("std/assert");
+{ race, timeout } :: import("std/async");
+{ Channel } :: import("std/async/channel");
+{ Mutex } :: import("std/async/mutex");
+{ Park, yield_now } :: import("std/async/waker");
+{ ArrayList } :: import("std/collections/array-list");
+{ temp_dir } :: import("std/env");
+{ remove_file } :: import("std/fs/dir");
+{ atexit } :: import("std/libc/stdlib");
+{ SocketAddr } :: import("std/net/addr");
+{ TcpListener, TcpStream } :: import("std/net/tcp");
+{ UnixListener } :: import("std/net/unix");
+{ Path } :: import("std/path");
+{ Platform, platform } :: import("std/process");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+IO_fcntl :: import("std/sys/fcntl");
+IO_file :: import("std/sys/file");
+IO_pipe :: import("std/sys/pipe");
+IO_tcp :: import("std/sys/tcp");
+{ Thread, spawn_blocking } :: import("std/thread");
+{ Duration } :: import("std/time/duration");
+{ sleep, sleep_blocking } :: import("std/time/sleep");
+(started : AtomicI32) = AtomicI32.new(i32(0));
+(dropped : AtomicI32) = AtomicI32.new(i32(0));
+(expected : AtomicI32) = AtomicI32.new(i32(0));
+Held :: struct(n : i32);
+impl(
+  Held,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _ := dropped.fetch_add(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+_held :: (fn() -> Held)({
+  _ := started.fetch_add(i32(1), MemoryOrder.AcqRel);
+  Held(n : i32(1))
+});
+_check_at_exit :: (fn() -> unit)({
+  if(dropped.load(MemoryOrder.Acquire) != expected.load(MemoryOrder.Acquire), panic("a task pending at the end of the body was not released"));
+});
+_expect_at_exit :: (fn(tasks : i32) -> unit)({
+  expected.store(tasks, MemoryOrder.Release);
+  assert(unsafe(atexit(_check_at_exit)) == int(0), "the exit handler is registered");
+});
+// Let the spawned tasks run until each waits, then check that all of them do.
+_settle :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < i32(5), i = (i + i32(1)), {
+      io.await(yield_now(io));
+    });
+    assert(started.load(MemoryOrder.Acquire) == expected.load(MemoryOrder.Acquire), "every task has started");
+    assert(dropped.load(MemoryOrder.Acquire) == i32(0), "no task has ended");
+  })
+);
+// Two awaits, so the block is not fused into its caller: the operation it
+// waits on is in a frame of its own inside the task.
+_long_nap :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    io.await(sleep(Duration.from_millis(i64(60000)), io));
+  })
+);
+test("a task parked on a park", {
+  _expect_at_exit(i32(1));
+  p := Park.new(io);
+  _h := io.spawn(
+    io.async({ p }(io : Io) => {
+      held := _held();
+      io.await(p.wait(io));
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+test("a task that joins a parked task", {
+  _expect_at_exit(i32(2));
+  p := Park.new(io);
+  _h := io.spawn(
+    io.async({ p }(io : Io) => {
+      held := _held();
+      child := io.spawn(
+        io.async({ p }(io : Io) => {
+          inner := _held();
+          io.await(p.wait(io));
+          inner.n
+        })
+      );
+      _r := io.await(child.join(io));
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+test("a task that joins a sleeping task", {
+  _expect_at_exit(i32(2));
+  _h := io.spawn(
+    io.async((io : Io) => {
+      held := _held();
+      child := io.spawn(
+        io.async((io : Io) => {
+          inner := _held();
+          io.await(_long_nap(io));
+          inner.n
+        })
+      );
+      _r := io.await(child.join(io));
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+test("a race of parked tasks, and a timeout over one", {
+  _expect_at_exit(i32(4));
+  p := Park.new(io);
+  q := Park.new(io);
+  h := io.spawn(
+    io.async({ p }(io : Io) => {
+      held := _held();
+      io.await(p.wait(io));
+      held.n
+    })
+  );
+  _racer := io.spawn(
+    io.async({ h }(io : Io) => {
+      held := _held();
+      mut(hs) := ArrayList(JoinHandle(i32)).new();
+      hs.push(h);
+      _r := io.await(race(hs, io));
+      held.n
+    })
+  );
+  _timed := io.spawn(
+    io.async({ q }(io : Io) => {
+      held := _held();
+      _r := io.await(
+        timeout(
+          io.async({ q }(io : Io) => {
+            inner := _held();
+            io.await(q.wait(io));
+            inner.n
+          }),
+          Duration.from_millis(i64(60000)),
+          io
+        )
+      );
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+test("tasks that wait for a channel and for a mutex", {
+  _expect_at_exit(i32(3));
+  (tx, rx) := Channel(i32).pair(usize(1));
+  _r := io.spawn(
+    io.async({ rx }(io : Io) => {
+      held := _held();
+      _v := io.await(rx.recv(io));
+      held.n
+    })
+  );
+  m := Arc.new(Mutex(i32).new(i32(0)));
+  io.await(m.*.lock(io));
+  (mut(i) : i32) = i32(0);
+  while(i < i32(2), i = (i + i32(1)), {
+    _w := io.spawn(
+      io.async({ m : Arc.clone(m) }(io : Io) => {
+        inner := _held();
+        io.await(m.*.lock(io));
+        inner.n
+      })
+    );
+  });
+  io.await(_settle(io));
+  assert(!tx.is_closed(), "the receiver is alive");
+});
+test("a task between two yields, and an aborted one", {
+  _expect_at_exit(i32(2));
+  _yielding :: (fn(io : Io) -> Impl(Future(i32)))(
+    io.async((io : Io) => {
+      held := _held();
+      (mut(i) : i32) = i32(0);
+      while(i < i32(1000), i = (i + i32(1)), {
+        io.await(yield_now(io));
+      });
+      held.n
+    })
+  );
+  _h := io.spawn(_yielding(io));
+  aborted := io.spawn(_yielding(io));
+  io.await(_settle(io));
+  aborted.abort();
+});
+test("sleeping tasks, some of them in a helper's frame", {
+  _expect_at_exit(i32(6));
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    _a := io.spawn(
+      io.async((io : Io) => {
+        held := _held();
+        io.await(sleep(Duration.from_millis(i64(50000)), io));
+        held.n
+      })
+    );
+    _b := io.spawn(
+      io.async((io : Io) => {
+        held := _held();
+        io.await(_long_nap(io));
+        held.n
+      })
+    );
+  });
+  io.await(_settle(io));
+});
+test("a task that waits for a blocking call", {
+  _expect_at_exit(i32(1));
+  _h := io.spawn(
+    io.async((io : Io) => {
+      held := _held();
+      n := io.await(
+        spawn_blocking(() => {
+          sleep_blocking(Duration.from_millis(i64(50)));
+          i32(1)
+        }, io)
+      );
+      held.n + n
+    })
+  );
+  io.await(_settle(io));
+});
+test("a task that reads from a silent peer", {
+  _expect_at_exit(i32(1));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
+  _client := io.await(TcpStream.connect(listener.local_addr(), io)).unwrap();
+  server := io.await(listener.accept(io)).unwrap();
+  _h := io.spawn(
+    io.async({ server }(io : Io) => {
+      conn := server;
+      held := _held();
+      mut(buf) := ArrayList(u8).with_capacity(usize(16));
+      buf.resize(usize(16), u8(0));
+      _n := io.await(conn.read(&mut buf.*, io));
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+// The peer never reads, so a write is soon more than the system buffers.
+test("a task that writes to a peer that never reads", {
+  _expect_at_exit(i32(1));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
+  _client := io.await(TcpStream.connect(listener.local_addr(), io)).unwrap();
+  server := io.await(listener.accept(io)).unwrap();
+  _h := io.spawn(
+    io.async({ server }(io : Io) => {
+      conn := server;
+      held := _held();
+      mut(data) := ArrayList(u8).with_capacity(usize(1048576));
+      data.resize(usize(1048576), u8(7));
+      while(true, {
+        _n := io.await(conn.write(&data.*, io)).unwrap();
+      });
+      held.n
+    })
+  );
+  io.await(_settle(io));
+  io.await(sleep(Duration.from_millis(i64(100)), io));
+});
+// The TCP accept is the system layer's, with the address buffers in the task,
+// as `TcpListener.accept` holds them.
+test("tasks that accept, on a TCP and on a Unix listener", {
+  _expect_at_exit(i32(2));
+  tcp := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
+  _a := io.spawn(
+    io.async({ tcp }(io : Io) => {
+      listener := tcp;
+      held := _held();
+      mut(peer) := ArrayList(u8).with_capacity(usize(128));
+      peer.resize(usize(128), u8(0));
+      mut(len) := ArrayList(u32).with_capacity(usize(1));
+      len.push(u32(128));
+      _c := io.await(unsafe(IO_tcp.accept(listener.fd(), peer.ptr().unwrap(), len.ptr().unwrap(), io)));
+      held.n
+    })
+  );
+  path := Path.new((temp_dir().to_string() + `/yo_release_at_exit.sock`).as_str());
+  _stale := io.await(remove_file(&path, io));
+  unix := io.await(UnixListener.bind(&path, io)).unwrap();
+  _b := io.spawn(
+    io.async({ unix }(io : Io) => {
+      listener := unix;
+      held := _held();
+      _c := io.await(listener.accept(io));
+      held.n
+    })
+  );
+  io.await(_settle(io));
+});
+// Windows tries a refused loopback connect again for two seconds. The other
+// systems refuse it at once, so there is nothing to wait for there.
+test("a task that connects", {
+  if(platform == Platform.Windows, {
+    _expect_at_exit(i32(1));
+    closed := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
+    addr := closed.local_addr();
+    io.await(closed.close(io)).unwrap();
+    _h := io.spawn(
+      io.async({ addr }(io : Io) => {
+        held := _held();
+        _c := io.await(TcpStream.connect(addr, io));
+        held.n
+      })
+    );
+    io.await(_settle(io));
+  });
+});
+// Two writers: on Windows the second one waits behind the first.
+test("tasks that read an empty pipe and write to a full one", {
+  _expect_at_exit(i32(3));
+  mut(empty) := Array(i32, 2).fill(i32(-1));
+  mut(full) := Array(i32, 2).fill(i32(-1));
+  assert(unsafe(IO_pipe.pipe(addr_of(empty(0)))) == i32(0), "the empty pipe");
+  assert(unsafe(IO_pipe.pipe(addr_of(full(0)))) == i32(0), "the full pipe");
+  (from : i32) = empty(0);
+  (to : i32) = full(1);
+  // On macOS and with epoll a blocking descriptor would hold the loop's thread.
+  if(platform != Platform.Windows, {
+    assert(IO_fcntl.setfl(from, IO_fcntl.getfl(from) | IO_fcntl.O_NONBLOCK) == i32(0), "the read end is nonblocking");
+    assert(IO_fcntl.setfl(to, IO_fcntl.getfl(to) | IO_fcntl.O_NONBLOCK) == i32(0), "the write end is nonblocking");
+  });
+  _r := io.spawn(
+    io.async({ from }(io : Io) => {
+      held := _held();
+      mut(buf) := ArrayList(u8).with_capacity(usize(16));
+      buf.resize(usize(16), u8(0));
+      _n := io.await(unsafe(IO_file.read(from, buf.ptr().unwrap(), u32(16), u64(0), io)));
+      held.n
+    })
+  );
+  (mut(i) : i32) = i32(0);
+  while(i < i32(2), i = (i + i32(1)), {
+    _w := io.spawn(
+      io.async({ to }(io : Io) => {
+        held := _held();
+        mut(data) := ArrayList(u8).with_capacity(usize(1048576));
+        data.resize(usize(1048576), u8(7));
+        while(true, {
+          n := io.await(unsafe(IO_file.write(to, data.ptr().unwrap(), u32(1048576), u64(0), io)));
+          assert(n > i32(0), "the pipe takes bytes until it is full");
+        });
+        held.n
+      })
+    );
+  });
+  io.await(_settle(io));
+  io.await(sleep(Duration.from_millis(i64(100)), io));
+});
+test("a timeout over a silent read, and a read aborted just before the end", {
+  _expect_at_exit(i32(3));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).unwrap();
+  _c1 := io.await(TcpStream.connect(listener.local_addr(), io)).unwrap();
+  first := io.await(listener.accept(io)).unwrap();
+  _c2 := io.await(TcpStream.connect(listener.local_addr(), io)).unwrap();
+  second := io.await(listener.accept(io)).unwrap();
+  _silent :: (fn(conn : TcpStream, io : Io) -> Impl(Future(i32)))(
+    io.async({ conn }(io : Io) => {
+      peer := conn;
+      held := _held();
+      mut(buf) := ArrayList(u8).with_capacity(usize(16));
+      buf.resize(usize(16), u8(0));
+      _n := io.await(peer.read(&mut buf.*, io));
+      held.n
+    })
+  );
+  _timed := io.spawn(
+    io.async({ first }(io : Io) => {
+      held := _held();
+      _r := io.await(timeout(_silent(first, io), Duration.from_millis(i64(60000)), io));
+      held.n
+    })
+  );
+  aborted := io.spawn(_silent(second, io));
+  io.await(_settle(io));
+  aborted.abort();
+});
+test("a parked task of a spawned thread", {
+  _expect_at_exit(i32(1));
+  t := Thread(unit).spawn((io : Io) => {
+    p := Park.new(io);
+    _h := io.spawn(
+      io.async({ p }(io : Io) => {
+        held := _held();
+        io.await(p.wait(io));
+        held.n
+      })
+    );
+    io.await(_settle(io));
+  });
+  t.join();
+  assert(dropped.load(MemoryOrder.Acquire) == i32(1), "the thread's end released its task");
+});
+test("a parked task whose waker a detached thread still holds", {
+  _expect_at_exit(i32(1));
+  p := Park.new(io);
+  w := p.waker();
+  _h := io.spawn(
+    io.async({ p }(io : Io) => {
+      held := _held();
+      io.await(p.wait(io));
+      held.n
+    })
+  );
+  _worker := Thread(unit).spawn({ w }(tio : Io) => {
+    sleep_blocking(Duration.from_millis(i64(50)));
+    w.wake();
+  });
+  io.await(_settle(io));
+});

@@ -1,0 +1,946 @@
+//! Where a body's values are: the layout of a type as the printer holds a value
+//! of it, the address of a place, a load and a store of a value of any size,
+//! and the tag of an enum (plans/backlog/LLVM_BACKEND.md §3.3, §3.6).
+//!
+//! A local is an `alloca` of its type's size. Each step of a path adds a byte
+//! offset or loads a pointer; no IR type of a struct is ever written. The
+//! numbers are `src/layout/`'s and nothing here knows a field's size.
+//!
+//! **A body the printer cannot print** is an answer and no panic: every
+//! function here returns `Unprinted` with a `Why`, which the switch between
+//! the printers counts (LOWERED_IR §16.3 R4), and the body goes to the C
+//! printer. The faults of a body that the validator refuses
+//! (`src/yir/validate.yo`) come back the same way where they are met.
+//!
+//! The import rule of this directory's core holds: `std/`, `src/types/`,
+//! `src/yir/` with `src/utils.yo` and `src/token.yo` as it has them, and the
+//! layout module with its `src/target.yo`; nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ hash_one } :: import("std/hash");
+{ Abi, TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
+{ Sanitizer, sanitizer_asked } :: import("../../sanitizer.yo");
+{ TypeValue, TypeValueNode, SharedList, get_struct_field_comptime_flags, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
+{ cell_handle_view, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
+{ CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
+{ TypeLayout, layout_of, shape_layout } :: import("../../layout/layout.yo");
+{ Body, ConstId, Place, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
+{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ IrType, I1, I8, IrValue, IrBlock, MetaId, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, Writer } :: import("./writer.yo");
+{ scalar_ir_type, plain } :: import("./abi-parts.yo");
+// ---------------------------------------------------------------------------
+// The printer
+// ---------------------------------------------------------------------------
+/// The object of a static of the body being printed.
+KnownObject :: enum(Unmade, Making, Made(at : IrValue));
+derive(KnownObject, Copy, Clone);
+/// The module's object of a static: its address, and what it starts as, which
+/// every body that names the static says the same of.
+StaticObject :: struct(at : IrValue, starts_as : String);
+/// A C object the body names, in C: the expression that is the object
+/// (`errno`, `SIZE_MAX`) and the type a value of it has.
+COutside :: struct(spelling : String, c_type : String);
+derive(COutside, Clone);
+/// What a task's step is given: its frame, the task it runs in, and how many
+/// waits may still end at once in this step.
+TaskAt :: struct(
+  frame : IrValue,
+  task : IrValue,
+  budget : IrValue,
+  /// Where the addresses of the frame and of the task are, one after the other:
+  /// what a function of the C unit that is a part of the step is given.
+  both : IrValue,
+  /// The frame's type in C.
+  c_type : String
+);
+derive(TaskAt, Clone);
+/// What the step being printed has that no other function has (`suspend.yo`).
+StepAt :: struct(
+  /// Where its frame keeps the state, and how.
+  state : IrValue,
+  state_kept : Kept,
+  /// Where the end leaves the body's result, and a `yield` what it hands out.
+  result : IrValue,
+  item : IrValue,
+  /// Where the argument of the resume in progress is; `.None` when it has no
+  /// bytes.
+  argument : Option(IrValue),
+  /// The block each state goes on in, `.None` for one no path reaches.
+  resumes : ArrayList(Option(IrBlock)),
+  /// `.None` for a generator and a coroutine.
+  task : Option(TaskAt)
+);
+derive(StepAt, Clone);
+/// A place in the scope of a function or of a block of one: what a row of the
+/// debug information is found by.
+PlaceInScope :: struct(scope : MetaId, line : u32, column : u32);
+derive(PlaceInScope, Copy, Clone, Eq(PlaceInScope), Hash);
+/// What `debug.yo` keeps: the rows of the module by what they say, and the
+/// scopes of the body being printed.
+DebugState :: struct(
+  /// The path of the file that a module path names.
+  file_path : (fn(module_path : &String) -> String),
+  unit_ : Option(MetaId),
+  files : HashMap(String, MetaId),
+  places : HashMap(PlaceInScope, MetaId),
+  elsewhere : HashMap(PlaceInScope, MetaId),
+  types : HashMap(String, MetaId),
+  /// The file of that body, the scope of each region and of each statement.
+  file : MetaId,
+  scopes : ArrayList(MetaId),
+  stmt_scopes : ArrayList(MetaId),
+  /// The locals of it that are in no slot of the frame, each with the slot that
+  /// has its address.
+  held : ArrayList(Tuple(LocalId, IrValue))
+);
+impl(
+  DebugState,
+  new : (fn(file_path : (fn(module_path : &String) -> String), ensures(d.unit_.is_none())) -> (d : Self))(
+    Self(
+      file_path : file_path,
+      unit_ : .None,
+      files : HashMap(String, MetaId).new(),
+      places : HashMap(PlaceInScope, MetaId).new(),
+      elsewhere : HashMap(PlaceInScope, MetaId).new(),
+      types : HashMap(String, MetaId).new(),
+      file : MetaId(id : u32(0)),
+      scopes : ArrayList(MetaId).new(),
+      stmt_scopes : ArrayList(MetaId).new(),
+      held : ArrayList(Tuple(LocalId, IrValue)).new()
+    )
+  )
+);
+/// The printer of one module: the writer it fills and what holds for each
+/// body. The target is the compiler's current one, which `integer_layout`
+/// reads too.
+Printer :: struct(
+  w : Writer,
+  target : TargetInfo,
+  /// The integer as wide as a pointer: `usize`, a length, an index.
+  word : IrType,
+  /// The path a failure prints for a module path: a panic and a clause as
+  /// `written`, and a guard of the compiler's. The driver's, as the evaluator
+  /// owns what the C backend asks.
+  site_path : (fn(module_path : &String, written : bool) -> String),
+  /// The slot of each local of the body being printed, made when the local is
+  /// first met.
+  slots : ArrayList(Option(IrValue)),
+  /// The object of each static of that body, made when it is first named.
+  statics : ArrayList(KnownObject),
+  /// The address of each function that body takes one of (`Operand.Func`), by
+  /// its row of `Body.fns`; `calls.yo` fills it before the body is written.
+  addresses : ArrayList(Option(IrValue)),
+  /// The C object each local of that body stands for (`Body.c_objects`);
+  /// `boundary.yo` fills it before the body is written.
+  outside : HashMap(LocalId, COutside),
+  /// The address that is the id of each type one of that body's constants asks
+  /// the id of (`ConstKind.TypeId`), as `outside`.
+  type_ids : HashMap(ConstId, IrValue),
+  /// The prototype of that body returns a handle of a future, and the body has
+  /// the future's value: the function of the C unit that makes the cell of the
+  /// value at an address, and hands it out.
+  makes_cell : Option(String),
+  /// That body is a step, and these are its places.
+  step : Option(StepAt),
+  /// The bytes of the module's texts, one object for equal ones.
+  texts : HashMap(String, IrValue),
+  /// The module's objects of statics, one for each `Static.id`.
+  objects : HashMap(String, StaticObject),
+  /// The module's objects of constants (`Const.value`), one for equal ones:
+  /// the program has no address of a constant's value.
+  constants : HashMap(String, IrValue),
+  /// C chunks are linked with the module: an object of the program is theirs.
+  mixed : bool,
+  /// `.None` when the module gets no debug information.
+  debug : Option(DebugState),
+  /// Functions of external linkage the C unit defines for the module, each a
+  /// call of one the shared declarations keep `static`, and their names.
+  c_half : String,
+  helpers : HashSet(String),
+  /// The functions `c_function` made: their text, their names by their text, how
+  /// many there ever were, and which ones the body being printed made.
+  c_functions : String,
+  bridges : HashMap(String, String),
+  own_bridges : ArrayList(String)
+);
+impl(
+  Printer,
+  new : (fn(site_path : (fn(module_path : &String, written : bool) -> String), ensures(p.word == IrType.Int(p.target.pointer_size_bits))) -> (p : Self))({
+    target := get_current_target();
+    word := IrType.Int(target.pointer_size_bits);
+    mut(w) := Writer.new();
+    w.sanitizer = sanitizer_asked();
+    // The report of a sanitizer has the callers of the place it names.
+    w.unwind_tables = (is_target_windows(&target) || (w.sanitizer != Sanitizer.None));
+    w.codeview = (target.abi == Option(Abi).Some(Abi.Msvc));
+    Self(
+      w : w,
+      target : target,
+      word : word,
+      site_path : site_path,
+      slots : ArrayList(Option(IrValue)).new(),
+      statics : ArrayList(KnownObject).new(),
+      addresses : ArrayList(Option(IrValue)).new(),
+      outside : HashMap(LocalId, COutside).new(),
+      type_ids : HashMap(ConstId, IrValue).new(),
+      makes_cell : .None,
+      step : .None,
+      texts : HashMap(String, IrValue).new(),
+      objects : HashMap(String, StaticObject).new(),
+      constants : HashMap(String, IrValue).new(),
+      mixed : false,
+      debug : .None,
+      c_half : String.new(),
+      helpers : HashSet(String).new(),
+      c_functions : String.new(),
+      bridges : HashMap(String, String).new(),
+      own_bridges : ArrayList(String).new()
+    )
+  }),
+  /// Forget the body before: `body` is printed next.
+  start_body : (fn(self : &mut Self, body : &Body, ensures(self.slots.len() == body.locals.len())) -> unit)({
+    self.slots.clear();
+    for(body.locals.indices(), _i => {
+      self.slots.push(Option(IrValue).None);
+    });
+    self.addresses.clear();
+    self.outside.clear();
+    self.type_ids.clear();
+    self.makes_cell = .None;
+    self.step = .None;
+    self.statics.clear();
+    for(body.statics.indices(), _i => {
+      self.statics.push(KnownObject.Unmade);
+    });
+  }),
+  /// The function IR calls for the C function `name`, which takes a pointer and
+  /// returns nothing: itself in a module alone, else one of the C unit.
+  helper : (fn(self : &mut Self, name : &String, ensures(called.len() >= name.len())) -> (called : String))({
+    if(!self.mixed, {
+      return(name.clone());
+    });
+    called := `__yo_ir${name}`;
+    if(self.helpers.insert(called.clone()), {
+      self.c_half.push_str(`void ${called}(void* p) {\n  ${name}(p);\n}\n`.as_str());
+    });
+    called
+  }),
+  /// A function of the C unit with the statement `body`: its name. Its
+  /// parameters are `a0`, `a1`, … of the C types `params`. The one function
+  /// for equal texts.
+  c_function : (fn(self : &mut Self, result : &String, params : &ArrayList(String), body : &String, requires(self.mixed), ensures(name.starts_with("__yo_ir_c"))) -> (name : String))({
+    mut(listed) := if(params.is_empty(), String.from("void"), String.new());
+    for(params.indices(), i => {
+      if(i > usize(0), {
+        listed.push_str(", ");
+      });
+      listed.push_str(`${params(i)} a${i}`.as_str());
+    });
+    text := `(${listed}) {\n  ${body}\n}\n`;
+    key := `${result} ${text}`;
+    match(self.bridges.get(&key), .Some(known) => return(known.clone()), .None => ());
+    // By its text and not by a number: an edit elsewhere leaves the name alone,
+    // and with it the files that call the function.
+    name := `__yo_ir_c${hash_one(&key)}`;
+    self.c_functions.push_str(`${result} ${name}${text}`.as_str());
+    self.own_bridges.push(key.clone());
+    self.bridges.insert(key, name.clone());
+    name
+  }),
+  /// Take back the functions of the C unit that the body being printed made,
+  /// which begin at `from` of `c_functions`: C prints the body, and one of a
+  /// task's step names fields that the frame C lays out does not have.
+  drop_own_bridges : (fn(self : &mut Self, from : usize, requires(from <= self.c_functions.len()), ensures((self.c_functions.len() == from) && self.own_bridges.is_empty())) -> unit)({
+    self.c_functions.truncate(from);
+    for(replace(&mut self.own_bridges, ArrayList(String).new()), key => {
+      _name := self.bridges.remove(&key);
+    });
+  }),
+  /// The `usize` constant `n`.
+  size : (fn(self : &mut Self, n : usize, ensures(self.w.type_of_value(v) == self.word)) -> (v : IrValue))(self.w.const_decimal(self.word, `${n}`.as_str())),
+  /// The address of the bytes of `text`. A NUL follows them: a literal is a C
+  /// string too (`docs/en-US/FFI.md`), wherever its pointer goes.
+  text : (fn(self : &mut Self, text : &String, ensures(self.w.type_of_value(v) == IrType.Ptr)) -> (v : IrValue))(
+    match(
+      self.texts.get(text).copied(),
+      .Some(at) => at,
+      .None => {
+        mut(bytes) := text.as_bytes().to_owned();
+        bytes.push(u8(0));
+        at := self.w.bytes_data(bytes.as_slice(), usize(1));
+        self.texts.insert(text.clone(), at);
+        at
+      }
+    )
+  )
+);
+// ---------------------------------------------------------------------------
+// How a value of a type is held
+// ---------------------------------------------------------------------------
+/// How the printer holds a value of a type between two instructions.
+Hold :: enum(
+  /// It has no bytes.
+  Nothing,
+  /// One IR value. A `bool` is an `I1` here and an `I8` in memory.
+  Word(ty : IrType),
+  /// A fat pointer: an address, and at byte `at` a length or a vtable.
+  Pair(second : IrType, at : usize),
+  /// Bytes, moved by `memcpy`.
+  Block
+);
+derive(Hold, Copy, Clone, Eq(Hold));
+/// The hold of a type, with its size and its alignment.
+Kept :: struct(hold : Hold, size : usize, align : usize);
+derive(Kept, Copy, Clone, Eq(Kept));
+/// A value: what an operand reads and an rvalue computes. `Block` is the
+/// address its bytes are at now, to copy before anything writes there. `Zero`
+/// is a value whose bytes are all zero, whatever its type.
+Held :: enum(Nothing, Word(v : IrValue), Pair(first : IrValue, second : IrValue), Block(at : IrValue), Zero);
+derive(Held, Copy, Clone);
+/// The shape of `ty`, looked at through the types that are another's bytes (a
+/// newtype, a nullable pointer).
+own_shape :: (fn(ty : &TypeValue, ensures(match(&r, .Same(_) => false, _ => true))) -> (r : TypeShape))({
+  shape := type_shape(ty);
+  match(
+    &shape,
+    .Same(inner) => recur(inner),
+    _ => shape.clone()
+  )
+});
+/// The type of the value that field `i` of the struct `base` has the bytes of,
+/// when the field is a lent capture (`CaptureMode.Lent`): a body reads it
+/// through a reference, which C does not store.
+lent_capture :: (
+  fn(
+    base : &TypeValue,
+    i : usize,
+    ensures(match(base, Rc(.Struct({ id : _ })) => true, _ => held.is_none()))
+  ) -> (held : Option(TypeValue))
+)(
+  match(
+    base,
+    (Rc(.Struct({ id, field_labels, field_types })) && has_lent_capture(id)) => match(
+      (field_labels.get_cloned(i), field_types.get(i)),
+      (.Some(label), .Some(field)) => if(capture_mode(id, &label) == .Some(CaptureMode.Lent), .Some(t_slot_pointee(&step_base(&field))), .None),
+      _ => .None
+    ),
+    _ => .None
+  )
+);
+/// The type a value of `ty` is stored as: `step_base`, but a future, which
+/// may hide a capture record or an operation's cell, stays the future.
+value_base :: (fn(ty : &TypeValue, ensures(match(&base, Rc(.ValueSlot(_)) => false, _ => true))) -> (base : TypeValue))({
+  held := match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty));
+  if(some_t_requires_future(&held), held, step_base(&held))
+});
+/// `ty` as C stores it: a capture record has a lent capture's value in it, and
+/// a by-value slot of a binder is what the binder stands for.
+as_stored :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => match(&stored, Rc(.Struct({ id : _ })) => true, _ => false), _ => true))
+  ) -> (stored : TypeValue)
+)({
+  base := value_base(ty);
+  match(
+    &base,
+    (Rc(.Struct(id, name, labels, field_types, is_ref, is_atomic, is_newtype, constructor, type_args, is_namespace)) && has_lent_capture(id)) => {
+      mut(types) := ArrayList(TypeValue).new();
+      for(usize(0) .. field_types.len(), i => types.push(lent_capture(&base, i).unwrap_or(field_types.get(i).unwrap())));
+      Rc.new(TypeValueNode.Struct(id.clone(), name.clone(), Rc.clone(labels), shared_list(types), is_ref.*, is_atomic.*, is_newtype.*, constructor.clone(), Rc.clone(type_args), is_namespace.*))
+    },
+    _ => match(ty, Rc(.ValueSlot(held)) => Rc.clone(held), _ => Rc.clone(ty))
+  )
+});
+/// The layout of `ty`, or why there is none.
+layout_at :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
+  layout_of(&as_stored(ty), &p.target).map_err(why => unprinted(Why.Layout, why))
+);
+shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
+  shape_layout(shape, &p.target).map_err(why => unprinted(Why.Layout, why))
+);
+/// The second word of the fat pointer `members` describe, `.None` for a record
+/// of the program's. The two fat pointers are the only records whose members
+/// have these fixed names.
+_fat_second :: (
+  fn(names : &ArrayList(MemberName), members : &ArrayList(TypeShape), ensures(second.is_none() || (names.len() == usize(2)))) -> (second : Option(ScalarKind))
+)({
+  if((names.len() != usize(2)) || (members.len() != usize(2)), {
+    return(.None);
+  });
+  named := match(&names(usize(1)), .Fixed(name) => ((name.* == "len") || (name.* == "vtable")), .Yo(_) => false);
+  match(
+    &members(usize(1)),
+    .Scalar(kind) => if(named, Option(ScalarKind).Some(kind.*), Option(ScalarKind).None),
+    _ => .None
+  )
+});
+/// How a value of `ty` is held.
+kept_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(k) => (k.align > usize(0)), .Err(_) => true))) -> (r : Result(Kept, Unprinted)))({
+  l := try(layout_at(p, ty));
+  hold := match(
+    &own_shape(&as_stored(ty)),
+    .Scalar(kind) => Hold.Word(scalar_ir_type(kind.*, &p.target)),
+    .Record(names, members) => match(
+      _fat_second(names, members),
+      .Some(kind) => Hold.Pair(second : scalar_ir_type(kind, &p.target), at : l.offsets(usize(1))),
+      .None => Hold.Block
+    ),
+    _ => Hold.Block
+  );
+  .Ok(Kept(hold : if(l.size == usize(0), Hold.Nothing, hold), size : l.size, align : l.align))
+});
+// ---------------------------------------------------------------------------
+// Load and store
+// ---------------------------------------------------------------------------
+/// The type a word has in memory.
+_memory_type :: (fn(ty : IrType, ensures(r != I1)) -> (r : IrType))(if(ty == I1, I8, ty));
+/// `base` moved by `bytes`, itself when that is 0.
+offset_from :: (fn(p : &mut Printer, base : IrValue, bytes : usize, ensures((bytes != usize(0)) || (at == base))) -> (at : IrValue))(
+  if(bytes == usize(0), base, p.w.emit_offset(base, bytes))
+);
+/// The value at `at`. A `Block` stays where it is.
+load :: (fn(p : &mut Printer, kept : &Kept, at : IrValue, ensures(match(kept.hold, .Nothing => match(held, .Nothing => true, _ => false), .Word(_) => match(held, .Word(_) => true, _ => false), .Pair(..) => match(held, .Pair(..) => true, _ => false), .Block => match(held, .Block(_) => true, _ => false)))) -> (held : Held))(
+  match(
+    kept.hold,
+    .Nothing => Held.Nothing,
+    .Word(ty) => {
+      v := p.w.emit_load(_memory_type(ty), at, kept.align);
+      Held.Word(v : if(ty == I1, p.w.emit_int_cast(v, I1, false), v))
+    },
+    .Pair(second, offset) => {
+      first := p.w.emit_load(IrType.Ptr, at, kept.align);
+      beside := offset_from(p, at, offset);
+      Held.Pair(first : first, second : p.w.emit_load(second, beside, kept.align))
+    },
+    .Block => Held.Block(at : at)
+  )
+);
+_store_word :: (fn(p : &mut Printer, v : IrValue, ty : IrType, at : IrValue, align : usize, ensures(r.is_err() || (p.w.type_of_value(v) == ty))) -> (r : Result(unit, Unprinted)))({
+  have := p.w.type_of_value(v);
+  if(have != ty, {
+    return(.Err(unprinted(Why.Form, `a value of type ${p.w.type_text(have)} is stored where ${p.w.type_text(ty)} is held`)));
+  });
+  in_memory := if(ty == I1, p.w.emit_int_cast(v, I8, false), v);
+  p.w.emit_store(in_memory, at, align);
+  .Ok(())
+});
+/// Store `v`, a value of the type `kept` describes, at `at`.
+store :: (fn(p : &mut Printer, v : Held, kept : &Kept, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+  match(
+    kept.hold,
+    .Nothing => .Ok(()),
+    .Word(ty) => match(
+      v,
+      .Word(word) => _store_word(p, word, ty, at, kept.align),
+      .Zero => {
+        zero := p.w.const_zero(ty);
+        _store_word(p, zero, ty, at, kept.align)
+      },
+      // A value built in memory, of a type that is one scalar.
+      .Block(from) => {
+        word := load(p, kept, from);
+        recur(p, word, kept, at)
+      },
+      _ => .Err(unprinted(Why.Form, String.from("a scalar is stored from a value that is none")))
+    ),
+    .Pair(second, offset) => match(
+      v,
+      .Pair(a, b) => {
+        try(_store_word(p, a, IrType.Ptr, at, kept.align));
+        beside := offset_from(p, at, offset);
+        _store_word(p, b, second, beside, kept.align)
+      },
+      .Zero => {
+        null := p.w.const_null();
+        zero := p.w.const_zero(second);
+        recur(p, Held.Pair(first : null, second : zero), kept, at)
+      },
+      .Block(from) => {
+        pair := load(p, kept, from);
+        recur(p, pair, kept, at)
+      },
+      _ => .Err(unprinted(Why.Form, String.from("a fat pointer is stored from a value that is none")))
+    ),
+    .Block => {
+      len := p.size(kept.size);
+      match(
+        v,
+        .Block(from) => {
+          p.w.emit_memcpy(at, kept.align, from, kept.align, len);
+          .Ok(())
+        },
+        .Zero => {
+          zero := p.w.const_zero(I8);
+          p.w.emit_memset(at, kept.align, zero, len);
+          .Ok(())
+        },
+        _ => .Err(unprinted(Why.Form, String.from("an aggregate is stored from a value that is none")))
+      )
+    }
+  )
+);
+// ---------------------------------------------------------------------------
+// Fields
+// ---------------------------------------------------------------------------
+/// The member of `names` that `label` names, as the shape names it. Two
+/// members of one name give none.
+_member_named :: (fn(names : &ArrayList(MemberName), label : &String, ensures(match(at, .Some(i) => (i < names.len()), .None => true))) -> (at : Option(usize)))({
+  (mut(found) : Option(usize)) = .None;
+  for(names.indices(), i => {
+    same := match(&names(i), .Yo(l) => (l == label), .Fixed(n) => (n == label));
+    if(same, {
+      if(found.is_some(), {
+        return(.None);
+      });
+      found = .Some(i);
+    });
+  });
+  found
+});
+/// Whether field `i` of the struct `base` is compile time's alone
+/// (`name :: value`): no value has it.
+is_compile_time_field :: (
+  fn(
+    base : &TypeValue,
+    i : usize,
+    ensures(!r || match(base, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (r : bool)
+)(
+  match(base, Rc(.Struct({ id })) => get_struct_field_comptime_flags(id).is_some_and(flags => flags.get(i).copied().unwrap_or(false)), _ => false)
+);
+/// The byte of a value of the struct, tuple or union `base` its member `label`
+/// starts at, `field` being that member's type. One with no storage (`unit`) is
+/// at byte 0.
+member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
+  shape := type_shape(&as_stored(base));
+  match(
+    &shape,
+    // A newtype is its field.
+    .Same(_) => .Ok(usize(0)),
+    .Overlay(..) => .Ok(usize(0)),
+    .Record(names, _) => match(
+      _member_named(names, label),
+      .Some(at) => .Ok(try(shape_layout_at(p, &shape)).offsets(at)),
+      .None => cond(
+        is_erased_type(field) => .Ok(usize(0)),
+        true => .Err(unprinted(Why.Layout, `the field ${label.*} of ${type_to_string_for_message(base)} has no storage`))
+      )
+    ),
+    .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no fields`))
+  )
+});
+/// The byte the member `label` of a value of `base` starts at, `.None` when it
+/// has no such member.
+member_at :: (fn(p : &Printer, base : &TypeValue, label : &String, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(Option(usize), Unprinted)))({
+  shape := type_shape(&as_stored(base));
+  match(
+    &shape,
+    .Record(names, _) => match(_member_named(names, label), .Some(at) => .Ok(.Some(try(shape_layout_at(p, &shape)).offsets(at))), .None => .Ok(.None)),
+    _ => .Ok(.None)
+  )
+});
+/// `member_offset` of the field `i` of `base`.
+field_offset :: (fn(p : &Printer, base : &TypeValue, i : usize, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))(
+  member_offset(p, base, &match(base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(i).unwrap_or(String.new()), _ => `_${i}`), field)
+);
+/// How many of `fields`, before the one at `end`, have a member in the
+/// payload's record: a `unit` one has none.
+_stored_before :: (fn(fields : &SharedList(TypeValue), end : usize, ensures(n <= end)) -> (n : usize))({
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while((i < end) && (i < fields.len()), i = (i + usize(1)), {
+    if(match(fields.get(i), .Some(ty) => !is_unit_type(&ty), .None => false), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+/// The byte of a value of the enum `base` the payload field `i` of variant `v`
+/// starts at.
+payload_offset :: (fn(p : &Printer, base : &TypeValue, v : usize, i : usize, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
+  shape := type_shape(base);
+  variants := match(base, Rc(.EnumT({ variant_fields })) => variant_fields.clone(), _ => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} is no enum`))));
+  match(
+    &shape,
+    // The payload is the pointer the enum is kept as.
+    .Same(_) => .Ok(usize(0)),
+    .Record(names, members) => {
+      fields := match(variants.get(v), .Some(f) => f, .None => return(.Err(unprinted(Why.Form, `variant ${v} does not exist`))));
+      if(match(fields.get(i), .Some(ty) => is_unit_type(&ty), .None => true), {
+        return(.Ok(usize(0)));
+      });
+      data := match(_member_named(names, &String.from("data")), .Some(at) => at, .None => return(.Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no payload`))));
+      // A variant without a stored field has no member in the overlay.
+      (mut(at) : usize) = usize(0);
+      (mut(k) : usize) = usize(0);
+      while(k < v, k = (k + usize(1)), {
+        if(match(variants.get(k), .Some(f) => (_stored_before(&f, f.len()) > usize(0)), .None => false), {
+          at = (at + usize(1));
+        });
+      });
+      inner := match(
+        &members(data),
+        .Overlay(_, payloads) => shape_layout_at(p, &payloads(at)),
+        _ => .Err(unprinted(Why.Layout, `the payload of ${type_to_string_for_message(base)} is no overlay`))
+      );
+      .Ok(try(shape_layout_at(p, &shape)).offsets(data) + try(inner).offsets(_stored_before(&fields, i)))
+    },
+    .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} holds no payload by value`))
+  )
+});
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+/// Where a place is: its address, for an unsized one (`[T]`, `str`, a `Dyn`)
+/// the length or the vtable the pointer to it carries, and its type.
+Spot :: struct(at : IrValue, more : Option(IrValue), ty : TypeValue);
+/// The address of the C object `object`, asked of C now: `errno` is another
+/// object in another thread. C has none of a macro that is a value, and only a
+/// body that writes one or borrows it asks.
+_address_in_c :: (fn(p : &mut Printer, object : &COutside, requires(p.mixed), ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  name := p.c_function(&String.from("void*"), &ArrayList(String).new(), &`return (void*)&(${object.spelling});`);
+  sig := p.w.signature(&ArrayList(Slot).new(), plain(IrType.Ptr), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  p.w.emit_call(f, &ArrayList(IrValue).new()).unwrap()
+});
+/// A copy of the C object `object`, a value of `ty`, that C writes now.
+_copy_from_c :: (fn(p : &mut Printer, object : &COutside, ty : &TypeValue, requires(p.mixed), ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  l := try(layout_at(p, ty));
+  at := p.w.emit_alloca(l.size, l.align);
+  name := p.c_function(&String.from("void"), &ArrayList(String).from([String.from("void*"),]), &`*(${object.c_type}*)a0 = ${object.spelling};`);
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Void), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  p.w.emit_call(f, &ArrayList(IrValue).from([at,]));
+  .Ok(at)
+});
+/// The slot of local `l`, made at its first use; of a C object, its address.
+slot_of :: (fn(p : &mut Printer, body : &Body, l : LocalId, requires(usize(l) < p.slots.len()), ensures(match(&r, .Ok(slot) => (p.outside.contains_key(&l) || (p.slots(usize(l)) == Option(IrValue).Some(slot.*))), .Err(_) => true))) -> (r : Result(IrValue, Unprinted)))({
+  match(
+    p.slots(usize(l)),
+    .Some(at) => {
+      return(.Ok(at));
+    },
+    .None => ()
+  );
+  match(p.outside.get(&l).cloned(), .Some(object) => return(.Ok(_address_in_c(p, &object))), .None => ());
+  row := body.locals.index(usize(l));
+  kind := row.kind;
+  if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut), {
+    return(.Err(unprinted(Why.Object, `the module's ${match(&row.name, .Some(n) => n.clone(), .None => String.from("binding"))}`)));
+  });
+  if(kind == LocalKind.Captures, {
+    return(.Err(unprinted(Why.Closure, String.from("the capture record"))));
+  });
+  if(kind == LocalKind.Frame, {
+    return(.Err(unprinted(Why.Suspend, String.from("a local in a frame"))));
+  });
+  l_layout := try(layout_at(p, &row.ty));
+  at := p.w.emit_alloca(l_layout.size, l_layout.align);
+  p.slots(usize(l)) = .Some(at);
+  .Ok(at)
+});
+/// The integer local `at` as wide as a pointer.
+_index_value :: (fn(p : &mut Printer, body : &Body, at : LocalId, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  ty := step_base(&body.locals.index(usize(at)).ty);
+  kept := try(kept_of(p, &ty));
+  slot := try(slot_of(p, body, at));
+  signed := match(integer_layout(&ty), .Some(l) => l.signed, .None => return(.Err(unprinted(Why.Form, `an index of type ${type_to_string_for_message(&ty)}`))));
+  match(
+    load(p, &kept, slot),
+    .Word(v) => {
+      word := p.word;
+      .Ok(p.w.emit_int_cast(v, word, signed))
+    },
+    _ => .Err(unprinted(Why.Form, String.from("an index is no scalar")))
+  )
+});
+/// The byte of a counted cell its payload starts at, after the header.
+_cell_payload_offset :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(usize, Unprinted)))({
+  cell := match(cell_handle_view(base), .Some(view) => Rc.clone(view.cell), .None => Rc.clone(base));
+  label := match(&cell, Rc(.Struct({ field_labels })) => field_labels.get_cloned(usize(0)).unwrap_or(String.new()), _ => String.new());
+  shape := declared_shape(&cell);
+  match(
+    &shape,
+    .Record(names, _) => match(
+      _member_named(names, &label),
+      .Some(at) => .Ok(try(shape_layout_at(p, &shape)).offsets(at)),
+      // A payload without bytes has no member.
+      .None => .Ok(usize(0))
+    ),
+    _ => .Err(unprinted(Why.Layout, `the cell of ${type_to_string_for_message(base)} is no record`))
+  )
+});
+/// What the pointer at `at`, a value of `ty`, points to.
+_through :: (fn(p : &mut Printer, ty : &TypeValue, at : IrValue, next : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  kept := try(kept_of(p, ty));
+  match(
+    load(p, &kept, at),
+    .Word(address) => {
+      if(p.w.type_of_value(address) != IrType.Ptr, {
+        return(.Err(unprinted(Why.Form, `${type_to_string_for_message(ty)} is no pointer`)));
+      });
+      .Ok(Spot(at : address, more : .None, ty : Rc.clone(next)))
+    },
+    .Pair(address, more) => .Ok(Spot(at : address, more : .Some(more), ty : Rc.clone(next))),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(ty)} is no pointer`))
+  )
+});
+/// The payload's address in the word `held` of a `Box`, whose lowest bit is set
+/// when an allocator of its own placed the payload.
+_untagged :: (fn(p : &mut Printer, held : IrValue, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  word := p.word;
+  bits := p.w.emit_ptr_to_int(held, word);
+  mask := p.w.const_int(word, i64(-2));
+  kept := p.w.emit_binary(BinaryOp.And, bits, mask);
+  p.w.emit_int_to_ptr(kept)
+});
+/// One step from `spot`.
+_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  next := try(step_type(body, &spot.ty, step).map_err(why => unprinted(Why.Form, why)));
+  base := step_base(&spot.ty);
+  // A field of an unsized struct that is not its tail is a sized place.
+  more := if(type_is_sized(&next), Option(IrValue).None, spot.more);
+  match(
+    step,
+    .Field(i) => {
+      bytes := try(field_offset(p, &base, usize(i), &next));
+      at := offset_from(p, spot.at, bytes);
+      if(lent_capture(&base, usize(i)).is_none(), {
+        return(.Ok(Spot(at : at, more : more, ty : next)));
+      });
+      // The reference to the value there, in a slot to read it from.
+      kept := try(kept_of(p, &next));
+      reference := p.w.emit_alloca(kept.size, kept.align);
+      try(store(p, Held.Word(v : at), &kept, reference));
+      .Ok(Spot(at : reference, more : .None, ty : next))
+    },
+    .Payload(v, i) => {
+      bytes := try(payload_offset(p, &base, usize(v), usize(i)));
+      .Ok(Spot(at : offset_from(p, spot.at, bytes), more : more, ty : next))
+    },
+    .Index(at) => {
+      each := try(layout_at(p, &next)).size;
+      index := try(_index_value(p, body, at));
+      if(each == usize(0), {
+        return(.Ok(Spot(at : spot.at, more : .None, ty : next)));
+      });
+      width := p.size(each);
+      bytes := p.w.emit_binary(BinaryOp.Mul, index, width);
+      .Ok(Spot(at : p.w.emit_index(spot.at, bytes), more : .None, ty : next))
+    },
+    .DerefRef(_) => _through(p, &base, spot.at, &next),
+    .DerefRaw => _through(p, &base, spot.at, &next),
+    .DerefOwn(handle) => match(
+      handle,
+      .Box => {
+        payload := try(_through(p, &base, spot.at, &next));
+        .Ok(Spot(at : _untagged(p, payload.at), more : payload.more, ty : next))
+      },
+      _ => {
+        cell := try(_through(p, &base, spot.at, &next));
+        // The data word of a counted `Dyn` is the payload's address (decision
+        // 49 S2).
+        if(is_dyn_cell_type(&match(cell_handle_view(&base), .Some(view) => step_base(&view.cell), .None => Rc.clone(base))), {
+          return(.Ok(Spot(at : cell.at, more : cell.more, ty : next)));
+        });
+        if(cell.more.is_some(), {
+          return(.Err(unprinted(Why.Dyn, `the payload of a counted ${type_to_string_for_message(&next)}`)));
+        });
+        bytes := try(_cell_payload_offset(p, &base));
+        .Ok(Spot(at : offset_from(p, cell.at, bytes), more : .None, ty : next))
+      }
+    )
+  )
+});
+/// Whether the steps of `row` start with one through a pointer.
+_starts_behind :: (fn(body : &Body, row : &Place, ensures(!yes || (row.step_count > u32(0)))) -> (yes : bool))(
+  (row.step_count > u32(0)) && match(body.steps(usize(row.first_step)), .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(_) => true, _ => false)
+);
+/// The address of `place`, as `spot_of`. `to_read`: it is only read, so a
+/// copy of a C object will do, which is all C has of a macro.
+_spot :: (fn(p : &mut Printer, body : &Body, place : PlaceId, to_read : bool, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  row := body.places(usize(place));
+  start := match(
+    p.outside.get(&row.local).cloned(),
+    (.Some(object) && (to_read || _starts_behind(body, &row))) => try(_copy_from_c(p, &object, &body.locals.index(usize(row.local)).ty)),
+    _ => try(slot_of(p, body, row.local))
+  );
+  mut(spot) := Spot(at : start, more : .None, ty : Rc.clone(body.locals.index(usize(row.local)).ty));
+  (mut(i) : u32) = u32(0);
+  while(i < row.step_count, i = (i + u32(1)), {
+    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i))));
+  });
+  .Ok(spot)
+});
+/// The address of `place`: each index and each pointer of its path is read
+/// now.
+spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, false));
+/// The address of the value `place` holds now, which nothing is written to.
+spot_to_read :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, true));
+// ---------------------------------------------------------------------------
+// The tag of an enum
+// ---------------------------------------------------------------------------
+/// The discriminant of each variant of the enum `base`, in order.
+_discriminants :: (fn(base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(ArrayList(i64), Unprinted)))(
+  match(
+    base,
+    Rc(.EnumT({ variant_names, variant_discriminants })) => {
+      mut(all) := ArrayList(i64).new();
+      for(usize(0) .. variant_names.len(), i => {
+        all.push(variant_discriminants.get(i).unwrap_or(i64(i)));
+      });
+      .Ok(all)
+    },
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} is no enum`))
+  )
+);
+/// The variant without a payload of an enum kept as a nullable pointer.
+_empty_variant :: (fn(base : &TypeValue, ensures(v <= usize(1))) -> (v : usize))(
+  match(
+    base,
+    Rc(.EnumT({ variant_fields })) => if(match(variant_fields.get(usize(0)), .Some(f) => (f.len() == usize(0)), .None => true), usize(0), usize(1)),
+    _ => usize(0)
+  )
+);
+/// The byte the tag of the enum `base` is at and its IR type; `.None` for an
+/// enum that is kept as a nullable pointer and has no tag.
+_tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(Option(Tuple(usize, IrType)), Unprinted)))({
+  shape := type_shape(base);
+  l := try(shape_layout_at(p, &shape));
+  match(
+    &shape,
+    .Same(_) => .Ok(.None),
+    .Scalar(kind) => match(
+      kind.*,
+      .Tag(_) => .Ok(.Some((usize(0), scalar_ir_type(kind.*, &p.target)))),
+      _ => .Err(unprinted(Why.Form, `the variant of the counted ${type_to_string_for_message(base)} is behind its handle`))
+    ),
+    .Record(names, members) => match(
+      _member_named(names, &String.from("tag")),
+      .Some(at) => {
+        tag := try(shape_layout_at(p, &members(at)));
+        .Ok(.Some((l.offsets(at), IrType.Int(u32(tag.size * usize(8))))))
+      },
+      .None => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
+    ),
+    _ => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
+  )
+});
+/// The tag of a variant: the byte it is at, its size and its value.
+TagBytes :: struct(at : usize, size : usize, value : i64);
+derive(TagBytes, Copy, Clone);
+/// The discriminant of variant `v`, which a tag of type `ty` holds.
+_discriminant :: (fn(base : &TypeValue, v : usize, ty : IrType, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(i64, Unprinted)))({
+  all := try(_discriminants(base));
+  d := match(all.get(v).copied(), .Some(d) => d, .None => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no variant ${v}`))));
+  // Microsoft's ABI keeps the tag of every enum an `int`, and C then stores the
+  // low bytes of a wider value.
+  .Ok(match(ty, .Int(bits) => if((bits > u32(0)) && (bits < u32(64)), (d << (u32(64) - bits)) >> (u32(64) - bits), d), _ => d))
+});
+/// The tag variant `v` of the enum `base` has, `.None` for an enum kept as a
+/// nullable pointer.
+tag_bytes :: (fn(p : &Printer, base : &TypeValue, v : usize, ensures(match(&r, .Ok(.Some(tag)) => (tag.size > usize(0)), _ => true))) -> (r : Result(Option(TagBytes), Unprinted)))(
+  match(
+    try(_tag_of(p, base)),
+    .Some(tag) => {
+      size := match(tag.1, .Int(bits) => usize(bits / u32(8)), _ => usize(1));
+      .Ok(.Some(TagBytes(at : tag.0, size : size, value : try(_discriminant(base, v, tag.1)))))
+    },
+    .None => .Ok(.None)
+  )
+);
+/// Make the bytes at `at` a value of variant `v` of the enum `base`, its
+/// payload fields aside. An enum kept as a nullable pointer is null for the
+/// variant without a payload; the other one is its payload.
+store_variant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+  match(
+    try(_tag_of(p, base)),
+    .Some(tag) => {
+      constant := p.w.const_int(tag.1, try(_discriminant(base, v, tag.1)));
+      align := try(shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+      beside := offset_from(p, at, tag.0);
+      p.w.emit_store(constant, beside, align);
+      .Ok(())
+    },
+    .None => {
+      if(v == _empty_variant(base), {
+        kept := try(kept_of(p, base));
+        try(store(p, Held.Zero, &kept, at));
+      });
+      .Ok(())
+    }
+  )
+);
+/// The index, in declaration order, of the variant the enum at `spot` holds: a
+/// `usize`. Where the discriminants are not the indices a switch maps each,
+/// and a tag that is none of them stops the process.
+variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  base := step_base(&spot.ty);
+  word := p.word;
+  tag := match(
+    try(_tag_of(p, &base)),
+    .Some(tag) => tag,
+    .None => {
+      kept := try(kept_of(p, &base));
+      held := match(load(p, &kept, spot.at), .Word(v) => v, _ => return(.Err(unprinted(Why.Form, String.from("a nullable pointer is no word")))));
+      null := p.w.const_null();
+      second := p.w.emit_compare_int(if(_empty_variant(&base) == usize(1), IntCompare.Eq, IntCompare.Ne), held, null);
+      return(.Ok(p.w.emit_int_cast(second, word, false)));
+    }
+  );
+  align := try(shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+  beside := offset_from(p, spot.at, tag.0);
+  held := p.w.emit_load(tag.1, beside, align);
+  mut(all) := try(_discriminants(&base));
+  for(all.indices(), i => {
+    all(i) = try(_discriminant(&base, i, tag.1));
+  });
+  (mut(same) : bool) = true;
+  for(all.indices(), i => {
+    if(all(i) != i64(i), {
+      same = false;
+    });
+    for(usize(0) .. i, k => {
+      if(all(k) == all(i), {
+        return(.Err(unprinted(Why.Layout, `two variants of ${type_to_string_for_message(&base)} have the discriminant ${all(i)}`)));
+      });
+    });
+  });
+  if(same, {
+    return(.Ok(p.w.emit_int_cast(held, word, false)));
+  });
+  slot := p.w.emit_alloca(usize(p.target.pointer_size_bits / u32(8)), usize(p.target.pointer_size_bits / u32(8)));
+  joined := p.w.new_block();
+  none := p.w.new_block();
+  mut(cases) := ArrayList(SwitchCase).new();
+  mut(arms) := ArrayList(IrBlock).new();
+  for(all.indices(), i => {
+    value := p.w.const_int(tag.1, try(_discriminant(&base, i, tag.1)));
+    arm := p.w.new_block();
+    arms.push(arm);
+    cases.push(SwitchCase(value : value, target : arm));
+  });
+  p.w.emit_switch(held, none, &cases);
+  for(arms.indices(), i => {
+    p.w.start_block(arms(i));
+    index := p.size(i);
+    p.w.emit_store(index, slot, usize(p.target.pointer_size_bits / u32(8)));
+    p.w.emit_br(joined);
+  });
+  p.w.start_block(none);
+  p.w.emit_trap();
+  p.w.start_block(joined);
+  .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
+});
+export(KnownObject, StaticObject, StepAt, TaskAt, PlaceInScope, DebugState, Printer);
+export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
+export(own_shape, as_stored, shape_layout_at, value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);

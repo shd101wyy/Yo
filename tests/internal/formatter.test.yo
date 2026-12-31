@@ -753,15 +753,15 @@ test("fmt: `.{ a, b }` and `.{}` take no space after the dot", {
 // lines is laid out one argument per line, and that layout is a fixed point.
 test("fmt: a loop head with clauses that is written on one line stays on one line", {
   src := String.from(
-    "main :: (fn() -> unit)({\n  i := i32(0);\n  while(i < i32(3), invariant(i >= i32(0), i <= i32(3)), decreases(i32(3) - i), {\n    i = (i + i32(1));\n  });\n  for(xs, invariant(out == produced(xs)), x => {\n    out.push(x);\n  });\n});\n"
+    "main :: (fn() -> unit)({\n  i := i32(0);\n  while(i < i32(3), invariant(i >= i32(0)), invariant(i <= i32(3)), decreases(i32(3) - i), {\n    i = (i + i32(1));\n  });\n  for(xs, invariant(out == produced(xs)), x => {\n    out.push(x);\n  });\n});\n"
   );
   assert(_fmt(src.clone()) == src, `a head on one line is kept; got:\n${_fmt(src.clone())}`);
 });
 test("fmt: a loop head with clauses that is broken across lines takes one argument per line", {
   src := String.from(
-    "main :: (fn() -> unit)({\n  i := i32(0);\n  while(i < i32(3),\n    invariant(i >= i32(0), i <= i32(3)),\n    decreases(i32(3) - i), {\n    i = (i + i32(1));\n  });\n  for(xs,\n      invariant(out == produced(xs)), x => {\n    out.push(x);\n  });\n  while(i < i32(9), i = (i + i32(1)), invariant(\n    i >= i32(0)\n  ), {\n    ();\n  });\n});\n"
+    "main :: (fn() -> unit)({\n  i := i32(0);\n  while(i < i32(3),\n    invariant(i >= i32(0)),\n    invariant(i <= i32(3)),\n    decreases(i32(3) - i), {\n    i = (i + i32(1));\n  });\n  for(xs,\n      invariant(out == produced(xs)), x => {\n    out.push(x);\n  });\n  while(i < i32(9), i = (i + i32(1)), invariant(\n    i >= i32(0)\n  ), {\n    ();\n  });\n});\n"
   );
-  want := "main :: (fn() -> unit)({\n  i := i32(0);\n  while(\n    i < i32(3),\n    invariant(i >= i32(0), i <= i32(3)),\n    decreases(i32(3) - i),\n    {\n      i = (i + i32(1));\n    }\n  );\n  for(\n    xs,\n    invariant(out == produced(xs)),\n    x => {\n      out.push(x);\n    }\n  );\n  while(\n    i < i32(9),\n    i = (i + i32(1)),\n    invariant(\n      i >= i32(0)\n    ),\n    {\n      ();\n    }\n  );\n});\n";
+  want := "main :: (fn() -> unit)({\n  i := i32(0);\n  while(\n    i < i32(3),\n    invariant(i >= i32(0)),\n    invariant(i <= i32(3)),\n    decreases(i32(3) - i),\n    {\n      i = (i + i32(1));\n    }\n  );\n  for(\n    xs,\n    invariant(out == produced(xs)),\n    x => {\n      out.push(x);\n    }\n  );\n  while(\n    i < i32(9),\n    i = (i + i32(1)),\n    invariant(\n      i >= i32(0)\n    ),\n    {\n      ();\n    }\n  );\n});\n";
   once := _fmt(src.clone());
   assert(once == want, `got:\n${once}`);
   assert(_fmt(once.clone()) == once, "the broken loop head is a fixed point");

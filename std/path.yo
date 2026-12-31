@@ -17,7 +17,6 @@
 //! and matches Rust, but there is no `canonicalize` beside it that resolves
 //! symlinks. Adding one is additive; changing `normalize` to do it would not
 //! be.
-pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("./string");
 { Display } :: import("./fmt");
 { ArrayList } :: import("./collections/array-list");
@@ -150,7 +149,7 @@ impl(
   }),
   /// Create a path from a C string pointer.
   from_cstr : (fn(cstr : *u8) -> Self)({
-    str_result := String.from_cstr(cstr);
+    str_result := unsafe(String.from_cstr(cstr));
     match(
       str_result,
       .Ok(s) => {
@@ -315,13 +314,6 @@ impl(
     );
   }),
   /// Get the file extension (without the dot), or `.None` if there is none.
-  // The outer match's `.None` arm produces its value instead of returning, so
-  // the match has a value arm and the emitters close the function with a
-  // trailing return of the result temp: an all-arms-return statement match in
-  // a non-void function leaves the switch as the C function's last statement,
-  // which gcc rejects under -Werror=return-type
-  // (issues/fixed/2026-10-18-a-match-in-statement-position-falls-off-the-end-of-a-non-void-function.md).
-  // Keep this spelling until SEED_VERSION carries the emitter fix.
   extension : (fn(self : &Self) -> Option(String))({
     name_opt := self.file_name();
     match(
@@ -419,6 +411,8 @@ impl(
   }),
   /// Check if this path starts with the given base path (segment-wise).
   starts_with : (fn(self : &Self, base : &Self) -> bool)({
+    mine := self._segments.as_slice();
+    theirs := base._segments.as_slice();
     // Absolute vs relative mismatch, or a different root (drive / UNC share)
     cond(
       (self._is_absolute != base._is_absolute) => {
@@ -434,17 +428,17 @@ impl(
     );
     // Base has more segments than self
     cond(
-      (base._segments.len() > self._segments.len()) => {
+      (theirs.len() > mine.len()) => {
         return(false);
       },
       true => ()
     );
     // Check if all base segments match
     mut(i) := usize(0);
-    while(i < base._segments.len(), i = (i + usize(1)), {
+    while(i < theirs.len(), i = (i + usize(1)), {
       // Compared in place: `i` is in range of both lists (checked above).
       cond(
-        (self._segments(i) == base._segments(i)) => (),
+        (mine(i) == theirs(i)) => (),
         true => {
           return(false);
         }
@@ -454,9 +448,11 @@ impl(
   }),
   /// Check if this path ends with the given suffix path (segment-wise).
   ends_with : (fn(self : &Self, suffix : &Self) -> bool)({
+    mine := self._segments.as_slice();
+    theirs := suffix._segments.as_slice();
     // Suffix has more segments than self
     cond(
-      (suffix._segments.len() > self._segments.len()) => {
+      (theirs.len() > mine.len()) => {
         return(false);
       },
       true => ()
@@ -477,7 +473,7 @@ impl(
           true => ()
         );
         cond(
-          (self._segments.len() != suffix._segments.len()) => {
+          (mine.len() != theirs.len()) => {
             return(false);
           },
           true => ()
@@ -486,14 +482,14 @@ impl(
       true => ()
     );
     // Check if suffix segments match the end of self
-    suffix_len := suffix._segments.len();
-    self_len := self._segments.len();
+    suffix_len := theirs.len();
+    self_len := mine.len();
     offset := (self_len - suffix_len);
     mut(i) := usize(0);
     while(i < suffix_len, i = (i + usize(1)), {
       // Compared in place: both indices are in range (checked above).
       cond(
-        (self._segments(offset + i) == suffix._segments(i)) => (),
+        (mine(offset + i) == theirs(i)) => (),
         true => {
           return(false);
         }
@@ -694,18 +690,20 @@ impl(
           true => ()
         );
         // Compare segment lengths
+        mine := self._segments.as_slice();
+        theirs := other._segments.as_slice();
         cond(
-          (self._segments.len() != other._segments.len()) => {
+          (mine.len() != theirs.len()) => {
             return(false);
           },
           true => ()
         );
         // Compare each segment
         mut(i) := usize(0);
-        while(i < self._segments.len(), i = (i + usize(1)), {
+        while(i < mine.len(), i = (i + usize(1)), {
           // Compared in place: the lengths are equal (checked above).
           cond(
-            (self._segments(i) == other._segments(i)) => (),
+            (mine(i) == theirs(i)) => (),
             true => {
               return(false);
             }
@@ -724,12 +722,12 @@ impl(
   Clone(
     clone : (fn(self : &Self) -> Self)({
       mut(segments) := ArrayList(String).with_capacity(self._segments.len());
-      (n : usize) = self._segments.len();
+      parts := self._segments.as_slice();
       (mut(i) : usize) = usize(0);
       // Cloned in place through the `&String` projection, never copied out
       // through `get` first (as `ArrayList.clone`).
-      while(i < n, i = (i + usize(1)), {
-        segments.push(self._segments(i).clone());
+      while(i < parts.len(), i = (i + usize(1)), {
+        segments.push(parts(i).clone());
       });
       Self(_prefix : self._prefix.clone(), _segments : segments, _is_absolute : self._is_absolute)
     })

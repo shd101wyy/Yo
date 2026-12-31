@@ -1,0 +1,24 @@
+// expect: E0912
+// H4 of the review of 2026-12-24 (README.md beside this file): a local is stored whole through `&mut Option(T)`.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : i32));
+Own :: struct(s : String);
+mk :: (fn() -> Own)(Own(s : String.from("own string that is long enough for the heap")));
+H :: (fn(comptime(q) : Origin) -> comptime(Type))(struct(r : &(str, q), s : String));
+f :: (fn(generic(T : Type), t : &mut Option(T)) -> unit)({
+  w := mk();
+  t.* = .Some(w.s.as_str());
+});
+main :: (fn() -> unit)({
+  a := String.from("the first string, long enough for the heap");
+  mut(o) := Option(&str).Some(a.as_str());
+  {
+    b := String.from("the second string, long enough for the heap");
+    f(&mut o);
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

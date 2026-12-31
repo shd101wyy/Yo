@@ -14,7 +14,6 @@
 //!   2. Download `https://github.com/<repo>/releases/download/v<v>/<bundle>.tar.gz`.
 //!   3. Extract; the tarball root is a `<bundle>/` directory — move it to the
 //!      version cache directory.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { Command } :: import("std/process/command");
@@ -23,14 +22,14 @@ pragma(Pragma.AllowUnsafe);
 { Path } :: import("std/path");
 { exists, write_string } :: import("std/fs/file");
 { FetchOptions, fetch_with } :: import("std/http/client");
-{ HttpMethod } :: import("std/http/http");
+{ HttpError, HttpMethod, HttpResponse } :: import("std/http/http");
+{ ProxyConfig } :: import("std/http/proxy");
 { env } :: import("std/env");
 { id : process_id } :: import("std/process");
 { DateTime } :: import("std/time/datetime");
 { Duration } :: import("std/time/duration");
 { tls_available } :: import("std/crypto/tls");
 {
-  create_dir_all,
   read_dir,
   rename
 } :: import("std/fs/dir");
@@ -46,6 +45,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("./target.yo");
 {
   get_global_cache_dir,
+  make_dir,
   get_global_versions_cache_dir,
   get_version_cache_dir,
   get_install_versions_dir,
@@ -153,7 +153,7 @@ _sort_by_semver :: (fn(versions : &ArrayList(String)) -> ArrayList(String))({
       added.ptr(),
       .None => (),
       .Some(p) => {
-        (p.add(min_idx)).* = true;
+        unsafe((p.add(min_idx)).* = true);
       }
     );
     selected = (selected + usize(1));
@@ -378,11 +378,7 @@ list_cached_versions :: (
     // omits the very version the user is running (P3 item 1's installer/cache
     // unification). Install root FIRST so it wins on duplicates.
     //
-    // Each root is scanned by its OWN async function rather than an inner loop.
-    // Nesting a while-with-awaits inside another while-with-awaits made the
-    // v0.2.4 SEED emit `goto after_while_loop_0` with no such label, breaking
-    // stage-1 on every seed-driven job. The seed is a RELEASED binary, so the
-    // only fix available here is to not generate that shape.
+    // Each root is scanned by its own async function.
     inst_root := match(
       get_install_versions_dir(),
       .Some(d) => d,
@@ -424,12 +420,35 @@ clean_version_cache :: (
     .Ok(())
   })
 });
+/// Every HTTP request `yo` makes: `fetch_with` through the proxy the
+/// environment names for `url` (`ProxyConfig.from_env`), if any. A failure
+/// names `url`.
+_fetch :: (fn(url : &String, opts : FetchOptions, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))({
+  owned_url := url.clone();
+  owned_opts := opts.with_proxy(ProxyConfig.from_env());
+  io.async({ owned_url, owned_opts }(e : Io) => match(
+    e.await(fetch_with(owned_url.as_str(), &owned_opts, e)),
+    .Ok(resp) => .Ok(resp),
+    .Err(err) => {
+      why := match(
+        downcast(&err.*, HttpError),
+        .Some(known) => match(
+          known,
+          .IncompleteBody(received, announced) => `the download broke off after ${received} of ${announced} bytes`,
+          _ => err.*.to_string()
+        ),
+        .None => err.*.to_string()
+      );
+      .Err(dyn(Box.new(`${owned_url}: ${why}`)))
+    }
+  ))
+});
 /// Download a URL to `dest_path` via std/http (D6 PR-3). Follows redirects.
 /// Returns the final HTTP status code as a 3-digit String (e.g. "200",
 /// "404") so the caller can map statuses to messages. Like the curl
 /// `-o`/`-w` pair it replaces: the body is written to `dest_path` whatever
 /// the status, and only a transport failure is an `.Err`.
-_download_file :: (
+download_file :: (
   fn(
     url : &String,
     dest_path : &String,
@@ -445,7 +464,7 @@ _download_file :: (
     // Release bundles are tens of MiB; give them ample headroom over the
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
-    resp := try(e.await(fetch_with(owned_url.as_str(), &opts, e)));
+    resp := try(e.await(_fetch(&owned_url, opts, e)));
     try(e.await(write_string(Path.new(owned_dest_path.as_str()), resp.body.as_str(), e)));
     .Ok(`${resp.status}`)
   })
@@ -528,15 +547,15 @@ download_version_to :: (
     // rename(2), which fails with EXDEV across filesystems — tmpfs `/tmp` +
     // disk `$HOME` is the common Linux desktop layout, and it aborted every
     // `yo version install` after a completed download+extraction
-    // (issues/version-install-cross-device-link.md). Same-filesystem staging
+    // (issues/fixed/version-install-cross-device-link.md). Same-filesystem staging
     // makes the rename structural, with no cross-device fallback needed.
-    try(e.await(create_dir_all(Path.new(staging_root.as_str()), e)));
+    try(e.await(make_dir(staging_root.clone(), e)));
     tmp_dir := try(e.await(TempDir.new_in(Path.new(staging_root.as_str()), e)));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
     println(`Downloading Yo v${owned_version} (${bundle_name}) from GitHub Releases...`);
-    code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+    code_str := try(e.await(download_file(&url, &tarball_path, e)));
     (code : i64) = match(code_str.parse(i64).ok(), .None => i64(0), .Some(c) => c);
     // Pre-triple fallback: the short `yo-v<v>-<os>-<arch>[-musl]` name.
     if(code == i64(404), {
@@ -551,7 +570,7 @@ download_version_to :: (
       bundle_name = short_name;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      short_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+      short_code_str := try(e.await(download_file(&url, &tarball_path, e)));
       code = match(short_code_str.parse(i64).ok(), .None => i64(0), .Some(c1) => c1);
     });
     // Linux glibc-era fallback: releases that predate the musl legs only
@@ -564,7 +583,7 @@ download_version_to :: (
       bundle_name = legacy;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      legacy_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+      legacy_code_str := try(e.await(download_file(&url, &tarball_path, e)));
       code = match(legacy_code_str.parse(i64).ok(), .None => i64(0), .Some(c2) => c2);
     });
     if(code == i64(404), {
@@ -837,7 +856,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
     opts = opts.with_header("User-Agent", "yo");
     opts = opts.with_max_redirects(usize(0));
     opts = opts.with_timeout(Duration.from_secs(timeout_secs));
-    resp := try(e.await(fetch_with(probe.as_str(), &opts, e)));
+    resp := try(e.await(_fetch(&probe, opts, e)));
     location := match(resp.get_header("Location"), .Some(l) => l, .None => String.new());
     version := match(
       version_from_release_location(&location),
@@ -855,7 +874,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
 write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError))))({
   text := encode_latest_release(r);
   io.async({ text }(e : Io) => {
-    try(e.await(create_dir_all(Path.new(get_global_cache_dir().as_str()), e)));
+    try(e.await(make_dir(get_global_cache_dir(), e)));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
     try(e.await(write_string(Path.new(tmp_path.as_str()), text.as_str(), e)));
@@ -865,6 +884,7 @@ write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(u
 });
 export(
   compare_semver,
+  download_file,
   cached_binary_path,
   host_bundle_name,
   host_bundle_triple_name,

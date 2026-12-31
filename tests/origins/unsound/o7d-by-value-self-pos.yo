@@ -1,0 +1,18 @@
+// expect: accept
+// Nothing to lend: a by-value `Self`, and a member with no parameter.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ assert } :: import("std/assert");
+H :: struct(r : Option(&i32));
+Keep :: trait(keep : (fn(self : Self) -> Self));
+impl(H, Keep(keep : (fn(self : Self) -> Self)(self)));
+impl(H, Default(default : (fn() -> Self)(H(r : .None))));
+via :: (fn(generic(T : Type), t : T, where(T <: Keep)) -> T)(t.keep());
+main :: (fn() -> unit)({
+  n := i32(3);
+  z := i32(0);
+  h := via(H(r : .Some(&n)));
+  assert(h.r.unwrap_or(&z).* == i32(3), "kept");
+  d := H.default();
+  assert(d.r.is_none(), "default");
+});
+export(main);

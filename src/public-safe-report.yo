@@ -7,14 +7,14 @@
 //! The byte-scanner conventions and the deliberately duplicated file walker
 //! match `unsafe-report.yo`.
 //!
-//! A second section cross-checks the class-1 panic ban (plans/backlog/SAFE_MODE.md
-//! §3 0c, rule D7) against the source: every `Option`/`Result` method whose
-//! body reaches `__yo_panic` is listed with whether the ban knows its name. A
-//! runtime-trapping extraction the ban does not name is `UNGATED` — a safe
-//! file can call it. `tests/internal/memory-safety-paths.test.yo` runs the
-//! scanner over the real prelude, so a new or renamed extraction fails a test
-//! instead of opening a silent hole.
-pragma(Pragma.AllowUnsafe);
+//! A second section cross-checks the trapping extractions (VERDICTS-112): every
+//! `Option`/`Result` method whose body reaches `__yo_panic` is listed with
+//! whether its signature states the case it traps on as a `requires(...)`. A
+//! runtime-trapping extraction with none is `UNGATED`: its caller is not told
+//! what to keep, and no proof or count sees the call.
+//! `tests/internal/memory-safety-paths.test.yo` runs the scanner over the real
+//! prelude, so a new or renamed extraction fails a test instead of opening a
+//! silent hole.
 { String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -25,7 +25,6 @@ fs_walker :: import("std/fs/walker");
 { AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { source_text } :: import("./lexer.yo");
-{ is_class1_panic_method_name } :: import("./evaluator/memory-safety.yo");
 PublicSafeFinding :: struct(
   file : String,
   /// 1-based.
@@ -49,9 +48,9 @@ Class1Extraction :: struct(
   /// `Option` or `Result`.
   receiver : String,
   method : String,
-  /// `gated`: the class-1 ban rejects the call in safe files.
+  /// `requires`: its signature states the trapping case as a `requires(...)`.
   /// `comptime`: a `comptime(self)` method, so the panic is a compile error.
-  /// `UNGATED`: it traps at runtime and the ban does not know its name.
+  /// `UNGATED`: it traps at runtime and states no `requires(...)`.
   status : String
 );
 PublicSafeTotals :: struct(
@@ -156,7 +155,7 @@ _name_is_raw_pointer_api :: (fn(name : &String) -> bool)(
 );
 /// True when the pointer type at `offset` in `text` is a parameter NAMED as a
 /// safe-mode privilege token — `witness` / `written` / `spare`. Such a
-/// parameter is the GATE (a pointer only unsafe-capable code can produce:
+/// parameter is the GATE (a pointer only unsafe code can produce:
 /// `MaybeUninit.assume_init(written)`, `ArrayList.assume_init(n, spare)`,
 /// `std/spec/refine`'s `unchecked(witness)`), not raw-pointer API surface the
 /// caller must be able to use.
@@ -660,6 +659,7 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
   (method : String) = String.new();
   (method_line : usize) = usize(0);
   (method_comptime : bool) = false;
+  (method_requires : bool) = false;
   (recorded : bool) = false;
   (li : usize) = usize(0);
   while(li < lines.len(), {
@@ -695,6 +695,7 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
                 method = name;
                 method_line = (li + usize(1));
                 method_comptime = body.contains("comptime(self)");
+                method_requires = body.contains("requires(");
                 recorded = false;
               },
               .None => ()
@@ -705,7 +706,7 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
           recorded = true;
           status := cond(
             method_comptime => String.from("comptime"),
-            is_class1_panic_method_name(method.clone()) => String.from("gated"),
+            method_requires => String.from("requires"),
             true => String.from("UNGATED")
           );
           out.push(Class1Extraction(file : file.clone(), line : method_line, receiver : receiver.clone(), method : method.clone(), status : status));
@@ -833,7 +834,7 @@ _format_class1_section :: (fn(report : &PublicSafeReport) -> String)({
   });
   out.write_str(`  ungated: ${report.totals.class1_ungated}`.as_str());
   if(report.totals.class1_ungated > usize(0), {
-    out.write_str("\n\nAn UNGATED method traps on the failure case its receiver's type already carries, and a safe file can call it. Add its name to is_class1_panic_method_name (src/evaluator/memory-safety.yo), or make it return the failure instead.");
+    out.write_str("\n\nAn UNGATED method traps on the failure case its receiver's type already carries and states no requires(...): write the case as a requires(...) in its signature, or make it return the failure instead.");
   });
   out.to_string()
 });
@@ -856,7 +857,7 @@ format_public_safe_report :: (fn(report : &PublicSafeReport) -> String)({
     out.write_str(`  ${f.file}:${f.line}:${f.column}: ${f.decl_name} ${f.slot} exposes ${f.pointer_type} — ${f.snippet}\n`.as_str());
   });
   out.write_str("\n");
-  out.write_str("These public signatures expose raw pointer types. Migrate to value types (e.g. Slice(u8), name : &T) where the raw pointer is not part of the API contract. Names ending in _cstr, _ptr, _raw, or from_raw_parts / as_ptr are exempt — they signal raw-pointer use by contract. A parameter named witness / written / spare is exempt too — it is a safe-mode privilege token (a pointer only unsafe-capable code can produce), not API surface.");
+  out.write_str("These public signatures expose raw pointer types. Migrate to value types (e.g. Slice(u8), name : &T) where the raw pointer is not part of the API contract. Names ending in _cstr, _ptr, _raw, or from_raw_parts / as_ptr are exempt — they signal raw-pointer use by contract. A parameter named witness / written / spare is exempt too — it is a safe-mode privilege token (a pointer only unsafe code can produce), not API surface.");
   out.write_str(_format_class1_section(report).as_str());
   out.to_string()
 });

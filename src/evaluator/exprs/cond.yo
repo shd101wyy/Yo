@@ -1,7 +1,6 @@
 //! evaluate_cond — evaluates `cond(...)` expressions.
 //!
 //! Exported symbols: evaluate_cond
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -35,7 +34,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment, env_adopt } :: import("../../env.yo");
 { Variable } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enter_run_time_region, fn_ctx_returns_comptime } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val, is_runtime_only_unknown_val } :: import("../../value.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_bool, t_unit, t_never, t_ptr } :: import("../../types/creators.yo");
@@ -68,6 +67,7 @@ pragma(Pragma.AllowUnsafe);
   drop_cond_condition_moves_in_earlier_arms,
   witness_as_bool_note
 } :: import("../utils.yo");
+{ clause_head_of_check, condition_type_error } :: import("../clause-message.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { AnyError } :: import("std/error");
@@ -129,7 +129,7 @@ evaluate_cond :: (
   statements := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   statement_count := statements.len();
   if(statement_count == usize(0), {
@@ -171,12 +171,12 @@ evaluate_cond :: (
     cond_expr := match(
       Rc.clone(statement),
       Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     case_body_expr := match(
       statement,
       Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     parsed_stmts.push(
       ParsedStmt(
@@ -195,6 +195,7 @@ evaluate_cond :: (
   // when the earlier ones are false (`drop_cond_condition_moves_in_earlier_arms`).
   cond_moves := ArrayList(ArrayList(CondConditionMove)).new();
   (done_eval : bool) = false;
+  (asks_the_program : bool) = false;
   (ec_i : usize) = usize(0);
   while((ec_i < parsed_stmts.len()) && !done_eval, {
     pstmt := match(
@@ -255,6 +256,7 @@ evaluate_cond :: (
     // case-selection logic fall through naturally.
     is_unit_fallback := match(&cond_info.ty(), Rc(.Unit) => true, _ => false);
     if(!is_bool_type(&cond_info.ty()) && !is_unit_fallback, {
+      match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&evaluated_cond_expr, &head, &cond_info.ty()))), .None => ());
       return(
         .Err(
           dyn(
@@ -269,6 +271,12 @@ evaluate_cond :: (
       );
     });
     cond_val := cond_info.value();
+    // From the first condition that only the program can answer on, what
+    // follows runs or not: the conditions after it, and every arm.
+    if(!asks_the_program && match(&cond_val, .Some(cv) => is_runtime_only_unknown_val(cv), .None => true), {
+      asks_the_program = true;
+      enter_run_time_region(ctx, &ast_expr_token(&evaluated_cond_expr));
+    });
     updated_case_env := expr_info_adopt_env(&cond_info);
     // Last condition must be compile-time known `true`.
     is_last := (ec_i == (parsed_stmts.len() - usize(1)));
@@ -587,9 +595,8 @@ evaluate_cond :: (
                     // type is lowered to `*(T)` (function-type.yo
                     // `bodyExpectedType`). Cond arms that produce raw `T` (e.g.
                     // a field projection `p.x` of a ref-bound parameter) are
-                    // flowable — codegen emits address-taking on the way out.
-                    // Accept the raw `T` form here; the flowability rule on the
-                    // return expression owns soundness.
+                    // accepted: codegen emits address-taking on the way out, and
+                    // the origin rule on the result owns soundness.
                     is_ptr_relaxed_match := cond(
                       (is_pointer_type(&et.ty) && !is_pointer_type(&body_einfo.ty())) => match(
                         &et.ty,
@@ -638,7 +645,7 @@ evaluate_cond :: (
                       // arm's static type never wins the join.
                       if(are_types_compatible(&body_einfo.ty(), &vt.ty), {
                         vt_joined := join_static_bit(&vt.ty, &body_einfo.ty(), u32(0));
-                        if(!__yo_ptr_eq(&vt_joined, &vt.ty), {
+                        if(!unsafe(__yo_ptr_eq(&vt_joined, &vt.ty)), {
                           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : vt_joined, env : Rc.clone(vt.env)));
                         });
                       });
@@ -987,13 +994,6 @@ evaluate_cond :: (
           // Should never be reached.
           true => ()
         );
-        // The arm's tail value instead of `return(expr)`: an all-arms-return
-        // match statement in a non-void function leaves the emitted switch as
-        // the C function's last statement, which gcc rejects under
-        // -Werror=return-type — a value arm makes the match carry a result
-        // temp and the function's own tail `expr` return closes it
-        // (issues/fixed/2026-10-18-a-match-in-statement-position-falls-off-the-end-of-a-non-void-function.md).
-        // Keep this spelling until SEED_VERSION carries the emitter fix.
         Rc.clone(expr.*)
       });
     }

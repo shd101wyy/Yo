@@ -56,7 +56,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
   `.clone()`、`&T`/`&mut T` 引用及其来源。
 - [SHARED_OWNERSHIP](./SHARED_OWNERSHIP.md)：`Rc`、`Box`、`RefCell`、`Weak`、`Copy`、
   只能移动的值与 `Drop`。
-- [MEMORY_SAFETY](./MEMORY_SAFETY.md)：safe/unsafe 契约、`pragma(Pragma.AllowUnsafe)`
+- [MEMORY_SAFETY](./MEMORY_SAFETY.md)：safe/unsafe 契约、`unsafe(...)`
   与 `yo unsafe-report`。
 - [ARC](./ARC.md)：`Arc(T)`，原子计数的共享所有权。
 - [WEAK](./WEAK.md)：`Weak(T)` 与 `ArcWeak(T)`，打破循环的非拥有句柄。
@@ -75,7 +75,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [BUILD_SYSTEM](./BUILD_SYSTEM.md)：`build.yo`、构建步骤、交叉编译、`yo.toml` 依赖与工作区。
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md)：诊断代码、输出格式、`yo explain` 与 `yo fix`。
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md)：`requires`/`ensures` 契约，
-  在运行时检查；本版本中没有命令证明它们。
+  在运行时检查；`--report` 显示哪些已被证明。
 - [LSP](./LSP.md)：`yo lsp` 与编辑器配置。
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md)：`.yo-version` 与 `yo version`。
 

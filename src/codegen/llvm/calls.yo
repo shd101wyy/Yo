@@ -1,0 +1,818 @@
+//! Calls: how a value crosses one under the C ABI, on the caller's side and on
+//! the callee's, and the `call` and the `drop` of a body
+//! (plans/backlog/LLVM_BACKEND.md §3.4, §3.5).
+//!
+//! What a function passes is its C prototype as data (`c_prototype` of
+//! `abi.yo`, over `src/codegen/shared/prototype.yo`, which the C printer reads
+//! too), and how each value crosses is `lower_signature`. So a function of this
+//! module and one of a C chunk call each other.
+//!
+//! **A value that crosses in parts** is stored first and read again part by
+//! part, unless it is a fat pointer whose two words are the parts. LLVM removes
+//! the copy at `-O1`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ Body, PlaceId, Callee, FnRef, DynMember, CastKind, Operand, OperandList } :: import("../../yir/body.yo");
+{ t_ptr, t_unit, t_with_func_result } :: import("../../types/creators.yo");
+{ sig_result, sig_is_variadic, has_drop_glue, step_base } :: import("../../yir/place-type.yo");
+{ is_function_type, is_dyn_type } :: import("../../types/guards.yo");
+{ dyn_type_lists_clone, closure_fn_trait_of } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName, is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
+{ CNames, CSymbol } :: import("../yir/names.yo");
+{ pointee_of } :: import("../yir/constants.yo");
+{ starts_or_waits } :: import("../yir/starts.yo");
+{ stays_in_c } :: import("./probe.yo");
+{ _held_by } :: import("../yir/casts.yo");
+{ Carries, CParam } :: import("../shared/prototype.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ IrType, I32, IrFn, IrSig, IrValue, Slot, FnAttr, CallTarget } :: import("./writer.yo");
+{ Part, Passing, plain } :: import("./abi-parts.yo");
+{ FnAbi, Prototype, c_prototype, prototype_of, lower_signature } :: import("./abi.yo");
+{ Printer, Hold, Kept, Held, kept_of, load, store, offset_from, slot_of, spot_of, value_base } :: import("./places.yo");
+{ operand_value, operand_word, type_of_operand, report_site, panicked } :: import("./ops.yo");
+{ Bridge, outlined_call, future_of, c_call, variadic_call, runtime_call, dyn_call, dyn_clone, spelled_cast, vtable_type_id, panic_parts } :: import("./boundary.yo");
+// ---------------------------------------------------------------------------
+// The convention of a function
+// ---------------------------------------------------------------------------
+/// How a function is called: its lowered signature, and per C parameter what
+/// it carries and the type of the value that crosses.
+Convention :: struct(abi : FnAbi, carries : ArrayList(CParam), types : ArrayList(TypeValue), result : TypeValue);
+derive(Convention, Clone);
+/// The convention of a function of type `sig`; `takes_captures` when it is a
+/// closure's.
+convention :: (fn(p : &mut Printer, sig : &TypeValue, takes_captures : bool, ensures(match(&r, .Ok(c) => ((c.abi.params.len() == c.types.len()) && (c.carries.len() == c.types.len())), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
+  proto := match(c_prototype(sig, takes_captures, &p.target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a callee whose type is no function")))));
+  convention_of(p, &proto)
+});
+/// The convention of the C function `proto` declares.
+convention_of :: (fn(p : &mut Printer, proto : &Prototype, ensures(match(&r, .Ok(c) => ((c.abi.params.len() == c.types.len()) && (c.carries.len() == c.types.len())), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
+  target := p.target.clone();
+  abi := try(lower_signature(&mut p.w, &proto.params, &proto.returned, false, &target).map_err(why => unprinted(Why.Abi, why)));
+  .Ok(Convention(abi : abi, carries : proto.carries.clone(), types : proto.types.clone(), result : Rc.clone(proto.result)))
+});
+/// The function `name` of the program with the signature `sig`. One name with
+/// two signatures is C's to sort out.
+known_fn :: (fn(p : &mut Printer, name : &String, sig : IrSig, ensures(match(&r, .Ok(f) => (p.w.fns(usize(f.id)).sig == sig), .Err(why) => (why.why == Why.Abi)))) -> (r : Result(IrFn, Unprinted)))(
+  match(
+    p.w.signature_of(name.as_str()),
+    (.Some(known) && (known != sig)) => .Err(unprinted(Why.Abi, `${name} is declared with another signature in this module`)),
+    _ => .Ok(p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new()))
+  )
+);
+/// The type of the function `symbol` as its prototype returns it: the future
+/// that its body says, where it returns one.
+emitted_sig :: (fn(symbol : &CSymbol, ensures(is_function_type(&sig) == is_function_type(&symbol.sig))) -> (sig : TypeValue))(
+  match(&symbol.future, .Some(future) => t_with_func_result(&symbol.sig, future), .None => Rc.clone(symbol.sig))
+);
+/// Whether the C type `symbol` returns is the one of its own result slot. A
+/// function whose result C spells another way is not this printer's.
+_returns_its_type :: (fn(n : &mut Dyn(CNames), symbol : &CSymbol, ensures(!same || sig_result(&symbol.sig).is_some())) -> (same : bool))(
+  match(
+    sig_result(&emitted_sig(symbol)),
+    .Some(slot) => cond(
+      t_slot_is_borrow(&slot) => (symbol.result != "void"),
+      true => (n.type_c_name(&t_slot_pointee(&slot)) == symbol.result)
+    ),
+    .None => false
+  )
+);
+/// Whether a function of type `sig` returns what `io.async` makes, before
+/// anything starts it. Its bytes are the frame's to say.
+_returns_a_future :: (fn(sig : &TypeValue, ensures(!r || sig_result(sig).is_some())) -> (r : bool))(
+  match(sig_result(sig), .Some(slot) => some_t_requires_future(&t_slot_pointee(&slot)), .None => false)
+);
+/// Declare the function `symbol` with the convention `way`.
+declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), symbol : &CSymbol, way : &Convention, ensures(p.w.current == old(p.w.current))) -> Result(IrFn, Unprinted))({
+  if(!_returns_its_type(n, symbol), {
+    return(.Err(if(_returns_a_future(&symbol.sig), unprinted(Why.Suspend, String.from("a function that returns an async literal")), unprinted(Why.Abi, `${symbol.name} returns ${symbol.result}`))));
+  });
+  known_fn(p, &symbol.name, way.abi.sig)
+});
+// ---------------------------------------------------------------------------
+// A value that crosses
+// ---------------------------------------------------------------------------
+/// The alignment of the byte `at` of an area aligned to `align`.
+_align_at :: (fn(align : usize, at : usize, requires(align > usize(0)), ensures((r > usize(0)) && (r <= align))) -> (r : usize))({
+  (mut(a) : usize) = align;
+  while((at % a) != usize(0), {
+    a = (a / usize(2));
+  });
+  a
+});
+/// A new area with room for a value `kept` describes and for `room` bytes,
+/// aligned to `align` at least.
+_area :: (fn(p : &mut Printer, kept : &Kept, room : usize, align : usize, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))(
+  p.w.emit_alloca(kept.size.max(room).max(usize(1)), kept.align.max(align))
+);
+/// The address of the bytes of `v`, with `room` bytes from there on: where the
+/// value is, when that will do, else a new area.
+_stored :: (fn(p : &mut Printer, v : Held, kept : &Kept, room : usize, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  match(
+    v,
+    .Block(at) => if(room <= kept.size, {
+      return(.Ok(at));
+    }),
+    _ => ()
+  );
+  at := _area(p, kept, room, kept.align);
+  try(store(p, v, kept, at));
+  .Ok(at)
+});
+/// Whether `parts` are the two words of a fat pointer whose second is a
+/// `second` at byte `at`.
+_is_pair :: (fn(parts : &ArrayList(Part), second : IrType, at : usize, ensures(!yes || (parts.len() == usize(2)))) -> (yes : bool))(
+  (parts.len() == usize(2)) && (parts(usize(0)).slot.ty == IrType.Ptr) && (parts(usize(1)).slot.ty == second) && (parts(usize(1)).at == at)
+);
+/// Add to `args` what the value `v` is as IR arguments under `way`.
+pass :: (fn(p : &mut Printer, v : Held, kept : &Kept, way : &Passing, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+  match(
+    way,
+    .Nothing => (),
+    .Whole(slot) => match(
+      v,
+      .Word(word) => args.push(word),
+      // One dead byte stands for a value without bytes.
+      (.Nothing | .Zero) => args.push(p.w.const_zero(slot.ty)),
+      _ => {
+        // An aggregate that crosses as its only scalar.
+        from := try(_stored(p, v, kept, usize(0)));
+        match(
+          load(p, &Kept(hold : Hold.Word(ty : slot.ty), size : kept.size, align : kept.align), from),
+          .Word(word) => args.push(word),
+          _ => return(.Err(unprinted(Why.Form, String.from("a scalar that is no word"))))
+        );
+      }
+    ),
+    .Parts(parts, room) => {
+      match(
+        (v, kept.hold),
+        (.Pair(first, second), .Pair(ty, at)) => if(_is_pair(parts, ty, at), {
+          args.push(first);
+          args.push(second);
+          return(.Ok(()));
+        }),
+        _ => ()
+      );
+      from := try(_stored(p, v, kept, room.*));
+      for(parts, part => {
+        beside := offset_from(p, from, part.at);
+        args.push(p.w.emit_load(part.slot.ty, beside, _align_at(kept.align, part.at)));
+      });
+    },
+    .Memory(slot) => {
+      // `byval` copies the bytes, and any other callee owns the copy it gets.
+      (align : usize) = match(slot.abi, .ByVal(_, a) => a, _ => kept.align);
+      in_place := match((v, slot.abi), (.Block(at), .ByVal(..)) => if(align <= kept.align, Option(IrValue).Some(at), Option(IrValue).None), _ => .None);
+      match(
+        in_place,
+        .Some(at) => args.push(at),
+        .None => {
+          at := _area(p, kept, usize(0), align);
+          try(store(p, v, kept, at));
+          args.push(at);
+        }
+      );
+    }
+  );
+  .Ok(())
+});
+/// The value that came as `got` under `way`: `got` in order are the IR
+/// parameters, or the parts of a result.
+unpack :: (fn(p : &mut Printer, kept : &Kept, way : &Passing, got : &ArrayList(IrValue), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  short := unprinted(Why.Form, String.from("a value came without its parts"));
+  first := match(
+    got.get(usize(0)).copied(),
+    .Some(v) => v,
+    .None => return(
+      cond(
+        (kept.hold == Hold.Nothing) => .Ok(Held.Nothing),
+        // Microsoft's C gives a struct of a zero-length array four bytes, which
+        // arm64 does not pass. Nothing reads them.
+        match(way, .Nothing => true, _ => false) => {
+          at := _area(p, kept, usize(0), kept.align);
+          .Ok(load(p, kept, at))
+        },
+        true => .Err(short)
+      )
+    )
+  );
+  match(
+    way,
+    .Nothing => .Ok(Held.Nothing),
+    .Whole(slot) => cond(
+      (kept.hold == Hold.Nothing) => .Ok(Held.Nothing),
+      (kept.hold == Hold.Word(ty : slot.ty)) => .Ok(Held.Word(v : first)),
+      true => {
+        at := _area(p, kept, usize(0), kept.align);
+        try(store(p, Held.Word(v : first), &Kept(hold : Hold.Word(ty : slot.ty), size : kept.size, align : kept.align), at));
+        .Ok(load(p, kept, at))
+      }
+    ),
+    .Parts(parts, room) => {
+      if(parts.len() != got.len(), {
+        return(.Err(short));
+      });
+      match(
+        kept.hold,
+        .Pair(ty, at) => if(_is_pair(parts, ty, at), {
+          return(.Ok(Held.Pair(first : first, second : got(usize(1)))));
+        }),
+        _ => ()
+      );
+      at := _area(p, kept, room.*, kept.align);
+      for(parts.indices(), i => {
+        beside := offset_from(p, at, parts(i).at);
+        p.w.emit_store(got(i), beside, _align_at(kept.align, parts(i).at));
+      });
+      .Ok(load(p, kept, at))
+    },
+    .Memory(_) => .Ok(load(p, kept, first))
+  )
+});
+/// How many IR parameters `way` takes.
+width :: (fn(way : &Passing, ensures(match(way, .Parts(parts, _) => (count == parts.len()), _ => (count <= usize(1))))) -> (count : usize))(
+  match(way, .Nothing => usize(0), .Whole(_) => usize(1), .Parts(parts, _) => parts.len(), .Memory(_) => usize(1))
+);
+// ---------------------------------------------------------------------------
+// Functions as values
+// ---------------------------------------------------------------------------
+/// The address of the C function that the text `name` is, asked of C; `.None`
+/// in a module that has no C unit.
+_address_in_c :: (fn(p : &mut Printer, name : &String, ensures(at.is_none() || p.mixed)) -> (at : Option(IrValue)))({
+  if(!p.mixed, {
+    return(.None);
+  });
+  asked := p.c_function(&String.from("void*"), &ArrayList(String).new(), &`return (void*)${name};`);
+  sig := p.w.signature(&ArrayList(Slot).new(), plain(IrType.Ptr), false);
+  f := p.w.declare_fn(asked.as_str(), sig, &ArrayList(FnAttr).new());
+  p.w.emit_call(f, &ArrayList(IrValue).new())
+});
+/// The address of the function `f` names, `.None` when it has none to take (a
+/// closure). Where C reaches it through a function that is no symbol (a thunk,
+/// a header's name), C says what the address is.
+_address_of :: (fn(p : &mut Printer, n : &mut Dyn(CNames), f : &FnRef, ensures(match(&r, .Ok(.Some(at)) => (p.w.type_of_value(at.*) == IrType.Ptr), _ => true))) -> (r : Result(Option(IrValue), Unprinted)))({
+  instance := match(
+    &f.linkage,
+    .Yo => match(&f.instance, .Some(id) => id.*.clone(), .None => return(.Ok(.None))),
+    // Where the header's types are not the declared ones, the value is a
+    // function that converts.
+    .CSymbol(name) => return(.Ok(_address_in_c(p, &n.c_function_value(&f.sig, name)))),
+    .CHeader(name, _) => return(.Ok(_address_in_c(p, &n.c_function_value(&f.sig, name)))),
+    .Runtime(name) => return(.Ok(_address_in_c(p, name)))
+  );
+  symbol := match(n.fn_symbol(&instance), .Some(found) => found, .None => return(.Ok(.None)));
+  if(symbol.takes_captures, {
+    return(.Ok(.None));
+  });
+  value := match(n.fn_value(&instance), .Some(found) => found, .None => return(.Ok(.None)));
+  if(value != symbol.name, {
+    return(.Ok(_address_in_c(p, &value)));
+  });
+  way := try(convention(p, &emitted_sig(&symbol), false));
+  known := try(declare(p, n, &symbol, &way));
+  .Ok(.Some(p.w.fn_address(known)))
+});
+/// Whether clang knows the C function `name` by its name to return twice. Of one
+/// that the program declares itself (`extern("c")`), clang knows nothing else.
+_known_to_return_twice :: (fn(name : &String, ensures(!known || !name.is_empty())) -> (known : bool))(
+  match(
+    name.as_str(),
+    ("setjmp" | "_setjmp" | "__setjmp" | "sigsetjmp" | "__sigsetjmp" | "_setjmpex" | "savectx" | "vfork" | "getcontext") => true,
+    _ => false
+  )
+);
+/// The C function that `body` names and that IR may not call, with the reason.
+/// IR calls a function through one of the C unit, which has returned by the
+/// second time, or without the mark that such a call needs.
+_left_to_c :: (fn(body : &Body, ensures(match(&found, .Some(text) => !text.is_empty(), .None => true))) -> (found : Option(String)))({
+  for(&body.fns, f => {
+    match(
+      &f.linkage,
+      (.CSymbol(name) | .CHeader(name, _)) => match(
+        if(_known_to_return_twice(name), Option(String).Some(String.from("which may return twice")), stays_in_c(name)),
+        .Some(why) => return(.Some(`${name.*}, ${why}`)),
+        .None => ()
+      ),
+      _ => ()
+    );
+  });
+  .None
+});
+/// Make the address of every function `body` takes one of, at the start of the
+/// function being written. One without an address is met again where it is used.
+/// A body that names a function which may return twice is C's.
+name_functions :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || (p.addresses.len() == body.fns.len()))) -> (r : Result(unit, Unprinted)))({
+  match(_left_to_c(body), .Some(text) => return(.Err(unprinted(Why.Extern, text))), .None => ());
+  mut(taken) := ArrayList(bool).new();
+  for(body.fns.indices(), _i => taken.push(false));
+  note := (fn(o : Operand, list : &mut ArrayList(bool)) -> unit)(
+    match(
+      o,
+      .Func(f) => {
+        list(usize(f)) = true;
+      },
+      _ => ()
+    )
+  );
+  for(&body.operands, o => note(o.*, &mut taken));
+  // The entries of a table of functions, which is a static.
+  for(
+    &body.data,
+    row => match(
+      &row.kind,
+      .Func(f) => {
+        taken(usize(f.*)) = true;
+      },
+      _ => ()
+    )
+  );
+  for(&body.stmts, s => match(s, .Assign(_, .Use(o)) => note(o.*, &mut taken), .Assign(_, .Cast(_, o, _)) => note(o.*, &mut taken), _ => ()));
+  for(body.fns.indices(), i => {
+    at := if(taken(i), try(_address_of(p, n, body.fns.index(i))), Option(IrValue).None);
+    p.addresses.push(at);
+  });
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The callee's side
+// ---------------------------------------------------------------------------
+/// Give the locals of `body`'s parameters their values, at the start of the
+/// function. What arrived in memory stays there: the copy is the callee's. A
+/// result that goes to memory is written where it goes from the start.
+take_params :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  (mut(next) : u32) = u32(0);
+  match(
+    &way.abi.result,
+    .Memory(_) => {
+      p.slots(usize(body.signature.result)) = .Some(p.w.param(u32(0)));
+      next = u32(1);
+    },
+    _ => ()
+  );
+  // The capture record is lent by its address, and is the local that stands
+  // for it.
+  added := if(match(way.carries.get(usize(0)), .Some(c) => (c.carries == Carries.Captures), .None => false), usize(1), usize(0));
+  if(added == usize(1), {
+    match(
+      body.signature.captures,
+      .Some(l) => {
+        p.slots(usize(l)) = .Some(p.w.param(next));
+      },
+      .None => ()
+    );
+    next = (next + u32(1));
+  });
+  for(added .. way.types.len(), i => {
+    l := body.signature.params(i - added);
+    mut(got) := ArrayList(IrValue).new();
+    for(usize(0) .. width(&way.abi.params(i)), _k => {
+      got.push(p.w.param(next));
+      next = (next + u32(1));
+    });
+    kept := try(kept_of(p, &way.types(i)));
+    in_memory := match(&way.abi.params(i), .Memory(_) => true, _ => false);
+    // What the parameter holds and what its local is may differ
+    // (`CParam.by_ref`).
+    is_ref := t_slot_is_borrow(&step_base(&body.locals.index(usize(l)).ty));
+    by_ref := way.carries(i).by_ref;
+    if(way.carries(i).carries == Carries.Captures, {
+      return(.Err(unprinted(Why.Form, String.from("a second capture record"))));
+    });
+    match(
+      (is_ref, by_ref),
+      (false, true) => return(.Err(unprinted(Why.Abi, `parameter ${i} is a reference and its local none`))),
+      (true, false) => {
+        // The local is a reference to the copy.
+        at := if(in_memory, got(usize(0)), {
+          v := try(unpack(p, &kept, &way.abi.params(i), &got));
+          area := _area(p, &kept, usize(0), kept.align);
+          try(store(p, v, &kept, area));
+          area
+        });
+        slot := try(slot_of(p, body, l));
+        own := try(kept_of(p, &body.locals.index(usize(l)).ty));
+        try(store(p, Held.Word(v : at), &own, slot));
+      },
+      _ => {
+        own := try(kept_of(p, &body.locals.index(usize(l)).ty));
+        if((own.size != kept.size) || (own.hold != kept.hold), {
+          return(.Err(unprinted(Why.Abi, `parameter ${i} is another type in the body`)));
+        });
+        if(in_memory, {
+          p.slots(usize(l)) = .Some(got(usize(0)));
+        }, {
+          v := try(unpack(p, &kept, &way.abi.params(i), &got));
+          slot := try(slot_of(p, body, l));
+          try(store(p, v, &kept, slot));
+        });
+      }
+    );
+  });
+  .Ok(())
+});
+/// Return the value of the result local.
+give_result :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(match(&r, .Ok(_) => !p.w.is_open(), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
+  slot := try(slot_of(p, body, body.signature.result));
+  give(p, way, slot)
+});
+/// The function of the C unit that makes the cell of the future that `body` has
+/// as its result, `.None` when the function `symbol` returns the result as it
+/// is. The prototype of a closure may say no more than a handle of
+/// `Impl(Future(T))`.
+cell_of_result :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, way : &Convention, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Abi)))) -> (r : Result(Option(String), Unprinted)))({
+  ty := value_base(&body.locals.index(usize(body.signature.result)).ty);
+  held := n.type_c_name(&ty);
+  if((held == symbol.result) || held.ends_with("*") || !symbol.result.ends_with("*") || !some_t_requires_future(&ty), {
+    return(.Ok(.None));
+  });
+  future := match(n.future_value(&ty), .Some(found) => found, .None => return(.Ok(.None)));
+  if(!match(&way.abi.result, .Whole(s) => (s.ty == IrType.Ptr), _ => false) || !p.mixed, {
+    return(.Err(unprinted(Why.Abi, `the prototype returns ${symbol.result} and the body ${held}`)));
+  });
+  .Ok(.Some(p.c_function(&String.from("void*"), &ArrayList(String).from([String.from("void*"),]), &`return (void*)${future.constructor}(*(${held}*)a0);`)))
+});
+/// Return the cell of the result, which the C function `made_by` makes.
+give_cell :: (fn(p : &mut Printer, body : &Body, made_by : &String, ensures(match(&r, .Ok(_) => !p.w.is_open(), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
+  slot := try(slot_of(p, body, body.signature.result));
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Ptr), false);
+  f := p.w.declare_fn(made_by.as_str(), sig, &ArrayList(FnAttr).new());
+  match(
+    p.w.emit_call(f, &ArrayList(IrValue).from([slot,])),
+    .Some(cell) => {
+      p.w.emit_ret(cell);
+      .Ok(())
+    },
+    .None => .Err(unprinted(Why.Form, String.from("a future's cell without an address")))
+  )
+});
+/// Return the value at `slot`. One that goes to memory is there already.
+give :: (fn(p : &mut Printer, way : &Convention, slot : IrValue, ensures(match(&r, .Ok(_) => !p.w.is_open(), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
+  kept := try(kept_of(p, &way.result));
+  match(
+    &way.abi.result,
+    (.Nothing | .Memory(_)) => p.w.emit_ret_void(),
+    .Whole(s) => match(
+      load(p, &Kept(hold : Hold.Word(ty : s.ty), size : kept.size, align : kept.align), slot),
+      .Word(v) => p.w.emit_ret(v),
+      _ => return(.Err(unprinted(Why.Form, String.from("a scalar that is no word"))))
+    ),
+    .Parts(parts, room) => {
+      // Two parts are returned as the struct of both, whose second lies at 8
+      // as the value's does: the bytes are read as that struct. It has 16.
+      wanted := cond((parts.len() == usize(2)) => usize(16), true => room.*);
+      from := try(_stored(p, Held.Block(at : slot), &Kept(hold : Hold.Block, size : kept.size, align : kept.align), wanted));
+      ty := p.w.sigs(usize(way.abi.sig.id)).result.ty;
+      v := p.w.emit_load(ty, from, kept.align);
+      p.w.emit_ret(v);
+    }
+  );
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The caller's side
+// ---------------------------------------------------------------------------
+/// The operands of `list`, in order.
+_listed :: (fn(body : &Body, list : OperandList, ensures(operands.len() == usize(list.count))) -> (operands : ArrayList(Operand)))({
+  mut(operands) := ArrayList(Operand).new();
+  for(usize(0) .. usize(list.count), i => operands.push(body.operands(usize(list.first) + i)));
+  operands
+});
+/// Call `target` under `way` with the operands `args`, after the address
+/// `record` of a closure's captures: the value it returns.
+_call :: (fn(p : &mut Printer, body : &Body, target : CallTarget, way : &Convention, record : Option(IrValue), args : &ArrayList(Operand), requires((args.len() + if(record.is_some(), usize(1), usize(0))) == way.types.len()), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  result := try(kept_of(p, &way.result));
+  mut(ir) := ArrayList(IrValue).new();
+  (mut(into) : Option(IrValue)) = .None;
+  match(
+    &way.abi.result,
+    .Memory(_) => {
+      at := _area(p, &result, usize(0), result.align);
+      into = .Some(at);
+      ir.push(at);
+    },
+    _ => ()
+  );
+  match(record, .Some(at) => ir.push(at), .None => ());
+  added := (way.types.len() - args.len());
+  for(added .. way.types.len(), i => {
+    v := try(operand_value(p, body, args(i - added)));
+    kept := try(kept_of(p, &way.types(i)));
+    is_ref := t_slot_is_borrow(&step_base(&try(type_of_operand(body, args(i - added)))));
+    passed := match(
+      (is_ref, way.carries(i).by_ref, v),
+      (false, true, _) => return(.Err(unprinted(Why.Abi, `argument ${i} is a value and the parameter a reference`))),
+      (true, false, .Word(at)) => load(p, &kept, at),
+      (true, false, _) => return(.Err(unprinted(Why.Abi, `argument ${i} is lent and is no address`))),
+      _ => v
+    );
+    try(pass(p, passed, &kept, &way.abi.params(i), &mut ir));
+  });
+  returned := match(target, .Direct(f) => p.w.emit_call(f, &ir), .Indirect(at) => p.w.emit_call_indirect(at, way.abi.sig, &ir));
+  mut(got) := ArrayList(IrValue).new();
+  two := match(&way.abi.result, .Parts(parts, _) => (parts.len() == usize(2)), _ => false);
+  match(
+    (into, returned),
+    (.Some(at), _) => got.push(at),
+    (.None, .Some(v)) => if(two, {
+      got.push(p.w.emit_extract(v, u32(0)));
+      got.push(p.w.emit_extract(v, u32(1)));
+    }, got.push(v)),
+    _ => ()
+  );
+  unpack(p, &result, &way.abi.result, &got)
+});
+/// A call under the convention `way` of a callee with the operands `args`,
+/// whose definition or prototype is `symbol`.
+_checked :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, way : &Convention, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  if(way.types.len() != usize(args.count), {
+    return(.Err(unprinted(Why.Abi, `${symbol.name} takes ${way.types.len()} parameters and the call has ${args.count}`)));
+  });
+  f := try(declare(p, n, symbol, way));
+  _call(p, body, CallTarget.Direct(f), way, .None, &_listed(body, args))
+});
+/// Two signatures pass their parameters in the same form: each argument is
+/// made for what the C parameter holds, whatever slot its signature shows.
+_pass_alike :: (fn(a : &ArrayList(CParam), b : &ArrayList(CParam), ensures(!alike || (a.len() == b.len()))) -> (alike : bool))({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  for(a.indices(), i => {
+    if((a(i).by_ref != b(i).by_ref) || ((a(i).carries == Carries.Function) != (b(i).carries == Carries.Function)), {
+      return(false);
+    });
+  });
+  true
+});
+/// The call of the program's function `f`.
+_direct :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  // A member called before the impl that defines it was finished has no
+  // instance; its `def` says whose member it is.
+  instance := match(&f.instance, .Some(id) => id.clone(), .None => f.def.clone());
+  symbol := match(n.fn_symbol(&instance), .Some(s) => s, .None => return(.Err(unprinted(Why.Reach, `${f.name} has no C definition`))));
+  if(symbol.takes_captures, {
+    return(.Err(unprinted(Why.Closure, `the closure ${f.name}`)));
+  });
+  // The definition is printed from its own type: the two must pass alike.
+  own := emitted_sig(&symbol);
+  way := try(convention(p, &own, false));
+  // The future a call gives is the one the function's body says.
+  seen := match(&symbol.future, .Some(future) => t_with_func_result(&f.sig, future), .None => Rc.clone(f.sig));
+  wanted := try(convention(p, &seen, false));
+  // `recur` calls the instance it is in, so the two are one function. The body's
+  // type of an `&Impl(Fn)` parameter does not say that the instance has a plain
+  // function there.
+  is_recur := match(&body.key.function, .Some(id) => (id.* == instance), .None => false);
+  if(!is_recur && ((way.abi.sig != wanted.abi.sig) || !_pass_alike(&way.carries, &wanted.carries)), {
+    return(.Err(unprinted(if(_returns_a_future(&symbol.sig), Why.Suspend, Why.Abi), `the call and the definition of ${f.name} pass differently`)));
+  });
+  _checked(p, n, body, &symbol, &way, args)
+});
+/// The call C spells, through the function of the C unit `spelled` made.
+_through_c :: (fn(p : &mut Printer, body : &Body, spelled : Result(Bridge, Unprinted), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  bridge := try(spelled);
+  mut(carries) := bridge.proto.carries.clone();
+  mut(types) := bridge.proto.types.clone();
+  if(bridge.step.is_some(), {
+    carries.insert(usize(0), CParam(yo : .None, carries : Carries.Value, by_ref : false));
+    types.insert(usize(0), t_ptr(&t_unit()));
+  });
+  target := p.target.clone();
+  way := try(convention_of(p, &prototype_of(carries, types, Rc.clone(bridge.proto.result), &target)));
+  f := try(known_fn(p, &bridge.name, way.abi.sig));
+  _call(p, body, CallTarget.Direct(f), &way, bridge.step, &bridge.args)
+});
+/// The two words of the text `operand` is, after `args`; of none, an empty one.
+/// The length of a text that ends in a NUL is -1: C's `%.*s` reads it to its end.
+_text_words :: (fn(p : &mut Printer, body : &Body, operand : Option(Operand), args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+  (first, second) := match(
+    operand,
+    .None => (p.text(&String.new()), p.size(usize(0))),
+    .Some(o) => match(try(operand_value(p, body, o)), .Pair(at, len) => (at, len), .Word(at) => (at, p.w.const_int(p.word, i64(-1))), _ => return(.Err(unprinted(Why.Form, String.from("a panic's text is no string")))))
+  );
+  args.push(first);
+  args.push(second);
+  .Ok(())
+});
+/// `runtime(panic)` at `token`: a call of `PANICKED`, which does not return.
+_panic :: (fn(p : &mut Printer, body : &Body, operands : &ArrayList(Operand), token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  parts := try(panic_parts(body, operands));
+  mut(args) := ArrayList(IrValue).new();
+  try(_text_words(p, body, parts.message, &mut args));
+  try(report_site(p, body, parts.location, token, true, &mut args));
+  shown := cond(parts.message.is_none() => i64(0), parts.detail.is_none() => i64(1), true => i64(2));
+  args.push(p.w.const_int(I32, shown));
+  try(_text_words(p, body, parts.detail, &mut args));
+  f := panicked(p);
+  p.w.emit_call(f, &args);
+  .Ok(Held.Nothing)
+});
+/// The call of the C function `name`, which is a symbol.
+_extern :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, name : &String, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  if(match(&f.sig, Rc(.Func({ meta })) => meta.*.*.has_variadic, _ => false), {
+    spelled := c_call(p, n, body, name, &f.sig, &_listed(body, args));
+    return(_through_c(p, body, spelled));
+  });
+  way := try(convention(p, &f.sig, false));
+  result := match(sig_result(&f.sig), .Some(slot) => n.type_c_name(&t_slot_pointee(&slot)), .None => String.from("void"));
+  _checked(p, n, body, &CSymbol(name : name.clone(), sig : Rc.clone(f.sig), result : result, takes_captures : false), &way, args)
+});
+/// The call of the function of type `sig` whose address is `at`.
+_indirect :: (fn(p : &mut Printer, body : &Body, at : IrValue, sig : &TypeValue, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  target := p.target.clone();
+  given := match(c_prototype(sig, false, &target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a call of a value that is no function")))));
+  // The value of a function that returns a future's value is a C function that
+  // makes the cell (`__yo_fnval_thunk_`): it takes what the function takes and
+  // returns the handle, whatever future the type says, and the call's local
+  // holds one (`_settle_futures`).
+  proto := if(_returns_a_future(sig), prototype_of(given.carries.clone(), given.types.clone(), t_ptr(&t_unit()), &target), given);
+  way := try(convention_of(p, &proto));
+  if(way.types.len() != usize(args.count), {
+    return(.Err(unprinted(Why.Abi, `a function value takes ${way.types.len()} parameters and the call has ${args.count}`)));
+  });
+  _call(p, body, CallTarget.Indirect(at), &way, .None, &_listed(body, args))
+});
+/// The address of the capture record `recv`, a value of `ty` or, `lent`, the
+/// address of one.
+_record_address :: (fn(p : &mut Printer, body : &Body, recv : Operand, ty : &TypeValue, lent : bool, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))(
+  cond(
+    lent => operand_word(p, body, recv),
+    is_erased_type(ty) => .Ok(p.w.const_null()),
+    true => match(
+      recv,
+      (.Copy(place) | .Move(place)) => .Ok(try(spot_of(p, body, place)).at),
+      _ => {
+        v := try(operand_value(p, body, recv));
+        kept := try(kept_of(p, ty));
+        _stored(p, v, &kept, kept.size)
+      }
+    )
+  )
+);
+/// The call of the closure `recv`: of its function when its type says which
+/// one, through the vtable of a `Dyn(Fn(...))`, or of a function value that
+/// stands where a closure may.
+_closure :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, recv : Operand, sig : &TypeValue, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  ty := step_base(&try(type_of_operand(body, recv)));
+  lent := pointee_of(&ty).map(to => step_base(&to));
+  callee := match(&lent, .Some(to) => Rc.clone(to), .None => Rc.clone(ty));
+  if(is_function_type(&callee), {
+    held := try(operand_word(p, body, recv));
+    at := if(lent.is_some(), {
+      kept := try(kept_of(p, &callee));
+      match(load(p, &kept, held), .Word(v) => v, _ => return(.Err(unprinted(Why.Form, String.from("a function value is no address")))))
+    }, held);
+    return(_indirect(p, body, at, &callee, args));
+  });
+  if(is_dyn_type(&callee) && lent.is_some(), {
+    spelled := dyn_call(p, n, body, sig, &String.from("call"), recv, false, false, &_listed(body, args));
+    return(_through_c(p, body, spelled));
+  });
+  name := type_to_string_for_message(&callee);
+  symbol := match(n.closure_symbol(&callee), .Some(found) => found, .None => return(.Err(unprinted(Why.Closure, `a value of ${name}, whose function is not known`))));
+  way := try(convention(p, &emitted_sig(&symbol), true));
+  if(way.types.len() != (usize(args.count) + usize(1)), {
+    return(.Err(unprinted(Why.Abi, `the closure ${name} takes ${way.types.len() - usize(1)} parameters and the call has ${args.count}`)));
+  });
+  record := try(_record_address(p, body, recv, &callee, lent.is_some()));
+  f := try(declare(p, n, &symbol, &way));
+  _call(p, body, CallTarget.Direct(f), &way, .Some(record), &_listed(body, args))
+});
+/// The call of the member `m` of the trait object `recv` points at.
+_dyn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, m : &DynMember, recv : Operand, args : OperandList, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  to := match(pointee_of(&step_base(&try(type_of_operand(body, recv)))), .Some(found) => step_base(&found), .None => return(.Err(unprinted(Why.Dyn, String.from("a member of a value that is lent nowhere")))));
+  // `Clone` has two entries in the prefix every vtable starts with, and no
+  // member.
+  if(!is_dyn_type(&to), {
+    return(.Err(unprinted(Why.Dyn, `the member ${m.label} of ${type_to_string_for_message(&to)}`)));
+  });
+  if((m.trait_id == "Clone") && dyn_type_lists_clone(&to), {
+    result := match(sig_result(&m.sig), .Some(slot) => t_slot_pointee(&slot), .None => return(.Err(unprinted(Why.Form, String.from("a member that is no function")))));
+    spelled := dyn_clone(p, n, body, &m.label, recv, &result, &_listed(body, args));
+    return(_through_c(p, body, spelled));
+  });
+  // The call of a closure trait is `call` in every vtable that has it, and its
+  // slot takes what a closure takes, not what a method's slot does.
+  is_method := ((m.label != "call") || closure_fn_trait_of(&to).is_none());
+  label := if(is_method, n.member(&to, &MemberName.Yo(label : m.label.clone())), m.label.clone());
+  spelled := dyn_call(p, n, body, &m.sig, &label, recv, true, is_method, &_listed(body, args));
+  _through_c(p, body, spelled)
+});
+/// `operand` converted by one of the kinds that need the program's C: a type
+/// only a header knows, or a vtable.
+convert_in_c :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CastKind, operand : Operand, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  from := try(type_of_operand(body, operand));
+  match(
+    (kind, _held_by(&from), _held_by(ty)),
+    (.DynErase, .Some(a), .Some(b)) => {
+      vtable := match(n.vtable(&b.payload, &a.payload, &a.counted), .Some(name) => name, .None => return(.Err(unprinted(Why.Dyn, `no vtable for ${type_to_string_for_message(&from)} as ${type_to_string_for_message(ty)}`))));
+      data := try(operand_word(p, body, operand));
+      second := match(_address_in_c(p, &`&${vtable}`), .Some(at) => at, .None => return(.Err(unprinted(Why.Dyn, String.from("a vtable")))));
+      .Ok(Held.Pair(first : data, second : second))
+    },
+    // The block of the erased handle is the handle's own.
+    (.DynDowncast, _, .Some(_)) => if(pointee_of(&step_base(ty)).is_none(), match(try(operand_value(p, body, operand)), .Pair(data, _) => .Ok(Held.Word(v : data)), _ => .Err(unprinted(Why.Form, String.from("a Dyn is no pair")))), {
+      spelled := spelled_cast(p, n, body, kind, operand, ty);
+      _through_c(p, body, spelled)
+    }),
+    _ => {
+      spelled := spelled_cast(p, n, body, kind, operand, ty);
+      _through_c(p, body, spelled)
+    }
+  )
+});
+/// The id of the type behind the `Dyn` that `operand` is, a value of `ty`.
+type_id_in_c :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, operand : Operand, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  spelled := vtable_type_id(p, n, body, operand, ty);
+  _through_c(p, body, spelled)
+});
+/// The call of the C function `member` (`next`, `resume` or `drop`) of the
+/// generator or coroutine that the first of `args` points at.
+_frame_member :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, member : &str, sig : &TypeValue, args : &ArrayList(Operand), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  for(args, o => {
+    ty := step_base(&try(type_of_operand(body, o.*)));
+    carries.push(CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&ty)));
+    types.push(ty);
+  });
+  frame := match(types.get(usize(0)).and_then(ty => pointee_of(ty)), .Some(to) => step_base(&to), .None => return(.Err(unprinted(Why.Form, `${member} of what is no pointer`))));
+  name := match(n.frame_member(&frame, member), .Some(found) => found, .None => return(.Err(unprinted(Why.Suspend, `${member} of ${type_to_string_for_message(&frame)}, which has no frame`))));
+  target := p.target.clone();
+  result := match(c_prototype(sig, false, &target), .Some(proto) => Rc.clone(proto.result), .None => return(.Err(unprinted(Why.Form, `${member} is no function`))));
+  way := try(convention_of(p, &prototype_of(carries, types, result, &target)));
+  f := try(known_fn(p, &name, way.abi.sig));
+  _call(p, body, CallTarget.Direct(f), &way, .None, args)
+});
+/// The future of type `ty` over the function value `f` (`FutureOf`).
+future_of_value :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Operand, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  spelled := future_of(p, n, body, f, ty);
+  _through_c(p, body, spelled)
+});
+/// The value of the call of `callee` with the operands `args`; `Nothing` when
+/// it returns nothing.
+call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Callee, args : OperandList, token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
+  match(
+    callee,
+    .Direct(id) => {
+      f := body.fns.index(usize(id.*));
+      match(
+        &f.linkage,
+        .Yo => _direct(p, n, body, f, args),
+        .CSymbol(name) => _extern(p, n, body, f, name, args),
+        (.CHeader(name, _) | .Runtime(name)) => {
+          operands := _listed(body, args);
+          spelled := if(starts_or_waits(name), outlined_call(p, n, body, callee, &f.sig, &operands), c_call(p, n, body, name, &f.sig, &operands));
+          _through_c(p, body, spelled)
+        }
+      )
+    },
+    .Indirect(target, _) => {
+      sig := step_base(&try(type_of_operand(body, target.*)));
+      if(sig_is_variadic(&sig), {
+        spelled := variadic_call(p, n, body, target.*, &sig, &_listed(body, args));
+        return(_through_c(p, body, spelled));
+      });
+      at := try(operand_word(p, body, target.*));
+      _indirect(p, body, at, &sig, args)
+    },
+    .Dyn(member, recv) => _dyn(p, n, body, body.members.index(usize(member.*)), recv.*, args),
+    .Closure(_, recv, sig, _) => _closure(p, n, body, recv.*, sig, args),
+    .Runtime(.Panic, _) => _panic(p, body, &_listed(body, args), token),
+    .Runtime(.GenNext, sig) => _frame_member(p, n, body, "next", sig, &_listed(body, args)),
+    .Runtime(.GenDrop, sig) => _frame_member(p, n, body, "drop", sig, &_listed(body, args)),
+    .Runtime(.CoroResume, sig) => _frame_member(p, n, body, "resume", sig, &_listed(body, args)),
+    .Runtime(f, sig) => {
+      spelled := runtime_call(p, n, body, f.*, sig, &_listed(body, args));
+      _through_c(p, body, spelled)
+    }
+  )
+);
+/// Drop the value at `place`: a call of its type's glue (`CNames.drop_glue`).
+/// The value is whole, the lowering drops what a move left part by part.
+drop_place :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  spot := try(spot_of(p, body, place));
+  if(!has_drop_glue(&spot.ty), {
+    return(.Err(unprinted(Why.Form, String.from("a drop of a value without glue"))));
+  });
+  // The glue of an unsized value takes the address of its fat pointer.
+  at := match(
+    spot.more,
+    .None => spot.at,
+    .Some(more) => {
+      word := usize(p.target.pointer_size_bits / u32(8));
+      fat := Kept(hold : Hold.Pair(second : p.w.type_of_value(more), at : word), size : (word * usize(2)), align : word);
+      try(_stored(p, Held.Pair(first : spot.at, second : more), &fat, fat.size))
+    }
+  );
+  glue := p.helper(&n.drop_glue(&spot.ty));
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Void), false);
+  f := try(known_fn(p, &glue, sig));
+  mut(args) := ArrayList(IrValue).new();
+  args.push(at);
+  p.w.emit_call(f, &args);
+  .Ok(())
+});
+export(Convention, emitted_sig, convention, convention_of, known_fn, declare, pass, unpack, width, name_functions, take_params, give, give_result, give_cell, cell_of_result, call, convert_in_c, type_id_in_c, future_of_value, drop_place);

@@ -1,0 +1,339 @@
+//! A value that holds a C function is called through the value. The C name is on
+//! the function's type, so a call by that name ran the function the compiler saw
+//! stored last, whichever branch had run
+//! (issues/fixed/2026-12-25-a-call-through-a-variable-that-holds-a-c-function-calls-the-function-by-name.md).
+//!
+//! Each `pick_*(up, n)` holds `toupper` or `tolower`, chosen at run time.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+{ toupper : lib_upper } :: import("std/libc/ctype");
+C :: c_include(
+  "<ctype.h>",
+  toupper : (fn(c : i32) -> i32),
+  tolower : (fn(c : i32) -> i32)
+);
+S :: c_include(
+  "<stdio.h>",
+  snprintf : (fn(buffer : *char, size : usize, format : *char, ...) -> int)
+);
+extern("c", isdigit : (fn(c : i32) -> i32), isspace : (fn(c : i32) -> i32));
+F :: (fn(c : i32) -> i32);
+Holder :: struct(fun : F, k : i32);
+_check :: (fn(pick : (fn(up : bool, n : i32) -> i32), what : &str) -> unit)({
+  assert(pick(runtime(true), runtime(i32(97))) == i32(65), `${what}: toupper('a')`);
+  assert(pick(runtime(false), runtime(i32(66))) == i32(98), `${what}: tolower('B')`);
+});
+_yo_upper :: (fn(c : i32) -> i32)(c - i32(32));
+_typed :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = unsafe(C.toupper);
+  if(!up, {
+    f = unsafe(C.tolower);
+  });
+  f(n)
+});
+_inferred :: (fn(up : bool, n : i32) -> i32)({
+  mut(f) := unsafe(C.toupper);
+  if(!up, {
+    f = unsafe(C.tolower);
+  });
+  f(n)
+});
+_yo_or_c :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = _yo_upper;
+  if(!up, {
+    f = unsafe(C.tolower);
+  });
+  f(n)
+});
+_named_like_it :: (fn(up : bool, n : i32) -> i32)({
+  mut(toupper) := unsafe(C.tolower);
+  if(up, {
+    toupper = unsafe(C.toupper);
+  });
+  toupper(n)
+});
+_branch_value :: (fn(up : bool, n : i32) -> i32)({
+  f := cond(up => unsafe(C.toupper), true => unsafe(C.tolower));
+  f(n)
+});
+_match_value :: (fn(up : bool, n : i32) -> i32)({
+  f := match(up, true => unsafe(C.toupper), false => unsafe(C.tolower));
+  g := f;
+  g(n)
+});
+_branch_callee :: (fn(up : bool, n : i32) -> i32)(
+  (cond(up => unsafe(C.toupper), true => unsafe(C.tolower)))(n)
+);
+_array_element :: (fn(up : bool, n : i32) -> i32)({
+  fs := [unsafe(C.toupper), unsafe(C.tolower)];
+  i := if(up, usize(0), usize(1));
+  (fs(i))(n)
+});
+_list_element :: (fn(up : bool, n : i32) -> i32)({
+  mut(fs) := ArrayList(F).new();
+  fs.push(unsafe(C.toupper));
+  fs.push(unsafe(C.tolower));
+  i := if(up, usize(0), usize(1));
+  (fs(i))(n)
+});
+_record_field :: (fn(up : bool, n : i32) -> i32)({
+  mut(r) := .{ fun : unsafe(C.toupper) };
+  if(!up, {
+    r.fun = unsafe(C.tolower);
+  });
+  (r.fun)(n)
+});
+_struct_field :: (fn(up : bool, n : i32) -> i32)({
+  mut(h) := Holder(fun : unsafe(C.toupper), k : i32(1));
+  if(!up, {
+    h.fun = unsafe(C.tolower);
+  });
+  (h.fun)(n)
+});
+_through_a_reference :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = unsafe(C.toupper);
+  if(!up, {
+    f = unsafe(C.tolower);
+  });
+  r := &f;
+  (r.*)(n)
+});
+_call_it :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+_captured :: (fn(up : bool, n : i32) -> i32)({
+  (mut(f) : F) = unsafe(C.toupper);
+  if(!up, {
+    f = unsafe(C.tolower);
+  });
+  _call_it({ f, n }() => f(n))
+});
+_apply :: (fn(f : F, n : i32) -> i32)(f(n));
+// `std/libc/ctype` declares `toupper` over C's `int`.
+IntHolder :: struct(fun : (fn(c : int) -> int), k : i32);
+_apply_int :: (fn(f : (fn(c : int) -> int), n : int) -> int)(f(n));
+_argument :: (fn(up : bool, n : i32) -> i32)(if(up, _apply(unsafe(C.toupper), n), _apply(unsafe(C.tolower), n)));
+_choose :: (fn(up : bool) -> F)(if(up, unsafe(C.toupper), unsafe(C.tolower)));
+_result :: (fn(up : bool, n : i32) -> i32)((_choose(up))(n));
+_same :: (fn(generic(T : Type), x : T) -> T)(x);
+_generic_result :: (fn(up : bool, n : i32) -> i32)({
+  mut(f) := _same(unsafe(C.toupper));
+  if(!up, {
+    f = _same(unsafe(C.tolower));
+  });
+  f(n)
+});
+(mut(g_fun) : F) = unsafe(C.toupper);
+_global :: (fn(up : bool, n : i32) -> i32)({
+  g_fun = unsafe(C.toupper);
+  if(!up, {
+    g_fun = unsafe(C.tolower);
+  });
+  g_fun(n)
+});
+test("a variable that holds a C function", {
+  _check(_typed, "typed");
+  _check(_inferred, "inferred");
+  _check(_yo_or_c, "a Yo function or a C one");
+  _check(_named_like_it, "a variable with the C function's name");
+  _check(_through_a_reference, "through a reference");
+  _check(_captured, "captured by a closure");
+  _check(_generic_result, "from a generic function");
+  _check(_global, "a global");
+});
+test("the value of a branch", {
+  _check(_branch_value, "cond");
+  _check(_match_value, "match, copied");
+  _check(_branch_callee, "cond as the callee");
+});
+test("an element, a field, a parameter and a result", {
+  _check(_array_element, "array element");
+  _check(_list_element, "list element");
+  _check(_record_field, "record field");
+  _check(_struct_field, "struct field");
+  _check(_argument, "argument");
+  _check(_result, "result");
+});
+test("a loop calls the function it stored in the round before", {
+  (mut(f) : F) = unsafe(C.toupper);
+  (mut(i) : i32) = i32(0);
+  mut(got) := ArrayList(i32).new();
+  while(i < i32(2), i = (i + i32(1)), {
+    got.push(f(runtime(i32(97))));
+    f = _yo_upper;
+  });
+  assert((got(usize(0)) == i32(65)) && (got(usize(1)) == i32(65)), "both rounds give 'A'");
+  f = unsafe(C.tolower);
+  assert(f(runtime(i32(65))) == i32(97), "and the last store is read after the loop");
+});
+test("a variable that lives across an await", {
+  task := io.async((e : Io) => {
+    (mut(f) : F) = unsafe(C.toupper);
+    if(runtime(false), {
+      f = unsafe(C.tolower);
+    });
+    e.await(yield_now(e));
+    f(runtime(i32(97)))
+  });
+  assert(io.await(task) == i32(65), "toupper after the suspension");
+});
+test("a compile-time name of a C function is the function", {
+  UP :: C.toupper;
+  assert(unsafe(UP(runtime(i32(97)))) == i32(65), "called");
+  assert(_apply(unsafe(UP), runtime(i32(97))) == i32(65), "passed under a new name");
+  assert(_apply_int(unsafe(lib_upper), int(runtime(i32(97)))) == int(65), "passed under an import's new name");
+  h := IntHolder(fun : unsafe(lib_upper), k : i32(0));
+  assert((h.fun)(int(runtime(i32(97)))) == int(65), "stored under an import's new name");
+});
+test("an extern C function that is only passed is declared", {
+  assert(_apply(unsafe(isdigit), runtime(i32(55))) != i32(0), "isdigit('7')");
+  f := unsafe(isspace);
+  assert(f(runtime(i32(32))) != i32(0), "isspace(' ')");
+});
+test("a variadic C function is called as variadic through a variable", {
+  buffer := Array(u8, usize(32)).fill(u8(0));
+  print := unsafe(S.snprintf);
+  at := unsafe(addr_of(buffer(usize(0))));
+  n := unsafe(print((*char)(at), usize(32), "%d,%d", runtime(i32(12)), runtime(i32(345))));
+  assert(i32(n) == i32(6), "the length of \"12,345\"");
+  assert((buffer(usize(0)) == u8(49)) && (buffer(usize(5)) == u8(53)), "'1' first and '5' last");
+});
+// ── Making the value is the raw operation (E1001). A call through it asks for
+//    nothing, so a place that took a C function without `unsafe(...)` let a safe
+//    file call it
+//    (issues/fixed/2026-12-25-a-safe-file-calls-a-c-function-by-passing-it-as-a-function-value.md).
+//    The accepted twin of each program is above.
+comptime_expect_error(bad_argument :: (fn(n : i32) -> i32)(_apply(C.toupper, n)), "Making a function value of");
+comptime_expect_error(bad_imported_argument :: (fn(n : int) -> int)(_apply_int(lib_upper, n)), "Making a function value of");
+comptime_expect_error(bad_declared_argument :: (fn(n : i32) -> i32)(_apply(isdigit, n)), "Making a function value of");
+comptime_expect_error(bad_generic_argument :: (fn(n : i32) -> i32)((_same(C.toupper))(n)), "Making a function value of");
+comptime_expect_error(bad_result :: (fn() -> F)(C.toupper), "Making a function value of");
+comptime_expect_error(
+  bad_returned :: (fn() -> F)({
+    return(C.toupper);
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(bad_branch :: (fn(up : bool) -> F)(cond(up => unsafe(C.toupper), true => C.tolower)), "Making a function value of");
+comptime_expect_error(bad_field :: (fn() -> Holder)(Holder(fun : C.toupper, k : i32(1))), "Making a function value of");
+comptime_expect_error(
+  bad_record_field :: (fn(n : i32) -> i32)({
+    r := .{ fun : C.toupper };
+    (r.fun)(n)
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(bad_array_element :: (fn() -> Array(F, usize(1)))([C.toupper]), "Making a function value of");
+comptime_expect_error(
+  bad_list_element :: (fn() -> unit)({
+    mut(fs) := ArrayList(F).new();
+    fs.push(C.toupper);
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(bad_payload :: (fn() -> Option(F))(.Some(C.toupper)), "Making a function value of");
+comptime_expect_error(
+  bad_binding :: (fn(n : i32) -> i32)({
+    f := C.toupper;
+    f(n)
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_typed_binding :: (fn(n : i32) -> i32)({
+    (f : F) = C.toupper;
+    f(n)
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_store :: (fn(n : i32) -> i32)({
+    (mut(f) : F) = _yo_upper;
+    f = C.toupper;
+    f(n)
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_field_store :: (fn(h : &mut Holder) -> unit)({
+    h.fun = C.toupper;
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_global_store :: (fn() -> unit)({
+    g_fun = C.toupper;
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_new_name :: (fn(n : i32) -> i32)({
+    UP :: C.toupper;
+    _apply(UP, n)
+  }),
+  "Making a function value of"
+);
+comptime_expect_error(
+  bad_call_by_a_new_name :: (fn(n : i32) -> i32)({
+    UP :: C.toupper;
+    UP(n)
+  }),
+  "The call to extern"
+);
+comptime_expect_error(
+  bad_constant :: (fn(n : i32) -> i32)({
+    (comptime(UP) : F) = C.toupper;
+    UP(n)
+  }),
+  "Making a function value of"
+);
+// A call through a value that takes a raw pointer is judged by its signature,
+// whichever function the value holds.
+comptime_expect_error(
+  bad_pointer_call :: (fn(b : *char, n : usize, s : *char) -> int)({
+    print := unsafe(S.snprintf);
+    print(b, n, s)
+  }),
+  "takes a raw pointer"
+);
+// The other way round: the value is no longer the C function's name, so an
+// `unsafe(...)` around a call through it wraps nothing.
+(comptime(HELD) : F) = unsafe(C.toupper);
+TABLE :: .{ up : unsafe(C.toupper) };
+test("a compile-time constant and field that hold a C function are called as values", {
+  assert(HELD(runtime(i32(97))) == i32(65), "a typed constant");
+  assert((TABLE.up)(runtime(i32(97))) == i32(65), "a compile-time record's field");
+  assert(_apply(HELD, runtime(i32(97))) == i32(65), "the constant passed on");
+});
+test("the type of a C function is read without making a value", {
+  (f : type_of(C.toupper)) = _yo_upper;
+  assert(f(runtime(i32(97))) == i32(65), "a Yo function of that type");
+});
+// A C function given to a `comptime(...)` parameter makes its own instance of
+// the callee, which calls it
+// (issues/fixed/2026-12-26-a-c-function-given-to-a-compile-time-parameter-is-dropped-from-the-call.md).
+_apply_known :: (fn(comptime(f) : F, n : i32) -> i32)(f(n));
+_apply_twice :: (fn(comptime(f) : F, n : i32) -> i32)(_apply_known(f, f(n)));
+_apply_known_int :: (fn(comptime(f) : (fn(c : int) -> int), n : int) -> int)(f(n));
+test("a C function given to a compile-time parameter is the function", {
+  assert(_apply_known(unsafe(C.toupper), runtime(i32(97))) == i32(65), "toupper");
+  assert(_apply_known(unsafe(C.tolower), runtime(i32(66))) == i32(98), "its own instance for tolower");
+  assert(_apply_known(HELD, runtime(i32(97))) == i32(65), "a constant");
+  assert(_apply_known(TABLE.up, runtime(i32(97))) == i32(65), "a constant record's field");
+  assert(_apply_known_int(unsafe(lib_upper), int(runtime(i32(97)))) == int(65), "a name of std's");
+  assert(_apply_twice(unsafe(C.tolower), runtime(i32(66))) == i32(98), "passed on");
+  assert(_apply_known(_yo_upper, runtime(i32(97))) == i32(65), "a Yo function");
+});
+
+// A declaration may widen the header's result; a call through a pointer of the
+// declared type would read bits the function never wrote
+// (issues/fixed/2026-12-24-a-c-function-used-as-a-value-is-called-at-its-declared-type.md).
+W :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
+_apply_wide :: (fn(f : (fn(c : i32) -> i64), c : i32) -> i64)(f(c));
+test("a C function with a widened result is converted through its value", {
+  up := unsafe(W.toupper);
+  minus_one := runtime(i32(-1));
+  assert(up(minus_one) == i64(-1), "through a variable");
+  assert(_apply_wide(unsafe(W.toupper), minus_one) == i64(-1), "through a parameter");
+  assert(unsafe(W.toupper(minus_one)) == i64(-1), "as a direct call reads it");
+  assert(up(runtime(i32(97))) == i64(65), "and a letter");
+});

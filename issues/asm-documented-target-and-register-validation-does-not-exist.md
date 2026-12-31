@@ -8,6 +8,12 @@ whether `asm("", in(reg, x))` (Rust's `black_box`) is a portable mechanism for
 `docs/en-US/INLINE_ASSEMBLY.md` (and their `docs/zh-CN/` mirrors, same line
 numbers) describe compiler behaviour that does not exist. **Status**: OPEN.
 
+**Since 2026-12-23** (v0.2.93, `issues/fixed/2026-12-23-asm-operands-and-templates-reach-the-c-compiler-unchecked.md`):
+a register name that the target has no constraint for is a Yo error, on every
+target but wasm (symptom 3), and the manual lists the names that work. Open: the
+rejection on wasm and MSVC (symptoms 1 and 2), and the registers without a
+constraint letter as places (symptom 4).
+
 The consequence is not cosmetic: someone designing against these promises
 ships a wasm-fatal API believing the compiler would have stopped them, and
 someone following the manual's own aarch64 example gets a raw C-compiler

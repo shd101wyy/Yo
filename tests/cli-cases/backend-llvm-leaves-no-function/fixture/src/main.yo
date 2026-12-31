@@ -1,0 +1,84 @@
+//! Functions that `YO_BACKEND=auto` left to C: each is called here, or is one
+//! that no function of the program calls.
+{ println } :: import("std/fmt");
+{ atomic_short } :: import("std/libc/stdatomic");
+/// `_size`, `_align` and `_head` have an instance of the definition's own trial
+/// too, where `T` is open. Nothing calls them. `_head`'s asks for no layout of
+/// `T`, so it has IR, which names `_align`'s.
+Slots :: (fn(comptime(T) : Type) -> comptime(Type))(struct(bytes : usize, first : ?*T));
+impl(
+  generic(T : Type),
+  Slots(T),
+  _align : (fn() -> usize)(cond((align_of(T) > usize(8)) => align_of(T), true => usize(8))),
+  _size : (fn() -> usize)({
+    a := Self._align();
+    a + size_of(T)
+  }),
+  _head : (fn() -> usize)(Self._align() + usize(1)),
+  new : (fn() -> Self)(Self(bytes : (Self._size() + Self._head()), first : .None))
+);
+/// A struct with a compile-time field, which its C struct does not have.
+Tagged :: struct(a : i32, header :: 1, b : i32);
+tagged :: (fn(a : i32) -> i32)({
+  value := Tagged(a : i32(3), b : a);
+  value.a + value.b
+});
+/// An async function as the argument of a type variable, and one that is lent.
+doubling :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (x * i32(2))));
+same :: (fn(generic(T : Type), x : T) -> T)(x);
+lent :: (fn(f : &Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> i32)({
+  task := f(i32(4), io);
+  io.await(task)
+});
+/// A lent closure with a result that is a future only in the instance.
+answered :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
+/// A result that names an associated type, which hides one.
+Num :: trait(get : (fn(self : &Self) -> i32));
+impl(i32, Num(get : (self -> self.*)));
+num :: (fn(k : i32) -> Impl(Num))(k);
+first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+/// A field that holds a function with a compile-time type parameter.
+Typed :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
+typed :: (fn(comptime(T) : Type, x : T) -> T)(x);
+Load :: struct(size : i64);
+/// A step that is refused is written in C, and the program does not run it.
+refused :: (fn() -> unit)(
+  comptime_expect_error({
+    _c := coro((first : &Load) => {
+      yield(first.size);
+      yield(first.size);
+    });
+  }, "is live across this `yield`")
+);
+/// A generic function that calls itself with a function, not a closure, as its
+/// lent parameter: the instance has a function's address there.
+steps :: (fn(n : i32, f : &Impl(Fn(at : &i32) -> i32)) -> i32)(if(n > i32(0), f(&n) + recur(n - i32(1), f), i32(0)));
+twice :: (fn(at : &i32) -> i32)(at.* * i32(2));
+main :: (fn(io : Io) -> unit)({
+  n := runtime(i32(5));
+  refused();
+  println(`size ${Slots(i64).new().bytes} ${Slots(u8).new().bytes}`);
+  println(`tagged ${tagged(n)}`);
+  double := same(doubling);
+  println(`same ${io.await(double(n, io))}`);
+  println(`lent ${lent(doubling, io)}`);
+  println(`answered ${io.await(answered({ io, n }() => io.async({ n }(io : Io) => (n + i32(1)))))}`);
+  match(
+    first(
+      gen({ n }() => {
+        yield(num(n));
+      })
+    ),
+    .Some(x) => println(`item ${x.get()}`),
+    .None => ()
+  );
+  by_field :: Typed(f : typed);
+  println(`field ${by_field.f(i32, n)}`);
+  println(`steps ${steps(n, &twice)}`);
+  // The body names a type that C lays out in nothing else.
+  println(`sized ${size_of(atomic_short)}`);
+});
+export(main);

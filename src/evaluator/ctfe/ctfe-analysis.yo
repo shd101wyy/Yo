@@ -11,10 +11,11 @@
 //! with the analysis living privately inside `evaluator/builtins/comptime-fn.yo`
 //! and reached from only one call site, so nested functions met during a CTFE
 //! analysis were never analysed (see
-//! `issues/yo-self-ctfe-nested-fn-analysis-gap.md`). The other callers
+//! `issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`). The other callers
 //! (`calls/function-type.yo`, `values/anonymous-function.yo`) cannot import the
 //! builtin without a cycle, hence this separate module.
-pragma(Pragma.AllowUnsafe);
+{ with_std_directory } :: import("../../diagnostics.yo");
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -69,7 +70,7 @@ derive(CtfeComptimeFn, Clone);
 _to_comptime_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   match(
     ty,
-    Rc(.Int(_, _)) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
+    Rc(.Int(..)) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
     Rc(.Usize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
     Rc(.Isize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
     Rc(.Float(_)) => .Some(Rc.new(TypeValueNode.ComptimeFloat)),
@@ -315,7 +316,7 @@ _try_eval_body_swallowing :: (
     .Ok(v) => v,
     .Err(_err) => {
       if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
-        eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
+        eprintln(&with_std_directory(&`[ctfe-analyze] ${_err.*.to_string()}`));
       });
       return(());
     }
@@ -343,10 +344,10 @@ _build_comptime_clone :: (
     comptime_func_type : &TypeValue
   ) -> EvalValue
 )({
-  ct_fid := match(func_value, Rc(.FuncVal(__fvd9, _)) => __fvd9.*.*.func_id.clone(), _ => String.new());
+  ct_fid := match(func_value, Rc(.FuncVal(__fvd9, _)) => __fvd9.*.*.func_id.clone(), _ => FuncId.empty());
   (out_val : EvalValue) = Rc.clone(func_value.*);
-  if(ct_fid.len() > usize(0), {
-    ct_new_id := `${ct_fid}_comptime`;
+  if(!ct_fid.is_empty(), {
+    ct_new_id := FuncId.new(`${ct_fid}_comptime`);
     ct_new_data := FuncValData(
       forall_names : match(func_value, Rc(.FuncVal(__fvda, _)) => __fvda.*.*.forall_names.clone(), _ => ArrayList(String).new()),
       params : match(func_value, Rc(.FuncVal(__fvdb, _)) => __fvdb.*.*.params.clone(), _ => ArrayList(String).new()),
@@ -422,7 +423,7 @@ analyze_ctfe_capability :: (
     });
     pti = (pti + usize(1));
   });
-  is_fn := match(func_value, Rc(.FuncVal(_, _)) => true, _ => false);
+  is_fn := match(func_value, Rc(.FuncVal(..)) => true, _ => false);
   // Accumulated stepwise: a multi-line `:=` whose RHS chains `||` does not parse.
   (cannot : bool) = false;
   if(already_comptime, {

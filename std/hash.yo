@@ -28,7 +28,6 @@
 //! exports, so it is additive; the fixed `DEFAULT_KEY_0`/`DEFAULT_KEY_1` are
 //! load-bearing for the compiler's own byte-identical-output fixpoint gate
 //! and are not going to change. Further hashers would be additive too.
-pragma(Pragma.AllowUnsafe);
 /// The keys `SipHasher13.new()` (and therefore `HashMap.new()`,
 /// `HashSet.new()` and `hash_one`) start from. Fixed rather than random so a
 /// program's hash values — and the iteration order of its maps — are the same
@@ -116,6 +115,15 @@ impl(
     self._round();
     self.v0 = (self.v0 ^ m);
   }),
+  /// Absorb eight bytes at once, `w` being them as a little-endian number:
+  /// what `_push_byte` does with each in turn.
+  _push_word : (fn(self : &mut Self, w : u64, ensures(self.ntail == old(self.ntail))) -> unit)(
+    if(self.ntail == usize(0), self._compress(w), {
+      bits := (u64(8) * u64(self.ntail));
+      self._compress(self.tail | (w << bits));
+      self.tail = (w >> (u64(64) - bits));
+    })
+  ),
   _push_byte : (fn(self : &mut Self, b : u8) -> unit)({
     self.tail = (self.tail | (u64(b) << (u64(8) * u64(self.ntail))));
     self.ntail = (self.ntail + usize(1));
@@ -132,28 +140,24 @@ impl(
     write : (fn(self : &mut Self, buf : *u8, size : usize) -> unit)({
       self.length = (self.length + size);
       mut(i) := usize(0);
+      while((size - i) >= usize(8), i = (i + usize(8)), {
+        // SAFETY: the caller hands us `size` readable bytes at `buf`; `i + 7`
+        // stays below `size`. Written out, the C compiler reads one word.
+        p := unsafe(buf.add(i));
+        w := unsafe(
+          u64(p.*) | (u64(p.add(usize(1)).*) << u64(8)) | (u64(p.add(usize(2)).*) << u64(16)) | (u64(p.add(usize(3)).*) << u64(24)) | (u64(p.add(usize(4)).*) << u64(32)) | (u64(p.add(usize(5)).*) << u64(40)) | (u64(p.add(usize(6)).*) << u64(48)) | (u64(p.add(usize(7)).*) << u64(56))
+        );
+        self._push_word(w);
+      });
       while(i < size, i = (i + usize(1)), {
-        // SAFETY: the caller hands us `size` readable bytes at `buf`; `i`
-        // stays below `size`.
+        // SAFETY: as above.
         self._push_byte(unsafe((buf.add(i)).*));
       });
     }),
-    // A whole block at once when nothing is pending — the common case for
-    // integer keys, and byte-identical to feeding the 8 little-endian bytes.
+    // Byte-identical to feeding the 8 little-endian bytes.
     write_u64 : (fn(self : &mut Self, v : u64) -> unit)({
-      cond(
-        (self.ntail == usize(0)) => {
-          self.length = (self.length + usize(8));
-          self._compress(v);
-        },
-        true => {
-          self.length = (self.length + usize(8));
-          mut(k) := usize(0);
-          while(k < usize(8), k = (k + usize(1)), {
-            self._push_byte(u8((v >> (u64(8) * u64(k))) & u64(255)));
-          });
-        }
-      );
+      self.length = (self.length + usize(8));
+      self._push_word(v);
     }),
     // The narrower writes are spelled out rather than left to the trait
     // defaults: they avoid a stack round-trip per integer, and — until the

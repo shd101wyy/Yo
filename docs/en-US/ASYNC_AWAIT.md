@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // Start b without waiting
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// Parallelism: Different threads, true simultaneous execution
-thread := Thread(unit).spawn(io => {
-  // Runs on a DIFFERENT thread, with its own independent event loop.
-  // Isolated: only Send values cross the boundary.
-  ();
+  // Parallelism: Different threads, true simultaneous execution
+  thread := Thread(unit).spawn(io => {
+    // Runs on a DIFFERENT thread, with its own independent event loop.
+    // Isolated: only Send values cross the boundary.
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## Execution Model: Lazy Start
@@ -190,7 +191,7 @@ test("my test", {
 of operations, the way `Allocator` is an allocator.
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` receives the calling thread's native `Io`. A `Thread` or pool task is
@@ -207,8 +208,8 @@ argument and calls the table (`std/sys/file`'s `read(fd, buf, size, offset, io)`
 A test can hand code a different `Io`, for example one that fakes the clock or
 scripts a peer, built from the native value or from its own table. Never
 construct one yourself outside a test: `Io.native()`, the calling thread's
-native `Io`, needs `pragma(Pragma.AllowUnsafe)` and exists for the runtime's
-entry points.
+native `Io`, goes inside `unsafe(...)` and exists for the runtime's entry
+points.
 
 ### API
 
@@ -306,6 +307,7 @@ different blocks is an error, with the erased future as its repair:
 - two arms of a `cond` or `match`, a reassigned local, or two `return`s of one function that
   give one slot two different futures (E0630);
 - a struct field typed `Impl(Future(T))` (E0631);
+- a result that holds one inside another type, `-> Option(Impl(Future(T)))` (E0644, [TRAITS.md](./TRAITS.md#impl-as-return-type));
 - a `Dyn(Fn(...))`, or a `Dyn` method, that returns `Impl(Future(T))`, and a function-pointer
   type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a
   type argument (E0632). An `Impl(Fn(...) -> Impl(Future(T)))` parameter is one closure or
@@ -400,8 +402,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-The `Io` is itself a plain struct, two words (`ctx` and
-`vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
+The `Io` is itself a plain struct, two words (`_ctx` and
+`_vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
 its methods, bound to the compiler's own operations:
 
 ```yo ignore
@@ -410,7 +412,7 @@ impl(
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io, under pragma(Pragma.AllowUnsafe)
+  native : __yo_io_native  // () -> Io, called inside unsafe(...)
 );
 ```
 
@@ -482,6 +484,19 @@ that borrows:
   Future's type is `Future(T, p)`, with `p` the origin of what it borrows). A function may also return a Future that another
   call made over its own parameters (`f(c : &mut C, io)` returning
   `bump(&mut c.*, io)`);
+- dropping it drops what its body captured. When a captured value has a `Drop`
+  that can read what it borrows (a struct with a reference field and an `impl`
+  of `Drop`), that drop is the Future's last use: a Future that nothing awaits
+  then freezes its places to the end of its block. Await it before the write, or
+  bind it in an inner block;
+- a Future that borrows also holds what its lent places and the function's
+  parameters hold. With `H :: struct(r : &String)`, `h := H(r : &y)` and a
+  method `go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))`,
+  `f := h.go(io);` keeps `y` borrowed until `f`'s last use (E0911 on a write of
+  `y`). When a function returns a Future that borrows, every parameter that
+  holds references counts (a struct with a reference field, an `Option(&T)`, a
+  list of references), whichever of them the body uses. A Future that captures
+  only owned values borrows nothing: copy or clone what it needs first;
 - it is never bound by a `match` arm's pattern or re-assigned with `=`,
   discarded with `_ := ...`, stored, captured by an escaping closure or
   spawned (E0909), and a Future that borrows a local of the function is not
@@ -599,6 +614,9 @@ export(main);
 the cancellation is **structured**: whatever the task is suspended on is
 cancelled with it.
 
+- A task may abort itself, through a `JoinHandle` it reaches. Its body runs on
+  to its next await that has to wait, where the task ends, or to its end; every
+  local stays readable until then.
 - A pending I/O operation or timer is cancelled at the OS level, where the
   backend has a cancel path (timers everywhere; on Linux the epoll and
   io_uring descriptor and datagram operations; on macOS the kqueue-parked
@@ -803,8 +821,9 @@ while the awaiting task is suspended.
 
 Inside an `io.async` lambda, `recur` names the **lambda**, not the function
 that returns it. The lambda's signature is `(io : Io) => …`, so `recur(n, io)`
-there is `E0603: Argument count mismatch: expected 1 arguments, got 2`. Call
-the outer `::` function by name instead:
+there is `E0603: Argument count mismatch: expected 1 arguments, got 2`, and
+`recur(io)` runs the lambda again only while its body never awaits: in a body
+that does it is E0936. Call the outer `::` function by name instead:
 
 ```yo
 { println } :: import("std/fmt");
@@ -1151,7 +1170,7 @@ static _Thread_local size_t __yo_pending_io_count = 0;
 static _Thread_local size_t __yo_active_watch_count = 0;
 
 // Per-thread I/O backend (Linux example)
-static _Thread_local struct __yo_uring __yo_io_ring;
+static _Thread_local __yo_kring_t __yo_io_ring;
 ```
 
 This means:
@@ -1189,7 +1208,7 @@ Similarly, the **parallelism runtime** (thread pool, worker spawn, hardware dete
 
 | Platform | Backend                                         | File                    |
 | -------- | ----------------------------------------------- | ----------------------- |
-| Linux    | `io_uring` (vendored ring layer), epoll fallback | `src/codegen/async/runtime-io-linux.yo`   |
+| Linux    | `io_uring` (own ring layer), epoll fallback     | `src/codegen/async/runtime-io-linux.yo`   |
 | macOS    | `kqueue` (kevent readiness + sync pread/pwrite) | `src/codegen/async/runtime-io-macos.yo`   |
 | Windows  | I/O Completion Ports (IOCP)                     | `src/codegen/async/runtime-io-windows.yo` |
 | WASM     | POSIX I/O (NODERAWFS) + timer queue             | `src/codegen/async/runtime-io-wasm.yo`    |
@@ -1289,11 +1308,17 @@ keeps running, and it frees itself when it finishes, so a fire-and-forget
 
 **A task still pending when its thread's program body returns is aborted and
 released at thread exit.** Nothing will ever drive that thread's event loop
-again, so the runtime aborts every task still queued or parked on a timer or
-I/O operation, and releases the task, its pending await's future and
+again, so the runtime aborts every task still queued or waiting, whether for a
+timer, an I/O operation, a `Park`, a channel, a `Mutex`, a `yield_now` or another
+task, and releases the task, its pending await's future and
 everything it captured — the task's `Drop` impls run there. No task body
 resumes after `main` returned: an aborted task's resume runs only its release
 guard.
+
+On Windows the system may still use the buffer of a socket, pipe or file
+operation, so the thread first cancels these operations and waits until each has
+ended; a file operation is not cancelled, only waited for. A task whose operation
+has not ended after a second without any progress is not released.
 
 **Implementation Details:**
 
@@ -1766,8 +1791,15 @@ longest waiter. It follows Rust's `tokio::sync::Mutex`:
 
 - a `Mutex` is a move-only value (copying one is E0901), and tasks share one
   as `Arc(Mutex(T))`, each holding its own handle on the `Arc`;
-- `lock(self : &Self, io)` and `with_lock` return a Future that borrows the
-  mutex, so it is awaited where it is made, through the handle:
+- a section is scoped, as with `std/sync`'s lock: `with_lock(body, io)` runs a
+  synchronous body, and `with_lock_async(section, io)` runs the future of a
+  section that awaits. Both release the lock however the section ends, an
+  early `return`, a `try` or the abort of the awaiting task included;
+- `lock` and `unlock` are the two halves for a section no scope holds. Nothing
+  ties them together: an early `try` or `return` between them leaves the lock
+  held;
+- `lock(self : &Self, io)`, `with_lock` and `with_lock_async` return a Future
+  that borrows the mutex, so it is awaited where it is made, through the handle:
   `io.await(m.*.lock(io))` (a shared borrow through an `Arc` may cross the
   suspension, see "Borrowing Futures" above);
 - it is `Send` and `Sync` when `T` is `Send`: a short blocking guard protects
@@ -1787,16 +1819,23 @@ main :: (fn(io : Io) -> unit)({
   worker := Arc.clone(m); // another handle on the same mutex
   h := io.spawn(
     io.async({ worker }(io : Io) => {
-      io.await(worker.*.lock(io));
-      before := worker.*.get();
-      io.await(sleep(u64(1), io)); // the section stays exclusive across the await
-      worker.*.set(before + i64(1));
-      worker.*.unlock();
+      io.await(
+        worker.*.with_lock_async(
+          io.async({ worker : worker.clone() }(io : Io) => {
+            before := worker.*.get();
+            io.await(sleep(u64(1), io)); // the section stays exclusive across the await
+            worker.*.set(before + i64(1));
+          }),
+          io
+        )
+      );
     })
   );
-  io.await(m.*.lock(io));
-  m.*.set(m.*.get() + i64(1));
-  m.*.unlock();
+  io.await(
+    m.*.with_lock(v => {
+      v.* = (v.* + i64(1));
+    }, io)
+  );
   h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });

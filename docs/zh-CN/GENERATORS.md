@@ -423,7 +423,7 @@ export(main);
 
 ## 逐步契约：`accepts`、`yields`、`completes`
 
-返回协程的函数在带标签结果的 `ensures` 中陈述每一步做什么。三个子句，各是 `ensures(...)` 的一个完整实参：
+返回协程的函数在带标签结果的 `ensures` 中陈述每一步做什么。三个子句，各写成一个单独的 `ensures(...)`：
 
 | 子句 | 陈述 | 检查位置 |
 | --- | --- | --- |
@@ -439,7 +439,9 @@ export(main);
 
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -487,7 +489,7 @@ export(main);
 | --- | --- |
 | E0941 | `yield` 在 `gen` 或 `coro` 体之外，或在嵌套于其中的闭包或 `fn` 字面量里 |
 | E0942 | 有值跨 `yield` 存活而不能如此：对函数体自身局部变量或按值捕获的借用、在参数中的 `yield` 之前就被借用的方法接收者，或携带恢复实参出借的值 |
-| E0943 | 函数体的形式：不是闭包字面量、带参数或带 `return(v)` 的 `gen`、带两个或更多参数的 `coro`、未知或写出了来源的恢复类型 |
+| E0943 | 函数体的形式：不是闭包字面量、带参数或带 `return(v)` 的 `gen`、带两个或更多参数的 `coro`、未知或写出了来源的恢复类型，或者在函数体中使用 `recur`（它不是函数；请按名字调用外层函数） |
 | E0944 | 帧包含它自身；请把递归使用装箱（`yo fix` 会写出这个 box） |
 | E0945 | 体内的 `io.await` |
 | E0946 | `gen` 体中的 `try`，而其项不是 `Result` |

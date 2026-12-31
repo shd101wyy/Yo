@@ -12,6 +12,7 @@
 //!     side-table (Gap 2).
 //!   * `getDeferredDropTargetVariable` — needs the `ExprInfoTable` to resolve
 //!     the target atom's binding env.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { env : cgu_env } :: import("std/env");
 // YO_DEBUG_MG=1 prints every module-global name resolution (name, token
@@ -26,10 +27,12 @@
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
+{ replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
-{ fnv1a64, stable_id_module_path } :: import("../../utils.yo");
-{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ OrderedMap } :: import("std/collections/ordered-map");
+{ fnv1a64, stable_id_module_path, map_type_variable_numbers, without_made_before_counts, TYPE_VARIABLE_MARK, names_no_directory, module_key_display, module_text } :: import("../../utils.yo");
+{ TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
   is_some_type,
@@ -40,17 +43,22 @@
   is_dyn_cell_type,
   cell_handle_view,
   is_box_future_type,
+  is_unit_type,
   box_future_output
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+{ fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 { resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
+{ get_func_type, get_closure_capture_info } :: import("../../function-value.yo");
 { Environment, Variable, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { Emitter } :: import("../../emitter.yo");
+{ Token } :: import("../../token.yo");
+{ Diagnostic } :: import("../../diagnostics.yo");
 { guard_site_is_proved } :: import("../../evaluator/builtins/contracts.yo");
 { is_std_module_path } :: import("../../evaluator/memory-safety.yo");
 { TargetInfo } :: import("../../target.yo");
+{ MemberName, TypeShape, RuntimeStructField, get_runtime_struct_fields, can_optimize_as_simple_enum, some_t_requires_future, future_value_shape, register_named_shape, named_shape } :: import("../../layout/shape.yo");
 // Module-level mirror of `needs_intel_asm_syntax` (the per-run context flag):
 // main.yo builds the C-compiler command AFTER compile_module returns only the
 // C source, so the flag needs an out-of-band channel.
@@ -70,6 +78,16 @@ mark_uses_parallelism :: (fn() -> unit)({
   g_uses_parallelism = true;
 });
 get_uses_parallelism :: (fn() -> bool)(g_uses_parallelism);
+// The same channel for the header checkers (VERDICTS-121 Q4): element `i` is
+// the E0638 of the checker `__yo_ffi_chk_<i>_…`, which the driver reports when
+// the C compiler refuses that checker. Set by each compile.
+(g_ffi_check_errors : RefCell(ArrayList(Diagnostic))) = RefCell(ArrayList(Diagnostic)).new(ArrayList(Diagnostic).new());
+set_ffi_check_errors :: (fn(errors : ArrayList(Diagnostic)) -> unit)({
+  g_ffi_check_errors.with_mut({ errors }(slot) => {
+    slot.* = errors;
+  });
+});
+get_ffi_check_errors :: (fn(ensures((errors.len() == usize(0)) || errors(usize(0)).code.is_some())) -> (errors : ArrayList(Diagnostic)))(g_ffi_check_errors.with(slot => slot.clone()));
 // TLS runtime flag (D6): set when any __yo_tls_ extern is called, read by
 // generate_async_runtime to emit the TLS backend only for programs that use
 // it. Same lifetime reasoning as g_uses_parallelism above.
@@ -78,7 +96,22 @@ mark_uses_tls :: (fn() -> unit)({
   g_uses_tls = true;
 });
 get_uses_tls :: (fn() -> bool)(g_uses_tls);
-{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
+/// Whether `get_function_entry` notes the ids it is asked for: the C a tree
+/// becomes names a function only through it.
+(mut(g_notes_lookups) : bool) = false;
+/// The ids asked for since the last `take_lookups`.
+(g_lookups : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+note_lookup :: (fn(func_id : &FuncId, ensures(g_notes_lookups == old(g_notes_lookups))) -> unit)(
+  if(g_notes_lookups, {
+    _new := g_lookups.with_mut({ func_id }(ids) => ids.insert(func_id.clone()));
+  })
+);
+/// The ids asked for since the last call, and whether to note from now on.
+take_lookups :: (fn(go_on : bool, ensures((g_notes_lookups == go_on) && (ids.len() == old(g_lookups.with(asked => asked.len()))))) -> (ids : HashSet(FuncId)))({
+  g_notes_lookups = go_on;
+  g_lookups.with_mut(ids => replace(ids, HashSet(FuncId).new()))
+});
+{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   AstExpr,
   ast_expr_is_address_of_call,
@@ -90,14 +123,15 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ExprId,
   ast_expr_id,
   ast_expr_is_atom,
+  ast_expr_is_atom_of,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_token,
   ast_expr_text,
-  ast_rewritten_node
+  ast_rewritten_node,
+  ast_transparent_node
 } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
-{ is_io_async_call } :: import("../../evaluator/async/await-analysis.yo");
 { is_builtin_yo_inline_function } :: import("../constants.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -106,6 +140,9 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(String)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
+/// What the C calls each number a counter gave to a minted name in this
+/// emission, by the name up to the end of the number.
+(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 // ===========================================================================
 // CodeGenContext — the BASE generation context; the FunctionGenerationContext
 // extends it.
@@ -120,6 +157,21 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 // ===========================================================================
 CodegenTypeEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 derive(CodegenTypeEntry, Clone);
+/// What a header checker does with the C name (VERDICTS-121 Q4): call the
+/// function, call the function its value designates (`(f)(…)`, which a macro
+/// of the same name does not replace), read the global, read and write the
+/// field `c_name` of the adopted struct `owner`, or take its address.
+FfiCheckForm :: enum(Call, Value, Global, Field(owner : TypeValue), Address(owner : TypeValue));
+/// One declaration to check against its header: the C name, the declared
+/// type, where it is declared, and the constant a call passes for each
+/// `comptime(...)` parameter (empty when the declaration has none).
+FfiCheck :: struct(form : FfiCheckForm, c_name : String, ty : TypeValue, token : Token, header : String, const_args : ArrayList(Option(EvalValue)));
+derive(FfiCheckForm, Clone);
+derive(FfiCheck, Clone);
+/// What tells one check from another: its form, its place and its C name.
+ffi_check_key :: (fn(check : &FfiCheck, ensures(key.ends_with(&check.c_name))) -> (key : String))(
+  `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field", .Address(_) => "address")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`
+);
 CodegenExternFnEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 impl(
   CodegenExternFnEntry,
@@ -151,7 +203,7 @@ ImplClosureCallInfo :: struct(
   consumed_captures : Option(ArrayList(String)),
   /// The closure impl fn's func_id (for get_func_type → its runtime param types,
   /// e.g. the spawn-wrapper's closure-arg zero-inits).
-  closure_fid : String
+  closure_fid : FuncId
 );
 impl(
   ImplClosureCallInfo,
@@ -167,7 +219,7 @@ impl(
     )
   )
 );
-ArrayStructInfo :: struct(child_type : String, length : i64);
+ArrayStructInfo :: struct(child_type : String, element : TypeValue, length : i64);
 derive(ArrayStructInfo, Clone);
 /// A `dyn()` usage: a concrete type used with a specific dyn trait. `dyn_type`
 /// is the DynT; `concrete_type` is the user type; `data_type` is what is
@@ -233,7 +285,9 @@ FutureValueInfo :: struct(
   capture_type : Option(TypeValue),
   lent_labels : ArrayList(String),
   lent_types : ArrayList(TypeValue),
-  body_emitted : bool
+  body_emitted : bool,
+  /// The `io.async` call that makes the value.
+  literal : AstExpr
 );
 impl(
   FutureValueInfo,
@@ -246,11 +300,13 @@ impl(
         capture_type : self.capture_type.clone(),
         lent_labels : self.lent_labels.clone(),
         lent_types : self.lent_types.clone(),
-        body_emitted : self.body_emitted
+        body_emitted : self.body_emitted,
+        literal : Rc.clone(self.literal)
       )
     )
   )
 );
+_future_value_shape_of :: (fn(info : &FutureValueInfo) -> TypeShape)(future_value_shape(&info.capture_type, &info.lent_labels, &info.lent_types));
 /// The frame of one `io.async` instance (plans/backlog/ALLOCATION_FREE_ASYNC.md
 /// §3, AFA-3): the state machine without the task prefix, which a parent
 /// embeds in its await slot instead of starting a cell. `prefix` is the
@@ -289,18 +345,33 @@ SmStructText :: struct(
   struct_name : String,
   comment : String,
   frame_lines : ArrayList(String),
+  /// The fields that nothing reads once a child has started: they have the
+  /// children's memory.
+  ended_lines : ArrayList(String),
   result_line : String,
   move_flags : ArrayList(String),
+  /// The step is printed from its lowered body: its state says whether an
+  /// embedded child runs.
+  lowered : bool,
   /// The block's position, for the `--max-frame-size` assertion.
   site : String
 );
 derive(SmStructText, Clone);
 /// The base C code generation context. See header above.
+///
+/// A map that a pass walks is an `OrderedMap`: its order is the order in which
+/// the program was collected. A key can hold a number that the evaluation of
+/// another module moves, so the bucket order of a `HashMap` is not the
+/// program's own.
 CodeGenContext :: struct(
   /// Collected types that need to be generated (keyed by TypeId string).
-  types : HashMap(String, CodegenTypeEntry),
+  types : OrderedMap(String, CodegenTypeEntry),
+  /// The type objects `collect_type` (types/collection.yo) has been through, by
+  /// address (`type_identity_slot`), in the epoch `collected_epoch` of what it reads.
+  collected_types : ArrayList(TypeValue),
+  collected_epoch : u64,
   /// Collected functions that need to be generated (keyed by func_id).
-  functions : HashMap(String, CodegenFunctionEntry),
+  functions : OrderedMap(String, CodegenFunctionEntry),
   /// Every C name handed out by register_function — O(1) collision check.
   registered_c_names : HashSet(String),
   /// Insertion order of func_ids registered into `functions`. Codegen emits
@@ -308,15 +379,20 @@ CodeGenContext :: struct(
   /// which is unstable across compiler stages when the function set changes
   /// — breaking the stage2≡stage3 fixpoint. See
   /// issues/fixed/yo-self-emission-order-nondeterminism.md.
-  function_order : ArrayList(String),
+  function_order : ArrayList(FuncId),
   /// Extern functions (keyed by TypeId string).
-  extern_functions : HashMap(String, CodegenExternFnEntry),
-  /// The `c_include` globals whose header checker is emitted
-  /// (`emit_ffi_header_checkers`; C name → declared type), filled only when
-  /// `YO_DEBUG_FFI_CHECK` is set (VERDICTS-121 Q4 census).
-  ffi_check_globals : HashMap(String, TypeValue),
+  extern_functions : OrderedMap(String, CodegenExternFnEntry),
+  /// The `c_include` declarations the program uses, in the order the
+  /// collection meets them, each checked once against its header
+  /// (`emit_ffi_header_checkers`). `ffi_check_keys` holds what is recorded.
+  ffi_checks : ArrayList(FfiCheck),
+  ffi_check_keys : HashSet(String),
+  /// The atoms met so far that name a `c_include` member and do not use it as
+  /// a value: a call's callee, the names a definition binds, the members a
+  /// `c_include` lists.
+  ffi_non_value_atoms : HashSet(ExprId),
   /// Array struct types that need to be generated (keyed by C name).
-  array_struct_types : HashMap(String, ArrayStructInfo),
+  array_struct_types : OrderedMap(String, ArrayStructInfo),
   /// C header files that need to be included.
   c_includes : HashSet(String),
   /// Emitter for generating C code.
@@ -348,11 +424,12 @@ CodeGenContext :: struct(
   /// Current loop label for break/continue in nested match (goto target);
   /// `.None` outside a loop.
   current_loop_label : Option(String),
-  /// Current continue label for 3-arg while loops (jump before the step);
-  /// `.None` outside such a loop.
+  /// Current continue label (the end of the loop's body, before a step);
+  /// `.None` outside a loop.
   current_continue_label : Option(String),
-  /// True while emitting inside a match (a C switch) — break needs goto, not
-  /// plain break.
+  /// True while emitting inside a match (a C switch), a copy of an unrolled
+  /// loop's body (no C loop) or a loop's test or step (whose exits belong to
+  /// the enclosing loop) — break needs goto, not plain break.
   inside_match : bool,
   /// typeid static declarations: type id → the C static variable name whose
   /// address is the type's runtime id.
@@ -364,9 +441,13 @@ CodeGenContext :: struct(
   /// the typeid/downcast expression emitters and the Dyn vtable pass.
   type_id_static_names : HashSet(String),
   /// `&(K)` of a compile-time constant in emitted code: the static that
-  /// holds the constant, keyed by `<C type>=<initializer>` so every site
-  /// addressing the same value shares one object → its C name.
+  /// holds the constant, keyed by the constant's object
+  /// (src/constant-object.yo), its C type and its initializer, so every site
+  /// that addresses one constant shares one object → its C name.
   comptime_pointer_statics : HashMap(String, String),
+  /// The static of each named constant (`object` of `comptime_pointer_static`):
+  /// the module of the LLVM printer has none of its own for one of these.
+  constant_statics : HashMap(String, String),
   /// C names of type BODIES the on-demand declare hook already emitted
   /// (_on_demand_collect_and_declare, codegen-c.yo). The declaration passes
   /// (types/generation.yo) SKIP these — one C name must have exactly one
@@ -394,7 +475,7 @@ CodeGenContext :: struct(
   /// passes were still running, by C name: pass 5 emits their bodies, and
   /// generate_type_declarations emits any pass 5 did not reach (one the hook
   /// met DURING pass 5, after its key walk passed it).
-  on_demand_fwd_only : HashMap(String, TypeValue),
+  on_demand_fwd_only : OrderedMap(String, TypeValue),
   /// __yo_dyn_box_* typedefs already emitted. Shared between the type-decl
   /// phase's box pass and the function phase's ctor pass: dyn impls register
   /// LAZILY (at use sites during body generation), so a box first seen by
@@ -404,7 +485,7 @@ CodeGenContext :: struct(
   dyn_box_typedefs : HashSet(String),
   /// dyn() usages → box types / vtables / wrappers (keyed by a
   /// "<concrete_id>_<dyn_id>" string, fixed up to C names post type-gen).
-  dyn_impls : HashMap(String, DynImplEntry),
+  dyn_impls : OrderedMap(String, DynImplEntry),
   /// `upcast(d, Dyn(Tgt))` targets per SOURCE Dyn, keyed by the source's
   /// `type_key` (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.8). Filled by the
   /// collection pass; every vtable of the source carries one
@@ -421,11 +502,11 @@ CodeGenContext :: struct(
   current_module_path : Option(String),
   /// Exported label names → func_id, for stable non-mangled C names in
   /// library/executable mode.
-  exported_function_labels : HashMap(String, String),
+  exported_function_labels : HashMap(FuncId, String),
   /// Type-tag dispose dispatch: dispose-function C name → its unique type id
   /// (1-based). The constructor stamps `header.type_id = id`; the dispose
   /// dispatch switch (deferred) reads the same map.
-  dispose_type_ids : HashMap(String, usize),
+  dispose_type_ids : OrderedMap(String, usize),
   next_dispose_type_id : usize,
   /// State-machine types whose released memory goes back to a per-type pool
   /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 7): dispose-function C
@@ -435,6 +516,12 @@ CodeGenContext :: struct(
   /// Cycle-GC `void*` dispose thunks already emitted, by thunk C name
   /// (`dispose_fn_thunk`, functions/constructors.yo).
   dispose_thunks : HashSet(String),
+  /// Functions whose calls are the builtin itself
+  /// (`is_function_value_with_only_builtin_yo_inline_function_call`), which
+  /// have no definition for that, and which a value names all the same: each is
+  /// declared when the first value is written (`declare_value_function`), and
+  /// `define_value_functions` writes the definitions.
+  value_functions : ArrayList(FuncId),
   /// C variable names actually emitted as declarations (recorded by
   /// get_variable_type_string, the choke-point for every `<Type> <name>`
   /// declaration). Read by generate_deferred_drop_expressions to skip a drop
@@ -474,7 +561,7 @@ CodeGenContext :: struct(
   /// Per-function `code`-buffer byte ranges (chunk_mode only), recorded
   /// around each generate_function call in emission order.
   chunk_fn_ranges : ArrayList(ChunkRange),
-  /// `code`-buffer byte ranges routed VERBATIM into the shared header
+  /// `code`-buffer byte ranges routed VERBATIM into the shared declarations
   /// (chunk_mode only): the constructor/traverse block — per-TU `static`
   /// copies, called from every chunk.
   chunk_header_ranges : ArrayList(ChunkRange),
@@ -496,11 +583,15 @@ CodeGenContext :: struct(
   /// Their definitions, in first-use order. They need the enum's complete
   /// type, so `compile_module` appends them to the END of `declarations`.
   value_enum_rc_defs : String,
+  /// The drop glue the YIR printer calls, by type key: the C name of the
+  /// function (`CNames.drop_glue`, src/codegen/yir/context.yo). The
+  /// functions are defined in the two strings above.
+  drop_glue_names : HashMap(String, String),
   /// The future VALUE of each `io.async` instance, by its C name
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
   /// future starts (`future_start_code`).
-  future_values : HashMap(String, FutureValueInfo),
+  future_values : OrderedMap(String, FutureValueInfo),
   /// The frame of each `io.async` instance a parent may embed, by its future
   /// value's C name (`FrameInfo`, AFA-3).
   frame_infos : HashMap(String, FrameInfo),
@@ -543,13 +634,17 @@ impl(
     ) -> Self
   )(
     Self(
-      types : HashMap(String, CodegenTypeEntry).new(),
-      functions : HashMap(String, CodegenFunctionEntry).new(),
+      types : OrderedMap(String, CodegenTypeEntry).new(),
+      functions : OrderedMap(String, CodegenFunctionEntry).new(),
       registered_c_names : HashSet(String).new(),
-      function_order : ArrayList(String).new(),
-      extern_functions : HashMap(String, CodegenExternFnEntry).new(),
-      ffi_check_globals : HashMap(String, TypeValue).new(),
-      array_struct_types : HashMap(String, ArrayStructInfo).new(),
+      function_order : ArrayList(FuncId).new(),
+      extern_functions : OrderedMap(String, CodegenExternFnEntry).new(),
+      ffi_checks : ArrayList(FfiCheck).new(),
+      ffi_check_keys : HashSet(String).new(),
+      ffi_non_value_atoms : HashSet(ExprId).new(),
+      collected_types : ArrayList(TypeValue).new(),
+      collected_epoch : u64(0),
+      array_struct_types : OrderedMap(String, ArrayStructInfo).new(),
       c_includes : HashSet(String).new(),
       emitter : emitter,
       info_table : info_table.clone(),
@@ -567,19 +662,21 @@ impl(
       type_id_statics : HashMap(String, String).new(),
       type_id_static_names : HashSet(String).new(),
       comptime_pointer_statics : HashMap(String, String).new(),
+      constant_statics : HashMap(String, String).new(),
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
       type_declaration_passes_started : false,
-      on_demand_fwd_only : HashMap(String, TypeValue).new(),
+      on_demand_fwd_only : OrderedMap(String, TypeValue).new(),
       dyn_box_typedefs : HashSet(String).new(),
-      dyn_impls : HashMap(String, DynImplEntry).new(),
+      dyn_impls : OrderedMap(String, DynImplEntry).new(),
       dyn_upcasts : HashMap(String, ArrayList(TypeValue)).new(),
       current_module_path : Option(String).None,
-      exported_function_labels : HashMap(String, String).new(),
-      dispose_type_ids : HashMap(String, usize).new(),
+      exported_function_labels : HashMap(FuncId, String).new(),
+      dispose_type_ids : OrderedMap(String, usize).new(),
       next_dispose_type_id : usize(1),
       sm_pool_ids : HashMap(String, usize).new(),
       dispose_thunks : HashSet(String).new(),
+      value_functions : ArrayList(FuncId).new(),
       declared_c_var_names : Rc.new(RefCell(HashSet(String)).new(HashSet(String).new())),
       declared_scopes : Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())),
       impl_closure_call_map : HashMap(String, ImplClosureCallInfo).new(),
@@ -591,8 +688,9 @@ impl(
       chunk_globals : String.new(),
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
+      drop_glue_names : HashMap(String, String).new(),
       value_enum_rc_defs : String.new(),
-      future_values : HashMap(String, FutureValueInfo).new(),
+      future_values : OrderedMap(String, FutureValueInfo).new(),
       frame_infos : HashMap(String, FrameInfo).new(),
       frame_children : HashMap(String, ArrayList(EmbeddedChild)).new(),
       frame_scoped_slots : HashMap(String, ArrayList(ScopedSlot)).new(),
@@ -634,14 +732,25 @@ impl(
   /// static storage that lives for the whole program). Chunked emission
   /// splits it the way `emit_typeid_static` does — `extern` in the header,
   /// one definition in chunk 0 — so every translation unit sees one object.
-  comptime_pointer_static : (fn(self : &mut Self, c_type : &String, init : &String) -> String)({
-    key := `${c_type.clone()}=${init.clone()}`;
+  ///
+  /// `object` names the constant: two constants with one type and value are
+  /// two statics, since a program may write through the address of one. A
+  /// constant has one type and one value wherever it is addressed, except an
+  /// untyped number, which has a static for each type it is lent at. So the
+  /// two emitters of a program (`YO_EMIT_VIA=auto`) name one object, however
+  /// each spells the value. `object` is empty for a value that no constant
+  /// names; that one is known by its content.
+  comptime_pointer_static : (fn(self : &mut Self, object : &String, c_type : &String, init : &String) -> String)({
+    key := if(object.is_empty(), `${c_type}=${init}`, `${object}\n${c_type}`);
     match(
       self.comptime_pointer_statics.get(key.clone()).cloned(),
       .Some(name) => name,
       .None => {
-        name := `__yo_cptr_${self.comptime_pointer_statics.len()}`;
+        name := _distinct_key(&`__yo_cptr_${fnv1a64(&emitted_ids(&key))}`, &key);
         self.comptime_pointer_statics.insert(key, name.clone());
+        if(!object.is_empty(), {
+          self.constant_statics.insert(object.clone(), name.clone());
+        });
         cond(
           self.chunk_mode => {
             self.emitter.emit_declaration_string_line(`extern ${c_type.clone()} ${name.clone()};`);
@@ -692,14 +801,16 @@ impl(
     fn(self : &mut Self, id : &String, ty : &TypeValue, c_name : &String, c_include_ : &Option(String)) -> unit
   )({
     self.types.insert(id.clone(), CodegenTypeEntry(ty : Rc.clone(ty), c_name : c_name.clone(), c_include : c_include_.clone()));
-    ()
+    // A future's value is a type variable to every reader of its type, so its
+    // shape is recorded under the variable's key (src/layout/shape.yo).
+    match(self.future_values.get(c_name), .Some(fv) => register_named_shape(id, _future_value_shape_of(fv)), .None => ());
   }),
   /// Alias an EVOLVED type_key render to an already-registered key (the
   /// stable-identity dedup in collect_type). One level only — the target is
   /// always a PRIMARY registered key.
   register_type_alias : (fn(self : &mut Self, alias_id : &String, target_id : &String) -> unit)({
     self.type_key_aliases.insert(alias_id.clone(), target_id.clone());
-    ()
+    match(named_shape(target_id), .Some(shape) => register_named_shape(alias_id, shape), .None => ());
   }),
   /// Look up a registered type entry by id (following one alias level).
   get_type_entry : (fn(self : &Self, id : &String) -> Option(CodegenTypeEntry))(
@@ -727,23 +838,24 @@ impl(
   ),
   /// The per-expression evaluation metadata for `expr`, or
   /// `.None` if the node was never evaluated.
+  /// A transparent wrap (`unsafe(e)`) has its operand's info.
   get_expr_info : (fn(self : &Self, expr : &AstExpr) -> Option(ExprInfo))(
-    expr_info_table_get(&self.info_table, ast_expr_id(expr))
+    expr_info_table_get(&self.info_table, if(ast_expr_is_fn_call_of(expr, BF_UNSAFE, Option(usize).Some(usize(1))), ast_expr_id(&ast_transparent_node(expr)), ast_expr_id(expr)))
   ),
   /// Register a reachable function to be generated (idempotent on func_id).
   /// C names are content-derived (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §5),
   /// so a sanitization collision between two DIFFERENT functions is possible —
   /// disambiguate with an `_x<k>` suffix rather than emit two definitions of one symbol.
-  register_function : (fn(self : &mut Self, func_id : &String, value : &EvalValue, c_name : &String) -> unit)({
+  register_function : (fn(self : &mut Self, func_id : &FuncId, value : &EvalValue, c_name : &String) -> unit)({
     // Record first-registration order (insertion order) so codegen emits
     // functions deterministically instead of in HashMap bucket order.
     // Re-registration keeps the original position.
-    if(!self.functions.contains_key(func_id.clone()), {
+    if(!self.functions.contains_key(func_id.text()), {
       self.function_order.push(func_id.clone());
     });
     (mut(final_name) : String) = c_name.clone();
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(existing) => {
         // Same func_id re-registered: keep the FIRST name it was given (the
         // plain-label path re-registers exports; renaming here would strand
@@ -766,15 +878,16 @@ impl(
       Rc(.FuncVal(fvd, _)) => ast_expr_token(&fvd.*.*.body).*.module_path.*.clone(),
       _ => String.new()
     );
-    self.functions.insert(func_id.clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
+    self.functions.insert(func_id.text().clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
     ()
   }),
   /// True if a function with this func_id is already registered.
-  has_function : (fn(self : &Self, func_id : &String) -> bool)(
-    self.functions.contains_key(func_id)
+  has_function : (fn(self : &Self, func_id : &FuncId) -> bool)(
+    self.functions.contains_key(func_id.text())
   ),
   /// Look up a registered function entry by func_id.
-  get_function_entry : (fn(self : &Self, func_id : &String) -> Option(CodegenFunctionEntry))(
+  get_function_entry : (fn(self : &Self, func_id : &FuncId, ensures(match(&entry, .Some(e) => !e.c_name.is_empty(), .None => true))) -> (entry : Option(CodegenFunctionEntry)))({
+    note_lookup(func_id);
     // Return an entry whose c_name is a CLONE, never the registry's own
     // String — Yo String is reference-semantics, so handing out the
     // stored buffer lets any consumer that builds on it (e.g. the index-call
@@ -784,11 +897,11 @@ impl(
     // def named `fn_x(&(*frame_ptr)->variables, j)`). Same hardening as
     // get_type_c_name above (the enum sibling-cname pollution).
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(fe) => Option(CodegenFunctionEntry).Some(CodegenFunctionEntry(value : Rc.clone(fe.value), c_name : fe.c_name.clone(), def_module : fe.def_module.clone())),
       .None => Option(CodegenFunctionEntry).None
     )
-  ),
+  }),
   /// True if any registered function already uses this C name (collision check
   /// for plain-name exports).
   has_function_with_c_name : (fn(self : &Self, c_name : &String) -> bool)({
@@ -800,7 +913,7 @@ impl(
     false
   }),
   /// Record an exported function's label → func_id mapping (stable C name).
-  set_exported_function_label : (fn(self : &mut Self, func_id : &String, label : &String) -> unit)({
+  set_exported_function_label : (fn(self : &mut Self, func_id : &FuncId, label : &String) -> unit)({
     self.exported_function_labels.insert(func_id.clone(), label.clone());
     ()
   }),
@@ -836,11 +949,18 @@ impl(
     self.extern_functions.insert(id.clone(), CodegenExternFnEntry(ty : Rc.clone(ty), c_name : c_name.clone(), c_include : c_include_.clone()));
     ()
   }),
+  /// Record one header check, unless `check.token`'s declaration already has
+  /// one of its form.
+  add_ffi_check : (fn(self : &mut Self, check : FfiCheck, ensures(self.ffi_checks.len() >= old(self.ffi_checks.len()))) -> unit)({
+    if(self.ffi_check_keys.insert(ffi_check_key(&check)), {
+      self.ffi_checks.push(check);
+    });
+  }),
   /// Register an array struct type (idempotent).
   register_array_struct_type : (
-    fn(self : &mut Self, c_name : &String, child_type : &String, length : i64) -> unit
+    fn(self : &mut Self, c_name : &String, child_type : &String, element : &TypeValue, length : i64) -> unit
   )({
-    self.array_struct_types.insert(c_name.clone(), ArrayStructInfo(child_type : child_type.clone(), length : length));
+    self.array_struct_types.insert(c_name.clone(), ArrayStructInfo(child_type : child_type.clone(), element : Rc.clone(element), length : length));
     ()
   }),
   /// True if an array struct type with this C name is registered.
@@ -853,13 +973,6 @@ impl(
     ()
   })
 );
-// ===========================================================================
-// Runtime struct fields (get_runtime_struct_fields).
-// The `Struct` variant has no per-field comptime flag, so the flags live in a
-// side-table keyed by struct id (registered at construction in
-// evaluator/types/struct.yo). A struct with no side-table entry is treated as
-// all-runtime. See issues/retired/codegen-port-type-model-gaps.md Gap 1.
-// ===========================================================================
 /// Whether the struct id `sid` was declared in a module of the std tree at
 /// `std_path` (`stable_id_module_path`). A struct id carries only the last
 /// two path segments of its module, so an id prefix would miss std's `Io`
@@ -867,39 +980,6 @@ impl(
 /// `std`; the minting module's path does not.
 _is_std_declared_struct :: (fn(sid : &String, std_path : &String) -> bool)(
   match(stable_id_module_path(sid), .Some(mp) => is_std_module_path(&mp, std_path), .None => false)
-);
-/// A runtime (non-comptime-only) struct field: its label and type, in
-/// declaration order.
-RuntimeStructField :: struct(label : String, ty : TypeValue);
-derive(RuntimeStructField, Clone);
-/// The runtime (non-comptime-only) fields of a struct type, in declaration
-/// order. Non-struct types yield an empty
-/// list. A struct with no registered comptime-flags is treated as all-runtime.
-get_runtime_struct_fields :: (fn(struct_type : &TypeValue) -> ArrayList(RuntimeStructField))(
-  match(
-    struct_type,
-    Rc(.Struct({ id, field_labels, field_types })) => {
-      mut(result) := ArrayList(RuntimeStructField).new();
-      flags_opt := get_struct_field_comptime_flags(id.clone());
-      n := field_types.len();
-      (mut(fi) : usize) = usize(0);
-      while(fi < n, {
-        is_comptime := match(
-          flags_opt.clone(),
-          .Some(flags) => match(flags.get(fi).copied(), .Some(f) => f, .None => false),
-          .None => false
-        );
-        if(!is_comptime, {
-          label := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-          ty := match(field_types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          result.push(RuntimeStructField(label : label, ty : ty));
-        });
-        fi = (fi + usize(1));
-      });
-      result
-    },
-    _ => ArrayList(RuntimeStructField).new()
-  )
 );
 /// C keywords and common macros that must be avoided as identifiers.
 _build_c_reserved_words :: (fn() -> HashSet(String))({
@@ -994,12 +1074,32 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 /// within the function's C scope. NOT for file-scope names (two functions
 /// mint colliding `<prefix>0`); those derive from their own identity.
 (g_fresh_local_counts : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number the names of this emission give to each expression, by its id.
+(g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
 /// ref_spill_counter_reset for the reasoning).
 fresh_local_counts_reset :: (fn() -> unit)({
   g_fresh_local_counts.with_mut(m => m.clear());
+  g_node_numbers.with_mut(m => m.clear());
+  g_counted_names.with_mut(m => m.clear());
   ()
 });
+/// How a name in the C refers to the expression `id`: the first expression
+/// asked about in this emission is 0, the next one 1. The id itself never goes
+/// into a name: it counts every expression the compiler has made before this
+/// one, so the C would change with a module that the program does not use.
+node_number :: (fn(id : usize, ensures(n < g_node_numbers.with(_numbered_nodes))) -> (n : usize))(
+  match(
+    g_node_numbers.with({ id }(m) => m.get(&id).copied()),
+    .Some(n) => n,
+    .None => {
+      n := g_node_numbers.with(_numbered_nodes);
+      g_node_numbers.with_mut({ id, n }(m) => m.insert(id, n));
+      n
+    }
+  )
+);
+_numbered_nodes :: (fn(m : &HashMap(usize, usize), ensures(n == m.len())) -> (n : usize))(m.len());
 fresh_local_name :: (fn(prefix : &String, current_function_name : &String) -> String)({
   key := `${prefix}@${current_function_name}`;
   k := match(
@@ -1042,7 +1142,7 @@ pattern_param_is_literal :: (fn(e : &AstExpr) -> bool)(
         ),
         .None => false
       ),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     ),
     true => false
   )
@@ -1059,13 +1159,13 @@ pattern_literal_param_code :: (fn(e : &AstExpr) -> String)({
       .Some(op) => op,
       .None => Rc.clone(e.*)
     ),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
+    Rc(.Atom(..)) => Rc.clone(e.*)
   );
   txt := ast_expr_token(&neg).*.value.*.clone();
   negated := match(
     e,
-    Rc(.FnCall(_, _, _, _, _)) => true,
-    Rc(.Atom(_, _)) => false
+    Rc(.FnCall(..)) => true,
+    Rc(.Atom(..)) => false
   );
   cond(
     negated => `-${txt}`,
@@ -1148,12 +1248,13 @@ pattern_literal_arm_guards :: (
 /// Collisions between two hashed signatures fall back to register_function's
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
-function_c_name :: (fn(func_id : &String) -> String)(
+function_c_name :: (fn(func_id : &FuncId) -> String)({
+  id := emitted_ids(func_id.text());
   cond(
-    (func_id.len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.clone()).to_string()}`,
-    true => c_symbol_name(func_id.clone())
+    (id.len() > usize(160)) => `__yo_fs_${fnv1a64(&id).to_string()}`,
+    true => c_symbol_name(&id)
   )
-);
+});
 /// True when a binding named `name` with resolved type `ty` IS one of the
 /// extern-C globals declared under that name: the registry is name-keyed and
 /// holds EVERY declaration's type, so a local that merely shares the name
@@ -1195,6 +1296,179 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
   });
   sanitized
 });
+/// The length of the part of `s` that ends before a number the parser or the
+/// evaluator took from a counter, when `s` is a name that one of them minted
+/// (`__yo_tpl_<n>`, `__sf_<n>_<field>`, ...); 0 for every other name.
+_counted_name_role_len :: (fn(s : &String, ensures(n <= s.len())) -> (n : usize))(
+  cond(
+    !s.starts_with("__") => usize(0),
+    s.starts_with("__yo_tpl_") => usize(9),
+    s.starts_with("__yo_spec_") => usize(10),
+    // The hidden subject of a constant in a pattern: `__yo_pat_s<arm>_<k>`.
+    s.starts_with("__yo_pat_s") => usize(10),
+    s.starts_with("__yo_return_await_") => usize(18),
+    (s.starts_with("__yo_try_s_") || s.starts_with("__yo_try_v_") || s.starts_with("__yo_try_e_")) => usize(11),
+    s.starts_with("__yo_contract_old_") => usize(18),
+    s.starts_with("__yo_cv_ret_") => usize(12),
+    s.starts_with("__yo_yields_item_") => usize(17),
+    s.starts_with(CONTRACT_RET_PREFIX) => CONTRACT_RET_PREFIX.len(),
+    s.starts_with(CORO_ARG_SNAPSHOT_PREFIX) => CORO_ARG_SNAPSHOT_PREFIX.len(),
+    // A shape form's names: `__yo_sf_<role>_<n>`, and its fields' binders.
+    s.starts_with("__yo_sf_") => {
+      (i : usize) = usize(8);
+      while((i < s.len()) && (s.byte_at(i) != u8(95)), i = (i + usize(1)), {});
+      if(i < s.len(), i + usize(1), usize(0))
+    },
+    s.starts_with("__sf_") => usize(5),
+    (s.starts_with("__sfa_") || s.starts_with("__sfb_")) => usize(6),
+    true => usize(0)
+  )
+);
+/// The end of the counter's number in the minted name `s`, 0 when `s` has none.
+_counted_name_end :: (fn(s : &String, ensures(end <= s.len())) -> (end : usize))({
+  role_len := _counted_name_role_len(s);
+  (i : usize) = role_len;
+  while((role_len > usize(0)) && (i < s.len()) && (s.byte_at(i) >= u8(48)) && (s.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+  if(i > role_len, i, usize(0))
+});
+/// A name the parser or the evaluator minted, with its counter's number
+/// replaced by `e<k>`: the k-th such name of its role that this emission
+/// spells. The counter runs over every module the compiler reads, so its number
+/// would make the C change with a module that the program does not use. Every
+/// other name is returned as it is, one already renumbered included.
+emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0))) -> (r : String))({
+  end := _counted_name_end(&s);
+  if(end == usize(0), {
+    return(s);
+  });
+  counted := s.substring(usize(0), end);
+  spelled := match(
+    g_counted_names.with({ &counted }(m) => m.get(counted).cloned()),
+    .Some(known) => known,
+    .None => {
+      fresh := fresh_local_name(`${s.substring(usize(0), _counted_name_role_len(&s))}e`, &String.new());
+      g_counted_names.with_mut({ counted, fresh : fresh.clone() }(m) => m.insert(counted, fresh));
+      fresh
+    }
+  );
+  `${spelled}${s.substring(end, s.len())}`
+});
+/// The key or id `s` as a name in the C is made from it. Two numbers in it count
+/// what the compiler made before, so they would change with a module or an
+/// instance that has nothing to do with `s`: that of each type variable a call
+/// made, which becomes its order in `s`, and that of each function id
+/// (`_emitted_function_ids`). Two keys that differ in the first alone get a
+/// suffix, in the order this emission asks about them.
+emitted_ids :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
+  seen := RefCell(ArrayList(String)).new(ArrayList(String).new());
+  named := _emitted_function_ids(
+    &map_type_variable_numbers(s, { &seen }(number) => {
+      known := seen.with({ number : &number.* }(l) => l.iter().position(n => (n.* == number.*)));
+      match(
+        known,
+        .Some(k) => k.to_string(),
+        .None => {
+          next := seen.with(l => l.len());
+          seen.with_mut({ number : number.clone() }(l) => l.push(number));
+          next.to_string()
+        }
+      )
+    })
+  );
+  spelled := if(s.contains(TYPE_VARIABLE_MARK), _distinct_key(&named, s), named);
+  if(g_debug_mg && (spelled != s.*), {
+    eprintln(`[id] ${fnv1a64(&spelled).to_string()} ${spelled}`);
+  });
+  spelled
+});
+/// `named`, or with a suffix when it stands for another key than `raw` already.
+_distinct_key :: (fn(named : &String, raw : &String, ensures(r.starts_with(named))) -> (r : String))({
+  owner := fnv1a64(raw).to_string();
+  mut(spelled) := named.clone();
+  (mut(k) : usize) = usize(0);
+  while(true, {
+    key := `=${fnv1a64(&spelled).to_string()}`;
+    match(
+      g_counted_names.with({ &key }(m) => m.get(key).cloned()),
+      .Some(taken_by) => if(taken_by == owner, break),
+      .None => {
+        g_counted_names.with_mut({ key, owner : owner.clone() }(m) => m.insert(key, owner));
+        break;
+      }
+    );
+    k = (k + usize(1));
+    spelled = `${named}_again${k.to_string()}`;
+  });
+  spelled
+});
+/// What stands before the digits of a function id: the hash of its position and
+/// six digits of a count (`stable_func_id`).
+_FUNCTION_ID_MARK :: "yo_id_";
+_FUNCTION_ID_COUNT :: usize(6);
+_FUNCTION_NUMBERS :: u64(1000000);
+/// What tells the function `id` from the others made at its position: the hash of
+/// its type and of what it captures, without the numbers in them that count.
+/// `.None` for an id that no function has.
+_function_identity :: (fn(id : &FuncId, ensures(r.is_none() || !id.is_empty())) -> (r : Option(u64)))({
+  ty := get_func_type(id);
+  if(id.is_empty() || is_unit_type(&ty), return(Option(u64).None));
+  captures := match(get_closure_capture_info(id), .Some(info) => type_key(&info.capture_type), .None => String.new());
+  .Some(fnv1a64(&without_made_before_counts(&`${type_key(&ty)} ${captures}`)))
+});
+/// The number this emission gives the function id that `s` holds from `mark` to
+/// `end`, in place of its count: below a million, from what the function is
+/// (`_function_identity`), and the next free one when another function of that
+/// position has it.
+_emitted_function_number :: (fn(s : &String, mark : usize, end : usize, requires((mark < end) && (end <= s.len())), ensures(r.len() == _FUNCTION_ID_COUNT)) -> (r : String))({
+  digits := s.substring(mark + _FUNCTION_ID_MARK.len(), end);
+  known := g_counted_names.with({ &digits }(m) => m.get(digits).cloned());
+  match(known, .Some(number) => return(number), .None => ());
+  // `stable_func_id` puts one of these before the mark.
+  before := s.substring(usize(0), mark);
+  role_len := cond(before.ends_with("closure_") => usize(8), before.ends_with("fn_") => usize(3), true => usize(0));
+  identity := match(
+    _function_identity(&FuncId.new(s.substring(mark - role_len, end))),
+    .Some(h) => Option(u64).Some(h),
+    .None => _function_identity(&FuncId.new(s.substring(mark, end)))
+  );
+  position := digits.substring(usize(0), digits.len() - _FUNCTION_ID_COUNT);
+  (mut(k) : u64) = (identity.unwrap_or(u64(0)) % _FUNCTION_NUMBERS);
+  mut(number) := String.new();
+  while(true, {
+    plain := k.to_string();
+    number = `${"0".repeat(_FUNCTION_ID_COUNT.saturating_sub(plain.len()))}${plain}`;
+    place := `${position}#${number}`;
+    if(g_counted_names.with_mut({ place }(m) => m.insert(place, String.new()).is_none()), break);
+    k = ((k + u64(1)) % _FUNCTION_NUMBERS);
+  });
+  g_counted_names.with_mut({ digits, number : number.clone() }(m) => m.insert(digits, number));
+  number
+});
+/// `s` with the count of each function id in it replaced
+/// (`_emitted_function_number`).
+_emitted_function_ids :: (fn(s : &String, ensures(s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
+  if(!s.contains(_FUNCTION_ID_MARK), {
+    return(s.clone());
+  });
+  n := s.len();
+  mut(out) := String.new();
+  (mut(from) : usize) = usize(0);
+  while(true, {
+    mark := match(s.find(_FUNCTION_ID_MARK, from), .Some(at) => at, .None => break);
+    start := (mark + _FUNCTION_ID_MARK.len());
+    (mut(end) : usize) = start;
+    while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
+    if((end - start) > _FUNCTION_ID_COUNT, {
+      out.push_str(s.substring(from, end - _FUNCTION_ID_COUNT).as_str());
+      out.push_str(_emitted_function_number(s, mark, end).as_str());
+    }, {
+      out.push_str(s.substring(from, end).as_str());
+    });
+    from = end;
+  });
+  out.push_str(s.substring(from, n).as_str());
+  out
+});
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
 /// A Yo name is emitted under the prefix `__yo_v_`, which no header defines:
@@ -1208,17 +1482,19 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
 /// with `_` (temps `_<n>_temp_<n>`, `__yo_*`, this prefix itself, `_u42_`)
 /// and `fn_yo_id_…`, `yo_id_…`, `closure_yo_id_…`, `var_…` (state-machine
 /// locals), and numeric literals (a leading digit). Such a name that is a C
-/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix.
+/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix, and the number a
+/// counter gave it is this emission's own (`emitted_minted_name`).
 ///
 /// `is_extern_c`: a real C symbol (a `c_include`/`extern("c")` function or
 /// global, a member of a struct adopted from a header) keeps its spelling.
 /// Symbols with an ABI of their own (exported library functions, extern
 /// "Yo" imports, function ids) go through `c_symbol_name` instead.
 sanitize_for_c_identifier :: (fn(s : &String, is_extern_c : bool) -> String)({
-  sanitized := _mangle_c_identifier_bytes(s);
+  mangled := _mangle_c_identifier_bytes(s);
   if(is_extern_c, {
-    return(sanitized);
+    return(mangled);
   });
+  sanitized := emitted_minted_name(mangled);
   if(!_is_compiler_shaped_identifier(&sanitized), {
     mut(prefixed) := String.from("__yo_v_");
     prefixed.push_str(sanitized.as_str());
@@ -1255,6 +1531,10 @@ c_field_name :: (fn(owner : &TypeValue, label : &String) -> String)(
 c_variant_member_name :: (fn(variant : &String) -> String)(
   sanitize_for_c_identifier(variant, false)
 );
+/// The C name of a member of a declared aggregate (src/layout/shape.yo).
+member_c_name :: (fn(name : &MemberName) -> String)(
+  match(name, .Yo(label) => sanitize_for_c_identifier(label, false), .Fixed(n) => n.clone())
+);
 /// A name the compiler generated, emitted as is (see sanitize_for_c_identifier).
 /// A leading digit is a numeric literal some atom paths hand over (`i32(1)`'s
 /// `1`); no Yo identifier starts with one.
@@ -1266,11 +1546,11 @@ _is_compiler_shaped_identifier :: (fn(s : &String) -> bool)(
 _fn_call_callee_name :: (fn(e : &AstExpr) -> Option(String))(
   match(
     e,
-    Rc(.Atom(_, _)) => .None,
+    Rc(.Atom(..)) => .None,
     Rc(.FnCall(_, func_box, _, _, _)) => match(
       func_box,
       Rc(.Atom(_, tok)) => .Some(tok.*.*.value.*.clone()),
-      Rc(.FnCall(_, _, _, _, _)) => .None
+      Rc(.FnCall(..)) => .None
     )
   )
 );
@@ -1280,7 +1560,7 @@ _fn_call_callee_name :: (fn(e : &AstExpr) -> Option(String))(
 _unwrap_unsafe :: (fn(e : &AstExpr) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.Atom(..)) => Rc.clone(e.*),
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(
       ast_expr_is_fn_call_of(e, BF_UNSAFE, .None) && (args.len() == usize(1)),
       match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(e.*)),
@@ -1345,7 +1625,7 @@ _inline_unwrap_transparent :: (fn(e : &AstExpr) -> AstExpr)({
   inner := _unwrap_unsafe(e);
   match(
     Rc.clone(inner),
-    Rc(.Atom(_, _)) => Rc.clone(inner),
+    Rc(.Atom(..)) => Rc.clone(inner),
     Rc(.FnCall(_, _, Rc(addr_args), _, _)) => if(
       ast_expr_is_address_of_call(&inner, .None) && (addr_args.len() == usize(1)),
       match(addr_args.get(usize(0)).cloned(), .Some(a) => ast_rewritten_node(&a), .None => Rc.clone(inner)),
@@ -1354,7 +1634,7 @@ _inline_unwrap_transparent :: (fn(e : &AstExpr) -> AstExpr)({
   )
 });
 _inline_body_passes_params_through :: (fn(call : &AstExpr, fv : &EvalValue) -> bool)({
-  args := match(call, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  args := match(call, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(false));
   params := match(fv, Rc(.FuncVal(__fvd2, _)) => __fvd2.*.*.params.clone(), _ => return(false));
   nparams := params.len();
   // Walk the body arguments, dropping type arguments, and require the ones that
@@ -1366,7 +1646,7 @@ _inline_body_passes_params_through :: (fn(call : &AstExpr, fv : &EvalValue) -> b
     name := match(
       arg,
       Rc(.Atom(_, tok)) => tok.*.value.*.clone(),
-      Rc(.FnCall(_, _, _, _, _)) => return(false)
+      Rc(.FnCall(..)) => return(false)
     );
     // Is this identifier one of the parameters at all?
     (mut(is_param) : bool) = false;
@@ -1410,7 +1690,7 @@ is_function_value_with_only_builtin_yo_inline_function_call :: (
   // `begin`/`unsafe` wrapper's.
   call_node := match(
     Rc.clone(body),
-    Rc(.Atom(_, _)) => Rc.clone(body),
+    Rc(.Atom(..)) => Rc.clone(body),
     // NOTE the then-branch is NOT braced. A `{ ... }` holding a single
     // expression with no trailing semicolon parses as a STRUCT LITERAL, not a
     // block (`{ ... } without semicolons is parsed as a struct literal`).
@@ -1439,7 +1719,12 @@ is_function_value_with_only_builtin_yo_inline_function_call :: (
 /// handling both parse forms (`."(Variant, p...)` and `(.Variant)(p...)`).
 /// Returns ("", empty) if the pattern is not a variant.
 arm_variant_name :: (fn(case_value : &AstExpr) -> Option(String))(
-  match(case_value, Rc(.FnCall(_, func, Rc(args), _, _)) => match(func, Rc(.Atom(_, tok)) => if((tok.*.*.value.* == BF_DOT) && (args.len() >= usize(1)), match(args.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None), Rc(.FnCall(_, ffunc, Rc(fargs), _, _)) => if(match(ffunc, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false) && (fargs.len() == usize(1)), match(fargs.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None)), Rc(.Atom(_, _)) => Option(String).None)
+  match(case_value, Rc(.FnCall(_, func, Rc(args), _, _)) => match(func, Rc(.Atom(_, tok)) => if((tok.*.*.value.* == BF_DOT) && (args.len() >= usize(1)), match(args.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None), Rc(.FnCall(_, ffunc, Rc(fargs), _, _)) => if(match(ffunc, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BF_DOT), Rc(.FnCall(..)) => false) && (fargs.len() == usize(1)), match(fargs.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None)), Rc(.Atom(..)) => Option(String).None)
+);
+/// Whether `args`, the parentheses of a variant pattern, are the `..` of
+/// `.V(..)`, which stands for the whole payload (VERDICTS-88).
+_is_rest_payload :: (fn(args : &ArrayList(AstExpr), ensures(!r || (args.len() == usize(1)))) -> (r : bool))(
+  (args.len() == usize(1)) && ast_expr_is_atom_of(&args(usize(0)), "..")
 );
 /// The destructuring params of a tagged-union arm: `args[1..]` for form 1
 /// (func is the `.` atom) or all `args` for form 2 (func is `.Variant`).
@@ -1448,7 +1733,7 @@ arm_params :: (fn(case_value : &AstExpr) -> ArrayList(AstExpr))(
     case_value,
     Rc(.FnCall(_, func, Rc(args), _, _)) => match(
       func,
-      Rc(.Atom(_, _)) => {
+      Rc(.Atom(..)) => {
         mut(out) := ArrayList(AstExpr).new();
         n := args.len();
         (mut(i) : usize) = usize(1);
@@ -1464,9 +1749,10 @@ arm_params :: (fn(case_value : &AstExpr) -> ArrayList(AstExpr))(
         });
         out
       },
-      Rc(.FnCall(_, _, _, _, _)) => args.clone()
+      // `.V(..)` has no sub-pattern: its `..` is no binder.
+      Rc(.FnCall(..)) => if(_is_rest_payload(args), ArrayList(AstExpr).new(), args.clone())
     ),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
 /// The two variants of a nullable-pointer enum (`can_optimize_as_nullable_pointer`):
@@ -1525,50 +1811,16 @@ nullable_arm_selects_payload :: (fn(enum_type : &TypeValue, case_value : &AstExp
 nullable_arm_payload_binder :: (fn(case_value : &AstExpr) -> Option(AstExpr))({
   params := arm_params(case_value);
   is_curly := ((params.len() == usize(1)) && match(params.get(usize(0)).cloned(), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
-  dparams := if(is_curly, match(params.get(usize(0)).cloned(), .Some(p0) => match(p0, Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()), .None => params.clone()), params.clone());
+  dparams := if(is_curly, match(params.get(usize(0)).cloned(), .Some(p0) => match(p0, Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()), .None => params.clone()), params.clone());
   match(
     dparams.get(usize(0)).cloned(),
     .Some(p) => {
-      var := if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), match(Rc.clone(p), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(1)).cloned(), .Some(v) => v, .None => Rc.clone(p)), Rc(.Atom(_, _)) => Rc.clone(p)), p);
+      var := if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), match(Rc.clone(p), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(1)).cloned(), .Some(v) => v, .None => Rc.clone(p)), Rc(.Atom(..)) => Rc.clone(p)), p);
       if(ast_expr_is_atom(&var) && !(ast_expr_token(&var).*.value.* == "_") && !pattern_param_is_literal(&var), Option(AstExpr).Some(var), Option(AstExpr).None)
     },
     .None => Option(AstExpr).None
   )
 });
-/// Check if an enum can be optimized as a simple C enum (all variants have no
-/// data members and there is at least one variant).
-can_optimize_as_simple_enum :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.EnumT({ variant_fields, is_reference_semantics })) => {
-      // Reference-semantics enums (`ref(enum(...))`) are heap RC objects:
-      // constructors write obj->header.ref_count and match lowers to
-      // switch(obj->tag) — those sites don't follow the collapse, so a
-      // payload-free ref enum must NOT collapse to a bare C enum
-      // (issues/fixed/fieldless-ref-enum-simple-enum-collapse.md).
-      if(is_reference_semantics.*, {
-        return(false);
-      });
-      (mut(all_empty) : bool) = true;
-      n := variant_fields.len();
-      (mut(vi) : usize) = usize(0);
-      while(vi < n, {
-        match(
-          variant_fields.get(vi),
-          .Some(fields) => {
-            if(fields.len() > usize(0), {
-              all_empty = false;
-            });
-          },
-          .None => ()
-        );
-        vi = (vi + usize(1));
-      });
-      all_empty && (n > usize(0))
-    },
-    _ => false
-  )
-);
 // ===========================================================================
 // Type lowering (get_type_string family). The optimizer helpers above
 // precede get_type_string because Yo has no forward references.
@@ -1618,37 +1870,8 @@ _lookup_named_c_type :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> St
 /// SomeT resolution goes through the env+substitute scheme — `SomeT` carries
 /// no mutable resolved-concrete codegen field (Gap 6,
 /// issues/retired/codegen-port-type-model-gaps.md).
-/// Local Future check for the SomeT `get_type_string` fallback: true iff the
-/// SomeT's required traits contain a `FutureTraitT` (the SomeT shape of
-/// `Impl(Future(T))`). Kept local so this foundational module does not
-/// import the evaluator's trait_checking.
-_some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.SomeT({ bounds : rtts_bnd })) => {
-      rtts := rtts_bnd.required();
-      (mut(found) : bool) = false;
-      (mut(i) : usize) = usize(0);
-      n := rtts.len();
-      while((i < n) && !found, {
-        match(
-          rtts.get(i).cloned(),
-          .Some(Rc(.FutureTraitT(_, _, _))) => {
-            found = true;
-          },
-          .Some(_) => (),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    },
-    _ => false
-  )
-);
-
 /// The `FutureTraitT` among a SomeT's required traits, if any (the trait
-/// carried by `Impl(Future(T))`). Companion to `_some_t_requires_future`;
+/// carried by `Impl(Future(T))`). Companion to `some_t_requires_future`;
 /// local structural extraction so this foundational module does not import
 /// the evaluator's trait_checking.
 _extract_future_trait_of_some_t :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -1664,7 +1887,7 @@ _extract_future_trait_of_some_t :: (fn(t : &TypeValue) -> Option(TypeValue))(
           eft_rtts.get(eft_i).cloned(),
           .Some(eft_rt) => match(
             &eft_rt,
-            Rc(.FutureTraitT(_, _, _)) => {
+            Rc(.FutureTraitT(..)) => {
               eft_found = Option(TypeValue).Some(Rc.clone(eft_rt));
             },
             _ => ()
@@ -1713,7 +1936,7 @@ erased_future_result_type_string :: (fn(t : &TypeValue, context : &mut CodeGenCo
     _extract_future_trait_of_some_t(t),
     .Some(ftt) => match(
       some_resolution(t),
-      .Some(Rc(.ExternOpaqueT(_, _))) => Option(String).None,
+      .Some(Rc(.ExternOpaqueT(..))) => Option(String).None,
       _ => Option(String).Some(_future_interface_pointer(&ftt, context))
     ),
     .None => Option(String).None
@@ -1774,7 +1997,7 @@ pointer_c_type_string :: (fn(pointee : &TypeValue, context : &mut CodeGenContext
     Rc(.Str) => String.from("__yo_str"),
     // A pointer to a `Dyn` is its registered fat struct `{ data, vtable }`
     // (decision 49 S2); the data word is the payload's address.
-    Rc(.DynT(_, _, _, _)) => get_type_string(pointee, context),
+    Rc(.DynT(..)) => get_type_string(pointee, context),
     // A specialized type variable is its resolution (`r : &T` at `T = [E]`):
     // fat when the resolution is unsized, `T*` (spelled through the variable,
     // as `get_type_string` resolves it) otherwise.
@@ -1842,8 +2065,8 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
     Rc(.CLongDouble) => String.from("long double"),
     // Builtin static string view — canonical fat-pointer typedef.
     Rc(.Str) => String.from("__yo_str"),
-    Rc(.Tuple(_, _)) => _lookup_named_c_type(t, context),
-    Rc(.Union(_, _, _)) => _lookup_named_c_type(t, context),
+    Rc(.Tuple(..)) => _lookup_named_c_type(t, context),
+    Rc(.Union(..)) => _lookup_named_c_type(t, context),
     // `BoxFuture(T)`, the erased future (ALLOCATION_FREE_ASYNC §2), is the
     // generic `Future(T)` interface pointer: its block is laid out like a
     // task, and every task starts with the interface's prefix.
@@ -1883,7 +2106,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
       }
     ),
     // Function pointers use void* (resolved by the prototype generator).
-    Rc(.Func(_, _, _, _, _, _, _)) => String.from("void*"),
+    Rc(.Func(..)) => String.from("void*"),
     Rc(.Pointer(pointee)) => pointer_c_type_string(&pointee.*, context),
     // Concrete-length arrays lower to a generated struct wrapper so they are
     // returnable by value. (`length_var` non-empty = unresolved generic
@@ -1896,7 +2119,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
         array_type_name.push_str("_");
         array_type_name.push_str(length.to_string().as_str());
         if(!context.has_array_struct_type(array_type_name.clone()), {
-          context.register_array_struct_type(array_type_name.clone(), &element_type_string, i64(length.*));
+          context.register_array_struct_type(array_type_name.clone(), &element_type_string, &element.*, i64(length.*));
         });
         array_type_name
       },
@@ -1933,7 +2156,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
         // ("returning '__yo_io_future_t *' from a function with incompatible
         // result type '__yo_io_future_t'") once Impl's Concrete(T) support
         // started stamping the resolution.
-        if(_some_t_requires_future(t), {
+        if(some_t_requires_future(t), {
           match(
             &rct,
             Rc(.ExternOpaqueT(_, gts_ec)) => {
@@ -1964,7 +2187,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
           // future) — never `void*`, so sync-await polling sites
           // still read `->state`/`->result` on a real struct.
           .None => if(
-            _some_t_requires_future(t),
+            some_t_requires_future(t),
             match(
               _extract_future_trait_of_some_t(t),
               .Some(gft_ftt) => _future_interface_pointer(&gft_ftt, context),
@@ -1990,13 +2213,13 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
     // type_key). Before the declaration passes (an uncalled generator's
     // frame naming a `&Dyn(T)` capture) the on-demand hook collects it, and
     // pass 5 declares it.
-    Rc(.DynT(_, _, _, _)) => match(
+    Rc(.DynT(..)) => match(
       context.get_type_c_name(type_key(t)),
       .Some(cn) => cn,
       .None => if(!context.type_declaration_passes_started, _lookup_named_c_type(t, context), __yo_panic("No C type name found for dynamic dispatch type"))
     ),
-    Rc(.FnTraitT(_, _, _, _, _, _)) => __yo_panic("get_type_string: Fn-trait lowering is Phase 3/5 — not yet ported"),
-    Rc(.FutureTraitT(_, _, _)) => __yo_panic("get_type_string: Future-trait lowering is Phase 5 — not yet ported"),
+    Rc(.FnTraitT(..)) => __yo_panic("get_type_string: Fn-trait lowering is Phase 3/5 — not yet ported"),
+    Rc(.FutureTraitT(..)) => __yo_panic("get_type_string: Future-trait lowering is Phase 5 — not yet ported"),
     // A `&T` / `&mut T` REFERENCE IN VALUE STRUCTURE (decision 43 step 3,
     // N2b: a reference field of an inline composite, a reference element of
     // a tuple or array) lowers as the design's C row: `const T*` shared,
@@ -2049,8 +2272,8 @@ std_io_type :: (fn(env : &Environment, std_path : &String) -> Option(TypeValue))
   Option(TypeValue).None
 });
 /// The `IoVTable` an `Io` type carries: `.Some(VT)` when `io_ty` has the
-/// interface shape, a `ctx` field and a `vtable : *VT` field with `VT` a
-/// struct (`Io :: struct(ctx : ?*void, vtable : *IoVTable)`,
+/// interface shape, a `_ctx` field and a `_vtable : *VT` field with `VT` a
+/// struct (`Io :: struct(_ctx : ?*void, _vtable : *IoVTable)`,
 /// plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2); `.None` for any other
 /// type.
 io_vtable_struct_of :: (fn(io_ty : &TypeValue) -> Option(TypeValue))({
@@ -2062,10 +2285,10 @@ io_vtable_struct_of :: (fn(io_ty : &TypeValue) -> Option(TypeValue))({
     match(
       fields.get(fi).cloned(),
       .Some(f) => cond(
-        (f.label == "ctx") => {
+        (f.label == "_ctx") => {
           has_ctx = true;
         },
-        (f.label == "vtable") => match(
+        (f.label == "_vtable") => match(
           &f.ty,
           Rc(.Pointer(pointee : p)) => {
             pvt := resolve_struct_shell(p);
@@ -2114,8 +2337,8 @@ entry_param_c_value :: (fn(pt : &TypeValue, context : &mut CodeGenContext) -> St
 io_vtable_future_call :: (fn(io_code : &String, io_ty : &TypeValue, entry : &(str, static), fut_code : &String) -> String)({
   vt := match(io_vtable_struct_of(io_ty), .Some(v) => v, .None => return(String.new()));
   io_shell := resolve_struct_shell(io_ty);
-  vt_member := c_field_name(&io_shell, &String.from("vtable"));
-  ctx_member := c_field_name(&io_shell, &String.from("ctx"));
+  vt_member := c_field_name(&io_shell, &String.from("_vtable"));
+  ctx_member := c_field_name(&io_shell, &String.from("_ctx"));
   entry_member := c_field_name(&vt, &String.from(entry));
   `((void (*)(void*, void*))((${io_code}).${vt_member}->${entry_member}))((void*)(${io_code}).${ctx_member}, (void*)(${fut_code}))`
 });
@@ -2166,7 +2389,7 @@ scope_stack_contains :: (fn(stack : &ArrayList(String), cn : &String) -> bool)({
 /// whose value is already a cell included: an extern future (`IoFuture`) and
 /// a slot that erases its future (`__yo_future_trait_*`).
 future_value_info :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> Option(FutureValueInfo))(
-  if(_some_t_requires_future(t), {
+  if(some_t_requires_future(t), {
     c_name := get_type_string(t, context);
     context.future_values.get(&c_name).cloned()
   }, Option(FutureValueInfo).None)
@@ -2232,21 +2455,21 @@ ensure_future_value_struct :: (fn(c_name : &String, context : &mut CodeGenContex
       capture_type : info.capture_type.clone(),
       lent_labels : info.lent_labels.clone(),
       lent_types : info.lent_types.clone(),
-      body_emitted : true
+      body_emitted : true,
+      literal : Rc.clone(info.literal)
     )
   );
   mut(lines) := ArrayList(String).new();
   lines.push(`struct ${c_name.clone()}_struct {`);
   match(
-    &info.capture_type,
-    .Some(ct) => lines.push(`  ${get_type_string(ct, context)} __capture;`),
-    // A future with no captures still needs a C value; it reads nothing.
-    .None => lines.push(String.from("  char __yo_unused;"))
+    _future_value_shape_of(&info),
+    .Record(names, members) => for(names.indices(), i => {
+      name := member_c_name(&names(i));
+      // A future with no captures still needs a C value; it reads nothing.
+      lines.push(match(&members(i), .Same(ty) => `  ${get_type_string(ty, context)} ${name};`, _ => `  char ${name};`));
+    }),
+    _ => ()
   );
-  (mut(i) : usize) = usize(0);
-  while(i < info.lent_labels.len(), i = (i + usize(1)), {
-    lines.push(`  ${get_type_string(&info.lent_types(i), context)} __yo_lent_${info.lent_labels(i).clone()};`);
-  });
   lines.push(String.from("};"));
   (mut(j) : usize) = usize(0);
   while(j < lines.len(), j = (j + usize(1)), {
@@ -2256,7 +2479,7 @@ ensure_future_value_struct :: (fn(c_name : &String, context : &mut CodeGenContex
 /// Before a type whose field `ft` holds a future value by value is declared,
 /// declare the value.
 ensure_future_value_field :: (fn(ft : &TypeValue, context : &mut CodeGenContext) -> unit)(
-  if(_some_t_requires_future(ft), {
+  if(some_t_requires_future(ft), {
     fcn := get_type_string(ft, context);
     if(context.future_values.contains_key(fcn.clone()), {
       ensure_future_value_struct(&fcn, context);
@@ -2344,11 +2567,18 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
   cond(
     (n > usize(0)) => {
       variable := match(variables.get(n - usize(1)).cloned(), .Some(v) => v, .None => return(sanitize_for_c_identifier(variable_name.clone(), false)));
-      // Extern-C: a Func with is_extern="c", OR a c_include'd GLOBAL symbol
+      // Extern-C: a compile-time name of a C function (its type carries the C
+      // name, which a rename does not change), OR a c_include'd GLOBAL symbol
       // (`stdout`/`stderr` — non-Func, so it can't carry is_extern on its type;
       // tracked in the g_extern_c_globals registry). Either way, keep the REAL
-      // C name (skip the `__yo_c_reserved_` reserved-word prefix).
-      is_extern_c_fn := match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => match(&__fm1.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false), _ => false);
+      // C name (skip the `__yo_c_reserved_` reserved-word prefix). A runtime
+      // variable that holds a C function has the same type and its own name.
+      holds_c_fn := match(&variable_value_type(&variable), Rc(.Func({ meta : __fm0 })) => match(&__fm0.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false), _ => false);
+      extern_c_fn_name := if(
+        holds_c_fn && variable.*.is_compile_time_only(),
+        match(&variable_value_type(&variable), Rc(.Func({ meta : __fm1 })) => __fm1.*.*.extern_name.clone(), _ => Option(String).None),
+        Option(String).None
+      );
       // The registry is NAME-keyed, but the rule is per-RESOLVED-variable
       // (extern-ness rides the TYPE):
       // a LOCAL binding that merely shares the name (IoError.from_errno's
@@ -2358,12 +2588,15 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // returned Other instead of NotFound). Match the RESOLVED
       // variable's type against the global's DECLARED type to restore the
       // per-variable semantics.
-      is_extern_c_glob := extern_c_global_matches(variable.*.name.clone(), &variable_value_type(&variable));
-      is_extern_c := (is_extern_c_fn || is_extern_c_glob);
+      // The registry holds the functions of a `c_include` too, which
+      // `extern_c_fn_name` decides: a variable named `toupper` that holds a C
+      // function is still a variable.
+      is_extern_c_glob := (!holds_c_fn && extern_c_global_matches(variable.*.name.clone(), &variable_value_type(&variable)));
+      is_extern_c := (extern_c_fn_name.is_some() || is_extern_c_glob);
       // A global bound under a Yo alias (`{ stdout : out } :: c_include(...)`)
       // is emitted by its C symbol, not by the alias
       // (plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md §3.4).
-      c_symbol := if(is_extern_c_glob, extern_c_global_c_name(variable.*.name.clone()), variable.*.name.clone());
+      c_symbol := match(extern_c_fn_name, .Some(fn_name) => fn_name, .None => if(is_extern_c_glob, extern_c_global_c_name(variable.*.name.clone()), variable.*.name.clone()));
       var_name := sanitize_for_c_identifier(&c_symbol, is_extern_c);
       // A generated fn_* name shadowing a local → prefer the original name.
       if((var_name != variable_name.*) && var_name.starts_with(String.from("fn_yo_id_")), {
@@ -2382,7 +2615,7 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
       // must keep theirs.
       // issues/fixed/module-global-c-names-are-not-namespaced.md.
       if(g_debug_mg, {
-        eprintln(`[mg] name=${variable.*.name} path=${variable.*.token.*.module_path.*} param=${variable.*.is_parameter()} hit=${is_module_level_global(&variable.*.token.*.module_path.*, &variable.*.name)}`);
+        eprintln(`[mg] name=${variable.*.name} path=${module_text(&variable.*.token.*.module_path.*)} param=${variable.*.is_parameter()} hit=${is_module_level_global(&variable.*.token.*.module_path.*, &variable.*.name)}`);
       });
       // Never qualify when ANY match for this name is a PARAMETER: a
       // same-named parameter lexically shadows the global, so the bare
@@ -2447,7 +2680,7 @@ get_variable_name_for_codegen_at :: (fn(key : ExprId, variable_name : &String, e
 get_deferred_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
-    Rc(.Atom(_, _)) => .None,
+    Rc(.Atom(..)) => .None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
         match(
@@ -2478,14 +2711,14 @@ deferred_drop_target_variable :: (fn(drop_expr : &AstExpr, base : &CodeGenContex
 get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String))(
   match(
     drop_expr,
-    Rc(.Atom(_, _)) => .None,
+    Rc(.Atom(..)) => .None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
         match(
           args.get(usize(0)).cloned(),
           .Some(first_arg) => {
             if(ast_expr_is_atom(&first_arg), {
-              return(.Some(match(first_arg, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from(""))));
+              return(.Some(match(first_arg, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from(""))));
             });
           },
           .None => ()
@@ -2575,8 +2808,14 @@ concat_pending_drops :: (
 /// it did not move (plans/reference/VALUES_AND_OWNERSHIP.md decision 37) — except in an
 /// `io.async` state machine that owns its capture list (`sm_owns_captures`,
 /// `InlineSmLowering.owns_fnonce_captures`): there the dispose drops them.
+///
+/// The target is the capture when the name resolves, at the drop, to a binding
+/// at or below the closure's capture frame `capture_frame_level`, the test a
+/// read of the name makes: a pattern binding of the body may shadow a capture's
+/// name, and its value is the body's to drop
+/// (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-capture-is-never-dropped-in-the-closure.md).
 is_deferred_drop_for_closure_capture :: (
-  fn(drop_expr : &AstExpr, current_closure_captures : &Option(ArrayList(String)), sm_owns_captures : bool) -> bool
+  fn(drop_expr : &AstExpr, current_closure_captures : &Option(ArrayList(String)), capture_frame_level : Option(usize), sm_owns_captures : bool, base : &CodeGenContext) -> bool
 )({
   if(is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
     return(sm_owns_captures);
@@ -2591,49 +2830,16 @@ is_deferred_drop_for_closure_capture :: (
     .Some(name) => match(
       current_closure_captures,
       .None => false,
-      .Some(captures) => captures.contains(&name)
+      .Some(captures) => (
+        captures.contains(&name) && match(
+          capture_frame_level,
+          .Some(level) => match(deferred_drop_target_variable(drop_expr, base), .Some(v) => (v.*.frame_level <= level), .None => true),
+          .None => true
+        )
+      )
     )
   )
 });
-/// Find the first async block in an expression that might be returned.
-/// For functions returning `Impl(Future(T))`, any async block in the body
-/// could be the return value, so the first one found is returned.
-find_returned_async_block :: (fn(expr : &Option(AstExpr)) -> Option(AstExpr))(
-  match(
-    expr,
-    .None => .None,
-    .Some(e) => cond(
-      is_io_async_call(&e.*) => .Some(Rc.clone(e.*)),
-      ast_expr_is_fn_call(&e.*) => match(
-        e,
-        Rc(.FnCall(_, _, Rc(args), _, _)) => {
-          (found : Option(AstExpr)) = .None;
-          n := args.len();
-          (ai : usize) = usize(0);
-          while(ai < n, {
-            match(
-              found.clone(),
-              .Some(_) => (),
-              .None => {
-                match(
-                  args.get(ai).cloned(),
-                  .Some(arg) => {
-                    found = recur(.Some(arg));
-                  },
-                  .None => ()
-                );
-              }
-            );
-            ai = (ai + usize(1));
-          });
-          found
-        },
-        Rc(.Atom(_, _)) => Option(AstExpr).None
-      ),
-      true => Option(AstExpr).None
-    )
-  )
-);
 /// ── Safe mode Phase 1 (plans/backlog/SAFE_MODE.md §4): bounds-checked
 /// subscripts ──
 /// Every emitted fixed-array / str element subscript must route its index
@@ -2666,21 +2872,27 @@ _parse_decimal :: (fn(s : &String) -> usize)({
   });
   v
 });
-/// C string literal for the source location. A module path is a URI, except
-/// the `auto-generated://` pseudo-path of code the compiler parsed from a
-/// string (a derived impl's body), which carries that whole code, newlines
-/// included. That code is no location a reader can open, and embedding it
-/// copied the body into the C once per checked site and into every panic
-/// message, so the literal keeps only the `auto-generated://` scheme for it.
+/// The file of a compiler's guard (an index, an overflow) as a failure prints
+/// it. A module path is a URI, except the `auto-generated://` pseudo-path of
+/// code the compiler parsed from a string (a derived impl's body), which
+/// carries that whole code, newlines included. That code is no location a
+/// reader can open, and embedding it copied the body into the C once per
+/// checked site and into every panic message, so only the `auto-generated://`
+/// scheme is kept of it. A module's name (`root:/src/main.yo`) is a path here.
+guard_path_text :: (fn(path : &String, ensures(!names_no_directory(&text))) -> (text : String))(
+  cond(
+    (path.starts_with(String.from("auto-generated://")) && path.contains(String.from("\n"))) => String.from("auto-generated://"),
+    names_no_directory(path) => module_key_display(path),
+    true => path.clone()
+  )
+);
+/// C string literal for the source location (`guard_path_text`).
 /// `"`, `\` and `?` are backslash-escaped (`?` so no trigraph forms, as in
-/// `_c_string_literal`) and every control byte is a three-digit octal escape,
+/// `c_string_literal`) and every control byte is a three-digit octal escape,
 /// so the literal stays on one line
 /// (issues/fixed/2026-10-23-checked-arithmetic-in-a-derive-generated-body-emits-c-that-does-not-compile.md).
 _idx_c_string_literal :: (fn(path : &String) -> String)({
-  s := cond(
-    (path.starts_with(String.from("auto-generated://")) && path.contains(String.from("\n"))) => String.from("auto-generated://"),
-    true => path.clone()
-  );
+  s := guard_path_text(path);
   bytes := ArrayList(u8).new();
   bytes.push(u8(34));
   (i : usize) = usize(0);
@@ -2749,7 +2961,7 @@ _checked_fixed_array_subscript :: (fn(index_code : String, array_type : &TypeVal
 is_self_named_atom :: (fn(expr : &AstExpr, variable_name : &String) -> bool)(
   // Read through an evaluator rewrite: `r.*` on a reference binding is the
   // name `r` itself (decision 43 step 2 N1e-1, `note_rewritten_node`).
-  match(ast_rewritten_node(expr), Rc(.Atom(_, sn_tok)) => (variable_name.* == sn_tok.*.value.*), Rc(.FnCall(_, _, _, _, _)) => false)
+  match(ast_rewritten_node(expr), Rc(.Atom(_, sn_tok)) => (variable_name.* == sn_tok.*.value.*), Rc(.FnCall(..)) => false)
 );
 /// The `fn(...)` type a `dyn(...)` payload's concrete type is, through its
 /// `SomeT` resolutions (an `Impl(Fn(...))` parameter bound to a named `fn`),
@@ -2772,7 +2984,7 @@ dyn_concrete_func_type :: (fn(t : &TypeValue) -> Option(TypeValue))({
       }
     );
   });
-  match(&cur, Rc(.Func(_, _, _, _, _, _, _)) => Option(TypeValue).Some(Rc.clone(cur)), _ => Option(TypeValue).None)
+  match(&cur, Rc(.Func(..)) => Option(TypeValue).Some(Rc.clone(cur)), _ => Option(TypeValue).None)
 });
 /// The C name of a `dyn(...)` impl's CONCRETE type: its registered C type
 /// name, else, for a `fn(...)` payload (`dyn(f)` of a named function, which has
@@ -2788,7 +3000,7 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     .Some(cn) => Option(String).Some(cn),
     .None => match(
       dyn_concrete_func_type(t),
-      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(type_key(&ft)).to_string()}`),
+      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_ids(&type_key(&ft))).to_string()}`),
       .None => Option(String).None
     )
   )
@@ -2799,9 +3011,18 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
 /// value type. Decision 43 step 2 (N1c): a `Dyn` call maps from the trait's
 /// signature, projections included.
 dyn_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext) -> String)(
+  _param_abi_string(ft, i, &fn_abi_param_is_ptr(ft), context)
+);
+/// Parameter `i`'s C type in the vtable slot and the wrapper of the method type
+/// `ft`: by `dyn_method_slot_is_ptr`, so every `&T` is `T*`. The method behind
+/// the wrapper may take the value (`dyn_slot_param_abi_string`).
+dyn_method_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
+  _param_abi_string(ft, i, &dyn_method_slot_is_ptr(ft), context)
+);
+_param_abi_string :: (fn(ft : &TypeValue, i : usize, is_ptr : &ArrayList(bool), context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
   match(
     fn_param_slots(ft).get(i),
-    .Some(s) => if(match(fn_abi_param_is_ptr(ft).get(i).copied(), .Some(b) => b, .None => false), pointer_c_type_string(&t_slot_pointee(&s), context), get_type_string(&t_slot_pointee(&s), context)),
+    .Some(s) => if(match(is_ptr.get(i).copied(), .Some(b) => b, .None => false), pointer_c_type_string(&t_slot_pointee(&s), context), get_storage_type_string(&t_slot_pointee(&s), context)),
     .None => String.from("void*")
   )
 );
@@ -2946,6 +3167,8 @@ note_line_position :: (fn(em : &mut Emitter, expr : &AstExpr) -> unit)({
 export(
   is_self_named_atom,
   _checked_index_expr,
+  guard_path_text,
+  take_lookups,
   _idx_c_string_literal,
   _fixed_array_len_literal,
   _checked_fixed_array_subscript,
@@ -3000,6 +3223,7 @@ export(
   erased_future_result_type_string,
   get_storage_type_string,
   dyn_slot_param_abi_string,
+  dyn_method_slot_param_abi_string,
   dyn_slot_result_abi_string,
   dyn_concrete_func_type,
   dyn_concrete_c_name,
@@ -3012,6 +3236,7 @@ export(
   c_symbol_name,
   c_field_name,
   c_variant_member_name,
+  member_c_name,
   extern_c_global_matches,
   scope_stack_contains,
   is_function_value_with_only_builtin_yo_inline_function_call,
@@ -3027,13 +3252,20 @@ export(
   get_deferred_drop_target_atom_name,
   concat_pending_drops,
   is_deferred_drop_for_closure_capture,
-  find_returned_async_block,
   mark_needs_intel_asm_syntax,
   mark_uses_parallelism,
   get_uses_parallelism,
   get_needs_intel_asm_syntax,
+  FfiCheck,
+  ffi_check_key,
+  FfiCheckForm,
+  set_ffi_check_errors,
+  get_ffi_check_errors,
   set_on_demand_declare_fn,
   fresh_local_counts_reset,
+  node_number,
+  emitted_minted_name,
+  emitted_ids,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,

@@ -1,16 +1,11 @@
 //! Name resolution — `getaddrinfo` behind typed lookup functions.
 //!
-//! **These calls BLOCK the event loop.** They are spelled like every other
-//! awaited I/O operation, but the runtime calls `getaddrinfo` synchronously
-//! on the loop thread and hands back an already-resolved future
-//! (`src/codegen/async/runtime-io-common.yo`), so no other task makes
-//! progress for the duration of the lookup — which is the resolver's own
-//! timeout, seconds, when a nameserver is unreachable. `getaddrinfo` has no
-//! non-blocking kernel counterpart, which is why libuv, tokio and Go all run
-//! it on a thread pool; Yo does not yet have the `spawn_blocking` that would
-//! let it do the same
-//! (`issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`). Resolve
-//! once at startup rather than per request.
+//! A lookup of a name does not block the event loop: `getaddrinfo` has no
+//! non-blocking form, so it runs on a helper thread while other tasks go on,
+//! at most four lookups at once and the rest queued. A numeric address is
+//! answered without one. Aborting the task gives the lookup up: its answer is
+//! dropped when the resolver returns, and the program does not wait for it.
+//! On WASM the call is made on the loop thread.
 //!
 //! A failure is the call's `.Err(NetError.DNSFailed)` (D1). Nothing here caches: every call
 //! is a fresh resolver query, subject to the system resolver's own cache.
@@ -23,16 +18,10 @@
 //!
 //! ## Stability
 //!
-//! unstable, and it is the least finished module in `std/net`. Two things
-//! have to be decided before the two functions here can be frozen: the
-//! blocking-on-the-loop behaviour above (a fix changes no signature, but it
-//! is the reason this surface should not attract callers yet); and the
-//! result list, which today repeats each address once per socket type
-//! (`issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`). The
+//! unstable, and it is the least finished module in `std/net`. The
 //! error carries its reason (`NetError.DNSFailed(host, reason)`, `DnsError`).
 //! Reverse lookup is absent even though `getnameinfo` is plumbed one layer
 //! down in `std/sys/dns`.
-pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
 { ArrayList } :: import("../collections/array-list");
@@ -41,7 +30,7 @@ import("../fmt");
 { NetError, DnsError } :: import("./errors");
 { IpAddr, SocketAddr } :: import("./addr");
 IO_dns :: import("../sys/dns");
-{ AF_INET, AF_INET6 } :: import("../sys/socket");
+{ AF_INET, AF_INET6, SOCK_STREAM } :: import("../sys/socket");
 // ============================================================================
 // DNS lookup
 // ============================================================================
@@ -49,17 +38,12 @@ IO_dns :: import("../sys/dns");
 /// `ToSocketAddrs`/`lookup_host`, minus the port. Accepts a numeric literal
 /// too (`::1` and `127.0.0.1` resolve without a query).
 ///
-/// BLOCKS the event loop for the duration of the lookup (see the module
-/// doc). Throws `NetError.DNSFailed(host, reason)` on a resolver failure;
+/// The event loop goes on during the lookup (see the module doc). Throws `NetError.DNSFailed(host, reason)` on a resolver failure;
 /// `reason` tells a retryable `DnsError.TryAgain` from a permanent
 /// `DnsError.NotFound`.
 ///
-/// The list can REPEAT an address: `getaddrinfo` is called without hints, so
-/// each resolved address comes back once per supported socket type — two
-/// entries per address on macOS, three where `SOCK_RAW` is included. A caller
-/// that walks the list to connect will therefore try the same address twice
-/// before moving on. Both families are included, IPv6 first as the resolver
-/// orders them.
+/// Each address is listed once: the resolver is asked for stream sockets only.
+/// Both families are included, in the order the resolver gives them.
 /// The `DnsError` a `DNS_ERR_*` code (`std/sys/dns`) names.
 _dns_error_of :: (fn(code : i32) -> DnsError)(
   cond(
@@ -70,36 +54,60 @@ _dns_error_of :: (fn(code : i32) -> DnsError)(
     true => DnsError.Other
   )
 );
+/// The C buffers a lookup holds across its await: the hints, the result slot and
+/// the list the resolver put in it. `Drop` frees them on every exit, an abort at
+/// the await included.
+_LookupBuffers :: struct(_result : *?*u8, _hints : ?*u8);
+impl(
+  _LookupBuffers,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(self._hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
+      match(unsafe(IO_dns.get_result(self._result)), .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)), .None => ());
+      unsafe(IO_dns.free_result(self._result));
+    })
+  )
+);
 lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), NetError))))({
   host_owned := host.to_owned();
   io.async(e => {
     host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))));
     host_cstr := host_cstr_bytes.ptr().unwrap();
     result_ptr := IO_dns.alloc_result();
-    ret := e.await(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e));
+    // Without hints every address comes back once per socket type. Ask for
+    // streams, as Rust's `ToSocketAddrs` does. `ai_socktype` is the third
+    // `int` of `struct addrinfo` on every platform; WebAssembly has no
+    // resolver and reports the struct as empty.
+    (mut(hints) : ?*u8) = .None;
+    if(IO_dns.addrinfo_size() > usize(0), {
+      h := IO_dns.alloc_hints();
+      unsafe((*i32)(h.add(usize(8))).* = SOCK_STREAM);
+      hints = .Some(h);
+    });
+    _buffers := _LookupBuffers(_result : result_ptr, _hints : hints);
+    ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, hints, result_ptr, e)));
     cond(
       (ret != i32(0)) => {
-        IO_dns.free_result(result_ptr);
         return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))));
       },
       true => ()
     );
     mut(addrs) := ArrayList(IpAddr).new();
-    mut(cur) := IO_dns.get_result(result_ptr);
+    mut(cur) := unsafe(IO_dns.get_result(result_ptr));
     while(true, {
       match(
         cur,
         .Some(ai) => {
-          family := IO_dns.addrinfo_family(ai);
-          addr_ptr := IO_dns.addrinfo_addr(ai);
+          family := unsafe(IO_dns.addrinfo_family(ai));
+          addr_ptr := unsafe(IO_dns.addrinfo_addr(ai));
           cond(
             (family == AF_INET) => {
               // Extract IPv4 address bytes
               // sockaddr_in: family(2) + port(2) + addr(4)
-              a := (addr_ptr.add(usize(4))).*;
-              b := (addr_ptr.add(usize(5))).*;
-              c := (addr_ptr.add(usize(6))).*;
-              d := (addr_ptr.add(usize(7))).*;
+              a := unsafe((addr_ptr.add(usize(4))).*);
+              b := unsafe((addr_ptr.add(usize(5))).*);
+              c := unsafe((addr_ptr.add(usize(6))).*);
+              d := unsafe((addr_ptr.add(usize(7))).*);
               addrs.push(.V4(a, b, c, d));
             },
             (family == AF_INET6) => {
@@ -109,8 +117,8 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
               mut(segs) := Array(u16, usize(8)).fill(u16(0));
               mut(k) := usize(0);
               while(k < usize(8), {
-                hi := u16((addr_ptr.add(usize(8) + (k * usize(2)))).*);
-                lo := u16((addr_ptr.add(usize(8) + (k * usize(2)) + usize(1))).*);
+                hi := u16(unsafe((addr_ptr.add(usize(8) + (k * usize(2)))).*));
+                lo := u16(unsafe((addr_ptr.add(usize(8) + (k * usize(2)) + usize(1))).*));
                 segs(k) = ((hi << u16(8)) | lo);
                 k = (k + usize(1));
               });
@@ -118,28 +126,19 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
             },
             true => ()
           );
-          cur = IO_dns.addrinfo_next(ai);
+          cur = unsafe(IO_dns.addrinfo_next(ai));
         },
         .None => {
           break;
         }
       );
     });
-    // Free the result
-    match(
-      IO_dns.get_result(result_ptr),
-      .Some(ai) => IO_dns.freeaddrinfo(ai),
-      .None => ()
-    );
-    IO_dns.free_result(result_ptr);
     return(.Ok(addrs));
   })
 });
 /// Resolve a hostname and pair every result with `port` — the
 /// `SocketAddr`-shaped form of `lookup_host`, and what a caller about to
-/// connect actually wants. Inherits everything above, INCLUDING the repeated
-/// addresses: `port` is attached to each entry as it comes, so a duplicated
-/// IP yields two identical `SocketAddr`s.
+/// connect actually wants. Inherits everything above.
 resolve :: (fn(host : &str, port : u16, io : Io) -> Impl(Future(Result(ArrayList(SocketAddr), NetError))))({
   host_owned := host.to_owned();
   io.async(e => {

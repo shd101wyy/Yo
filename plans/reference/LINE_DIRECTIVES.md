@@ -126,8 +126,7 @@ What shipped, and where each piece lives:
 - **Chunking** (`src/codegen/chunk_assembly.yo`): `assemble_chunks` takes the
   driver's `<base>_chunk` name prefix and rewrites each chunk's markers to
   that chunk's own file (the emitter cannot know which chunk a function lands
-  in) and chunk-local honest numbers (the file is `#include` + body, so a
-  marker at body line L names L+2). The code spill stays OFF with the flag on
+  in) and chunk-local honest numbers (a marker at line L names L+1). The code spill stays OFF with the flag on
   — a marker inside the spill file could not be patched in place.
 - **The wrapper** (acceptance 4, `src/main.yo`): with the flag on, the
   single-file C leg captures instead of streaming (`CcPlan.capture_cc`,
@@ -140,7 +139,7 @@ What shipped, and where each piece lives:
 - **Tests**: `tests/internal/line_directives.test.yo` (the emitter counter +
   chunk rewrite, with a self-consistency oracle — a restore's number must
   equal the physical line of the line after it) and the
-  `line-directives-c-error` cli-case (a `c_include` prototype mismatch whose
+  `line-directives-c-error` cli-case (an `asm` template no assembler knows, whose
   C error re-renders with a `--> main.yo` anchor).
 
 Still deferred, deliberately:

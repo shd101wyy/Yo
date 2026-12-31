@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { AtomicI32, AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
 { Channel } :: import("std/sync/channel");
@@ -176,6 +175,35 @@ test("Test ClosureType closure keeps its Rc capture alive after its builder retu
   c := _make_counter();
   assert(c(i32(2)) == i32(42), "the captured box survives the builder's return");
   assert(c(i32(3)) == i32(45), "and keeps its state between calls");
+});
+// The parameters of `ClosureType({...})` are the ones its type writes: a value
+// is the body's own, a `&T` a reference. Every one used to be a view of the
+// argument, so a value given to it was never freed and `&i32` was an `i32`
+// (issues/fixed/2026-12-31-a-closure-written-with-its-type-leaks-its-arguments.md).
+_TextLen :: Impl(Fn(y : String) -> usize);
+_TextBack :: Impl(Fn(y : String) -> String);
+_ReadInt :: Impl(Fn(y : &i32) -> i32);
+_PushText :: Impl(Fn(y : &mut String) -> unit);
+test("Test ClosureType parameters have the modes of the type", {
+  len := _TextLen({
+    y.len()
+  });
+  assert(len(String.from("abcd")) == usize(4), "a value is the body's own and is freed");
+  back := _TextBack({
+    y
+  });
+  assert(back(String.from("ab")) == "ab", "a value can be moved out");
+  read := _ReadInt({
+    y.* + i32(1)
+  });
+  k := i32(4);
+  assert(read(&k) == i32(5), "a `&T` is a reference");
+  push := _PushText({
+    y.push_str("x");
+  });
+  mut(s) := String.from("abc");
+  push(&mut s);
+  assert(s == "abcx", "a `&mut T` writes the caller's place");
 });
 test("Test closure captured Rc survives nested early return", {
   x := _my_box(1);

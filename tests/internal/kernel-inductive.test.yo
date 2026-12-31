@@ -5,9 +5,10 @@
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
-{ Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
+{ Mark, Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
-{ Flags } :: import("../../src/kernel/env.yo");
+{ Const, Flags, C_AXIOM, C_DEF, HINT_ABBREV, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
+{ NONE } :: import("../../src/kernel/tables.yo");
 { Checker } :: import("../../src/kernel/check.yo");
 { BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
 { Outcome, judge_block } :: import("../../src/kernel/nested.yo");
@@ -313,4 +314,272 @@ test("a refused block leaves nothing behind", {
   _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> (-> B Nat) B)", "arrow");
   _yes(&mut k, "", usize(0), "B : Type !l\n| B.mk : B");
   ck(k.env.consts.len() == (before + usize(3)), "the type, the constructor and the recursor");
+});
+// ── What is known from another judgement ───────────────────────────────────
+//
+// With `keep` the tables of the checker outlive a judgement. Each judgement below has the
+// answer that empty tables give, and it must be the answer after any other one, both when
+// the terms of that one stay and when they are released and their ids are used again.
+/// A constant that is no inductive one: `value` is "" for an axiom.
+_const :: (fn(k : &mut Checker, params : &str, name : &str, ty : &str, value : &str) -> unit)({
+  mut(ps) := ArrayList(u32).new();
+  for(params.split(" "), p => {
+    if(!p.is_empty(), {
+      n := dotted(&mut k.st, p);
+      ps.push(n);
+    });
+  });
+  us := k.st.list(&ps);
+  t := read_term(k, ty);
+  v := if(value.is_empty(), NONE, read_term(k, value));
+  n := dotted(&mut k.st, name);
+  k.start(us);
+  ck(k.universe(t).is_ok(), String.from(name));
+  ck((v == NONE) || match(k.has_type(v, t), .Ok(b) => b, .Err(_) => false), String.from(name));
+  k.env.add(Const(kind : if(v == NONE, C_AXIOM, C_DEF), name : n, params : us, ty : t, value : v, hint : if(v == NONE, HINT_OPAQUE, u32(1)), data : NONE));
+});
+/// `A B : Type` with values, and a relation on `A` of which only `R x x` is known. `Uses`
+/// asks for a proof in the middle of a term. `Any` and `any` have a universe parameter.
+_related :: (fn() -> Checker)({
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "Unit : Type !pel\n| Unit.mk : Unit");
+  _yes(&mut k, "", usize(0), "Two : Type !l\n| Two.a : Two\n| Two.b : Two");
+  _const(&mut k, "", "A", "Type", "");
+  _const(&mut k, "", "B", "Type", "");
+  _const(&mut k, "", "AA", "Type", "A");
+  _const(&mut k, "", "a", "A", "");
+  _const(&mut k, "", "b", "A", "");
+  _const(&mut k, "", "c", "B", "");
+  _const(&mut k, "", "R", "(-> A (-> A Prop))", "");
+  _const(&mut k, "", "same", "(all x A (R x x))", "");
+  _const(&mut k, "", "S", "(-> A (-> B Prop))", "");
+  _const(&mut k, "", "Uses", "(all x A (all y A (-> (R x y) Prop)))", "");
+  _const(&mut k, "", "PP", "(-> Prop Prop)", "");
+  _const(&mut k, "", "pp", "(all f Prop (PP f))", "");
+  _const(&mut k, "", "every", "(all x A (PP (all y A (R y y))))", "");
+  _const(&mut k, "", "P1", "(-> (-> A Prop) Prop)", "");
+  _const(&mut k, "", "p1", "(all f (-> A Prop) (P1 f))", "");
+  _const(&mut k, "", "P2", "(-> (-> A (-> A Prop)) Prop)", "");
+  _const(&mut k, "", "p2", "(all f (-> A (-> A Prop)) (P2 f))", "");
+  _const(&mut k, "", "P3", "(-> (-> A (-> B Prop)) Prop)", "");
+  _const(&mut k, "", "p3", "(all f (-> A (-> B Prop)) (P3 f))", "");
+  _const(&mut k, "u", "T", "Sort{u}", "");
+  _const(&mut k, "u", "Any", "(-> Sort{u} Prop)", "");
+  _const(&mut k, "u", "any", "(all x Sort{u} (Any{u} x))", "");
+  _const(&mut k, "u", "id", "(all t Sort{u} (-> t t))", "(fun t Sort{u} (fun x t x))");
+  _const(&mut k, "", "swap", "(-> Two Two)", "(fun t Two (Two.rec{1} (fun x Two Two) Two.b Two.a t))");
+  _const(&mut k, "", "next", "(-> Nat Nat)", "(fun n Nat (Nat.succ n))");
+  k.start(EMPTY);
+  k
+});
+/// A line for each: whether it holds, universe parameters, a proposition, its proof.
+_CLAIMS :: "yes||(R a a)|(same a)\nyes||(R b b)|(same b)\nno||(R a a)|((fun h (R b b) (same a)) (same a))\nno||(R a a)|((fun x B (fun y A (same a))) a a)\nyes||(R a a)|((fun x B (fun y A (same a))) c a)\nno||(R a b)|(same a)\nno||(R a c)|(same a)\nyes||(all x A (R x x))|(fun x A (same x))\nno||(all x A (all y A (R x y)))|(fun x A (fun y A (same x)))\nno||(all x A (all y A (R x y)))|(fun x A (fun y A (same y)))\nno||(all x A (all y A (R x y)))|(fun x A same)\nyes||(all x A (all y A (R y y)))|(fun x A same)\nyes||(all x A (all y A (-> (R x y) (R x y))))|(fun x A (fun y A (fun h (R x y) h)))\nno||(all x A (all y A (-> (R x y) (R y x))))|(fun x A (fun y A (fun h (R x y) h)))\nno||(P2 (fun x A (fun y A (Uses x y (same x)))))|(p2 (fun x A (fun y A (Uses x y (same x)))))\nno||(PP (all x A (all y A (Uses x y (same x)))))|(pp (all x A (all y A (Uses x y (same x)))))\nno||(P1 (fun x A (P1 (fun y A (Uses x y (same x))))))|(p1 (fun x A (P1 (fun y A (Uses x y (same x))))))\nno||(PP (all x A (PP (all y A (Uses x y (same x))))))|(pp (all x A (PP (all y A (Uses x y (same x))))))\nyes||(P2 (fun x A (fun y A (Uses x x (same x)))))|(p2 (fun x A (fun y A (Uses x x (same x)))))\nyes||(PP (all x A (all y A (Uses x x (same x)))))|(pp (all x A (all y A (Uses x x (same x)))))\nyes||(P1 (fun x A (P1 (fun y A (Uses x x (same x))))))|(p1 (fun x A (P1 (fun y A (Uses x x (same x))))))\nyes||(PP (all x A (PP (all y A (Uses x x (same x))))))|(pp (all x A (PP (all y A (Uses x x (same x))))))\nno||(all x A (PP (all y A (R x y))))|every\nyes||(all x A (PP (all y A (R y y))))|every\nno||(all x A (PP (all y A (R x y))))|(fun x A (pp (all y A (R y y))))\nyes||(P3 (fun x A (fun y B (S x y))))|(p3 (fun x A (fun y B (S x y))))\nyes||(PP (all x A (all y B (S x y))))|(pp (all x A (all y B (S x y))))\nyes||(-> A A)|(fun x A a)\nno||(-> A A)|(fun x B a)\nyes||(-> A A)|(fun x AA x)\nno||(-> A A)|(fun x B x)\nno||(-> A A)|(fun x A c)\nyes|v|(Any{v} T{v})|(any{v} T{v})\nno||(Any{v} T{v})|(any{v} T{v})\nno|u|(Any{v} T{v})|(any{v} T{v})\nyes|u v|(Any{v} T{v})|(any{v} T{v})\nyes|u|(Any{u} T{u})|(any{u} T{u})\nyes|u|(Any{u} T{u})|(id{0} (Any{u} T{u}) (any{u} T{u}))\nno|v|(Any{u} T{u})|(id{0} (Any{u} T{u}) (any{u} T{u}))\nyes||(R a a)|(id{0} (R a a) (same a))\nyes||(R (id{1} A a) a)|(same a)\nno||(R (id{1} A b) a)|(same a)\nyes||(Eq{1} Two (swap Two.a) Two.b)|(Eq.refl{1} Two Two.b)\nno||(Eq{1} Two (swap Two.a) Two.a)|(Eq.refl{1} Two Two.a)\nyes||(Eq{1} Two (swap (swap Two.a)) Two.a)|(Eq.refl{1} Two Two.a)\nyes||(Eq{1} Nat (next Nat.zero) (Nat.succ Nat.zero))|(Eq.refl{1} Nat (Nat.succ Nat.zero))\nno||(Eq{1} Nat (next Nat.zero) Nat.zero)|(Eq.refl{1} Nat Nat.zero)\nyes||(all h (Eq{1} Nat Nat.zero Nat.zero) (Eq{1} Nat (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero Nat.zero h) Nat.zero))|(fun h (Eq{1} Nat Nat.zero Nat.zero) (Eq.refl{1} Nat Nat.zero))\nno||(all b Nat (all h (Eq{1} Nat Nat.zero b) (Eq{1} Nat (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero b h) Nat.zero)))|(fun b Nat (fun h (Eq{1} Nat Nat.zero b) (Eq.refl{1} Nat Nat.zero)))\nyes||(all x Unit (all y Unit (Eq{1} Unit x y)))|(fun x Unit (fun y Unit (Eq.refl{1} Unit x)))\nno||(all x Two (all y Two (Eq{1} Two x y)))|(fun x Two (fun y Two (Eq.refl{1} Two x)))\nyes||(all x (-> Nat Unit) (all y (-> Nat Unit) (Eq{1} (-> Nat Unit) x y)))|(fun x (-> Nat Unit) (fun y (-> Nat Unit) (Eq.refl{1} (-> Nat Unit) x)))\nno||(all x (-> Nat Two) (all y (-> Nat Two) (Eq{1} (-> Nat Two) x y)))|(fun x (-> Nat Two) (fun y (-> Nat Two) (Eq.refl{1} (-> Nat Two) x)))\nno||(all x A (all y A (Eq{1} A x y)))|(fun x A (fun y A (Eq.refl{1} A x)))\nyes||(all p Prop (all x p (all y p (Eq{0} p x y))))|(fun p Prop (fun x p (fun y p (Eq.refl{0} p x))))\nno||(all p Type (all x p (all y p (Eq{1} p x y))))|(fun p Type (fun x p (fun y p (Eq.refl{1} p x))))";
+_Claim :: struct(text : String, holds : bool, params : u32, prop : String, proof : String);
+_claims :: (fn(k : &mut Checker) -> ArrayList(_Claim))({
+  mut(out) := ArrayList(_Claim).new();
+  for(_CLAIMS.split("\n"), line => {
+    mut(parts) := ArrayList(String).new();
+    for(line.split("|"), p => parts.push(String.from(p)));
+    mut(ps) := ArrayList(u32).new();
+    for(parts(usize(1)).as_str().split(" "), p => {
+      if(!p.is_empty(), {
+        n := dotted(&mut k.st, p);
+        ps.push(n);
+      });
+    });
+    us := k.st.list(&ps);
+    out.push(_Claim(text : String.from(line), holds : (parts(usize(0)) == "yes"), params : us, prop : parts(usize(2)).clone(), proof : parts(usize(3)).clone()));
+  });
+  out
+});
+/// Whether the kernel accepts `c`.
+_accepts :: (fn(k : &mut Checker, c : &_Claim) -> bool)({
+  prop := read_term(k, c.prop.as_str());
+  proof := read_term(k, c.proof.as_str());
+  k.start(c.params);
+  match(k.universe(prop), .Ok(_) => match(k.has_type(proof, prop), .Ok(b) => b, .Err(_) => false), .Err(_) => false)
+});
+test("each claim has its answer when nothing is known", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  for(&claims, c => ck(_accepts(&mut k, c) == c.holds, c.text.clone()));
+});
+test("each claim has its answer after each other one", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  base := k.st.mark();
+  k.keep = true;
+  for(&claims, first => {
+    for(&claims, c => {
+      for([false, true], released => {
+        k.forget(base);
+        _accepts(&mut k, first);
+        if(released, k.forget(base));
+        ck(_accepts(&mut k, c) == c.holds, `${c.text} after ${first.text}, released: ${released}`);
+      });
+    });
+  });
+});
+test("each claim has its answer after all the others", {
+  mut(k) := _related();
+  claims := _claims(&mut k);
+  k.keep = true;
+  for([false, true], _ => {
+    for(&claims, c => ck(_accepts(&mut k, c) == c.holds, c.text.clone()));
+  });
+});
+// ── A match goes straight to its branch ───────────────────────────────────
+/// `_basics`, and definitions as Lean makes them for a `match`.
+_matching :: (fn() -> Checker)({
+  mut(k) := _basics();
+  _const(&mut k, "u", "Nat.casesOn", "(all m (-> Nat Sort{u}) (all t Nat (-> (m Nat.zero) (-> (all n Nat (m (Nat.succ n))) (m t)))))", "(fun m (-> Nat Sort{u}) (fun t Nat (fun z (m Nat.zero) (fun s (all n Nat (m (Nat.succ n))) (Nat.rec{u} m z (fun n Nat (fun ih (m n) (s n))) t)))))");
+  _const(&mut k, "", "pred", "(-> Nat Nat)", "(fun n Nat (Nat.casesOn{1} (fun x Nat Nat) n Nat.zero (fun i Nat i)))");
+  // Both numbers are matched, and the last branch names a field of each.
+  _const(
+    &mut k,
+    "u",
+    "match_2",
+    "(all m (-> Nat (-> Nat Sort{u})) (all x Nat (all y Nat (-> (all j Nat (m Nat.zero j)) (-> (all i Nat (m (Nat.succ i) Nat.zero)) (-> (all i Nat (all j Nat (m (Nat.succ i) (Nat.succ j)))) (m x y)))))))",
+    "(fun m (-> Nat (-> Nat Sort{u})) (fun x Nat (fun y Nat (fun a (all j Nat (m Nat.zero j)) (fun b (all i Nat (m (Nat.succ i) Nat.zero)) (fun c (all i Nat (all j Nat (m (Nat.succ i) (Nat.succ j)))) (Nat.casesOn{u} (fun w Nat (m w y)) x (a y) (fun i Nat (Nat.casesOn{u} (fun w Nat (m (Nat.succ i) w)) y (b i) (fun j Nat (c i j)))))))))))"
+  );
+  _const(&mut k, "", "both", "(-> Nat (-> Nat (Prod Nat Nat)))", "(fun x Nat (fun y Nat (match_2{1} (fun v Nat (fun w Nat (Prod Nat Nat))) x y (fun j Nat (Prod.mk Nat Nat j j)) (fun i Nat (Prod.mk Nat Nat i Nat.zero)) (fun i Nat (fun j Nat (Prod.mk Nat Nat i j))))))");
+  // The branches are functions, so an argument follows the number that is matched.
+  _const(&mut k, "", "pick", "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (Nat.casesOn{1} (fun w Nat (-> Nat Nat)) x (fun a Nat a) (fun i Nat (fun a Nat i)) y)))");
+  // The branch names the universe parameter of the definition.
+  _const(&mut k, "u", "size", "(-> Sort{u} Nat)", "");
+  _const(&mut k, "u", "sizes", "(-> Sort{u} (-> Nat Nat))", "(fun t Sort{u} (fun n Nat (Nat.casesOn{1} (fun x Nat Nat) n Nat.zero (fun i Nat (size{u} t)))))");
+  // The branch uses the result for the number before.
+  _const(&mut k, "", "add", "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (Nat.rec{1} (fun w Nat Nat) x (fun n Nat (fun ih Nat (Nat.succ ih))) y)))");
+  // The branches name the first number and not the second one, nor their own.
+  _const(&mut k, "", "kept", "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (Nat.casesOn{1} (fun w Nat Nat) y (Nat.succ x) (fun i Nat (Nat.succ x)))))");
+  // What is matched is not a variable, and the branch stands before it.
+  _const(&mut k, "", "after", "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (Nat.rec{1} (fun w Nat Nat) y (fun n Nat (fun ih Nat n)) (Nat.succ x))))");
+  _const(&mut k, "", "Prod.first", "(all a Type (all b Type (-> (Prod a b) a)))", "(fun a Type (fun b Type (fun p (Prod a b) (Prod.rec{1} a b (fun w (Prod a b) a) (fun x a (fun y b x)) p))))");
+  _const(&mut k, "", "Eq.along", "(all x Nat (all y Nat (-> (Eq{1} Nat x y) (-> Nat Nat))))", "(fun x Nat (fun y Nat (fun h (Eq{1} Nat x y) (fun r Nat (Eq.rec{1,1} Nat x (fun w Nat (fun e (Eq{1} Nat x w) Nat)) r y h)))))");
+  k.start(EMPTY);
+  k
+});
+_MATCHES :: "(pred Nat.zero)|Nat.zero\n(pred 3)|2\n(both Nat.zero 2)|(Prod.mk Nat Nat 2 2)\n(both 3 Nat.zero)|(Prod.mk Nat Nat 2 Nat.zero)\n(both 3 2)|(Prod.mk Nat Nat 2 1)\n(pick Nat.zero 3)|3\n(pick 3 Nat.zero)|2\n(add 2 3)|5\n(kept 3 2)|4\n(kept 3 Nat.zero)|4\n(after 2 3)|2\n(sizes{1} Nat 1)|(size{1} Nat)\n(pred (add 2 (pred 2)))|2\n(Prod.first Nat Nat (both 3 2))|2\n(Eq.along 2 2 (Eq.refl{1} Nat 2) 3)|3\n(fun x Nat (pred (Nat.succ x)))|(fun x Nat x)\n(fun x Nat (both (Nat.succ x) 1))|(fun x Nat (Prod.mk Nat Nat x Nat.zero))\n(fun x Nat (add x 2))|(fun x Nat (Nat.succ (Nat.succ x)))\n(fun p (Prod Nat Nat) (Prod.mk Nat Nat (Prod.first Nat Nat p) 1))|(fun p (Prod Nat Nat) (Prod.mk Nat Nat (Prod.first Nat Nat p) (pred 2)))\n(fun h (Eq{1} Nat 2 2) (Eq.along 2 2 h 3))|(fun h (Eq{1} Nat 2 2) 3)";
+/// `text` with the numerals 1 to 5 written out.
+_numerals :: (fn(text : &str) -> String)({
+  (mut(out) : String) = String.from(text);
+  (mut(n) : String) = String.from("Nat.zero");
+  for("1 2 3 4 5".split(" "), d => {
+    n = `(Nat.succ ${n})`;
+    out = out.replace(` ${d}`.as_str(), ` ${n}`.as_str()).replace(`|${d}`.as_str(), `|${n}`.as_str());
+  });
+  out
+});
+/// Compares the two sides of each line of `_MATCHES`, where every definition is unfolded as `hint` says.
+_matches :: (fn(hint : u32) -> unit)({
+  mut(k) := _matching();
+  for(usize(0) .. k.env.consts.len(), i => {
+    if(k.env.consts(i).kind == C_DEF, {
+      k.env.consts(i).hint = hint;
+    });
+  });
+  k.both = true;
+  text := _numerals(_MATCHES);
+  for(
+    text.as_str().split("\n"),
+    line => match(
+      line.split_once("|"),
+      .Some(p) => {
+        had := k.compared;
+        ck(_same(&mut k, p.0, p.1), String.from(line));
+        // A comparison goes straight through abbreviations only.
+        ck((k.compared > had) || (hint != HINT_ABBREV), `no match was taken in ${line}`);
+        k.start(EMPTY);
+      },
+      .None => ck(false, String.from(line))
+    )
+  );
+  ck(k.apart == usize(0), `${k.apart} of ${k.compared} are not what the definition gives`);
+  // Nothing is known of a variable: the match stays, and is itself and no branch.
+  ck(_same(&mut k, "(fun x Nat (pred x))", "(fun y Nat (pred y))"), "the same match");
+  ck(!_same(&mut k, "(fun x Nat (pred x))", "(fun x Nat Nat.zero)"), "not the first branch");
+  ck(!_same(&mut k, "(fun x Nat (fun y Nat (Eq.along x x (Eq.refl{1} Nat x) y)))", "(fun x Nat (fun y Nat x))"), "the branch, not the number");
+  ck(!_same(&mut k, "(both Nat.zero (Nat.succ Nat.zero))", "(Prod.mk Nat Nat Nat.zero Nat.zero)"), "the first branch has the second number");
+});
+test("a match goes to the branch that is taken, as its definition does", {
+  _matches(HINT_ABBREV);
+  _matches(u32(1));
+});
+test("the mode that takes both ways sees a difference", {
+  mut(k) := _matching();
+  t := read_term(&mut k, _numerals("(pred 3)").as_str());
+  for([(usize(2), usize(0)), (usize(1), usize(1))], x => {
+    to := read_term(&mut k, _numerals(` ${x.0}`.as_str()).trim());
+    ck(k.compare(t, to).is_ok(), "both have a normal form");
+    ck(k.apart == x.1, `${x.0}: ${k.apart} differ`);
+  });
+});
+// A turn costs little, and the limits say how much work a check may be: with a step for each turn a proof of std was lost.
+test("the turns on the way to a branch are not a step each", {
+  mut(k) := _matching();
+  _const(&mut k, "", "down", "(-> Nat (-> Nat Nat))", "(fun a Nat (fun x Nat (Nat.rec{1} (fun w Nat Nat) a (fun n Nat (fun ih Nat ih)) x)))");
+  k.start(EMPTY);
+  succ := read_term(&mut k, "Nat.succ");
+  (mut(n) : u32) = read_term(&mut k, "Nat.zero");
+  for(usize(0) .. usize(1000), _ => {
+    n = k.st.app(succ, n);
+  });
+  one := read_term(&mut k, "(Nat.succ Nat.zero)");
+  f := read_term(&mut k, "down");
+  fa := k.st.app(f, one);
+  t := k.st.app(fa, n);
+  had := k.steps();
+  ck(match(k.whnf(t), .Ok(w) => (w == one), .Err(_) => false), "the value at zero");
+  ck((k.steps() - had) < u64(5000), `${k.steps() - had} steps for 1000 turns`);
+});
+/// Checks that `name`, unfolded as `hint` says, is found equal to what it is defined as, within a few steps.
+_at_once :: (fn(name : &str, hint : u32) -> unit)({
+  mut(k) := _matching();
+  // Evaluating `deep` goes through a match for each number below its argument.
+  _const(&mut k, "", "deep", "(-> Nat Nat)", "(fun x Nat (Nat.rec{1} (fun w Nat Nat) Nat.zero (fun n Nat (fun ih Nat (pred ih))) x))");
+  _const(&mut k, "", name, "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (pick (deep x) y)))");
+  n := dotted(&mut k.st, name);
+  at := usize(k.env.find(n));
+  k.env.consts(at).hint = hint;
+  k.start(EMPTY);
+  succ := read_term(&mut k, "Nat.succ");
+  (mut(m) : u32) = read_term(&mut k, "Nat.zero");
+  for(usize(0) .. usize(1000), _ => {
+    m = k.st.app(succ, m);
+  });
+  nat := read_term(&mut k, "Nat");
+  y := k.st.fvar(ANONYMOUS, u8(0), nat, NONE);
+  f := read_term(&mut k, name);
+  fm := k.st.app(f, m);
+  fmy := k.st.app(fm, y);
+  deep := read_term(&mut k, "deep");
+  dm := k.st.app(deep, m);
+  pick := read_term(&mut k, "pick");
+  pm := k.st.app(pick, dm);
+  pmy := k.st.app(pm, y);
+  ck(match(k.def_eq(fmy, pmy), .Ok(b) => b, .Err(_) => false), String.from(name));
+  ck(k.steps() < u64(50), `${name}: ${k.steps()} steps`);
+});
+test("a comparison looks at the terms before it evaluates what a match is on", {
+  // The definition is unfolded first, as the higher one or as an abbreviation. Then both sides are the same term.
+  _at_once("top", u32(2));
+  _at_once("short", HINT_ABBREV);
+});
+test("a long recursion through a match ends where the ordinary steps do", {
+  mut(k) := _matching();
+  _const(&mut k, "", "down", "(-> Nat (-> Nat Nat))", "(fun a Nat (fun x Nat (Nat.rec{1} (fun w Nat Nat) a (fun n Nat (fun ih Nat ih)) x)))");
+  k.start(EMPTY);
+  // Each turn leaves arguments that wait, and there are more of them than may.
+  succ := read_term(&mut k, "Nat.succ");
+  (mut(n) : u32) = read_term(&mut k, "Nat.zero");
+  for(usize(0) .. usize(5000), _ => {
+    n = k.st.app(succ, n);
+  });
+  one := read_term(&mut k, "(Nat.succ Nat.zero)");
+  f := read_term(&mut k, "down");
+  fa := k.st.app(f, one);
+  t := k.st.app(fa, n);
+  k.both = true;
+  ck(match(k.whnf(t), .Ok(w) => (w == one), .Err(_) => false), "the value at zero");
+  ck((k.compared > usize(0)) && (k.apart == usize(0)), `${k.apart} of ${k.compared} differ`);
 });

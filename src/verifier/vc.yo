@@ -17,7 +17,7 @@
 //! begin blocks with `:=` bindings, calls to contracted or comptime-
 //! foldable callees, `panic` (diverging). Loops, match, recursion, slices,
 //! effects, unsafe → V4+ or out of subset.
-pragma(Pragma.AllowUnsafe);
+{ FuncId } :: import("../func-id.yo");
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
   BK_DYN_LOWER,
   BK_IMM,
   BF_DECREASES,
+  BF_OLD,
   BF_CORO,
   BF_YO_CORO_RESUME,
   BF_GEN,
@@ -56,19 +57,21 @@ pragma(Pragma.AllowUnsafe);
   make_err_expr,
   for_desugar_site_of,
   while_parts,
+  loop_condition_as_written,
+  statements_as_written,
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
-{ canonical_module_path, debug_knob, parse_raw_int } :: import("../utils.yo");
+{ canonical_module_path, debug_knob, parse_raw_int, line_of_row } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
 { lookup_match_arms, Arm, Pattern, pattern_bindings } :: import("../pattern.yo");
-{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, VcFunDef, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
+{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, VcFunDef, new_vc_query, vc_eq, vc_and, vc_or, vc_distinct } :: import("./terms.yo");
 { mangle_vc_name, encode_sort, encode_term, _msof_key } :: import("./encode.yo");
 { type_display_name, type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
@@ -94,7 +97,8 @@ pragma(Pragma.AllowUnsafe);
 /// generator whose `yield`s owe its `yields` clauses; COROUTINES CV-1b: the
 /// `coro` expression, whose steps owe its `accepts`, `yields` and
 /// `completes` clauses.
-{ yields_body_gen_call, coro_body_call, gen_type_info_of } :: import("../evaluator/builtins/gen.yo");
+{ yields_body_gen_call, coro_body_call } :: import("../evaluator/builtins/gen.yo");
+{ gen_type_info_of } :: import("../evaluator/shared/gen-types.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -102,8 +106,8 @@ pragma(Pragma.AllowUnsafe);
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `ArrayList(ArrayList(String))` (1 use)
-_c_len_1 :: (fn(xs : &ArrayList(ArrayList(String))) -> usize)(xs.len());
+/// `ArrayList(ArrayList(FuncId))` (1 use)
+_c_len_1 :: (fn(xs : &ArrayList(ArrayList(FuncId))) -> usize)(xs.len());
 /// `ArrayList(VcSort)` (4 uses)
 _c_len_2 :: (fn(xs : &ArrayList(VcSort)) -> usize)(xs.len());
 /// `ArrayList(String)` (6 uses)
@@ -112,10 +116,10 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// V5 task 3 slice 2: the `logic` function inlining stack (see
 /// `_logic_fn_inline_term`). Declared at module top so it is initialized
 /// before any lazy `::` definition can be forced by an importer.
-(g_ghost_inline_stack : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_ghost_inline_stack : RefCell(ArrayList(FuncId))) = RefCell(ArrayList(FuncId)).new(ArrayList(FuncId).new());
 /// A3: the transparent callees whose definitions are being walked, and why
 /// the last attempt failed (read by the caller's subset message).
-(g_transparent_defining : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_transparent_defining : RefCell(ArrayList(FuncId))) = RefCell(ArrayList(FuncId)).new(ArrayList(FuncId).new());
 (mut(g_transparent_reason) : String) = String.new();
 {
   get_func_requires_exprs,
@@ -125,8 +129,7 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   get_func_return_label,
   get_func_decreases_expr,
   get_func_refined_params,
-  get_func_param_comptime,
-  has_func_assumed_body
+  get_func_param_comptime
 } :: import("../evaluator/types/function.yo");
 // ---------------------------------------------------------------------------
 // V6 task 4: mutual-recursion cliques.
@@ -137,9 +140,9 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// call edges; a clique of one is self-recursion and is not stored. The
 /// walk consults this for the clique-edge decrease obligation
 /// (`_same_recursion_clique`).
-(g_recursion_cliques : RefCell(ArrayList(ArrayList(String)))) = RefCell(ArrayList(ArrayList(String))).new(ArrayList(ArrayList(String)).new());
+(g_recursion_cliques : RefCell(ArrayList(ArrayList(FuncId)))) = RefCell(ArrayList(ArrayList(FuncId))).new(ArrayList(ArrayList(FuncId)).new());
 /// True when `a` and `b` sit in the same mutual-recursion clique.
-_same_recursion_clique :: (fn(a : &String, b : &String) -> bool)({
+_same_recursion_clique :: (fn(a : &FuncId, b : &FuncId) -> bool)({
   (found : bool) = false;
   (ci : usize) = usize(0);
   while((ci < g_recursion_cliques.with(_c_len_1)) && !found, {
@@ -169,13 +172,13 @@ _scan_call_edges :: (
     table : &ExprInfoTable,
     e : &AstExpr,
     caller : usize,
-    index : &HashMap(String, usize),
+    index : &HashMap(FuncId, usize),
     callees : &mut ArrayList(usize)
   ) -> unit
 )(
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       expanded := match(
         expr_info_table_get(table, ast_expr_id(e)),
@@ -245,7 +248,7 @@ _scan_call_edges :: (
 register_recursion_cliques :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
   g_recursion_cliques.with_mut(xs => xs.clear());
   n := tasks.len();
-  mut(index) := HashMap(String, usize).new();
+  mut(index) := HashMap(FuncId, usize).new();
   mut(node_of) := ArrayList(usize).new();
   (mut(ti) : usize) = usize(0);
   while(ti < n, ti = (ti + usize(1)), {
@@ -399,13 +402,13 @@ register_recursion_cliques :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
     slot.push(usize(0));
     first.push(usize(0));
   });
-  mut(cliques) := ArrayList(ArrayList(String)).new();
+  mut(cliques) := ArrayList(ArrayList(FuncId)).new();
   (mut(mi) : usize) = usize(0);
   while(mi < n, mi = (mi + usize(1)), {
     cm := comp(node_of(mi));
     if(comp_size(cm) > usize(1), {
       if(slot(cm) == usize(0), {
-        mut(clique) := ArrayList(String).new();
+        mut(clique) := ArrayList(FuncId).new();
         clique.push(tasks(mi).func_id.clone());
         cliques.push(clique);
         slot(cm) = cliques.len();
@@ -438,7 +441,7 @@ _dump_recursion_cliques :: (fn(task_count : usize) -> unit)({
     (mi : usize) = usize(0);
     while(mi < cliques(ci).len(), mi = (mi + usize(1)), {
       line.push_str(" ");
-      line.push_str(cliques(ci)(mi).as_str());
+      line.push_str(cliques(ci)(mi).text().as_str());
     });
     eprintln(&line);
   });
@@ -503,7 +506,7 @@ _lex_components :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
 (g_uninterpreted_sorts : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
@@ -805,7 +808,7 @@ _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
     // A trait object behind a reference (`&Dyn(Tr)`, a handler): opaque
     // too, one sort per trait set; a call on it is its trait's contract
     // (`_bound_member_call_term`).
-    match(t_refine_inner(t), Rc(.DynT(_, _, _, _)) => true, _ => false) => {
+    match(t_refine_inner(t), Rc(.DynT(..)) => true, _ => false) => {
       dyn_nm := `__yo_dyn_${_smt_sanitize(type_key(t))}`;
       _register_uninterpreted_sort(&dyn_nm);
       Option(VcSort).Some(Rc.new(VcSortNode.Uninterpreted(name : dyn_nm)))
@@ -858,7 +861,7 @@ _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
 _is_boxed_dyn_type :: (fn(t : &TypeValue) -> bool)(
   match(
     unique_box_payload_type(t),
-    .Some(p) => match(t_refine_inner(&p), Rc(.DynT(_, _, _, _)) => true, _ => false),
+    .Some(p) => match(t_refine_inner(&p), Rc(.DynT(..)) => true, _ => false),
     .None => false
   )
 );
@@ -915,7 +918,7 @@ _register_uninterpreted_sort :: (fn(name : &String) -> unit)({
 _is_some_t_type :: (fn(t : &TypeValue) -> bool)(
   match(
     t,
-    Rc(.SomeT(_, _, _, _, _, _, _)) => true,
+    Rc(.SomeT(..)) => true,
     _ => false
   )
 );
@@ -1018,7 +1021,7 @@ _guard_hint :: (fn(table : &ExprInfoTable, e : &AstExpr, class : &String) -> Str
             ast_expr_to_string(dargs.get(usize(0)).cloned().unwrap()),
             ast_expr_to_string(callee)
           ),
-          Rc(.Atom(_, _)) => ast_expr_to_string(callee)
+          Rc(.Atom(..)) => ast_expr_to_string(callee)
         );
         `${ast_expr_to_string(args.get(usize(0)).cloned().unwrap())} < ${container}.len()`
       },
@@ -1040,7 +1043,7 @@ _guard_hint :: (fn(table : &ExprInfoTable, e : &AstExpr, class : &String) -> Str
       },
       true => String.new()
     ),
-    Rc(.Atom(_, _)) => String.new()
+    Rc(.Atom(..)) => String.new()
   )
 );
 VcObligation :: struct(
@@ -1065,7 +1068,7 @@ VcObligation :: struct(
   (probe : Option(VcProbe)) ?= Option(VcProbe).None,
   /// S2: the FuncVal ids of the contracted callees whose `ensures` are on
   /// this obligation's path: what its proof may rest on (syntactically).
-  uses : ArrayList(String),
+  uses : ArrayList(FuncId),
   /// S2: the names of the `call-feasible` probes whose callee's `ensures`
   /// are on this obligation's path.
   after_probes : ArrayList(String),
@@ -1098,7 +1101,7 @@ VcProbe :: struct(
   /// `call-feasible`: the path after a call to an `assumed()` callee.
   kind : String,
   /// The FuncVal id of the `assumed()` function the probe is about.
-  callee : String,
+  callee : FuncId,
   /// `call-feasible`: how many trailing assumptions the callee's contract
   /// added at the call. Dropping them gives the path BEFORE the call.
   pre_drop : usize
@@ -1108,7 +1111,7 @@ derive(VcProbe, Clone);
 /// terms it added (the keys `_emit` matches against the path), and the name
 /// of the `call-feasible` probe that checked the path after it (empty for a
 /// callee that is not `assumed()`).
-CalleeFact :: struct(callee : String, keys : ArrayList(String), probe : String);
+CalleeFact :: struct(callee : FuncId, keys : ArrayList(String), probe : String);
 derive(CalleeFact, Clone);
 /// The pre-resolved verdict for a constant-folded obligation.
 VcPreVerdict :: enum(PreProved, PreRefuted);
@@ -1146,7 +1149,7 @@ YieldsClause :: struct(binder : AstExpr, pred : AstExpr);
 /// `yield`s owe the clauses (`_yield_stmt_term`). A hand-written iterator's
 /// result owes them nowhere, so no consumer may assume them.
 GenSource :: struct(
-  fid : String,
+  fid : FuncId,
   params : ArrayList(String),
   args : ArrayList(VcTerm),
   clauses : ArrayList(AstExpr),
@@ -1182,7 +1185,7 @@ VcCtx :: struct(
   table : ExprInfoTable,
   fn_name : String,
   /// The FuncVal's `func_id` — self-recursion detection at call sites.
-  func_id : String,
+  func_id : FuncId,
   /// Source-name → current term (SSA by rebinding).
   vars : HashMap(String, VcTerm),
   /// Path assumptions (requires, branch conditions), conjoined.
@@ -1376,7 +1379,7 @@ VcCtx :: struct(
   coro_values : HashMap(String, GenSource)
 );
 derive(ForFrame, Clone);
-_new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String) -> VcCtx)(
+_new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &FuncId) -> VcCtx)(
   VcCtx(
     table : table.clone(),
     fn_name : fn_name.clone(),
@@ -1672,7 +1675,7 @@ _fold_term :: (fn(t : &VcTerm) -> VcTerm)(
             folded.push(Rc.clone(f));
             match(
               f,
-              Rc(.BvLit(_, _)) => (),
+              Rc(.BvLit(..)) => (),
               Rc(.BoolLit(_)) => (),
               _ => {
                 all_lit = false;
@@ -1799,7 +1802,7 @@ _emit :: (
   // `~3`, … in walk order.
   base_name := match(
     site,
-    .Some(gs) => `${ctx.fn_name}/${label}@${(gs.row + usize(1)).to_string()}:${(gs.column + usize(1)).to_string()}`,
+    .Some(gs) => `${ctx.fn_name}/${label}@${line_of_row(usize(gs.row)).to_string()}:${(gs.column + usize(1)).to_string()}`,
     .None => `${ctx.fn_name}/${label}`
   );
   (dup_count : usize) = usize(0);
@@ -2075,7 +2078,7 @@ _emit :: (
     });
   });
   // S2: the callee contracts this obligation's path carries.
-  uses := ArrayList(String).new();
+  uses := ArrayList(FuncId).new();
   after_probes := ArrayList(String).new();
   for(&ctx.callee_facts, cf => {
     (hit : bool) = false;
@@ -2249,7 +2252,7 @@ _collect_declared :: (fn(t : &VcTerm, out : &mut HashMap(String, VcSort)) -> uni
         out.insert(name.clone(), Rc.clone(sort));
       });
     },
-    Rc(.BvLit(_, _)) => (),
+    Rc(.BvLit(..)) => (),
     Rc(.BoolLit(_)) => (),
     Rc(.ArrConst(_, lit)) => _collect_declared(&lit.*, out),
     Rc(.App(_, args)) => {
@@ -2278,9 +2281,6 @@ _collect_declared :: (fn(t : &VcTerm, out : &mut HashMap(String, VcSort)) -> uni
         ci = (ci + usize(1));
       });
     },
-    // Child bindings NOT named `t`: shadowing the scrutinee hit the
-    // self-referential-initializer codegen UB (C11 6.2.1p4), which the
-    // v0.2.29 seed still miscompiles.
     Rc(.Test(_, child)) => _collect_declared(&child.*, out),
     Rc(.Proj(_, _, child, _)) => _collect_declared(&child.*, out),
     // A quantifier's BINDERS are not top-level declarations: collect the
@@ -2343,7 +2343,7 @@ _rename_vars :: (fn(t : &VcTerm, map : &HashMap(String, String)) -> VcTerm)(
       .Some(m) => Rc.new(VcTermNode.Var(name : m.clone(), sort : Rc.clone(sort))),
       .None => Rc.clone(t)
     ),
-    Rc(.BvLit(_, _)) => Rc.clone(t),
+    Rc(.BvLit(..)) => Rc.clone(t),
     Rc(.BoolLit(_)) => Rc.clone(t),
     Rc(.ArrConst(sort, lit)) => Rc.new(VcTermNode.ArrConst(sort : Rc.clone(sort), lit : _rename_vars(&lit.*, map))),
     Rc(.App(op, args)) => {
@@ -2539,7 +2539,6 @@ _str_bytes_term :: (fn(info : &ExprInfo) -> Option(VcTerm))({
   });
   out
 });
-_zero_of :: (fn(w : usize) -> VcTerm)(Rc.new(VcTermNode.BvLit(value : u64(0), width : w)));
 /// The ExprInfo-free forms `_expr_term` accepts (see its gate), else
 /// `.None` without recording anything.
 _untyped_opaque_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
@@ -2554,7 +2553,7 @@ _untyped_opaque_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   oargs := match(
     e,
     Rc(.FnCall(_, _, Rc(oa), _, _)) => oa.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   lhs := _untyped_opaque_term(ctx, oargs.get(usize(0)).cloned().unwrap());
   rhs := _untyped_opaque_term(ctx, oargs.get(usize(1)).cloned().unwrap());
@@ -2597,7 +2596,7 @@ _type_eq_unmodeled :: (fn(t : &TypeValue, depth : usize) -> bool)({
   ti := t_refine_inner(t);
   match(
     &ti,
-    Rc(.DynT(_, _, _, _)) => true,
+    Rc(.DynT(..)) => true,
     Rc(.ValueSlot(vs)) => _type_eq_unmodeled(&vs.*, depth + usize(1)),
     Rc(.Reference(pointee, _, _)) => _type_eq_unmodeled(&pointee.*, depth + usize(1)),
     Rc(.Array(elem, _, _)) => _type_eq_unmodeled(&elem.*, depth + usize(1)),
@@ -2773,7 +2772,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
             },
             .None => ()
           ),
-          Rc(.Atom(_, _)) => ()
+          Rc(.Atom(..)) => ()
         );
       });
       match(
@@ -2845,7 +2844,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     args := match(
       e,
       Rc(.FnCall(_, _, Rc(a), _, _)) => _args_through_deref(&a.*),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     // An `old(...)` CALLEE (`old(self)(k)`, a list read through the
     // two-state term): the head token of `old(self)` is `old`, so the plain
@@ -2854,7 +2853,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     computed_callee := match(
       e,
       Rc(.FnCall(_, f, _, _, _)) => if(ast_expr_is_fn_call_of(&f.*, "old", .Some(usize(1))), Option(AstExpr).Some(Rc.clone(f.*)), Option(AstExpr).None),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     );
     match(
       computed_callee,
@@ -2894,7 +2893,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     head := match(
       e,
       Rc(.FnCall(_, f, _, _, _)) => ast_expr_text(&f.*).*.clone(),
-      Rc(.Atom(_, _)) => String.new()
+      Rc(.Atom(..)) => String.new()
     );
     return(_call_term(ctx, e, &head, &args, &info));
   });
@@ -3015,7 +3014,7 @@ _emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr
     &at,
     .Some(r) => {
       rt := ast_expr_token(r);
-      `@${(usize(rt.*.row) + usize(1)).to_string()}:${(usize(rt.*.column) + usize(1)).to_string()}`
+      `@${line_of_row(usize(rt.*.row)).to_string()}:${(usize(rt.*.column) + usize(1)).to_string()}`
     },
     .None => String.new()
   );
@@ -3081,7 +3080,7 @@ _recorded_lowering :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExp
 _contains_return :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => ast_expr_is_atom_of(e, BK_RETURN),
+    Rc(.Atom(..)) => ast_expr_is_atom_of(e, BK_RETURN),
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || _contains_return(table, &f.*), {
         return(true);
@@ -3278,7 +3277,7 @@ _callee_is_atom :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => ast_expr_is_atom(&f.*),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// The variant atom of `Enum.Variant` spelled as `.(Enum, Variant)`: two
@@ -3319,9 +3318,9 @@ _payload_ctor_variant :: (fn(e : &AstExpr) -> Option(AstExpr))(
         ((dargs.len() == usize(2)) && ast_expr_is_atom(dargs.get(usize(1)).cloned().unwrap())) => dargs.get(usize(1)).cloned(),
         true => Option(AstExpr).None
       ),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// `.(Variant, args...)` construction as a datatype Ctor term.
@@ -3935,8 +3934,8 @@ _arm_ir_bind_into :: (
       _bind_one(name.clone(), scrut, ctx, saved_names, saved_vals);
       recur(&sub.*, scrut, e_ty, ctx, saved_names, saved_vals, parts)
     },
-    .Const(_, _, _, _, _) => _subject_test(p, scrut, ctx, saved_names, saved_vals, parts),
-    .Range(_, _, _, _, _, _, _) => _subject_test(p, scrut, ctx, saved_names, saved_vals, parts),
+    .Const(..) => _subject_test(p, scrut, ctx, saved_names, saved_vals, parts),
+    .Range(..) => _subject_test(p, scrut, ctx, saved_names, saved_vals, parts),
     .Or(alts) => {
       // A binding-free or-pattern is a disjunction of its alternatives'
       // tests; one that binds has no single term per name (an ite chain
@@ -3991,7 +3990,7 @@ _arm_ir_bind_into :: (
         // datatype stays well formed; a pattern that binds it would hand
         // the walk a value it reads at its real type, against that
         // declaration.
-        binds := match(&subs(i), .Bind(_, _, _) => true, .At(_, _, _, _) => true, _ => false);
+        binds := match(&subs(i), .Bind(..) => true, .At(..) => true, _ => false);
         if(binds && field_sort.is_none(), {
           _fail_subset(ctx, String.from("a binding of an enum payload whose type the verifier does not model"), arm_expr_of(p));
           return(false);
@@ -4002,15 +4001,15 @@ _arm_ir_bind_into :: (
       });
       ok2
     },
-    .ThroughBox(_, _, _) => {
+    .ThroughBox(..) => {
       _fail_subset(ctx, String.from("Rc(p)/Arc(p) wrapper pattern (outside the subset)"), arm_expr_of(p));
       false
     },
-    .Tuple(_, _) => {
+    .Tuple(..) => {
       _fail_subset(ctx, String.from("tuple pattern (outside the subset)"), arm_expr_of(p));
       false
     },
-    .Struct(_, _, _, _) => {
+    .Struct(..) => {
       _fail_subset(ctx, String.from("struct pattern (outside the subset)"), arm_expr_of(p));
       false
     }
@@ -4065,7 +4064,7 @@ _pattern_test_ast :: (fn(p : &Pattern) -> AstExpr)(
 resolve_verifier_enum :: (fn(outer : &TypeValue, inner : &TypeValue) -> TypeValue)(
   match(
     inner,
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => Rc.clone(inner),
+    Rc(.EnumT(..)) => Rc.clone(inner),
     _ => Rc.clone(outer)
   )
 );
@@ -4161,7 +4160,7 @@ _yields_clauses_in :: (fn(enss : &ArrayList(AstExpr)) -> ArrayList(AstExpr))({
 /// The FuncVal id of the function the plain call `e` calls, when that
 /// function's `ensures` has a `yields` clause (GENERATORS §7's generator
 /// function); `.None` for any other call.
-_gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(String))(
+_gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(FuncId))(
   match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => match(
@@ -4169,14 +4168,14 @@ _gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(String))(
       .Some(ci) => match(
         ci.value(),
         .Some(Rc(.FuncVal(fvd, _))) => cond(
-          (_yields_clauses_in(&get_func_ensures_exprs(fvd.*.func_id.clone())).len() > usize(0)) => Option(String).Some(fvd.*.func_id.clone()),
-          true => Option(String).None
+          (_yields_clauses_in(&get_func_ensures_exprs(fvd.*.func_id.clone())).len() > usize(0)) => Option(FuncId).Some(fvd.*.func_id.clone()),
+          true => Option(FuncId).None
         ),
-        _ => Option(String).None
+        _ => Option(FuncId).None
       ),
-      .None => Option(String).None
+      .None => Option(FuncId).None
     ),
-    Rc(.Atom(_, _)) => Option(String).None
+    Rc(.Atom(..)) => Option(FuncId).None
   )
 );
 /// The generator the name `e` still holds (`mut(g) := f(args)`, then `g`
@@ -4203,7 +4202,7 @@ _gen_held :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(GenSource))({
 /// the call is walked here (it proves the `requires`), and the generator is
 /// the one recorded under the call's own fresh result term
 /// (`_callee_call_term`), so no other call's generator can stand for it.
-_gen_source_of_call :: (fn(ctx : &mut VcCtx, coll : &AstExpr, gfid : &String) -> Option(GenSource))({
+_gen_source_of_call :: (fn(ctx : &mut VcCtx, coll : &AstExpr, gfid : &FuncId) -> Option(GenSource))({
   term := match(
     _expr_term(ctx, coll),
     .Some(t) => t,
@@ -4397,7 +4396,7 @@ _yield_stmt_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   n := _next_fresh(ctx);
   item := Rc.new(VcTermNode.Var(name : `__yo_yield_item${n.to_string()}`, sort : item_sort));
   yt := ast_expr_token(e);
-  suffix := `@${(usize(yt.*.row) + usize(1)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
+  suffix := `@${line_of_row(usize(yt.*.row)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
   saved_names := ArrayList(String).new();
   saved_vals := ArrayList(Option(VcTerm)).new();
   // GENERATORS §7: "`P` reads `v` and the function's parameters as they
@@ -4529,7 +4528,7 @@ _gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(Option(VcTerm)))({
             ci = (ci + usize(1));
           });
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
     }),
     .None => ()
@@ -4782,7 +4781,7 @@ _assume_accepts :: (fn(ctx : &mut VcCtx, a_term : &VcTerm) -> bool)({
 /// `@row:col` of `e`'s token, the suffix an obligation at a site carries.
 _site_suffix :: (fn(e : &AstExpr) -> String)({
   t := ast_expr_token(e);
-  `@${(usize(t.*.row) + usize(1)).to_string()}:${(usize(t.*.column) + usize(1)).to_string()}`
+  `@${line_of_row(usize(t.*.row)).to_string()}:${(usize(t.*.column) + usize(1)).to_string()}`
 });
 /// The coroutine being proved owes each clause of `kind` (`yields` at a
 /// `yield`, `completes` where it completes) about `value`, the resume in
@@ -4874,7 +4873,7 @@ _coro_complete :: (fn(ctx : &mut VcCtx, value : &VcTerm, value_src : &AstExpr, a
 /// its name, `.Some("")` for none (`()`), `.None` for another shape.
 _coro_param_name :: (fn(lhs : &AstExpr) -> Option(String))({
   ps := cond(
-    ast_expr_is_capture_list_params(lhs) => match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()),
+    ast_expr_is_capture_list_params(lhs) => match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()),
     ast_expr_is_fn_call_of(lhs, BK_TUPLE, Option(usize).None) => ast_call_args_unmarked(lhs),
     true => {
       one := ArrayList(AstExpr).new();
@@ -4908,7 +4907,7 @@ _bind_closure_captures :: (fn(ctx : &mut VcCtx, lhs : &AstExpr, what : &String) 
   if(!ast_expr_is_capture_list_params(lhs), {
     return(true);
   });
-  caps := match(lhs, Rc(.FnCall(_, cl, _, _, _)) => ast_call_args_unmarked(&cl.*), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  caps := match(lhs, Rc(.FnCall(_, cl, _, _, _)) => ast_call_args_unmarked(&cl.*), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   (ci : usize) = usize(0);
   while(ci < caps.len(), ci = (ci + usize(1)), {
     cap0 := caps.get(ci).cloned().unwrap();
@@ -5397,7 +5396,7 @@ _coro_arg_candidate :: (fn(ctx : &VcCtx, stmts : &ArrayList(AstExpr), cond_ast :
 _yield_count :: (fn(e : &AstExpr) -> usize)(
   match(
     e,
-    Rc(.Atom(_, _)) => usize(0),
+    Rc(.Atom(..)) => usize(0),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
         return(usize(0));
@@ -5417,7 +5416,7 @@ _yield_count :: (fn(e : &AstExpr) -> usize)(
 _yield_assign_targets :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
         return(());
@@ -5442,7 +5441,7 @@ _yield_assign_targets :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit
 _name_written_otherwise :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       is_bind := (ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))));
       if(is_bind, {
@@ -5479,7 +5478,7 @@ _name_written_otherwise :: (fn(e : &AstExpr, name : &String) -> bool)(
 _mentions_name :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => (ast_expr_text(e).* == name.*),
+    Rc(.Atom(..)) => (ast_expr_text(e).* == name.*),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(_mentions_name(&f.*, name), {
         return(true);
@@ -5549,7 +5548,7 @@ _check_coro_candidate :: (fn(ctx : &mut VcCtx, at : &AstExpr) -> bool)(
 _only_resumed :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => (ast_expr_text(e).* != name.*),
+    Rc(.Atom(..)) => (ast_expr_text(e).* != name.*),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       match(
         _method_call_shape(e),
@@ -5773,7 +5772,7 @@ _or_terms :: (fn(ts : &ArrayList(VcTerm)) -> VcTerm)({
 _scan_assigned :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
       // Lowered calls: the semantics live in the lowering.
       expanded := match(
@@ -5850,7 +5849,7 @@ _pop_receiver_name :: (fn(e : &AstExpr) -> Option(String))({
         return(Option(String).None);
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(String).None);
     }
   );
@@ -5862,7 +5861,7 @@ _pop_receiver_name :: (fn(e : &AstExpr) -> Option(String))({
         return(Option(String).None);
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(String).None);
     }
   );
@@ -5884,17 +5883,17 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
   callee := match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(());
     }
   );
   cargs := match(
     e,
     Rc(.FnCall(_, _, Rc(fa), _, _)) => fa.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   cv := _call_callee_value(table, e);
-  fid := match(cv.clone(), .Some(v) => _func_val_id(&v), .None => String.new());
+  fid := match(cv.clone(), .Some(v) => _func_val_id(&v), .None => FuncId.empty());
   params := match(
     cv.clone(),
     .Some(v2) => match(
@@ -5912,7 +5911,7 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
       Rc(.FnCall(_, cf, Rc(da), _, _)) => if((ast_expr_text(&cf).* == ".") && (da.len() == usize(2)), {
         eff.push(da.get(usize(0)).cloned().unwrap());
       }),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   (ci : usize) = usize(0);
@@ -5923,8 +5922,8 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
   // Without their labels: `f(x : &mut v)` writes `v` as `f(&mut v)` does. An
   // omitted default is a constant, never a place.
   eff = _call_bound_args(e, &eff, usize(0));
-  (reqs : ArrayList(AstExpr)) = if(fid.len() > usize(0), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
-  (enss : ArrayList(AstExpr)) = if(fid.len() > usize(0), get_func_ensures_exprs(fid.clone()), ArrayList(AstExpr).new());
+  (reqs : ArrayList(AstExpr)) = if(!fid.is_empty(), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
+  (enss : ArrayList(AstExpr)) = if(!fid.is_empty(), get_func_ensures_exprs(fid.clone()), ArrayList(AstExpr).new());
   // A generic callee's contract instance stashed at this call site is the
   // one `_callee_call_term` reads.
   match(
@@ -5943,7 +5942,7 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
       .Some(pa) => {
         pn := ast_expr_text(&pa).*.clone();
         pl := match(params.get(i).cloned(), .Some(p) => p, .None => String.new());
-        written := (ast_expr_is_fn_call_of(&a, "&mut", .Some(usize(1))) || ((fid.len() > usize(0)) && _callee_param_is_mut_ref(&fid, i)) || ((pl.len() > usize(0)) && _contracts_mention_old_of(&reqs, &enss, pl.clone())));
+        written := (ast_expr_is_fn_call_of(&a, "&mut", .Some(usize(1))) || (!fid.is_empty() && _callee_param_is_mut_ref(&fid, i)) || ((pl.len() > usize(0)) && _contracts_mention_old_of(&reqs, &enss, pl.clone())));
         if(written && !out.contains(pn.clone()), {
           out.push(pn);
         });
@@ -5954,8 +5953,8 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
   });
 });
 /// The clauses of the `while` call `wl`, read from its head
-/// (`while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`,
-/// VERDICTS-123): the invariant's predicates, the measure of a one-argument
+/// (`while(cond, [step,] [invariant(p),]... [decreases(m),] body)`,
+/// VERDICTS-123): the invariants, the measure of a one-argument
 /// `decreases`, and the statements of the body. `.None` when the head has no
 /// `invariant(...)`, or is not one `while_parts` reads.
 _loop_annotations :: (
@@ -5963,9 +5962,8 @@ _loop_annotations :: (
 )(
   match(
     while_parts(wl),
-    .Ok(parts) => match(
-      parts.invariant.clone(),
-      .Some(inv) => {
+    .Ok(parts) => cond(
+      !parts.invariants.is_empty() => {
         measure := match(
           parts.decreases.clone(),
           .Some(dec) => {
@@ -5974,13 +5972,21 @@ _loop_annotations :: (
           },
           .None => Option(AstExpr).None
         );
-        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _loop_body_statements(&inv), decreases : measure, body : _loop_body_statements(&parts.body)))
+        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _invariant_conditions(&parts.invariants), decreases : measure, body : statements_as_written(&_loop_body_statements(&parts.body))))
       },
-      .None => Option(LoopAnnotations).None
+      true => Option(LoopAnnotations).None
     ),
     .Err(_) => Option(LoopAnnotations).None
   )
 );
+/// The conditions of the `invariant(...)` clauses `clauses`, in written order.
+_invariant_conditions :: (fn(clauses : &ArrayList(AstExpr), ensures(!clauses.is_empty() || r.is_empty())) -> (r : ArrayList(AstExpr)))({
+  out := ArrayList(AstExpr).new();
+  for(clauses, c => {
+    for(_loop_body_statements(c), p => out.push(p));
+  });
+  out
+});
 /// The statements of a loop's body: a block's, or the one expression. (Also
 /// the arguments of a clause, as written.)
 _loop_body_statements :: (
@@ -5989,7 +5995,7 @@ _loop_body_statements :: (
   match(
     body,
     Rc(.FnCall(_, _, Rc(stmts), _, _)) => stmts.clone(),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       one := ArrayList(AstExpr).new();
       one.push(Rc.clone(body.*));
       one
@@ -6141,8 +6147,8 @@ _vc_term_sort :: (fn(ctx : &VcCtx, t : &VcTerm) -> Option(VcSort))(
     Rc(.Var(_, s)) => Option(VcSort).Some(Rc.clone(s)),
     Rc(.BvLit(_, w)) => Option(VcSort).Some(Rc.new(VcSortNode.BvS(width : w.*))),
     Rc(.BoolLit(_)) => Option(VcSort).Some(Rc.new(VcSortNode.BoolS)),
-    Rc(.Test(_, _)) => Option(VcSort).Some(Rc.new(VcSortNode.BoolS)),
-    Rc(.Quant(_, _, _, _, _)) => Option(VcSort).Some(Rc.new(VcSortNode.BoolS)),
+    Rc(.Test(..)) => Option(VcSort).Some(Rc.new(VcSortNode.BoolS)),
+    Rc(.Quant(..)) => Option(VcSort).Some(Rc.new(VcSortNode.BoolS)),
     Rc(.ArrConst(cs, _)) => Option(VcSort).Some(Rc.clone(cs)),
     Rc(.Ctor(cn, _)) => match(
       _list_sort_of_ctor(&cn.*),
@@ -6255,7 +6261,7 @@ _fn_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(cargs), _, _)) => _args_through_deref(&cargs.*),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
 /// What a `for`'s value-form expansion holds for the walk: the loop — its
@@ -6289,7 +6295,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
     return(Option(ForExpansion).None);
   });
   wl := wl_opt.unwrap();
-  // The loop the desugar built: `while(true, [invariant(...),] { ... })`.
+  // The loop the desugar built: `while(true, [invariant(...),]... { ... })`.
   wparts := match(
     while_parts(&wl),
     .Ok(wp) => wp,
@@ -6297,13 +6303,13 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
       return(Option(ForExpansion).None);
     }
   );
-  (invs : ArrayList(AstExpr)) = match(wparts.invariant.clone(), .Some(inv) => _loop_body_statements(&inv), .None => ArrayList(AstExpr).new());
+  (invs : ArrayList(AstExpr)) = _invariant_conditions(&wparts.invariants);
   (stmts : ArrayList(AstExpr)) = _fn_call_args(&wparts.body);
   if(stmts.len() == usize(0), {
     return(Option(ForExpansion).None);
   });
   // The head condition of the `while` (GENERATORS G15b reads it).
-  cond_ast := Rc.clone(wparts.cond);
+  cond_ast := loop_condition_as_written(&wparts.cond);
   // The iterator step, `tmp := it.next()`: the statement before the `match`.
   (next_call : Option(AstExpr)) = Option(AstExpr).None;
   if(stmts.len() >= usize(2), {
@@ -6335,7 +6341,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
   arm_body := _fn_call_args(&some_arm).get(usize(1)).cloned().unwrap();
   body := ArrayList(AstExpr).new();
   if(ast_expr_is_fn_call_of(&arm_body, "begin", Option(usize).None), {
-    bargs := _fn_call_args(&arm_body);
+    bargs := statements_as_written(&_fn_call_args(&arm_body));
     (bi : usize) = usize(0);
     while(bi < bargs.len(), {
       body.push(bargs.get(bi).cloned().unwrap().clone());
@@ -6369,14 +6375,14 @@ _desugared_for_call :: (fn(e : &AstExpr) -> Option(AstExpr))(
 /// and `produced(xs)` naming `xs[0..idx)`. The body may not change xs (the
 /// model reads its elements by index), and the invariant is optional.
 _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // `for(collection, [invariant(...),] x => body)`: the handle is last, and
+  // `for(collection, [invariant(...),]... x => body)`: the handle is last, and
   // the clause is read from the loop the call desugared to.
   if(args.len() < usize(2), {
     _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
     return(Option(VcTerm).None);
   });
   // A definition walked for its meaning is a specification: no loop.
-  if(ctx.func_id == "__yo_gfn_definition", {
+  if(ctx.func_id.text().* == "__yo_gfn_definition", {
     g_transparent_reason = String.from("its body has a loop");
     _fail_subset(ctx, String.from("a loop in a definition walked for its meaning"), e);
     return(Option(VcTerm).None);
@@ -6388,12 +6394,12 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   match(
     _gen_call_fid(ctx, &coll),
     .Some(gfid) => {
-      return(_for_gen_term(ctx, e, args, Option(String).Some(gfid.clone())));
+      return(_for_gen_term(ctx, e, args, Option(FuncId).Some(gfid.clone())));
     },
     .None => match(
       _gen_held(ctx, &coll),
       .Some(_) => {
-        return(_for_gen_term(ctx, e, args, Option(String).None));
+        return(_for_gen_term(ctx, e, args, Option(FuncId).None));
       },
       .None => ()
     )
@@ -6432,7 +6438,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   // The body is walked in the loop the call was desugared to, or in the
   // lowering the evaluator typed (the
   // source-form arguments carry no types): `{ it := xs.into_iter();
-  // while(true, [invariant(...),] { tmp := it.next();
+  // while(true, [invariant(...),]... { tmp := it.next();
   // match(tmp, .Some(x) => body, .None => { break; }) }) }`, or the read
   // walk's cursor loop (`_for_read_walk_loop`).
   a_opt := cond(
@@ -6491,7 +6497,7 @@ _hand_written_items_construct :: (fn(what : &String) -> String)(
 /// it satisfies every clause. As for a `while`, the `invariant(...)` clause
 /// is required — nothing else would be known after the loop, since a
 /// generator may run out at any item.
-_for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), call_fid : &Option(String)) -> Option(VcTerm))({
+_for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), call_fid : &Option(FuncId)) -> Option(VcTerm))({
   coll := args.get(usize(0)).cloned().unwrap();
   lam := args.get(args.len() - usize(1)).cloned().unwrap();
   if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
@@ -6663,7 +6669,7 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
   Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
 });
 _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  // The walk covers `while(cond, [invariant(...),] [decreases(...),] body)`:
+  // The walk covers `while(cond, [invariant(...),]... [decreases(...),] body)`:
   // a loop with a step is outside the subset, whatever clauses it has
   // (VERDICTS-123 ruling 7).
   parts := match(
@@ -6700,12 +6706,12 @@ _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -
     return(Option(VcTerm).None);
   });
   // A definition walked for its meaning is a specification: no loop.
-  if(ctx.func_id == "__yo_gfn_definition", {
+  if(ctx.func_id.text().* == "__yo_gfn_definition", {
     g_transparent_reason = String.from("its body has a loop");
     _fail_subset(ctx, String.from("a loop in a definition walked for its meaning"), e);
     return(Option(VcTerm).None);
   });
-  _loop_core(ctx, e, &a, args.get(usize(0)).cloned(), Option(ForFrame).None)
+  _loop_core(ctx, e, &a, Option(AstExpr).Some(loop_condition_as_written(&parts.cond)), Option(ForFrame).None)
 });
 /// The invariant terms of a loop, in order; a `for` adds its own bound
 /// `idx <= len(list)`.
@@ -7138,7 +7144,7 @@ _quant_term :: (
     ba := match(
       Rc.clone(b),
       Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     nm_arg := match(
       ba.get(usize(0)).cloned(),
@@ -7790,7 +7796,7 @@ _call_term :: (
     ga := match(
       args.get(usize(0)).cloned().unwrap(),
       Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     gv := _expr_term(ctx, ga.get(usize(1)).cloned().unwrap());
     return(
@@ -7861,7 +7867,7 @@ _call_term :: (
   if(head.* == "panic", {
     // A definition walked for its meaning is a specification: it has a value
     // on every path, and a path that panics has none.
-    if(ctx.func_id == "__yo_gfn_definition", {
+    if(ctx.func_id.text().* == "__yo_gfn_definition", {
       g_transparent_reason = String.from("its body can panic");
       _fail_subset(ctx, String.from("panic in a definition walked for its meaning"), e);
       return(Option(VcTerm).None);
@@ -8198,7 +8204,7 @@ _call_term :: (
       ctx.array_sorts.get(head.clone()).cloned(),
       .Some(srt) => match(
         &srt,
-        Rc(.ArrS(_, _)) => Option(VcSort).Some(Rc.clone(srt)),
+        Rc(.ArrS(..)) => Option(VcSort).Some(Rc.clone(srt)),
         _ => Option(VcSort).None
       ),
       .None => Option(VcSort).None
@@ -8304,7 +8310,7 @@ _call_term :: (
         _type_sort(&ai.ty()),
         .Some(srt) => match(
           &srt,
-          Rc(.ArrS(_, _)) => Option(VcSort).Some(Rc.clone(srt)),
+          Rc(.ArrS(..)) => Option(VcSort).Some(Rc.clone(srt)),
           _ => Option(VcSort).None
         ),
         .None => Option(VcSort).None
@@ -8479,7 +8485,7 @@ _box_new_payload :: (fn(ctx : &VcCtx, a : &AstExpr) -> Option(AstExpr))(
       !match(expr_info_table_get(&ctx.table, ast_expr_id(a)), .Some(bi) => unique_box_payload_type(&bi.ty()).is_some(), .None => false) => Option(AstExpr).None,
       true => bargs.get(usize(0)).cloned()
     ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// `dyn(Box.new(x))` at a boxed trait object's type (an `AnyError` slot):
@@ -8507,7 +8513,7 @@ _list_len_read_by_var :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))(
         return(Option(VcTerm).None);
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(VcTerm).None);
     }
   );
@@ -8519,7 +8525,7 @@ _list_len_read_by_var :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))(
         return(Option(VcTerm).None);
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(VcTerm).None);
     }
   );
@@ -8636,14 +8642,14 @@ _list_receiver :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(ListReceiver))({
   callee := match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(ListReceiver).None);
     }
   );
   dot_args := match(
     callee,
     Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(Option(ListReceiver).None);
     }
   );
@@ -8854,7 +8860,7 @@ _cond_ite :: (fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr)) ->
       aa0 := match(
         arm0,
         Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
-        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+        Rc(.Atom(..)) => ArrayList(AstExpr).new()
       );
       _scan_assigned(&ctx.table, aa0.get(usize(1)).cloned().unwrap(), &mut phi_names);
     });
@@ -8876,7 +8882,7 @@ _cond_ite :: (fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr)) ->
       aa := match(
         arm,
         Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
-        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+        Rc(.Atom(..)) => ArrayList(AstExpr).new()
       );
       c_opt := _expr_term(ctx, aa.get(usize(0)).cloned().unwrap());
       // The arm's value walks under its GUARD (this condition ∧ the
@@ -9095,7 +9101,7 @@ _typed_binding_lhs_name :: (fn(lhs : &AstExpr) -> Option(String))(
   match(
     lhs,
     Rc(.FnCall(_, _, Rc(la), _, _)) => _atom_arg_name(&la.*),
-    Rc(.Atom(_, _)) => Option(String).None
+    Rc(.Atom(..)) => Option(String).None
   )
 );
 /// The name a binding statement binds: `x := v` / `x = v` (Atom lhs) or
@@ -9109,7 +9115,7 @@ _deref_write_as_rebind :: (fn(ctx : &mut VcCtx, stmt : AstExpr) -> AstExpr)({
   lhs_is_deref := match(
     Rc.clone(stmt),
     Rc(.FnCall(_, _, Rc(sa), _, _)) => (ast_expr_is_fn_call_of(&stmt, "=", .Some(usize(2))) && match(sa.get(usize(0)).cloned(), .Some(sl) => ast_expr_is_fn_call_of(&sl, ".", .Some(usize(2))), .None => false)),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   );
   if(!lhs_is_deref, {
     return(stmt);
@@ -9140,7 +9146,7 @@ _index_write_name_shape :: (fn(lhs : &AstExpr) -> Option(String))(
       (ast_expr_is_atom(&f.*) && (a.len() == usize(1))) => Option(String).Some(ast_expr_text(&f.*).*.clone()),
       true => Option(String).None
     ),
-    Rc(.Atom(_, _)) => Option(String).None
+    Rc(.Atom(..)) => Option(String).None
   )
 );
 /// The name an index-write LHS `a(i)` targets, when `a` is bound to an
@@ -9237,7 +9243,7 @@ _arg_place_atom :: (fn(a : &AstExpr) -> Option(AstExpr))(
     (ast_expr_is_fn_call_of(a, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(a, "&mut", .Some(usize(1)))) => match(
       a,
       Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get(usize(0)).cloned(), .Some(place) => if(ast_expr_is_atom(&place), Option(AstExpr).Some(place), Option(AstExpr).None), .None => Option(AstExpr).None),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     ),
     true => Option(AstExpr).None
   )
@@ -9290,7 +9296,7 @@ _is_fresh_list_ctor :: (fn(rhs : &AstExpr) -> bool)(
           .Some(recv) => match(
             recv,
             Rc(.FnCall(_, g, _, _, _)) => (ast_expr_is_atom(&g) && (ast_expr_text(&g).* == "ArrayList")),
-            Rc(.Atom(_, _)) => false
+            Rc(.Atom(..)) => false
           ),
           .None => false
         );
@@ -9301,9 +9307,9 @@ _is_fresh_list_ctor :: (fn(rhs : &AstExpr) -> bool)(
         );
         is_dot && recv_ok && method_ok
       },
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// The SMT datatype name of a modeled list type, else `.None`.
@@ -9324,7 +9330,7 @@ _note_array_binding :: (fn(ctx : &mut VcCtx, name : &String, rhs : &AstExpr) -> 
       _type_sort(&ri.ty()),
       .Some(rsort) => match(
         &rsort,
-        Rc(.ArrS(_, _)) => {
+        Rc(.ArrS(..)) => {
           ctx.array_sorts.insert(name.clone(), Rc.clone(rsort));
           ()
         },
@@ -9414,7 +9420,7 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
       ba := match(
         Rc.clone(stmt),
         Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
-        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+        Rc(.Atom(..)) => ArrayList(AstExpr).new()
       );
       match(
         _binding_name_of(ba.get(usize(0)).cloned().unwrap()),
@@ -9446,7 +9452,7 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
               la := match(
                 ba.get(usize(0)).cloned().unwrap(),
                 Rc(.FnCall(_, _, Rc(a3), _, _)) => a3.clone(),
-                Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+                Rc(.Atom(..)) => ArrayList(AstExpr).new()
               );
               idx := _expr_term(ctx, la.get(usize(0)).cloned().unwrap());
               if(idx.is_none(), {
@@ -9531,7 +9537,7 @@ _refine_pred_term :: (
   fn(ctx : &mut VcCtx, at : &AstExpr, vt : &VcTerm, pred_fid : &String) -> Option(VcTerm)
 )({
   gfd := match(
-    erased_fn_def_of(pred_fid.clone()),
+    erased_fn_def_of(FuncId.new(pred_fid.clone())),
     .Some(d) => d,
     .None => {
       _fail_subset(ctx, String.from("refinement predicate without a resolvable logic function body"), at);
@@ -9620,7 +9626,7 @@ _sorts_copy :: (fn(src : &ArrayList(VcSort)) -> ArrayList(VcSort))({
 /// consistent. Without one, `spin(x) = spin(x) + 1` would be an axiom that
 /// proves anything.
 _transparent_call_term :: (
-  fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), fid : &String) -> Option(VcTerm)
+  fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), fid : &FuncId) -> Option(VcTerm)
 )({
   if(g_transparent_defining.with({ fid : &fid.* }(xs) => xs.contains(fid.clone())) && get_func_decreases_expr(fid.clone()).is_none(), {
     g_transparent_reason = String.from("it calls itself without decreases(...), so its definition need not terminate");
@@ -9683,12 +9689,12 @@ _transparent_call_term :: (
 /// call proves `decreases-step`; a caller assumes the axiom whatever that
 /// task's verdict, the same modular rule as a callee's `ensures`.
 _logic_fn_app_term :: (
-  fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &String) -> Option(VcTerm)
+  fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &FuncId) -> Option(VcTerm)
 )({
   callee_atom := match(
     at,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => Rc.clone(at.*)
+    Rc(.Atom(..)) => Rc.clone(at.*)
   );
   params := ArrayList(String).new();
   (body : AstExpr) = make_err_expr();
@@ -9807,7 +9813,7 @@ _logic_fn_app_term :: (
     _fail_subset(ctx, String.from("recursive logic function result of an unmodeled sort"), at);
     return(Option(VcTerm).None);
   });
-  fname := mangle_vc_name(fid.clone(), String.from("gfn"));
+  fname := mangle_vc_name(fid.text(), String.from("gfn"));
   // Inside the function's own task a self call is where termination is
   // proved: the measure over the actuals is below the current one.
   if((fid.* == ctx.func_id) && ctx.decreases.is_some(), {
@@ -9875,7 +9881,7 @@ _logic_fn_app_term :: (
     path_mark := ctx.path.len();
     saved_dead := ctx.path_dead;
     saved_func := ctx.func_id.clone();
-    ctx.func_id = String.from("__yo_gfn_definition");
+    ctx.func_id = FuncId.new(String.from("__yo_gfn_definition"));
     ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
     body_t := _expr_term(ctx, &body);
     ctx.foreign_body_depth = (ctx.foreign_body_depth - usize(1));
@@ -9917,7 +9923,7 @@ _logic_fn_app_term :: (
   Option(VcTerm).Some(Rc.new(VcTermNode.Ctor(name : fname, args : arg_terms)))
 });
 _logic_fn_inline_term :: (
-  fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &String) -> Option(VcTerm)
+  fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &FuncId) -> Option(VcTerm)
 )({
   // R2: a `logic` function with `decreases` may recurse. It is not inlined: it is
   // an uninterpreted function defined by a triggered axiom.
@@ -9925,7 +9931,7 @@ _logic_fn_inline_term :: (
     return(_logic_fn_app_term(ctx, at, args, fid));
   });
   (si : usize) = usize(0);
-  while(si < g_ghost_inline_stack.with(_c_len_3), {
+  while(si < g_ghost_inline_stack.with(xs => xs.len()), {
     if(g_ghost_inline_stack.with(xs => xs.get(si).cloned()).unwrap() == fid.*, {
       _fail_subset(ctx, String.from("recursive logic function inlining (a logic function without decreases must not reach itself)"), at);
       return(Option(VcTerm).None);
@@ -9935,7 +9941,7 @@ _logic_fn_inline_term :: (
   callee_atom := match(
     at,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => Rc.clone(at.*)
+    Rc(.Atom(..)) => Rc.clone(at.*)
   );
   params := ArrayList(String).new();
   (body : AstExpr) = make_err_expr();
@@ -10055,16 +10061,16 @@ _logic_fn_inline_term :: (
 /// clauses runs, and any other callee asserts each clause that can run
 /// (`requires_is_runtime_checkable`). `fid` is empty for a bound member,
 /// whose clause `req` is read through its trait.
-_callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr, e : &AstExpr, table : &ExprInfoTable) -> Option(String))({
+_callee_requires_without_check :: (fn(fid : &FuncId, ri : usize, req : &AstExpr, e : &AstExpr, table : &ExprInfoTable) -> Option(String))({
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
-  erased := ((fid.len() > usize(0)) && (is_erased_fn(fid.clone()) || is_erased_fn(base.clone())));
-  own := if(fid.len() > usize(0), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
+  erased := (!fid.is_empty() && (is_erased_fn(fid.clone()) || is_erased_fn(base.clone())));
+  own := if(!fid.is_empty(), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
   runs := match(own.get(ri).cloned(), .Some(r) => requires_is_runtime_checkable(&r, table), .None => requires_is_runtime_checkable(req, table));
   if(!erased && runs, {
     return(Option(String).None);
   });
   tok := ast_expr_token(e);
-  Option(String).Some(`requires#${ri.to_string()}@${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`)
+  Option(String).Some(`requires#${ri.to_string()}@${line_of_row(usize(tok.*.row)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`)
 });
 /// DEFAULT_ON_VERIFICATION D17, the unwalked caller: a body the walk could
 /// not enter owes no call-site obligation, so a call in it whose callee's
@@ -10084,7 +10090,7 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
 _calls_without_check_into :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       cv := _call_callee_value(table, e);
       match(
@@ -10092,7 +10098,7 @@ _calls_without_check_into :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mu
         .Some(v) => {
           fid := _func_val_id(&v);
           // A `logic` callee is inlined: it owes no `requires`.
-          if((fid.len() > usize(0)) && (!is_erased_fn(fid.clone()) || is_lemma_fn(fid.clone())), {
+          if(!fid.is_empty() && (!is_erased_fn(fid.clone()) || is_lemma_fn(fid.clone())), {
             reqs := match(callsite_contracts_for(ast_expr_id(e).to_string()), .Some(cs) => cs.reqs.clone(), .None => get_func_requires_exprs(fid.clone()));
             (ri : usize) = usize(0);
             while(ri < reqs.len(), ri = (ri + usize(1)), {
@@ -10114,7 +10120,7 @@ _calls_without_check_into :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mu
             (.Some(_), .Some(cs)) => {
               (bi : usize) = usize(0);
               while(bi < cs.reqs.len(), bi = (bi + usize(1)), {
-                match(_callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table), .Some(nf) => out.push(nf), .None => ());
+                match(_callee_requires_without_check(FuncId.empty(), bi, &cs.reqs(bi), e, table), .Some(nf) => out.push(nf), .None => ());
               });
             },
             _ => ()
@@ -10183,7 +10189,7 @@ _requires_text :: (
             return(sb.to_string());
           });
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
       // An infix operator, parenthesizing an operand that is itself one.
       if(is_infix.* && (n == usize(2)) && ast_expr_is_atom_and_operator(&func_box.*), {
@@ -10271,17 +10277,17 @@ _callee_call_term :: (
   callee_atom := match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
+    Rc(.Atom(..)) => Rc.clone(e.*)
   );
-  (callee_id : Option(String)) = match(
+  (callee_id : Option(FuncId)) = match(
     expr_info_table_get(&ctx.table, ast_expr_id(&callee_atom)),
     .Some(ci) => match(
       ci.value(),
-      .Some(Rc(.FuncVal(fvd, _))) => Option(String).Some(fvd.*.func_id.clone()),
-      .Some(_) => Option(String).None,
-      .None => Option(String).None
+      .Some(Rc(.FuncVal(fvd, _))) => Option(FuncId).Some(fvd.*.func_id.clone()),
+      .Some(_) => Option(FuncId).None,
+      .None => Option(FuncId).None
     ),
-    .None => Option(String).None
+    .None => Option(FuncId).None
   );
   // An INSTANCE method call (`xs.push(v)`) resolves its callee through the
   // receiver at call time and records the specialized FuncVal in the
@@ -10289,15 +10295,15 @@ _callee_call_term :: (
   // (R1 slice 2).
   callee_id = match(
     callee_id,
-    .Some(cid) => Option(String).Some(cid.clone()),
+    .Some(cid) => Option(FuncId).Some(cid.clone()),
     .None => match(
       lookup_method_callee_value(ast_expr_id(e)),
       .Some(mv) => match(
         mv,
-        Rc(.FuncVal(mfvd, _)) => Option(String).Some(mfvd.*.func_id.clone()),
-        _ => Option(String).None
+        Rc(.FuncVal(mfvd, _)) => Option(FuncId).Some(mfvd.*.func_id.clone()),
+        _ => Option(FuncId).None
       ),
-      .None => Option(String).None
+      .None => Option(FuncId).None
     )
   );
   if(callee_id.is_none(), {
@@ -10478,11 +10484,11 @@ _callee_call_term :: (
   // reached through an uncontracted function's body. A `logic` callee
   // (a specialization's base included) is a definition itself, not code.
   callee_is_ghost := (is_erased_fn(fid.clone()) || match(specialized_base_of(fid.clone()), .Some(gb) => is_erased_fn(gb.clone()), .None => false));
-  if((ctx.func_id == "__yo_gfn_definition") && !callee_is_ghost, {
+  if((ctx.func_id.text().* == "__yo_gfn_definition") && !callee_is_ghost, {
     callee_text := match(
       e,
       Rc(.FnCall(_, cf, _, _, _)) => ast_expr_to_string(&cf.*),
-      Rc(.Atom(_, _)) => ast_expr_to_string(e)
+      Rc(.Atom(..)) => ast_expr_to_string(e)
     );
     g_transparent_reason = `it calls '${callee_text}', which has a contract`;
     _fail_subset(ctx, `a definition calls '${callee_text}', which has a contract`, e);
@@ -10768,7 +10774,7 @@ _callee_call_term :: (
             .None => match(typed_sort, .Some(ts) => ts, .None => _havoc_binding_sort(&hpre))
           );
           is_list := _list_sort_elem(&hsort).is_some();
-          by_old := (is_list && (hnm.len() > usize(0)) && _contracts_mention_old_of(&reqs, &enss, hcp.clone()) && match(&hpre, Rc(.Var(_, _)) => true, _ => false));
+          by_old := (is_list && (hnm.len() > usize(0)) && _contracts_mention_old_of(&reqs, &enss, hcp.clone()) && match(&hpre, Rc(.Var(..)) => true, _ => false));
           by_ref := (writes_through && (hnm.len() > usize(0)));
           if(by_old || by_ref, {
             fresh_h := _next_fresh(ctx);
@@ -11039,7 +11045,7 @@ _bound_member_call_term :: (
     ctx.requires_phase = usize(2);
     rt := _expr_term(ctx, &req);
     ctx.requires_phase = saved_phase;
-    req_nf := _callee_requires_without_check(&String.new(), ri, &req, e, &ctx.table);
+    req_nf := _callee_requires_without_check(FuncId.empty(), ri, &req, e, &ctx.table);
     req_hint := if(req_nf.is_none() && !ctx.has_contract, Option(String).Some(_call_requires_hint(&req, &callee_params, &eff_args)), Option(String).None);
     match(rt, .Some(rtt) => _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt, Option(GuardSite).None, false, Option(VcProbe).None, req_nf, req_hint), .None => ());
     ri = (ri + usize(1));
@@ -11156,7 +11162,7 @@ _bound_member_call_term :: (
 /// is emitted before the fact is recorded, so it does not count its own
 /// call among the facts its path rests on.
 _record_callee_fact :: (
-  fn(ctx : &mut VcCtx, e : &AstExpr, fid : &String, path_mark : usize) -> unit
+  fn(ctx : &mut VcCtx, e : &AstExpr, fid : &FuncId, path_mark : usize) -> unit
 )({
   if(ctx.path.len() <= path_mark, {
     return(());
@@ -11176,7 +11182,7 @@ _record_callee_fact :: (
   ctok := ast_expr_token(e);
   _emit(
     ctx,
-    `feasible@${(usize(ctok.*.row) + usize(1)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
+    `feasible@${line_of_row(usize(ctok.*.row)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
     ArrayList(VcTerm).new(),
     Rc.new(VcTermNode.BoolLit(false)),
     Option(GuardSite).None,
@@ -11202,7 +11208,7 @@ _method_effective_args :: (
   callee := match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(args.clone());
     }
   );
@@ -11214,7 +11220,7 @@ _method_effective_args :: (
         return(args.clone());
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(args.clone());
     }
   );
@@ -11298,7 +11304,7 @@ _contracts_mention_old_of :: (fn(reqs : &ArrayList(AstExpr), enss : &ArrayList(A
 _old_mentions :: (fn(e : &AstExpr, label : &String) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
       here := ((ast_expr_text(&f.*).* == "old") && (fargs.len() == usize(1)) && _expr_mentions_atom(fargs.get(usize(0)).cloned().unwrap(), label.clone()));
       (found : bool) = here;
@@ -11316,7 +11322,7 @@ _old_mentions :: (fn(e : &AstExpr, label : &String) -> bool)(
 _expr_mentions_atom :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => (ast_expr_text(e).* == name.*),
+    Rc(.Atom(..)) => (ast_expr_text(e).* == name.*),
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
       (found : bool) = _expr_mentions_atom(&f.*, name.clone());
       (i : usize) = usize(0);
@@ -11469,12 +11475,12 @@ _term_width :: (fn(t : &VcTerm) -> usize)(
   match(
     t,
     Rc(.Var(_, Rc(.BvS(w)))) => w.*,
-    Rc(.Var(_, _)) => usize(1),
+    Rc(.Var(..)) => usize(1),
     Rc(.BvLit(_, w)) => w.*,
     Rc(.BoolLit(_)) => usize(1),
     Rc(.App(op, args)) => _app_width(op.*, &args.*),
-    Rc(.Ctor(_, _)) => usize(1),
-    Rc(.Test(_, _)) => usize(1),
+    Rc(.Ctor(..)) => usize(1),
+    Rc(.Test(..)) => usize(1),
     // A Proj whose builder knew the accessor's sort (an enum payload, a
     // list's or string's `len`) has that width; one that carries none is a
     // datatype or array, one bit here.
@@ -11483,8 +11489,8 @@ _term_width :: (fn(t : &VcTerm) -> usize)(
       .Some(ps) => _sort_width(ps),
       .None => usize(1)
     ),
-    Rc(.Quant(_, _, _, _, _)) => usize(1),
-    Rc(.ArrConst(_, _)) => usize(1)
+    Rc(.Quant(..)) => usize(1),
+    Rc(.ArrConst(..)) => usize(1)
   )
 );
 // ============================================================================
@@ -11495,7 +11501,7 @@ VerifyFnInput :: struct(
   fn_name : String,
   /// The FuncVal's `func_id` (recursion detection; the re-keyed
   /// contract side tables are readable under it).
-  func_id : String,
+  func_id : FuncId,
   body : AstExpr,
   param_names : ArrayList(String),
   param_types : ArrayList(TypeValue),
@@ -11554,7 +11560,7 @@ _enter_function :: (fn(input : &VerifyFnInput) -> VcCtx)({
                 ctx.vars.insert(pn.clone(), Rc.new(VcTermNode.Var(name : pn.clone(), sort : Rc.clone(sort))));
                 match(
                   &sort,
-                  Rc(.ArrS(_, _)) => {
+                  Rc(.ArrS(..)) => {
                     ctx.array_sorts.insert(pn.clone(), Rc.clone(sort));
                     ()
                   },
@@ -11655,37 +11661,9 @@ _assume_own_requires :: (fn(ctx : &mut VcCtx, input : &VerifyFnInput) -> unit)({
   });
   ()
 });
-/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
-/// of an `assumed()` contract. Nothing proves an assumed contract, and an
-/// unsatisfiable one proves every obligation that rests on it
-/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
-/// so one query asks whether some input meets the `requires` and parameter
-/// refinements while some result meets the `ensures`. A parameter the
-/// function may change (a `&mut` one, or one its contract names in
-/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
-/// reads the entry snapshot, as at a call site. The result holds the one
-/// `contract-sat` probe, or the subset error that kept the contract from
-/// being expressed.
-/// D11a (§2.4 item 2 of plans/backlog/DEFAULT_ON_VERIFICATION.md): is a
-/// function with no contract specified by its definition? It is when a
-/// caller's proof can read its body as its meaning, by the same walk a
-/// caller does (`_transparent_call_term`): the body is in the subset with no
-/// loop and no panic, it changes no argument, writes through no `&mut`
-/// argument and calls no callee whose frame is unchecked, and a self call
-/// needs `decreases(...)`.
-probe_spec_transparent :: (fn(input : &VerifyFnInput) -> bool)({
-  ctx := _enter_function(input);
-  ctx.func_id = String.from("__yo_gfn_definition");
-  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
-  fid_owned := input.func_id.clone();
-  g_transparent_defining.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
-  t := _expr_term(&mut ctx, &input.body);
-  _ := g_transparent_defining.with_mut(xs => xs.pop());
-  t.is_some() && ctx.subset_error.is_none() && (ctx.mutated_names.len() == usize(0)) && (ctx.frame_effects == usize(0))
-});
 /// Does function `fid` take a `&mut` parameter (D11a: it owes a spec even with
 /// a `unit` result, since the write is its value)?
-fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
+fn_takes_mut_ref_param :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ param_types : fpts })) => {
@@ -11701,6 +11679,17 @@ fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
     _ => false
   )
 );
+/// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability probe
+/// of an `assumed()` contract. Nothing proves an assumed contract, and an
+/// unsatisfiable one proves every obligation that rests on it
+/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md),
+/// so one query asks whether some input meets the `requires` and parameter
+/// refinements while some result meets the `ensures`. A parameter the
+/// function may change (a `&mut` one, or one its contract names in
+/// `old(...)`) is a fresh post-call value in the `ensures`, and `old(...)`
+/// reads the entry snapshot, as at a call site. The result holds the one
+/// `contract-sat` probe, or the subset error that kept the contract from
+/// being expressed.
 probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx := _enter_function(input);
   _assume_own_requires(&mut ctx, input);
@@ -11924,7 +11913,7 @@ _is_atom_named :: (fn(e : &AstExpr, name : &String) -> bool)(
   match(
     e,
     Rc(.Atom(_, tok)) => (tok.*.*.value.* == name.*),
-    Rc(.FnCall(_, _, _, _, _)) => false
+    Rc(.FnCall(..)) => false
   )
 );
 /// The function's outputs a clause can state something about: the result's
@@ -11941,11 +11930,34 @@ _output_names :: (fn(input : &VerifyFnInput) -> ArrayList(String))({
   });
   out
 });
-/// S2b's shape rule (§2.4 item 4): an `ensures` clause that names neither the
+/// The shape rule (§2.4 item 4): an `ensures` clause that names neither the
 /// result nor a `&mut` parameter states nothing about what the function does,
-/// so it is `trivial` with no solver.
+/// so it does not count as a spec. A name inside `old(...)` is an input.
 ensures_clause_names_an_output :: (fn(input : &VerifyFnInput, clause : &AstExpr) -> bool)(
-  _names_any_atom(clause, &_output_names(input))
+  _names_any_after(clause, &_output_names(input))
+);
+/// `_names_any_atom` outside `old(...)`: does `e` read one of `names` as it is
+/// after the call?
+_names_any_after :: (fn(e : &AstExpr, names : &ArrayList(String), ensures(!r || _names_any_atom(e, names))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(..)) => _names_any_atom(e, names),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).None), {
+        return(false);
+      });
+      if(recur(&head.*, names), {
+        return(true);
+      });
+      for(
+        args,
+        a => if(_names_any_after(a, names), {
+          return(true);
+        })
+      );
+      false
+    }
+  )
 );
 /// The expression a body yields: the last statement of a block, else the body.
 _body_tail :: (fn(body : &AstExpr) -> AstExpr)(
@@ -11956,7 +11968,7 @@ _body_tail :: (fn(body : &AstExpr) -> AstExpr)(
       _body_tail(&stmts(stmts.len() - usize(1))),
       Rc.clone(body.*)
     ),
-    Rc(.Atom(_, _)) => Rc.clone(body.*)
+    Rc(.Atom(..)) => Rc.clone(body.*)
   )
 );
 /// S2b's `restated` count (§2.4 item 5): the clause is `r == e` (or
@@ -11974,7 +11986,7 @@ ensures_clause_restates_body :: (fn(input : &VerifyFnInput, clause : &AstExpr) -
         rhs_is_r := _is_atom_named(&args(usize(1)), lbl);
         (lhs_is_r && (ast_expr_to_string(&args(usize(1))) == tail)) || (rhs_is_r && (ast_expr_to_string(&args(usize(0))) == tail))
       }, false),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     ),
     .None => false
   )
@@ -12162,7 +12174,7 @@ _call_callee_value :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(EvalVa
   callee := match(
     e,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
+    Rc(.Atom(..)) => Rc.clone(e.*)
   );
   match(
     expr_info_table_get(table, ast_expr_id(&callee)),
@@ -12186,12 +12198,12 @@ _call_callee_value :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(EvalVa
 /// its FuncVal carries may be the contract wrapper around it), the
 /// generator whose `yield`s owe its `yields` clauses. False for any other
 /// callee, a hand-written iterator's included.
-_callee_body_is_gen :: (fn(fid : &String) -> bool)(
+_callee_body_is_gen :: (fn(fid : &FuncId) -> bool)(
   has_func_gen_body(fid) || match(specialized_base_of(fid), .Some(b) => has_func_gen_body(&b), .None => false)
 );
 /// The first of the callee `fid`'s parameters `params` that is a `&mut`
 /// reference, `.None` when it has none.
-_first_mut_ref_param :: (fn(fid : &String, params : &ArrayList(String)) -> Option(String))({
+_first_mut_ref_param :: (fn(fid : &FuncId, params : &ArrayList(String)) -> Option(String))({
   (i : usize) = usize(0);
   while(i < params.len(), {
     if(_callee_param_is_mut_ref(fid, i), {
@@ -12248,15 +12260,15 @@ _any_holds_impl :: (fn(ts : &SharedList(TypeValue), depth : usize) -> bool)({
   });
   false
 });
-_func_val_id :: (fn(v : &EvalValue) -> String)(
+_func_val_id :: (fn(v : &EvalValue) -> FuncId)(
   match(
     v,
     Rc(.FuncVal(fvd, _)) => fvd.*.*.func_id.clone(),
-    _ => String.new()
+    _ => FuncId.empty()
   )
 );
 /// Is parameter `i` of `fid` declared `&mut T` (the callee may write it)?
-_callee_param_is_mut_ref :: (fn(fid : &String, i : usize) -> bool)(
+_callee_param_is_mut_ref :: (fn(fid : &FuncId, i : usize) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ param_types : fpts })) => match(fpts.get(i), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false),
@@ -12273,7 +12285,6 @@ export(
   VerifyFnInput,
   verify_function_body,
   probe_assumed_contract,
-  probe_spec_transparent,
   fn_takes_mut_ref_param,
   VcTrivialProbes,
   probe_ensures_trivial,
@@ -12281,5 +12292,6 @@ export(
   ensures_clause_restates_body,
   register_recursion_cliques,
   unwalked_call_without_check,
-  _calls_without_check_into
+  _calls_without_check_into,
+  _names_any_atom
 );

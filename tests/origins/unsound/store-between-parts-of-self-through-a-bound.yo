@@ -1,0 +1,38 @@
+// expect: E0911
+// As store-between-parts-of-self-by-a-trait-call, through a type parameter that the trait bounds.
+// `run` moves the reference to `x` into the bag, which outlives `x`: a use after free.
+{ println } :: import("std/fmt");
+{ replace } :: import("std/mem");
+{ ArrayList } :: import("std/collections/array-list");
+H :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+Bag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(held : ArrayList(T)));
+impl(generic(T : Type), Bag(T), Sink(T)(take : (fn(self : &mut Self, v : T) -> unit)(self.held.push(v))));
+Pump :: (fn(comptime(S) : Type, comptime(R) : Type) -> comptime(Type))(struct(s : S, r : Option(R)));
+Run :: trait(run : (fn(self : &mut Self) -> unit));
+impl(
+  generic(S : Type, R : Type),
+  where(S <: Sink(R)),
+  Pump(S, R),
+  Run(
+    run : (fn(self : &mut Self) -> unit)({
+      (mut(none) : Option(R)) = .None;
+      match(replace(&mut self.r, none), .Some(v) => self.s.take(v), .None => ());
+    })
+  )
+);
+drive :: (fn(generic(P : Type), p : &mut P, where(P <: Run)) -> unit)(p.run());
+main :: (fn() -> unit)({
+  y := i32(1);
+  mut(first) := ArrayList(H(y)).new();
+  first.push(H(y)(r : &y));
+  mut(b) := Bag(H(y))(held : first);
+  {
+    x := i32(7);
+    mut(p) := Pump(Bag(H(y)), H(x))(s : b, r : .Some(H(x)(r : &x)));
+    drive(&mut p);
+    b = replace(&mut p.s, Bag(H(y))(held : ArrayList(H(y)).new()));
+  };
+  println(&b.held(b.held.len() - usize(1)).r.*);
+});
+export(main);

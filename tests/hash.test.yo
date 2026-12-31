@@ -3,8 +3,7 @@
 // SipHash-1-3 values are pinned against an independent C implementation of
 // the algorithm (scratch reference written for this test, key = bytes 0..15,
 // message = bytes 0..n-1), the same shape as the vectors in the SipHash paper.
-pragma(Pragma.AllowUnsafe);
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { DEFAULT_KEY_0, SipHasher13, Fnv1aHasher, DefaultHasher, hash_one, hash_one_with_keys } :: import("std/hash");
 { HashMap } :: import("std/collections/hash-map");
@@ -85,9 +84,9 @@ test("streaming: the result depends only on the concatenation", {
     whole.ptr(),
     .Some(p) => {
       b.write(p, usize(3));
-      b.write(p.add(usize(3)), usize(5));
-      b.write(p.add(usize(8)), usize(1));
-      b.write(p.add(usize(9)), usize(4));
+      b.write(unsafe(p.add(usize(3))), usize(5));
+      b.write(unsafe(p.add(usize(8))), usize(1));
+      b.write(unsafe(p.add(usize(9))), usize(4));
     },
     .None => ()
   );
@@ -96,6 +95,22 @@ test("streaming: the result depends only on the concatenation", {
   assert(b.finish() == b.finish(), "finish twice");
   b.write_u8(u8(1));
   assert(a.finish() != b.finish(), "more input changes the hash");
+});
+test("streaming: a split at any byte, on both sides of whole words", {
+  whole := _msg(usize(40));
+  p := match(whole.ptr(), .Some(at) => at, .None => panic("no message"));
+  mut(a) := SipHasher13.new_with_keys(K0, K1);
+  (mut(k) : usize) = usize(0);
+  while(k < usize(40), k = (k + usize(1)), {
+    a.write_u8(whole(k));
+  });
+  (mut(cut) : usize) = usize(0);
+  while(cut <= usize(40), cut = (cut + usize(1)), {
+    mut(b) := SipHasher13.new_with_keys(K0, K1);
+    b.write(p, cut);
+    b.write(unsafe(p.add(cut)), usize(40) - cut);
+    assert(b.finish() == a.finish(), `cut at ${cut}`);
+  });
 });
 test("write_u64 fast path equals the eight little-endian bytes", {
   mut(a) := SipHasher13.new();
@@ -113,7 +128,7 @@ test("write_u64 fast path equals the eight little-endian bytes", {
       c.write(p, usize(3));
       // bytes 3..10 as a little-endian u64: 3,4,...,10
       c.write_u64(u64(723118041428460547));
-      c.write(p.add(usize(11)), usize(5));
+      c.write(unsafe(p.add(usize(11))), usize(5));
     },
     .None => ()
   );

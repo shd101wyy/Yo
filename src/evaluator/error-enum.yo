@@ -1,0 +1,190 @@
+//! evaluator/error-enum — the declared error enum that a diagnostic prints
+//! when one body meets failures of two types
+//! (plans/backlog/COMPOSABLE_EFFECTS.md §3.2, CE-2′): a variant for each
+//! source, and the one `impl` that lists the conversions. E0935 prints it for
+//! a `try` into a leaf enum, E0642 for `A | B` on two types.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Environment, get_variables_from_env } :: import("../env.yo");
+{ TypeValue } :: import("../types/definitions.yo");
+{ Token } :: import("../token.yo");
+{ is_std_module_key } :: import("../utils.yo");
+{ are_types_compatible_exact } :: import("../types/compatibility.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_to_string, ast_expr_token } :: import("../expr.yo");
+{ expr_info_table_get } :: import("../expr-info.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../error.yo");
+{ E_UNION_OF_TYPES } :: import("../diagnostics.yo");
+{ EvalContext } :: import("./context.yo");
+{ evaluate_expression_raw } :: import("./exprs/expr.yo");
+{ declaring_module, force_pending_trait_impls_for_type_name, resolve_pending_definition, type_head_name_for_impl_forcing, type_head_of } :: import("./context.yo");
+{ load_module_from_cache, module_cache_has } :: import("./module-loader.yo");
+{ registered_traits_of } :: import("./trait-checking.yo");
+/// One source of the enum: its type, and that type as the code spells it.
+ErrorSource :: struct(spelled : String, ty : TypeValue);
+/// `ty` is a declared type that a program can fail with: an enum or a struct.
+/// A number is a code (`From(i32)` of an errno), and no failure.
+_is_nominal :: (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.EnumT(..) | .Struct(..)) => true, _ => false));
+/// `member` is a function of an enum or a struct, as `from` is in `From(X)`.
+_takes_a_nominal :: (fn(member : &TypeValue) -> bool)(match(member, Rc(.Func({ param_types : ps })) => ps.*.*.items.iter().any(p => _is_nominal(p)), _ => false));
+/// `t` is the trait `From(X)` for an enum or a struct `X`.
+_is_from_a_failure :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.TraitT({ body })) => ((type_head_name_for_impl_forcing(t) == "From") && body.field_types().iter().any(f => _takes_a_nominal(f))),
+    _ => false
+  )
+);
+/// A `From` of an enum or a struct is written for `ty`.
+_converts_a_failure :: (fn(ty : &TypeValue) -> bool)(registered_traits_of(ty).iter().any(t => _is_from_a_failure(t)));
+/// std's `Error` is implemented for `ty`, above or below in its module.
+_implements_error :: (fn(ty : &TypeValue) -> bool)({
+  _ := force_pending_trait_impls_for_type_name(&type_head_of(ty), &String.from("Error"));
+  registered_traits_of(ty).iter().any(t => (type_head_name_for_impl_forcing(t) == "Error"))
+});
+/// Whether `dst` is a **leaf** error enum: an enum that takes in no other
+/// failure. It takes one in when a `From` of an enum or a struct is written
+/// for it, or when the one field of some variant is a type that implements
+/// `Error`. A leaf says what went wrong in one place, so a second failure
+/// belongs in a new enum over both, and not in a new variant of the leaf.
+is_leaf_error_enum :: (fn(dst : &TypeValue) -> bool)(
+  match(
+    dst,
+    Rc(.EnumT({ variant_fields : vfs })) => !(_converts_a_failure(dst) || vfs.*.*.items.iter().any(fields => ((fields.len() == usize(1)) && fields.*.*.items.iter().any(f => _implements_error(f))))),
+    _ => false
+  )
+);
+/// `spelled` up to its arguments: `SendError` of `SendError(i32)`.
+_head :: (fn(spelled : &String) -> String)(match(spelled.find("("), .Some(at) => spelled.substring(usize(0), at), .None => spelled.clone()));
+/// The variant for the source `spelled`: its name without the module, the
+/// underscore of a private type and the ending `Error`, and not one of
+/// `taken`. `ParseError` gives `Parse`.
+_variant_name :: (fn(spelled : &String, taken : &ArrayList(String), ensures(!r.is_empty() && !taken.contains(&r))) -> (r : String))({
+  head := _head(spelled);
+  last := match(head.rfind("."), .Some(at) => head.substring(at + usize(1), head.len()), .None => head);
+  bare := String.from(last.as_str().trim_start_matches("_"));
+  short := match(bare.as_str().strip_suffix("Error"), .Some(s) => if(s.is_empty(), bare.clone(), String.from(s)), .None => bare.clone());
+  first := if(short.is_empty(), String.from("Other"), `${short.substring(usize(0), usize(1)).to_uppercase()}${short.substring(usize(1), short.len())}`);
+  mut(name) := first.clone();
+  mut(n) := usize(2);
+  while(taken.contains(&name), n = (n + usize(1)), {
+    name = `${first}${n}`;
+  });
+  name
+});
+/// `name` means something at `at` already.
+_is_bound :: (fn(name : &String, at : &Token, env : &Environment) -> bool)(
+  !get_variables_from_env(env, name).is_empty() || match(resolve_pending_definition(name, &at.*.*.module_path.*), .NotPending => false, _ => true)
+);
+/// The module of std that offers `name`, declared in the module `key`: the
+/// `index.yo` beside it when that is loaded and exports the name, as
+/// `std/string` does for `std/string/string.yo`.
+_public_module :: (fn(key : &String, name : &String, ensures(!r.is_empty() || key.is_empty())) -> (r : String))({
+  barrel := match(key.rfind("/"), .Some(at) => `${key.substring(usize(0), at)}/index.yo`, .None => return(key.clone()));
+  if(!module_cache_has(&barrel), {
+    return(key.clone());
+  });
+  loaded := load_module_from_cache(&barrel);
+  match(
+    &loaded.module_type,
+    Rc(.Struct({ field_labels : names })) => if(names.*.*.items.contains(name), barrel, key.clone()),
+    _ => key.clone()
+  )
+});
+/// The line that brings the name of `source` into scope, when it is not bound
+/// at `at`: an import for a type of std, and else a comment that asks for one.
+_import_line :: (fn(source : &ErrorSource, at : &Token, env : &Environment, ensures(match(&r, .Some(line) => line.contains(_head(&source.spelled).as_str()), .None => true))) -> (r : Option(String)))({
+  name := _head(&source.spelled);
+  match(
+    declaring_module(&source.ty),
+    .Some(m) => cond(
+      _is_bound(&name, at, env) => .None,
+      is_std_module_key(&m) => {
+        key := _public_module(&m, &name);
+        path := key.as_str().strip_prefix("std:/").unwrap_or(key.as_str());
+        file := path.strip_suffix(".yo").unwrap_or(path);
+        .Some(`{ ${name} } :: import("std/${file.strip_suffix("/index").unwrap_or(file)}");`)
+      },
+      true => .Some(`// import \`${name}\` from the module that declares it`)
+    ),
+    .None => .None
+  )
+});
+/// A name for the enum that is free at `at`: `AppError`, or `AppError2`, ….
+_enum_name :: (fn(at : &Token, env : &Environment, ensures(!r.is_empty())) -> (r : String))({
+  mut(name) := String.from("AppError");
+  mut(n) := usize(2);
+  while(_is_bound(&name, at, env), n = (n + usize(1)), {
+    name = `AppError${n}`;
+  });
+  name
+});
+/// The definitions to paste at `at`, one on each line and indented by two:
+/// the imports that are missing, the enum, and its `impl`. Each variant is
+/// named after its source.
+error_enum_code :: (fn(sources : &ArrayList(ErrorSource), at : &Token, env : &Environment, requires(!sources.is_empty()), ensures(!r.is_empty())) -> (r : String))({
+  mut(lines) := ArrayList(String).new();
+  mut(variants) := ArrayList(String).new();
+  mut(fields) := ArrayList(String).new();
+  mut(conversions) := ArrayList(String).new();
+  for(sources, source => {
+    variant := _variant_name(&source.spelled, &variants);
+    match(_import_line(source, at, env), .Some(line) => lines.push(line), .None => ());
+    fields.push(`${variant}(e : ${source.spelled})`);
+    conversions.push(`From(${source.spelled})(from : (e -> .${variant}(e)))`);
+    variants.push(variant);
+  });
+  name := _enum_name(at, env);
+  lines.push(`${name} :: enum(${fields.join(", ")});`);
+  lines.push(`impl(${name}, ${conversions.join(", ")});`);
+  `  ${lines.join("\n  ")}`
+});
+/// The operands of a chain of `|`, from left to right.
+_alternatives :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), ensures(out.len() > old(out.len()))) -> unit)(
+  match(
+    e,
+    Rc(.FnCall({ func, args : Rc(args), is_infix })) => if(is_infix.* && ast_expr_is_atom_of(func, "|"), {
+      for(args, a => recur(a, out));
+    }, out.push(Rc.clone(e))),
+    _ => out.push(Rc.clone(e))
+  )
+);
+/// `e` is a chain of `|`.
+is_alternatives :: (fn(e : &AstExpr) -> bool)(match(e, Rc(.FnCall({ func, is_infix })) => (is_infix.* && ast_expr_is_atom_of(func, "|")), _ => false));
+/// The type that `e` names, when it names one.
+_named_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Option(TypeValue))(
+  match(
+    evaluate_expression_raw(e, env, ctx),
+    .Ok(done) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&done)),
+      .Some(info) => match(info.value(), .Some(Rc(.TypeVal(t))) => .Some(Rc.clone(t)), _ => .None),
+      .None => .None
+    ),
+    .Err(_) => .None
+  )
+);
+/// E0642 when every operand of the chain `expr` of `|` is a type, and two of
+/// them differ. An operator that failed asks this, so an operand may be
+/// evaluated a second time here.
+union_of_types_error :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_none() || is_alternatives(expr))) -> (r : Option(YoError)))({
+  if(!is_alternatives(expr), {
+    return(.None);
+  });
+  mut(parts) := ArrayList(AstExpr).new();
+  _alternatives(expr, &mut parts);
+  mut(sources) := ArrayList(ErrorSource).new();
+  for(&parts, part => {
+    ty := match(_named_type(part, env, ctx), .Some(t) => t, .None => return(.None));
+    if(!sources.iter().any({ ty : &ty }(s) => are_types_compatible_exact(&s.ty, ty)), {
+      sources.push(ErrorSource(spelled : ast_expr_to_string(part), ty : ty));
+    });
+  });
+  if(sources.len() < usize(2), {
+    return(.None);
+  });
+  at := ast_expr_token(expr);
+  chain := parts.iter().map(part => ast_expr_to_string(part)).collect(ArrayList(String)).join(" | ");
+  message := `\`${chain}\` joins types with \`|\`, and Yo has no union of types. A value of one of several types is an enum with a variant for each.`;
+  help := `declare the enum, and write its name here. \`try\` converts a failure through the \`impl\`:\n${error_enum_code(&sources, &at, env)}`;
+  .Some(with_code(format_error_message_with_help(&at, &message, &Option(String).Some(help)), E_UNION_OF_TYPES))
+});
+export(ErrorSource, is_leaf_error_enum, error_enum_code, is_alternatives, union_of_types_error);

@@ -1,15 +1,15 @@
 //! Type guard predicates.
 //!
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
-{ ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, no_types } :: import("./definitions.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, t_str } :: import("./creators.yo");
-{ t_refine_inner, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
+{ resolve_enum_shell, resolve_struct_shell, t_str } :: import("./creators.yo");
+{ bump_type_key_epoch, note_type_fact_missing, type_fact_added } :: import("./string.yo");
+{ t_refine_inner, t_unrefined, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../expr.yo");
 { RefCell } :: import("std/sync/refcell");
+{ canonical_module_path } :: import("../utils.yo");
 // ---------------------------------------------------------------------------
 // Type-declaration MODULE registry — which module declared a struct / enum /
 // union, keyed by the type id its declaration minted. `TypeValue` carries no
@@ -26,13 +26,34 @@ register_type_decl_module :: (fn(type_id_ : &String, module_path : &String) -> u
     type_id_owned := type_id_.clone();
     module_path_owned := module_path.clone();
     g_type_decl_modules.with_mut({ type_id_owned, module_path_owned }(m) => m.insert(type_id_owned.clone(), module_path_owned));
+    type_fact_added(.Module, type_id_);
   });
   ()
 });
 /// The module that declared the type with id `type_id`, if recorded (a clone —
 /// never the registry's own String).
 type_decl_module :: (fn(type_id_ : &String) -> Option(String))(
-  match(g_type_decl_modules.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()), .Some(m) => Option(String).Some(m.clone()), .None => Option(String).None)
+  match(
+    g_type_decl_modules.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
+    .Some(m) => Option(String).Some(m),
+    .None => {
+      _ := note_type_fact_missing(.Module, type_id_);
+      Option(String).None
+    }
+  )
+);
+/// An extern type (`extern("Yo", X : Type)`, or one of a `c_include`) is the C
+/// type it names, so any number of modules can declare it. Each is recorded
+/// under a key of its own.
+_extern_decl_key :: (fn(ty : &TypeValue, module_path : &String, ensures(r.is_some() == match(ty, Rc(.ExternOpaqueT(..)) => true, _ => false))) -> (r : Option(String)))(
+  match(ty, Rc(.ExternOpaqueT({ name, c_name })) => .Some(`extern ${if(c_name.is_empty(), name.clone(), c_name.clone())} ${canonical_module_path(module_path)}`), _ => .None)
+);
+register_extern_type_decl :: (fn(ty : &TypeValue, module_path : &String) -> unit)(
+  match(_extern_decl_key(ty, module_path), .Some(key) => register_type_decl_module(&key, module_path), .None => ())
+);
+/// Does the module `module_path` declare the extern type `ty`?
+declares_extern_type :: (fn(ty : &TypeValue, module_path : &String, ensures(!r || match(ty, Rc(.ExternOpaqueT(..)) => true, _ => false))) -> (r : bool))(
+  match(_extern_decl_key(ty, module_path), .Some(key) => type_decl_module(&key).is_some(), .None => false)
 );
 // ---------------------------------------------------------------------------
 // enum id → DECLARATION identity (`stable_decl_key` of the `enum(...)` node),
@@ -54,6 +75,7 @@ register_enum_decl_identity :: (fn(enum_id : &String, decl : &String) -> unit)({
     enum_id_owned := enum_id.clone();
     decl_owned := decl.clone();
     g_enum_decl_identities.with_mut({ enum_id_owned, decl_owned }(m) => m.insert(enum_id_owned.clone(), decl_owned));
+    type_fact_added(.Declaration, enum_id);
   });
   ()
 });
@@ -74,9 +96,41 @@ register_prelude_enum_decl :: (fn(decl : &String) -> unit)({
 is_prelude_enum_decl :: (fn(decl : &String) -> bool)(
   match(g_prelude_enum_decls.with({ decl : &decl.* }(m) => m.get(decl).copied()), .Some(_) => true, .None => false)
 );
+/// The recursive enums: the declarations one of whose payloads names the enum
+/// itself (held the self-shell), and the ids those instances have. Every enum
+/// registers a final; only these can occur inside themselves, so only they
+/// need the `type_key` cycle guard. The declaration counts, not only the id:
+/// an instance whose payload names another finished instance (`L(p)` in the
+/// body of `L(a)`, which differs in an origin only) held no shell of its own.
+(g_recursive_enums : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+mark_enum_recursive :: (fn(enum_id : &String) -> unit)({
+  rk := enum_id.clone();
+  (is_new : bool) = g_recursive_enums.with_mut({ rk }(m) => m.insert(rk));
+  match(
+    enum_decl_identity(enum_id),
+    .Some(decl) => {
+      new_decl := g_recursive_enums.with_mut({ decl }(m) => m.insert(decl));
+      is_new = (is_new || new_decl);
+    },
+    .None => ()
+  );
+  // `type_key` reads it for the id and for every instance of the declaration.
+  if(is_new, bump_type_key_epoch(), ());
+});
+enum_is_recursive :: (fn(eid : &String) -> bool)(
+  g_recursive_enums.with({ eid : &eid.* }(m) => m.contains(eid))
+  || g_enum_decl_identities.with({ eid : &eid.* }(ds) => match(ds.get(eid), .Some(decl) => g_recursive_enums.with({ decl : &decl.* }(m) => m.contains(decl)), .None => false))
+);
 /// The declaration identity recorded for enum id `enum_id` (a clone).
 enum_decl_identity :: (fn(enum_id : &String) -> Option(String))(
-  g_enum_decl_identities.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned())
+  match(
+    g_enum_decl_identities.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Declaration, enum_id);
+      Option(String).None
+    }
+  )
 );
 /// Whether two enum ids are renditions of two DIFFERENT recorded declarations.
 /// An id without a recorded declaration answers `false` (no evidence).
@@ -84,8 +138,8 @@ enum_decls_differ :: (fn(a_id : &String, e_id : &String) -> bool)(
   cond(
     (a_id.* == e_id.*) => false,
     true => match(
-      g_enum_decl_identities.with({ a_id : &a_id.* }(m) => m.get(a_id).cloned()),
-      .Some(ad) => match(g_enum_decl_identities.with({ e_id : &e_id.* }(m) => m.get(e_id).cloned()), .Some(ed) => (ad != ed), .None => false),
+      enum_decl_identity(a_id),
+      .Some(ad) => match(enum_decl_identity(e_id), .Some(ed) => (ad != ed), .None => false),
       .None => false
     )
   )
@@ -221,12 +275,14 @@ get_adopted_extern_c_type :: (fn(t : &TypeValue) -> Option(AdoptedExternCType))(
 // `match` on the TypeValue variant, used pervasively by callers that want a
 // boolean test rather than a tag enum comparison.
 // ---------------------------------------------------------------------------
-is_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Int(_, _)) => true, _ => false)
-);
-is_float_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Float(_)) => true, _ => false)
-);
+is_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Int(..)) => true, _ => false)
+});
+is_float_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Float(_)) => true, _ => false)
+});
 is_signed_int_type :: (fn(t : &TypeValue) -> bool)(
   match(
     t_refine_inner(t),
@@ -249,58 +305,69 @@ is_numeric_type :: (fn(t : &TypeValue) -> bool)(
     )
   )
 );
-is_pointer_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Pointer(_)) => true, _ => false)
-);
-is_array_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Array(_, _, _)) => true, _ => false)
-);
-is_function_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Func({ result : _ })) => true, _ => false)
-);
-is_some_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.SomeT(name : _)) => true, _ => false)
-);
-is_trait_type :: (fn(t : &TypeValue) -> bool)(
+is_pointer_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Pointer(_)) => true, _ => false)
+});
+is_array_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Array(..)) => true, _ => false)
+});
+is_function_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Func({ result : _ })) => true, _ => false)
+});
+is_some_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.SomeT(name : _)) => true, _ => false)
+});
+is_trait_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
   match(
-    t_refine_inner(t),
+    u,
     Rc(.TraitT(name : _)) => true,
     Rc(.FnTraitT(base_name : _)) => true,
     Rc(.FutureTraitT(base_name : _)) => true,
     _ => false
   )
-);
+});
 /// True for source-namespace structs (anonymous modules / imports).
 /// There is no separate module type; the legacy name is kept for the
 /// existing call sites.
-is_module_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Struct({ is_source_namespace : sns })) => sns, _ => false)
-);
+is_module_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Struct({ is_source_namespace : sns })) => sns.*, _ => false)
+});
 /// True for structs EXCLUDING source-namespace
 /// structs.
-is_struct_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Struct({ is_source_namespace : sns })) => !sns, _ => false)
-);
-is_enum_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => true, _ => false)
-);
-is_unit_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Unit) => true, _ => false)
-);
-is_bool_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.BoolT) => true, _ => false)
-);
+is_struct_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Struct({ is_source_namespace : sns })) => !sns.*, _ => false)
+});
+is_enum_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.EnumT(..)) => true, _ => false)
+});
+is_unit_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Unit) => true, _ => false)
+});
+is_bool_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.BoolT) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Basic primitive guards
 // ---------------------------------------------------------------------------
-is_primitive_type :: (fn(t : &TypeValue) -> bool)(
+is_primitive_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
   match(
-    t_refine_inner(t),
+    u,
     Rc(.Unit) => true,
     Rc(.BoolT) => true,
     Rc(.Usize) => true,
     Rc(.Isize) => true,
-    Rc(.Int(_, _)) => true,
+    Rc(.Int(..)) => true,
     Rc(.Float(_)) => true,
     Rc(.CChar) => true,
     Rc(.CShort) => true,
@@ -314,25 +381,31 @@ is_primitive_type :: (fn(t : &TypeValue) -> bool)(
     Rc(.CLongDouble) => true,
     _ => false
   )
-);
-is_comptime_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeInt) => true, _ => false)
-);
-is_comptime_float_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeFloat) => true, _ => false)
-);
-is_comptime_string_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeString) => true, _ => false)
-);
-is_comptime_list_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeListT(_)) => true, _ => false)
-);
-is_usize_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Usize) => true, _ => false)
-);
-is_isize_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Isize) => true, _ => false)
-);
+});
+is_comptime_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeInt) => true, _ => false)
+});
+is_comptime_float_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeFloat) => true, _ => false)
+});
+is_comptime_string_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeString) => true, _ => false)
+});
+is_comptime_list_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeListT(_)) => true, _ => false)
+});
+is_usize_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Usize) => true, _ => false)
+});
+is_isize_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Isize) => true, _ => false)
+});
 is_u8_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.Int(bits, signed)) => ((bits == u8(8)) && !signed), _ => false)
 );
@@ -366,12 +439,14 @@ is_f64_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // Compound type guards
 // ---------------------------------------------------------------------------
-is_tuple_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Tuple(_, _)) => true, _ => false)
-);
-is_union_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Union(_, _, _)) => true, _ => false)
-);
+is_tuple_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Tuple(..)) => true, _ => false)
+});
+is_union_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Union(..)) => true, _ => false)
+});
 /// Reference-semantics struct: `ref(struct(...))`.
 is_reference_struct_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.Struct({ is_reference_semantics : is_ref })) => is_ref, _ => false)
@@ -686,10 +761,32 @@ is_unsafe_cell_type :: (
     )
   ) -> (r : bool)
 )(unsafe_cell_payload_type(t).is_some());
+/// The payload type of the prelude's `MaybeUninit(T)`, or `.None` for any
+/// other type, identified as `UnsafeCell(T)` is (`unsafe_cell_payload_type`).
+/// Its slot may hold no value, so it has no drop glue whatever `T` has
+/// (`_type_needs_drop_inner`): `assume_init` is what gives the value an owner.
+maybe_uninit_payload_type :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t_refine_inner(t), Rc(.Struct({ is_newtype : is_nt })) => (is_nt || payload.is_none()), _ => payload.is_none()))
+  ) -> (payload : Option(TypeValue))
+)(
+  match(
+    t_refine_inner(t),
+    Rc(.Struct({ name, field_labels, field_types, is_reference_semantics : is_ref, is_newtype : is_nt })) => cond(
+      (is_ref || !is_nt) => .None,
+      (field_labels.len() != usize(1)) => .None,
+      !name.starts_with("MaybeUninit(") => .None,
+      !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => .None,
+      true => field_types.get(usize(0))
+    ),
+    _ => .None
+  )
+);
 /// A pointer to `p` is fat: `p` is a `Dyn(...)` or a slice `[T]` (decision
 /// 49). A tail struct is fat too; no handle stores one yet.
 _is_fat_pointee :: (fn(p : &TypeValue) -> bool)(
-  match(t_refine_inner(p), Rc(.DynT(_, _, _, _)) => true, Rc(.SliceT(_)) => true, _ => false)
+  match(t_refine_inner(p), Rc(.DynT(..)) => true, Rc(.SliceT(_)) => true, _ => false)
 );
 /// True if `t` is one of the prelude's non-owning handles, `Weak(V)` or its
 /// atomic twin `ArcWeak(V)` (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3): a
@@ -726,7 +823,7 @@ is_cell_primitive_type :: (fn(t : &TypeValue) -> bool)(
 /// `{ data, vtable }` over the counted block `dyn(Rc.new(v))` built, so its
 /// count, retain and release go through the vtable.
 is_dyn_cell_type :: (fn(t : &TypeValue) -> bool)(
-  is_cell_primitive_type(t) && match(t_refine_inner(t), Rc(.Struct({ field_types : dc_fts })) => match(dc_fts.get(usize(0)), .Some(dp) => match(t_refine_inner(&dp), Rc(.DynT(_, _, _, _)) => true, _ => false), .None => false), _ => false)
+  is_cell_primitive_type(t) && match(t_refine_inner(t), Rc(.Struct({ field_types : dc_fts })) => match(dc_fts.get(usize(0)), .Some(dp) => match(t_refine_inner(&dp), Rc(.DynT(..)) => true, _ => false), .None => false), _ => false)
 );
 /// A cell handle: what V5 makes `Rc` and `Arc` (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.5), a newtype whose one field `_cell` is a cell primitive
@@ -735,8 +832,8 @@ is_dyn_cell_type :: (fn(t : &TypeValue) -> bool)(
 /// caller's to resolve), `is_atomic` whether the cell is the atomic one.
 CellHandleView :: struct(cell : TypeValue, payload : TypeValue, is_atomic : bool);
 /// The cell-handle view of `t` (`CellHandleView`), `.None` for any other
-/// type. The recognition is by shape, not by name (V5 decision D1): only a
-/// `pragma(Pragma.AllowUnsafe)` file can spell a cell primitive, so any
+/// type. The recognition is by shape, not by name (V5 decision D1): only
+/// `unsafe(...)` can spell a cell primitive, so any
 /// newtype over one is a shared, counted handle, and treating it as `Rc`
 /// (`Arc` for the atomic cell) is sound. Its C value is the cell pointer: a
 /// newtype lowers to its field.
@@ -829,9 +926,10 @@ is_function_type_and_returns_comptime_value :: (fn(t : &TypeValue) -> bool)(
 // Type universe guards
 // ---------------------------------------------------------------------------
 /// The `Type`, `Type(1)`, … universe.
-is_type_hierarchy_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeUni(_)) => true, _ => false)
-);
+is_type_hierarchy_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeUni(_)) => true, _ => false)
+});
 is_type_0 :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.TypeUni(level)) => (level == usize(0)), _ => false)
 );
@@ -844,18 +942,21 @@ is_type_kind :: (fn(t : &TypeValue) -> bool)(
 /// A parameter of this type takes a type as its argument: the `Type`,
 /// `Type(1)`, … universe or the `?Sized` kind (decision 49). `&T` written as
 /// its argument is a reference TYPE, never a lend.
-is_type_parameter_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeUni(_)) => true, Rc(.MaybeSizedKind) => true, _ => false)
-);
+is_type_parameter_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeUni(_)) => true, Rc(.MaybeSizedKind) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Pointer / reference / dyn guards
 // ---------------------------------------------------------------------------
-is_dyn_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.DynT(required_trait_types : _)) => true, _ => false)
-);
-is_type_application_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeAppT(constructor : _)) => true, _ => false)
-);
+is_dyn_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.DynT(required_trait_types : _)) => true, _ => false)
+});
+is_type_application_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeAppT(constructor : _)) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Numeric type guards (extended versions)
 // ---------------------------------------------------------------------------
@@ -885,46 +986,62 @@ is_unsigned_integer_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // C-compatible type guards
 // ---------------------------------------------------------------------------
-is_char_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CChar) => true, _ => false)
-);
-is_short_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CShort) => true, _ => false)
-);
-is_u_short_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CUShort) => true, _ => false)
-);
-is_c_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CInt) => true, _ => false)
-);
-is_c_uint_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CUInt) => true, _ => false)
-);
-is_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLong) => true, _ => false)
-);
-is_u_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CULong) => true, _ => false)
-);
-is_long_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLongLong) => true, _ => false)
-);
-is_u_long_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CULongLong) => true, _ => false)
-);
-is_long_double_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLongDouble) => true, _ => false)
-);
-is_void_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Void) => true, _ => false)
-);
+is_char_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CChar) => true, _ => false)
+});
+is_short_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CShort) => true, _ => false)
+});
+is_u_short_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CUShort) => true, _ => false)
+});
+is_c_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CInt) => true, _ => false)
+});
+is_c_uint_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CUInt) => true, _ => false)
+});
+is_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLong) => true, _ => false)
+});
+is_u_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CULong) => true, _ => false)
+});
+is_long_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLongLong) => true, _ => false)
+});
+is_u_long_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CULongLong) => true, _ => false)
+});
+is_long_double_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLongDouble) => true, _ => false)
+});
+is_void_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Void) => true, _ => false)
+});
 /// The bottom type `never` (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.6).
-is_never_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Never) => true, _ => false)
-);
-is_future_trait_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.FutureTraitT(base_name : _)) => true, _ => false)
-);
+is_never_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Never) => true, _ => false)
+});
+/// A type no value of which is stored: `unit`, and `never`, which has none. A
+/// future of such an output has a dummy result, and an await of it reads none.
+is_valueless_type :: (fn(t : &TypeValue) -> bool)(is_unit_type(t) || is_never_type(t));
+is_future_trait_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.FutureTraitT(base_name : _)) => true, _ => false)
+});
 /// `true` when `t` is a `Concrete(T)` trait type (its `is_concrete` marker is
 /// `.Some`). The `TraitT` variant carries `is_concrete :
 /// Option(Rc(Self))`; this was a `=> false` stub until the async-Future type
@@ -1207,6 +1324,23 @@ _is_nullable_payload_type :: (fn(t : &TypeValue) -> bool)(
     true => false
   )
 );
+/// The type an `Impl(Trait)` value hides, which it is laid out as; `t` itself
+/// for any other type, and for a future, whose C value is its own.
+_hidden_value_type :: (fn(t : &TypeValue, ensures(is_some_type(t) || !is_some_type(&hidden))) -> (hidden : TypeValue))(
+  match(
+    t,
+    Rc(.SomeT({ name, bounds, resolution : .Some(inner) })) => {
+      (is_future : bool) = false;
+      for(bounds.required(), b => {
+        is_future = (
+          is_future || match(&b, Rc(.FutureTraitT({ output : _ })) => true, _ => false)
+        );
+      });
+      if((name.* == "Impl") && !is_future, recur(&inner.*), Rc.clone(t))
+    },
+    _ => Rc.clone(t)
+  )
+);
 /// The payload of an enum with the nullable-pointer SHAPE, `.None` for any
 /// other enum. The shape is exactly two variants: one fieldless and one
 /// carrying a single field that is a raw pointer or a (non-atomic)
@@ -1247,7 +1381,7 @@ _nullable_shape_payload :: (fn(t : &TypeValue) -> Option(TypeValue))(
             });
           },
           (fc == usize(1)) => {
-            child := match(fields.get(usize(0)), .Some(c) => c, .None => return(.None));
+            child := match(fields.get(usize(0)), .Some(c) => _hidden_value_type(&c), .None => return(.None));
             cond(
               _is_nullable_payload_type(&child) => {
                 match(
@@ -1352,6 +1486,8 @@ can_optimize_as_nullable_pointer :: (fn(t_in : &TypeValue) -> Option(TypeValue))
 });
 
 export(
+  register_extern_type_decl,
+  declares_extern_type,
   can_optimize_as_nullable_pointer,
   // Variant-shape predicates (relocated from type.yo in Phase A.3.2)
   is_int_type,
@@ -1412,6 +1548,7 @@ export(
   is_unique_box_type,
   unsafe_cell_payload_type,
   is_unsafe_cell_type,
+  maybe_uninit_payload_type,
   SharedCellNames,
   shared_cell_names_at,
   is_shared_cell_type_name,
@@ -1447,6 +1584,7 @@ export(
   is_long_double_type,
   is_void_type,
   is_never_type,
+  is_valueless_type,
   is_future_trait_type,
   is_concrete_trait_type,
   is_c_compatible_type,
@@ -1458,6 +1596,8 @@ export(
   register_prelude_enum_decl,
   is_prelude_enum_decl,
   enum_decl_identity,
+  mark_enum_recursive,
+  enum_is_recursive,
   enum_decls_differ,
   type_decl_module,
   is_prelude_io_struct,

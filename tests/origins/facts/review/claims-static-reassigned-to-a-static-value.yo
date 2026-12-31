@@ -1,0 +1,23 @@
+// expect: E0912
+// `t` holds `x` on one path and a `static` value on the other; the generic callee puts it into a `Dyn`.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+none :: (fn() -> Option(&(String, static)))(.None);
+Say :: trait(say : (fn(self : &Self) -> unit));
+impl(Option(&(String, static)), Say(say : (fn(self : &Self) -> unit)(match(self.*, .Some(v) => println(v), .None => ()))));
+er :: (fn(generic(T : Type), v : T, where(T <: Say)) -> Box(Dyn(Say)))(dyn(Box.new(v)));
+mk :: (fn(c : bool) -> Box(Dyn(Say)))({
+  x := String.from("a string long enough for the heap, quite long");
+  mut(t) := Option(&String).Some(&x);
+  if(!c, {
+    t = none();
+  });
+  er(t)
+});
+main :: (fn() -> unit)({
+  b := mk(true);
+  q := String.from("another string that takes the freed bytes, long");
+  b.*.say();
+  println(&q);
+});
+export(main);

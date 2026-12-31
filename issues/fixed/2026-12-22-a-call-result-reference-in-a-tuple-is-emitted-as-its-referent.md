@@ -62,7 +62,7 @@ The second half was `issues/fixed/2026-12-23-a-later-element-of-a-literal-can-ch
 
 `settle_literal_component` (`src/evaluator/utils.yo`) records a call's reference at a reference slot as a lend, and the literal transfers nothing for it. The tuple and array emitters share `literal_element_operand` (`src/codegen/exprs/other-fn-call.yo`).
 
-The inferred form, `t := (first(x), usize(3))`, is not changed here. What it should mean is a design question with its own answer: `issues/questions/2026-12-23-does-an-inferred-tuple-of-a-call-result-reference-hold-the-reference.md`.
+The inferred form, `t := (first(x), usize(3))`, is not changed here. What it means was a design question, answered since: `issues/fixed/2026-12-23-does-an-inferred-tuple-of-a-call-result-reference-hold-the-reference.md`.
 
 ## Tests
 

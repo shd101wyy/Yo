@@ -25,6 +25,10 @@ test("With io", {
 });
 ```
 
+The second argument is the code that runs, of type `unit`: a block, or a call that returns `unit`. Any other value there is E0601, since nothing would use it: a function, `test("...", (fn() -> unit)(...))` or `test("...", my_fn)`, which nothing would call, a future nothing would await, a `Result` nothing would read.
+
+A `test` is a top-level form of its file. One inside another expression, in an arm of an `if`, `cond` or `match`, in a function body or in another test, is E0410: the runner would never run it. For a test that depends on a condition, put the condition inside its body.
+
 ## Running Tests
 
 Tests can be run using the Yo CLI:
@@ -60,6 +64,28 @@ removes every file, a test file that declares no test, a
 root. The one empty run that stays green is a `--shard i/n` past the end of the
 file list (`--shard 5/9` over four files), which prints that the other shards
 run the files. `--list` over nothing is a listing and exits 0.
+
+## Several Files in One Binary
+
+```bash
+$ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
+```
+
+`yo test` takes one path, and compiles each test file on its own. With `--together` it takes several files or
+directories and compiles their tests into one binary: a module that the files share is evaluated and compiled once.
+Use it for files that import the same large program.
+
+- Each file keeps its own names; two files may both define `helper`.
+- Each test still runs in a process of its own, with its own time limit and leak check.
+- `--test-name-pattern`, `--exclude`, `--shard`, `--bail`, `--list` and `--json` work as without it.
+- A file that does not compile fails the whole run, because there is only one binary.
+
+`--optimize 0|1|2|3|s` sets the level at which the C of the test binary is compiled; the default is `0`. A higher
+level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
+value nothing uses can go unreported above `0`.
+
+`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
+address sanitizer as well.
 
 ## Time Limit
 
@@ -115,7 +141,7 @@ Use `comptime_assert` for compile-time verification:
 test("Compile-time assertions", {
   // These are checked during compilation
   comptime_assert((2 + 2) == 4);
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
   comptime_assert(f32(3.14) > f32(3.0));
 
   // Type-level assertions
@@ -152,6 +178,21 @@ test("Expected compile errors", {
   }, "Cannot reassign variable");
 });
 ```
+
+The borrow rules are checked in a whole function body. An argument that breaks one of them is judged together with the body around it,
+as if it stood there:
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` is used after the call, so the write is refused
+});
+```
+
+A generic function that nobody calls has no such body. An argument in it whose evaluation raises no error is judged by nothing, and that
+is an error of its own: call the function, or take the `comptime_expect_error` out of it.
 
 ## Test Organization
 

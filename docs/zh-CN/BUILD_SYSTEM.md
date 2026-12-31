@@ -107,7 +107,7 @@ test_step.depend_on(tests);
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
-| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件 |
+| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
 
 ### `StaticLibrary`
 
@@ -140,6 +140,7 @@ test_step.depend_on(tests);
 | `verbose`  | `bool`         | `false`       | 逐个打印测试名（`yo test --verbose`）；`yo build --verbose` 会强制开启。`--verbose` 下批量编译还会打印自己的 C 编译命令行（`Compiling with: …`），转发标志是否真正到达 C 编译器在日志里可见 |
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
 | `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
+| `timeout`  | `usize`        | `60`          | 每个测试的时间上限（秒，即 `yo test --timeout`）；`0` 表示不限时 |
 
 ### 优化级别
 
@@ -166,8 +167,32 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 时）不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有 mimalloc，在那里导入
 它同样是错误。
 
+对每个 C 编译器和每组标志，mimalloc 只编译一次，结果放在 `<cache>/objects/`，以后这样构建的
+每个程序都链接同一个目标文件。它的名字是编译器及其版本、标志和预处理后源码的哈希，其中任何一项
+变化都会重新编译。`YO_BUILD_NO_CACHE=1` 改为随程序一起编译它，
+[`yo cache clean`](#yo-cache-参考) 会删除这些目标文件。
+
 链接 Yo 库（`exe.link(lib)`）的程序使用 `System`：库的块来自 C 库的堆，所以声明了其他堆
 的根模块会构建失败，并指出该库（E0966）。
+
+### 程序所含内容的许可证
+
+编译出的程序含有 Yo 自己的一部分代码：运行时，以及程序用到的那部分 `std`。这些代码对你没有任何要求：
+Yo 的许可证（`LICENSE.md`）中的 LLVM 例外为它免除了附带声明的义务。
+
+程序里也可能有他人的作品，它们的许可证要求你把声明随程序一起分发。全部文本都在 Yo 下载包中
+`LICENSE.md` 旁边的 `THIRD-PARTY-NOTICES.txt` 里，可以直接复制：
+
+| 程序中的内容 | 何时 | 许可证 |
+| --- | --- | --- |
+| mimalloc | 根模块声明了 `Mimalloc` | MIT |
+| musl | 静态 musl 构建：`--target *-unknown-linux-musl`，或在 musl 机器上静态链接 | MIT |
+| Unicode 数据 | 自己或通过 `std` 调用了字符串的 `to_lowercase` 或 `to_uppercase` | Unicode License v3 |
+| WHATWG 的字符名称 | 使用了 `std/encoding/html` | BSD-3-Clause |
+
+你自己链接的库（包括 `std/crypto/tls` 用到的 OpenSSL）有它自己的许可证；静态链接会把它的代码放进程序。
+WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许可证文本在这些工具里。以上是我们对许可证的
+理解，不是法律意见。
 
 ### 检测器
 
@@ -427,14 +452,12 @@ export(add);
 **可执行模块**（`demo.yo`）：
 
 ```yo
-// `extern(...)` is an FFI declaration, so the file must opt into unsafe code.
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 
 extern("Yo", add : (fn(a : i32, b : i32) -> i32));
 
 main :: (fn() -> unit)({
-  println(add(i32(3), i32(4)).to_string());
+  println(unsafe(add(i32(3), i32(4))).to_string());
 });
 
 export(main);
@@ -664,7 +687,8 @@ Options:
   --build-file <path>    构建文件路径（默认：./build.yo）
   --target <triple>      为所有产物覆盖目标
   --sysroot <path>       交叉编译的 sysroot 目录
-  --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc
+  --backend <c|llvm>     每个步骤的后端（默认 c；见 INSTALL.md 的“C 还是 LLVM IR”）
+  --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          详细构建输出
   --dry-run              解析构建图并打印，不执行任何构建
   --list-options         列出此构建文件声明的选项
@@ -676,16 +700,16 @@ Options:
   --locked               若解析依赖会改动 yo.lock 则失败
   --offline              若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen               同时 --locked 与 --offline
-  --watch                源码变化时重新构建（产物在同一进程内重新编译）
+  --no-cache             全部重新构建，不使用任何缓存
+  --watch                源码变化时重新构建
   --poll-ms <ms>         监听轮询间隔（默认 200）
-  --max-rss-mb <N>       仅监听模式：常驻进程超过 N MB 时重启
-  --profile              分阶段耗时；配合 --watch 时每轮额外输出一行
+  --profile              配合 --watch：每轮输出一行，包含该轮耗时
 ```
 
 ### 增量构建
 
 只有当某个**输入**发生变化时，产物才会重新编译。输入就是上一次编译真正打开过的
-文件——它到达的每一个 `.yo` 模块，仅此而已——再加上该次编译自身的参数列表、编译器
+文件——它到达的每一个 `.yo` 模块和项目的每一个 C 头文件，仅此而已——再加上该次编译自身的参数列表、编译器
 版本、编译器可执行文件本身（路径、大小与修改时间）、项目的 `yo.toml` 与 `yo.lock`，以及产物所链接
 的一切的字节：交给它的每个 C 源文件与静态库归档，以及它链接的每个共享库。改动被链接库
 的源码会重建该库，变化后的归档会让链接它的每个可执行文件重新链接。
@@ -702,33 +726,58 @@ Options:
 在清单里——所以上一次构建的清单足以决定这一次。产物的首次构建还没有清单，会退回到
 对项目下所有 `.yo` 以及整个标准库求哈希；记录的输入中有文件已被删除时同样如此。
 
-`YO_BUILD_NO_CACHE=1` 会跳过整套机制：不做任何哈希，每个产物都重新编译。
+`yo build --no-cache`（或 `YO_BUILD_NO_CACHE=1`）会跳过整套机制：不做任何哈希，每个产物都重新编译。
+
+### 各检出共享构建结果
+
+同一仓库的两个检出（例如两个 git worktree）无论位于哪里，都生成相同的 C 和相同的程序。因此其中一个
+已经做过的构建，另一个不会再做：`yo build` 与 `yo compile` 把完成的程序和库保存在 `<cache>/objects/`，
+在那里找到自己结果的编译会打印
+
+```
+Copied the same build from the shared cache
+```
+
+只有当以下各项都与当时相同，构建才会被再次使用：编译器、选项、每个模块、清单、C 头文件与被链接文件的
+内容、C 编译器与链接器，以及它们读取的环境变量。只有少数文件不同的检出只会重新编译发生变化的 C 单元
+（使用 `--emit-chunks` 时）。
+
+不共享的有：面向 Windows 和 wasm 的交叉构建、使用 `zig` 或 `emcc` 的构建，以及 macOS 上带调试信息的构建。
+来自缓存的构建会再次打印它的警告。带调试信息的构建只在同一目录内共享，因为调试信息中写有该目录。
+当编译器从已求值的标准库（`std.img`，见 [INSTALL.md](./INSTALL.md)）开始时，小程序（C 不足
+512 KB）不会共享：重新编译它比再次找到它更快。
+
+缓存保持在 1 GB 以内：构建最多每小时清理一次，删除最久未使用的内容。`YO_CACHE_MAX=<兆字节>` 设置其他
+上限。`yo cache clean` 清空它，`--no-cache` 既不读取也不写入它。
 
 ### 监听模式
 
-`yo build --watch` 让一个编译器进程常驻。它先把请求的步骤跑一遍，然后轮询这些
-编译读取过的文件（`--poll-ms`，默认 200 毫秒），每次变化都重新运行这些步骤。
-一轮监听比一次全新的 `yo build` 便宜，原因有两点：
+`yo build --watch` 先把请求的步骤跑一遍，然后轮询项目的 `.yo` 文件（`--poll-ms`，默认
+200 毫秒），每次变化后重新运行这些步骤。每一轮都是一个独立的进程，做的事和参数相同的
+`yo build` 一样：重新求值项目，写出相同的 C；记录的输入没有变化的产物会像上一节那样被跳过。
+某一轮失败时会打印错误，监听继续进行。Ctrl-C 会结束监听以及正在运行的那一轮。
 
-- **产物在同一进程内重新编译。** 普通构建为每个产物派生一个 `yo compile` 子进程，
-  每个子进程都要从头求值标准库和项目模块。监听轮次则在常驻进程内、基于已经求值过的
-  模块来编译产物；只有这次编辑触及的定义（以及依赖它们的定义）会被重新求值。
-  C 编译器仍然以子进程运行。
-- **输入戳记依然有效。** 记录的输入没有变化的产物会像上一节那样被跳过，所以一轮
-  只为这次编辑波及的产物付费。
+从第二轮起，构建比不带 `--watch` 时更快：监听进程会求值项目用到的标准库模块，每一轮都从这些
+已求值的模块开始。以下情况除外：Windows、`target` 不是本机的产物、依赖包的产物，以及使用
+`--report` 时。
 
-`--profile` 每轮打印一行 `profile: watch round N <ms> rss=<MB>MB`；第 1 轮是冷启动
-基线。常驻进程的内存会随轮次累积。`--max-rss-mb N` 会在常驻集超过 N MB 之后的第一个
-轮次边界干净地重启它（同一个进程 id，全新的镜像）；默认永不重启。
+监听的文件包括：当前目录下的 `.yo` 文件（含 `build.yo`，但不含 `vendor/`、`node_modules/` 和
+`.git/` 里的文件）；`yo.toml` 和 `yo.lock`；以及编译读取的其他所有文件：`comptime_read_file` 的
+文件、依赖的模块、标准库。每一轮都会重新列出这些文件，所以新增的文件从下一轮起就会被监听；某一轮
+运行期间所做的编辑会触发新的一轮。标准库文件发生变化时，监听会重新启动。修改 C 头文件不会触发新的
+一轮，但下一轮会看到这个修改。
+
+`--profile` 每轮打印一行 `profile: watch round N <ms>`。`--max-rss-mb` 选项从 v0.2.96 起
+不再存在：监听进程保留的标准库内容不会随轮数增长。
 
 ### 分块 C 输出
 
 `yo compile` 默认只输出一个 C 文件。`--emit-chunks <n|auto>` 把输出的 C 切成 `n` 个
 翻译单元并行编译（`--jobs <n>`；`auto` 根据输出大小和核心数选择数量，`YO_JOBS`
 可以覆盖）。没有显式给出 `--jobs` 时，任务数还会被限制，使同时运行的 C 编译器
-占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准）；
-`YO_ASSUME_MEMORY_MB=<n>` 设置这个上限所用的内存数值。每个单元在目标文件旁边都有自己的对象缓存（`<obj>.inputs-sha256`），
-所以再次编译一个改动过的程序时，只有 C 发生变化的单元会重新编译：
+占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准），在 Linux 上也不超过当前空闲的内存；
+`YO_ASSUME_MEMORY_MB=<n>` 设置这个上限所用的内存数值。目标文件保存在 `<cache>/objects/`，供所有检出使用，
+所以再次编译一个改动过的程序时，只有 C 发生变化的单元会重新编译；改变 C 头文件、标志或 C 编译器则全部重新编译：
 
 ```
 chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
@@ -737,8 +786,12 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 单元默认按 C 名称分组；`--chunk-by module` 把一个模块的函数放进同一个单元，这样
 一处函数体改动只弄脏一个单元。`--emit-chunks` 在任何高于 0 的 `--optimize` 级别下与 LTO 配对
 （clang 用 `-flto=thin`，gcc 用 `-flto`）；`--no-chunk-lto` 可以退出。在 `-O0` 下分块并行编译比单文件快约三倍，运行时行为
-完全一致；在 `-O2` 下 LTO 链接是下限，分块收益很小。`YO_BUILD_NO_CACHE=1` 同样
-会禁用对象缓存。
+完全一致。在 `-O2` 下，ThinLTO 链接占了大部分工作：clang 能找到 `lld` 时就使用它，在内存允许的所有核心上运行，
+并把结果保存在 `<cache>/objects/`；如果改动的单元有许多其他单元从中取用函数，链接就要重新做一遍。所以分块适合
+在多核机器上构建大程序，对小程序收益很小。`--no-cache` 同样会禁用这些缓存。
+
+`--chunk-fallback` 让分块变成一种意愿：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
+文件，并有一行说明原因。`yo build` 对设置了 `emit_chunks` 的产物会传递它。
 
 ### 读取环境变量：`build.env`
 
@@ -886,7 +939,8 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
   fn@src/table.yo:40 decreases
 ```
 
-没有任何构建会调用求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
+`yo build --report` 还会尝试证明包中运行的检查，并用一行说明证明了多少
+（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。构建产物不变，也没有构建会调用外部求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
 
 ## 依赖管理
 
@@ -1131,6 +1185,7 @@ yo cache gc
 ├── git/<sha256(url)>.git/        # 每个远端一个裸仓库，保存从它抓取的提交
 ├── git/<sha256(url)>.lock        # 从同一远端抓取的两个 install 轮流持有的锁
 ├── index/<sha256(url)>.tags      # 每个远端最近一次 `git ls-remote --tags` 的结果（--offline 下的标签来源）
+├── objects/                      # 编译好的 C 单元与完成的构建，由所有检出共享，不超过 1 GB（`YO_CACHE_MAX`）
 ├── store.lock                    # 把源码树重命名进存储时持有的锁
 ├── projects                      # 运行过 `yo install` 的所有项目——`yo cache gc` 据此保留
 └── versions/                     # 已缓存的 Yo 工具链（`yo version`）
@@ -1144,6 +1199,8 @@ yo cache gc
 2. `$XDG_CACHE_HOME/yo`（XDG 标准）
 3. `~/.cache/yo`（Linux/macOS 默认）
 4. `%LOCALAPPDATA%\yo\cache`（Windows 默认）
+
+设为空字符串的变量视为未设置。
 
 ### 缓存完整性
 
@@ -1276,11 +1333,11 @@ yo cache <action>
 
 Actions:
   path                   打印全局缓存目录路径
-  clean                  删除依赖存储（store/、git/、index/）；已缓存的 Yo 版本保留
-  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                  删除依赖存储（store/、git/、index/）和已编译的目标文件（objects/）；已缓存的 Yo 版本保留
+  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及已编译的目标文件
 ```
 
-`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它删除的一切都会在下一次需要它的 `yo install` 时重新获取。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
+`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它删除的一切都会在下一次需要它的 `yo install` 时重新获取。它还会清空 `<cache>/objects/`，下一次需要目标文件的构建会重新生成。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
 
 ## 文档生成
 
@@ -1334,7 +1391,6 @@ yo doc --format json        # 机器可读的 JSON
 # 其他选项
 yo doc -o docs/api          # 自定义输出目录
 yo doc --title "My Library" # 站点标题
-yo doc --document-private   # 包含非导出项
 yo doc --version v1.0.0     # 设置版本号（未指定时自动从 git 检测）
 yo doc --allow-token-only   # 对求值器无法加载的模块接受仅词法（token-only）文档
 ```
@@ -1405,8 +1461,6 @@ DocConfig :: struct(
   // 输出目录
   (format : DocFormat) ?= DocFormat.Html,
   // 输出格式
-  (include_private : bool) ?= false,
-  // 文档化非导出项
   (title : comptime_str) ?= "",
   // 自定义站点标题
   (version : comptime_str) ?= "",
@@ -1452,7 +1506,6 @@ yo doc [path]
   --version <v>          发布版本（省略时从 git 检测）
   --logo <path>          侧边栏顶部显示的图片
   --favicon <path>       站点图标
-  --document-private     包含非导出声明
   --allow-token-only     求值器无法加载的模块只按词法记号生成文档
   --std-path <dir>       指定 std 库目录
   -v, --verbose          详细输出

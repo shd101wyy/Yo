@@ -2,7 +2,7 @@
 
 **Severity:** S1 (fixed 2026-12-01, see Resolution): `yo check` accepts the program and the C compiler rejects the emitted code. The program is safe user code: a user trait, an impl over `&C`, and a generic caller.
 
-Found 2026-11-23 on branch `fix/receiver-riders` (VERDICTS-75 riders) while re-deriving `issues/2026-11-23-a-method-call-on-a-generic-t-bound-to-a-reference-type-unifies-the-receiver-with-the-referent.md`. On that branch the method spelling `t.view()` type-checks: rider r2 tries a receiver's own reference type first. The program then fails in C. The qualified spelling `View.view(t)` already passed check and failed in C on the v0.2.79 seed, with a different error, so the codegen fault predates the branch.
+Found 2026-11-23 on branch `fix/receiver-riders` (VERDICTS-75 riders) while re-deriving `issues/fixed/2026-11-23-a-method-call-on-a-generic-t-bound-to-a-reference-type-unifies-the-receiver-with-the-referent.md`. On that branch the method spelling `t.view()` type-checks: rider r2 tries a receiver's own reference type first. The program then fails in C. The qualified spelling `View.view(t)` already passed check and failed in C on the v0.2.79 seed, with a different error, so the codegen fault predates the branch.
 
 ## Reproducer
 

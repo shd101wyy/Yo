@@ -267,7 +267,7 @@ Docs describe only current features, in both languages:
 | `issues/fixed/derive-clone-costs-17-ms-per-type.md` (S3) | Fixed by RM-2 (2026-12-08): the measurement gate holds |
 | `issues/retired/derive-body-field-name-collides-with-a-builtin-type.md` (S2) | Retired at RM-3 (re-decided 2026-12-06, VERDICTS-99): its reproducer is a `derive(E, Error(…))`, which has no form left. RM-2a keeps a field named `unit` as a test of the seven |
 | `issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md` (S2) | Retired by RM-3: no user path can place one argument twice. RM-3 carries a probe that the `for` and `try` lowerings do not either |
-| `issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md` (S2) | Stays open, retitled without "macro": the fragility is a nested evaluation inside a derive-generated body, and derived bodies remain |
+| `issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md` (S2) | Stays open, retitled without "macro": the fragility is a nested evaluation inside a derive-generated body, and derived bodies remain |
 
 ## 6. Verification impact
 
@@ -300,7 +300,7 @@ Removal weakens nothing and deletes one rule.
 | **D13** | Type reflection (`Type.get_info` and its family) is unchanged. This plan adds no field access by a computed name and no unrolled loop over fields; D-M3 plans typed shape forms instead (EXTENSIBLE_DERIVE) | Proposed; see D-M3, Q1 |
 | **D-M3** | Derivation stays extensible. A user derives their own trait with a written `impl` whose body is a shape form (RF-1, v0.2.88–89), by reflection and not macros, planned in [`EXTENSIBLE_DERIVE`](../backlog/EXTENSIBLE_DERIVE.md). The seven generators share one field and variant walker that the shape forms reuse (§3.3). RF-1 does not gate the 0.3 freeze | Decided (maintainer, 2026-12-06); re-decided 2026-12-06, VERDICTS-99: no one-word `derive(T, MyTrait)` (RF-2 parked) |
 | **D14** | The "No macros" sentence enters `PHILOSOPHY.md` once, in the PR that lands RM-3 | Decided (maintainer, 2026-12-06: M5) |
-| **D15** | A `derive` written outside the declaring module (and its same-directory siblings) of a type that has a `_`-private field is E0405 at the `derive`, naming the field. It was accepted until RM-2 (`issues/fixed/2026-12-06-derive-reads-and-builds-a-type-s-private-fields-from-another-module.md`) | Decided (maintainer, 2026-12-06: [`RF2_USER_DERIVE`](../backlog/RF2_USER_DERIVE.md) M-h); unchanged by VERDICTS-99, landed with RM-2 (2026-12-07) |
+| **D15** | A `derive` written outside the declaring module (and its same-directory siblings) of a type that has a `_`-private field is E0405 at the `derive`, naming the field. It was accepted until RM-2 (`issues/fixed/2026-12-06-derive-reads-and-builds-a-type-s-private-fields-from-another-module.md`) | Decided (maintainer, 2026-12-06: [`RF2_USER_DERIVE`](../backlog/RF2_USER_DERIVE.md) M-h); unchanged by VERDICTS-99, landed with RM-2 (2026-12-07). Since v0.2.97 a sibling may not derive either: E0643 ([`TRAIT_COHERENCE`](TRAIT_COHERENCE.md) rule 5) |
 
 ## 8. Staged PRs
 

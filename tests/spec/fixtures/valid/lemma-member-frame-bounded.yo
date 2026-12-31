@@ -1,0 +1,57 @@
+// `lemma-member-frame.yo` with a bound: `member` answers `false` for an `n`
+// past the end of the list, so the index `xs(n - 1)` in its body is inside it. A
+// `logic` function takes no `requires` (E0930), so the bound is a branch. The file
+// beside it says nothing about such an `n`, and that check of it is not proved.
+{ ArrayList } :: import("std/collections/array-list");
+
+// v occurs in xs[0..n).
+member :: logic(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+    cond(
+      ((n == usize(0)) || (n > xs.len())) => false,
+      true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
+    )
+  )
+);
+
+// Two lists that agree on [0, n) have the same members there. Z3 does no
+// induction, so this cannot be had without the lemma.
+member_frame :: lemma(
+  (
+    fn(
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
+      n : usize,
+      v : i32,
+      requires(n <= a.len()),
+      requires(n <= b.len()),
+      requires(forall(i : usize, (i < n) ==> (a(i) == b(i)))),
+      ensures(member(a, n, v) == member(b, n, v)),
+      decreases(n)
+    ) -> unit
+  )(
+    cond(
+      (n == usize(0)) => (),
+      true => member_frame(a, b, n - usize(1), v)
+    )
+  )
+);
+
+// A use: a copy of a prefix keeps every member of that prefix.
+copy_keeps_member :: (
+  fn(
+    xs : &ArrayList(i32),
+    v : i32,
+    requires(member(xs, xs.len(), v)),
+    ensures(member(r, xs.len(), v))
+  ) -> (r : ArrayList(i32))
+)({
+  mut(out) := ArrayList(i32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), invariant(i <= xs.len()), invariant(out.len() == i), invariant(forall(k : usize, (k < i) ==> (out(k) == xs(k)))), {
+    out.push(xs(i));
+    i = (i + usize(1));
+  });
+  ghost(member_frame(xs, out, xs.len(), v));
+  out
+});

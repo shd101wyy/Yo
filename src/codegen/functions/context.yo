@@ -3,6 +3,7 @@
 //! Yo has no struct inheritance, so this COMPOSES the base via a `base :
 //! CodeGenContext` field; functions that take a FunctionGenerationContext read
 //! base fields as `ctx.base.<field>`.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
@@ -157,6 +158,12 @@ FunctionGenerationContext :: struct(
   /// Pending deferred drops from enclosing begin blocks (run before async
   /// completion / early return).
   pending_deferred_drops : Option(ArrayList(AstExpr)),
+  /// The `return` whose value is being emitted, until the first contract
+  /// check in it (return.yo's `emit_drops_before_exit_check`).
+  return_at : Option(AstExpr),
+  /// The drops that check emitted, by node id: the rest of the `return` leaves
+  /// them out (`drop_is_done`).
+  dropped_before_check : HashSet(usize),
   /// Variables locally shadowed (e.g. match destructuring) — use the local C
   /// var, not the SM field. Keyed by the SANITIZED C name.
   local_shadowed_variables : Option(HashSet(String)),
@@ -247,6 +254,9 @@ FunctionGenerationContext :: struct(
   /// Expression ids of the operands this state machine holds in a task slot
   /// across a later operand's `await` (`collect_operand_holds`).
   sm_operand_holds : Option(HashSet(usize)),
+  /// Those whose ADDRESS it holds in a slot of its own
+  /// (`operand_address_field`).
+  sm_address_holds : Option(HashSet(usize)),
   /// State-machine variable ids whose slot a BORROWING match pattern
   /// binding was stored into. Such a binding reads the scrutinee's payload
   /// (no dup, no scope-end drop), so the abort dispose must not drop its slot
@@ -300,6 +310,12 @@ FunctionGenerationContext :: struct(
 );
 impl(
   FunctionGenerationContext,
+  /// Whether the drop with node id `drop_id` has run where the emitter stands:
+  /// a flush recorded it, or the contract check of the `return` being emitted
+  /// ran it early.
+  drop_is_done : (fn(self : &Self, drop_id : usize, ensures(done || !self.emitted_deferred_drop_ids.contains(&drop_id))) -> (done : bool))(
+    self.emitted_deferred_drop_ids.contains(&drop_id) || self.dropped_before_check.contains(&drop_id)
+  ),
   /// Wrap a base CodeGenContext in a fresh per-function generation context.
   new : (fn(base : CodeGenContext) -> Self)(
     Self(
@@ -311,6 +327,8 @@ impl(
       current_function_is_closure : false,
       variable_id_remapping : Option(HashMap(String, String)).None,
       pending_deferred_drops : Option(ArrayList(AstExpr)).None,
+      return_at : Option(AstExpr).None,
+      dropped_before_check : HashSet(usize).new(),
       local_shadowed_variables : Option(HashSet(String)).None,
       shadow_bindings : Option(HashMap(String, ArrayList(ShadowBinding))).None,
       shadow_slots : Option(HashMap(String, String)).None,
@@ -334,6 +352,7 @@ impl(
       late_frame_held : HashMap(String, CapturedVariable).new(),
       state_machine_field_aliases : Option(HashMap(String, String)).None,
       sm_operand_holds : Option(HashSet(usize)).None,
+      sm_address_holds : Option(HashSet(usize)).None,
       state_machine_binding_ids : Option(HashSet(String)).None,
       match_binds_own : false,
       deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None,
@@ -490,7 +509,7 @@ drop_target_is_being_initialized :: (
 /// Enter the initializer of the binding `binding` (`p := v`, `(x : T) = v`).
 /// `leave_initializer` closes it.
 enter_initializer :: (fn(context : &mut FunctionGenerationContext, binding : &AstExpr, ensures(context.initializing_patterns.len() == (old(context.initializing_patterns.len()) + usize(1)))) -> unit)({
-  pattern := match(binding, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(p) => Rc.clone(p.*), .None => Rc.clone(binding.*)), Rc(.Atom(_, _)) => Rc.clone(binding.*));
+  pattern := match(binding, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(p) => Rc.clone(p.*), .None => Rc.clone(binding.*)), Rc(.Atom(..)) => Rc.clone(binding.*));
   context.initializing_patterns.push(pattern);
 });
 /// Leave the innermost initializer entered.
@@ -664,6 +683,14 @@ sm_lowering_restore_scope :: (fn(context : &mut FunctionGenerationContext, saved
 sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(AwaitAnalysisResult))(
   match(&context.sm_inline_lowering, .Some(low) => Option(AwaitAnalysisResult).Some(low.analysis.clone()), .None => Option(AwaitAnalysisResult).None)
 );
+/// Whether evaluating `e` always leaves the block it stands in: every path
+/// through it returns, breaks or continues, so nothing reads its value. A
+/// `cond` or `match` whose arms all return still has a result temp, typed as
+/// what they return and never written
+/// (issues/fixed/2026-12-24-a-nested-match-whose-arms-all-return-as-an-arms-value-is-invalid-c.md).
+always_leaves_block :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(e).is_some())) -> (r : bool))(
+  match(context.base.get_expr_info(e), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false)
+);
 /// The statements of a block that can run: `stmts` up to and including the
 /// first one that always leaves the block (its ExprInfo carries control
 /// flow: every path through it returns, breaks, continues or unwinds). The
@@ -675,7 +702,7 @@ sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(Awai
 live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
-    exits := match(stmts.get(i).cloned(), .Some(st) => match(context.base.get_expr_info(&st), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false), .None => false);
+    exits := match(stmts.get(i).cloned(), .Some(st) => always_leaves_block(&st, context), .None => false);
     if(exits && ((i + usize(1)) < stmts.len()), {
       live := ArrayList(AstExpr).new();
       (j : usize) = usize(0);
@@ -688,6 +715,7 @@ live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGene
   stmts
 });
 export(
+  always_leaves_block,
   live_block_statements,
   record_declared_temp_var,
   note_short_circuit_handled,
@@ -748,7 +776,7 @@ gen_step_leave :: (fn() -> unit)(
 current_gen_step :: (fn() -> Option(String))(g_gen_steps_emitting.with(s => s.last().cloned()));
 /// A call to the function `fid` is emitted: noted for the step being
 /// emitted, if any.
-note_step_call :: (fn(fid : &String) -> unit)(
+note_step_call :: (fn(fid : &FuncId) -> unit)(
   match(
     current_gen_step(),
     .Some(sid) => g_gen_step_calls.with_mut({ sid, fid : fid.clone() }(m) => {
@@ -758,7 +786,7 @@ note_step_call :: (fn(fid : &String) -> unit)(
       match(
         m.get_mut(&sid),
         .Some(set) => {
-          _new := set.insert(fid);
+          _new := set.insert(fid.text().clone());
         },
         .None => ()
       );

@@ -1,0 +1,60 @@
+$ ! for f in body name value number future imported condition; do echo "# $f"; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" test $f.test.yo --parallel 1 --disable-sanitize 2>&1 | grep -E "^error|^ +-->|^help: write|passed"; done
+# body
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a function that nothing calls, so the test would pass whatever it holds.
+  --> body.test.yo:4:34
+help: write the statements in a block, `test("...", { ... })`, and end the last one with `;`; `io` is in scope there
+# name
+error[E0601]: The body of a `test` is code of type `unit`, and `fails` runs nothing, so the test would pass whatever it holds.
+  --> name.test.yo:3:27
+help: write the statements in a block, `test("...", { ... })`, and end the last one with `;`; `io` is in scope there
+# value
+error[E0617]: This statement drops a Result: its value is never used. Handle it (match, ?), await a future with io.await(...), or discard it on purpose with `_ := ...;`.
+  --> value.test.yo:3:32
+# number
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a value of type `i32` that nothing reads, so the test would pass whatever it holds.
+  --> number.test.yo:2:32
+help: write the statements in a block, `test("...", { ... })`, and end the last one with `;`; `io` is in scope there
+# future
+error[E0617]: This statement drops a future: its value is never used. Handle it (match, ?), await a future with io.await(...), or discard it on purpose with `_ := ...;`.
+  --> future.test.yo:3:33
+# imported
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a function that nothing calls, so the test would pass whatever it holds.
+  --> <PROJ>/lib.yo:3:38
+help: write the statements in a block, `test("...", { ... })`, and end the last one with `;`; `io` is in scope there
+  --> imported.test.yo:2:19
+# condition
+error[E0410]: `yo test` runs the `test` forms at the top level of a module, and this one is inside another expression, so it would never run.
+  --> condition.test.yo:4:12
+help: write the `test` at the top level and put the condition inside its body
+rc=0
+$ ! for f in body name value number future imported condition; do echo "# $f"; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" check $f.test.yo 2>&1 | grep -E "^error|^ +-->|passed"; done
+# body
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a function that nothing calls, so the test would pass whatever it holds.
+  --> body.test.yo:4:34
+# name
+error[E0601]: The body of a `test` is code of type `unit`, and `fails` runs nothing, so the test would pass whatever it holds.
+  --> name.test.yo:3:27
+# value
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a value of type `Result(unit, i32)` that nothing reads, so the test would pass whatever it holds.
+  --> value.test.yo:3:32
+# number
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a value of type `i32` that nothing reads, so the test would pass whatever it holds.
+  --> number.test.yo:2:32
+# future
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a value of type `Impl(Future(unit))` that nothing reads, so the test would pass whatever it holds.
+  --> future.test.yo:3:33
+# imported
+error[E0601]: The body of a `test` is code of type `unit`, and this one is a function that nothing calls, so the test would pass whatever it holds.
+  --> <PROJ>/lib.yo:3:38
+  --> imported.test.yo:2:19
+# condition
+error[E0410]: `yo test` runs the `test` forms at the top level of a module, and this one is inside another expression, so it would never run.
+  --> condition.test.yo:4:12
+rc=0
+$ ! YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" test unit.test.yo --parallel 1 --disable-sanitize 2>&1 | grep -E "^error|✓|passed"
+  ✓ nothing
+  ✓ a block
+  ✓ a call
+  ✓ a block that never ends normally is not run here
+4 passed
+rc=0

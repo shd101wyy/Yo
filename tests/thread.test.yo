@@ -1,5 +1,4 @@
 pragma(Pragma.SkipWasm32Wasi); // no pthread support in standalone WASI
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 import("std/libc/stdio");
@@ -286,7 +285,8 @@ _spawn_zst_relay :: (
 )({
   chan := Channel(T).new(usize(1));
   sink := chan.clone();
-  t := Thread(unit).spawn((io : Io) => {
+  // The thread owns a copy of the callback; `cb` itself is a reference.
+  t := Thread(unit).spawn({ sink, cb : cb.* }(io : Io) => {
     _ := sink.send(cb(io));
     ()
   });
@@ -656,3 +656,18 @@ comptime_expect_error({
   });
   _th_rc_string();
 }, "does not implement Send");
+// A unit field is erased from the capture struct the spawn copies to the heap
+// (issues/fixed/2026-12-28-a-unit-in-a-closures-capture-list-emits-an-initializer-for-an-erased-field.md).
+test("a spawned closure captures a unit local", {
+  seen := Arc.new(AtomicUsize.new(usize(0)));
+  u := ();
+  n := usize(5);
+  alone := Thread(unit).spawn({ u }(io : Io) => ());
+  alone.join();
+  among := Thread(unit).spawn({ u, n, seen : Arc.clone(seen) }(io : Io) => {
+    _taken := u;
+    seen.*.store(n, MemoryOrder.Release);
+  });
+  among.join();
+  assert(seen.*.load(MemoryOrder.Acquire) == usize(5), "the other captures arrive");
+});

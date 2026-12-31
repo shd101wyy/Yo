@@ -67,7 +67,7 @@ the never-stored slot), `issues/fixed/2026-10-24-an-aborted-task-runs-drop-on-th
 
 A temporary's slot has no flag and keeps the zero convention, so a temporary of a plain `Drop`
 struct still gets the spurious drop: filed as
-`issues/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md`.
+`issues/fixed/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md`.
 
 ## Test
 

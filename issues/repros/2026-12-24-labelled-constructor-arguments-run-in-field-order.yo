@@ -1,0 +1,28 @@
+//! Labelled constructor arguments run in field order, not in the order
+//! written.
+{ println } :: import("std/fmt");
+P :: struct(x : i32, y : i32);
+derive(P, Copy, Clone);
+E :: enum(V(x : i32, y : i32));
+say :: (fn(name : &(str, static), v : i32) -> i32)({
+  println(name);
+  v
+});
+main :: (fn() -> unit)({
+  // The wrong value: `y` is read after `x` wrote what it reads.
+  mut(q) := P(x : i32(1), y : i32(2));
+  r := P(
+    y : q.x,
+    x : {
+      q.x = i32(9);
+      q.x
+    }
+  );
+  println(`x ${r.x} y ${r.y}`);
+  // The order itself.
+  p := P(y : say("struct 1", i32(1)), x : say("struct 2", i32(2)));
+  println(`${p.x} ${p.y}`);
+  e := E.V(y : say("enum 1", i32(1)), x : say("enum 2", i32(2)));
+  match(e, .V(a, b) => println(`${a} ${b}`));
+});
+export(main);

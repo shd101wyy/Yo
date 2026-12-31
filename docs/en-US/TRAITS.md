@@ -64,9 +64,51 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+A trait declares its members, `name : Type`, and each `impl` gives them. A function or a constant may have a default, `(name : Type) ?= value`; an `impl` that does not write the member takes it:
+
+```yo
+Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+Pool :: struct(id : i32);
+Page :: struct(id : i32);
+impl(Pool, Limited(Item : i32)); // Pool.LIMIT is 8
+impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
+```
+
+- An associated type has no default: each `impl` gives its own.
+- A constant's default is one value for every type, so it does not name `Self`. A function's may.
+- A constant that no `impl` may change is no member. Define it with `::` beside the trait.
+
+A member that is written another way, `LIMIT := usize(8)` or `Item ?= i32`, is error E0646.
+
+An `impl` takes, after its receiver:
+
+- a member of the type itself, `name : value`;
+- a trait with the members it gives, `Trait(name : value)`: `Trait()` when all of its members have
+  defaults, and `Conv(i32)(...)` when the trait takes an argument;
+- a negative impl of a marker trait, `!(Send)`;
+- after `generic(...)`, the clauses `where(...)` and `duck(...)`.
+
+Any other argument is error E0640, and so is a member given twice. In particular a member is
+written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
+member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
+default, an associated type included, in a generic `impl` as in any other.
+
+A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
+
+| The trait declares | The member may take |
+| --- | --- |
+| `self : &Self` | `self : &Self`, or `self : Self` when the type is `Copy` |
+| `self : &mut Self` | `self : &mut Self`, `self : &Self`, or `self : Self` when the type is `Copy` |
+
+A call through the trait passes the borrow the trait declares. A member that takes `self : Self` there works on a copy, so for a type that is not `Copy` it is E0602, and a member that writes a receiver the trait lends read-only is E0908.
+
 ### Bounds
 
-`<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
+`<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. A `where(...)` holds one bound, and a second bound is a second clause: `where(T <: Clone), where(U <: Hash)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
 
 A name's `:` gives it a type or a kind, never a trait. A binder's kind is `Type`, `?Sized`, `Type.Struct`, `Origin`, `Trait` or a type constructor's kind, and its bounds go in `where(...)`: Rust's `T: Clone + Hash` is `generic(T : Type), where(T <: (Clone, Hash))`. A value's type names one type, so a trait reaches it through `Impl(...)` or `Dyn(...)`:
 
@@ -80,7 +122,7 @@ A name's `:` gives it a type or a kind, never a trait. A binder's kind is `Type`
 
 Yo has no subtyping. A bound never lets a `T` stand where a `Dyn(Trait)` is expected: `dyn(&x)` writes the conversion. `<:` never relates two types or two traits.
 
-The wrong spellings are errors where they are written. A bound in a kind slot is E0624: `where(T : Trait)`, `generic(T : Trait)`, `generic(T : (A, B))`, `generic(T <: Trait)`, `trait(Item : Trait, ...)`, and a right side that is not a trait (`T <: Circle`, with `Circle` a struct). `yo fix` rewrites `where(T : Trait)` to `<:`, and moves a bound out of a binder's kind slot in two passes: the bound into the signature's `where(...)`, then the kind `Type`. A trait as a value's type is E0625: `a : Trait`, `a : &Trait`, `-> Trait`, `(x : Trait) = v`, `struct(v : Trait)`. A trait constructor names its argument, `where(T <: Eq(T))`; `where(T <: Eq)` is E0603. A member read off the bare trait is E0628, called or not: `View.view(c)`, `f := View.view`, `Default.default()`. The trait lists requirements and names no implementation; write `(C <: View).view(c)` (`(T <: View).view(t)` in a generic body, `(&C <: View).view(t)` for `t : &C`) or call the method on the value, `c.view()`. The help writes the qualified call from the first argument's type and `yo fix` applies it. `Self.X`, `T.X` and `(T <: Tr).X` are reads off a type and stay valid; `Drop.drop(x)` is E0915.
+The wrong spellings are errors where they are written. A bound in a kind slot is E0624: `where(T : Trait)`, `generic(T : Trait)`, `generic(T : (A, B))`, `generic(T <: Trait)`, `trait(Item : Trait, ...)`, and a right side that is not a trait (`T <: Circle`, with `Circle` a struct). `yo fix` rewrites `where(T : Trait)` to `<:`, and moves a bound out of a binder's kind slot in two passes: the bound into a `where(...)` of the signature, then the kind `Type`. A trait as a value's type is E0625: `a : Trait`, `a : &Trait`, `-> Trait`, `(x : Trait) = v`, `struct(v : Trait)`. A trait constructor names its argument, `where(T <: Eq(T))`; `where(T <: Eq)` is E0603. A member read off the bare trait is E0628, called or not: `View.view(c)`, `f := View.view`, `Default.default()`. The trait lists requirements and names no implementation; write `(C <: View).view(c)` (`(T <: View).view(t)` in a generic body, `(&C <: View).view(t)` for `t : &C`) or call the method on the value, `c.view()`. The help writes the qualified call from the first argument's type and `yo fix` applies it. `Self.X`, `T.X` and `(T <: Tr).X` are reads off a type and stay valid; `Drop.drop(x)` is E0915.
 
 ### Static trait methods
 
@@ -178,12 +220,46 @@ A type implements a trait at most once, in the whole program. Each of these is e
 - a second `impl(P, Summary(...))`, in the same module or another one;
 - an impl of a trait that an imported module or the prelude already implements for that type,
   such as `impl(i32, Display(...))`;
-- a blanket impl (`impl(generic(T : Type), where(T <: Bound), T, Summary(...))`) together with a
-  concrete impl of `Summary` for a type that satisfies `Bound`, in either order.
+- a generic impl together with another impl of the same trait that shares a type with it, in either
+  order: `impl(generic(T : Type), G(T), Summary(...))` beside `impl(G(i32), Summary(...))` or
+  `impl(generic(T : Type), G(Option(T)), Summary(...))`, and `H(T, i32)` beside `H(i32, T)`, which
+  share `H(i32, i32)`. One generic impl overlaps itself in the same way: `From(X)` and `From(Y)` for
+  `Either(X, Y)` are one impl twice for `Either(i32, i32)`.
+
+A trait impl stands in the module that declares the trait, in the one that declares the type, or in the one
+that declares a type argument of either. Anywhere else it is error E0643:
+
+```yo ignore
+// money.yo
+{ String } :: import("std/string");
+Money :: struct(cents : i64);
+impl(Money, Display(...));          // fine: this module declares Money
+impl(i64, From(Money)(...));        // fine: Money is a type argument of From(Money)
+impl(Box(Money), Summary(...));     // fine: Money is a type argument of Box(Money)
+impl(String, Default(...));         // E0643: std declares both String and Default
+```
+
+Whoever asks whether a type implements a trait names both, and so imports the modules that declare them. An impl that
+stands there is seen by everyone who can ask, whatever the order of the imports, and two libraries cannot bring the same impl
+into one program. A type that no module declares (`i32`, a tuple, a bare `T`) does not count, and `derive(P, ...)` follows the same
+rule. To implement a foreign trait for a foreign type, declare a type of your own that holds the value
+(`Title :: newtype(text : String)`) and write the impl for it. Methods without a trait (`impl(P, m : ...)`) may
+stand in any module. Negative impls and `Drop` impls stand in the type's module only (E0641).
+
+A method belongs to the instances that the impl's `where(...)` admits: with `impl(generic(T : Type), where(T <: Copy), G(T), show : ...)`,
+`g.show()` on a `G(String)` is E0610, and the error names the impl and the bound.
 
 Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
-generic trait are different traits (`Eq(String)` and `Eq(str)`), and blanket impls whose bounds
-do not overlap are fine.
+generic trait are different traits (`Eq(String)` and `Eq(str)`), and so are two values of a trait's or a
+type's argument (`Grid(T, usize(3))` and `Grid(T, usize(4))`).
+
+Bounds keep two impls apart only when no shared type can meet them: `impl(generic(T : Type), where(T <: Bound), T, Summary(...))`
+stands beside `impl(generic(T : Type), G(T), Summary(...))` while no impl gives any `G(T)` the trait
+`Bound`, and an impl that does is E0612, wherever it is written. Two impls with one receiver and two
+bounds (`where(T <: A)` and `where(T <: B)` over one `G(T)`) are E0612, since a later type may meet both.
+
+Two inherent impls may cover one type when they define different members. A member that both define is
+E0612 as well: `impl(generic(T : Type), G(T), m : ...)` beside `impl(G(i32), m : ...)`.
 
 An inherent blanket impl, one whose receiver is a bare type variable
 (`impl(generic(T : Type), where(T <: Bound), T, m : ...)`), defines `m` on every type that meets
@@ -195,7 +271,7 @@ either order:
 - a concrete inherent `m` (`impl(P, m : ...)`) on a type that satisfies `Bound`;
 - an `m` that one of the impl's own `where` traits, or their supertraits, declares.
 
-Two inherent blanket impls whose bounds are unrelated may both define `m`: `std`'s `Iterator` and
+Two inherent impls over one receiver, blanket or not, whose bounds are unrelated may both define `m`: `std`'s `Iterator` and
 `Stream` combinators both define `map`. A call is ambiguous only on a receiver that meets both
 bounds, and the ambiguity is an error at that call, never the impl registered first: a concrete
 receiver's `x.m()` is E0616, naming both impls, and a generic body whose bounds entail both is
@@ -229,6 +305,13 @@ point := Point(10, 20);
 use_t1(point); // 10
 use_t2(point); // 20
 ```
+
+A body whose bounds are both traits selects neither: `x.get_number()` under
+`where(T <: (T1, T2))` is E0616, whatever the order of the bounds or of the
+impls, as it is on a `Point`. So is a static member, `T.make()`. The qualified
+form names the trait. Bounds of two parameters do not meet: with
+`where(T <: T1), where(U <: T2)`, `t.get_number()` is `T1`'s and `u.get_number()`
+is `T2`'s, also when `T` and `U` are one type.
 
 ## A trait as an interface: handlers and contracts
 
@@ -282,7 +365,8 @@ export(main);
 - A member an `impl` writes as a function literal and gives no clause
   inherits the trait's clauses and asserts them at run time, whether it is
   called directly, through a bound or through a `Dyn`. A named function bound to
-  a member declares its own, and one that declares none is E0633.
+  a member declares its own, and one that declares none is E0633. So is a member
+  that states a `requires` and leaves out the `ensures` its trait states.
 - A member with a `self : &Self` receiver, a result and no clause that a clause
   of the same trait reads is an **observer**: it names state behind `self`.
   Each implementation of one is a single expression with a value on every path
@@ -366,6 +450,33 @@ and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
 `HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
 written so.
 
+`Impl(...)` is the whole result, never a part of it: only then does a caller
+know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item := T)), E)`
+and `-> Tuple(Impl(Fn() -> i32), i32)` are error E0644. Inside another type,
+write a type that has a name:
+
+```yo
+{ println } :: import("std/fmt");
+// error E0644: -> Option(Impl(Fn() -> i64))
+adder :: (fn(a : i64, b : i64) -> Option(Box(Dyn(Fn() -> i64))))(.Some(dyn(Box.new({ a, b }() => (a + b)))));
+// A function that captures nothing is a function pointer.
+seven :: (fn() -> Option(fn() -> i64))(.Some(() -> i64(7)));
+// A type variable may be such a type: the call names it.
+wrap :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
+main :: (fn() -> unit)({
+  match(adder(i64(1), i64(2)), .Some(f) => println(&f()), .None => ()); // 3
+  match(seven(), .Some(f) => println(&f()), .None => ()); // 7
+  (five : Impl(Fn() -> i64)) = (() => i64(5));
+  match(wrap(five), .Some(f) => println(&f()), .None => ()); // 5
+});
+export(main);
+```
+
+An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
+`q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
+A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
+a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.
+
 ### Impl with Multiple Traits
 
 ```yo
@@ -412,20 +523,25 @@ The `Index` trait and its write half `IndexMut` are defined in the prelude and a
 ```yo
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
-    Output : Type,
-    index : (fn(self : &Self, idx : Idx) -> &Self.Output)
+    Output : ?Sized,
+    (has_index : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> true),
+    index : (fn(self : &Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &Self.Output)
   )
 );
 IndexMut :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : Type,
-    index_mut : (fn(self : &mut Self, idx : Idx) -> &mut Self.Output)
+    index_mut : (
+      fn(self : &mut Self, idx : Idx, requires(self.has_index(&idx), "index out of bounds")) -> &mut Self.Output
+    ),
+    where(Self <: Index(Idx))
   )
 );
 ```
 
 - **`Idx`**: The index type (e.g., `usize`, or a custom key type), taken by value.
 - **`Output`**: An associated type specifying the element type. `Index` and `IndexMut` of the same index type agree on it.
+- **`has_index`**: Whether `idx` names an element. `index` and `index_mut` state it as a `requires`, so a bad index stops the program at the call with `requires failed: self.has_index(&(idx)): index out of bounds`. A function that indexes can pass the duty to its caller: `requires(c.has_index(&i))`. An impl that does not write it keeps the default, which is `true` and states no bound; what its `index` does with a bad index is then its own body's. Its body is a function of the receiver and the index alone, with no effect (E0637).
 - **`index`**: A read projection: it borrows the container shared and yields the element's place.
 - **`index_mut`**: A mutable projection: it borrows the container exclusively and yields the element's place for writing.
 
@@ -445,6 +561,7 @@ Element access is split in two, as in Rust.
 - **Which method a subscript calls.** `x(i)` read as a value calls `index`. Every write calls `index_mut`: `x(i) = v`, a field of the element (`x(i).f = v`), a nested element (`grid(i)(j) = v`), a `self : &mut Self` method on the element (`x(i).push(v)`), a `&mut` argument (`f(&mut x(i))`), `addr_of(x(i))`, and a `&mut` local borrow of it. A read-modify-write such as `x(i) = (x(i) + 1)` is a read and then a write. Yo has no compound assignment operator.
 - **Read-only elements.** A type that implements `Index` without `IndexMut` has read-only elements, and a write through `x(i)` is a compile error naming the missing `IndexMut`.
 - **A writable receiver.** `index_mut` takes `self : &mut Self`, so writing `x(i)` through a read-only borrow of `x` (a `x : &T` parameter) is E0908.
+- **`IndexMut` needs `Index`.** A type with `IndexMut(Idx)` implements `Index(Idx)` too, whose `has_index` is the bound of both.
 - **One `Output`.** `Index` and `IndexMut` of the same index type must agree on `Output`.
 - **`Deref` and `DerefMut` are chosen the same way.** `w.*` on an owner (`Array(T, N)`, a user type over a `[T]`) is the place its `deref` projection yields, and every write through it calls `deref_mut` instead; a type with `Deref` and no `DerefMut` has a read-only `.*` ([Dereference](#dereference)).
 
@@ -489,7 +606,7 @@ The rules a projection follows:
 
 - **The place is reached from a borrow parameter.** The place is rooted at one of the projection's own `&`/`&mut` parameters, through field steps and element accesses. A local, a temporary, a by-value parameter or a module-level binding is rejected, because its storage ends with the call. A `-> &mut T` projection's place is rooted at a `&mut` parameter.
 - **The sigil matches the result.** A `-> &T` projection writes `&place`, and a `-> &mut T` one writes `&mut place`. A reference binding is also a result: `x` for a parameter `x : &T` is the reference itself (the result is a reference slot, so the bare read is the reference, exactly as `&x.*` is), with the same root and origin checks. A call of another projection is a result too: `r.get()` or `bump(h)` is the reference that call returns, lent on exactly as `&r.get()` is, so its arguments must be rooted at this projection's borrow parameters. A `&mut` binding may be returned as `&T`; a `&` binding cannot be returned as `&mut T`.
-- **Raw-pointer places.** In a `pragma(Pragma.AllowUnsafe)` file the place may be a raw-pointer dereference (`&(p &+ i).*`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
+- **Raw-pointer places.** Inside `unsafe(...)` the place may be a raw-pointer dereference (`unsafe(&p.add(i).*)`), and the result may be the raw pointer `*T` itself. This is the form std's buffers use.
 - **ABI.** A projection's `&T` parameters are passed by pointer (a `&T` parameter is passed by value elsewhere), so the place it returns is the caller's.
 - **Calling a projection directly.** A projection is also an ordinary function or method, called by name: `t.index(i)`, `Trio.index(&t, i)`, `first(&t)`. A function value of a projection type is called the same way: a `fn(s : &T) -> &U` parameter or field, or an `Impl(Fn(s : &T) -> &U)` or `Dyn(Fn(s : &T) -> &U)` holding a named projection or a closure whose body yields `&place`. The call's result is the place itself, never a copy:
   - as an operand it is read through (`t.index(i) + 1`);
@@ -512,12 +629,13 @@ impl(
   MyArray,
   Index(usize)(
     Output : i32,
+    // The bound: `index` and `index_mut` check it before their bodies run.
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(3)),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)(
       cond(
         (idx == usize(0)) => &self.data0,
         (idx == usize(1)) => &self.data1,
-        (idx == usize(2)) => &self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &self.data2
       )
     )
   )
@@ -531,8 +649,7 @@ impl(
       cond(
         (idx == usize(0)) => &mut self.data0,
         (idx == usize(1)) => &mut self.data1,
-        (idx == usize(2)) => &mut self.data2,
-        true => panic("MyArray: index out of bounds")
+        true => &mut self.data2
       )
     )
   )
@@ -546,7 +663,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer (a `pragma(Pragma.AllowUnsafe)` file), and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the clause and the body with `self : &mut Self` and `-> &mut Self.Output`. The bound is in `has_index`, and the clause is the trait's, restated with a text of its own:
 
 ```yo
 impl(
@@ -554,14 +671,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -596,24 +713,26 @@ assert(list(usize(0)) == i32(999), "should be 999");
 
 ### Range Slicing
 
-An array takes a range with `..` (exclusive end) or `..=` (inclusive end) as its index. The result is an `ArrayList(T)` that owns copies of those elements:
+An array takes a range with `..` (exclusive end) or `..=` (inclusive end) as its index. The range is a place of type `[T]`, so `&arr(a .. b)` is a `&[T]` over the array's own elements, borrowed from it. An end past the length is clamped to it:
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
 
 // Exclusive range: elements at indices 1, 2, 3
-s := arr(usize(1) .. usize(4));
+s := &arr(usize(1) .. usize(4));
 assert(s.len() == usize(3), "length is 3");
 assert(s(usize(0)) == i32(20), "first element is 20");
 
 // Inclusive range: elements at indices 1, 2, 3
-s2 := arr(usize(1) ..= usize(3));
+s2 := &arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "length is 3");
 assert(s2(usize(0)) == i32(20), "first element is 20");
 
-// A range of the copy is another copy
-sub := s(usize(0) .. usize(2));
+// A range of a view is a view of the same elements; `to_owned` copies them out
+sub := &s(usize(0) .. usize(2));
 assert(sub.len() == usize(2), "two elements");
+(owned : ArrayList(i32)) = sub.to_owned();
+assert(owned(usize(1)) == i32(30), "a copy");
 ```
 
 The `..` and `..=` operators produce `Range(usize)` and `RangeInclusive(usize)` types, which are defined in the prelude:
@@ -628,7 +747,7 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 ```
 
-A view that copies nothing starts from a `&[T]`, which `unsize(&arr)` makes from an array. A range of a `[T]` is a place, so `&w(a..b)` is a `&[T]` over the same storage, borrowed with its origin:
+`unsize(&arr)` is the view of a whole array, and a range of it works the same way:
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
@@ -639,14 +758,13 @@ assert(middle.len() == usize(3), "three elements, no copy");
 
 ### Built-in vs. Trait-based Indexing
 
-Built-in array and slice types (`[T; N]` and `[T]`) use built-in indexing that generates direct C array access (`arr.data[idx]`). This is more efficient than going through the Index trait and avoids recursion issues.
+An element of an array (`[T; N]`) uses built-in indexing that generates direct C array access (`arr.data[idx]`).
 
-Custom types and standard library collections (like `ArrayList`) use the Index trait. The dispatch order is:
+Everything else uses the Index trait: a range of an array, `[T]`, and collections like `ArrayList`. The dispatch order is:
 
-1. Built-in array/slice indexing (if the callee is `[T; N]` or `[T]`)
-2. Range slicing with `..` or `..=` (if the argument is a range expression)
-3. Index trait dispatch (looks up `Index(type_of(arg))` impl on the callee type)
-4. Regular function call
+1. Built-in array indexing (if the callee is `[T; N]` and the argument is no range)
+2. Index trait dispatch (looks up `Index(type_of(arg))` impl on the callee type)
+3. Regular function call
 
 ### Inline with Operators
 
@@ -715,7 +833,7 @@ O(1) random access, correctly handles ring buffer wrapping.
 
 #### String — `Index(usize)`, read-only
 
-`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and panics past the end, like `byte_at(i)`.
+`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and requires `i < s.len()`, like `byte_at(i)`.
 
 ```yo
 (s : String) = `Hello`;
@@ -727,7 +845,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-Out-of-bounds access through the Index trait causes a **panic** at runtime. This is consistent with Rust's behavior. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
@@ -864,13 +982,12 @@ assert(b.*.norm1() == 9);
   binding, reaches the payload as `x.*.*.value`: the first star is the
   reference's, the second the handle's. The idiomatic forms are the `Box(n)`
   pattern (`.Some(Box(n)) => n.total()`) and `x.as_ref().value`.
-- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P` in
-  unsafe code; `q.add(1)` is the pointer's own method.
+- **Raw pointers.** `q.*.x` reads a field of the pointee of `q : *P`,
+  inside `unsafe(...)`; `q.add(1)` is the pointer's own method.
 - **Places.** On a `Box`, a payload member is a place: `b.*.x = v` and a
   `&mut self` call such as `b.*.items.push(v)` write the payload. Through an
   `Rc` the same spellings are E0919 (below): an `Rc` has no `DerefMut`, so
-  its payload is read-only through the handle. In a file without
-  `pragma(Pragma.AllowUnsafe)`, a write through an `Arc` is likewise
+  its payload is read-only through the handle. Outside `unsafe(...)`, a write through an `Arc` is likewise
   rejected (`a.*.n = v`, `a.*.bump()` with `self : &mut Self`): mutate an
   `Arc`'s payload through a `Mutex` or an atomic.
 - **Outside the prelude, `Deref` needs an unsized `Target`.** A `Deref` or

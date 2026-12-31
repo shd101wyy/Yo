@@ -3,7 +3,6 @@
 //! `sizeof(T)` evaluates the argument expression, resolves it to a type,
 //! and returns the size of that type in bytes as a `usize` value.
 //! If the size is not statically known, returns an unknown `usize`.
-pragma(Pragma.AllowUnsafe);
 { type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 { is_dyn_type } :: import("../../types/guards.yo");
 { String } :: import("std/string");
@@ -33,7 +32,6 @@ pragma(Pragma.AllowUnsafe);
   expr_info_table_set,
   expr_info_table_get,
   expr_info_adopt_env,
-  lookup_struct_ctor_fid,
   lookup_struct_ctor_value,
   mark_node_preevaluated,
   unmark_node_preevaluated,
@@ -43,12 +41,12 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val, create_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, t_slice, t_refine_inner, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ t_usize, t_unit, t_type } :: import("../../types/creators.yo");
+{ t_usize, t_unit, t_type, lookup_struct_ctor_fid } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { get_func_type } :: import("../../function-value.yo");
 { get_size_of_type, get_alignment_of_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
 { E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -84,7 +82,7 @@ evaluate_size_of :: (
         return(.Ok(Rc.clone(expr.*)));
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(.Ok(Rc.clone(expr.*)));
     }
   );
@@ -148,7 +146,7 @@ evaluate_size_of :: (
 /// the place (its origin the place's root, as a tuple's lend element), and a
 /// bare reference binding is the reference, not a whole-value read (E0926).
 _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env : &Environment, ctx : &mut EvalContext) -> Result(Tuple(AstExpr, ArrayList(ExprInfo)), AnyError))({
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   if(args.len() != n, {
     return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Expected "${name}" with ${n.to_string()} argument(s)`)))));
   });
@@ -184,7 +182,7 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&a), &lend_info);
       lend_args := ArrayList(AstExpr).new();
       lend_args.push(ev);
-      new_args.push(match(&a, Rc(.FnCall(l_id, l_func, _, l_infix, l_tok)) => Rc.new(AstExprNode.FnCall(l_id.*, l_func.clone(), Rc.new(lend_args), l_infix.*, l_tok.clone())), Rc(.Atom(_, _)) => a.clone()));
+      new_args.push(match(&a, Rc(.FnCall(l_id, l_func, _, l_infix, l_tok)) => Rc.new(AstExprNode.FnCall(l_id.*, l_func.clone(), Rc.new(lend_args), l_infix.*, l_tok.clone())), Rc(.Atom(..)) => a.clone()));
       out.push(lend_info);
     }, {
       // A bare reference binding is the reference value it holds (the read
@@ -204,7 +202,7 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
       );
     });
   });
-  call := match(expr, Rc(.FnCall(c_id, c_func, _, c_infix, c_tok)) => Rc.new(AstExprNode.FnCall(c_id.*, c_func.clone(), Rc.new(new_args), c_infix.*, c_tok.clone())), Rc(.Atom(_, _)) => expr.clone());
+  call := match(expr, Rc(.FnCall(c_id, c_func, _, c_infix, c_tok)) => Rc.new(AstExprNode.FnCall(c_id.*, c_func.clone(), Rc.new(new_args), c_infix.*, c_tok.clone())), Rc(.Atom(..)) => expr.clone());
   .Ok((call, out))
 });
 /// The pointee of a reference or raw pointer type, `.None` for any other.
@@ -356,14 +354,16 @@ evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
 /// S2): `__yo_slice_len(r)` is the length a `&[T]`/`*[T]` carries;
 /// `__yo_slice_ptr(r)` its first element's address, `*T`;
 /// `__yo_slice_from_raw_parts(p, n)` the `*[T]` over `n` elements at `p`. The
-/// last two are raw-pointer operations, so they need an unsafe-capable file.
+/// last builds a view from a raw pointer, a raw operation written inside
+/// `unsafe(...)` (VERDICTS-112); the first two read what a view carries, and
+/// a pointer is a value any code may hold.
 evaluate_slice_primitive :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   is_len := ast_expr_is_fn_call_of(expr, BF_SLICE_LEN, .None);
   is_ptr := ast_expr_is_fn_call_of(expr, BF_SLICE_PTR, .None);
   name := cond(is_len => BF_SLICE_LEN, is_ptr => BF_SLICE_PTR, true => BF_SLICE_FROM_RAW_PARTS);
   ptok := ast_expr_token(expr);
-  if(!is_len && !ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-    return(.Err(dyn(Box.new(format_error_message(&ptok, `\`${name}\` makes or reads a raw pointer, which is not available in safe code; add 'pragma(Pragma.AllowUnsafe);' at the top of a file that genuinely needs it.`)))));
+  if(!is_len && !is_ptr && !unsafe_gate(&ptok, expr, &String.from("building a view from a raw pointer"), false), {
+    return(.Err(dyn(Box.new(raw_operation_error(&ptok, &`\`${name}(...)\``, &String.from("It builds a view over memory a raw pointer names: the compiler cannot tell whether that memory is alive or as long as the length says."))))));
   });
   (call, infos) := try(_eval_builtin_args(expr, if(is_len || is_ptr, usize(1), usize(2)), name, env, ctx));
   info := Rc.clone(infos(usize(0)));

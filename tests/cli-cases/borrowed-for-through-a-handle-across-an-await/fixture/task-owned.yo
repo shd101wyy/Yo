@@ -1,0 +1,18 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+HolderInner :: struct(items : ArrayList(i32));
+Holder :: Rc(HolderInner);
+// The loop freezes `h`, so its cell stays, and nothing writes a payload while a second handle to it exists.
+main :: (fn(io : Io) -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  h := Rc.new(HolderInner(items : xs));
+  t := io.async((e : Io) => {
+    for(&h.*.items, x => {
+      _ := x.*;
+      e.await(yield_now(e));
+    });
+  });
+  io.await(t);
+});
+export(main);

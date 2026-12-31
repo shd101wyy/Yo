@@ -1,0 +1,16 @@
+{ println } :: import("std/fmt");
+{ lookup_host } :: import("std/net/dns");
+{ yield_now } :: import("std/async/waker");
+// The body returns while the name is looked up: the task is aborted, as any
+// pending task of the thread is, and nothing waits for the helper.
+main :: (fn(io : Io) -> unit)({
+  io.spawn(
+    io.async((io : Io) => {
+      _r := io.await(lookup_host("slow.invalid", io));
+      println("answered");
+    })
+  );
+  io.await(yield_now(io));
+  println("leaving while the name is looked up, by return");
+});
+export(main);

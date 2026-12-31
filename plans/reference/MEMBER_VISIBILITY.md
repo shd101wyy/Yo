@@ -24,12 +24,14 @@ so `std/` adopts it without waiting for a seed release. What shipped:
   `src`, `std` and `tests`, none with a `_` variant or payload label. Tests:
   `tests/cli-cases/check-an-underscore-name-in-an-enum-is-e0409`,
   `tests/member-visibility.test.yo`.
+- **`Io` and `Allocator`** (VERDICTS-112): their words are private to std, the fields `_ctx` and
+  `_vtable`, under the same `_` rule as every other member.
 - **Enforced at** property access (read and write), method resolution
   (instance and `Type._m(...)` static forms, inherent and generic-impl
   methods — generic-impl candidates carry their impl's declaring module),
   struct-literal construction (a type with any private field is not
-  constructible by literal from outside) and destructuring (named fields and
-  the `{ ... }` spread). Answers to the open questions at the bottom:
+  constructible by literal from outside), destructuring (named fields and
+  the `{ ... }` spread) and a `match`'s struct pattern (a named field). Answers to the open questions at the bottom:
   non-constructible/non-destructurable YES, `tests/` exemption NO.
 - **Diagnostic** `E0405` (`yo explain E0405`); classifier keys on
   "is private". Codegen is untouched — the emitted C is byte-identical.

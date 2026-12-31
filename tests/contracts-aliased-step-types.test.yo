@@ -1,0 +1,54 @@
+//! A per-step clause binds the yielded value and the result at the type the
+//! declared result gives them, also where that type is an alias, which does
+//! not show it at the function.
+//! issues/fixed/2026-12-26-a-step-clause-on-an-aliased-result-type-refuses-a-bare-variant.md
+{ assert, panic } :: import("std/assert");
+
+E :: enum(Bad);
+Steps :: Iterator(Item := Result(i64, E));
+Talk :: Coroutine(i64)(Yield := Option(i64), Return := Result(i64, E));
+_check :: (fn(x : i64, ensures(r.is_ok() == (x >= i64(0)))) -> (r : Result(i64, E)))(cond((x >= i64(0)) => .Ok(x), true => .Err(.Bad)));
+
+_items :: (fn(n : i64, ensures(yields(g, r => match(&r, .Ok(v) => (v.* >= i64(0)), .Err(_) => true)))) -> (g : Impl(Steps)))(
+  gen({ n }() => {
+    yield(.Ok(n));
+    v := try(_check(n - i64(5)));
+    yield(.Ok(v));
+  })
+);
+
+_talk :: (fn(ensures(yields(c, (a, v) => v.is_some())), ensures(completes(c, (a, r) => (r.is_ok() || (a < i64(0)))))) -> (c : Impl(Talk)))(
+  coro((first : i64) => {
+    mut(x) := try(_check(first));
+    while(x < i64(10), {
+      next := yield(.Some(x));
+      if(next == i64(-7), return(.Err(.Bad)));
+      x = try(_check(next));
+    });
+    .Ok(x)
+  })
+);
+
+test("a checked item of an aliased iterator is a bare variant", {
+  mut(g) := _items(i64(7));
+  assert(match(g.next(), .Some(.Ok(v)) => (v == i64(7)), _ => false), "the first item");
+  assert(match(g.next(), .Some(.Ok(v)) => (v == i64(2)), _ => false), "the second item");
+  assert(g.next().is_none(), "the end");
+  mut(h) := _items(i64(3));
+  assert(match(h.next(), .Some(.Ok(v)) => (v == i64(3)), _ => false), "the item before the failure");
+  assert(match(h.next(), .Some(.Err(_)) => true, _ => false), "a failed `try` is the last item");
+  assert(h.next().is_none(), "the end after the failure");
+});
+
+/// Whether the coroutine, resumed with 1 and then `second`, completes with `.Ok`.
+_completes_ok :: (fn(second : i64, ensures(ok == (second >= i64(10)))) -> (ok : bool))({
+  mut(c) := _talk();
+  match(c.resume(i64(1)), .Yielded(v) => assert(v.is_some(), "the yielded value"), .Complete(_) => panic("completed too early"));
+  match(c.resume(second), .Complete(r) => r.is_ok(), .Yielded(_) => panic("did not complete"))
+});
+
+test("a checked result of an aliased coroutine is a bare variant at each exit", {
+  assert(_completes_ok(i64(12)), "the body's end");
+  assert(!_completes_ok(i64(-7)), "a `return`");
+  assert(!_completes_ok(i64(-1)), "a failed `try`");
+});

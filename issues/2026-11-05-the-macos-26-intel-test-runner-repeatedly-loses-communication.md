@@ -301,3 +301,12 @@ Each has the same annotation ("The hosted runner lost communication with the ser
 | 2026-12-21 | 50838178833 (056aeee4c2) | 156961875789 | 0/3 | 55 min |
 
 Different shards on consecutive batteries, and neither battery's other shards failed, so rule 1 applies: infrastructure. Neither was rerun, because newer native runs cover the same code. Runs 50648047552 and 50653122894, which the coordinator's log listed as losses, show every intel shard green on their latest attempt, so they are not counted here.
+
+## Update 2026-12-25: two losses on one day
+
+| Date | Run (sha) | Job | Shard | Ran for |
+| --- | --- | --- | --- | --- |
+| 2026-12-25 | 51766565556 (ca5ff5db39) | 160083997121 | 0/3 | 85 min |
+| 2026-12-25 | 51788130827 (d318566092) | 160146073546 | 2/3 | 45 min |
+
+Both have the annotation of the earlier losses, and they are different shards of two batteries, so rule 1 applies: infrastructure.

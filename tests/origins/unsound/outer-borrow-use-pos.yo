@@ -1,0 +1,29 @@
+// expect: accept
+// Reborrows through `x` used inside the function.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+bump :: (fn(x : &mut &mut ArrayList(i32)) -> i32)({
+  grow(&mut x.*.*);
+  grow(&mut x.*.*);
+  x.*(usize(0))
+});
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(r) := &mut xs;
+  println(bump(&mut r));
+  r.push(i32(2));
+  println(r.len());
+});
+export(main);

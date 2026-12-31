@@ -1,0 +1,29 @@
+{ println } :: import("std/fmt");
+{ malloc, free } :: import("std/libc/stdlib");
+{ Thread } :: import("std/thread");
+Shared :: struct(at : *i64);
+derive(Shared, Copy, Clone);
+unsafe(impl(Shared, Send()));
+// The accesses that race are the load and the store of this function.
+count_at :: (fn(p : Shared) -> unit)({
+  (mut(i) : i32) = i32(0);
+  while(i < i32(100000), i = (i + i32(1)), {
+    unsafe({
+      p.at.* = (p.at.* + i64(1));
+    });
+  });
+});
+main :: (fn() -> unit)({
+  block := unsafe(malloc(usize(8))).unwrap();
+  p := Shared(at : (*i64)(block));
+  unsafe({
+    p.at.* = i64(0);
+  });
+  one := Thread(unit).spawn(_io => unsafe(count_at(p)));
+  two := Thread(unit).spawn(_io => unsafe(count_at(p)));
+  one.join();
+  two.join();
+  println("joined");
+  unsafe(free(.Some(block)));
+});
+export(main);

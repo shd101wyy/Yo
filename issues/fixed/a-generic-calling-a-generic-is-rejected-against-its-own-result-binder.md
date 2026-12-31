@@ -38,7 +38,7 @@ Declaring the intermediate (`(r : U) = twice(u); r`) fails the same way.
 
 `twice`'s definition-time trial types `x + x` as `unit`: no operator impl is found for an
 unconstrained `T`, and the call falls through to the soft path
-(`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The trial accepts that
+(`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The trial accepts that
 (`dg_trial_degenerate`), but the id-preserving trial clone leaves `unit` stamped on the
 body's node.
 

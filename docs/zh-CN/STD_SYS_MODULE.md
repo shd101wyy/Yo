@@ -6,7 +6,7 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 
 | 平台        | 后端     | 状态      | 描述                                                                       |
 | ----------- | -------- | --------- | -------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；环形层已内嵌，无库依赖）        |
+| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；自有环形层，无库依赖）        |
 | **macOS**   | kqueue   | ✅ 已完成 | kqueue 事件循环：socket/pipe 使用非阻塞 I/O，常规文件使用同步 pread/pwrite |
 | **Windows** | IOCP     | ✅ 已完成 | 使用重叠 I/O 的 I/O 完成端口                                               |
 
@@ -94,17 +94,16 @@ timer :: import("std/sys/timer");
 
 **每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把一个 `Io` 作为最后
 一个参数。操作是冷 future（`Impl(Future(i32))`）：在被 await 时才通过 await 它的任务的 `Io`
-表提交（`e.vtable.*.read(e.ctx, op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
+表提交（`e.raw_vtable().*.read(e.raw_ctx(), op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
 条目在 `op` 中启动操作，`op` 是 await 它的帧中的一个 `IoOp`，所以被 await 的操作不做任何分配。
 `events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 
 main :: (fn(io : Io) -> unit)({
-  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io));
+  fd := io.await(unsafe(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io)));
   if(fd >= i32(0), {
     _c := io.await(file.close(fd, io));
   });
@@ -311,7 +310,7 @@ io_uring 是 Linux 的现代异步 I/O 接口（内核 5.1 引入；本运行时
 - **批处理**：每次系统调用可提交多个 I/O 操作
 - **真正异步**：由内核执行 I/O，而非仅通知
 
-**无库依赖**：环形层（setup/mmap、提交、完成、SQE prep 辅助函数）以内嵌方式生成到 C 代码中，使用 `__yo_uring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
+**无库依赖**：环形层（setup/mmap、提交、完成、每种操作一个函数）是 Yo 自己依据内核接口编写的，作为生成的 C 代码的一部分，使用 `__yo_kring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
 
 **内核版本要求：**
 
@@ -411,7 +410,6 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 ### Linux (io_uring)
 
 - [io_uring 文档](https://kernel.dk/io_uring.pdf)
-- [liburing](https://github.com/axboe/liburing)
 - [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
 
 ### macOS (kqueue)

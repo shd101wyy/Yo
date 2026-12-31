@@ -1,0 +1,36 @@
+// expect: accept
+// A list taken by value over the caller's origin gives back what it held: a copy of the caller's reference, and no place in the list
+// (issues/fixed/2026-12-24-what-a-local-list-over-a-spelled-origin-gives-back-counts-as-holding-the-list.md).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+L :: ArrayList(String);
+iterated :: (fn(generic(p : Origin), t : &mut Option(&(L, p)), v : ArrayList(&(L, p))) -> unit)({
+  mut(it) := v.into_iter();
+  t.* = it.next();
+});
+popped_by_value :: (fn(generic(p : Origin), t : &mut Option(&(L, p)), v : ArrayList(&(L, p))) -> unit)({
+  mut(w) := v;
+  t.* = w.pop();
+});
+returned :: (fn(generic(p : Origin), v : ArrayList(&(L, p))) -> Option(&(L, p)))({
+  mut(w) := v;
+  w.pop()
+});
+main :: (fn() -> unit)({
+  mut(xs) := L.new();
+  xs.push(String.from("a string that is long enough for the heap"));
+  mut(o) := Option(&L).None;
+  mut(i) := ArrayList(&L).new();
+  i.push(&xs);
+  iterated(&mut o, i);
+  match(o, .Some(r) => println(&r(usize(0))), .None => ());
+  mut(p) := ArrayList(&L).new();
+  p.push(&xs);
+  popped_by_value(&mut o, p);
+  match(o, .Some(r) => println(&r(usize(0))), .None => ());
+  mut(r) := ArrayList(&L).new();
+  r.push(&xs);
+  match(returned(r), .Some(e) => println(&e(usize(0))), .None => ());
+});
+export(main);

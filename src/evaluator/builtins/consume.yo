@@ -16,6 +16,7 @@
 { is_temp_variable_name } :: import("../../utils.yo");
 {
   Environment,
+  find_variable_in_env,
   get_variables_from_env,
   variable_value_type
 } :: import("../../env.yo");
@@ -121,7 +122,7 @@ _is_init_assignment :: (fn(arg : &AstExpr) -> bool)(
     ast_expr_is_fn_call_of(arg, BF_UNSAFE, Option(usize).Some(usize(1))) => match(
       arg,
       Rc(.FnCall(_, _, Rc(uargs), _, _)) => match(uargs.get(usize(0)).cloned(), .Some(inner) => recur(&inner), .None => false),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     ),
     true => false
   )
@@ -238,7 +239,7 @@ evaluate_consume :: (
       // parameter is (BORROW_CHECKER_COMPLETENESS.md §5: a consumed argument
       // is `access(place, drop)`; audit A13).
       if(!is_tv, {
-        match(get_variables_from_env(&cur_env, &vname).last().cloned(), .Some(cv) => try(access_move(&cv, ast_expr_token(&arg_expr), &cur_env, ctx)), .None => ());
+        match(find_variable_in_env(&cur_env, &vname), .Some(cv) => try(access_move(&cv, ast_expr_token(&arg_expr), &cur_env, ctx)), .None => ());
       });
       try(set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, false, is_tv));
     },

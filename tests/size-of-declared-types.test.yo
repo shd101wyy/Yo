@@ -1,0 +1,65 @@
+//! `size_of(T)` is the size of what the C backend declares for `T`; a
+//! container allocates by it.
+//! issues/fixed/2026-12-25-size-of-an-rc-of-dyn-is-one-word-where-the-handle-is-two.md
+//! issues/fixed/2026-12-25-size-of-a-struct-counts-its-constant-fields.md
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+Area :: trait(area : (fn(self : &Self) -> i32));
+Square :: struct(side : i32);
+impl(Square, Area(area : (fn(self : &Self) -> i32)(self.side * self.side)));
+derive(Square, Copy, Clone);
+_WORD :: size_of(usize);
+_shared :: (fn(side : i32) -> Rc(Dyn(Area)))(dyn(Rc.new(Square(side : side))));
+test("a list of Rc(Dyn(T)) has room for its handles", {
+  assert(size_of(Rc(Dyn(Area))) == (_WORD * usize(2)), "the handle is the data pointer and the vtable");
+  assert(align_of(Rc(Dyn(Area))) == _WORD, "its alignment");
+  mut(xs) := ArrayList(Rc(Dyn(Area))).new();
+  (mut(k) : i32) = i32(1);
+  while(k <= i32(9), k = (k + i32(1)), {
+    xs.push(_shared(k));
+  });
+  (mut(sum) : i32) = i32(0);
+  for(&xs, r => {
+    sum = (sum + (r.*).*.area());
+  });
+  assert(sum == i32(285), "every handle is read back");
+});
+test("an optional Rc(Dyn(T)) and a struct that holds one", {
+  Holder :: struct(tag : u8, shape : Rc(Dyn(Area)));
+  assert(size_of(Holder) == (_WORD * usize(3)), "the tag is padded to a word");
+  mut(xs) := ArrayList(Option(Rc(Dyn(Area)))).new();
+  (mut(k) : i32) = i32(1);
+  while(k <= i32(9), k = (k + i32(1)), {
+    xs.push(.Some(_shared(k)));
+  });
+  xs.push(.None);
+  (mut(sum) : i32) = i32(0);
+  for(&xs, r => {
+    match(
+      r,
+      .Some(s) => {
+        sum = (sum + (s.*).*.area());
+      },
+      .None => {
+        sum = (sum + i32(1000));
+      }
+    );
+  });
+  assert(sum == i32(1285), "every element is read back");
+});
+Tagged :: struct(tag :: i64(7), x : i32, y : i32);
+derive(Tagged, Copy, Clone);
+OnlyConstant :: struct(tag :: i64(7));
+test("a constant field of a struct has no storage", {
+  assert(size_of(Tagged) == usize(8), "two i32");
+  assert(align_of(Tagged) == usize(4), "an i32's alignment");
+  assert(size_of(Array(Tagged, usize(3))) == usize(24), "an array of them");
+  assert(size_of(OnlyConstant) == usize(1), "a struct with no stored field has one byte");
+  mut(xs) := ArrayList(Tagged).new();
+  (mut(k) : i32) = i32(0);
+  while(k < i32(9), k = (k + i32(1)), {
+    xs.push(Tagged(x : k, y : -k));
+  });
+  last := xs(usize(8));
+  assert((last.x == i32(8)) && (last.y == i32(-8)), "the last element");
+});

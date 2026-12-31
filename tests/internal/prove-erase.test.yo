@@ -1,0 +1,135 @@
+//! The proved checks that may go, and the bodies without them
+//! (plans/backlog/PROOF_KERNEL.md §11.5, step KE).
+//!
+//! The programs of `tests/yir/erase/` are lowered and their checks are proved.
+//! Each function of `stops.yo` has an `ensures` that the kernel proves, and says
+//! in its name whether the clause itself can end a run or write what is read
+//! later. Those of `premises.yo` say whether what their addition's check
+//! follows from is enforced (net N8).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ read_to_string } :: import("std/fs/file");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ BodyKind, CheckKind, Phase, StmtId } :: import("../../src/yir/body.yo");
+{ erase_checks } :: import("../../src/yir/erase.yo");
+{ validate, report_v8 } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies } :: import("../../src/evaluator/yir-build/build.yo");
+{ Bodies } :: import("../../src/verifier/yir/gen.yo");
+{ prove_checks } :: import("../../src/verifier/prove.yo");
+{ erasable_checks } :: import("../../src/verifier/erasable.yo");
+/// The lowered bodies of the program at `path`.
+_bodies_of :: (fn(path : &String, text : &String, io : Io) -> Bodies)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
+  exprs := parse(text, path).ok().expect("the program parses");
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false), "the program evaluates");
+  mut(bodies) := Bodies.new();
+  for(yir_take_bodies(), body => bodies.add(body));
+  bodies
+});
+/// The checks of `kind` in the functions of `path` that are named `goes_` or
+/// `stays_`: how many there are, after each was held against its name. With `all_proved`
+/// the ones that stay are proved as well.
+_held_to_their_names :: (fn(path : String, kind : CheckKind, all_proved : bool, io : Io) -> usize)({
+  std_path := resolve_std_path();
+  text := io.await(read_to_string(&path, io)).ok().expect("the program is read");
+  bodies := _bodies_of(&path, &text, io);
+  mut(which) := ArrayList(usize).new();
+  for(bodies.all.indices(), n => which.push(n));
+  proofs := prove_checks(&bodies, &which, &std_path, false, &String.new(), &mut (_ => ()), io);
+  erasable := erasable_checks(&bodies, &proofs.proved_at);
+  // A body under a contract has no name of its own: its definition has.
+  lines := text.split("\n").map(l => l.to_string()).collect(ArrayList(String));
+  (mut(seen) : usize) = usize(0);
+  for(bodies.all.indices(), n => {
+    body := bodies.all.index(n);
+    // Its definition starts there or on a line above.
+    here := body.key.at.*.module_path.*.contains(&path);
+    (mut(at) : usize) = usize(body.key.at.*.row);
+    while(here && (at > usize(0)) && !lines(at).contains(" :: "), {
+      at = (at - usize(1));
+    });
+    name := if(here, lines(at).clone(), String.new());
+    for(body.stmts.indices(), s => {
+      match(
+        &body.stmts(s),
+        .Check(k, _, _) => {
+          goes := erasable(n).gone.contains(&u32(s));
+          proved := proofs.proved_at(n).contains(&u32(s));
+          println(`${body.name} s${s}: proved ${proved}, goes ${goes}`);
+          assert(!goes || proved, "only a proved check goes");
+          reasons := erasable(n).stays.iter().filter({ s }(k) => (k.stmt == u32(s))).map(k => k.why.clone()).collect(ArrayList(String));
+          assert(reasons.len() == if(proved && !goes, usize(1), usize(0)), "a proved check that stays has its reason, and no other has one");
+          for(&reasons, why => println(`  stays: ${why}`));
+          assert(!goes || (k.* != CheckKind.Requires), "a requires stays");
+          if((k.* == kind) && (name.starts_with("goes_") || name.starts_with("stays_")), {
+            assert(proved == (all_proved || name.starts_with("goes_")), `proved ${proved}: ${name}`);
+            assert(goes == name.starts_with("goes_"), `goes ${goes}: ${name}`);
+            seen = (seen + usize(1));
+          });
+        },
+        _ => ()
+      );
+    });
+    r := erase_checks(body, &erasable(n).gone);
+    assert(validate(&r, Phase.Built).is_empty() && report_v8(&r).is_empty(), `${body.name} is valid without them`);
+  });
+  seen
+});
+test("prove erase: a proved clause goes only when nothing in it can end a run or write what is read later", {
+  seen := _held_to_their_names(`tests/yir/erase/stops.yo`, CheckKind.Ensures, true, io);
+  assert(seen == usize(10), `${seen} clauses`);
+});
+test("prove erase: a check stays when what it follows from is said and never checked", {
+  seen := _held_to_their_names(`tests/yir/erase/premises.yo`, CheckKind.Overflow, false, io);
+  assert(seen == usize(7), `${seen} additions`);
+});
+test("prove erase: a check of what a coroutine accepts stays, were every check proved", {
+  path := `tests/yir/erase/steps.yo`;
+  text := io.await(read_to_string(&path, io)).ok().expect("the program is read");
+  bodies := _bodies_of(&path, &text, io);
+  mut(proved) := ArrayList(ArrayList(StmtId)).new();
+  for(&bodies.all, body => {
+    mut(checks) := ArrayList(StmtId).new();
+    for(body.stmts.indices(), s => if(match(&body.stmts(s), .Check(_, _, _) => true, _ => false), checks.push(u32(s))));
+    proved.push(checks);
+  });
+  erasable := erasable_checks(&bodies, &proved);
+  (mut(entries) : usize) = usize(0);
+  (mut(items) : usize) = usize(0);
+  for(bodies.all.indices(), n => {
+    body := bodies.all.index(n);
+    if(
+      body.kind == BodyKind.Coroutine,
+      for(
+        proved(n).iter(),
+        s => match(
+          &body.stmts(usize(s.*)),
+          .Check(kind, _, _) => cond(
+            (kind.* == CheckKind.Requires) => {
+              assert(!erasable(n).gone.contains(s), `s${s.*} accepts what the body's proofs assume`);
+              entries = (entries + usize(1));
+            },
+            (kind.* == CheckKind.Ensures) => {
+              assert(erasable(n).gone.contains(s), `s${s.*} is a proved check of what it yields`);
+              items = (items + usize(1));
+            },
+            true => ()
+          ),
+          _ => ()
+        )
+      )
+    );
+  });
+  // One where the body begins and one where the `yield` goes on.
+  assert((entries == usize(2)) && (items == usize(1)), `${entries} of accepts, ${items} of yields`);
+});

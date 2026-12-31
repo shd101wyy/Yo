@@ -34,22 +34,35 @@
 //! once). `unlock` hands the lock to the front waiter rather than freeing it
 //! for a re-check, so acquisition is FIFO across event loops too.
 //!
+//! A section is scoped, as `std/sync`'s is: `with_lock` takes a synchronous
+//! body and `with_lock_async` takes the future of a section that awaits, and
+//! both release the lock however the section ends.
+//!
 //! ```yo
 //! { Mutex } :: import("std/async/mutex");
+//! { yield_now } :: import("std/async/waker");
 //! m := Arc.new(Mutex(i64).new(i64(0)));
-//! io.await(m.*.lock(io));
-//! // ... awaits allowed here — the section stays exclusive ...
-//! m.*.set(m.*.get() + i64(1));
-//! m.*.unlock();
+//! io.await(
+//!   m.*.with_lock_async(
+//!     io.async({ m : Arc.clone(m) }(io : Io) => {
+//!       io.await(yield_now(io)); // the section stays exclusive across awaits
+//!       m.*.set(m.*.get() + i64(1));
+//!     }),
+//!     io
+//!   )
+//! );
 //! ```
+//!
+//! `lock` and `unlock` are the two halves for a section that no scope holds.
+//! Nothing ties them together: an early `try` or `return` between them leaves
+//! the lock held.
 //!
 //! ## Stability
 //!
-//! unstable — `new`, `lock`, `with_lock`, `try_lock`, `unlock`, `is_locked`,
-//! `get` and `set` are intended to keep their names and meanings, over a
+//! unstable — `new`, `lock`, `with_lock`, `with_lock_async`, `try_lock`,
+//! `unlock`, `is_locked`, `get` and `set` are intended to keep their names and meanings, over a
 //! waiter queue with FIFO acquisition. The mutex is a move-only value shared
 //! as `Arc(Mutex(T))`.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { Waker, Park } :: import("./waker.yo");
 { RawMutex, __yo_thread_self } :: import("../sync/mutex");
@@ -91,13 +104,13 @@ _Core :: struct(
 // a time, and the state holds only plain words and wakers, which are
 // thread-safe tokens that reach no `Rc` (`std/async/waker`). So the core may be
 // moved to, shared between and dropped on any thread.
-impl(_Core, Send());
-impl(_Core, Sync());
+unsafe(impl(_Core, Send()));
+unsafe(impl(_Core, Sync()));
 impl(
   _Core,
   /// The state cell. Read or write it only between `_guard.lock()` and
   /// `_guard.unlock()`.
-  _state : (fn(self : &Self) -> *_LockState)(addr_of(self._st.*)),
+  _state : (fn(self : &Self) -> *_LockState)(unsafe(addr_of(self._st.*))),
   /// Hand the held lock to the longest-waiting acquirer that can still take
   /// it, or free it when none can. Call with the guard held.
   ///
@@ -240,8 +253,8 @@ Mutex :: (fn(comptime(T) : Type) -> comptime(Type))(
 // (`std/async/waker`). So the mutex may be moved to and shared between threads
 // whenever `T` may be moved between them: `Sync` for `T <: Send`, as
 // `std/sync`'s `Mutex` and Rust's `tokio::sync::Mutex`.
-impl(generic(T : Type), where(T <: Send), Mutex(T), Send());
-impl(generic(T : Type), where(T <: Send), Mutex(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Send), Mutex(T), Sync()));
 impl(
   generic(T : Type),
   Mutex(T),
@@ -259,7 +272,7 @@ impl(
   ),
   /// The value's place, inside the `UnsafeCell`. Read or write it under the
   /// core's guard, or while holding the async lock.
-  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._value.*))),
+  _value_ptr : (fn(self : &Self) -> *T)(unsafe(UnsafeCell(T).raw_get(addr_of(self._value.*)))),
   /// Take the lock if it is free (`.None`), else queue a fresh park's waker
   /// (moved) at the back of the waiters and return the park with its ticket,
   /// in one guarded step: a waiter cannot miss an `unlock` that runs between
@@ -273,7 +286,7 @@ impl(
       t := unsafe(st.*._next_ticket);
       unsafe(consume(st.*._next_ticket = (t + u64(1))));
       unsafe(st.*._waiters.push(_Waiter(_ticket : t, _thread : __yo_thread_self(), _waker : p.waker())));
-      out = Option(_Parked).Some(_Parked(_park : p, _ticket : t));
+      out = unsafe(Option(_Parked).Some(_Parked(_park : p, _ticket : t)));
     }, {
       unsafe(consume(st.*._locked = true));
     });
@@ -310,7 +323,7 @@ impl(
   ),
   /// Run `body` under the lock as one critical section: acquire, run to
   /// completion, release. `body` is a synchronous closure and cannot await;
-  /// for a section that spans awaits call `lock`/`unlock` directly. Only the
+  /// a section that spans awaits is `with_lock_async`'s. Only the
   /// async lock is held while `body` runs, never the guard, so a waiter on
   /// another thread parks instead of blocking its loop, and `body` may call
   /// `is_locked`/`try_lock` on this mutex (`get`/`set` too, though it has the
@@ -331,6 +344,32 @@ impl(
       _release := _AsyncUnlocker(_core : Arc.clone(self._core));
       r := body(&mut unsafe(vp.*));
       return(r);
+    })
+  ),
+  /// Run the future `section` under the lock: acquire, start and await
+  /// `section`, release, and resolve to its value. This is `with_lock` for a
+  /// section that spans awaits. The lock is released however the section ends:
+  /// its value, an early `return` or `try` inside it, or the abort of the
+  /// task that awaits it. `section` is cold, so it starts only once the lock
+  /// is held; it reaches the value through its own handle on the mutex:
+  ///
+  /// ```yo
+  /// { Mutex } :: import("std/async/mutex");
+  /// m := Arc.new(Mutex(i64).new(i64(0)));
+  /// io.await(
+  ///   m.*.with_lock_async(
+  ///     io.async({ m : Arc.clone(m) }(io : Io) => {
+  ///       m.*.set(m.*.get() + i64(1));
+  ///     }),
+  ///     io
+  ///   )
+  /// );
+  /// ```
+  with_lock_async : (fn(generic(R : Type), self : &Self, section : Impl(Future(R)), io : Io) -> Impl(Future(R)))(
+    io.async({ self : &self.*, section }(io : Io) => {
+      io.await(self.lock(io));
+      _release := _AsyncUnlocker(_core : Arc.clone(self._core));
+      io.await(section)
     })
   ),
   /// Acquire the lock without suspending: true on success. A lock being

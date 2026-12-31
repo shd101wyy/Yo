@@ -71,8 +71,13 @@ There are three kinds of type:
   branch that did not move it. A moved-out value is not dropped by its old owner.
 - **Drop glue** is derived from a type's fields: `Drop.drop(&mut self)` runs first, if the type implements `Drop`, and
   then each field's glue. A value with no drop glue costs nothing at its drop point.
+  `MaybeUninit(T)` has none, whatever `T` holds: its slot may never have been written, and `assume_init` alone gives
+  the value an owner.
 - **`Drop`** (decision 45) is Rust's `Drop`. Its method takes `self : &mut Self`, so a destructor may take a field out
   or reset it, and the field drops that follow read what it left. A `Drop` value type is move-only.
+  - A value of a type with a `Drop` impl is never taken apart: a destructuring or a consuming `match` that would move a
+    part out is E0901 (Rust's E0509), at any depth of the pattern. An arm that binds no part drops the value when it is
+    entered; one that copies parts out drops it at the arm's end.
   - A destructor runs automatically, exactly once. An explicit call (`x.drop()`, `T.drop(&x)`, `(T <: Drop).drop(&x)`)
     is E0915.
   - `drop(x)` (the prelude's, Rust's `mem::drop`) moves `x` in and ends it early. A later use of `x` is E0901.
@@ -153,8 +158,10 @@ There are three kinds of type:
   is copied by naming it, `q := r`; a `T` that is not `Clone` is E0610, never the copy of the reference. A `&&T` gives a
   `&T` and a `&mut T` a `T`; an unsized referent (`&str`) gives the view. In a generic body a receiver whose type is a
   type parameter `F` resolves a method at `Self = F` before the probe reads through `F`'s instantiation, so a bound's
-  method is `F`'s own at every instantiation, `F = &U` included (v0.2.92; until then the receiver is probed through the
-  instantiation, `issues/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md`).
+  method is `F`'s own at every instantiation, `F = &U` included: `v.clone()` with `v : F` at `F = &U` is the `&U` copy,
+  and `v.m()` calls `impl(&U, Tr)`'s `m`, never `impl(U, Tr)`'s (`tests/impl-ref.test.yo`). The receiver is lent as
+  written at every instantiation: `x.v.m()`, `t.0.m()`, `xs(i).m()` and `(&x.v).m()` lend that place's own storage at
+  `F = &U` as they do at a value type, and a call result lends a hidden statement local (VERDICTS-127).
 - **Call arguments are exclusive** (decision 28). Two places overlap when one is a prefix of the other; index and
   projection places on one root overlap conservatively. A `&mut` argument may not overlap any other argument, the
   receiver included, and a value that carries a `&mut` borrow (a `&mut`-capturing closure, a borrowing future) counts as
@@ -181,12 +188,21 @@ There are three kinds of type:
   (`HashMap(K, &V)`, `Deque(&T)`, `Rc(&T)`), and a `&mut` under a cell, is E0909 today; that is open parity work
   (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
+- **The value of an assignment holds no loan.** `prev := (h = v)` is the old value of `h`; when its type can hold a
+  borrow, reading it is E0923, since the store has already replaced `h`'s loans. `replace(&mut h, v)` keeps the old
+  value with what it borrows.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,
   they are not accessed except through it. A conflict with a local borrow is E0911; a reference that would outlive its
   places is E0912 (a local) or E0909 (a returned or stored one); an origin that does not cover what flows into it is
   E0923.
 - **Local borrows** (decision 18): `y := &place` and `y := &mut place`, or `(y : &T) = &place` with an annotation.
   Exclusivity is by place: `a := &mut s.left; b := &mut s.right` is accepted, because sibling fields do not overlap.
+  A borrow of a mutable module-level place may not be live across a call or an `await`. One through an `Rc` or `Arc`
+  may (2026-12-26): it freezes its handle, so no handle to that payload is alone, and a payload is written only
+  through one that is. The decision first banned it across an `await`, when a payload could be written through any
+  handle.
+  The loan-facts pass has this rule. Until it decides (step B4) the shipped checker still refuses a borrow through a
+  cell across an `await`, and one of any module-level place across a call (E0911); the user docs change with B4.
 - **A lend of a place of reference type is a reference to the reference** (BORROW_CHECKER_COMPLETENESS §7 P3,
   extended to every place 2026-12-09). `&r`, `&h.r`, `&t.0` and `&p.*` lend that place itself when its type is
   `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a
@@ -210,7 +226,9 @@ There are three kinds of type:
 - **Projections** (decision 24): a function whose result is `&T` is a read projection and one whose result is `&mut T` a
   mutable projection. The result is a reference value: a receiver, an argument, an operand, the left of `=`, a `for`
   source, bindable to a local, and returnable under the origin return rule. While a `&mut` projection is live, its base
-  is exclusively borrowed.
+  is exclusively borrowed. As a component of a tuple, array or record literal that no type declares, or as an
+  argument for a by-value type parameter that nothing has solved yet, a bare call with a sized referent is E0926: the copy is `f(&x).*` or `f(&x).clone()`, and the reference is bound first or held by a
+  declared type (VERDICTS-132). It becomes the reference itself once step B3 of VERDICTS-130 has met its gate.
 - **`.` reads through references, and `.*` is the only dereference** (VERDICTS-73, VERDICTS-75):
   - `r.x`, `r.m()` and `r(i)` read through a `&`/`&mut` reference `r`: a reference has no members of its own.
   - `.` never forwards through an owner or a handle: a payload member read with `.` alone is E0623. A payload member
@@ -255,6 +273,8 @@ There are three kinds of type:
   opts a type out, and an API may bound on it, though nothing in std does.
 - **`RefCell(T)` is the one spelling of the dynamic exclusivity check** (decision 41); outside it the check is static.
   It holds the borrow marks and exposes closures (`with`, `with_mut`, `replace_with`), never a guard value. It is `Send` iff `T <: Send` and never `Sync`.
+  The marks and the value lie in the cell's own storage (`refcell-inline`), so a cell allocates nothing, and a struct that
+  contains itself needs a `Box` or an `Rc` on the way.
 - **`std/sync` types are move-only values shared as `Arc(...)`** (VERDICTS-70): a `Mutex(T)`, `RwLock(T)`, a latch or
   an atomic is a value, and tasks or threads share it as `Arc(Mutex(T))`. The channel endpoints are handles over an
   `Arc`: a `Sender` implements `Clone`, a `Receiver` does not.
@@ -286,6 +306,9 @@ There are three kinds of type:
   from the body. A closure that is too weak for its slot is E0913. Escaping is the parameter's mode: `f : &Impl(Fn(…))`
   does not escape, a by-value `f` may. `Impl(Fn(...))` is static; a generic that copies one writes
   `Impl(Fn(...), Clone)`.
+- **An implicit capture is the entry `{ name }`** (VERDICTS-44, R-CAP-1), in a closure, `io.async`, `gen`, `coro` and
+  `Thread.spawn` body alike: a value is copied or moved, and a `&T` reference copies the REFERENCE, never what it refers
+  to, so the closure or the future has the reference's origin. A `&mut T` moves only where a list names it.
 - **Closure soundness** (decision 38):
   - **A.** A closure is an origin-carrying value: its type carries its captures' origins (O7), and it stands wherever
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
@@ -311,7 +334,7 @@ There are three kinds of type:
   `String`, a collection or a `Box` of `Send` values is `Send`, because the move hands over the only owner. `Sync` means
   shared references to it may be read from several threads: a uniquely owned buffer is `Sync` when its elements are,
   so `Arc(String)` is legal read-only sharing. There is no isolation walk. Raw pointers are neither `Send` nor `Sync`
-  unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
+  unless a type opts in with `unsafe(impl(T, Send()))`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
 - **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
@@ -371,17 +394,16 @@ There are three kinds of type:
 
 ## 9. Unsafe files and the compiler side
 
-- **`pragma(Pragma.AllowUnsafe)` gates raw memory** (decision 6, MEMORY_SAFETY). The heap cell primitive, raw pointer
-  reads and writes, and `unsafe(...)` blocks are usable only in a file that declares the pragma. Safe code cannot name
-  the cell.
+- **`unsafe(...)` gates raw memory** (decision 6, MEMORY_SAFETY). The heap cell primitive and raw pointer
+  reads and writes are usable only inside `unsafe(...)`. Safe code cannot name the cell.
 - **`__yo_` is the compiler's namespace** (VERDICTS-72). A name that starts with `__yo_` may not be bound by source text
   outside the std tree (`extern` and `c_include` members, `::`, `:=`, parameters, pattern bindings, import renames):
-  E0407. `pragma(Pragma.AllowUnsafe)` does not unlock it. Calling a builtin by name is unaffected.
+  E0407. Calling a builtin by name is unaffected.
 - **What the compiler knows about ownership** is three things: a move, a destructor call where an owner's life ends, and
   how to derive drop glue from a type's fields. It inserts no reference-count operation anywhere: `Rc`/`Arc` count in
   their `Clone` and `Drop` impls, which are ordinary prelude code over the cell's runtime externs (VERDICTS-70).
-- **The compiler's drop is `__yo_drop`**, accepted only in code the compiler synthesizes. It is rejected in an
-  `AllowUnsafe` file, in the prelude, in a user macro and in a derive rule's code string; the help names `drop(x)` and
+- **The compiler's drop is `__yo_drop`**, accepted only in code the compiler synthesizes. It is rejected in
+  every source file, the prelude included; the help names `drop(x)` and
   `unsafe(drop_in_place(p))`. `drop_in_place` runs on the intrinsic `__yo_drop_in_place`, and a type's drop glue is
   the emitted C method `__yo_drop_glue`. (A derive rule's code string still launders the unsafe, private-member and
   `__yo_` binder gates: `issues/fixed/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md`.)
@@ -431,7 +453,7 @@ There are three kinds of type:
 | 3 | explicit copies are `Clone` | §1 |
 | 4 | superseded by 46 | — |
 | 5 | `Arc` reads are a borrowed place; sharing needs `Sync` | §5 |
-| 6 | the heap cell is usable only in `AllowUnsafe` files | §9 |
+| 6 | the heap cell is usable only inside `unsafe(...)` | §9 |
 | 7 | `Dyn(Trait)` ownership is its pointer's (as amended by 49) | §6 |
 | 8 | `Send` is a move, `Sync` is sharing | §7 |
 | 9 | superseded: `std/imm` was deleted | — |

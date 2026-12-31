@@ -1,6 +1,6 @@
 # References as first-class types with origins: the `Origin` kind, `&(T, p)`, and declared place sets
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, the first items of `POST_VBD_PLAN.md`'s lane A (v0.2.80–v0.2.81): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, planned then for v0.2.80–v0.2.81 (what is left of them is in the theme "Rust-parity borrows" of [`SERIES_0_3`](SERIES_0_3.md) §6): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
 
 **New accepted surface waits (2026-12-22, VERDICTS-130):** nothing widens what origins accept until step B3 of
 VERDICTS-130 runs: a loan-facts pass, nightly beside the checker, as its second opinion. The rest of N2 (N2c–N2f) waits for
@@ -481,6 +481,15 @@ Around them:
   element while the reborrow lived). The union is what keeps the holder
   frozen while the reborrow lives; the first text asserted that in prose,
   the type now carries it.
+  The same holds of a `&mut` read through a `&mut` path, and for a reborrow
+  of either mode: `&mut x.*.*` through `x : &mut &mut(T, q)`, `&mut self.m.f`
+  through `self : &mut Self`, a list element's `&mut xs(i).*` have `x`,
+  `self` and `xs` in their origin (`REFERENCES_AND_ORIGINS.reborrow-outer`,
+  2026-12-23). A shared reference on the way ends the walk: it is `Copy`, so
+  what it points to is reached without the place that stores it. A holder of
+  this body (a by-value `h`, `&mut h.m.f`) is frozen by the reborrow and does
+  not bound it, unless its type has a `Drop` that may write through the
+  reference.
   A reborrow STORED into a parameter's storage (`a.* = .Some(&mut b.*)`,
   a field store `a.r = …`, a store through a cell's `&` path) lands in the
   caller's storage and is for the origin the holder's type spells (`p`),
@@ -697,8 +706,29 @@ parameter):
   receiver that alone carries an origin (`index : fn(self : &Self, i : usize) -> &Self.Output`,
   `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
   lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
-  with at most one origin. Two elided origins inside `Self` itself still
-  compare equal (`issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`).
+  with at most one origin. Two elided origins inside `Self` itself compare equal; O7-d is the wall for them.
+  A bound on an associated type compares its origins as well: a trait's own
+  (`where(Self.Items <: Iterator(Item := Self.Item))`) at each impl, `_check_associated_type_bounds`
+  (`src/evaluator/values/impl.yo`), and a call's, `_check_bound_item_origins`
+  (`src/evaluator/calls/helper.yo`), which is point 4 for an associated type. Both use O3-3's variance: a
+  subset where the bound's trait only hands the type out, equal where a member takes it in.
+- **O7-d. A `Self` whose origin the header does not name** (added 2026-12-23, VERDICTS-135 §4). In a written impl of a
+  trait, when the impl's `Self` type holds an origin the header does not name (a definition's hidden origin, reached
+  directly, through a field's type or through an alias; or an elided `&` written in the header's `Self` type), a
+  member whose result, as the trait writes it, mentions `Self` at any depth is refused when one of its parameters can
+  lend: any parameter whose type is or holds a reference, or is a type variable of the member's own, except a
+  by-value parameter typed exactly `Self`. E0923, at the member.
+  - An origin inside one of the impl's type parameters is named by the parameter: `impl(generic(T), Option(T),
+    Clone(…))` is not touched at any instantiation. The test is on the header as written.
+  - A `derive` and every impl the compiler writes are exempt: their bodies read fields and call the components'
+    members, which this rule and O7-c have checked.
+  - Inherent members are not reachable through a bound and keep O2's union.
+
+  The body check reads an unnamed origin in the result as O2's union of the parameters, and a caller typed by `T`
+  reads the same result as holding what `T` holds. As built (v0.2.93): `_impl_self_result_origin_wall`
+  (`src/evaluator/values/impl.yo`). It stays for a definition's hidden origin until O2-d removes those, and for a
+  header that elides until the body check is exact
+  (`issues/fixed/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the
@@ -778,6 +808,15 @@ parameter):
   its checked-call set are deleted; the closure half stays (VERDICTS-14 Q3).
   A parameter-level origin over-freezes a field capture, which is sound (O3's
   accepted over-freeze).
+- **What a returned future holds (2026-12-25).** A reference that a body reads
+  out of a parameter (`h.r`, `t.0`, `xs(i)`, a local bound to one) has no root
+  there, since it is the caller's, so the body's roots cannot say which
+  parameter the future holds. A borrowing future that a function returns
+  therefore holds what every parameter that holds references holds, by the
+  signature (O2's union, as a generator's result does), besides the parameters
+  the body's roots name. A future whose captures and operands carry no origin
+  holds nothing. At the call, a lent place gives the future the place and what
+  the place holds.
 
 ### O9. `Rc`/`Arc`: read-only, borrowable through the handle, never carrying origins inside
 

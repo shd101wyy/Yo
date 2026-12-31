@@ -1,0 +1,173 @@
+//! The functions of `tests/llvm/values.yo` and of `tests/llvm/calls.yo`,
+//! answered by both backends. This file calls them, so the C backend compiles
+//! them; their lowered bodies, and those of the functions they call, are
+//! printed by the LLVM body printer (`src/codegen/llvm/`), compiled by each
+//! clang of `tests/llvm/clangs.yo` and called with the same numbers. The two
+//! lists of answers are one text.
+// wasm has no processes to spawn.
+pragma(Pragma.SkipWasm);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+fs_file :: import("std/fs/file");
+{ remove_file } :: import("std/fs/dir");
+{ TempDir } :: import("std/fs/temp");
+{ Command } :: import("std/process/command");
+{ Body } :: import("../../src/yir/body.yo");
+{ get_func_type } :: import("../../src/function-value.yo");
+{ CSymbol } :: import("../../src/codegen/yir/names.yo");
+{ why_name } :: import("../../src/codegen/shared/unprinted.yo");
+{ Printer } :: import("../../src/codegen/llvm/places.yo");
+{ print_body } :: import("../../src/codegen/llvm/control.yo");
+{ write_text } :: import("../../src/codegen/llvm/text.yo");
+{ new_printer } :: import("../llvm/bodies.yo");
+{ clangs, report } :: import("../llvm/clangs.yo");
+{ lower_file } :: import("../llvm/lower.yo");
+{ TestNames, symbol_of, symbol_for } :: import("../llvm/names.yo");
+{ Case, cases } :: import("../llvm/values.yo");
+calls_program :: import("../llvm/calls.yo");
+/// The numbers each function is called with: from `_FIRST` up to `_END`.
+_FIRST :: i64(-3);
+_END :: i64(12);
+/// The C half: a call of each function with each number, one answer a line.
+_c_half :: (fn(names : &ArrayList(String)) -> String)({
+  mut(text) := String.from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
+  text.push_str(
+    "_Noreturn void __yo_ll_check_failed(const uint8_t* m, size_t n, const uint8_t* f, size_t k, uint32_t l, uint32_t c, uint32_t s, uint64_t a, uint64_t b) {\n  (void)s; (void)a; (void)b;\n  printf(\"%.*s (at %.*s:%u:%u)\\n\", (int)n, (const char*)m, (int)k, (const char*)f, l, c);\n  exit(3);\n}\n"
+  );
+  mut(calls) := String.new();
+  for(names, name => {
+    text.push_str(`int64_t ${name}(int64_t);\n`.as_str());
+    calls.push_str(`  for (int64_t n = ${_FIRST}; n < ${_END}; n++) printf("${name} %lld %lld\\n", (long long)n, (long long)${name}(n));\n`.as_str());
+  });
+  text.push_str(`int main(void) {\n${calls}  return 0;\n}\n`.as_str());
+  text
+});
+_lines :: (fn(text : &String) -> ArrayList(String))({
+  mut(all) := ArrayList(String).new();
+  for(text.lines(), line => all.push(line.to_owned()));
+  all
+});
+/// The symbol of each of `bodies`: its own name when it is the only one with
+/// it, else the name and its number.
+_symbols :: (fn(bodies : &ArrayList(Body)) -> ArrayList(CSymbol))({
+  mut(symbols) := ArrayList(CSymbol).new();
+  for(bodies.indices(), i => {
+    body := bodies.index(i);
+    (mut(same) : usize) = usize(0);
+    for(bodies, other => {
+      if(other.name == body.name, {
+        same = (same + usize(1));
+      });
+    });
+    name := cond((same == usize(1)) => body.name.clone(), true => `${body.name}_${i}`);
+    symbols.push(match(&body.key.function, .Some(id) => symbol_of(name.as_str(), &get_func_type(id)), .None => symbol_for(name.as_str(), body)));
+  });
+  symbols
+});
+/// Print the functions `all` of the file at `path` and the ones they call,
+/// and add the C backend's answers to `wanted`.
+_print_file :: (fn(p : &mut Printer, path : &String, all : &ArrayList(Case), names : &mut ArrayList(String), wanted : &mut String, io : Io) -> unit)({
+  program := lower_file(path, io);
+  assert(program.ok, `${path} is not evaluated`);
+  for(&program.faults, fault => println(fault));
+  assert(program.faults.is_empty(), `a body of ${path} is not lowered`);
+  symbols := _symbols(&program.bodies);
+  mut(known) := TestNames.new();
+  for(program.bodies.indices(), i => {
+    body := program.bodies.index(i);
+    match(
+      &body.key.function,
+      .Some(id) => {
+        known.symbols.insert(id.text().clone(), symbols(i).clone());
+      },
+      .None => ()
+    );
+  });
+  // The bodies to print, the cases first; one is added when a call names it.
+  mut(todo) := ArrayList(usize).new();
+  // By index: a loop over the elements is refused (E0923), as `Case` holds a
+  // `static` reference (issues/2026-12-23-a-struct-with-one-static-field-and-one-borrowed-field-accepts-only-static-values.md).
+  for(all.indices(), k => {
+    one := all.index(k);
+    name := String.from(one.name);
+    run := one.run;
+    for(_FIRST .. _END, n => wanted.push_str(`${name} ${n} ${run(n)}\n`.as_str()));
+    (mut(found) : usize) = usize(0);
+    for(program.bodies.indices(), i => {
+      if(symbols(i).name == name, {
+        todo.push(i);
+        found = (found + usize(1));
+      });
+    });
+    assert(found == usize(1), `${name} has ${found} bodies`);
+    names.push(name);
+  });
+  (mut(left) : usize) = usize(0);
+  (mut(next) : usize) = usize(0);
+  while(next < todo.len(), next = (next + usize(1)), {
+    body := program.bodies.index(todo(next));
+    match(
+      print_body(p, dyn(&mut known), body, symbols.index(todo(next))),
+      .Ok(_) => (),
+      .Err(why) => {
+        println(`${body.name} is not printed: ${why_name(why.why)}: ${why.detail}`);
+        left = (left + usize(1));
+      }
+    );
+    for(&body.fns, f => {
+      for(program.bodies.indices(), i => {
+        one := program.bodies.index(i);
+        called := match(&one.key.function, .Some(id) => match(&f.instance, .Some(other) => (other.* == id.*), .None => false), .None => false);
+        if(called && !todo.contains(&i), {
+          todo.push(i);
+        });
+      });
+    });
+  });
+  assert(left == usize(0), `${left} functions are not printed`);
+  println(`${path}: ${todo.len()} functions printed`);
+});
+test("llvm values: the functions of values.yo and calls.yo give the C backend's answers", {
+  mut(p) := new_printer();
+  mut(names) := ArrayList(String).new();
+  mut(wanted) := String.new();
+  _print_file(&mut p, &`tests/llvm/values.yo`, &cases(), &mut names, &mut wanted, io);
+  _print_file(&mut p, &`tests/llvm/calls.yo`, &calls_program.cases(), &mut names, &mut wanted, io);
+  assert(!names.is_empty(), "there is no case");
+  // Removed when it is dropped, once its three files are.
+  dir := io.await(TempDir.new(io)).unwrap();
+  half := `${dir.path()}/half.c`;
+  ir := `${dir.path()}/values.ll`;
+  exe := `${dir.path()}/values`;
+  io.await(fs_file.write_string(&half, _c_half(&names).as_str(), io)).unwrap();
+  tried := clangs(io);
+  for(&tried, clang => {
+    io.await(fs_file.write_string(&ir, write_text(&p.w, clang.major).as_str(), io)).unwrap();
+    for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
+      what := `${clang.command} (LLVM ${clang.major}) ${level}`;
+      built := io.await(Command.new(clang.command.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      assert(built.status.success(), report(&what, &built));
+      ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
+      assert(ran.status.success(), report(&what, &ran));
+      answers := String.from_bytes(ran.stdout.clone());
+      if(answers != wanted, {
+        theirs := _lines(&answers);
+        ours := _lines(&wanted);
+        for(ours.indices(), k => {
+          got := theirs.get(k).cloned().unwrap_or(String.new());
+          if(got != ours(k), {
+            println(`C: ${ours(k)}, LLVM: ${got}`);
+          });
+        });
+      });
+      assert(answers == wanted, `${what}: other answers than C's`);
+      println(`${what}: ${names.len()} functions, the same answers`);
+    });
+  });
+  io.await(remove_file(&half, io)).unwrap();
+  io.await(remove_file(&ir, io)).unwrap();
+  io.await(remove_file(&exe, io)).unwrap();
+  assert(!tried.is_empty(), "no clang was tried");
+});

@@ -133,17 +133,37 @@ not rewritten.
 (below). Each site names its binder and, when one trait provides the use, the
 bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
-the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder (an
-existing clause gains an entry; a new one goes before the contract clauses of
-a function, right after an `impl`'s `generic(...)`), several bounds of one
-binder as one tuple, `T <: (A, B)`. `T(0)` becomes `T.from_int_literal(0)` with
+a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
+binder (after the last one there, else before the contract clauses of a
+function, right after an `impl`'s `generic(...)`), several bounds of one
+binder as one tuple, `where(T <: (A, B))`. `T(0)` becomes `T.from_int_literal(0)` with
 `T <: FromIntLiteral`, and a checked `T` passed to a callee's `duck(U)` binder
-puts `T` in the caller's `duck(...)`. A use no known bound provides (a field of
+gives the caller a `duck(T)`. A use no known bound provides (a field of
 `T`, a numeric conversion, a method no trait or several traits declare) is
 reported with its line and left as it is; the run then exits non-zero. A
 definition-time trial stops at a body's first failure, so a site behind it
 shows once that failure is gone: run the fix again until it reports nothing.
 Rewritten files are formatted; `--dry-run` prints what it would do.
+
+`yo fix <path>... --rest-patterns` writes `.V(..)` for a variant pattern whose
+sub-patterns are all `_` and number two or more: `.Rect(_, _)` becomes
+`.Rect(..)`, so the arm still compiles when `Rect` gains a field
+([Pattern Matching](./PATTERN_MATCHING.md#pattern-forms)). The patterns are
+the ones in the arms of a `match`, at any depth: inside another variant, a
+tuple, a struct or `Box(…)` pattern, in each alternative of an or-pattern,
+under a guard and after `(x := …)`. Nothing else changes: not `.Some(_)`, a
+pattern that binds or names a field (`.Rect(w, _, _)`, `.Rect(w : _)`), a
+tuple or struct pattern of `_`, or a comment or string that spells a pattern. A
+pattern with a comment between its parentheses is reported and left as it is,
+since the rewrite would delete the comment. Nothing is evaluated, so a file
+that does not evaluate is rewritten too, and so is a pattern with the wrong
+number of `_`, which `.V(..)` then accepts; a file that does not parse is
+reported and left. Rewritten files are formatted, a second run rewrites
+nothing, and `--dry-run` lists the patterns and writes nothing.
+
+`yo fix <path> --spec-baseline` writes the `spec-baseline.tsv` of the package
+`<path>` is in: the file that turns on the written-spec rule, E0953
+([Written specs](./FORMAL_VERIFICATION.md#written-specs)).
 
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
@@ -206,7 +226,7 @@ supertraits and the blanket impls over them. An operator, a method, a field,
 `T.member`, `T(...)` or a numeric conversion on a type variable, and a call
 passing it where the callee requires a bound the caller's bounds do not
 entail, are error E0634; so is passing a checked type variable to a callee's
-`duck(...)` binder, unless the caller lists it in its own `duck(...)` —
+`duck(...)` binder, unless the caller names it in a `duck(...)` of its own —
 
 ```text
 error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
@@ -214,7 +234,7 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
   |
 5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
   |                                                 ^^^^^
-help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+help: add `where(T <: Clone)` to the signature that declares `T`, or `duck(T)` to check this use at each instantiation instead
 ```
 
 The check does not stop at a body's first such use: every site is reported,
@@ -223,8 +243,8 @@ language server, over every module the program reaches, a dependency's
 included. An integer literal of type `T` is
 `T.from_int_literal(0)` under `T <: FromIntLiteral`; `T(0)` is E0634, whose
 help writes it. `yo fix <path> --generic-bounds` (above) writes the bounds it
-can name. A binder whose uses only an instantiation can judge goes in the
-signature's `duck(...)` clause, and its uses are then checked at each
+can name. A binder whose uses only an instantiation can judge goes in a
+`duck(...)` clause of the signature, and its uses are then checked at each
 instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
 
 ## Warnings
@@ -359,7 +379,7 @@ give compiler-generated code (drops, async state machines, runtime
 scaffolding) its honest C numbering:
 
 ```c
-#line 42 "app.yo"
+#line 42 "root:/app.yo"
   len := __yo_strlen(...);
 #line 2603630 "out.c"
 ```
@@ -372,6 +392,14 @@ With the flag on:
   position, and a failed compile re-renders them as regular structured
   diagnostics in the selected `--error-format` — `error: incompatible
   pointer types` shows a `--> app.yo:12:9` anchor like any Yo error;
+- a file of the project is named `root:/<path>`, one of the standard library
+  `std:/<path>` and one of a package `store:/<hash>/<path>`, so the emitted C does
+  not depend on where any of them is. `yo compile -g` needs no more: it gives the C
+  compiler the real directories, and a debugger finds the files. When you compile
+  the emitted C yourself, say where they are, either to the C compiler
+  (`-fdebug-prefix-map=root:/=<project>/`, `-fdebug-prefix-map=std:/=<std>/`; `yo
+  compile -g -v` prints the options it uses) or later to gdb (`set substitute-path
+  root: <project>`);
 - `--emit-chunks` works: each translation unit's restore directives name that
   unit's own chunk file.
 

@@ -1,0 +1,128 @@
+//! A value with a private raw pointer moves freely (VERDICTS-133): the
+//! compiler does not follow the pointer, and the author who wrote
+//! `unsafe(...)` answers for it. `Io` is one of them: its two words are
+//! private to std, `Io.from_raw` is the door that builds one, and a type that
+//! hands out an `Io` over its own storage takes a raw pointer, so its caller
+//! writes the `unsafe(...)`.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ sleep } :: import("std/time/sleep");
+{ yield_now } :: import("std/async/waker");
+{ Duration } :: import("std/time/duration");
+{ Loop, Num, NumView } :: import("./fixtures/raw-pointer-handles.yo");
+test("only from_raw builds an Io, and its words are private", {
+  comptime_expect_error({
+    _forged := Io(_ctx : .None, _vtable : io.raw_vtable());
+  }, "field \"_ctx\" is private");
+  comptime_expect_error({
+    _v := io._vtable;
+  }, "is private to its declaring module");
+  comptime_expect_error({
+    mut(copy) := io;
+    copy._ctx = .None;
+  }, "is private to its declaring module");
+  comptime_expect_error({
+    { _ctx } := io;
+    _ := _ctx;
+  }, "it is private");
+  comptime_expect_error({
+    _forged := Io.from_raw(.None, io.raw_vtable());
+  }, "takes a raw pointer");
+  comptime_expect_error({
+    l := Loop.new(io);
+    _i := Loop.io(unsafe(addr_of(l)));
+  }, "takes a raw pointer");
+  same := unsafe(Io.from_raw(io.raw_ctx(), io.raw_vtable()));
+  assert(same.raw_ctx() == io.raw_ctx(), "from_raw keeps the loop");
+  same.await(yield_now(same));
+});
+mut(_KEPT_IO) := Option(Io).None;
+_keep_module_io :: (fn(io : Io) -> unit)({
+  _KEPT_IO = .Some(io);
+});
+_returned_io :: (fn(io : Io) -> Option(Io))({
+  copy := io;
+  return(.Some(copy));
+});
+test("an Io is stored, pushed and returned like any value", {
+  mut(outer) := io;
+  mut(keep) := ArrayList(Io).new();
+  {
+    inner := io;
+    outer = inner;
+    keep.push(inner);
+  };
+  assert(outer.raw_ctx() == keep(usize(0)).raw_ctx(), "stored out of the inner block");
+  assert(_returned_io(io).unwrap().raw_ctx() == io.raw_ctx(), "returned through a local");
+  _keep_module_io(io);
+  assert(_KEPT_IO.unwrap().raw_ctx() == io.raw_ctx(), "kept at module level");
+  _KEPT_IO = .None;
+});
+test("an Io naming a local's state is used within that state's scope", {
+  l := Loop.new(io);
+  mut(kept) := unsafe(Loop.io(addr_of(l)));
+  kept = unsafe(Loop.io(addr_of(l)));
+  kept.await(sleep(Duration.from_millis(i64(86400000)), kept));
+  assert(l.sleeps() == i32(1), `the sleep reached the loop: ${l.sleeps()}`);
+});
+// The view is read while `n` lives; only the binding it came through is gone.
+_view_of :: (fn(n : &Num) -> NumView)({
+  v := n.view();
+  copy := v;
+  return(copy);
+});
+test("a view with a private pointer is stored, pushed and returned like any value", {
+  n := Num.new(i32(7));
+  mut(outer) := n.view();
+  mut(keep) := ArrayList(NumView).new();
+  {
+    inner := n.view();
+    outer = inner;
+    keep.push(inner);
+  };
+  assert(outer.get() == i32(7), "assigned out of the inner block");
+  assert(keep(usize(0)).get() == i32(7), "pushed out of the inner block");
+  assert(_view_of(&n).get() == i32(7), "returned through a local");
+});
+_start :: (fn(io : Io) -> JoinHandle(i32))({
+  h := io.spawn(io.async((io : Io) => i32(5)));
+  return(h);
+});
+test("a JoinHandle is stored, pushed and returned like any value", {
+  mut(keep) := ArrayList(JoinHandle(i32)).new();
+  mut(outer) := _start(io);
+  {
+    inner := _start(io);
+    outer = inner;
+    keep.push(_start(io));
+  };
+  assert(outer.await().unwrap_or(i32(0)) == i32(5), "assigned out of the inner block");
+  match(
+    keep.pop(),
+    .Some(h) => assert(h.await().unwrap_or(i32(0)) == i32(5), "pushed out of the inner block"),
+    .None => assert(false, "the list holds a handle")
+  );
+});
+mut(g_turns) := i32(0);
+_turn :: (fn(n : &mut i32, io : Io) -> unit)({
+  io.await(yield_now(io));
+  n.* = (n.* + i32(1));
+});
+// The lend of a module-level place is refused, whatever is passed beside it
+// (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-reported-as-stored-in-it.md).
+test("an Io is passed beside a `&mut` to a number", {
+  comptime_expect_error(_turn(&mut g_turns, io), "no run-time borrow flag");
+  mut(turns) := i32(0);
+  _turn(&mut turns, io);
+  assert(turns == i32(1), "a local counter is lent beside the Io");
+});
+mut(g_kept_io) := Option(Io).None;
+_keep_io :: (fn(into : &mut Option(Io), io : Io) -> unit)({
+  into.* = .Some(io);
+});
+test("an Io is stored through a `&mut` place that can hold it", {
+  comptime_expect_error(_keep_io(&mut g_kept_io, io), "no run-time borrow flag");
+  mut(kept) := Option(Io).None;
+  _keep_io(&mut kept, io);
+  assert(kept.is_some(), "a local place is lent beside the Io");
+});

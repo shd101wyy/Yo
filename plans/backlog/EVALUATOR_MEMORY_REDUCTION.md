@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Paused, with these numbers out of date: the `check src/main.yo` ratchet is 2,719,260 kB today (glibc, CI; `scripts/bootstrap/memory-ratchet.tsv`), not 970 MB or 1.7 GB. §8.3 today: item 1 (Phase 4 Design 1) was built in full and rejected on 2026-10-01 ([`CODEGEN_MEMORY_REDUCTION`](CODEGEN_MEMORY_REDUCTION.md), status and §3 lever 5), and its line is corrected below; item 2 (Symbol keys) is not built and is also EVALUATOR_PERFORMANCE EP10 and EP9 B; item 3's header split and item 9 are void (no collector), but item 3's other half, `Variable.value` as an inline slot, does not depend on the collector and is open; items 4, 5 and 8 are open and unmeasured since VBD; item 6 is open (`issues/lsp-memory-grows-per-open-edit-close-round.md`). §8.2's `--rc-balance` knob measured compiler reference counts, which no longer exist. A new holder census is EVALUATOR_PERFORMANCE EP18.
 >
-> **Trued 2026-11-07 (plans audit after VBD):** PAUSED 2026-09-29 at its then-goal (970 MB); re-checked 2026-11-07. VBD raised `check src/main.yo` to ~1.7 GB (ratchet, #1742). §8.2's measuring rules, §8.3's surviving items (Phase 4 spec-sharing, Phase 5b Symbol keys, the registry sweep, leak residue, LSP growth) and §8.4's do-not-retry list feed the post-VBD compiler-performance phase (`POST_VBD_PLAN.md` phase P-PERF); §8.3 items 3 and 9 are void (no collector).
+> **Trued 2026-11-07 (plans audit after VBD):** PAUSED 2026-09-29 at its then-goal (970 MB); re-checked 2026-11-07. VBD raised `check src/main.yo` to ~1.7 GB (ratchet, #1742). §8.2's measuring rules, §8.3's surviving items (Phase 4 spec-sharing, Phase 5b Symbol keys, the registry sweep, leak residue, LSP growth) and §8.4's do-not-retry list feed *Fast check* in v0.3.3 ([`SERIES_0_3`](SERIES_0_3.md) §4), after the re-baseline of v0.3.1; §8.3 items 3 and 9 are void (no collector).
 
 **Status: PAUSED 2026-09-29 at its goal.** Stage-2 `check src/main.yo` peaks at 970 MB (Linux, mimalloc, the shipped build; 1,070 MB under glibc), down from 19.9 GB. The next campaign is `plans/backlog/CODEGEN_MEMORY_REDUCTION.md`. **To resume, read §8 first**: the current state, the measuring rules, the ranked remaining work (Phase 4 Design 1 is parked half-built on `mem/phase4-spec-keys`) and the rejected levers. The per-step results are in §0.2b–§0.24; the audit that opened the campaign follows.
 after measuring the current tree (§0) and re-reading every earlier memory
@@ -2283,6 +2283,21 @@ calls 2,796,040,633 -> 2,799,386,191 (+0.12 %), stage-2 max RSS
 ABBA; std/rand.yo +0.09 % and RSS -1.4 %). Its value is
 what B8 no longer copies. A `Symbol` id (Phase 5b) is the post-VBD step
 built on this table, and needs an LSP/`--watch` purge story first.
+
+**One stored id per instance (v0.2.96).** Since `String` is a value, "every
+function-id-keyed registry shares the id handle" no longer held: each key was a
+copy of the text. `check src/main.yo` makes about 19,500 instances whose ids
+spell their types, 5.4 KB on average. The id is now a `FuncId`
+(`src/func-id.yo`): one counted cell of the text and its hash, which the
+function's value and the tables share. `check src/main.yo` of develop 3a48530357
+on Linux, with freed memory given back at once (`MIMALLOC_PURGE_DELAY=0`, no huge
+pages): max RSS **3,894,508 -> 3,020,232 kB (-22.4 %)**, instructions 3,967.6 ->
+3,550.1 G (-10.5 %). The site census had named four copies, about 200 MB of
+repeated text. The same census has 1,345 MB in 314,653 strings over 1.5 KB that
+`String.clone` made, so the ids had more holders than those four; they were not
+told apart one by one. The C emitter's table of functions and its set of step
+calls stay keyed by text, because the order they are walked in is in the C; they
+go with the emitter (v0.2.99).
 
 ### 0.24 One `TokenSource` per lexing: built, measured, rejected (2026-09-29)
 

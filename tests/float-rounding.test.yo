@@ -1,0 +1,45 @@
+//! Each float operator rounds once: `(a * b) + c` is never fused into one
+//! rounding, and `mul_add` is the fused form
+//! (issues/fixed/2026-12-25-a-float-result-depends-on-the-c-compilers-contraction.md).
+//!
+//! Without the fix this file fails only on a target with FMA in its baseline,
+//! such as arm64: x86-64 needs `-mfma` for it. The CLI case
+//! `a-float-result-does-not-depend-on-fma` builds with that flag.
+{ assert } :: import("std/assert");
+import("std/math");
+// `0.1 * 10.0` rounds to 1.0. The exact product is 1 + 2^-54, which one rounding
+// of the whole expression keeps.
+_step :: (fn(a : f64, b : f64, c : f64) -> f64)((a * b) + c);
+_step32 :: (fn(a : f32, b : f32, c : f32) -> f32)((a * b) + c);
+_const_step :: (fn(comptime(a) : f64, comptime(b) : f64, comptime(c) : f64) -> comptime(f64))((a * b) + c);
+AT_COMPILE_TIME :: _const_step(f64(0.1), f64(10.0), f64(-1.0));
+test("a product and a sum round twice, as with a temporary between them", {
+  (a : f64) = runtime(f64(0.1));
+  (b : f64) = runtime(f64(10.0));
+  (c : f64) = runtime(f64(-1.0));
+  product := (a * b);
+  assert((product + c) == f64(0.0), "two statements: 1.0 - 1.0");
+  assert(((a * b) + c) == f64(0.0), "one expression is the same two operations");
+  assert(_step(a, b, c) == f64(0.0), "and so is a function's tail");
+  assert(((a * b) + c) == AT_COMPILE_TIME, "and the compile-time value");
+  assert((c + (a * b)) == f64(0.0), "the product on the right");
+  assert(((a * b) - f64(1.0)) == f64(0.0), "a product minus a constant");
+  assert((f64(1.0) - (a * b)) == f64(0.0), "a constant minus a product");
+});
+test("a product minus itself is zero", {
+  (a : f64) = runtime(f64(0.1));
+  (b : f64) = runtime(f64(10.0));
+  assert(((a * b) - (a * b)) == f64(0.0), "one of the two products fused leaves its rounding error");
+});
+test("an f32 product and a sum round twice", {
+  // The exact product of 1 + 2^-23 with itself ends in 2^-46, which f32 drops.
+  (a : f32) = runtime(f32(1.00000011920928955078125));
+  (c : f32) = runtime(f32(-1.0000002384185791015625));
+  assert(((a * a) + c) == f32(0.0), "one expression");
+  assert(_step32(a, a, c) == f32(0.0), "a function's tail");
+});
+test("mul_add rounds once", {
+  (a : f64) = runtime(f64(0.1));
+  (b : f64) = runtime(f64(10.0));
+  assert(a.mul_add(b, f64(-1.0)) == f64(5.5511151231257827e-17), "the product's low bits survive: 2^-54");
+});

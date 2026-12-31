@@ -1,0 +1,18 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+HolderInner :: struct(items : ArrayList(i32));
+// Another task can give `h` a new cell, which drops the one that is walked.
+(mut(h) : Rc(HolderInner)) = Rc.new(HolderInner(items : ArrayList(i32).new()));
+main :: (fn(io : Io) -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  h = Rc.new(HolderInner(items : xs));
+  t := io.async((e : Io) => {
+    for(&h.*.items, x => {
+      _ := x.*;
+      e.await(yield_now(e));
+    });
+  });
+  io.await(t);
+});
+export(main);

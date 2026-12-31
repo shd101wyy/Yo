@@ -1,0 +1,18 @@
+// expect: E0923
+// The declared form of an enum: `self`'s own box is not in `p`.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+E :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(Own(own : Box(i32)), Ref(r : &(i32, p))));
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(generic(p : Origin), E(p), Dupl(dupl : (fn(self : &Self) -> Self)(match(self, .Own(own) => E(p).Ref(r : &own.*.*), .Ref(_) => E(p).Own(own : Box.new(i32(0)))))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := E(n).Ref(r : &n);
+  {
+    mut(h) := E(n).Own(own : Box.new(i32(7)));
+    keep = via(&mut h);
+  };
+  match(&keep, .Ref(_) => println(&n), .Own(_) => ());
+});
+export(main);

@@ -1,0 +1,148 @@
+//! What a read of a field of a literal may skip (src/evaluator/literal-read.yo):
+//! each row is a function of a fixture whose body reads a field of a value
+//! built where it is read, and says whether a part has an effect and whether a
+//! part of the value owns something.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ Path } :: import("std/path");
+{ create_dir_all } :: import("std/fs/dir");
+{ write_string } :: import("std/fs/file");
+{ AstExpr, AstExprNode, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, BF_DOT } :: import("../../src/expr.yo");
+{ expr_info_table_get } :: import("../../src/expr-info.yo");
+{ EvalValue, EvalValueNode } :: import("../../src/value.yo");
+{ ModuleLoadOutcome, mm_preload_prelude, mm_load_file, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ literal_part_has_effect, value_owns_something } :: import("../../src/evaluator/literal-read.yo");
+
+_fixture :: (fn() -> String)(
+  `
+{ String } :: import("std/string");
+Plain :: struct(x : i32, y : i32);
+Cp :: struct(x : i32, y : i32);
+derive(Cp, Copy, Clone);
+Str :: struct(s : String, y : i32);
+Dr :: struct(n : i32);
+impl(Dr, Drop(drop : (fn(self : &mut Self) -> unit)({})));
+Gen :: (fn(comptime(U) : Type) -> comptime(Type))(struct(x : U, y : i32));
+E :: enum(V(x : i32, y : i32));
+Sz :: struct(n : usize, m : usize);
+K :: usize(4);
+call :: (fn() -> i32)(i32(4));
+impl(Plain, make : (fn() -> i32)(call()), own : (fn(self : &Self) -> i32)(self.*.x));
+twice :: (fn(comptime(n) : usize) -> comptime(usize))(n + n);
+plain :: (fn() -> i32)(Plain(x : i32(1), y : i32(2)).y);
+copy :: (fn() -> i32)(Cp(x : i32(1), y : i32(2)).y);
+string :: (fn() -> i32)(Str(s : String.from("a"), y : i32(2)).y);
+dropped :: (fn() -> i32)(Dr(n : i32(1)).n);
+generic :: (fn() -> i32)(Gen(i32)(x : i32(1), y : i32(2)).y);
+pair :: (fn() -> i32)((i32(1), i32(2)).1);
+variant :: (fn() -> i32)(E.V(x : i32(1), y : i32(2)).y);
+constants :: (fn() -> usize)(Sz(n : (K + usize(1)), m : twice(size_of(Plain))).m);
+with_call :: (fn() -> i32)(Plain(x : call(), y : i32(2)).y);
+tuple_call :: (fn() -> i32)((call(), i32(2)).1);
+over_a_local :: (fn(k : i32) -> i32)(Plain(x : (k + i32(1)), y : i32(2)).y);
+a_block :: (fn() -> i32)(Plain(x : { i32(1) }, y : i32(2)).y);
+associated :: (fn() -> i32)(Plain(x : Plain.make(), y : i32(2)).y);
+method :: (fn(p : Plain) -> i32)(Plain(x : p.own(), y : i32(2)).y);
+export(plain, copy, string, dropped, generic, pair, variant, constants, with_call, tuple_call, over_a_local, a_block, associated, method);
+`
+);
+
+/// The object of the first field read in `e` that is read from a literal.
+_literal_of :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.Atom(..)) => Option(AstExpr).None,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      (mut(found) : Option(AstExpr)) = .None;
+      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+        match(
+          args.get(usize(0)).cloned(),
+          .Some(o) => if(!ast_expr_is_atom(&o) && !ast_expr_is_fn_call_of(&o, BF_DOT, Option(usize).None), {
+            found = .Some(o);
+          }),
+          .None => ()
+        );
+      });
+      if(found.is_none(), {
+        found = recur(&func.*);
+      });
+      (mut(i) : usize) = usize(0);
+      while(found.is_none() && (i < args.len()), i = (i + usize(1)), {
+        match(
+          args.get(i).cloned(),
+          .Some(a) => {
+            found = recur(&a);
+          },
+          .None => ()
+        );
+      });
+      found
+    }
+  )
+);
+
+_body_of :: (fn(outcome : &ModuleLoadOutcome, name : &String) -> AstExpr)(
+  match(
+    &outcome.module_value,
+    Rc(.StructVal(_, labels, values)) => {
+      (mut(found) : Option(AstExpr)) = .None;
+      (mut(i) : usize) = usize(0);
+      while((i < labels.len()) && found.is_none(), i = (i + usize(1)), {
+        if(match(labels.get(i), .Some(l) => (l == name.*), .None => false), {
+          match(
+            values.get(i),
+            .Some(Rc(.FuncVal(data, _))) => {
+              found = .Some(Rc.clone(data.*.body));
+            },
+            _ => ()
+          );
+        });
+      });
+      match(found, .Some(b) => b, .None => panic(`the fixture exports no function ${name}`))
+    },
+    _ => panic("the fixture loaded no module value")
+  )
+);
+
+_expect :: (fn(outcome : &ModuleLoadOutcome, name : &(str, static), effect : bool, owns : bool) -> bool)({
+  named := String.from(name);
+  body := _body_of(outcome, &named);
+  object := match(_literal_of(&body), .Some(o) => o, .None => panic(`${named} reads no literal`));
+  info := match(expr_info_table_get(&outcome.ctx.expr_info_table, ast_expr_id(&object)), .Some(i) => i, .None => panic(`${named}: the literal has no record`));
+  got_effect := literal_part_has_effect(&object, &info.env(), &outcome.ctx);
+  got_owns := value_owns_something(&info.ty());
+  ok := ((got_effect == effect) && (got_owns == owns));
+  if(!ok, println(`${named}: effect ${got_effect} (expected ${effect}), owns ${got_owns} (expected ${owns})`));
+  ok
+});
+
+test("what a read of a field of a literal may skip", {
+  dir := `/tmp/yo_literal_read_fixture`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  doc_path := `${dir}/literal_read.yo`;
+  io.await(write_string(Path.new(doc_path.as_str()), _fixture().as_str(), io)).expect("test io failed");
+  std_path := resolve_std_path();
+  _pre := mm_preload_prelude(std_path.clone(), false, io).expect("test io failed");
+  _inv := mm_invalidate_document(doc_path.clone());
+  outcome := mm_load_file(doc_path.clone(), std_path.clone(), false, io).expect("test io failed");
+  assert(outcome.ok, "the fixture loads clean");
+  (mut(all) : bool) = true;
+  // name, a part has an effect, a part of the value owns something
+  all = (_expect(&outcome, "plain", false, false) && all);
+  all = (_expect(&outcome, "copy", false, false) && all);
+  all = (_expect(&outcome, "string", true, true) && all);
+  all = (_expect(&outcome, "dropped", false, true) && all);
+  all = (_expect(&outcome, "generic", false, false) && all);
+  all = (_expect(&outcome, "pair", false, false) && all);
+  all = (_expect(&outcome, "variant", false, false) && all);
+  all = (_expect(&outcome, "constants", false, false) && all);
+  all = (_expect(&outcome, "with_call", true, false) && all);
+  all = (_expect(&outcome, "tuple_call", true, false) && all);
+  all = (_expect(&outcome, "over_a_local", true, false) && all);
+  all = (_expect(&outcome, "a_block", true, false) && all);
+  all = (_expect(&outcome, "associated", true, false) && all);
+  all = (_expect(&outcome, "method", true, false) && all);
+  assert(all, "see the rows above");
+});

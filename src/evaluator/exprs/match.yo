@@ -12,7 +12,6 @@
 //! pre-IR evaluator's, kept as they were.
 //!
 //! Exported symbols: evaluate_match
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -54,24 +53,25 @@ pragma(Pragma.AllowUnsafe);
   push_arm_init_range,
   branch_init_log_len,
   scope_release_note_binding,
-  ExprInfo,
-  note_lent_temporary
+  ExprInfo
 } :: import("../../expr-info.yo");
 { expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
-{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut } :: import("../../env.yo");
+{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type, CompileTimeWritesMark, compile_time_writes_mark, compile_time_writes_begin, compile_time_writes_undo } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_desugar_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enter_run_time_region, in_untaken_match_arm, set_in_untaken_match_arm, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   create_unknown_val,
+  value_contains_unknown,
+  value_waits_for_compile_time,
   is_runtime_only_unknown_val,
   is_enum_val,
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ instance_field_types, TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -107,7 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
 { in_compile_time_fn_body } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
-{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
+{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 { set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_held, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
 { evaluate_begin_expression, attach_consumed_binding_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
@@ -128,6 +128,7 @@ pragma(Pragma.AllowUnsafe);
   variant_field_types,
   pattern_position_is_cell,
   register_match_mode,
+  register_match_pick,
   register_arm_entry_drops,
   MATCH_MODE_BORROW,
   MATCH_MODE_REF,
@@ -143,6 +144,7 @@ pragma(Pragma.AllowUnsafe);
   arm_is_classic,
   pattern_const_values
 } :: import("./pattern-compile.yo");
+{ literal_part_has_effect, object_must_be_built } :: import("../literal-read.yo");
 { AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -176,7 +178,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
     e,
     Rc(.FnCall(_, _, Rc(eargs), _, _)) =>
       match(eargs.get(usize(1)).cloned(), .Some(a1) => ast_expr_is_atom(&a1), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   );
   if(!(ast_expr_is_fn_call_of(e, ".", .Some(usize(2))) && outer_field_is_atom), {
     return(false);
@@ -185,7 +187,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
   (root : AstExpr) = match(
     e,
     Rc(.FnCall(_, _, Rc(eargs0), _, _)) => match(eargs0.get(usize(0)).cloned(), .Some(a0) => a0, .None => Rc.clone(e.*)),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
+    Rc(.Atom(..)) => Rc.clone(e.*)
   );
   walking := true;
   while(walking, {
@@ -198,7 +200,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
           rargs.get(usize(0)).cloned(),
           Option(AstExpr).None
         ),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     );
     match(
       nxt,
@@ -289,7 +291,7 @@ _variant_pattern_has_literal_sub :: (fn(p : &Pattern) -> bool)(
     _ => false
   )
 );
-_pattern_is_const :: (fn(p : &Pattern) -> bool)(match(p, .Const(_, _, _, _, _) => true, _ => false));
+_pattern_is_const :: (fn(p : &Pattern) -> bool)(match(p, .Const(..) => true, _ => false));
 /// Compute the GADT-refined expected type for a match branch. If the expected type is the
 /// SAME SomeT as one of the enum's type-constructor args, the branch
 /// refines it to the variant's `-> recur(...)` arg at that position
@@ -449,8 +451,8 @@ _GUARD_HELP :: "an arm with a guard (`p && (guard)`) does not count toward exhau
 _scrutinee_crosses_raw_pointer :: (fn(scr : &AstExpr, ctx : &EvalContext) -> bool)({
   (cur : AstExpr) = Rc.clone(scr.*);
   while(ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))), {
-    (base : AstExpr) = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => Rc.clone(cur));
-    is_deref := match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(f) => ast_expr_is_atom_of(&f, "*"), .None => false), Rc(.Atom(_, _)) => false);
+    (base : AstExpr) = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(..)) => Rc.clone(cur));
+    is_deref := match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(f) => ast_expr_is_atom_of(&f, "*"), .None => false), Rc(.Atom(..)) => false);
     if(is_deref && deref_operand_is_raw_pointer(&base, ctx), {
       return(true);
     });
@@ -466,7 +468,7 @@ _scrutinee_root_variable :: (fn(scr : &AstExpr, env : &Environment) -> Option(Va
   while(walking, {
     cond(
       ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))) => {
-        cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => Rc.clone(cur));
+        cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(..)) => Rc.clone(cur));
       },
       true => {
         walking = false;
@@ -474,7 +476,7 @@ _scrutinee_root_variable :: (fn(scr : &AstExpr, env : &Environment) -> Option(Va
     );
   });
   cond(
-    (ast_expr_is_atom(&cur) && (ast_expr_token(&cur).*.kind == TokenKind.Identifier)) => get_variables_from_env(env, ast_expr_token(&cur).*.value.*.clone()).last().cloned(),
+    (ast_expr_is_atom(&cur) && (ast_expr_token(&cur).*.kind == TokenKind.Identifier)) => find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone()),
     true => Option(Variable).None
   )
 });
@@ -490,12 +492,12 @@ _scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
       // `xs(i)`: a call whose callee is a runtime variable, not a function.
       Rc(.FnCall(_, callee, _, _, _)) => (
         ast_expr_is_atom(&callee.*) && match(
-          get_variables_from_env(env, ast_expr_token(&callee.*).*.value.*.clone()).last().cloned(),
+          find_variable_in_env(env, ast_expr_token(&callee.*).*.value.*.clone()),
           .Some(cv) => !cv.*.is_compile_time_only(),
           .None => false
         )
       ),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   )
 );
@@ -503,7 +505,7 @@ _scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
 _variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(variable_is_mut_borrow(v));
 /// The scrutinee is a reference binding named bare (`match(r, …)`).
 _scrutinee_is_reference_binding :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
-  ast_expr_is_atom(scr) && match(get_variables_from_env(env, ast_expr_token(scr).*.value.*.clone()).last().cloned(), .Some(sv) => variable_is_reference_binding(&sv), .None => false)
+  ast_expr_is_atom(scr) && match(find_variable_in_env(env, ast_expr_token(scr).*.value.*.clone()), .Some(sv) => variable_is_reference_binding(&sv), .None => false)
 );
 /// A binding that holds an `imm` borrow (`variable_is_imm_borrow`).
 _variable_is_imm_borrow :: (fn(v : &Variable) -> bool)(variable_is_imm_borrow(v));
@@ -908,6 +910,52 @@ _bind_ty_of :: (fn(own : &mut _ArmOwnership, name : &String) -> Option(TypeValue
   });
   Option(TypeValue).None
 });
+/// The pattern `p` of a consuming arm looks inside a value of type `ty`, whose
+/// `Drop` impl is its own: the value ends whole, its destructor first, and its
+/// parts are never owned one by one. An arm that binds none of them drops it
+/// when the arm is entered, as `_` does. One that binds copies of them (or
+/// borrows below a cell) keeps it to the arm's end. One that would move a part
+/// out is E0901, as the destructuring is (`decide_destructuring_consumes`;
+/// Rust's E0509)
+/// (issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md).
+_augment_drop_type_pattern :: (
+  fn(p : &Pattern, ty : &TypeValue, own : &mut _ArmOwnership, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(whole) => match(whole, .At(..) => true, _ => false), .Err(_) => true))) -> (r : Result(Pattern, AnyError))
+)({
+  // Nothing inside it is hidden: the walk finds the bindings below a cell.
+  own.add_hidden = false;
+  sub := try(_augment_arm_pattern(p, ty, false, own, env, ctx));
+  own.add_hidden = true;
+  names := pattern_bindings(p);
+  binds := own.bind_tys.clone();
+  for(&binds, moved => {
+    if(_names_contain(&names, &moved.name) && !_names_contain(&own.borrowed, &moved.name) && !type_is_bitwise_copy(Rc.clone(moved.ty)), {
+      try(
+        raise_flow_violation(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(&moved.atom),
+              `Cannot move \`${moved.name}\` out of a value matched by value: \`${type_to_string(ty)}\` implements \`Drop\`: moving its fields out would skip its destructor.`,
+              Option(String).Some(String.from("match through a borrow (`match(&x, …)`, or `match(&mut x, …)` with `std/mem`'s `take` or `replace` to take the part out), or bind the whole value"))
+            ),
+            E_USE_OF_MOVED_VALUE
+          ),
+          ctx
+        )
+      );
+    });
+  });
+  if(!names.is_empty(), {
+    return(.Ok(_ownership_keep(own, ty, sub, env)));
+  });
+  b := _ownership_hidden_bind(own, ty, env);
+  whole := Pattern.At(name : b.name.clone(), token : ast_expr_token(&b.atom), atom : Rc.clone(b.atom), sub : Box.new(sub));
+  own.unbound.push(b);
+  .Ok(whole)
+});
+/// `p` looks inside the value at its position: it does not take it whole.
+_looks_inside :: (fn(p : &Pattern, ensures(!inside || match(p, .Wildcard => false, .Bind(..) => false, .At(..) => false, _ => true))) -> (inside : bool))(
+  match(p, .Variant({ through_ptr }) => !through_ptr.*, .Struct(..) => true, .Or(_) => true, _ => false)
+);
 /// Walk a consuming (or `mut`) arm's compiled pattern `p` at a position of
 /// type `ty`. For a consuming match whose type has drops, every part the
 /// pattern leaves unbound gets a hidden binding (dropped when the arm is
@@ -915,7 +963,10 @@ _bind_ty_of :: (fn(own : &mut _ArmOwnership, name : &String) -> Option(TypeValue
 /// one that keeps it to the arm's end; the user's bindings below a cell are
 /// recorded as borrows. Coverage is unchanged: a hidden binding sits where a
 /// `_` or an unlisted field was.
-_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment) -> Result(Pattern, AnyError))(
+_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment, ctx : &EvalContext) -> Result(Pattern, AnyError))({
+  if(own.add_hidden && !in_cell && _looks_inside(p) && !pattern_position_is_cell(ty) && type_implements_dispose(ty, env), {
+    return(_augment_drop_type_pattern(p, ty, own, env, ctx));
+  });
   match(
     p,
     .Wildcard => cond(
@@ -928,7 +979,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       });
       .Ok(p.clone())
     },
-    .Const(_, _, _, _, _) => cond(
+    .Const(..) => cond(
       (own.add_hidden && !in_cell && _part_has_drop(ty)) => {
         b := _ownership_hidden_bind(own, ty, env);
         pat := Pattern.At(name : b.name.clone(), token : ast_expr_token(&b.atom), atom : Rc.clone(b.atom), sub : Box.new(p.clone()));
@@ -937,7 +988,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       },
       true => .Ok(p.clone())
     ),
-    .Range(_, _, _, _, _, _, _) => .Ok(p.clone()),
+    .Range(..) => .Ok(p.clone()),
     .Variant(vname, vidx, field_idx, subs, enum_ty, through_ptr, arity) => {
       cell := (in_cell || through_ptr.* || pattern_position_is_cell(ty));
       ftys := variant_field_types(resolve_enum_shell(&enum_ty.*), vidx.*);
@@ -948,7 +999,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -982,7 +1033,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       while(ai < alts.len(), {
         before_u := own.unbound.len();
         before_k := own.keeps.len();
-        na := try(recur(&alts(ai), ty, in_cell, own, env));
+        na := try(recur(&alts(ai), ty, in_cell, own, env, ctx));
         if((own.unbound.len() > before_u) || (own.keeps.len() > before_k), {
           return(
             .Err(
@@ -1011,7 +1062,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       // the walk only finds the sub-bindings below a cell (borrows).
       saved_hidden := own.add_hidden;
       own.add_hidden = false;
-      new_sub := try(recur(&sub.*, ty, in_cell, own, env));
+      new_sub := try(recur(&sub.*, ty, in_cell, own, env, ctx));
       own.add_hidden = saved_hidden;
       // A binding inside it is a copy, so it must be `Copy` (Rust's bindings
       // after `@` in a by-move pattern); in a `mut` match two places would
@@ -1058,7 +1109,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       .Ok(Pattern.At(name : name.clone(), token : Rc.clone(atok.*), atom : Rc.clone(aatom.*), sub : Box.new(new_sub)))
     },
     .ThroughBox(box_ty, inner_ty, Box(sub)) => {
-      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(try(recur(&sub.*, &inner_ty.*, true, own, env))));
+      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(try(recur(&sub.*, &inner_ty.*, true, own, env, ctx))));
       cond(
         (own.add_hidden && !in_cell && _part_has_drop(ty)) => .Ok(_ownership_keep(own, ty, tb, env)),
         true => .Ok(tb)
@@ -1070,14 +1121,14 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       (i : usize) = usize(0);
       while(i < subs.len(), {
         ety := match(elem_tys.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        new_subs.push(try(recur(&subs(i), &ety, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &ety, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       .Ok(Pattern.Tuple(subs : new_subs, elem_tys : elem_tys.clone()))
     },
     .Struct(struct_ty, field_idx, subs, arity) => {
       cell := (in_cell || pattern_position_is_cell(ty));
-      ftys := match(struct_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
+      ftys := instance_field_types(struct_ty);
       new_idx := ArrayList(usize).new();
       new_subs := ArrayList(Pattern).new();
       (i : usize) = usize(0);
@@ -1085,7 +1136,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -1114,7 +1165,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       )
     }
   )
-);
+});
 _names_contain :: (fn(xs : &ArrayList(String), x : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < xs.len(), {
@@ -1192,9 +1243,27 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
   });
   .Ok(())
 });
+/// Whether the code being evaluated runs while compiling: a module-level value,
+/// the body of a function that returns a compile-time value, a compile-time
+/// execution.
+_is_compile_time_code :: (fn(ctx : &EvalContext, ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : bool))(
+  ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx)))))
+);
+/// Whether every value has the pattern `p`.
+_matches_anything :: (fn(p : &Pattern, ensures(!r || match(p, .Const(..) => false, .Range(..) => false, .Variant(..) => false, _ => true))) -> (r : bool))(
+  match(
+    p,
+    .Wildcard => true,
+    .Bind(..) => true,
+    .At(_, _, _, Box(sub)) => _matches_anything(sub),
+    .ThroughBox(_, _, Box(sub)) => _matches_anything(sub),
+    .Tuple(subs, _) => subs.iter().all(s => _matches_anything(s)),
+    .Struct(_, _, subs, _) => subs.iter().all(s => _matches_anything(s)),
+    _ => false
+  )
+);
 /// A payload of type `ty` with a known value stays a compile-time binding:
-/// the `match` is itself compile-time code (a module-level value, the body of
-/// a function that returns a compile-time value, a compile-time execution), or
+/// the `match` is itself compile-time code (`_is_compile_time_code`), or
 /// the type has no run-time form. An immutable binding (`is_mut` is false) of
 /// a function value stays one too: a call of it resolves through the value.
 _payload_stays_compile_time :: (
@@ -1207,7 +1276,29 @@ _payload_stays_compile_time :: (
     ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())
   ) -> (r : bool)
 )(
-  ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || (in_compile_time_fn_body(ctx) || ((!is_mut && is_function_type(ty)) || (type_requires_comptime_modifier(ty) || type_is_comptime_only_full(ty, env))))))))
+  _is_compile_time_code(ctx) || ((!is_mut && is_function_type(ty)) || (type_requires_comptime_modifier(ty) || type_is_comptime_only_full(ty, env)))
+);
+/// How many `break`s and `continue`s of the innermost loop's body are recorded.
+_LoopWays :: struct(breaks : usize, continues : usize);
+derive(_LoopWays, Copy, Clone);
+_loop_ways :: (fn(ctx : &EvalContext, ensures(ctx.is_evaluating_loop_body.is_some() || ((r.breaks + r.continues) == usize(0)))) -> (r : _LoopWays))(
+  match(
+    &ctx.is_evaluating_loop_body,
+    .Some(lc) => _LoopWays(breaks : lc.break_states.len(), continues : lc.continue_states.len()),
+    .None => _LoopWays(breaks : usize(0), continues : usize(0))
+  )
+);
+/// Forget the `break`s and `continue`s recorded since `before`: they stand in an
+/// arm that is not taken, so the loop has no such way out.
+_forget_loop_ways_after :: (fn(ctx : &mut EvalContext, before : _LoopWays, ensures(_loop_ways(ctx).breaks <= before.breaks)) -> unit)(
+  match(
+    &mut ctx.is_evaluating_loop_body,
+    .Some(lc) => {
+      lc.break_states.truncate(before.breaks);
+      lc.continue_states.truncate(before.continues);
+    },
+    .None => ()
+  )
 );
 /// Evaluate a `match(...)` expression.
 evaluate_match :: (
@@ -1220,8 +1311,19 @@ evaluate_match :: (
   // An arm is on the scope stack while it evaluates (`local_borrow_arm_begin`)
   // and leaves it on every path out, an error included.
   scopes := local_borrows_mark();
+  // So does an arm that is not taken: an error in it ends the marks of it here.
+  writes := compile_time_writes_mark();
+  untaken := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => fc.in_untaken_match_arm, .None => false);
   result := _evaluate_match_impl(expr, env_in, ctx);
+  if(result.is_err(), {
+    compile_time_writes_undo(writes);
+    set_in_untaken_match_arm(ctx, untaken);
+  });
   local_borrow_block_end(scopes);
+  // What the arms lend goes off the list at the end of the block around the `match`
+  // (`evaluate_begin_expression`). A clause stands in no block: left there, its lends
+  // would be read by each call and access of the rest of the run.
+  if(match(ctx.spec_context, .Exec => false, _ => true), local_borrows_truncate(scopes));
   result
 });
 _evaluate_match_impl :: (
@@ -1252,7 +1354,7 @@ _evaluate_match_impl :: (
   all_args := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(all_args.len() < usize(2), {
     return(
@@ -1280,7 +1382,7 @@ _evaluate_match_impl :: (
       all_args.get(mk_i).cloned(),
       .Some(mk_arm) => if(ast_expr_is_fn_call_of(&mk_arm, "=>", Option(usize).Some(usize(2))), {
         try(reject_malformed_mut_marker(&mk_arm, usize(0)));
-        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get(usize(0)).cloned(), .Some(mk_pat) => try(reject_malformed_pattern_mut_markers(&mk_pat)), .None => ()), Rc(.Atom(_, _)) => ());
+        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get(usize(0)).cloned(), .Some(mk_pat) => try(reject_malformed_pattern_mut_markers(&mk_pat)), .None => ()), Rc(.Atom(..)) => ());
       }),
       .None => ()
     );
@@ -1295,7 +1397,7 @@ _evaluate_match_impl :: (
   // redundant.
   if(ast_expr_is_atom(&scrutinee_expr) && (borrowed_match_scrutinee_kind(ast_expr_token(expr)) != u8(0)), {
     match(
-      get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()),
       .Some(sb_v) => if(variable_is_reference_binding(&sb_v) && deref_rule_applies(ast_expr_token(&scrutinee_expr), ctx), {
         try(reject_reference_without_deref(&sb_v, ast_expr_token(&scrutinee_expr), u8(3), ctx));
       }),
@@ -1460,24 +1562,24 @@ _evaluate_match_impl :: (
     ),
     .None => false
   );
+  // The program picks the arm when it runs. (A compile-time value that is not
+  // known yet, a `comptime` parameter while the function is defined, picks it
+  // at the call.)
+  picked_at_run_time := (!ct_known && match(&scrutinee_val_opt, .Some(sv) => (!is_unknown_val(sv) || is_runtime_only_unknown_val(sv)), .None => true));
+  // A known scrutinee that is built here and has to be, `Option(i32).Some(f())`:
+  // the value of the picked arm alone would leave it unbuilt, and `f` not called
+  // (issues/fixed/2026-12-31-a-match-on-a-variant-built-from-a-call-never-runs-the-call.md).
+  scrutinee_is_built := (
+    ct_known && !_is_compile_time_code(ctx) && {
+      built := ast_expr_strip_borrow_marker(&evaluated_scrutinee);
+      object_must_be_built(&built, ctx) || (match(&scrutinee_val_opt, .Some(sv) => value_contains_unknown(sv), .None => false) && literal_part_has_effect(&built, &env, ctx))
+    }
+  );
   // How the match takes its scrutinee (plans/reference/VALUES_AND_OWNERSHIP.md decision
   // 26): a consuming match moves it here, before any arm reads it.
   match_mode := try(_decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx));
   consuming := (match_mode == MATCH_MODE_CONSUME);
   mut_places := (match_mode == MATCH_MODE_MUT);
-  // A borrowed scrutinee's materialized temporary (`match(&make(), …)`) is
-  // LENT: it lives to the end of the enclosing statement or `match` — Rust's
-  // temporary lifetime (plans/archive/VALUES_BY_DEFAULT.md, "`&temp` is allowed") —
-  // so the emitter flushes its drop right after the match, not at the
-  // enclosing block's end. A consuming match owns its scrutinee (the arms
-  // drop it), and an exempt scrutinee's temp lives in the scrutinee's own
-  // one-expression block, whose drops the match emitter already flushes
-  // (`note_lent_temporary` finds no owning temp in this frame for those).
-  if(!consuming, {
-    // `note_lent_temporary` marks the STRIPPED scrutinee: the borrowed temp
-    // is minted at the inner expression's token (`&mk()`'s temp is `mk()`'s).
-    note_lent_temporary(&evaluated_scrutinee);
-  });
   // Decision 47 step 2: a `&mut` scrutinee lends its place exclusively, so
   // the binding at its root needs `mut(name)`.
   if(mut_places, {
@@ -1542,6 +1644,8 @@ _evaluate_match_impl :: (
   // Arm loop state
   arms := ArrayList(Arm).new();
   bodies := ArrayList(AstExpr).new();
+  // Per entry of `bodies`: its arm's `=>` node (`register_match_pick`).
+  body_arm_ids := ArrayList(usize).new();
   (result_type_em : Option(TypeValue)) = Option(TypeValue).None;
   // Arms of type `never`: no part in the join, they adopt its type after it
   // (Phase 3.6; the cond twin is in exprs/cond.yo).
@@ -1556,6 +1660,15 @@ _evaluate_match_impl :: (
   // ... and that guard is known only at run time (no value, or a run-time-only
   // placeholder), so the arm is picked when the program runs.
   (undecidable_at_runtime : bool) = false;
+  // The arm a known scrutinee picks ends a value that has a drop, in code that
+  // runs: the `match` runs too, since the value of the arm alone would skip the
+  // drop
+  // (issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md).
+  (picked_arm_drops : bool) = false;
+  // The arm a known scrutinee picks leaves (`return`), in code that runs: the
+  // `match` runs, since the `return`'s own value is not the value of the `match`
+  // (issues/fixed/2026-12-31-a-return-in-the-picked-arm-of-a-match-on-a-known-value-is-dropped.md).
+  (picked_arm_leaves : bool) = false;
   (all_classic : bool) = true;
   // Sibling arms' initializations are invisible to each other (the
   // Impl(...) reassignment rule and the definite-initialization merge read
@@ -1607,12 +1720,12 @@ _evaluate_match_impl :: (
     (pattern_ast : AstExpr) = match(
       Rc.clone(arm_expr),
       Rc(.FnCall(_, _, Rc(pargs), _, _)) => match(pargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     body_ast := match(
       Rc.clone(arm_expr),
       Rc(.FnCall(_, _, Rc(pargs), _, _)) => match(pargs.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     // `{ x, y } => …` is a record pattern; `{ … }(params) => …` is a closure
     // with a capture list, which only a closure position accepts (decision
@@ -1634,7 +1747,7 @@ _evaluate_match_impl :: (
     // `(p && (g)) => body`: a guard.
     (guard_ast : Option(AstExpr)) = Option(AstExpr).None;
     if(ast_expr_is_fn_call_of(&pattern_ast, "&&", .Some(usize(2))), {
-      gargs := match(Rc.clone(pattern_ast), Rc(.FnCall(_, _, Rc(ga), _, _)) => ga.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      gargs := match(Rc.clone(pattern_ast), Rc(.FnCall(_, _, Rc(ga), _, _)) => ga.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       guard_ast = gargs.get(usize(1)).cloned();
       pattern_ast = match(gargs.get(usize(0)).cloned(), .Some(a) => a, .None => pattern_ast);
     });
@@ -1681,7 +1794,7 @@ _evaluate_match_impl :: (
     // forced onto the general lowering, which needs a consuming or `mut` match.
     (arm_pat : Option(Pattern)) = Option(Pattern).None;
     if(consuming || mut_places, {
-      arm_pat = Option(Pattern).Some(try(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env)));
+      arm_pat = Option(Pattern).Some(try(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env, ctx)));
     });
     owned_vars := ArrayList(Variable).new();
     place_vars := ArrayList(Variable).new();
@@ -1888,7 +2001,7 @@ _evaluate_match_impl :: (
           // A reference binding's own loan entries are what it borrows
           // (`y := &x`'s pins, a projection binding's, `bind`'s).
           a3_roots := match(
-            cond(ast_expr_is_atom(&scrutinee_expr) => get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), true => Option(Variable).None),
+            cond(ast_expr_is_atom(&scrutinee_expr) => find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), true => Option(Variable).None),
             .Some(a3_v) => if(variable_is_reference_binding(&a3_v), variable_holder_roots(&a3_v), origin_of(&scrutinee_expr, &env, ctx)),
             .None => origin_of(&scrutinee_expr, &env, ctx)
           );
@@ -1971,10 +2084,15 @@ _evaluate_match_impl :: (
         match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &held), .None => ());
         local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
       });
+      // A binding through a `Box` (`.Some(Box(p))`) borrows the part, which holds
+      // what the scrutinee held.
+      if(!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && _names_contain(&own.borrowed, b.name.clone())))))), {
+        local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &origin_held_by(&scrutinee_expr, &env, ctx), &body_ast, &guard_ast);
+      });
       // G-E: a binding that holds an origin holds the scrutinee's; a
       // parameter scrutinee's declared type is its record, and a reference
       // payload's holding is `origin_held_by`'s computation just above.
-      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
+      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), .Some(sv) => sv.*.is_parameter(), .None => false)), {
         audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
       });
     });
@@ -2000,7 +2118,24 @@ _evaluate_match_impl :: (
       .None => true
     );
     // Compile-time arm selection.
+    if(picked_at_run_time && !((arm_i == usize(2)) && _matches_anything(&arm.pattern)), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
     mv := cond(ct_known => match_value(&arm.pattern, &scrutinee_val_opt, ctx), true => Option(bool).None);
+    // An arm the known scrutinee does not take, because its pattern misses or
+    // an earlier arm is the one, is evaluated for its types alone: what it
+    // writes at compile time is undone at its end
+    // (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
+    types_only := (ct_known && (matched_body_idx.is_some() || match(mv, .Some(b) => !b, .None => false)));
+    // A test of a known value that the compiler has no answer to: the program
+    // picks from this arm on.
+    if(ct_known && !types_only && mv.is_none() && match(&scrutinee_val_opt, .Some(sv) => !value_waits_for_compile_time(sv), .None => false), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
+    untaken_writes := if(types_only, Option(CompileTimeWritesMark).Some(compile_time_writes_begin()), Option(CompileTimeWritesMark).None);
+    loop_ways_before := _loop_ways(ctx);
+    untaken_before := in_untaken_match_arm(ctx);
+    if(types_only, set_in_untaken_match_arm(ctx, true));
     // A guarded `mut` arm's places are live in its guard: the guard runs
     // after the pattern binds them and before the body, so their loans are
     // registered before it is evaluated, and a write of the scrutinee in the
@@ -2012,17 +2147,14 @@ _evaluate_match_impl :: (
       _register_mut_arm_place_loans(&cell_copy_vars, &place_vars, &lb_scr_source, &mut_place, &body_ast, &guard_ast);
       mut_place_loans_registered = true;
     });
-    // A `for` loop's `invariant(...)` clause, with the loop's binder in scope
+    // A `for` loop's `invariant(...)` clauses, with the loop's binder in scope
     // (VERDICTS-123 ruling 4): this `match` is the one the `for` desugared
-    // to, and its `.Some(binder)` arm is where the clause's names are bound.
+    // to, and its `.Some(binder)` arm is where the clauses' names are bound.
     if(for_desugar_site_of(&ast_expr_token(expr)).is_some() && match(&arm.pattern, .Variant(vname, _, _, _, _, _, _) => (vname.* == "Some"), _ => false), {
-      match(
-        match(&ctx.is_evaluating_loop_body, .Some(lc) => lc.for_clause.clone(), .None => Option(AstExpr).None),
-        .Some(for_clause) => {
-          try(evaluate_loop_clause(&for_clause, &env, ctx));
-        },
-        .None => ()
-      );
+      for_clauses := match(&ctx.is_evaluating_loop_body, .Some(lc) => lc.for_clauses.clone(), .None => ArrayList(AstExpr).new());
+      for(&for_clauses, for_clause => {
+        try(evaluate_loop_clause(for_clause, &env, ctx));
+      });
     });
     // The guard, with the pattern's bindings in scope.
     (guard_val : Option(bool)) = Option(bool).None;
@@ -2093,6 +2225,11 @@ _evaluate_match_impl :: (
       },
       .None => ()
     );
+    // Behind a guard that the program answers, this arm's body and the later
+    // arms run or not.
+    if(guard_is_runtime && !types_only, {
+      match(&guard_ast, .Some(g) => enter_run_time_region(ctx, &ast_expr_token(g)), .None => ());
+    });
     // An arm that can never run is not evaluated: a GADT-unreachable variant,
     // a variant arm a KNOWN enum scrutinee does not carry (the pre-IR
     // evaluator skipped exactly these — platform-specific bodies rely on it),
@@ -2103,6 +2240,15 @@ _evaluate_match_impl :: (
     guard_false := match(guard_val, .Some(b) => !b, .None => false);
     should_process := (gadt_reachable && !ct_variant_miss && !guard_false);
     if(!should_process, {
+      match(
+        untaken_writes,
+        .Some(m) => {
+          compile_time_writes_undo(m);
+          _forget_loop_ways_after(ctx, loop_ways_before);
+          set_in_untaken_match_arm(ctx, untaken_before);
+        },
+        .None => ()
+      );
       _judge_arm_copies(&env, base_frame_count, Option(AstExpr).None, ctx);
       while(env.frames_len() > base_frame_count, {
         env.pop_frame_nonmutating();
@@ -2166,7 +2312,7 @@ _evaluate_match_impl :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&pattern_ast), &mae_info);
       // Evaluate arm body
       is_arm_executing := (
-        ct_known && match(mv, .Some(b) => b, .None => false) && match(
+        ct_known && !types_only && !ct_undecidable && match(mv, .Some(b) => b, .None => false) && match(
           guard_ast.clone(),
           .Some(_) => match(guard_val, .Some(b) => b, .None => false),
           .None => true
@@ -2217,6 +2363,12 @@ _evaluate_match_impl :: (
         });
         if(entry_drops.len() > usize(0), {
           register_arm_entry_drops(ast_expr_id(&arm_expr), &entry_drops);
+        });
+        if(is_arm_executing && !_payload_stays_compile_time(&scrutinee_type, true, &env, ctx), {
+          picked_arm_drops = (
+            (entry_drops.len() > usize(0))
+            || (owned_vars.iter().any(v => _part_has_drop(&variable_value_type(v))) || keep_vars.iter().any(v => _part_has_drop(&variable_value_type(v))))
+          );
         });
       });
       if(mut_places, {
@@ -2272,6 +2424,15 @@ _evaluate_match_impl :: (
       });
       ctx.expected_type = old_expected;
       ctx.is_executing = old_executing;
+      match(
+        untaken_writes,
+        .Some(m) => {
+          compile_time_writes_undo(m);
+          _forget_loop_ways_after(ctx, loop_ways_before);
+          set_in_untaken_match_arm(ctx, untaken_before);
+        },
+        .None => ()
+      );
       _judge_arm_copies(&env, base_frame_count, Option(AstExpr).Some(Rc.clone(body_ast)), ctx);
       while(env.frames_len() > base_frame_count, {
         env.pop_frame_nonmutating();
@@ -2359,9 +2520,17 @@ _evaluate_match_impl :: (
         );
       });
       bodies.push(Rc.clone(evaluated_body));
+      body_arm_ids.push(ast_expr_id(&arm_expr));
       // Track the compile-time selected arm: the first arm whose pattern
       // matches the known value and whose guard does not fail.
       if(matched_body_idx.is_none() && !ct_undecidable, {
+        // No later arm is picked over one whose pattern test has no value yet:
+        // the arm is picked when the program runs
+        // (issues/fixed/2026-12-31-a-match-on-a-known-string-takes-a-later-arm.md).
+        if(ct_known && mv.is_none() && match(guard_val, .Some(gb) => gb, .None => true), {
+          ct_undecidable = true;
+          undecidable_at_runtime = !ctx.is_analyzing_ctfe_capability;
+        });
         if(ct_known && match(mv, .Some(b) => b, .None => false), {
           match(
             guard_ast,
@@ -2443,7 +2612,7 @@ _evaluate_match_impl :: (
               // never wins the join.
               if(are_types_compatible(&body_info.ty(), &rt), {
                 rt_joined := join_static_bit(&rt, &body_info.ty(), u32(0));
-                if(!__yo_ptr_eq(&rt_joined, &rt), {
+                if(!unsafe(__yo_ptr_eq(&rt_joined, &rt)), {
                   result_type_em = Option(TypeValue).Some(rt_joined);
                 });
               });
@@ -2499,6 +2668,7 @@ _evaluate_match_impl :: (
       true => match_mode
     )
   );
+  register_match_pick(ast_expr_id(expr), match(matched_body_idx, .Some(picked) => body_arm_ids.get(picked).copied(), .None => Option(usize).None));
   // ---------------------------------------------------------------------------
   // Variant-tag group coverage (soundness of the classic `case TAG:` shape)
   //
@@ -2689,6 +2859,29 @@ _evaluate_match_impl :: (
   // Post-loop: final result
   // ---------------------------------------------------------------------------
   is_primitive_switch := (scrutinee_is_primitive && all_classic);
+  // The arm that a known scrutinee takes leaves (`break`, or a `return` of
+  // compile-time code): so does the `match`, whatever the other arms do. In code
+  // that runs, a `return` stays the arm's: the C holds the other arms too, and
+  // what follows the `match` is what they reach.
+  match(
+    match(matched_body_idx, .Some(taken) => bodies.get(taken).cloned(), .None => Option(AstExpr).None),
+    .Some(taken_body) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&taken_body)),
+      .Some(ti) => if(has_any_control_flow(ti.control_flow()) && (!has_control_flow(ti.control_flow(), .Return) || _is_compile_time_code(ctx)), {
+        out_taken := new_expr_info(&ti.env(), _arm_result_type(ctx, &ti.ty()));
+        out_taken.set_value(ti.value());
+        out_taken.set_path_collection(ti.path_collection());
+        out_taken.set_control_flow(ti.control_flow());
+        if(is_primitive_switch, {
+          expr_info_set_is_primitive_match(&out_taken, Option(bool).Some(true));
+        });
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_taken);
+        return(.Ok(Rc.clone(expr.*)));
+      }),
+      .None => ()
+    ),
+    .None => ()
+  );
   final_cf_em := cond(
     (control_flows_em.len() > usize(0)) => Option(ControlFlowFlags).Some(merge_control_flows(&control_flows_em)),
     true => Option(ControlFlowFlags).None
@@ -2753,7 +2946,8 @@ _evaluate_match_impl :: (
             matched_body_val = mbi.value();
             did_use_matched_body = true;
             // A diverging matched arm never reaches the join.
-            if(!has_any_control_flow(mbi.control_flow()), {
+            picked_arm_leaves = has_any_control_flow(mbi.control_flow());
+            if(!picked_arm_leaves, {
               join_arm_em = Option(AstExpr).Some(mb);
             });
           }
@@ -2825,12 +3019,13 @@ _evaluate_match_impl :: (
     // Judged just past the `match`'s last token, as an arm's end is.
     scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
     match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
-    picked_val_em := (matched_body_val.is_some() && !ct_undecidable);
+    runs_for_effect := (picked_arm_drops || picked_arm_leaves || scrutinee_is_built);
+    picked_val_em := (matched_body_val.is_some() && !ct_undecidable && !runs_for_effect);
     // Is the arm picked only when the program runs? A RUNTIME-ONLY scrutinee,
     // or a known one whose arm hangs on a guard known only at run time.
     picked_at_runtime_em := (
       !picked_val_em
-      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || undecidable_at_runtime)
+      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || (undecidable_at_runtime || runs_for_effect))
     );
     // A run-time value has a run-time type (the cond twin in exprs/cond.yo):
     // a match decided at run time whose arms are all literals takes their

@@ -1,0 +1,396 @@
+// What a loop leaves alone: its head keeps what a turn of the loop, walked
+// from there, ends with as it began. The marks are those of straight.yo.
+{ Cell } :: import("std/sync/cell");
+{ assert } :: import("std/assert");
+Pair :: struct(a : usize, b : usize);
+Deep :: struct(p : Pair, q : Pair);
+bump :: (fn(x : &mut usize) -> unit)({
+  x.* = x.*.wrapping_add(usize(1));
+});
+bump_b :: (fn(p : &mut Pair) -> unit)({
+  p.b = p.b.wrapping_add(usize(1));
+});
+// One field is written, and the other one stays.
+field :: (fn(n : usize, ensures(r == usize(3))) -> (r : usize))({
+  mut(p) := Pair(a : usize(3), b : usize(0));
+  while(p.b < n, {
+    p.b = p.b.wrapping_add(usize(1));
+  });
+  p.a
+});
+field_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(p) := Pair(a : usize(3), b : usize(0));
+  while(p.b < n, {
+    p.b = p.b.wrapping_add(usize(1));
+  });
+  p.b
+});
+// A field of a field, written by a callee in a loop in a loop.
+deep :: (fn(n : usize, ensures(r == usize(3))) -> (r : usize))({
+  mut(d) := Deep(p : Pair(a : usize(1), b : usize(0)), q : Pair(a : usize(2), b : usize(0)));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < i, k = k.wrapping_add(usize(1)), {
+      bump_b(&mut d.q);
+    });
+    bump(&mut d.p.b);
+  });
+  d.p.a.wrapping_add(d.q.a)
+});
+deep_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(d) := Deep(p : Pair(a : usize(1), b : usize(0)), q : Pair(a : usize(2), b : usize(0)));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < i, k = k.wrapping_add(usize(1)), {
+      bump_b(&mut d.q);
+    });
+  });
+  d.q.b
+});
+// Both are lent somewhere, and the loop lends only one.
+other_lent :: (fn(n : usize, ensures(r == usize(5))) -> (r : usize))({
+  mut(x) := usize(5);
+  mut(y) := usize(0);
+  if(n == usize(0), {
+    bump(&mut x);
+    return(usize(5));
+  });
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    bump(&mut y);
+  });
+  x
+});
+lent_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(5)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(5);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(i == usize(7), {
+      bump(&mut x);
+    });
+  });
+  x
+});
+// Through a parameter.
+param_field :: (fn(p : &mut Pair, n : usize, ensures(p.a == old(p.a))) -> unit)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    bump_b(&mut p.*);
+  });
+});
+param_field_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.b == old(p.b)) // wrong
+  ) -> unit
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    bump_b(&mut p.*);
+  });
+});
+// What the turn that leaves the loop wrote is not there before any turn, and
+// it is there after the loop.
+written_on_the_way_out_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    assert(x == usize(0), "no turn left it otherwise");
+    x = usize(1);
+    if(i == usize(3), {
+      break;
+    });
+    x = usize(0);
+  });
+  x
+});
+// The same with a `continue` that skips the second write.
+skips_the_second_write_wrong :: (fn(n : usize) -> unit)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    assert(x == usize(0), "a turn may leave it otherwise"); // wrong
+    x = usize(1);
+    if(i == usize(3), {
+      continue;
+    });
+    x = usize(0);
+  });
+});
+left_by_return_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.a == old(p.a)) // wrong
+  ) -> unit
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    was := p.a;
+    p.a = usize(0);
+    if(i == usize(3), {
+      return();
+    });
+    p.a = was;
+  });
+});
+may_fail :: (fn(i : usize) -> Option(usize))(if(i == usize(3), Option(usize).None, Option(usize).Some(i)));
+left_by_try_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.a == old(p.a)) // wrong
+  ) -> (r : Option(usize))
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    was := p.a;
+    p.a = usize(0);
+    _i := try(may_fail(i));
+    p.a = was;
+  });
+  .Some(usize(0))
+});
+restored :: (fn(p : &mut Pair, n : usize, ensures(p.a == old(p.a))) -> unit)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    was := p.a;
+    p.a = usize(0);
+    p.a = was;
+  });
+});
+// The write reaches `x` in the third turn only.
+chain_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(y) := usize(0);
+  mut(z) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    x = y;
+    y = z;
+    z = usize(1);
+  });
+  x
+});
+// And here in the ninth, later than the walks of a turn go.
+long_chain_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(a) := usize(0);
+  mut(b) := usize(0);
+  mut(c) := usize(0);
+  mut(d) := usize(0);
+  mut(e) := usize(0);
+  mut(f) := usize(0);
+  mut(g) := usize(0);
+  mut(h) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    a = b;
+    b = c;
+    c = d;
+    d = e;
+    e = f;
+    f = g;
+    g = h;
+    h = usize(1);
+  });
+  a
+});
+// The first turn takes the other branch: its flag is known where the loop is
+// entered and not before every turn.
+first_turn_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(first) := true;
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(first, {
+      first = false;
+    }, {
+      x = usize(1);
+    });
+  });
+  x
+});
+// The same in the inner of two loops, which the second outer turn enters.
+second_outer_turn_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(first) := true;
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < n, k = k.wrapping_add(usize(1)), {
+      if(!first, {
+        x = usize(1);
+      });
+    });
+    first = false;
+  });
+  x
+});
+// The reference names another place in the second turn.
+moved_reference_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(y) := usize(0);
+  {
+    mut(p) := &mut y;
+    mut(first) := true;
+    mut(i) := usize(0);
+    while(i < n, i = i.wrapping_add(usize(1)), {
+      p.* = usize(1);
+      if(first, {
+        first = false;
+        p = &mut x;
+      });
+    });
+  };
+  x
+});
+// Through a cell, a raw pointer, a closure that holds a reference.
+cell_wrong :: (
+  fn(
+    c : &Cell(usize),
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  c.set(usize(0));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    c.set(usize(1));
+  });
+  c.get()
+});
+raw_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  p := unsafe(addr_of(x));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    unsafe(consume(p.* = usize(1)));
+  });
+  x
+});
+// The pointer is made at the end of a turn, and the next one writes with it.
+raw_later_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(y) := usize(0);
+  mut(p) := unsafe(addr_of(y));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    unsafe(consume(p.* = usize(1)));
+    p = unsafe(addr_of(x));
+  });
+  x
+});
+twice :: (fn(generic(F : Type), f : &mut F, where(F <: (FnMut() -> unit))) -> unit)({
+  f();
+  f();
+});
+captured_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  {
+    (mut(set) : Impl(FnMut() -> unit)) = ({ &mut x }() => {
+      x.* = usize(1);
+    });
+    mut(i) := usize(0);
+    while(i < n, i = i.wrapping_add(usize(1)), {
+      twice(&mut set);
+    });
+  };
+  x
+});
+element_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(xs) := Array(usize, usize(4)).fill(usize(0));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    xs(i % usize(4)) = usize(1);
+  });
+  xs(usize(2))
+});
+payload_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(o) := Option(usize).Some(usize(0));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    match(
+      &mut o,
+      .Some(v) => {
+        v.* = usize(1);
+      },
+      .None => ()
+    );
+  });
+  o.unwrap_or(usize(0))
+});
+main :: (fn() -> unit)({});
+export(main);

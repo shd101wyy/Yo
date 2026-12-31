@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { printf } :: import("std/libc/stdio.yo");
@@ -34,7 +33,7 @@ impl(
   RetI32(
     return_i32 : (
       self -> {
-        return(self.*.*);
+        return(unsafe(self.*.*));
       }
     )
   )
@@ -59,7 +58,7 @@ impl(
     return_i32 : (
       self ->
         cond(
-          self.*.* => 1,
+          unsafe(self.*.*) => 1,
           true => return(0)
         )
     )
@@ -82,7 +81,7 @@ impl(
     // Let's x2 here
     return_i32 : (
       self -> {
-        return(self.*.*.* + (self.*.*.*));
+        return(unsafe(self.*.*.*) + unsafe(self.*.*.*));
       }
     )
   )
@@ -167,10 +166,10 @@ test("Test fn return Impl that expects error", {
 });
 test("Test function that returns Impl", {
   b := ret_boolean_i32();
-  assert(b.return_i32() == 1, "Expected true from ret_boolean_i32");
-  assert(ret_i32_i32().return_i32() == i32(123), "Expected 123 from ret_i32_i32");
+  assert(unsafe(b.return_i32()) == 1, "Expected true from ret_boolean_i32");
+  assert(unsafe(ret_i32_i32().return_i32()) == i32(123), "Expected 123 from ret_i32_i32");
   r := ret_boxi32_i32();
-  assert(addr_of(r).return_i32() == i32(912), "Expected 912 from ret_boxi32_i32");
+  assert(unsafe(addr_of(r)).return_i32() == i32(912), "Expected 912 from ret_boxi32_i32");
 });
 // Trait method disambiguation with where-clause constraints
 // When a type implements multiple traits with identically-named methods,
@@ -208,6 +207,37 @@ test("Test trait method disambiguation with where-clause constraints", {
   assert(use_trait_a(&p) == 10, "use_trait_a should dispatch to TraitDisambigA.get_number (returns x)");
   assert(use_trait_b(&p) == 20, "use_trait_b should dispatch to TraitDisambigB.get_number (returns y)");
   assert(use_trait_b_explicit(&p) == 20, "use_trait_b_explicit should dispatch to TraitDisambigB.get_number (returns y)");
+});
+// Two bounds of one body that both declare the method select none: E0616, at the
+// body, as on the concrete type. Bounds of two parameters do not meet, even at
+// one concrete type, for a static member too
+// (issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md).
+_StaticA :: trait(make : (fn(n : i32) -> i32));
+_StaticB :: trait(make : (fn(n : i32) -> i32));
+impl(DisambigPoint, _StaticA(make : (n -> n)));
+impl(DisambigPoint, _StaticB(make : (n -> (n + i32(100)))));
+_both_qualified :: (fn(generic(T : Type), x : &T, where(T <: (TraitDisambigA, TraitDisambigB))) -> i32)(
+  ((T <: TraitDisambigA).get_number(x) * i32(100)) + (T <: TraitDisambigB).get_number(x)
+);
+_of_each :: (fn(generic(T : Type, U : Type), x : &T, y : &U, where(T <: TraitDisambigA), where(U <: TraitDisambigB)) -> i32)(
+  (x.get_number() * i32(100)) + y.get_number()
+);
+_static_of_each :: (fn(generic(T : Type, U : Type), _x : &T, _y : &U, where(T <: _StaticA), where(U <: _StaticB)) -> i32)(
+  (T.make(i32(1)) * i32(1000)) + U.make(i32(2))
+);
+test("two bounds that declare one method are ambiguous (E0616)", {
+  p := DisambigPoint(10, 20);
+  comptime_expect_error({
+    both :: (fn(generic(T : Type), x : &T, where(T <: (TraitDisambigB, TraitDisambigA))) -> i32)(x.get_number());
+    _ := both(&p);
+  }, "is ambiguous");
+  comptime_expect_error({
+    both :: (fn(generic(T : Type), _x : &T, where(T <: _StaticA), where(T <: _StaticB)) -> i32)(T.make(i32(1)));
+    _ := both(&p);
+  }, "is ambiguous");
+  assert(_both_qualified(&p) == i32(1020), "the qualified form names the trait");
+  assert(_of_each(&p, &p) == i32(1020), "each parameter's own bound");
+  assert(_static_of_each(&p, &p) == i32(1102), "a static member, each parameter's own bound");
 });
 // A method called on a type-parameter receiver is the bound trait's, even when
 // the type a specialization binds has an inherent method of the same name
@@ -541,6 +571,8 @@ CohWA :: CohWrap;
 CohShow :: trait(show : (fn(self : &Self) -> i32));
 impl(generic(T : Type), CohWrap(T), CohShow(show : (fn(self : &Self) -> i32)(i32(1))));
 CohMeters :: struct(v : i32);
+// Another source: `Option(T)` from `CohMeters` covers `Option(CohWrap(T))` too.
+CohFeet :: struct(v : i32);
 impl(
   generic(T : Type),
   Option(T),
@@ -551,8 +583,8 @@ impl(
 impl(
   generic(T : Type),
   Option(CohWrap(T)),
-  From(CohMeters)(
-    from : (fn(value : CohMeters) -> Self)(.None)
+  From(CohFeet)(
+    from : (fn(value : CohFeet) -> Self)(.None)
   )
 );
 test("a duplicate generic trait impl through an alias is E0612", {
@@ -578,8 +610,8 @@ test("a duplicate generic trait impl through an alias nested in the receiver is 
     impl(
       generic(T : Type),
       Option(CohWA(T)),
-      From(CohMeters)(
-        from : (fn(value : CohMeters) -> Self)(.None)
+      From(CohFeet)(
+        from : (fn(value : CohFeet) -> Self)(.None)
       )
     ),
     "is already implemented"
@@ -756,24 +788,37 @@ test("a forwarding impl binds the trait argument a Dyn lists", {
 // (issues/fixed/2026-12-13-a-witness-member-call-misses-a-generic-impl-whose-binder-is-only-a-trait-argument.md):
 // a `<:` WITNESS member call — `(D <: From(S)).from`, the shape `try`'s
 // conversion lowers to — must resolve a generic impl whose binder occurs only
-// as the trait argument (the receiver `usize` binds nothing). Before the fix
+// as the trait argument (the receiver `_WTarget` binds nothing). Before the fix
 // the name-only scan matched no impl, the member fell to the trait's declared
 // field with no value, and codegen emitted a call through the witness's type
 // C name: an undeclared identifier, after `yo check` had passed.
 _WErr :: enum(Bad);
 derive(_WErr, Clone);
+_WTarget :: struct(n : usize);
 impl(
   generic(E : Type),
   where(E <: Clone),
-  usize,
-  From(E)(from : (_e -> usize(7)))
+  _WTarget,
+  From(E)(from : (_e -> _WTarget(n : usize(7))))
 );
 _witness_convert :: (fn(generic(S : Type, D : Type), v : S, where(D <: From(S))) -> D)((D <: From(S)).from(v));
 test("a witness member call binds the trait argument the receiver does not name", {
   // `D` is inferred from the typed local (generic binders are inferred, not
   // passed positionally): each call is a `<:` witness member call.
-  (a : usize) = _witness_convert(_WErr.Bad);
-  (b : usize) = _witness_convert(i32(3));
-  assert(a == usize(7), "the blanket impl's from ran");
-  assert(b == usize(7), "a second source through the same impl");
+  (a : _WTarget) = _witness_convert(_WErr.Bad);
+  (b : _WTarget) = _witness_convert(i32(3));
+  assert(a.n == usize(7), "the generic impl's from ran");
+  assert(b.n == usize(7), "a second source through the same impl");
+});
+
+// A literal member takes its signature from the trait and its parameter names
+// from itself, in a generic impl as in a concrete one
+// (issues/fixed/2026-12-26-a-generic-impls-member-lambda-must-use-the-traits-parameter-names.md).
+_Pick :: trait(pick : (fn(self : &Self, other : i32) -> i32));
+_PickOf :: (fn(comptime(V) : Type) -> comptime(Type))(struct(v : V));
+impl(generic(T : Type), _PickOf(T), _Pick(pick : ((me, n) -> n)));
+test("a generic impl's member names its own parameters", {
+  w := _PickOf(i32)(v : i32(1));
+  s := _PickOf(bool)(v : true);
+  assert((w.pick(i32(2)) == i32(2)) && (s.pick(i32(3)) == i32(3)), "both instances");
 });

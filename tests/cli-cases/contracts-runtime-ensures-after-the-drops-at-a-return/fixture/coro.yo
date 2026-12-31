@@ -1,0 +1,26 @@
+// The guard's drop breaks a `completes` at a coroutine's `return`.
+{ println } :: import("std/fmt");
+{ Cell } :: import("std/sync/cell");
+Reset :: struct(at : Rc(Cell(i32)));
+impl(
+  Reset,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.at.*.set(i32(0));
+    })
+  )
+);
+steps :: (fn(at : Rc(Cell(i32)), ensures(completes(g, (a, r) => (at.*.get() > i32(0))))) -> (g : Impl(Coroutine(bool)(Yield := i32, Return := i32))))(
+  coro({ at }(early : bool) => {
+    _g := Reset(at : at.clone());
+    if(early, return(i32(1)));
+    _ := yield(i32(2));
+    i32(3)
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := steps(Rc.new(Cell(i32).new(i32(5))));
+  match(c.resume(runtime(true)), .Yielded(..) => (), .Complete(..) => println("complete"));
+  println("not reached");
+});
+export(main);

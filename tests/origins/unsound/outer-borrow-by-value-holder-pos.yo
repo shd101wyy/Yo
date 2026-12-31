@@ -1,0 +1,32 @@
+// expect: accept
+// A by-value holder's `&mut` field does not end with the call, so the result is over `q`; a block-local holder's does not end with the block.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+into :: (fn(generic(q : Origin), h : H(q)) -> W(q))(W(q)(m : &mut h.b.v));
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  s := into(H(b)(b : &mut b));
+  grow(&mut s.m.*);
+  t := {
+    mut(h) := H(b)(b : &mut b);
+    W(b)(m : &mut h.b.v)
+  };
+  grow(&mut t.m.*);
+  println(b.v.len());
+});
+export(main);

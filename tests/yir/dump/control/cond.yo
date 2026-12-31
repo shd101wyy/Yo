@@ -1,0 +1,30 @@
+//! `cond`: a value stored by each arm, an arm that exits, an arm that
+//! releases what its sibling moved, and the arms the evaluator decided.
+Owner :: struct(n : i32);
+impl(Owner, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+/// Two run-time tests that lower to no statement, and the last arm.
+value :: (fn(a : bool, b : bool) -> i32)(cond(a => i32(1), b => i32(2), true => i32(3)));
+/// The test of the second `cond` is a value that has to be computed.
+nested :: (fn(a : bool, b : bool) -> i32)(cond(cond(a => b, true => false) => i32(1), true => i32(2)));
+/// One arm returns: it leaves the value of the `cond` unset.
+exits :: (fn(a : bool, d : Owner) -> i32)(
+  cond(
+    a => {
+      return(i32(1));
+    },
+    true => i32(2)
+  )
+);
+/// The first arm moves `d` and drops `e`, the second the other way round.
+moves :: (fn(a : bool, d : Owner, e : Owner) -> Owner)(cond(a => d, true => e));
+/// The first arm that can run is decided: no branch is left.
+folded :: (fn(a : bool) -> i32)(cond(false => i32(1), true => cond(a => i32(2), true => i32(3))));
+/// A decided arm after a run-time one ends the chain.
+chain :: (fn(a : bool) -> i32)(cond(a => i32(1), false => i32(2), true => i32(3), a => i32(4), true => i32(5)));
+/// A `cond` whose arms are unit, in statement position.
+effects :: (fn(a : bool, d : Owner) -> unit)({
+  if(a, {
+    return(());
+  });
+});
+export(value, nested, exits, moves, folded, chain, effects);

@@ -18,6 +18,7 @@
 //!   vtable in the program carries its type id, so the is-check can never hold
 //!   and the whole downcast is a constant `.None`
 //!   (`issues/fixed/downcast-to-a-never-dyned-value-type-emits-invalid-c.md`).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_strip_borrow_marker } :: import("../../expr.yo");
@@ -26,8 +27,8 @@
 { is_dyn_type, is_enum_type, is_reference_struct_type, is_atomic_reference_struct_type, cell_handle_view, is_pointer_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { _arg_is_reference_binding } :: import("./sizeof.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
-{ type_key, get_type_string, sanitize_for_c_identifier, c_symbol_name, c_variant_member_name, get_enum_variant_c_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, fresh_local_name, CodegenFunctionEntry, unsized_place_fat_code, box_payload_place_code } :: import("../utils/index.yo");
+{ _call_generate_expr, spliced_code_once } :: import("./dispatch.yo");
+{ type_key, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, c_symbol_name, c_variant_member_name, get_enum_variant_c_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, fresh_local_name, CodegenFunctionEntry, unsized_place_fat_code, box_payload_place_code } :: import("../utils/index.yo");
 { type_contains_rc_cell_or_move_only, is_clone_trait_type } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
@@ -41,7 +42,7 @@ generate_downcast :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
 /// The `Option(T)` value of a downcast, as one C expression.
 _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("/* ERROR: downcast not evaluated */")));
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   // A written lend (`downcast(&b.*, V)`) is read through to its place.
   dyn_arg := match(args.get(usize(0)).cloned(), .Some(x) => ast_expr_strip_borrow_marker(&x), .None => return(String.from("/* ERROR: downcast requires 2 arguments */")));
   type_arg := match(args.get(usize(1)).cloned(), .Some(x) => x, .None => return(String.from("/* ERROR: downcast requires 2 arguments */")));
@@ -52,24 +53,29 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   arg_code := _call_generate_expr(&dyn_arg, indent.clone(), context);
   // Through an owning `Box(Dyn(...))` (decision 49 S2: `downcast(&b, V)`,
   // `downcast(err, V)` with `err : &AnyError`): the box's payload place. A
-  // reference binding's code is the box's address.
-  (dyn_ty, dyn_code) := match(
+  // reference binding's code is the box's address. The extraction reads the
+  // handle's words, then the pair's, so a call is evaluated into a C local.
+  (dyn_ty, dyn_fat) := match(
     unique_box_payload_type(&arg_ty),
     .Some(bp) => {
       // A reference binding's code may ALREADY be the deref'd read (`(*self)`,
       // the pair itself under decision 49) — do not deref twice.
       box_code := if(
-        (match(t_refine_inner(&dyn_ei.ty()), Rc(.Reference(_, _, _)) => true, _ => false) || _arg_is_reference_binding(&dyn_arg, context)) && !(arg_code.starts_with("(*") && arg_code.ends_with(")")),
+        (match(t_refine_inner(&dyn_ei.ty()), Rc(.Reference(..)) => true, _ => false) || _arg_is_reference_binding(&dyn_arg, context)) && !(arg_code.starts_with("(*") && arg_code.ends_with(")")),
         `(*${arg_code})`,
         arg_code.clone()
       );
-      (bp, unsized_place_fat_code(&box_payload_place_code(&arg_ty, &box_code, &mut context.base)))
+      handle_c := get_type_string(&arg_ty, &mut context.base);
+      handle := spliced_code_once(&dyn_arg, &box_code, &handle_c, indent, context);
+      (bp, unsized_place_fat_code(&box_payload_place_code(&arg_ty, &handle, &mut context.base)))
     },
     .None => (Rc.clone(arg_ty), unsized_place_fat_code(&arg_code))
   );
   if(!is_dyn_type(&dyn_ty), {
     return(String.from("/* ERROR: downcast expected Dyn type as first argument */"));
   });
+  dyn_fat_c := pointer_c_type_string(&dyn_ty, &mut context.base);
+  dyn_code := spliced_code_once(&dyn_arg, &dyn_fat, &dyn_fat_c, indent, context);
   // Second argument: the target type T (comptime).
   target_type := match(context.base.get_expr_info(&type_arg), .Some(tei) => match(tei.value(), .Some(v) => match(v, Rc(.TypeVal(t)) => Rc.clone(t), _ => return(String.from("/* ERROR: downcast expected TypeValue as second argument */"))), .None => return(String.from("/* ERROR: downcast expected TypeValue as second argument */"))), .None => return(String.from("/* ERROR: downcast type arg not evaluated */")));
   target_type_c_name := get_type_string(&target_type, &mut context.base);
@@ -171,7 +177,7 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
     (box_opt : Option(TypeValue)) = Option(TypeValue).None;
     // The payload's `clone`, when the Dyn lists `Clone`: an owning payload
     // is copied out through it (below).
-    (clone_fid : String) = String.new();
+    (clone_fid : FuncId) = FuncId.empty();
     for(&context.base.dyn_impls, (_dk, de) => {
       // The entry's concrete is resolved through the SomeType's resolution before
       // keying — exactly like `generate_dyn_box_types` — so an entry whose
@@ -347,7 +353,7 @@ generate_upcast :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
 /// The target Dyn of an upcast, as one C expression.
 _upcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("/* ERROR: upcast not evaluated */")));
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   dyn_arg := match(args.get(usize(0)).cloned(), .Some(x) => ast_expr_strip_borrow_marker(&x), .None => return(String.from("/* ERROR: upcast requires 2 arguments */")));
   dyn_ei := match(context.base.get_expr_info(&dyn_arg), .Some(e) => e, .None => return(String.from("/* ERROR: upcast dyn arg not evaluated */")));
   dyn_code := unsized_place_fat_code(&_call_generate_expr(&dyn_arg, indent.clone(), context));
@@ -386,7 +392,7 @@ _upcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionG
 /// The function id of the `clone` in a Dyn impl's `Clone` evidence (the
 /// trait value at `Clone`'s position among the Dyn's required traits), or
 /// empty when the Dyn does not list `Clone`.
-dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &ArrayList(EvalValue)) -> String)({
+dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &ArrayList(EvalValue)) -> FuncId)({
   (ti : usize) = usize(0);
   while(ti < req_traits.len(), {
     if(match(req_traits.get(ti).cloned(), .Some(rt) => is_clone_trait_type(&rt), .None => false), {
@@ -399,7 +405,7 @@ dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &Ar
               match(
                 cl_vals.get(fi),
                 .Some(.Some(fv)) => if(is_func_val(&fv), {
-                  return(match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => String.new()));
+                  return(match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => FuncId.empty()));
                 }),
                 _ => ()
               );
@@ -412,11 +418,11 @@ dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &Ar
     });
     ti = (ti + usize(1));
   });
-  String.new()
+  FuncId.empty()
 });
 /// Whether the `clone` with function id `fid` takes its `self : &Self` as a
 /// pointer (`fn_abi_param_is_ptr`) rather than as the value.
-clone_fn_takes_self_by_ptr :: (fn(fid : &String) -> bool)(
+clone_fn_takes_self_by_ptr :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid.clone()),
     Rc(.Func({ param_types : cpts })) => match(cpts.get(usize(0)), .Some(p0) => (is_pointer_type(&t_slot_pointee(&p0)) || t_slot_is_mut_ref(&p0)), .None => false),

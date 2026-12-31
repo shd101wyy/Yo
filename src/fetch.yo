@@ -9,7 +9,6 @@
 //! mutations, the projects registry and `yo cache gc`. Which packages and
 //! which refs is the resolver's decision (`src/resolver.yo`); `yo.lock` itself
 //! is `src/lock-file.yo`.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { Command, Output } :: import("std/process/command");
@@ -34,7 +33,9 @@ base64 :: import("std/encoding/base64");
   INTEGRITY_PREFIX,
   integrity_hex,
   get_store_dir,
+  make_dir,
   get_context_dir,
+  get_objects_dir,
   store_tree_dir,
   store_verified_marker,
   get_git_mirrors_dir,
@@ -76,7 +77,7 @@ _push_str_bytes :: (fn(buf : &mut ArrayList(u8), s : &(str, static)) -> unit)({
   k := usize(0);
   while(k < n, {
     {
-      buf.push((p.add(k)).*);
+      buf.push(unsafe((p.add(k)).*));
     };
     k = (k + usize(1));
   });
@@ -1020,7 +1021,7 @@ write_tags_index :: (
   owned_text := text.clone();
   owned_url := url.clone();
   io.async((e : Io) => {
-    try(e.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone()).as_str()), e)));
+    try(e.await(make_dir(get_index_dir(owned_cache_root.clone()), e)));
     try(e.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url).as_str()), owned_text.as_str(), e)));
     .Ok(())
   })
@@ -1270,7 +1271,7 @@ fetch_package :: (
     });
     // The remote's own lock covers the fetch and the checkout; other remotes
     // proceed meanwhile. The store lock is taken only to land the tree.
-    try(e.await(create_dir_all(Path.new(get_git_mirrors_dir(owned_cache_root.clone()).as_str()), e)));
+    try(e.await(make_dir(get_git_mirrors_dir(owned_cache_root.clone()), e)));
     remote_lock := try(e.await(acquire_lock_file(remote_lock_path(&owned_cache_root, &owned_url), e)));
     mirror := try(e.await(ensure_mirror(owned_cache_root.clone(), owned_url.clone(), offline, e)));
     try(e.await(ensure_commit(mirror.clone(), owned_url.clone(), commit.clone(), owned_ref.clone(), offline, verbose, e)));
@@ -1309,7 +1310,7 @@ fetch_package :: (
       .Ok(d) => d,
       .Err(msg) => return(.Err(dyn(Box.new(`Error: ${msg}`))))
     );
-    try(e.await(create_dir_all(Path.new(get_store_dir(owned_cache_root.clone()).as_str()), e)));
+    try(e.await(make_dir(get_store_dir(owned_cache_root.clone()), e)));
     lock := try(e.await(acquire_store_lock(owned_cache_root.clone(), e)));
     landed := e.await(exists(Path.new(final_dir.as_str()), e));
     if(landed, {
@@ -1345,7 +1346,9 @@ GcReport :: struct(
   indexes_removed : usize,
   /// `yo context` index key dirs swept: every one the caller did not name
   /// in `context_keep` (an index is pure — rebuilt on demand).
-  context_dirs_removed : usize
+  context_dirs_removed : usize,
+  /// Compiled objects swept (`get_objects_dir`): all of them.
+  objects_removed : usize
 );
 /// The store names (hex) and remote keys one project's lock references.
 _lock_references :: (fn(lock : &LockFile, project_dir : &String, tree_names : &mut ArrayList(String), remote_keys : &mut ArrayList(String)) -> unit)({
@@ -1510,6 +1513,8 @@ gc_store :: (
     mirrors_removed := try(e.await(_sweep_dir(get_git_mirrors_dir(owned_cache_root.clone()), &mirror_strips, &remote_keys, true, e)));
     indexes_removed := try(e.await(_sweep_dir(get_index_dir(owned_cache_root.clone()), &index_strips, &remote_keys, false, e)));
     context_removed := try(e.await(_sweep_dir(get_context_dir(owned_cache_root.clone()), &no_strips, &owned_context_keep, true, e)));
+    // Every compiled object goes: a build makes the ones it needs again.
+    objects_removed := try(e.await(_sweep_dir(get_objects_dir(owned_cache_root.clone()), &no_strips, &ArrayList(String).new(), false, e)));
     try(e.await(release_store_lock(&lock, e)));
     .Ok(
       GcReport(
@@ -1519,7 +1524,8 @@ gc_store :: (
         trees_removed : trees_removed_dirs,
         mirrors_removed : mirrors_removed,
         indexes_removed : indexes_removed,
-        context_dirs_removed : context_removed
+        context_dirs_removed : context_removed,
+        objects_removed : objects_removed
       )
     )
   })

@@ -78,7 +78,6 @@
 //! raw signal NUMBER where Rust's takes none — deliberate, since the whole
 //! POSIX signal set is reachable and Windows has no equivalent to narrow it
 //! to.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
 { Path, ToPath } :: import("../path");
@@ -86,15 +85,13 @@ pragma(Pragma.AllowUnsafe);
 IO_process :: import("../sys/process");
 IO_file :: import("../sys/file");
 IO_pipe :: import("../sys/pipe");
-{ GlobalAllocator } :: import("../allocator");
 import("../async");
 // Raw fcntl shims, NOT std/sys/fcntl: that module imports sys/constants, which
 // imports std/process — a cycle back into this file.
 { __yo_sync_fcntl_getfl, __yo_sync_fcntl_setfl, __yo_sync_fcntl_setfd } :: import("../sys/externs.yo");
 { O_NONBLOCK, FD_CLOEXEC } :: import("../libc/fcntl");
-{ malloc, free } :: GlobalAllocator;
 { stdout, fflush } :: import("../libc/stdio");
-{ close_sync } :: import("../sys/file");
+{ close_sync, OwnedFd } :: import("../sys/file");
 IoTraits :: import("../io");
 // ============================================================================
 // ExitStatus
@@ -331,7 +328,21 @@ _build_cstr_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
 // the parent's `environ` (unless env_clear), with `env()` overrides replacing
 // same-KEY entries and appending new ones.
 _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
-  { environ } :: import("../libc/unistd");
+  // Each platform's header declares the block under its own name.
+  inherited := cond(
+    (__yo_process_platform() == "windows") => {
+      { _environ } :: import("../libc/windows");
+      _environ
+    },
+    (__yo_process_platform() == "macos") => {
+      { _NSGetEnviron } :: import("../libc/darwin");
+      unsafe(_NSGetEnviron().*)
+    },
+    true => {
+      { environ } :: import("../libc/unistd");
+      environ
+    }
+  );
   mut(storage) := ArrayList(ArrayList(u8)).new();
   mut(keys) := ArrayList(String).new();
   // Overrides FIRST so an inherited same-key entry is skipped below.
@@ -356,14 +367,14 @@ _build_env_storage :: (fn(self : &Command) -> ArrayList(ArrayList(u8)))({
     (mut(ei) : usize) = usize(0);
     (mut(env_done) : bool) = false;
     while(!env_done, {
-      slot := (environ.add(ei)).*;
+      slot := unsafe((inherited.add(ei)).*);
       match(
         slot,
         .None => {
           env_done = true;
         },
         .Some(entry_ptr) => {
-          entry := String.from_cstr((*u8)(entry_ptr)).unwrap();
+          entry := unsafe(String.from_cstr((*u8)(entry_ptr))).unwrap();
           key := match(
             entry.find("=", usize(0)),
             .Some(eq2) => entry.substring(usize(0), eq2),
@@ -451,11 +462,11 @@ _spawn_with_fds :: (
       return(.Err(IoError.InvalidInput));
     });
     argc := storage.len();
-    // Allocate argv buffer: argc entries + 1 null terminator.
-    argv_bytes := (size_of(?*u8) * (argc + usize(1)));
-    argv_raw := malloc(argv_bytes).unwrap();
-    argv_buf := (*?*u8)(argv_raw);
-    // Fill argv pointers from each owning ArrayList(u8) in storage.
+    // The argv buffer: argc entries + 1 null terminator. Owned, as `envp` is,
+    // so an abort at the spawn releases it.
+    mut(argv_list) := ArrayList(?*u8).new();
+    argv_list.resize(argc + usize(1), &Option(*u8).None);
+    argv_buf := argv_list.ptr().unwrap();
     mut(j) := usize(0);
     while(j < argc, {
       // In place: the pointer must point into `storage`'s own buffer,
@@ -463,42 +474,40 @@ _spawn_with_fds :: (
       match(
         storage(j).ptr(),
         .Some(p) => {
-          (argv_buf.add(j)).* = .Some(p);
+          unsafe((argv_buf.add(j)).* = .Some(p));
         },
         .None => {
-          (argv_buf.add(j)).* = .None;
+          unsafe((argv_buf.add(j)).* = .None);
         }
       );
       j = (j + usize(1));
     });
-    (argv_buf.add(argc)).* = .None;
+    unsafe((argv_buf.add(argc)).* = .None);
     // Resolve program path C string (always present — _build_cstr_storage pushes program first).
-    program_cstr := (argv_buf.add(usize(0))).*.unwrap();
+    program_cstr := unsafe((argv_buf.add(usize(0))).*.unwrap());
     // envp: NULL inherits the parent environment; a built block replaces it
     // (inherited entries + overrides, or overrides alone under env_clear).
-    (mut(envp_raw) : ?*void) = ?(*void).None;
+    mut(envp_list) := ArrayList(?*u8).new();
     (mut(envp_arg) : ?*?*u8) = .None;
     if(use_envp, {
       envc := env_storage.len();
-      envp_bytes := (size_of(?*u8) * (envc + usize(1)));
-      envp_mem := malloc(envp_bytes).unwrap();
-      envp_raw = .Some(envp_mem);
-      envp_buf := (*?*u8)(envp_mem);
+      envp_list.resize(envc + usize(1), &Option(*u8).None);
+      envp_buf := envp_list.ptr().unwrap();
       (mut(ej) : usize) = usize(0);
       while(ej < envc, {
         // In place, as for argv above.
         match(
           env_storage(ej).ptr(),
           .Some(ep) => {
-            (envp_buf.add(ej)).* = .Some(ep);
+            unsafe((envp_buf.add(ej)).* = .Some(ep));
           },
           .None => {
-            (envp_buf.add(ej)).* = .None;
+            unsafe((envp_buf.add(ej)).* = .None);
           }
         );
         ej = (ej + usize(1));
       });
-      (envp_buf.add(envc)).* = .None;
+      unsafe((envp_buf.add(envc)).* = .None);
       envp_arg = .Some(envp_buf);
     });
     (mut(cwd_ptr) : ?*u8) = .None;
@@ -509,14 +518,7 @@ _spawn_with_fds :: (
       },
       .None => ()
     );
-    pid := e.await(IO_process.spawn_cwd(program_cstr, argv_buf, envp_arg, stdin_fd, stdout_fd, stderr_fd, cwd_ptr, e));
-    // Free argv/envp buffers (storage lists drop naturally at scope end).
-    free(.Some(argv_raw));
-    match(
-      envp_raw,
-      .Some(em) => free(.Some(em)),
-      .None => ()
-    );
+    pid := e.await(unsafe(IO_process.spawn_cwd(program_cstr, argv_buf, envp_arg, stdin_fd, stdout_fd, stderr_fd, cwd_ptr, e)));
     .Ok(try(IoError.check(pid)))
   })
 });
@@ -546,31 +548,40 @@ _mark_parent_end :: (fn(fd : i32) -> Result(unit, IoError))({
   );
   .Ok(())
 });
+/// `n` zeroed bytes an async body owns: an abort at its await releases them,
+/// where a `malloc`ed buffer would be left behind.
+_owned_bytes :: (fn(n : usize, ensures(bytes.len() == n)) -> (bytes : ArrayList(u8)))({
+  mut(owned) := ArrayList(u8).new();
+  owned.resize(n, &u8(0));
+  owned
+});
 // Read all available bytes from `fd` into a freshly returned ArrayList(u8)
 // until EOF (read returns 0).
 _drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError))))(
   io.async(e => {
+    // The drain owns the descriptor from its start to the end it reads.
+    mut(held) := OwnedFd.new(fd);
     buf_size := usize(4096);
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     mut(out) := ArrayList(u8).new();
     while(true, {
-      n := e.await(IO_file.read(fd, buf, u32(buf_size), u64(0), e));
+      n := e.await(unsafe(IO_file.read(fd, buf, u32(buf_size), u64(0), e)));
       cond(
         (n < i32(0)) => {
-          free(.Some((*void)(buf)));
           return(.Err(IoError.from_errno(i32(0) - n)));
         },
         (n == i32(0)) => break,
         true => {
           mut(k) := usize(0);
           while(k < usize(n), {
-            out.push((buf.add(k)).*);
+            out.push(unsafe((buf.add(k)).*));
             k = (k + usize(1));
           });
         }
       );
     });
-    free(.Some((*void)(buf)));
+    e.await(IO_file.close(held.take(), e));
     .Ok(out)
   })
 );
@@ -605,35 +616,34 @@ impl(
       // Create stdout and stderr pipes.
       mut(out_fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       out_fd := (*i32)(out_fd_buf.as_ptr());
-      pr1 := IO_pipe.pipe(out_fd);
+      pr1 := unsafe(IO_pipe.pipe(out_fd));
       try(IoError.check(pr1));
       ();
-      out_read := (out_fd.add(usize(0))).*;
-      out_write := (out_fd.add(usize(1))).*;
+      // Each end has an owner until it is closed or handed on.
+      mut(out_read) := OwnedFd.new(unsafe((out_fd.add(usize(0))).*));
+      mut(out_write) := OwnedFd.new(unsafe((out_fd.add(usize(1))).*));
       mut(err_fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       err_fd := (*i32)(err_fd_buf.as_ptr());
-      pr2 := IO_pipe.pipe(err_fd);
+      pr2 := unsafe(IO_pipe.pipe(err_fd));
       cond(
         (pr2 < i32(0)) => {
-          e.await(IO_file.close(out_read, e));
-          e.await(IO_file.close(out_write, e));
           return(.Err(IoError.from_errno(i32(0) - pr2)));
         },
         true => ()
       );
-      err_read := (err_fd.add(usize(0))).*;
-      err_write := (err_fd.add(usize(1))).*;
-      try(_mark_parent_end(out_read));
-      try(_mark_parent_end(err_read));
+      mut(err_read) := OwnedFd.new(unsafe((err_fd.add(usize(0))).*));
+      mut(err_write) := OwnedFd.new(unsafe((err_fd.add(usize(1))).*));
+      try(_mark_parent_end(out_read.fd()));
+      try(_mark_parent_end(err_read.fd()));
       // Spawn child with the write ends of both pipes.
       pid := try(
         e.await(
-          _spawn_with_fds(&cmd, i32(-1), out_write, err_write, io)
+          _spawn_with_fds(&cmd, i32(-1), out_write.fd(), err_write.fd(), io)
         )
       );
       // Close write ends in parent so reads see EOF when child exits.
-      e.await(IO_file.close(out_write, e));
-      e.await(IO_file.close(err_write, e));
+      e.await(IO_file.close(out_write.take(), e));
+      e.await(IO_file.close(err_write.take(), e));
       // Drain both pipes CONCURRENTLY. Draining stdout to EOF first deadlocked
       // on any child that filled the 64 KiB stderr pipe before closing stdout
       // (it blocks in write(2); we block in read) —
@@ -642,8 +652,8 @@ impl(
       // handle is then JOINED — a suspension of this task, not a blocking
       // JoinHandle.await, which would nest the event loop from inside a task
       // (C37; plans/archive/ASYNC_IO_API_AUDIT.md A1).
-      err_task := e.spawn(_drain_fd(err_read, io));
-      stdout_buf := try(e.await(_drain_fd(out_read, io)));
+      err_task := e.spawn(_drain_fd(err_read.take(), io));
+      stdout_buf := try(e.await(_drain_fd(out_read.take(), io)));
       // The drain task's `Result` comes back through its `JoinHandle`;
       // `.None` (the task never finished) reports the pipe as unreadable.
       stderr_buf := match(
@@ -651,8 +661,6 @@ impl(
         .Some(r) => try(r),
         .None => return(.Err(IoError.from_errno(i32(5))))
       );
-      e.await(IO_file.close(out_read, e));
-      e.await(IO_file.close(err_read, e));
       raw := e.await(IO_process.waitpid(pid, i32(0), e));
       try(IoError.check(raw));
       .Ok(
@@ -712,13 +720,13 @@ impl(Child, !Sync());
 // before use reports itself, with no branch inside the `io.async` body.
 _pipe_write :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
   io.async(e => {
-    n := e.await(IO_file.write(fd, buf, u32(size), u64(0), e));
+    n := e.await(unsafe(IO_file.write(fd, buf, u32(size), u64(0), e)));
     .Ok(usize(try(IoError.check(n))))
   })
 );
 _pipe_read :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
   io.async(e => {
-    n := e.await(IO_file.read(fd, buf, u32(size), u64(0), e));
+    n := e.await(unsafe(IO_file.read(fd, buf, u32(size), u64(0), e)));
     .Ok(usize(try(IoError.check(n))))
   })
 );
@@ -786,7 +794,7 @@ impl(
   /// Close the write end — the child sees EOF. Safe to call multiple times.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_pipe_close(addr_of(self._cell.*), io)));
+      try(e.await(unsafe(_pipe_close(addr_of(self._cell.*), io))));
       .Ok(())
     })
   )
@@ -799,7 +807,7 @@ impl(
     write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_write(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
+        io.await(unsafe(_pipe_write(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io)))
       })
     ),
     /// A no-op that always succeeds: a pipe write goes straight to the
@@ -820,7 +828,7 @@ impl(
   /// Close the read end. Safe to call multiple times.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_pipe_close(addr_of(self._cell.*), io)));
+      try(e.await(unsafe(_pipe_close(addr_of(self._cell.*), io))));
       .Ok(())
     })
   )
@@ -833,7 +841,7 @@ impl(
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
+        io.await(unsafe(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io)))
       })
     )
   )
@@ -847,7 +855,7 @@ impl(
   /// Close the read end. Safe to call multiple times.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) => {
-      try(e.await(_pipe_close(addr_of(self._cell.*), io)));
+      try(e.await(unsafe(_pipe_close(addr_of(self._cell.*), io))));
       .Ok(())
     })
   )
@@ -860,7 +868,7 @@ impl(
     read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
+        io.await(unsafe(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io)))
       })
     )
   )
@@ -868,7 +876,7 @@ impl(
 impl(
   Child,
   /// The state cell: written through `&Child` (see the type's doc).
-  _st : (fn(self : &Self) -> *_ChildState)(addr_of(self._cell.*)),
+  _st : (fn(self : &Self) -> *_ChildState)(unsafe(addr_of(self._cell.*))),
   /// The child's process id — Rust's `Child::id`.
   id : (fn(self : &Self) -> i32)(
     self._cell.*._pid
@@ -930,7 +938,7 @@ impl(
         .Some(f) => f,
         .None => return(.Err(IoError.BadFileDescriptor))
       );
-      n := e.await(IO_file.write(fd, data.ptr().unwrap(), u32(data.len()), u64(0), e));
+      n := e.await(unsafe(IO_file.write(fd, data.ptr().unwrap(), u32(data.len()), u64(0), e)));
       .Ok(usize(try(IoError.check(n))))
     })
   ),
@@ -1026,17 +1034,17 @@ _stdio_fds :: (fn(mode : Stdio, child_reads : bool) -> Result(Array(i32, usize(2
     .Inherit => (),
     .Null => {
       devnull := `/dev/null`.to_string().to_cstr();
-      f := IO_file.open_sync(devnull.ptr().unwrap(), i32(2), i32(0));
+      f := unsafe(IO_file.open_sync(devnull.ptr().unwrap(), i32(2), i32(0)));
       out(usize(0)) = try(IoError.check(f));
     },
     .Piped => {
       mut(fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       fds := (*i32)(fd_buf.as_ptr());
-      pr := IO_pipe.pipe(fds);
+      pr := unsafe(IO_pipe.pipe(fds));
       try(IoError.check(pr));
       ();
-      rd := (fds.add(usize(0))).*;
-      wr := (fds.add(usize(1))).*;
+      rd := unsafe((fds.add(usize(0))).*);
+      wr := unsafe((fds.add(usize(1))).*);
       cond(
         child_reads => {
           // Child reads (stdin): child gets the READ end.
@@ -1063,41 +1071,51 @@ impl(
     // The future owns a copy of the command, as `status`'s does.
     cmd := self.clone();
     io.async({ cmd, io }(e : Io) => {
+      // Each end has an owner until it is closed or the `Child` holds it.
       in_pair := try(_stdio_fds(cmd._stdin, true));
+      mut(child_in) := OwnedFd.new(in_pair(usize(0)));
+      mut(parent_in) := OwnedFd.new(in_pair(usize(1)));
       out_pair := try(_stdio_fds(cmd._stdout, false));
+      mut(child_out) := OwnedFd.new(out_pair(usize(0)));
+      mut(parent_out) := OwnedFd.new(out_pair(usize(1)));
       err_pair := try(_stdio_fds(cmd._stderr, false));
+      mut(child_err) := OwnedFd.new(err_pair(usize(0)));
+      mut(parent_err) := OwnedFd.new(err_pair(usize(1)));
       pid := try(
         e.await(
-          _spawn_with_fds(&cmd, in_pair(usize(0)), out_pair(usize(0)), err_pair(usize(0)), io)
+          _spawn_with_fds(&cmd, child_in.fd(), child_out.fd(), child_err.fd(), io)
         )
       );
       // Close the CHILD ends in the parent (the child holds its own copies).
       cond(
-        (in_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(in_pair(usize(0)), e));
+        (child_in.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_in.take(), e));
         },
         true => ()
       );
       cond(
-        (out_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(out_pair(usize(0)), e));
+        (child_out.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_out.take(), e));
         },
         true => ()
       );
       cond(
-        (err_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(err_pair(usize(0)), e));
+        (child_err.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_err.take(), e));
         },
         true => ()
       );
+      stdin_end := parent_in.take();
+      stdout_end := parent_out.take();
+      stderr_end := parent_err.take();
       .Ok(
         Child(
           _cell : Box.new(
             _ChildState(
               _pid : pid,
-              _stdin_fd : cond((in_pair(usize(1)) >= i32(0)) => Option(i32).Some(in_pair(usize(1))), true => Option(i32).None),
-              _stdout_fd : cond((out_pair(usize(1)) >= i32(0)) => Option(i32).Some(out_pair(usize(1))), true => Option(i32).None),
-              _stderr_fd : cond((err_pair(usize(1)) >= i32(0)) => Option(i32).Some(err_pair(usize(1))), true => Option(i32).None),
+              _stdin_fd : cond((stdin_end >= i32(0)) => Option(i32).Some(stdin_end), true => Option(i32).None),
+              _stdout_fd : cond((stdout_end >= i32(0)) => Option(i32).Some(stdout_end), true => Option(i32).None),
+              _stderr_fd : cond((stderr_end >= i32(0)) => Option(i32).Some(stderr_end), true => Option(i32).None),
               _reaped : false
             )
           )

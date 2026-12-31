@@ -10,7 +10,7 @@
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { write_string } :: import("std/fs/file");
-{ watch_round, invalidate_changed_files } :: import("../../src/check-watch.yo");
+{ watch_round } :: import("../../src/check-watch.yo");
 { mm_load_file, mm_invalidate_document, mm_definitions_changed, mm_revalidate_plan, resolve_std_path } :: import("../../src/module-manager.yo");
 { force_pending_count, PendingDef, set_retain_walk_contexts, finished_walk_for } :: import("../../src/evaluator/context.yo");
 { AstExpr } :: import("../../src/expr.yo");
@@ -257,6 +257,38 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   io.await(write_string(Path.new(lib_path.as_str()), _P3B_LIB_V2, io)).expect("test io failed");
   failed_f := _round(lib_path.clone(), &files, std_path.clone(), io);
   assert(failed_f == usize(0), `fixed body must clean the round, failed=${failed_f.to_string()}`);
+});
+// A template string becomes calls on a name that holds a number, and the number is
+// another one in each parse. `text` and its reader are as they were after the edit of
+// `answer`; before the fix every template of an edited file counted as an edit, and the
+// whole file was checked again with its importers.
+_TPL_LIB_V1 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>4}>`);\nanswer :: (fn() -> i32)(i32(41));\nexport(text, answer);\n";
+_TPL_LIB_V2 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>4}>`);\nanswer :: (fn() -> i32)(i32(42));\nexport(text, answer);\n";
+_TPL_LIB_V3 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>5}>`);\nanswer :: (fn() -> i32)(i32(42));\nexport(text, answer);\n";
+_TPL_APP :: "lib :: import(\"./lib.yo\");\nreads_text :: (fn() -> usize)(lib.text(i32(1)).len());\nmain :: (fn() -> unit)({\n  _x := lib.answer();\n});\nexport(main, reads_text);\n";
+test("Phase 3b: a template string that nobody edited is not an edit", {
+  set_retain_walk_contexts(true);
+  dir := `/tmp/yo_check_watch_fixture_template`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  lib_path := `${dir}/lib.yo`;
+  app_path := `${dir}/app.yo`;
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V1, io)).expect("test io failed");
+  io.await(write_string(Path.new(app_path.as_str()), _TPL_APP, io)).expect("test io failed");
+  std_path := resolve_std_path();
+  _p1 := mm_invalidate_document(lib_path.clone());
+  _p2 := mm_invalidate_document(app_path.clone());
+  mut(files) := ArrayList(String).new();
+  files.push(app_path.clone());
+  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "initial app check should pass");
+  assert(match(mm_definitions_changed(lib_path.clone()), .Some(v) => !v, .None => false), "the file as it was must report no change");
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V2, io)).expect("test io failed");
+  before := force_pending_count();
+  assert(_round(lib_path.clone(), &files, std_path.clone(), io) == usize(0), "the edit of answer must not fail");
+  delta := (force_pending_count() - before);
+  assert(delta == usize(2), `the edit of answer must re-force exactly answer+main, forced ${delta.to_string()}`);
+  // The specification of a template is a part of it.
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V3, io)).expect("test io failed");
+  assert(match(mm_definitions_changed(lib_path.clone()), .Some(v) => v, .None => false), "an edited template must report a change");
 });
 // A per-def round re-evaluates a dependent from a fresh-id clone of its
 // definition, and the clone is the definition as written: its `&m.*` reads as
@@ -567,12 +599,6 @@ test("Phase 3 re-bind: an ordered statement that computed with the old value fal
   assert(failed == usize(0), `ordered-reader round must not fail: ${failed.to_string()}`);
 });
 
-// Regression (issues/fixed/build-watch-reuses-a-stale-imported-module.md):
-// `yo build --watch` compiles each round in process against the warm module
-// cache, which does not re-read a file on load. The watch loop never
-// invalidated anything, so an edited IMPORT was served from the cache: the
-// rebuilt binary kept the old code and a broken import still built. The loop
-// now calls `invalidate_changed_files` on the round's changed paths first.
 _D1W_LIB_CLEAN :: "{ ArrayList } :: import(\"std/collections/array-list\");\ng := ArrayList(i32).new();\nwork :: (fn() -> unit)({\n  _n := i32(1);\n});\nexport(work);\n";
 _D1W_LIB_REACH :: "{ ArrayList } :: import(\"std/collections/array-list\");\ng := ArrayList(i32).new();\nwork :: (fn() -> unit)({\n  g.push(i32(1));\n});\nexport(work);\n";
 _D1W_APP :: "{ Thread } :: import(\"std/thread\");\nlib_mod :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  t := Thread(unit).spawn((io : Io) => {\n    lib_mod.work();\n    ()\n  });\n  t.join();\n});\nexport(main);\n";
@@ -663,36 +689,6 @@ test("Phase 3b: an edit re-judges the edited definition's same-module callers, t
   assert(failed4 == usize(0), `the reverted callee must pass again, failed=${failed4.to_string()}`);
 });
 
-test("build --watch: invalidate_changed_files makes an edited import re-read on the next load", {
-  set_retain_walk_contexts(true);
-  dir := `/tmp/yo_check_watch_fixture_build_watch`;
-  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
-  lib_path := `${dir}/lib.yo`;
-  reader_path := `${dir}/reader.yo`;
-  app_path := `${dir}/app.yo`;
-  io.await(write_string(Path.new(lib_path.as_str()), _RB_LIB_V1, io)).expect("test io failed");
-  io.await(write_string(Path.new(reader_path.as_str()), _RB_READER, io)).expect("test io failed");
-  io.await(write_string(Path.new(app_path.as_str()), _RB_APP, io)).expect("test io failed");
-  std_path := resolve_std_path();
-  _r1 := mm_invalidate_document(lib_path.clone());
-  _r2 := mm_invalidate_document(reader_path.clone());
-  _r3 := mm_invalidate_document(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "initial app load should pass");
-  reader_key := `file://${reader_path}`;
-  assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "doubled starts at 2");
-  io.await(write_string(Path.new(lib_path.as_str()), _RB_LIB_V2, io)).expect("test io failed");
-  // The premise the watch loop has to handle: the warm cache serves the
-  // edited import unchanged until something invalidates it.
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "a warm reload should pass");
-  assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "without invalidation the cache still serves the old import");
-  mut(changed) := ArrayList(String).new();
-  changed.push(lib_path.clone());
-  dropped := invalidate_changed_files(&changed, std_path.clone());
-  assert(dropped >= usize(2), `the edited import and its importer must leave the cache, dropped ${dropped.to_string()}`);
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "the reload after invalidation should pass");
-  after := _def_int_value(reader_key.clone(), String.from("doubled"));
-  assert(after == "4", `the reloaded importer must see helper() == 2, so doubled == 4, got ${after}`);
-});
 /// An inherent impl whose members a body edit moves down one line
 /// (issues/fixed/2026-11-02-a-watch-round-that-moves-an-impl-member-reports-it-as-a-duplicate-method.md).
 _IMS_APP :: "P :: struct(_d : i32);\nimpl(\n  P,\n  a : (fn(x : i32) -> i32)({\n    y := (x + i32(1));\n    y\n  }),\n  b : (fn(x : i32) -> i32)({\n    z := P.a(x);\n    z\n  })\n);\nmain :: (fn() -> unit)({\n  _x := P.b(i32(1));\n});\nexport(main);\n";
@@ -720,4 +716,34 @@ test("watch: an edit that moves an inherent impl member to another line is not a
   // The invalidated module's sites are purged, not accumulated.
   sites_after := inherent_method_site_count();
   assert(sites_after == sites_before, `inherent method sites grew across rounds: ${sites_before.to_string()} -> ${sites_after.to_string()}`);
+});
+
+_ITEMS :: "{ ArrayList } :: import(\"std/collections/array-list\");\nItems :: (fn(comptime(T) : Type) -> comptime(Type))(struct(items : ArrayList(T)));\nexport(Items);\n";
+_WIDTH_1 :: "width :: (fn() -> usize)(usize(1));\nexport(width);\n";
+_WIDTH_2 :: "width :: (fn() -> usize)(usize(2));\nexport(width);\n";
+_NODE ::
+  "{ width } :: import(\"./width.yo\");\n{ Items } :: import(\"./items.yo\");\nPlaceOf :: (fn(comptime(V) : Type) -> comptime(Type))(struct(root : V));\nNode :: enum(Lent(place : Rc(PlaceOf(Rc(Self)))), Many(fields : Items(Rc(Self))));\nimpl(Items(Rc(Node)), size : (fn(self : &Self) -> usize)(self.items.len()));\nimpl(Node, tag : (fn(self : &Self) -> usize)(width()));\nsame :: (fn(a : &Node, b : &Node) -> bool)(\n  match(a, .Many(xs) => match(b, .Many(ys) => (xs.size() == ys.size()), _ => false), _ => false)\n);\nexport(Node, same);\n";
+
+test("watch: a generic type of a module that stays is made again for a type of a module that is evaluated again", {
+  set_retain_walk_contexts(true);
+  dir := `/tmp/yo_check_watch_fixture_generic_of_a_new_type`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  items_path := `${dir}/items.yo`;
+  width_path := `${dir}/width.yo`;
+  node_path := `${dir}/node.yo`;
+  io.await(write_string(Path.new(items_path.as_str()), _ITEMS, io)).expect("test io failed");
+  io.await(write_string(Path.new(width_path.as_str()), _WIDTH_1, io)).expect("test io failed");
+  io.await(write_string(Path.new(node_path.as_str()), _NODE, io)).expect("test io failed");
+  std_path := resolve_std_path();
+  _p1 := mm_invalidate_document(items_path.clone());
+  _p2 := mm_invalidate_document(width_path.clone());
+  _p3 := mm_invalidate_document(node_path.clone());
+  mut(files) := ArrayList(String).new();
+  files.push(node_path.clone());
+  assert(mm_load_file(node_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "the first check should pass");
+  // `tag` calls `width`, and an impl is not evaluated alone: node.yo is
+  // evaluated again, with a new `Node`, and items.yo is not.
+  io.await(write_string(Path.new(width_path.as_str()), _WIDTH_2, io)).expect("test io failed");
+  failed := _round(width_path.clone(), &files, std_path.clone(), io);
+  assert(failed == usize(0), `Items(Rc(Node)) must hold the new Node, failed=${failed.to_string()}`);
 });

@@ -12,7 +12,6 @@
 //! - `typeImplementsTraitBool` (where clause checking) skipped (Phase 3 stub).
 //! - `funcId` suffix and `specializedType` skipped (FuncVal has no funcId).
 //! - Return types changed from `Option(AstExpr)` stub to correct result types.
-pragma(Pragma.AllowUnsafe);
 import("std/fmt");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
@@ -23,8 +22,11 @@ import("std/fmt");
   ast_expr_id,
   ast_expr_to_string,
   ast_expr_is_atom,
+  ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
-  make_err_expr
+  make_err_expr,
+  BK_CONST,
+  BK_INIT_ASSIGN
 } :: import("../../expr.yo");
 {
   new_expr_info,
@@ -55,7 +57,13 @@ import("std/fmt");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
 { suggest_name, E_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
-/// Specialize a trait type by binding associated types via `:=` arguments.
+/// Whether the argument `arg` of an applied trait fixes an associated type:
+/// `Item :: T`, or `Item := T` (VERDICTS-139). Everything that reads such an
+/// argument asks here.
+fixes_associated_type :: (fn(arg : &AstExpr, ensures(!r || ast_expr_is_fn_call(arg))) -> (r : bool))(
+  ast_expr_is_fn_call_of(arg, BK_CONST, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, BK_INIT_ASSIGN, .Some(usize(2)))
+);
+/// Specialize a trait type by binding associated types via `::` or `:=` arguments.
 /// e.g. `Iterator(Item := i32)` — constraint validated but NOT stored in TraitT
 /// (associatedTypeConstraints deferred to Phase 3).
 ///
@@ -102,7 +110,7 @@ try_to_specialize_trait_type :: (
         Rc.clone(trait_expr.*)
       }
     );
-    if(!ast_expr_is_fn_call_of(&arg, ":=", .Some(usize(2))), {
+    if(!fixes_associated_type(&arg), {
       return(
         .Err(
           dyn(
@@ -550,5 +558,6 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
   trait_val := Rc.new(EvalValueNode.TraitVal(trait_name, shared_list(result_names), shared_opt_values(field_values)));
   .Ok(TraitTypeCallResult(trait_value : trait_val, caller_env : caller_env))
 });
+export(fixes_associated_type);
 export(try_to_specialize_trait_type);
 export(try_to_implement_trait_with_arguments_by_trait_type);

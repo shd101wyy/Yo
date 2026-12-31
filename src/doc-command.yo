@@ -35,7 +35,6 @@
 DocCommandOptions :: struct(
   input : String,
   output_dir : String,
-  include_private : bool,
   verbose : bool,
   title : String,
   format : String,
@@ -102,8 +101,8 @@ _run_git :: (
   v := String.from_bytes(out.stdout.clone()).trim().to_string();
   if(v.len() == usize(0), .Ok(Option(String).None), .Ok(Option(String).Some(v)))
 });
-/// Detect version from git: prefer an exact tag on HEAD, fall back to the
-/// short commit hash. `git -C <dir>` because std's Command has no
+/// Detect version from git: prefer an exact tag on HEAD that looks like a
+/// version (`v1.2`, `1.2`), then any exact tag, else the short commit hash. `git -C <dir>` because std's Command has no
 /// current_dir (same route as build_runner's `_git_version`).
 detect_git_version :: (
   fn(dir : &String, io : Io) -> Result(Option(String), AnyError)
@@ -113,7 +112,15 @@ detect_git_version :: (
   describe_args.push(String.from("--tags"));
   describe_args.push(String.from("--exact-match"));
   describe_args.push(String.from("HEAD"));
-  exact := try(_run_git(dir.clone(), &describe_args, io));
+  mut(version_args) := describe_args.clone();
+  version_args.push(String.from("--match"));
+  version_args.push(String.from("v[0-9]*"));
+  version_args.push(String.from("--match"));
+  version_args.push(String.from("[0-9]*"));
+  (exact : Option(String)) = try(_run_git(dir.clone(), &version_args, io));
+  if(exact.is_none(), {
+    exact = try(_run_git(dir.clone(), &describe_args, io));
+  });
   match(
     exact,
     .Some(v) => .Ok(Option(String).Some(v)),

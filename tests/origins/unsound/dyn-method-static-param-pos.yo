@@ -1,0 +1,55 @@
+// expect: accept
+// Positive twin of the dyn-method-* rows: `static` values at a `static` parameter of a `Dyn` member, a local's
+// reference at one that is not, a stored argument read while its place lives, and two lends one after the other.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ System } :: import("std/heap/system");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+P :: trait(
+  keep : (fn(self : &mut Self, x : &(str, static)) -> unit),
+  kept : (fn(self : &Self) -> &(str, static)),
+  len : (fn(self : &Self, x : &str) -> usize),
+  put : (fn(generic(p : Origin), self : &Self, x : &(str, p), out : &mut Option(&(str, p))) -> unit),
+  two : (fn(self : &Self, a : &i32, b : &mut i32) -> unit)
+);
+Z :: struct(s : &(str, static));
+impl(
+  Z,
+  P(
+    keep : (fn(self : &mut Self, x : &(str, static)) -> unit)({
+      self.s = x;
+    }),
+    kept : (fn(self : &Self) -> &(str, static))(self.s),
+    len : (fn(self : &Self, x : &str) -> usize)(x.len()),
+    put : (fn(generic(p : Origin), self : &Self, x : &(str, p), out : &mut Option(&(str, p))) -> unit)({
+      out.* = .Some(x);
+    }),
+    two : (fn(self : &Self, a : &i32, b : &mut i32) -> unit)({
+      b.* = (b.* + a.*);
+    })
+  )
+);
+forward :: (fn(d : &mut Dyn(P), x : &(str, static)) -> unit)(d.keep(x));
+main :: (fn() -> unit)({
+  (mut(d) : Box(Dyn(P))) = dyn(Box.new(Z(s : "zero")));
+  d.*.keep("one");
+  println(d.*.kept());
+  again := d.*.kept();
+  d.*.keep(again);
+  mut(z) := Z(s : "two");
+  forward(dyn(&mut z), "three");
+  println(z.s);
+  s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+  println(d.*.len(s.as_str()));
+  (mut(h) : Option(&str)) = .None;
+  d.*.put(s.as_str(), &mut h);
+  match(h, .Some(r) => println(r), .None => ());
+  a := i32(1);
+  mut(b) := i32(2);
+  d.*.two(&a, &mut b);
+  c := b;
+  d.*.two(&c, &mut b);
+  println(&b);
+});
+export(main);

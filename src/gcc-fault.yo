@@ -1,0 +1,100 @@
+//! The warning for a gcc that can make wrong code of a correct program: its
+//! points-to analysis has two faults (PR 120358, repaired in 14.4 and 15.2, and
+//! PR 128198 in 15 and 16). The C that Yo writes switches the analysis off
+//! (`NO_POINTS_TO_ANALYSIS_IN_GCC`, src/codegen/constants.yo).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ env } :: import("std/env");
+{ Command } :: import("std/process/command");
+{ tr } :: import("./cli-lang.yo");
+{ Diagnostic, Severity, Span, emit_rendered_text, render_diagnostics_for_mode } :: import("./diagnostics.yo");
+{ toolchain_pin } :: import("./toolchain.yo");
+_ISSUE :: "https://github.com/shd101wyy/Yo/issues/2977";
+/// A digit or a dot.
+_in_a_version :: (fn(b : u8, ensures(r == (((b >= u8(48)) && (b <= u8(57))) || (b == u8(46))))) -> (r : bool))(((b >= u8(48)) && (b <= u8(57))) || (b == u8(46)));
+/// The version of the gcc whose `--version` output this is; `.None` for
+/// another compiler. clang answers to `gcc` on macOS and says that it is
+/// clang. What stands in parentheses is the packager's (`cc (Ubuntu
+/// 13.3.0-6ubuntu2~24.04) 13.3.0`), and what follows the version may be a date.
+gcc_version_of :: (fn(output : &String, ensures(match(&r, .Some(v) => output.contains(v), .None => true))) -> (r : Option(String)))({
+  if(output.contains("clang") || !(output.contains("Free Software Foundation") || output.contains("GCC")), {
+    return(.None);
+  });
+  first := match(output.lines().next(), .Some(line) => line.to_string(), .None => return(.None));
+  (mut(depth) : usize) = usize(0);
+  for(first.split(" "), word => {
+    if((depth == usize(0)) && word.contains(".") && word.bytes().all(_in_a_version), {
+      return(.Some(word.to_string()));
+    });
+    for(word.bytes(), b => {
+      if(b == u8(40), {
+        depth = (depth + usize(1));
+      });
+      if((b == u8(41)) && (depth > usize(0)), {
+        depth = (depth - usize(1));
+      });
+    });
+  });
+  .None
+});
+/// Whether gcc `version` has a known fault: all before 14.4 (PR 120358), and all
+/// of 15 and 16 (PR 128198, which no release has repaired).
+gcc_is_affected :: (fn(version : &String, ensures(!affected || !version.is_empty())) -> (affected : bool))({
+  numbers := version.split(".").map(part => part.parse(usize).ok().unwrap_or(usize(0))).collect(ArrayList(usize));
+  if(version.is_empty(), {
+    return(false);
+  });
+  major := numbers(usize(0));
+  minor := if(numbers.len() > usize(1), numbers(usize(1)), usize(0));
+  (major < usize(14)) || ((major == usize(14)) && (minor < usize(4))) || (major == usize(15)) || (major == usize(16))
+});
+/// This process says nothing of its gcc: the one it was copied from does.
+leave_gcc_fault_to_parent :: (fn() -> unit)({
+  _set := env.set_var("YO_CC_CHECKED", "gcc cc");
+});
+/// Say once per command that `cc` is a gcc with the fault. A compile that
+/// `yo build` or `yo test` starts inherits the variable that says which names
+/// were looked at, so it says nothing again.
+warn_of_gcc_fault :: (fn(cc : &String, io : Io) -> unit)({
+  seen := env.var("YO_CC_CHECKED").unwrap_or(String.new());
+  if(!((cc.* == "gcc") || (cc.* == "cc")) || seen.split(" ").any(name => (name == cc.as_str())), {
+    return(());
+  });
+  _set := env.set_var("YO_CC_CHECKED", `${seen} ${cc}`.as_str());
+  mut(probe) := Command.new(cc.as_str());
+  probe = probe.arg("--version");
+  output := match(io.await(probe.output(io)), .Ok(out) => String.from_bytes(out.stdout.clone()), .Err(_) => return(()));
+  version := match(gcc_version_of(&output), .Some(v) => v, .None => return(()));
+  if(!gcc_is_affected(&version), {
+    return(());
+  });
+  bundled := toolchain_pin().is_some();
+  mut(warnings) := ArrayList(Diagnostic).new();
+  warnings.push(
+    Diagnostic(
+      code : Option(String).None,
+      severity : Severity.Warning,
+      message : tr(
+        `gcc ${version} has a known fault that can make wrong code of a correct program (${_ISSUE})`,
+        `gcc ${version} 有一个已知缺陷，可能为正确的程序生成错误的代码（${_ISSUE}）`
+      ),
+      span : Span(path : String.new(), row : usize(0), col : usize(0), len : usize(0)),
+      source_line : String.new(),
+      help : Option(String).Some(
+        if(
+          bundled,
+          tr(
+            `Yo switches that optimization off, so the program may run slower. Install clang, or run \`yo toolchain install\` and pass \`--cc bundled\``,
+            `Yo 关闭了该优化，因此程序可能运行得更慢。请安装 clang，或运行 \`yo toolchain install\` 并传入 \`--cc bundled\``
+          ),
+          tr(
+            `Yo switches that optimization off, so the program may run slower. Install clang`,
+            `Yo 关闭了该优化，因此程序可能运行得更慢。请安装 clang`
+          )
+        )
+      )
+    )
+  );
+  emit_rendered_text(&render_diagnostics_for_mode(&warnings));
+});
+export(gcc_version_of, gcc_is_affected, warn_of_gcc_fault, leave_gcc_fault_to_parent);

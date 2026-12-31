@@ -13,7 +13,7 @@ Related, and neither covers this route:
 - `issues/fixed/safe-code-reads-uninitialized-memory-through-maybeuninit-assume-init.md` closed the
   `new().assume_init()` read by making `assume_init` take the `as_ptr()` result as a witness, a raw pointer only
   unsafe-capable code can hold. The payload is still reachable without `assume_init`: the field itself is public.
-- `issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md` (open, S2) is the DROP route: the field-drop
+- `issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md` (S2, fixed 2026-12-28) is the DROP route: the field-drop
   glue runs `T`'s `Drop` on the zeroed payload. Its fix direction (no drop glue for `MaybeUninit`) leaves a field
   read and the derived `Clone` untouched.
 
@@ -91,11 +91,11 @@ written impl whose `clone` is the bitwise copy `self.*`, never `T`'s `clone`, an
 `assume_init` twice on one `MaybeUninit(Array(i32, 2))`.
 
 A method call ignores a generic impl's `where` clause
-(`issues/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`, S2, open), so `m.clone()` on a
+(`issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`, S2, open), so `m.clone()` on a
 `MaybeUninit(Box(i64))` still dispatches to the bounded impl. It is rejected all the same: the bitwise body raises
 E0901 for a move-only payload. The derived `where(T <: Copy)` `Copy` holds (a second use of a moved
 `MaybeUninit(Box(i64))` is E0901). Once the dispatch defect is fixed the `clone` row's code becomes E0610.
 
 The G-B rows are `tests/origins/unsound/maybe-uninit-field-read.yo`, `maybe-uninit-field-read-box.yo` (E0405) and
 `maybe-uninit-clone.yo` (E0901, see above), with the positive control `maybe-uninit-field-read-pos.yo`. The drop route stays
-the open `issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`.
+`issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`.

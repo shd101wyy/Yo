@@ -4,7 +4,6 @@
 //! `is_reference_semantics` is set for `object`, `is_newtype` for `newtype`,
 //! and `is_atomic_rc` for `atomic object`.
 //! All TypeField metadata is registered in `g_struct_field_registry`.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
 {
@@ -29,6 +28,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
 { AnyError } :: import("std/error");
+{ reject_impl_in_a_field } :: import("./function.yo");
 {
   TypeField,
   evaluate_type_field,
@@ -44,7 +44,7 @@ import("std/fmt");
 { register_type_decl_module } :: import("../../types/guards.yo");
 { reject_second_class_escape, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { type_is_comptime_only_full, type_implements_future, extract_future_trait_from_type } :: import("../trait-checking.yo");
 { future_slot_identity, reject_fn_pointer_future_result, impl_iterator_item_of, impl_coroutine_bound_of } :: import("../async/await-analysis.yo");
@@ -145,7 +145,7 @@ evaluate_struct_type :: (
   // Trait MARKERS (Send/Acyclic/Comptime/Runtime) are auto-derived AFTER field
   // evaluation by `auto_derive_traits_for_struct_type` (below).
   // Evaluate fields
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   field_labels := ArrayList(String).new();
   field_types := ArrayList(TypeValue).new();
   runtime_field_types := ArrayList(TypeValue).new();
@@ -170,7 +170,7 @@ evaluate_struct_type :: (
       dup_idx = (dup_idx + usize(1));
     });
     if(has_dup, {
-      arg_args := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      arg_args := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       err_tok := if(
         ast_expr_is_fn_call(&arg),
         match(arg_args.get(usize(0)).cloned(), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&arg)),
@@ -266,6 +266,10 @@ evaluate_struct_type :: (
         ),
         .None => ()
       );
+    });
+    // An `Impl(...)` of any other trait (`struct(v : Impl(Num))`, E0631).
+    if(!field.is_comptime, {
+      try(reject_impl_in_a_field(&field.label, &field.ty, &arg, "struct", &env, ctx));
     });
     // A field typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
     if(!field.is_comptime, {
@@ -455,7 +459,7 @@ evaluate_struct_type :: (
   out_info.set_value(Option(EvalValue).Some(struct_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // Annotate callee (expr.func) with the same info
-  callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(..)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
@@ -521,8 +525,8 @@ _cell_instance_id :: (fn(is_atomic : bool, v : &TypeValue) -> String)({
 ///   `alloc : Option(Allocator)` (the call arm in evaluator/calls/function.yo,
 ///   `is_cell_primitive_type`).
 ///
-/// Usable only in a `pragma(Pragma.AllowUnsafe)` file (decision 6): safe
-/// code gets a reference type only by writing `Rc`/`Arc`.
+/// Named only inside `unsafe(...)` (decision 6, VERDICTS-112): other code
+/// gets a reference type only by writing `Rc`/`Arc`.
 evaluate_cell_type :: (
   fn(
     expr : &AstExpr,
@@ -534,22 +538,22 @@ evaluate_cell_type :: (
   (env : Environment) = Rc.clone(env_in);
   builtin := if(is_atomic_rc, BK_YO_ATOMIC_CELL, BK_YO_CELL);
   tok := ast_expr_token(expr);
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  if(!unsafe_gate(&tok, expr, &String.from("naming the heap-cell primitive"), false), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message_with_help(
+            raw_operation_error(
               &tok,
-              `\`${builtin}(...)\` is not available in safe code: it is the private heap-cell primitive behind \`Rc\` and \`Arc\`.`,
-              Option(String).Some(String.from("share a value with `Rc.new(v)` (`Rc(T)`) or `Arc.new(v)` (`Arc(T)`); a file that implements a cell wrapper declares `pragma(Pragma.AllowUnsafe);`"))
+              &`Naming the heap-cell primitive \`${builtin}(...)\``,
+              &String.from("It is the private cell behind `Rc` and `Arc`: a cell counts its owners in a header the compiler does not track. Share a value with `Rc.new(v)` (`Rc(T)`) or `Arc.new(v)` (`Arc(T)`).")
             )
           )
         )
       )
     )
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   if(args.len() != usize(1), {
     return(
       .Err(
@@ -664,7 +668,7 @@ evaluate_cell_type :: (
   out_info := new_expr_info(&env, &type_of_type(&cell_ty));
   out_info.set_value(Option(EvalValue).Some(create_type_value(&cell_ty)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(..)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });

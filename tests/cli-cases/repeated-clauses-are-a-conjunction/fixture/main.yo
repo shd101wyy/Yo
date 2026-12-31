@@ -1,0 +1,30 @@
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+// Both conditions of a pair are false in the `-1` runs, so the first is read
+// first.
+scale :: (
+  fn(x : i32, y : i32, requires(x > i32(0)), requires(y > i32(0), "y is a divisor"), ensures(r <= x), ensures(r != i32(5))) -> (r : i32)
+)(cond((x == i32(100)) => i32(105), (x == i32(5)) => i32(5), true => (x / y)));
+Dial :: trait(
+  turn : (fn(self : &Self, by : i32, requires(by >= i32(0)), requires((by % i32(2)) == i32(0), "by is even"), ensures(r >= i32(0)), ensures(r < i32(10))) -> (r : i32))
+);
+Wide :: struct(n : i32);
+impl(Wide, Dial(turn : (fn(self : &Self, step : i32) -> i32)(self.n + step)));
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  wide := Wide(n : i32(1));
+  println(
+    cond(
+      (which == "requires-1") => scale(i32(0), i32(0)),
+      (which == "requires-2") => scale(i32(1), i32(0)),
+      (which == "ensures-1") => scale(i32(100), i32(1)),
+      (which == "ensures-2") => scale(i32(5), i32(1)),
+      (which == "inherited-1") => wide.turn(i32(-1)),
+      (which == "inherited-2") => wide.turn(i32(3)),
+      (which == "inherited-ensures") => wide.turn(i32(20)),
+      true => (scale(i32(6), i32(2)) + wide.turn(i32(4)))
+    )
+  );
+});
+export(main);

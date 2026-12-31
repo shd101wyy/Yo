@@ -11,7 +11,6 @@
 //!
 //! * The `safeRelativePath` Windows cross-drive helper is omitted; absolute
 //!   paths returned by `Path.join` are used directly.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -22,7 +21,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_atom,
   BK_IMPORT
 } :: import("../../expr.yo");
-{ stable_sns_module_id } :: import("../../utils.yo");
+{ stable_sns_module_id, names_no_directory, module_fs_path, module_key_of_path, set_std_module_root } :: import("../../utils.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
 { Environment, env_adopt } :: import("../../env.yo");
 { register_sns_module, EvalContext, LoadModuleResult } :: import("../context.yo");
@@ -57,9 +56,9 @@ _file_exists_sync :: (fn(absolute_path : &String) -> bool)({
   ptr := (*char)(cstr.ptr().unwrap());
   // 512 bytes comfortably exceeds `struct stat` on every supported target;
   // only the return code is read.
-  buf := malloc(usize(512)).unwrap();
+  buf := unsafe(malloc(usize(512))).unwrap();
   status := unsafe(stat(ptr, buf));
-  free(.Some(buf));
+  unsafe(free(.Some(buf)));
   status == int(0)
 });
 // ---------------------------------------------------------------------------
@@ -201,7 +200,8 @@ module_name_kebab :: (fn(name : &String) -> String)({
 // Module path resolution (shared with main.yo's preload_module_tree)
 // ---------------------------------------------------------------------------
 /// Result of resolving an `import("…")` path string to a concrete file.
-/// `Found` carries the `file://`-prefixed absolute path (with extension).
+/// `Found` carries the module's key: `std:/<path in std>` for a module of std,
+/// else the `file://`-prefixed absolute path (with extension).
 ModuleResolveResult :: enum(
   Found(abs_path : String),
   NotFound(base : String),
@@ -211,7 +211,7 @@ ModuleResolveResult :: enum(
   Unavailable(name : String, reason : String)
 );
 /// Resolve an import path string (already stripped of surrounding quotes,
-/// and known not to be the prelude) to a concrete `file://` module path.
+/// and known not to be the prelude) to a concrete module key.
 ///
 /// I/O-free: file existence is probed with `_file_exists_sync` (POSIX
 /// `access(2)`), so this is a pure `fn` usable from both the evaluator
@@ -252,6 +252,11 @@ resolve_module_path_ex :: (
     consult_import_roots : bool
   ) -> ModuleResolveResult
 )({
+  set_std_module_root(std_path);
+  // An entry file may be given by its name; an import never is.
+  if(!consult_import_roots && names_no_directory(import_path), {
+    return(ModuleResolveResult.Found(import_path.clone()));
+  });
   (module_path_to_import : String) = import_path.clone();
   // 0. A name the manifest mapped to a module root: `import("dep")` is the
   //    root file itself; `import("dep/sub")` is the dependency's `[modules]
@@ -269,7 +274,7 @@ resolve_module_path_ex :: (
     match(
       lookup_import_root(module_path_to_import.clone()),
       .Some(exact) => {
-        return(ModuleResolveResult.Found(`file://${exact}`));
+        return(ModuleResolveResult.Found(module_key_of_path(&exact)));
       },
       .None => ()
     );
@@ -284,7 +289,7 @@ resolve_module_path_ex :: (
       lookup_import_root(head.clone()),
       .Some(root) => {
         if(head.len() == module_path_to_import.len(), {
-          return(ModuleResolveResult.Found(`file://${root}`));
+          return(ModuleResolveResult.Found(module_key_of_path(&root)));
         });
         rest := module_path_to_import.substring(head.len() + usize(1), module_path_to_import.len());
         root_dir := match(
@@ -300,7 +305,7 @@ resolve_module_path_ex :: (
   // 1. `std/` prefix → resolve relative to std_path.
   if(module_path_to_import.starts_with(String.from("std/")), {
     rel := module_path_to_import.substring(usize(4), module_path_to_import.len());
-    module_path_to_import = Path.new(std_path.as_str()).join(Path.new(rel.as_str())).to_string();
+    module_path_to_import = Path.new(std_path.as_str()).join(Path.new(rel.as_str())).normalize().to_string();
   });
   // 2. `std` alone → std/index.yo.
   if(module_path_to_import == "std", {
@@ -328,7 +333,7 @@ resolve_module_path_ex :: (
   ext_opt := Path.new(module_path_to_import.as_str()).extension();
   has_ext := match(ext_opt, .Some(_) => true, .None => false);
   if(has_ext, {
-    return(ModuleResolveResult.Found(`file://${module_path_to_import}`));
+    return(ModuleResolveResult.Found(module_key_of_path(&module_path_to_import)));
   });
   yo_file_path := `${module_path_to_import}.yo`;
   index_yo_path := `${module_path_to_import}/index.yo`;
@@ -336,8 +341,8 @@ resolve_module_path_ex :: (
   index_exists := _file_exists_sync(index_yo_path.clone());
   cond(
     (yo_exists && index_exists) => ModuleResolveResult.Ambiguous(module_path_to_import),
-    yo_exists => ModuleResolveResult.Found(`file://${yo_file_path}`),
-    index_exists => ModuleResolveResult.Found(`file://${index_yo_path}`),
+    yo_exists => ModuleResolveResult.Found(module_key_of_path(&yo_file_path)),
+    index_exists => ModuleResolveResult.Found(module_key_of_path(&index_yo_path)),
     true => ModuleResolveResult.NotFound(module_path_to_import)
   )
 });
@@ -386,7 +391,7 @@ renamed_module_candidates :: (
     v := variant.join("/");
     match(
       resolve_module_path_ex(v.clone(), current_dir.clone(), std_path.clone(), true),
-      .Found(p) => if(_file_exists_sync(&p.replace(String.from("file://"), "")) && !reached.contains(&p), {
+      .Found(p) => if(_file_exists_sync(&module_fs_path(&p)) && !reached.contains(&p), {
         reached.push(p);
         out.push(v);
       }),
@@ -567,7 +572,7 @@ evaluate_import :: (
         )
       }
     ),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       return(
         .Err(
           dyn(
@@ -665,7 +670,7 @@ evaluate_import :: (
   // Path resolution
   // ---------------------------------------------------------------------------
   // Strip `file://` from the current module path to get the raw file-system path.
-  current_file := env.module_path().*.replace(String.from("file://"), "");
+  current_file := module_fs_path(&env.module_path().*);
   current_dir := match(
     Path.new(current_file.as_str()).parent(),
     .Some(p) => p.to_string(),
@@ -679,7 +684,7 @@ evaluate_import :: (
       // An explicit `.yo` path resolves without a probe; when its file is
       // missing and a kebab-case spelling exists, it is the renamed-module
       // error below rather than a failed read.
-      fs_p := p.replace(String.from("file://"), "");
+      fs_p := module_fs_path(&p);
       if(!_file_exists_sync(&fs_p) && (renamed_module_candidates(&module_path_to_import, &current_dir, &ctx.std_path).len() > usize(0)), {
         try(_throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: "${fs_p}" does not exist`, &current_dir, &ctx.std_path));
       });

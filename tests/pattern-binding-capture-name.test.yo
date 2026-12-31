@@ -1,0 +1,78 @@
+//! A pattern binding in a closure's body may have the name of one of the
+//! closure's captures. Its value is the body's, and the body drops it.
+//! issues/fixed/2026-12-23-a-pattern-binding-named-like-a-capture-is-never-dropped-in-the-closure.md
+{ assert } :: import("std/assert");
+
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_app :: (fn(f : &Impl(Fn(o : Option(D)) -> i32), n : i32) -> i32)(f(Option(D).Some(D(n : n))));
+_none :: (fn(f : &Impl(Fn(o : Option(D)) -> i32)) -> i32)(f(Option(D).None));
+_three :: (fn(g : Impl(Fn(o : Option(D)) -> i32)) -> i32)({
+  r := (_app(&g, i32(10)) + _app(&g, i32(100)));
+  assert(g_drops == i32(110), "the two arguments, not the capture");
+  r + _none(&g)
+});
+
+test("a binding of a match arm named like a capture that is read before it", {
+  g_drops = i32(0);
+  {
+    y := D(n : i32(1));
+    r := _three(o => {
+      k := y.n;
+      match(o, .Some(y) => y.n, .None => k)
+    });
+    assert(r == i32(111), "10, 100 and the captured 1");
+  };
+  assert(g_drops == i32(111), "each value once");
+});
+
+test("a binding named like a capture list's entry", {
+  g_drops = i32(0);
+  {
+    y := D(n : i32(1));
+    r := _app(
+      &({ y }(o : Option(D)) => {
+        k := y.n;
+        k + match(o, .Some(y) => y.n, .None => i32(0))
+      }),
+      i32(10)
+    );
+    assert(r == i32(11), "both");
+  };
+  assert(g_drops == i32(11), "each value once");
+});
+
+test("an early return and a loop in the arm", {
+  g_drops = i32(0);
+  {
+    y := D(n : i32(1));
+    r := _three(o => {
+      k := y.n;
+      match(
+        o,
+        .Some(y) => {
+          if(y.n == i32(10), {
+            return(k);
+          });
+          (mut(i) : i32) = i32(0);
+          while(i < i32(3), {
+            i = (i + y.n);
+          });
+          i
+        },
+        .None => k
+      )
+    });
+    assert(r == i32(102), "the capture's 1, 100, and the capture's 1");
+    assert(g_drops == i32(111), "each argument once, and the capture with the closure that `_three` consumed");
+  };
+  assert(g_drops == i32(111), "each value once");
+});

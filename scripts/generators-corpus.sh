@@ -67,6 +67,9 @@ set -uo pipefail
 
 MODE=${1:-today}
 YO=${YO:-yo}
+# The rows speak of the loan-facts pass, without the tree checker beside it
+# (plans/backlog/LOAN_FACTS_PASS.md §8.5).
+export YO_BORROW_FACTS=${YO_BORROW_FACTS:-pass}
 ROOT=$PWD
 MANIFEST=tests/generators/corpus.tsv
 CORPUS=tests/generators/corpus
@@ -81,6 +84,7 @@ declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BO
 # The rows whose verdict a later PR lands (GENERATORS.md §10 and COROUTINES.md
 # §10), by id.
 declare -A DEFERRED=(
+  [gen-yielded-mut-held-across-next]="G2 since 2026-12-28: accepted; the reference model has no item origin apart from the generator's"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )

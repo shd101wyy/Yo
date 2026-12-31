@@ -5,11 +5,12 @@
 //!   - `create_capture_type_and_value`          → simplified inference only;
 //!     explicit capture struct type deferred to Phase 4.
 //!   - `autoDeriveTraitsAndAddRcFunctions…`     → calls auto_derive_traits_for_struct_type
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { function_reaches_non_send_global, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures } :: import("../effects/mutation-summary.yo");
-{ is_implicitly_unsafe_capable_file, is_destroying_builtin_call_capable, ownership_builtin_error_message } :: import("../memory-safety.yo");
+{ is_std_module, unsafe_gate, raw_operation_error, ownership_builtin_why } :: import("../memory-safety.yo");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -36,7 +37,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ type_to_string } :: import("../../types/string.yo");
+{ type_to_string, note_type_fact_missing, type_fact_added } :: import("../../types/string.yo");
 { is_fn_trait_type, is_some_type, is_function_type } :: import("../../types/guards.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TRAIT_NOT_IMPLEMENTED, E_BORROW_ESCAPES } :: import("../../diagnostics.yo");
@@ -45,6 +46,7 @@
 {
   some_resolution,
   CaptureFieldInit,
+  ExprInfo,
   new_expr_info,
   expr_info_table_get,
   expr_info_table_set,
@@ -55,7 +57,7 @@
   expr_info_index_trait_ptr_type,
   expr_info_index_method_type
 } :: import("../../expr-info.yo");
-{ get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
+{ get_closure_capture_info, get_func_type, is_closure_fn, mark_as_closure_fn, register_closure_capture_info, ClosureCaptureInfo } :: import("../../function-value.yo");
 // Deterministic capture-struct ids: keyed by the closure's source position +
 // capture field signature, so the SAME closure (re-evaluated across the eval and
 // codegen passes) gets the SAME capture-struct id. A fresh `random_id` per call
@@ -78,6 +80,7 @@
   CapturedVarInfo,
   CaptureUsage,
   EvalContext,
+  enclosing_instance,
   ExpectedTypeCtx,
   set_function_value_marker_fn,
   set_closure_capture_marker_fn,
@@ -90,8 +93,8 @@
   register_struct_fields,
   register_capture_field_decl_site
 } :: import("../types/field.yo");
-{ fnv1a64, debug_knob } :: import("../../utils.yo");
-{ type_needs_drop, type_requires_explicit_copy, is_closure_capture_struct, is_bound_closure_identity, resolve_cell_chain, resolution_chain_end, get_all_some_types, type_first_mut_borrow, capture_struct_is_fnmut, capture_struct_typed_fnmut, CaptureBorrow, capture_struct_borrows, capture_borrow_place_string } :: import("../../types/utils.yo");
+{ fnv1a64, without_made_before_counts, stable_site, debug_knob, TYPE_VARIABLE_MARK, without_minted_digits, in_unminted_order } :: import("../../utils.yo");
+{ type_needs_drop, type_requires_explicit_copy, is_closure_capture_struct, is_bound_closure_identity, resolve_cell_chain, resolution_chain_end, get_all_some_types, opaque_types_text, type_first_mut_borrow, capture_struct_is_fnmut, capture_struct_typed_fnmut, CaptureBorrow, capture_struct_borrows, capture_borrow_place_string, CaptureMode, register_capture_mode } :: import("../../types/utils.yo");
 { move_captured_explicit_copy_variable, transfer_value_into, attach_temp_variable_to_expr } :: import("../utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -110,6 +113,8 @@ FuncCapturedVarInfo :: struct(
   ty : TypeValue,
   value : Option(EvalValue),
   is_effect_param : bool,
+  /// How the capture struct's field holds it (`register_capture_mode`).
+  mode : CaptureMode,
   /// The captured binding's declaration site (`module:row:col` of its
   /// Variable's token, the format of `SuspensionCapturedVariable.decl_site`):
   /// its identity, recorded per capture-struct field by
@@ -258,7 +263,7 @@ _declared_bound_requires :: (fn(ty : &TypeValue, trait_type : &TypeValue) -> boo
 // global, directly or through the functions it calls
 // (`function_reaches_non_send_global`). Separate from the capture check
 // because a closure with NO captures has no capture struct and still reaches
-// globals. A pragma'd file (std's relay closures included) is the audited
+// globals. std (its relay closures included) is the audited
 // ===========================================================================
 // Rules D1 + D4 for function VALUES (plans/reference/PARALLELISM_RULES.md)
 // ===========================================================================
@@ -271,25 +276,25 @@ _declared_bound_requires :: (fn(ty : &TypeValue, trait_type : &TypeValue) -> boo
 /// The closures created against each closure-typed SomeT, by the SomeT's id —
 /// the only handle a type-level judgement (`Channel(typeof(k))`, a generic
 /// binder bound to `k`'s type) has on the closure behind the type.
-(g_closure_fids_by_some : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+(g_closure_fids_by_some : RefCell(HashMap(String, ArrayList(FuncId)))) = RefCell(HashMap(String, ArrayList(FuncId))).new(HashMap(String, ArrayList(FuncId)).new());
 /// The closures behind each capture struct, by the struct's id. Identity
 /// treats a closure identity as its capture struct
 /// (plans/reference/TYPE_IDENTITY.md), so a type argument can hold the bare
 /// struct (`ArrayList(T)` with `T` bound through the wrapper's resolution),
 /// and a capture-free closure's struct has no fields at all: judged as a
 /// struct, it would be `Send` whatever its code reaches.
-(g_closure_fids_by_capture : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+(g_closure_fids_by_capture : RefCell(HashMap(String, ArrayList(FuncId)))) = RefCell(HashMap(String, ArrayList(FuncId))).new(HashMap(String, ArrayList(FuncId)).new());
 _some_id_of :: (fn(ty : &TypeValue) -> String)(
   match(ty, Rc(.SomeT(sid, _, _, _, _, _, _)) => sid.clone(), _ => String.new())
 );
 _capture_id_of :: (fn(ty : &TypeValue) -> String)(
   if(is_closure_capture_struct(ty), match(ty, Rc(.Struct({ id : cid })) => cid.clone(), _ => String.new()), String.new())
 );
-_note_fid_for_some_id :: (fn(sid : &String, fid : &String) -> unit)(
+_note_fid_for_some_id :: (fn(sid : &String, fid : &FuncId) -> unit)(
   // Owned captures: `with_mut`'s callback is a by-value parameter.
   g_closure_fids_by_some.with_mut({ sid : sid.clone(), fid : fid.clone() }(m) => _note_fid_in(m, &sid, &fid))
 );
-_note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(String)), sid : &String, fid : &String) -> unit)({
+_note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(FuncId)), sid : &String, fid : &FuncId) -> unit)({
   if(sid.is_empty(), {
     return(());
   });
@@ -313,14 +318,14 @@ _note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(String)), sid : &S
       });
     },
     .None => {
-      fids := ArrayList(String).new();
+      fids := ArrayList(FuncId).new();
       fids.push(fid.clone());
       registry.insert(sid.clone(), fids);
     }
   );
 });
 /// Record that the SomeT with id `sid` names closure `fid`.
-note_closure_for_some_id :: (fn(sid : &String, fid : &String) -> unit)(_note_fid_for_some_id(sid, fid));
+note_closure_for_some_id :: (fn(sid : &String, fid : &FuncId) -> unit)(_note_fid_for_some_id(sid, fid));
 /// A SomeT minted as a copy of closure SomeT `of_id` (a specialization's
 /// fresh binder for a closure argument) names the same closures.
 alias_closure_some_id :: (fn(new_id : &String, of_id : &String) -> unit)({
@@ -349,7 +354,7 @@ _captures_offense :: (
   fn(cvwv : &HashMap(String, FuncCapturedVarInfo), capture_ty : &Option(TypeValue), marker : &TypeValue, env : &Environment, ctx : &EvalContext) -> Option(String)
 )({
   mname := type_to_string(marker);
-  key_iter := cvwv.keys().cloned().collect(ArrayList(String)).into_iter();
+  key_iter := in_unminted_order(cvwv.keys().cloned().collect(ArrayList(String))).into_iter();
   (more : bool) = true;
   while(more, {
     match(
@@ -392,7 +397,7 @@ _borrowed_captures_offense :: "it borrows its captures (it is the literal argume
 /// `Sync` iff every captured value is, as for an `imm` capture.
 record_closure_capture_verdicts :: (
   fn(
-    fid : &String,
+    fid : &FuncId,
     cvwv : &Option(HashMap(String, FuncCapturedVarInfo)),
     capture_ty : &Option(TypeValue),
     env : &Environment,
@@ -433,6 +438,14 @@ record_closure_capture_verdicts :: (
     },
     .None => ()
   );
+  match(
+    capture_ty,
+    .Some(judged_ct) => {
+      judged := _capture_id_of(&judged_ct.*);
+      type_fact_added(.Captures, &judged);
+    },
+    .None => ()
+  );
 });
 /// A closure-typed SomeT that DECLARES `marker` (`Impl(Fn(...), Send)`): the
 /// obligation was discharged where a value was converted into it (a literal
@@ -467,7 +480,7 @@ _FNMUT_NOT_SYNC :: "it is an `FnMut(...)` closure (it holds a `&mut` capture or 
 /// `body` is walked only when no verdict was memoized: a closure's own is
 /// taken where it is created, with its defining env.
 _function_value_offense :: (
-  fn(fid : &String, body : &Option(AstExpr), marker : &TypeValue, env : &Environment, ctx : &EvalContext) -> Option(String)
+  fn(fid : &FuncId, body : &Option(AstExpr), marker : &TypeValue, env : &Environment, ctx : &EvalContext) -> Option(String)
 )({
   mname := type_to_string(marker);
   // A `Sync` slot (`Impl(Fn(...), Sync)`) may call the closure from several
@@ -722,6 +735,9 @@ closure_capture_struct_marker :: (fn(capture_ty : &TypeValue, marker : &String) 
   if(cap_id.is_empty(), {
     return(Option(bool).None);
   });
+  // Noted whether there is a verdict or not: evaluating the closure again may give
+  // another.
+  _ := note_type_fact_missing(.Captures, &cap_id);
   match(
     g_closure_fids_by_capture.with({ &cap_id }(m) => m.get(cap_id).cloned()),
     .Some(ccm_fids) => {
@@ -759,7 +775,7 @@ register_function_value_marker :: (fn() -> unit)({
 validate_send_closure_global_reach :: (
   fn(
     wrapper_type : &TypeValue,
-    closure_fid : &String,
+    closure_fid : &FuncId,
     closure_body : &AstExpr,
     // The closure's capture struct: its environment dies where the closure
     // does, so a closure that runs on another thread drops its captures there
@@ -799,7 +815,8 @@ validate_send_closure_global_reach :: (
   // parameter) reads it through `g_closure_fids_by_some`. Walking it there,
   // with no defining env, would not resolve the local closures it calls.
   _note_fid_for_some_id(_some_id_of(wrapper_type), closure_fid.clone());
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(error_token.*.*.module_path.*.clone())), {
+  // std's closures are D1's audited base (the threading runtime itself).
+  if(!is_std_module(&error_token.*.*.module_path.*), {
     reach := function_reaches_non_send_global(closure_fid.clone(), closure_body, &ctx.expr_info_table, env);
     // Only a closure that really runs on another thread publishes its reads
     // (issues/fixed/a-non-send-closure-reading-a-global-marks-it-thread-reached.md).
@@ -873,7 +890,7 @@ validate_capture_trait_requirements :: (
           match(
             captured_variables_with_values,
             .Some(cvwv) => {
-              key_iter := cvwv.keys().cloned().collect(ArrayList(String)).into_iter();
+              key_iter := in_unminted_order(cvwv.keys().cloned().collect(ArrayList(String))).into_iter();
               (more : bool) = true;
               while(more, {
                 match(
@@ -995,7 +1012,7 @@ enrich_captured_variables :: (
   ) -> HashMap(String, FuncCapturedVarInfo)
 )({
   result := HashMap(String, FuncCapturedVarInfo).new();
-  key_iter := captured_variables.keys().cloned().collect(ArrayList(String)).into_iter();
+  key_iter := in_unminted_order(captured_variables.keys().cloned().collect(ArrayList(String))).into_iter();
   (more : bool) = true;
   while(more, {
     match(
@@ -1044,6 +1061,9 @@ enrich_captured_variables :: (
                         ty : variable_value_type(&v),
                         value : v.*.value().get(usize(0)),
                         is_effect_param : v.*.is_effect_param(),
+                        // The capture of a literal without a list, whose field
+                        // has the binding's own value type.
+                        mode : CaptureMode.ByValue,
                         decl_site : `${v.*.token.*.module_path.*}:${v.*.token.*.row.to_string()}:${v.*.token.*.column.to_string()}`
                       );
                       result.insert(vn_copy.clone(), enriched);
@@ -1073,7 +1093,7 @@ enrich_captured_variables :: (
 /// struct) was missing from the enclosing capture struct
 /// (issues/fixed/a-closure-capture-reaches-its-enclosing-closure-only-when-it-is-rc.md).
 propagate_captures_to_enclosing :: (fn(caps : &HashMap(String, CapturedVarInfo), ctx : &mut EvalContext) -> unit)({
-  key_iter := caps.keys().cloned().collect(ArrayList(String)).into_iter();
+  key_iter := in_unminted_order(caps.keys().cloned().collect(ArrayList(String))).into_iter();
   (more : bool) = true;
   while(more, {
     match(
@@ -1136,6 +1156,16 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
     _ => String.new()
   )
 );
+/// The type of a captured field in the hash that names the capture struct: its type
+/// key, which is its C identity, and `text`, its part of `cap_key`, where the key
+/// still has a type variable. A text says from where the type came too:
+/// `Result(String, E).ok()` gives an `Option(String)` that prints as `Option(OkType)`
+/// when the evaluator made it in the method's body, and an evaluation more or less
+/// decides that.
+_field_type_in_a_name :: (fn(ty : &TypeValue, text : &String, ensures(!named.contains(TYPE_VARIABLE_MARK) || (named == text.*))) -> (named : String))({
+  key := type_key(ty);
+  if(key.contains(TYPE_VARIABLE_MARK), text.clone(), key)
+});
 /// Create the capture struct type (and optional value) for a closure from
 /// its captured variables.
 ///
@@ -1183,7 +1213,7 @@ create_capture_type_and_value :: (
       );
       if(has_any_caps, {
         cvwv := match(captured_vars_with_values, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
-        key_iter := cvwv.keys().cloned().collect(ArrayList(String)).into_iter();
+        key_iter := in_unminted_order(cvwv.keys().cloned().collect(ArrayList(String))).into_iter();
         (more_keys : bool) = true;
         while(more_keys, {
           match(
@@ -1219,22 +1249,22 @@ create_capture_type_and_value :: (
       // Stable capture-struct id (see g_capture_struct_ids note): keyed by the
       // closure's source position + capture field signature, reused across evals.
       cap_key := String.from("cap@");
-      cap_key.push_str(closure_tok.*.*.module_path.*.as_str());
-      cap_key.push_str(":");
-      cap_key.push_str(usize(closure_tok.*.*.row).to_string().as_str());
-      cap_key.push_str(":");
-      cap_key.push_str(usize(closure_tok.*.*.column).to_string().as_str());
-      cap_key.push_str(":");
-      cap_key.push_str(usize(closure_tok.*.*.character).to_string().as_str());
+      cap_key.push_str(stable_site(&closure_tok.*.*.module_path.*, usize(closure_tok.*.*.row), usize(closure_tok.*.*.column)).as_str());
       cap_key.push_str("|sig:");
       cap_key.push_str(closure_signature.as_str());
       cap_key.push_str("|in:");
       cap_key.push_str(instance.as_str());
       cap_key.push_str("|");
+      // What the id's hash reads: `cap_key` with `_field_type_in_a_name` for each field.
+      named := cap_key.clone();
       (csi : usize) = usize(0);
       while(csi < field_labels.len(), {
+        // `__yo_contract_ret_<n>`: the number counts what the compiler read before.
+        named.push_str(without_minted_digits(&field_labels(csi)).as_str());
+        named.push_str(":");
         cap_key.push_str(match(field_labels.get(csi).cloned(), .Some(l) => l, .None => String.from("")).as_str());
         cap_key.push_str(":");
+        type_at := cap_key.len();
         cap_key.push_str(match(field_types.get(csi).cloned(), .Some(t) => type_to_string(&t), .None => String.from("")).as_str());
         // RESOLUTION-aware key suffix: a SomeT field type renders the SAME
         // `type_to_string` whether abstract (def-era eval — the captured
@@ -1276,6 +1306,12 @@ create_capture_type_and_value :: (
             // (issues/fixed/2026-12-18-a-closure-forwarding-a-captured-fnmut-through-two-generic-calls-calls-the-last-specializations-closure.md).
             // Append the C identity of each concretely resolved one.
             _ => {
+              // An opaque value type prints as its bounds; the type key reads
+              // what it hides.
+              if(opaque_types_text(&ck_t).len() > usize(0), {
+                cap_key.push_str("@opaque:");
+                cap_key.push_str(type_key(&ck_t).as_str());
+              });
               nested := get_all_some_types(&ck_t);
               (ni : usize) = usize(0);
               while(ni < nested.len(), {
@@ -1304,6 +1340,8 @@ create_capture_type_and_value :: (
           ),
           .None => ()
         );
+        named.push_str(_field_type_in_a_name(&field_types(csi), &cap_key.substring(type_at, cap_key.len())).as_str());
+        named.push_str(",");
         cap_key.push_str(",");
         csi = (csi + usize(1));
       });
@@ -1311,10 +1349,10 @@ create_capture_type_and_value :: (
         g_capture_struct_ids.with({ &cap_key }(m) => m.get(cap_key.clone()).cloned()),
         .Some(existing) => existing,
         .None => {
-          // Phase 2: content-addressed (hash of the cap_key, which is itself
+          // Phase 2: content-addressed (hash of `named`, which is
           // position/type-stable) instead of the global counter, with the
           // same `_x<k>` collision fallback the type-name interner uses.
-          base := `capture_${fnv1a64(cap_key.clone()).to_string()}`;
+          base := `capture_${fnv1a64(without_made_before_counts(&named)).to_string()}`;
           fresh := base.clone();
           (ord : usize) = usize(1);
           loop_ok := runtime(true);
@@ -1340,7 +1378,7 @@ create_capture_type_and_value :: (
           fresh
         }
       );
-      // Register field metadata, and each field's binding by declaration site:
+      // Register field metadata, each field's mode, and its binding by declaration site:
       // the io.async re-kind pass tells a capture from a body binding of the
       // same name by it (src/codegen/exprs/async.yo).
       register_struct_fields(struct_id.clone(), &type_fields);
@@ -1351,7 +1389,14 @@ create_capture_type_and_value :: (
           while(dsi < field_labels.len(), dsi = (dsi + usize(1)), {
             match(
               field_labels.get(dsi).cloned(),
-              .Some(dl) => match(sites_cvwv.get(dl.clone()).cloned(), .Some(dfci) => register_capture_field_decl_site(struct_id.clone(), &dl, &dfci.decl_site), .None => ()),
+              .Some(dl) => match(
+                sites_cvwv.get(dl.clone()).cloned(),
+                .Some(dfci) => {
+                  register_capture_field_decl_site(struct_id.clone(), &dl, &dfci.decl_site);
+                  register_capture_mode(&struct_id, &dl, dfci.mode);
+                },
+                .None => ()
+              ),
               .None => ()
             );
           });
@@ -1494,7 +1539,7 @@ transfer_captured_variables :: (
   match(
     captured_vars_with_values,
     .Some(cvwv) => if(cvwv.len() > usize(0), {
-      key_iter := cvwv.keys().cloned().collect(ArrayList(String)).into_iter();
+      key_iter := in_unminted_order(cvwv.keys().cloned().collect(ArrayList(String))).into_iter();
       (done : bool) = false;
       while(!done, {
         match(
@@ -1587,7 +1632,7 @@ closure_identity_of :: (fn(ty : &TypeValue) -> Option(TypeValue))({
 _clone_receiver_is_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => true,
+    Rc(.Atom(..)) => true,
     Rc(.FnCall(_, cr_callee, Rc(cr_args), cr_infix, _)) => cond(
       // `ptr.*` over a pure address (`p.add(i)` with a place `p` and place
       // or literal offsets) is a place: the expansion reads it once per
@@ -1598,7 +1643,7 @@ _clone_receiver_is_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
         .None => false
       ),
       ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => (
-        match(cr_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, _))) => true, _ => false) && match(cr_args.get(usize(0)).cloned(), .Some(cr_base) => recur(&cr_base, ctx), .None => false)
+        match(cr_args.get(usize(1)).cloned(), .Some(Rc(.Atom(..))) => true, _ => false) && match(cr_args.get(usize(0)).cloned(), .Some(cr_base) => recur(&cr_base, ctx), .None => false)
       ),
       // `xs(i)`: the index read's own ExprInfo carries the `Index`-dispatch
       // markers (a plain function call carries none).
@@ -1620,10 +1665,10 @@ _clone_address_is_pure :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
           match(ca_dot_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, ca_m))) => (ca_m.*.value.* == "add"), _ => false)
           && match(ca_dot_args.get(usize(0)).cloned(), .Some(ca_p) => _clone_receiver_is_place(&ca_p, ctx), .None => false)
         ),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       )
       && (ca_args.len() == usize(1))
-      && match(ca_args.get(usize(0)).cloned(), .Some(Rc(.Atom(_, _))) => true, .Some(ca_off) => _clone_receiver_is_place(&ca_off, ctx), .None => false)
+      && match(ca_args.get(usize(0)).cloned(), .Some(Rc(.Atom(..))) => true, .Some(ca_off) => _clone_receiver_is_place(&ca_off, ctx), .None => false)
     ),
     _ => false
   )
@@ -1644,7 +1689,7 @@ _is_index_read_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
 _clone_subst_receiver :: (fn(e : &AstExpr, recv : &AstExpr) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, _)) => if(ast_expr_is_atom_of(e, _CLONE_RECV_HOLE), clone_expr_fresh_ids(recv), e.clone()),
+    Rc(.Atom(..)) => if(ast_expr_is_atom_of(e, _CLONE_RECV_HOLE), clone_expr_fresh_ids(recv), e.clone()),
     Rc(.FnCall(cs_id, cs_func, Rc(cs_args), cs_infix, cs_tok)) => {
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
@@ -1773,7 +1818,7 @@ structural_clone_expansion :: (
       },
       .None => ()
     );
-    rec_callee := match(Rc.clone(record), Rc(.FnCall(_, rc_f, _, _, _)) => Rc.clone(rc_f), Rc(.Atom(_, _)) => record.clone());
+    rec_callee := match(Rc.clone(record), Rc(.FnCall(_, rc_f, _, _, _)) => Rc.clone(rc_f), Rc(.Atom(..)) => record.clone());
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rec_callee)),
       .Some(rc_info) => match(
@@ -1824,8 +1869,8 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
   // clone template that writes it is `auto-generated://` code
   // (issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md).
   cf_tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(cf_tok.*.module_path.*.clone())), {
-    return(.Err(dyn(Box.new(format_error_message(&cf_tok, ownership_builtin_error_message(&String.from(BF_YO_CAPTURE_FIELD), &ast_expr_to_string(&recv)))))));
+  if(!unsafe_gate(&cf_tok, expr, &String.from("adding an owner the compiler does not record"), false), {
+    return(.Err(dyn(Box.new(raw_operation_error(&cf_tok, &`\`${BF_YO_CAPTURE_FIELD}(${ast_expr_to_string(&recv)}, ...)\``, &ownership_builtin_why(&ast_expr_to_string(&recv)))))));
   });
   idx_e := match(cf_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   ev_recv := try(evaluate_expression_raw(&recv, env, ctx));
@@ -1845,6 +1890,18 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   .Ok(Rc.clone(expr.*))
 });
+/// Give the function literal `func_id`, whose record is `info`, the capture
+/// struct of a closure that captures nothing, which its C function then takes:
+/// an `io.async` call calls its body so.
+make_captureless_closure :: (
+  fn(func_id : &FuncId, fn_ty : &TypeValue, info : &ExprInfo, env : &Environment, tok : &Token, ctx : &EvalContext, ensures(is_closure_fn(func_id))) -> unit
+)({
+  mark_as_closure_fn(func_id);
+  record := create_capture_type_and_value(Option(TypeValue).None, Option(HashMap(String, FuncCapturedVarInfo)).None, env, tok, closure_signature_key(fn_ty), &enclosing_instance(ctx));
+  match(&record.capture_type, .Some(ct) => register_closure_capture_info(func_id, ClosureCaptureInfo(capture_type : Rc.clone(ct), frame_level : env.frames_len())), .None => ());
+  expr_info_set_capture_type(info, &record.capture_type);
+});
+export(make_captureless_closure);
 export(FuncCapturedVarInfo);
 export(CaptureTypeAndValueResult);
 

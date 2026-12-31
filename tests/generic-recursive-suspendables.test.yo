@@ -1,0 +1,187 @@
+//! A generic function that ends in a `gen`, `coro` or `io.async` expression
+//! calls itself at its own instance: the call's result is the generator,
+//! coroutine or future being built, of that instance.
+//! issues/fixed/2026-12-22-a-recursive-generator-with-a-type-parameter-does-not-compile.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_sum :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item := usize))) -> usize)({
+  (mut(all) : usize) = usize(0);
+  for(it, v => {
+    all = ((all * usize(10)) + v);
+  });
+  all
+});
+_by_value :: (fn(generic(U : Type), t : U, n : i32, where(U <: Copy)) -> Impl(Iterator(Item := usize)))(
+  gen({ n, t }() => {
+    yield(size_of(U));
+    if(n > i32(0), {
+      for(Box.new(_by_value(t, n - i32(1))), v => {
+        yield(v);
+      });
+    });
+  })
+);
+_by_type :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ n }() => {
+    yield(size_of(U));
+    if(n > i32(0), {
+      for(Box.new(_by_type(U, n - i32(1))), v => {
+        yield(v);
+      });
+      yield(usize(9));
+    });
+  })
+);
+test("a generator, at two instances", {
+  assert(_sum(_by_value(u8(1), i32(2))) == usize(111), "u8");
+  assert(_sum(_by_value(u64(1), i32(1))) == usize(88), "u64");
+  assert(_sum(_by_type(u16, i32(2))) == usize(22299), "u16");
+  assert(_sum(_by_type(u32, i32(0))) == usize(4), "no recursion taken");
+});
+
+/// The item and the capture own memory.
+_copies :: (fn(generic(T : Type), t : T, n : i32, where(T <: Clone)) -> Impl(Iterator(Item := T)))(
+  gen({ n, t }() => {
+    yield(t.clone());
+    if(n > i32(0), {
+      for(Box.new(_copies(t.clone(), n - i32(1))), v => {
+        yield(v);
+      });
+    });
+  })
+);
+test("an item of the parameter's type, dropped part way", {
+  (mut(n) : usize) = usize(0);
+  for(_copies(String.from("ab"), i32(2)), v => {
+    n = (n + v.len());
+  });
+  assert(n == usize(6), "three copies");
+  mut(it) := _copies(String.from("cd"), i32(3));
+  assert(it.next() == Option(String).Some(String.from("cd")), "the first");
+  assert(it.next() == Option(String).Some(String.from("cd")), "the second, from the inner generator");
+});
+
+_even :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ n }() => {
+    yield(size_of(U));
+    if(n > i32(0), {
+      for(Box.new(_odd(U, n - i32(1))), v => {
+        yield(v);
+      });
+    });
+  })
+);
+_odd :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ n }() => {
+    yield(size_of(U) + usize(1));
+    if(n > i32(0), {
+      for(Box.new(_even(U, n - i32(1))), v => {
+        yield(v);
+      });
+    });
+  })
+);
+test("two generators that call each other", {
+  assert(_sum(_even(u8, i32(3))) == usize(1212), "u8");
+  assert(_sum(_odd(u16, i32(2))) == usize(323), "u16, from the other one");
+});
+
+_depth :: (fn(comptime(U) : Type, n : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+  coro({ n }(a : usize) => {
+    b := yield(a + size_of(U));
+    if(n == usize(0), return(b));
+    mut(inner) := Box.new(_depth(U, n - usize(1)));
+    x := match(inner.resume(b), .Yielded(v) => v, .Complete(v) => v);
+    c := yield(x);
+    y := match(inner.resume(c), .Yielded(v) => v, .Complete(v) => v);
+    y + n
+  })
+);
+_step :: (fn(generic(C : Type), c : &mut C, a : usize, where(C <: Coroutine(usize)(Yield := usize, Return := usize))) -> usize)(match(c.resume(a), .Yielded(v) => v, .Complete(v) => v));
+test("a coroutine", {
+  mut(c) := _depth(u8, usize(1));
+  assert(_step(&mut c, usize(10)) == usize(11), "its own step");
+  assert(_step(&mut c, usize(20)) == usize(21), "the inner one's step");
+  assert(_step(&mut c, usize(30)) == usize(31), "the inner one's result");
+  mut(d) := _depth(u64, usize(0));
+  assert(_step(&mut d, usize(10)) == usize(18), "another instance");
+});
+
+_count :: (fn(generic(U : Type), t : U, n : usize, io : Io, where(U <: Copy)) -> Impl(Future(usize)))(
+  io.async({ t, n }(io : Io) => {
+    if(n == usize(0), return(size_of(U)));
+    r := io.await(BoxFuture.new(_count(t, n - usize(1), io)));
+    r + size_of(U)
+  })
+);
+test("a future", {
+  assert(io.await(_count(u8(1), usize(2), io)) == usize(3), "u8");
+  assert(io.await(_count(u64(1), usize(2), io)) == usize(24), "u64");
+});
+_spawned :: (fn(generic(U : Type), t : U, n : usize, io : Io, where(U <: Copy)) -> Impl(Future(usize)))(
+  io.async({ t, n }(io : Io) => {
+    if(n == usize(0), return(size_of(U)));
+    h := io.spawn(_spawned(t, n - usize(1), io));
+    h.await().unwrap_or(usize(0)) + size_of(U)
+  })
+);
+test("a task over the function's own future", {
+  assert(io.await(_spawned(u8(1), usize(2), io)) == usize(3), "u8");
+  assert(io.await(_spawned(u64(1), usize(2), io)) == usize(24), "u64");
+});
+
+Tagged :: (fn(comptime(U) : Type) -> comptime(Type))(struct(d : usize));
+impl(
+  generic(U : Type),
+  Tagged(U),
+  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))(
+    gen({ n, d : self.d }() => {
+      yield(d + size_of(U));
+      if(n > usize(0), {
+        for(Box.new(Self(d : (d + usize(1))).walk(n - usize(1))), v => {
+          yield(v);
+        });
+      });
+    })
+  )
+);
+Plain :: struct(d : usize);
+impl(
+  Plain,
+  walk : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))(
+    gen({ n, d : self.d }() => {
+      yield(d);
+      if(n > usize(0), {
+        for(Box.new(Plain(d : (d + usize(1))).walk(n - usize(1))), v => {
+          yield(v);
+        });
+      });
+    })
+  )
+);
+Walk :: trait(
+  step : (fn(self : Self) -> Self),
+  (walk_default : (fn(self : Self, n : usize) -> Impl(Iterator(Item := usize)))) ?= (
+    (self, n) -> gen({ n, self }() => {
+      yield(size_of(Self));
+      if(n > usize(0), {
+        for(Box.new(self.step().walk_default(n - usize(1))), v => {
+          yield(v);
+        });
+      });
+    })
+  )
+);
+Small :: struct(a : u8);
+derive(Small, Copy, Clone);
+Large :: struct(a : u64);
+derive(Large, Copy, Clone);
+impl(Small, Walk(step : (self -> Small(a : self.a))));
+impl(Large, Walk(step : (self -> Large(a : self.a))));
+test("a method: of a generic type, of a plain one, a trait's default", {
+  assert(_sum(Tagged(u8)(d : usize(0)).walk(usize(2))) == usize(123), "u8");
+  assert(_sum(Tagged(u32)(d : usize(0)).walk(usize(1))) == usize(45), "u32");
+  assert(_sum(Plain(d : usize(3)).walk(usize(2))) == usize(345), "a plain struct");
+  assert(_sum(Small(a : u8(0)).walk_default(usize(1))) == usize(11), "a default at one type");
+  assert(_sum(Large(a : u64(0)).walk_default(usize(2))) == usize(888), "and at another");
+});

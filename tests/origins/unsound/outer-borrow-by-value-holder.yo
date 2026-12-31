@@ -1,0 +1,31 @@
+// expect: E0911
+// The same through a by-value holder parameter.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+f :: (fn(generic(q : Origin), h : H(q)) -> unit)({
+  s := W(q)(m : &mut h.b.v);
+  t := W(q)(m : &mut h.b.v);
+  e := s.m.index(usize(0));
+  grow(&mut t.m.*);
+  println(e);
+});
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  f(H(b)(b : &mut b));
+});
+export(main);

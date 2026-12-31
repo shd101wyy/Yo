@@ -10,7 +10,8 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 ## Running tests
 
 - `yo test` takes ONE positional path (`test: one path per run`); loop over files and gate on each
-  exit code. `yo test --help` lists every flag.
+  exit code. With `--together` it takes several, and compiles their tests into ONE binary (below).
+  `yo test --help` lists every flag.
 - `--bail`/`-b` stops at the first failure; `-v`/`--verbose` shows details;
   `--test-name-pattern "<regex>"` selects by name (a regex, not a substring); `--list` prints
   `<file>\t<name>` for the selection without compiling; `--json` emits one `test` event per test
@@ -34,6 +35,10 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 - `scripts/test-name-shard.sh <yo> <file> <i> <n>` prints a `--test-name-pattern` for stripe `i` of `n` of one
   file's tests (escaped, anchored, checked against `--list`); CI splits `verifier-list-len.test.yo` with it.
 - Tests run under AddressSanitizer by default (leak detection on Linux).
+- **A double free or a leak is reported at every `--optimize` level** with `--sanitize address`: the build passes
+  `-fno-builtin-malloc` and its siblings, without which clang removes, from `-O1` on, a `malloc` whose block
+  nobody reads together with its `free`s
+  (`issues/fixed/2026-12-25-sanitize-address-misses-a-double-free-of-a-block-clang-removes.md`).
 - **The test binaries are compiled by whichever `yo` runs `yo test`.** Under the installed seed a test
   gets the SEED's codegen, and LeakSanitizer reports leaks the tree already fixed. Judge a leak or a
   codegen change with the tree's stage-1: `YO_STD=$PWD/std <stage-1> test <file> --parallel 1`.
@@ -91,7 +96,9 @@ both numbers are equal.
 
 ## Building a stage-1, and the C compiler
 
-- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
+- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std -Dunits=1`.** Without `-Dunits=1`
+  Linux and macOS build the C in 512 units: sooner on many cores, and a compiler that runs 3.8% more instructions, so
+  never measure that one (`plans/backlog/COMPILE_TIME.md` §7.3). Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
   codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
@@ -169,7 +176,9 @@ test("Async test", {
   `tests/cli-cases/compile-comptime-assert-in-fn-body`.
 - `comptime_expect_error(expr, "text")`: expects a compile-time error whose message or help contains
   `text`. Always pass `text`: the one-argument form goes green on any unrelated error. It handles
-  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body.
+  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body. A borrow error of the argument is found by the
+  loan-facts pass, which judges the body around the call with the argument in its place (`src/evaluator/loans/expected.yo`): the
+  answer comes when that body ends, and a call that no judged body holds (a generic function that nothing calls) is an error.
 - A diverging panic in a VALUE-position `match`/`cond` arm uses `__yo_panic("...")`: `std/assert`'s
   `panic` returns `unit` and cannot adopt the sibling arm's type.
 - Prefer `opt.is_none()` over `opt == Option(T).None`: the latter needs `Eq` specialized on the payload.
@@ -247,6 +256,25 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
     `fetch_with` a `with_timeout`, so a mis-parse is `HttpError.Timeout`, not a hang;
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
+
+### Generated programs for compile-time code
+
+- `scripts/comptime-writes-fuzz.py --yo <yo> --seed 1 --seeds 4`: random functions that write scalars, elements,
+  fields and whole arrays in `if`, `match`, loops and through `&mut`, each once with compile-time variables and
+  once with run-time ones, against the answer Python computes. Run it with new seeds after a change to compile-time
+  assignments, to `match` on a known value or to how a compile-time call runs. `--only <i> --keep <dir>` leaves one
+  function's program.
+
+### std against a model
+
+Both make random programs or steps, compute the answers in Python and exit with 1 on a difference. Run them with new
+seeds after a change to the part of std they cover, or to how its code is compiled.
+
+- `scripts/std-values-fuzz.py --yo <yo> --seed 1 --seeds 4`: the integer methods, `parse`, the string methods, format
+  specs and the text of floats.
+- `scripts/std-collections-fuzz.py --yo <yo> --seeds 300`: `HashMap`, `BTreeMap`, `OrderedMap`, `Deque`,
+  `PriorityQueue` and `ArrayList` against dict and list, under AddressSanitizer. Its Yo half is
+  `scripts/std-collections-fuzz.yo`.
 
 ### Partial application (`_`)
 
@@ -327,6 +355,14 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - `yo check <file-or-dir>...` evaluates every path and prints how many contract clauses nothing checks at run
   time, with no codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
   (`yo check ./src`, `yo check ./std`) before any test.
+- `yo check <path> --report` also lists every check a function runs as `proved`, `runs` or `cannot run`
+  (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
+  rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
+  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
+  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
+  must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
+  kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
 - **`check` misses codegen-enforced rules** (the hollow-`io.async`-body rule E0905): gate those with
@@ -336,6 +372,38 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
+  A sweep that asks whether every test file still passes needs `yo test` itself, one file per call: `check`
+  does not evaluate the instances that a `test(...)` body asks for as `yo test` does. When the loan-facts pass
+  became the borrow checker, `check` showed neither a right program that it refused inside a `test(...)` body
+  nor the expected texts there that had changed.
+
+### The development loop of the compiler: `scripts/dev-build.sh` and `yo test --together`
+
+From an edit in `src/` to a tested binary, in this order:
+
+1. **`bash scripts/dev-build.sh /tmp/yo-mine`** builds the compiler of the worktree. It is not the canonical
+   build (that is `yo build` with the seed, CI's `stage1`): the builder is `$YO_BUILDER` (the newest compiler you
+   have; it is also the fastest), and the binary is cached by content for all worktrees of the machine, so the same
+   tree is built once. The C is 512 units linked with ThinLTO where the builder and the C compiler can, else one file: on
+   many cores that is about five times sooner, and the compiler runs 3.8% more instructions (`plans/backlog/COMPILE_TIME.md`
+   §7.3). For a measurement of the compiler itself build one file, `YO_DEV_ONE_FILE=1`.
+   It takes its own slot of the heavy lock. It prints the errors `yo check` finds in everything `src/main.yo`
+   reaches, so do not run `check ./src` just before it.
+2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
+   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file:
+   `yir-build-bindings`, `binding`, `types-guards` and `match-binding-shadow` together took 592 s where the first
+   alone took 492 s (2026-12-28).
+   `--shard`, `--test-name-pattern`, `--bail` and `--json` work as they do without it. Each file is a module of
+   its own, so two files may use one name; each test is still a process of its own, under ASan, with the same
+   leak verdict; an expression codegen could not transpile fails the compile, as in one file's batch. A file
+   that does not compile fails all of them, so read the first error.
+   `src/` is compiled INTO these binaries: they test your change with any `yo` that accepts the tree, so step 2
+   does not have to wait for step 1 unless the change is in codegen.
+3. The language tests the change needs, with the binary of step 1.
+
+`--optimize 1` makes the test binaries themselves faster (they evaluate Yo programs at `-O0` under ASan
+otherwise). CI does not use it: a read of freed memory whose value nobody uses can disappear at `-O1`.
+`malloc` and `free` calls do not (`--sanitize address` passes `-fno-builtin-malloc` and its three siblings).
 
 ### The incremental loop: `check --watch`, `build --watch`, chunks, in-process tests
 
@@ -357,25 +425,48 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   before calling a slow round a bug.
 - **A stale verdict IS a bug**: the oracle is `scripts/bootstrap/watch_verify.sh` (live session vs cold
   check). File it with the edit sequence and add the shape to `tests/internal/check-watch.test.yo`.
+  `scripts/check-watch-rounds.py` makes random edits in a copy of any project and compares each round
+  with a whole check.
+- **A row of a token is not always the row in the text.** Facts are kept under source positions, so in a watch
+  every parse of a file has rows of its own (`rows_of_next_parse`, `src/utils.yo`). Show a row with `line_of_row`
+  or `row_in_text`; keep the bare row in a key. `scripts/check-shown-rows.py` (CI) finds a bare one in a message, and
+  `YO_DEBUG_PARSES_BEFORE=5000 yo check …` has to print what `yo check …` prints.
+- The watch starts anew by itself before a file runs out of parses (16384) and when its memory has more than doubled.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
-  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so only a
-  `build --watch` round catches a stale cache: smoke a new purge with a two-module `yo build --watch`
-  project (edit the import, break it, revert it, run the binary each round;
-  `issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
+  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs
+  catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
 - RSS grows across a long session; restart it when the machine gets tight.
 
-**`yo build --watch`** invalidates the changed files (`invalidate_changed_files`) and recompiles
-artifacts in-process against the warm module cache (the `cc` leg stays a child; the artifact stamp still
-decides what compiles). `--profile` prints `profile: watch round N <ms> rss=…MB` (round 1 is the cold
-baseline); `--max-rss-mb N` re-execs at a round boundary above N MB.
+**`yo build --watch`** runs each round in a process of its own (`_run_watch_round`, `src/cli.yo`), so nothing of an
+earlier round is left in one. The process is a copy (fork) of the watch, which has evaluated what the last round used of
+std (`_hold_std`) and nothing else; the round evaluates `build.yo` and gives each compile to a copy of itself
+(`src/build-copies.yo`). `YO_DEBUG_WATCH_PROCESSES=1` makes each round a new `yo build`, as on Windows. `--profile` prints
+`profile: watch round N <ms>`.
+A round must give the C, the messages and the input lists of a clean build: `scripts/bootstrap/rebuild_gate.py <yo>`
+compares them over the cases of `tests/rebuild/`, with `--commits a..b` over commits of this repository, and with `--image <file>` for a watch that takes std from an image. Run it when a
+change adds state to the evaluator that an evaluated module of std leaves behind for the next module.
+`tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
+after each.
+
+**A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
+checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
+measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
+asks for the C with `--emit-c-to`. A program with less than 512 KB of C is neither looked up nor kept when std comes from an
+image: a test of the cache sets `YO_IMAGE=off`.
+
+**A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
+without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
+same files does not search for them again. Proofs are not kept: they are made and checked again. To measure the prover set
+`YO_BUILD_NO_CACHE=1`, or a second run looks fast.
 
 **Chunked C emission** (`yo compile src/main.yo --emit-chunks auto --jobs 8 --profile`; also
-`--chunk-by module`, `--no-chunk-lto`) splits the C into translation units behind a per-unit `.o` cache
-(`<obj>.inputs-sha256`; `YO_BUILD_NO_CACHE=1` disables it) and reports
+`--chunk-by module`, `--no-chunk-lto`) splits the C into translation units, whose objects every checkout
+shares in `<cache>/objects/` (named by the unit's C, the C headers, the flags and the C compiler), and reports
 `chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)`. The C leg is the small part of a self-build;
-the evaluator dominates. Fids embed source positions, so an INSERTION above a definition dirties every
-caller's unit below it; a body-only edit dirties one unit. `--chunk-by module` keeps a module in one unit.
+the evaluator dominates. Each unit carries the declarations it reaches and there is no shared header, and no name in a
+unit counts what the program has elsewhere, so an edit compiles again the units whose code it changes
+(`plans/backlog/COMPILE_TIME.md` §5.6). `--chunk-by module` keeps a module in one unit.
 
 **`YO_TEST_IN_PROCESS=1`** compiles every batch of a `yo test` run in one resident evaluator (about half
 the wall time). Opt-in and never CI: one `tests/internal` file already exceeds 4 GB, so the default
@@ -491,7 +582,8 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ## Verifier tests
 
-No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`.
+No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`
+and `prove-yir*.test.yo`.
 Their real-solver tests run under `YO_TEST_Z3=1` with the pinned Z3 at `YO_Z3_PATH` or in the solver cache
 (`~/.cache/yo/solvers/z3-<pin>-<triple>/bin/z3`), and skip without it; CI's `verify` job runs them. One file
 per call, like every internal file:
@@ -505,6 +597,44 @@ outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss 
 `tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
 self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
+
+`verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
+They prove on `std/spec/lean-slice.ndjson`, the slice of Lean core that std ships: definitions, and the statements of
+32 theorems without their proofs. `verifier-lean-slice.test.yo` compares it with the full export, whose proofs the
+kernel checks, when `YO_LEAN_SLICE` names that; without it the test says that it compared nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads the export (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI
+runs these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+
+The compiler opens the slice only when it has the sha256 in `src/verifier/lean/slice.yo`, and the file is generated:
+never edit it. After a change of `CORE_NAMES` (`src/verifier/lean/emit.yo`) run
+
+```bash
+python3 -I scripts/lean-slice/reduce.py <full export> std/spec/lean-slice.ndjson
+```
+
+and copy the sha256 and the names it prints to `slice.yo`. After an edit of `scripts/lean-slice/Yo/Lia.lean` first run
+`export.sh --record <file>`, which writes the full export and its new sha256 (it fetches a 685 MB Lean toolchain, or takes
+an unpacked one from `LEAN_HOME`). Publish that export before the PR runs. It is one more asset of the release
+`lean-slice`; the old ones stay, since older commits name them:
+
+```bash
+gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
+gzip -9nc <file> > "$gz" && gh release upload lean-slice "$gz"
+```
+
+The `prove-yir*.test.yo` files test the obligations made from lowered bodies (`src/verifier/yir/`). A program of
+`tests/prove-yir/` marks its lines: no mark means that every check of the line is proved, `// wrong` that one of
+them must not be, `// open` that the line is true and a fact is missing. `prove-yir-fixtures.test.yo` holds
+`tests/spec/fixtures/` against the same generator; a fixture that does not come out as its directory says is a row
+of `tests/spec/prove-yir-known.tsv`, with the reason. Set `YO_PROVE_YIR_SHOW=1` to print the body and the query of a
+line that failed. `prove-yir-ops.test.yo` compares the operator table with the compiled operators.
+
+**What the prover reaches is listed in `plans/reference/VERIFICATION_COVERAGE.md`, one row per construct.** A PR that
+changes it edits the row: a construct newly proved or no longer refused, a clause that starts or stops running, a
+prover step that lands. A row says `proved` only with a fixture of `tests/spec/fixtures/valid/` that proves; a PR that
+closes a `not tested` status deletes its line in the page's last table.
+`python3 -I scripts/check-verification-coverage.py` (CI's `tree-hygiene`) checks the rows against the
+`expect-outcome` lines and prints the count line to paste. It runs no prover.
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
 
@@ -527,7 +657,15 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list (CI runs four).
+  one stripe of the byte-sorted program list (CI runs four), `JOBS=n` that many programs at once. A header
+  speaks of the loan-facts pass alone (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
+  that the pass accepts and the tree checker refuses has a row with its code in `tests/origins/BOTH-REFUSE.tsv`
+  (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a program: it is refused by
+  default.
+- **`QUICK=1`** makes `origins-unsound.sh`, `origins-corpus.sh` and `yir-facts-gate.sh` check 100 programs in one
+  process (`scripts/check-programs.sh`), for a look while you work: the prelude is 20 of the 20.4 G instructions of
+  such a check. **It is no gate.** The checker's verdict has depended on what the process checked before, and a
+  green group has hidden a program that is wrongly accepted on its own. Run the plain form before you call it green.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73
@@ -550,6 +688,23 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `YO=<binary>` runs `YO_AUDIT_ORIGIN_TOTALITY=1 yo check` over `./src`, `./std`, the corpus and the
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
+- The loans pass's ledgers (`tests/origins/facts/README.md`; CI job `yir-ledgers`, whose legs past `tools`
+  run only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `YO=<binary> bash
+  scripts/yir-facts-gate.sh` checks every program of the three corpora under `YO_BORROW_FACTS` and compares
+  the pass's rejections with the checker's against `DISAGREEMENTS.tsv` (`--ablation` for the rules each
+  program needs); `scripts/yir-drop-compare.sh` compiles the accepted programs and the language tests under
+  `YO_DROP_TRACE` and `YO_YIR` and compares the emitter's drops with the lowered body's against `DROPS.tsv`;
+  `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests. Each
+  keeps its logs under `OUT=<dir>`; the first two take `SHARD=i/n` and `JOBS=<n>`, and their comparison
+  tools (`yir-facts-compare.py`, `yir-drop-compare.py`) have a `--self-test`.
+
+### Platform branches of std
+
+`yo check` evaluates for the host, so `(platform == Platform.Windows) => ...` in std is read by no local gate. `YO=<binary>
+scripts/check-std-targets.sh` compiles one program per platform-dependent module of std for Windows, macOS and wasm
+(`--skip-c-compiler`). Run it when a change refuses programs that compiled before; name modules to check only those.
+The whole list takes about 20 CPU minutes, `JOBS=<n>` at a time. It reads top-level code and plain functions, not
+generic bodies that nothing instantiates, and no C compiler runs.
 
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 
@@ -562,9 +717,20 @@ night (`--upstream`). The suite is untrusted data: never run anything from it.
 
 `python3 -I scripts/kernel-mutants.py --bin <binary> --suite <tarball> --seed N` alters the suite's valid exports so that
 the right verdict is known without another checker, and reports each mutant that is accepted, crashes or gets no
-verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`.
+verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`. An accepted mutant is an S1
+until the altered field is shown to say nothing: then `says_the_same` in the script gets the reason, and its
+`--self-test` a check. The order of a block's recursors is such a field.
+A timeout of an `any` mutant under `good/perf/` is printed and is no error: the change can turn off the short cut that the
+export is about.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
+
+The checker keeps what it knows from one declaration to the next (`Checker.keep`, `PROOF_KERNEL.kept-tables`). A table, or a
+new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
+one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
+
+A `match` goes straight to its branch (`Checker._straight`). `Checker.both` takes the ordinary steps too and counts the results
+that differ: `scripts/kernel-trial/trial.yo --both` runs it over an export. Run that after a change to either way.
 
 ## CLI cases (`tests/cli-cases/`)
 
@@ -651,6 +817,22 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 - `fixpoint_only.sh` and `chunked_gate.sh` score stage-2 with `scripts/count-transpile-failures.sh` and
   the fixpoint GATES on it (see "Counting untranspiled bodies" below).
 
+## The image of std (`YO_IMAGE`)
+
+`src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
+
+```bash
+yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
+YO_IMAGE=println.img YO_IMAGE_VERBOSE=1 yo compile println.yo -o println                # stderr: `image: used`, or why not
+bash scripts/check-std-image.sh <stage 2>
+```
+
+- The compiler must be a **stage 2**: codegen writes the two tables that the image is made from (the module variables, the padding of their types), so a compiler that an older one built has none and says so.
+- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable.
+- A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
+- `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
+- `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.
+
 ## What CI runs where
 
 Plan and measurements: `plans/CI_ONE_HOUR.md`.
@@ -663,6 +845,10 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   cross-emits use the seed-built stage 1, the route release.yml ships. PRs do not run it: a change to a
   platform runtime (`src/codegen/async/runtime-io-*.yo`, Windows or macOS std paths) dispatches it on
   its branch with `gh workflow run native.yml --ref <branch>` before merging.
+- **`backend-llvm.yml`** (by hand; in no gate) is the gate of the LLVM backend, `YO_BACKEND`, as one run: the suites on
+  every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
+  hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
+  `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
 - A release needs both workflows green on the exact tip (release.yml checks both).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
@@ -730,7 +916,7 @@ new pin in the Yo PR.
 
 Tier 1 (AGENTS.md, "Gating: three tiers") is targeted at the diff; develop's battery runs everything.
 Picking every `tests/internal` file costs hours (each re-evaluates the compiler, 4–7 min, even for two
-tests), and passing many files to one `yo test` call fails in 0 s.
+tests); several files in one `yo test` call need `--together`.
 
 - **Always:** `yo build --std-path ./std` (when `src/` changed), `check ./src` and `check ./std` (each with
   `--std-path ./std`), `yo fmt --check` on the changed `.yo` files with the tree binary,
@@ -748,8 +934,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
 - **`check` swallows `test(...)` body errors**, so a `src/` change to a type the `tests/internal` files
   construct or copy (a record turned from a shared handle into a value, a retyped field) shows only when
   `yo test` compiles each file. Cheaper sweep: generate each file in the shape `yo test` compiles (its
-  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo` so the
-  test-file exemptions (E0611 `unwrap`) apply, in a sibling directory at the same depth as
+  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo`, in a sibling directory at the same depth as
   `tests/internal` so `../../src` imports resolve, and run one `check` over that directory (~40 min for
   all files).
 - **Feature tests: grep for what changed.** The `tests/**/*.test.yo` files (minus `tests/internal` and
@@ -765,7 +950,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
     identifier (`grep -lw`);
   - a `std/`- or prelude-only change selects no file by import: add `compile.test.yo` as the
     self-compile smoke, plus any grep hit;
-  - cap the selection at ~8 files, one per call; leave the rest to develop's battery and say so under
+  - cap the selection at ~8 files, all in one `yo test <files> --together`; leave the rest to develop's battery and say so under
     Deferred. **Never run the whole `tests/internal` directory locally** (branch gates, reviews and
     regenerations alike, in-process or serial): it takes hours and concurrent runs collide on shared
     `/tmp` fixtures, producing false watch and module_invalidation failures.
@@ -816,6 +1001,8 @@ heavy_take "<who>: check-time A/B" exclusive  # runs alone
 - **Take the slot in the process that outlives the job.** The owner line records `$$`, which in a
   `( … ) &` subshell is the PARENT's pid: if that returns at once, the next waiter reclaims the slot while
   the job runs. Put the gate in a script and start that (`nohup bash gate.sh &`).
+- **Never pipe `heavy_take`** (`heavy_take "…" | tail -1`): a pipe runs it in a subshell, so `heavy_drop` does not
+  know the slot and frees nothing until the script ends. To hide its output, use `> /dev/null`.
 - **Never backdate a ticket** (overriding `_heavy_now_ns`): an `exclusive` waiter claims slots only while
   oldest, so a backdated ticket deadlocks the queue. A restarted job queues at the tail.
 - **`priority` is the one sanctioned queue jump, for release blockers only**:
@@ -839,9 +1026,11 @@ file reaching `evaluator/index.yo` pays a compiler-sized compile.
 
 ```bash
 yo test ./tests/internal/parser.test.yo --parallel 1
+yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --together --parallel 1
 ```
 
-- **One file at a time, never the whole directory locally** (see "Choosing a Tier 1 gate"): one file
+- **Several files in one binary with `--together`, never the whole directory locally** (see "The development
+  loop of the compiler" and "Choosing a Tier 1 gate"): one compile
   peaks at ~6.5 GB, and two concurrent children swap into the runner's 600 s deadline, manufacturing
   failures. The runner ignores `--parallel` (it runs sequentially). CI runs the directory in the sharded
   `compiler-internal-tests-selfhosted` job; the fast suite and the wasm/emcc jobs exclude it.
@@ -928,7 +1117,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
   instructions per iteration (perf, else callgrind) for a two-await await chain, `select`, `timeout`,
   spawn + join and a channel round trip (`scripts/bench/async-chain.yo`, `BENCH_MODE`/`BENCH_COUNT`). A
   count, so it is stable on a shared box; the plan's baseline table is `plans/reference/ALLOCATION_FREE_ASYNC.md` §5.
-- Nothing in the Linux pipeline links liburing (the ring layer is vendored).
+- Nothing in the Linux pipeline links liburing (the ring layer is Yo's own).
 
 ## macOS async-runtime testing and prototyping
 

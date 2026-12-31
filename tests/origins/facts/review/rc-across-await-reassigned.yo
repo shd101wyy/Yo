@@ -1,0 +1,22 @@
+// expect: E0911
+// The other task reassigns the handle the loan goes through.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+attack :: (fn(c : &mut Rc(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ c : &mut c.* }(_io : Io) => {
+    c.* = Rc.new(P(s : String.from("a new cell, and the old one is freed, long enough")));
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  mut(a) := Rc.new(long("first"));
+  r := &a.*.s;
+  io.await(attack(&mut a, io));
+  println(r);
+});
+export(main);

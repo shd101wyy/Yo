@@ -1,0 +1,135 @@
+//! A member of a trait impl calls a sibling that the impl leaves to its `?=`
+//! default. An impl generic over an origin or a `usize` alone has no open type,
+//! so its members are evaluated where it is written, before the defaults are
+//! added
+//! (issues/fixed/2026-12-25-an-impl-generic-over-an-origin-alone-does-not-find-a-defaulted-sibling.md).
+{ assert } :: import("std/assert");
+Tr :: trait(
+  size : (fn(self : &Self) -> i32),
+  (ok : (fn(self : &Self) -> bool)) ?= (self -> (self.size() > i32(0))),
+  (least : (fn() -> i32)) ?= (() -> i32(100)),
+  get : (fn(self : &Self, requires(self.ok(), "ok")) -> i32),
+  twice : (fn(self : &Self) -> i32)
+);
+/// An origin alone. The clause of `get` and the body of `twice` call `ok`.
+Single :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));
+impl(
+  generic(p : Origin),
+  Single(p),
+  Tr(
+    get : (fn(self : &Self) -> i32)(self.v.*),
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.get() + self.get() + Self.least()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(self.v.*)
+  )
+);
+test("an origin alone", {
+  x := i32(5);
+  y := i32(-5);
+  a := Single(x)(v : &x);
+  b := Single(y)(v : &y);
+  assert(a.get() == i32(5), "the clause");
+  assert(a.twice() == i32(110), "the body");
+  assert(b.twice() == i32(0), "the default reads the written member");
+});
+/// Two origins, and an origin beside a type.
+Two :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(v : &(i32, p), w : &(i32, q)));
+impl(
+  generic(p : Origin, q : Origin),
+  Two(p, q),
+  Tr(
+    get : (fn(self : &Self) -> i32)(self.w.*),
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.get() + self.get()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(self.v.*)
+  )
+);
+Beside :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(v : &(T, p), n : i32));
+impl(
+  generic(T : Type, p : Origin),
+  Beside(T, p),
+  Tr(
+    get : (fn(self : &Self) -> i32)(self.n),
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.get() + self.get()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(self.n)
+  )
+);
+test("two origins, and an origin beside a type", {
+  x := i32(5);
+  y := i32(6);
+  a := Two(x, y)(v : &x, w : &y);
+  assert(a.twice() == i32(12), "two origins");
+  b := Beside(i32, x)(v : &x, n : i32(3));
+  assert(b.twice() == i32(6), "beside a type");
+});
+/// A `usize` alone.
+Bytes :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : Array(u8, N)));
+impl(
+  generic(N : usize),
+  Bytes(N),
+  Tr(
+    get : (fn(self : &Self) -> i32)(i32(N)),
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.get() + self.get()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(i32(N))
+  )
+);
+test("a `usize` alone", {
+  a := Bytes(usize(4))(a : Array(u8, usize(4)).fill(u8(1)));
+  assert(a.twice() == i32(8), "the clause and the body");
+});
+/// `Index` and `IndexMut`, whose clause calls `has_index`.
+Pair :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(l : &(i32, p), r : &(i32, p), n : i32, m : i32));
+impl(
+  generic(p : Origin),
+  Pair(p),
+  Index(bool)(Output : i32, index : (fn(self : &Self, idx : bool) -> &Self.Output)(cond(idx => &self.n, true => &self.m)))
+);
+impl(
+  generic(p : Origin),
+  Pair(p),
+  IndexMut(bool)(
+    Output : i32,
+    index_mut : (fn(self : &mut Self, idx : bool) -> &mut Self.Output)(cond(idx => &mut self.n, true => &mut self.m))
+  )
+);
+/// A second instance, which states its bound.
+impl(
+  generic(p : Origin),
+  Pair(p),
+  Index(usize)(
+    Output : i32,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < usize(2)),
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)(cond((idx == usize(0)) => &self.n, true => &self.m))
+  )
+);
+read :: (fn(generic(C : Type), c : &C, idx : bool, where(C <: Index(bool)(Output := i32)), requires(c.has_index(&idx))) -> i32)(c(idx));
+get_twice :: (fn(generic(C : Type), c : &C, where(C <: Tr)) -> i32)(c.get() + c.twice());
+test("`Index` and `IndexMut` over an origin", {
+  x := i32(5);
+  (mut(k) : Pair(x)) = Pair(x)(l : &x, r : &x, n : i32(1), m : i32(2));
+  k(true) = i32(10);
+  assert((k(true) == i32(10)) && (k(false) == i32(2)), "the default bound");
+  assert((k(usize(1)) == i32(2)) && !k.has_index(&usize(2)), "the bound of the other instance");
+  assert(read(&k, false) == i32(2), "through a bound of `Index`");
+});
+test("through a bound of the program's own trait", {
+  x := i32(5);
+  a := Single(x)(v : &x);
+  assert(get_twice(&a) == i32(115), "an origin");
+  b := Bytes(usize(4))(a : Array(u8, usize(4)).fill(u8(1)));
+  assert(get_twice(&b) == i32(12), "a usize");
+});
+/// A default that the impl writes, after the member that calls it.
+Late :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));
+impl(
+  generic(p : Origin),
+  Late(p),
+  Tr(
+    get : (fn(self : &Self) -> i32)(i32(1)),
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => i32(2), true => i32(3))),
+    size : (fn(self : &Self) -> i32)(i32(1)),
+    ok : (fn(self : &Self) -> bool)(false)
+  )
+);
+test("the impl's own member and not the default", {
+  x := i32(5);
+  assert(Late(x)(v : &x).twice() == i32(3), "`ok` as the impl writes it");
+});

@@ -15,6 +15,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
+{ FuncId } :: import("../../src/func-id.yo");
 {
   mm_load_file,
   mm_preload_prelude,
@@ -109,7 +110,7 @@ _count_labeled_asserts_in_body :: (fn(body : &AstExpr, label : &String, emitted_
   match(
     body,
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(emitted_only, _count_labeled_asserts(&emitted_block_statements(args.clone()), label.clone()), _count_labeled_asserts(&args.*, label.clone())),
-    Rc(.Atom(_, _)) => usize(0)
+    Rc(.Atom(..)) => usize(0)
   )
 );
 _count_labeled_asserts :: (fn(args : &ArrayList(AstExpr), label : &String) -> usize)({
@@ -136,7 +137,7 @@ _arg1_atom_value :: (fn(a : &ArrayList(AstExpr)) -> String)(
     .Some(m_arg) => match(
       m_arg,
       Rc(.Atom(_, mt)) => mt.*.value.*.clone(),
-      Rc(.FnCall(_, _, _, _, _)) => String.new()
+      Rc(.FnCall(..)) => String.new()
     ),
     .None => String.new()
   )
@@ -242,7 +243,7 @@ test("verify+ end-to-end: under keep a proof strips nothing (real solver)", {
 _count_live_ensures_asserts :: (fn(e : &AstExpr) -> usize)(
   match(
     e,
-    Rc(.Atom(_, _)) => usize(0),
+    Rc(.Atom(..)) => usize(0),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(_is_contract_assert_call(e, String.from("ensures failed:")), {
         return(if(is_stripped_statement(ast_expr_id(e)), usize(0), usize(1)));
@@ -268,7 +269,7 @@ _obligation_on :: (fn(name : String, proved : bool, elidable : bool) -> VerifyFn
     cached : false,
     goal : String.new(),
     elidable : elidable,
-    uses : ArrayList(String).new()
+    uses : ArrayList(FuncId).new()
   )
 );
 
@@ -365,7 +366,7 @@ test("a verify target splices the requires guard and the ensures assert (no solv
 _count_live_asserts :: (fn(e : &AstExpr, label : &String) -> usize)(
   match(
     e,
-    Rc(.Atom(_, _)) => usize(0),
+    Rc(.Atom(..)) => usize(0),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(_is_contract_assert_call(e, `${label.*}:`), {
         return(if(is_stripped_statement(ast_expr_id(e)), usize(0), usize(1)));

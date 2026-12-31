@@ -160,7 +160,7 @@ r := match(
 `mut` 管控对绑定及其下每个位置的四种写入：
 
 - 重新赋值（`x = v`）；
-- 写入字段或元素（`p.x = v`、`a(i) = v`）；
+- 写入字段或元素（`p.x = v`、`a(i) = v`），`ArrayList` 以及任何实现了 `IndexMut` 的类型的元素与 `Array` 的元素一样；
 - 以 `&mut` 借出（`f(&mut x)`、`y := &mut x.f`、`match(&mut x, …)`、`&mut x` 捕获）；
 - 调用 `&mut self` 方法（在 `String` 上调用 `s.push_str("!")`）。
 
@@ -266,6 +266,18 @@ f := u8(300); // error[E1102]
 g := u8(i32(300)); // 正确：两个带类型整数之间的转换按定义截断（g == 44）
 ```
 
+数组常量以同样的方式取得槽位的类型，并且每个元素都必须放得下元素类型：
+
+```yo
+sizes :: [200, 300];
+(h : Array(u16, 2)) = sizes; // 正确
+(i : Array(u8, 2)) = sizes; // error[E1102]: the compile-time value 300 does not fit in u8
+```
+
+编译期的 `f32` 就是同一表达式在运行时得到的 `f32`：整数或浮点字面量直接从它的数字一次舍入到 `f32`，
+每个运算的结果也是如此（`f32(16777217) == f32(16777216.0)`）。`comptime_float` 常量以 `f64` 保存，
+所以进入 `f32` 槽位时舍入的是那个 `f64`。
+
 没有槽位时，`comptime_int` 在成为运行时值时默认取 `i32`（`comptime_float` 取 `f64`），并且和写出的类型一样必须放得下：
 `x := 5000000000` 是 `error[E1102]`，应写成 `(x : i64) = 5000000000`。在 `cond` 或 `match` 中，
 comptime 分支无论顺序如何都会在其具体兄弟分支的类型处汇合：`cond(c => 1, true => i64(2))` 的类型是 `i64`。
@@ -304,7 +316,7 @@ ones := ~u8(0); // 正确：255
 
 | 层级 | 机制 | 示例 |
 | --- | --- | --- |
-| 契约 | 在运行时断言的契约（本版本中没有命令证明它） | 被调用方入口处的 `requires(i < self.len())` |
+| 契约 | 在运行时断言的契约 | 被调用方入口处的 `requires(i < self.len())` |
 | 类型 | 失败体现在返回类型中，调用方必须处理 | `list.get(i) -> Option(&T)`、`checked_add`、`Result` |
 | 陷阱 | 带 `file:line:col` 的确定性中止 | 下表各行 |
 
@@ -316,9 +328,11 @@ ones := ~u8(0); // 正确：255
 | `Array(T, N)` / `s.as_bytes()(i)` 下标越界 | 中止：`index out of bounds: i not in [0, n) (at …)` |
 | 浮点 → 整数转换 | 饱和到目标类型的 MIN/MAX；`NaN` 变为 `0` |
 | 整数 → 更窄整数转换 | 截断 |
-| 浮点 `/` 与 `%` | IEEE 结果（`inf`、`nan`）；从不中止 |
+| 浮点 `+`、`-`、`*`、`/` 与 `%` | IEEE 结果（`inf`、`nan`），在每个目标平台上每次运算只舍入一次：`(a * b) + c` 从不融合为一次舍入，只舍入一次的形式是 `a.mul_add(b, c)`（`std/math`）。从不中止 |
 
-该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：对常量的同样表达式是编译错误，而到达 panic 的编译期函数也是编译错误，并携带其消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 禁令）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
+该行为在所有 `--optimize` 级别下完全一致。它也与编译期保持一致：对常量的同样表达式是编译错误，而到达 panic 的编译期函数也是编译错误，并携带其消息。按设计需要回绕的算术请调用 `wrapping_add`、`wrapping_sub` 或 `wrapping_mul`。完整规则（包括 `unwrap` 的前置条件）见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)。
+
+C 互操作类型（`char`、`short`、`int`、`long`、`uint` 等）在上表中同样算作整数，宽度与符号性以目标平台的 C 编译器为准：它们的 `+`、`-`、`*`、`/`、`%` 和取负按上述规则中止，浮点数转换到这些类型时饱和，超出范围的编译期数值是编译错误（E1102）。它们没有回绕方法：需要回绕时先转换为同宽度的定宽类型（`u32(a).wrapping_add(u32(b))`）。
 
 `<<` 与 `>>` 的移位位数可以是左操作数自身的类型，也可以是 `u32`（与 Rust 相同）：`i8(1) << i8(3)` 与 `i8(1) << u32(3)` 都得到 `8`。`where(T <: Integer)` 的函数体用 `u32` 作位数，这是所有整数类型都接受的位数类型。
 
@@ -395,9 +409,13 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+循环体中的 `continue` 接着执行步进，然后是条件；`break` 离开循环。写在条件或步进里的
+`break`、`continue` 属于外层循环；没有外层循环时是错误。
+
 循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
-`while(condition, [step,] [invariant(...),] [decreases(m),] body)`；`for` 循环写作
-`for(source, [invariant(...),] x => body)`。每个子句至多写一次，并按这个顺序书写
+`while(condition, [step,] [invariant(p),]... [decreases(m),] body)`；`for` 循环写作
+`for(source, [invariant(p),]... x => body)`。子句按这个顺序书写：每个条件一个 `invariant`，
+`decreases` 至多写一次
 （[形式化验证](./FORMAL_VERIFICATION.md#循环不变式)）。
 
 ### 迭代器与 for 循环
@@ -454,7 +472,7 @@ for(iter_expr, variable => {
 });
 ```
 
-`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：它只用于 `pragma(Pragma.AllowUnsafe)` 代码，且集合必须比遍历活得更久。循环体拥有每个元素，而元素的绑定不可变，所以要修改它先写 `mut(y) := x;`。元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
+`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：对它们的读取要写在 `unsafe(...)` 里，且集合必须比遍历活得更久。循环体拥有每个元素，而元素的绑定不可变，所以要修改它先写 `mut(y) := x;`。元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
 
 ```yo
 // 值形式 — 每个 `x` 按值产出。
@@ -487,7 +505,7 @@ while(i < usize(3), {
 
 组合器闭包像 Rust 那样接收元素。按值接收：`map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map` 与 `reduce`，以及 `Option`/`Result` 上的 `map`、`map_err`、`is_some_and`、`is_none_or`、`is_ok_and` 与 `is_err_and`。借出（`x : &A`）：`filter`、`min_by_key`、`max_by_key`、`partition` 与 `Option.inspect`；`min_by((a, b) => …)` 与 `max_by` 借出两个元素（返回 `Ordering`，按 `compare(best, next)` 调用：`min_by` 在相等时保留第一个，`max_by` 保留最后一个）。`Option`/`Result` 的组合器消耗其接收者；`opt.as_ref().map(v => …)` 借用它，`opt.as_ref().cloned()`（`Copy` 载荷用 `copied()`）把 `Option(&T)` 变回拥有的 `Option(T)`，与 Rust 的 `Option<&T>::cloned` 相同。`zip` 与 `enumerate` 产出 `Tuple`（`p.0`、`p.1`），`unzip(ArrayList(A), ArrayList(B))` 把成对元素拆回两个集合。`step_by`、`flatten`（作用于 `IntoIterator` 元素，即集合而非迭代器）、`product`（`One`）以及 `a.max(b)` / `a.min(b)`（所有 `Ord`）与 Rust 相同；`Ordering` 有 `is_lt`、`is_le`、`is_gt`、`is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
 
-借用形式 `for(&mut coll, x => body)` 把每个元素原地交给循环体：写 `x.* = …` 即写入该元素。借用符号写在来源上，元素的模式随之而定。对映射，`for(&mut m, (k, v) => body)` 借出每个值（键为只读）。循环是基于 `(&mut coll).into_iter()` 的值形式：`impl(&mut C, IntoIterator)` 返回的游标在整个循环期间持有对集合的借出，因此循环体只能通过 `x` 触及集合：在循环体中提到集合本身是 E0911。只读遍历 `for(&coll, x => body)`（映射为 `for(&m, (k, v) => body)`）同样作用于 `(&coll).into_iter()`，并把每个元素绑定为只读的 `&` 引用：不复制任何东西，经由 `x` 写入是 E0908，循环体可以读取集合但不能写入它（E0911）。每个 std 集合都支持只读遍历；`HashSet`、`BTreeSet` 与 `PriorityQueue` 没有原地遍历，`String` 两者都没有（请遍历 `s.chars()`）。若要在遍历列表时读取或扩充它，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。经由 `Rc` 触及的来源写成 `for(&xs.*, …)`（见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)）。
+借用形式 `for(&mut coll, x => body)` 把每个元素原地交给循环体：写 `x.* = …` 即写入该元素。借用符号写在来源上，元素的模式随之而定。对映射，`for(&mut m, (k, v) => body)` 借出每个值（键为只读）。循环是基于 `(&mut coll).into_iter()` 的值形式：`impl(&mut C, IntoIterator)` 返回的游标在整个循环期间持有对集合的借出，因此循环体只能通过 `x` 触及集合：在循环体中提到集合本身是 E0911。只读遍历 `for(&coll, x => body)`（映射为 `for(&m, (k, v) => body)`）同样作用于 `(&coll).into_iter()`，并把每个元素绑定为只读的 `&` 引用：不复制任何东西，经由 `x` 写入是 E0908，循环体可以读取集合但不能写入它（E0911）。每个 std 集合都支持只读遍历，`Array(T, N)` 也支持，并且还支持原地遍历；`HashSet`、`BTreeSet` 与 `PriorityQueue` 没有原地遍历，`String` 两者都没有（请遍历 `s.chars()`）。若要在遍历列表时读取或扩充它，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。经由 `Rc` 触及的来源写成 `for(&xs.*, …)`（见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)）。
 
 ```yo
 mut(xs) := ArrayList(i32).new();

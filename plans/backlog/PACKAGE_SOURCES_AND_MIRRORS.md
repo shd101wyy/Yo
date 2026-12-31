@@ -132,7 +132,7 @@ before the fix.
    tree is present, so after editing a file inside `store/sha256/<hash>/`,
    `yo build run --locked` compiled and ran the edited code (reproduced). This
    is the remedy already recommended in
-   `issues/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`
+   `issues/fixed/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`
    and not yet landed. Fix: `chmod -R a-w` when a tree lands (Go's module cache
    does the same, cited), `yo cache gc`/`clean` restore write permission before
    deleting, and a landed tree is verified when a build uses it.
@@ -250,6 +250,10 @@ names, search, yanking, and resolution without cloning every candidate to read
 its manifest. Trigger: discovery or name collisions becoming a real complaint,
 or about fifty packages. `yo publish` arrives with it. A hosted registry with
 accounts and uploads only after that, if ever; there is none before.
+
+*Order (from the archived `POST_VBD_PLAN` §5, recorded here 2026-12-25):* after
+NO_LIBC_BY_DEFAULT P9. That flip changes what every published binary links, so
+an index opened before it holds packages whose build expectations then change.
 
 ## 4. The surface this implies (sketch, stage 1 and 2)
 

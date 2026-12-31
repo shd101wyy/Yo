@@ -1,0 +1,152 @@
+//! A constant field of a struct (`tag :: "counter"`): the type gives its value,
+//! a value of the struct does not hold it, and a run-time read of it is the
+//! constant, off a value and off the type.
+{ assert } :: import("std/assert");
+{ println, Debug } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Tagged :: struct(a : i32, tag :: "counter", n :: i32(3), bare :: 7, b : i32);
+Of :: (fn(comptime(T) : Type, comptime(k) : i32) -> comptime(Type))(struct(value : T, twice :: (k * i32(2))));
+_tagged :: (fn(a : i32) -> Tagged)(Tagged(a : a, b : i32(2)));
+_plus_one :: (fn(x : i32) -> i32)(x + i32(1));
+_lent_plus_one :: (fn(x : &i32) -> i32)(x.* + i32(1));
+(mut(g_made) : i32) = i32(0);
+_counted :: (fn() -> Tagged)({
+  g_made = (g_made + i32(1));
+  _tagged(g_made)
+});
+test("a constant field is read off a value", {
+  s := _tagged(runtime(i32(1)));
+  n := s.n;
+  assert(n == i32(3), "bound");
+  assert((s.n + s.a) == i32(4), "in an operator, beside a run-time field");
+  assert(_plus_one(s.n) == i32(4), "as an argument");
+  assert(_lent_plus_one(&s.n) == i32(4), "lent");
+  assert(`${s.n} ${s.tag} ${s.b}` == "3 counter 2", "in a template");
+  (bare : i64) = s.bare;
+  assert(bare == i64(7), "an untyped number has the type it is bound at");
+  t := s.tag;
+  assert(t == "counter", "a string");
+});
+test("a constant field is read through a reference and a handle", {
+  s := _tagged(runtime(i32(1)));
+  r := &s;
+  assert(r.n == i32(3), "a reference");
+  h := Rc.new(_tagged(runtime(i32(5))));
+  assert((h.*.n + h.*.a) == i32(8), "a handle");
+  mut(list) := ArrayList(Tagged).new();
+  list.push(_tagged(runtime(i32(6))));
+  assert((list(0).n + list(0).a) == i32(9), "an element");
+});
+test("a constant field is read off its type at run time", {
+  _k := _tagged(runtime(i32(1)));
+  assert(_plus_one(Tagged.n) == i32(4), "as an argument");
+  assert(`${Tagged.tag} ${Tagged.n}` == "counter 3", "in a template");
+  n := Tagged.n;
+  assert(n == i32(3), "bound");
+});
+test("a constant field of a type constructor's instance", {
+  a := Of(u8, i32(2))(value : runtime(u8(1)));
+  b := Of(u8, i32(5))(value : runtime(u8(1)));
+  assert((a.twice + b.twice) == i32(14), "each instance has its own");
+  assert(Of(u64, i32(4)).twice == i32(8), "off the type");
+});
+test("a value that a read of a constant field makes is still made", {
+  g_made = i32(0);
+  n := _counted().n;
+  assert((n == i32(3)) && (g_made == i32(1)), "the call runs once");
+});
+test("a constant field stays a compile-time value", {
+  comptime_assert(Tagged.n == i32(3));
+  k :: Tagged(a : i32(1), b : i32(2));
+  comptime_assert(k.n == i32(3));
+});
+_Parts :: struct(tag :: i64(7), x : i32, (n : i32) ?= i32(4), name :: "parts", y : i32);
+_Whole :: struct(a : _Parts, kind :: i32(9), text : String);
+_One :: struct(unit_name :: "m", value : i32);
+_order :: (fn(k : i32) -> i32)({
+  g_made = ((g_made * i32(10)) + k);
+  k
+});
+test("a constant field takes no argument of a construction", {
+  a := _Parts(x : runtime(i32(1)), y : i32(3));
+  assert((a.x == i32(1)) && (a.n == i32(4)) && (a.y == i32(3)), "a default beside a constant");
+  b := _Parts(runtime(i32(1)), i32(2), i32(3));
+  assert((b.x == i32(1)) && (b.n == i32(2)) && (b.y == i32(3)), "by position, past the constants");
+  c :: _Parts(i32(5), i32(6), i32(7));
+  comptime_assert((c.x + c.n + c.y) == i32(18), "while compiling");
+  assert(_One(runtime(i32(8))).value == i32(8), "one field beside a constant");
+  w := _Whole(b, `text`);
+  assert((w.a.y == i32(3)) && (w.text == `text`), "a field that owns its value");
+  g_made = i32(0);
+  d := _Parts(y : _order(i32(1)), x : _order(i32(2)));
+  assert((g_made == i32(12)) && (d.x == i32(2)) && ((d.y == i32(1)) && (d.n == i32(4))), "the arguments run as written");
+  h := Rc.new(_Parts(runtime(i32(1)), i32(2), i32(3)));
+  assert(h.*.n == i32(2), "in a cell");
+  comptime_expect_error(_Parts(i32(1), i32(2), i32(3), i32(4)), "Expected 3 arguments, got 4");
+  comptime_expect_error(_Parts(tag : i64(1), x : i32(1), y : i32(3)), "Cannot use label \"tag\"");
+});
+_parts :: (fn() -> _Parts)(_Parts(x : runtime(i32(1)), y : i32(3)));
+test("a value is taken apart without the constants of its type", {
+  { x, n, y } := _parts();
+  assert((x == i32(1)) && (n == i32(4)) && (y == i32(3)), "the fields it has");
+  { ... } := _One(runtime(i32(8)));
+  assert(value == i32(8), "a spread is of those too");
+  r := match(_parts(), { x : i32(1), y : b } => b, _ => i32(0));
+  assert(r == i32(3), "a pattern");
+  // While compiling a constant is a value like the others.
+  { tag, name } :: _Parts(i32(1), i32(2), i32(3));
+  comptime_assert(tag == i64(7));
+  comptime_assert(name == "parts");
+  comptime_expect_error({
+    { tag } := _parts();
+  }, "\"tag\" is a constant of _Parts");
+  comptime_expect_error({
+    { tag : t2 } := _parts();
+  }, "read it where it is used: `_Parts.tag`");
+  comptime_expect_error({
+    { mut(tag) } := _parts();
+  }, "\"tag\" is a constant of _Parts");
+  comptime_expect_error(
+    match(_parts(), { x : _, tag : k } => k),
+    "\"tag\" is a constant of _Parts"
+  );
+  comptime_expect_error(match(_parts(), _Parts(tag : i64(7)) => i32(1), _ => i32(0)), "\"tag\" is a constant of _Parts");
+});
+
+/// A constant between the others, so a field's place in the type and its place
+/// in a value differ.
+_Derived :: struct(tag :: i64(7), x : i32, name :: "derived", y : String);
+derive(_Derived, Clone, Eq(_Derived), Hash, Ord(_Derived), Default, Debug);
+_Small :: struct(tag :: i64(7), x : i32, y : u8);
+derive(_Small, Copy, Clone);
+_Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(size :: usize(2), a : T, b : T));
+derive(generic(T : Type), where(T <: Clone), _Pair(T), Clone);
+derive(generic(T : Type), where(T <: Default), _Pair(T), Default);
+test("a derived impl is over the fields a value has", {
+  a := _Derived(x : runtime(i32(1)), y : `one`);
+  b := a.clone();
+  assert((a == b) && (b.y == `one`), "Clone and Eq");
+  assert(b.cmp(&_Derived(i32(1), `two`)) == Ordering.Less, "Ord");
+  d := _Derived.default();
+  assert((d.x == i32(0)) && d.y.is_empty(), "Default");
+  assert(`${a:?}` == "_Derived(1, one)", "Debug");
+  s := _Small(runtime(i32(3)), u8(4));
+  t := s;
+  assert((s.x == t.x) && (t.y == u8(4)), "Copy");
+  p := _Pair(String)(a : `l`, b : `r`).clone();
+  assert((p.a == `l`) && (p.b == `r`), "a type constructor's");
+  q := _Pair(i32).default();
+  assert((q.a == i32(0)) && (q.b == i32(0)), "its default");
+});
+_count_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F) -> i32)(acc + i32(1));
+_clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, f : &F, where(F <: Clone)) -> F)(f.clone());
+_default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
+test("a shape form walks the fields a value has", {
+  a := _Derived(x : runtime(i32(1)), y : `one`);
+  assert(Type.fold_fields(&a, i32(0), _count_field) == i32(2), "fold_fields");
+  b := Type.map_fields(&a, (), _clone_field);
+  assert(a == b, "map_fields");
+  c := Type.build(_Derived, (), _default_field);
+  assert((c.x == i32(0)) && c.y.is_empty(), "build");
+});

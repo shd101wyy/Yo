@@ -53,3 +53,22 @@ aliases as their underlying integer (they are plain C typedefs — the
 comparison is directly emittable). Minimal repro: bind any
 `ssize_t`-returning libc call and compare `<=` against `isize(0)` in a
 compiled (not just checked) program.
+
+## Re-check, 2026-12-27
+
+Still real in the code of v0.2.95. `std/libc/unistd` now declares `write` as returning `isize`, which hides
+it there; with a binding that returns the opaque `ssize_t`, `yo check` passes and `yo compile` reports E1301.
+
+```yo
+{ println } :: import("std/fmt");
+c_include("<sys/types.h>", ssize_t : Type);
+c_include("<unistd.h>", write : (fn(fd : int, buf : *void, count : u32) -> ssize_t));
+main :: (fn() -> unit)({
+  s := "x\n";
+  n := unsafe(write(int(1), (*void)(s.ptr()), u32(2)));
+  if(n <= isize(0), {
+    println("fail");
+  });
+});
+export(main);
+```

@@ -1,0 +1,19 @@
+// expect: E0912
+// Two results of one `FnMut` made from one `&mut` capture: the closure may not hand it out, and the second call needs the closure while the first result lives (E0911).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(s) := String.from("a string long enough for the heap, quite long");
+  (mut(c) : Impl(FnMut() -> Option(&mut String))) = ({ r : &mut s }() => Option(&mut String).Some(&mut r.*));
+  p := c();
+  q := c();
+  match(
+    p,
+    .Some(r) => {
+      r.* = String.from("x");
+    },
+    .None => ()
+  );
+  match(q, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

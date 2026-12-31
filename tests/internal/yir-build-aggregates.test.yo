@@ -1,0 +1,127 @@
+//! The lowering of aggregates (`src/evaluator/yir-build/aggregates.yo`,
+//! plans/backlog/LOAN_FACTS_PASS.md §4.1): constructors, tuples, arrays,
+//! capture records, `dyn`, `upcast` and `downcast`.
+//!
+//! Each program of `tests/yir/dump/aggregates/` is evaluated in this process
+//! with the builder on, and the dump of its lowered bodies, in the order the
+//! file defines them, is compared with the golden beside it
+//! (`<name>.yo`, `<name>.yir`). The validator must accept every body. A body
+//! that is no longer lowered is missing from the dump, so the test fails.
+//!
+//! To write the goldens again: `YO_YIR_RECORD=1 yo test <this file>`, then
+//! read the difference.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ report_v8 } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
+_DIR :: "tests/yir/dump/aggregates";
+/// What one program left: the dumps of its bodies in the order they were
+/// lowered, how many there are, and what is wrong with them: a fault of the
+/// builder or the validator, or a finding of rule V8.
+_Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+/// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
+/// with it off: its bodies are not the program's.
+_lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
+    return(.Err(String.from("the prelude does not evaluate")));
+  });
+  path := `${_DIR}/${name}.yo`;
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
+  exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  mut(wrong) := yir_take_faults();
+  match(
+    outcome,
+    .Ok(o) => if(!o.ok, {
+      return(.Err(`${path} does not evaluate`));
+    }),
+    .Err(e) => return(.Err(`${path}: ${e.*}`))
+  );
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    // An instance of a function that takes a closure is the calls family's,
+    // and its key names ids that a change elsewhere moves.
+    if(bodies(i).key.instance.is_empty() && token_position(&bodies(i).key.at).find(&path).is_some(), {
+      found := report_v8(&bodies(i));
+      (mut(k) : usize) = usize(0);
+      while(k < found.len(), k = (k + usize(1)), {
+        wrong.push(`${bodies(i).name}: V8 ${found(k).class}: ${found(k).message}`);
+      });
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      dumps.push_str("\n");
+      n = (n + usize(1));
+    });
+  });
+  .Ok(_Run(dumps : dumps, bodies : n, wrong : wrong))
+});
+/// The golden `<name>.yir`, written from `text` first when `YO_YIR_RECORD`
+/// is set; empty when there is none.
+_golden :: (fn(name : &str, text : &String, io : Io) -> String)({
+  path := `${_DIR}/${name}.yir`;
+  if(env.var("YO_YIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(Path.new(path.as_str()), text.as_str(), io)).expect("the golden is not writable");
+  });
+  io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
+});
+/// Whether the dumps of `<name>.yo` are its golden, which holds each body the
+/// program has, and nothing is wrong with one. What differs is printed.
+_same :: (fn(name : &(str, static), io : Io) -> bool)({
+  run := match(
+    _lower(name, io),
+    .Ok(r) => r,
+    .Err(why) => {
+      println(&why);
+      return(false);
+    }
+  );
+  same := ((run.bodies > usize(0)) && (run.dumps == _golden(name, &run.dumps, io)) && run.wrong.is_empty());
+  if(!same, {
+    println(`---- ${name}: ${run.bodies} bodies ----`);
+    (mut(i) : usize) = usize(0);
+    while(i < run.wrong.len(), i = (i + usize(1)), {
+      println(&run.wrong(i));
+    });
+    println(&run.dumps);
+    println(yir_report());
+  });
+  same
+});
+test("yir aggregates: constructors, records, tuples, arrays and unions", {
+  assert(_same("constructors", io), "the dump is not the golden");
+});
+test("yir aggregates: a field left to a default another module declares", {
+  assert(_same("defaults", io), "the dump is not the golden");
+});
+test("yir aggregates: a field of a reference type is lent, copied, reborrowed or moved", {
+  assert(_same("references", io), "the dump is not the golden");
+});
+test("yir aggregates: a closure literal is its capture record and a body of its own", {
+  assert(_same("closures", io), "the dump is not the golden");
+});
+test("yir aggregates: captures around a call or a binding: cloned, borrowed, lent, and a capture of a capture", {
+  assert(_same("captures", io), "the dump is not the golden");
+});
+test("yir aggregates: io.async is the capture record of its closure", {
+  assert(_same("async", io), "the dump is not the golden");
+});
+test("yir aggregates: dyn, upcast and downcast", {
+  assert(_same("dyn", io), "the dump is not the golden");
+});

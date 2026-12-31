@@ -1,0 +1,28 @@
+// expect: E0923
+// The value behind the `&Dyn` keeps the item in a cell
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+ss :: (fn(a : &str) -> String)(String.from(a));
+{ Cell } :: import("std/sync/cell");
+Sink2 :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &Self, v : T) -> unit)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Cell(Option(T))));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  K(T),
+  Sink2(T)(
+    put : (fn(self : &Self, v : T) -> unit)({
+      self.c.set(.Some(v));
+    })
+  )
+);
+feed :: (fn(d : &Dyn(Sink2(&String)), v : &String) -> unit)(d.put(v));
+main :: (fn() -> unit)({
+  k := K(&String)(c : Cell(Option(&String)).new(.None));
+  {
+    b := ss("hello heap string");
+    feed(dyn(&k), &b);
+  };
+  match(k.c.get(), .Some(s) => println(s), .None => ());
+});
+export(main);

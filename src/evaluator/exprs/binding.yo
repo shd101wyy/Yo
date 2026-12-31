@@ -7,7 +7,6 @@
 //!
 //! Returns a `BindingResult` struct with the evaluated expr, the lhs sub-expr,
 //! and the variable name string.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -27,10 +26,11 @@ import("std/fmt");
 { TokenKind, is_reserved_operator_name } :: import("../../token.yo");
 { reject_reserved_definition } :: import("../memory-safety.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, path_collection_of_name, register_module_level_global } :: import("../../expr-info.yo");
-{ Environment, add_variable_to_env, get_variables_from_env, env_adopt, variable_value_type } :: import("../../env.yo");
+{ Environment, add_variable_to_env, get_variables_from_env, env_adopt, variable_value_type, variable_set_has_written_origins } :: import("../../env.yo");
 { EvalContext, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_type_value, create_unknown_val } :: import("../../value.yo");
 { t_unit } :: import("../../types/creators.yo");
+{ type_has_origin_position } :: import("../../types/definitions.yo");
 {
   is_function_type,
   is_function_type_generic,
@@ -42,6 +42,8 @@ import("std/fmt");
   type_requires_comptime_modifier,
   type_prohibits_comptime_modifier,
   type_needs_drop,
+  type_is_sized,
+  unsized_annotation_error,
   get_all_some_types
 } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_repair, format_error_messages, TokenAndError, format_eval_failure, with_code } :: import("../../error.yo");
@@ -110,18 +112,18 @@ evaluate_binding :: (
   (lhs_arg : AstExpr) = match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   rhs := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   // The annotation may not name the binding it declares as an origin (E0924;
   // decision 43, O1). The name is under any `comptime(...)` / `given(...)`.
   (decl_name : AstExpr) = lhs_arg.clone();
-  while(match(&decl_name, Rc(.FnCall(_, _, Rc(dargs), _, _)) => (dargs.len() == usize(1)), Rc(.Atom(_, _)) => false), {
-    decl_name = match(Rc.clone(decl_name), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  while(match(&decl_name, Rc(.FnCall(_, _, Rc(dargs), _, _)) => (dargs.len() == usize(1)), Rc(.Atom(..)) => false), {
+    decl_name = match(Rc.clone(decl_name), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), Rc(.Atom(..)) => make_err_expr());
   });
   if(ast_expr_is_atom(&decl_name), {
     decl_text := ast_expr_text(&decl_name);
@@ -210,7 +212,7 @@ evaluate_binding :: (
     n_comptime_args := match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.len(),
-      Rc(.Atom(_, _)) => usize(0)
+      Rc(.Atom(..)) => usize(0)
     );
     if(n_comptime_args != usize(1), {
       return(
@@ -229,7 +231,7 @@ evaluate_binding :: (
     lhs = match(
       lhs,
       Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
   });
   // Strip optional `given(...)` wrapper (implies implicit + comptime).
@@ -238,7 +240,7 @@ evaluate_binding :: (
     n_given_args := match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(gargs), _, _)) => gargs.len(),
-      Rc(.Atom(_, _)) => usize(0)
+      Rc(.Atom(..)) => usize(0)
     );
     if(n_given_args != usize(1), {
       return(
@@ -259,7 +261,7 @@ evaluate_binding :: (
     lhs = match(
       lhs,
       Rc(.FnCall(_, _, Rc(gargs), _, _)) => match(gargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
   });
   // `name : T` and `(name : T) = rhs` declare a RUNTIME variable, so neither
@@ -357,6 +359,11 @@ evaluate_binding :: (
     });
     return(.Err(dyn(Box.new(trait_as_value_type_error(ast_expr_token(&lhs), &bt_trait, &`the binding \`${bt_name}\``)))));
   });
+  // `(a : str) = s.as_str()`, `a : [i32];` (E0619): the binding would hold the
+  // reference it is given under a type that says nothing of the borrow.
+  if(!is_compile_time_only && !type_is_sized(&user_defined_type), {
+    return(.Err(dyn(Box.new(unsized_annotation_error(&user_defined_type, &ast_expr_to_string(&lhs), &ast_expr_token(&lhs))))));
+  });
   // A binding typed `fn(...) -> Impl(Future(...))` (rejection 4 of
   // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0632).
   if(!is_compile_time_only, {
@@ -446,8 +453,9 @@ evaluate_binding :: (
       )
     );
   });
-  // Module-level: runtime var at module scope (not inside a function body).
-  is_module_level := (!is_compile_time_only && !is_inside_fn_body);
+  // Module-level: runtime var at module scope (not inside a function body, and
+  // not in a block of a module-level initializer).
+  is_module_level := (!is_compile_time_only && !is_inside_fn_body && !env.in_block());
   // Initial value: comptime vars get an UnknownVal placeholder; runtime vars get None.
   initial_value_opt := cond(
     is_compile_time_only => Option(EvalValue).Some(create_unknown_val(&user_defined_type)),
@@ -505,6 +513,9 @@ evaluate_binding :: (
     _var_opt,
     .Some(new_binding_var) => {
       new_binding_var.*.set_initialized_at_token(.None);
+      if(type_has_origin_position(&user_defined_type), {
+        variable_set_has_written_origins(&new_binding_var);
+      });
       // Stamp module-level-ness — computed above but previously never
       // patched onto the variable for the `(name : T) = ...` binding form
       // (add_variable_to_env has no is_module_level parameter). Also record

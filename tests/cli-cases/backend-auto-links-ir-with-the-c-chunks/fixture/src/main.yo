@@ -1,0 +1,262 @@
+//! Functions the LLVM printer has and functions left to C, calling each other
+//! with values that cross in registers, on the stack and through a pointer.
+{ println, Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Thread } :: import("std/thread");
+{ errno, ERANGE } :: import("std/libc/errno");
+{ abs } :: import("std/libc/stdlib");
+{ snprintf } :: import("std/libc/stdio");
+{ atomic_bool, atomic_store_explicit, atomic_load_explicit, memory_order_release, memory_order_acquire } :: import("std/libc/stdatomic");
+{ arch, Arch } :: import("std/process");
+{ Mutex } :: import("std/sync/mutex");
+{ time, gmtime, strftime } :: import("std/libc/time");
+Pair :: struct(x : f64, y : f64);
+Partly :: struct(tag : char, n : i32);
+derive(Partly, Copy, Clone);
+{ Three, Large, kind, pair_swapped, partly_seen, partly_next, three_of, three_sum, large_of, large_sum, kind_of, kind_wide, kind_name } :: c_include(
+  "\"kinds.h\"",
+  Pair : Type,
+  Partly : Type,
+  Three : Type,
+  Large : Type,
+  kind : c_type("enum kind"),
+  pair_swapped : (fn(p : Pair) -> Pair),
+  partly_seen : (fn(p : Partly) -> i64),
+  partly_next : (fn(p : Partly) -> Partly),
+  three_of : (fn(n : i32) -> Three),
+  three_sum : (fn(t : Three) -> i32),
+  large_of : (fn(n : i64) -> Large),
+  large_sum : (fn(l : Large) -> i64),
+  kind_of : (fn(n : i32) -> kind),
+  kind_wide : (fn(k : kind) -> i64),
+  kind_name : (fn(k : kind) -> ?*char)
+);
+Point :: struct(x : f64, y : f64);
+derive(Point, Copy, Clone);
+Row :: struct(id : i64, name : String, at : Point);
+Noisy :: struct(n : i32);
+impl(Noisy, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.n}`))));
+/// Called with a `f64` pair and a `bool`.
+moved :: (fn(p : Point, back : bool) -> Point)(cond(back => Point(x : (p.x - f64(1.0)), y : p.y), true => Point(x : p.x, y : (p.y + f64(2.0)))));
+/// 48 bytes in and out.
+renamed :: (fn(r : Row, to : String) -> Row)(Row(id : (r.id + i64(1)), name : to, at : moved(r.at, true)));
+/// Owns two values and gives one back: the other is dropped here.
+later :: (fn(a : Noisy, b : Noisy) -> Noisy)({
+  _gone := a;
+  b
+});
+/// A slice, an index and its check.
+total :: (fn(xs : &[i64]) -> i64)({
+  (mut(sum) : i64) = i64(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    sum = (sum + xs(i));
+  });
+  sum
+});
+/// C calls it, and it calls a closure's caller back in C.
+half :: (fn(n : i32) -> i32)(n / i32(2));
+/// A C object that is a macro, and a constant of a header.
+errno_is_not :: (fn(more : i32) -> bool)(i32(errno) != (i32(ERANGE) + more));
+/// A function of a header, a variadic one, and one through its address.
+spelled :: (fn(n : i32) -> i32)({
+  mut(room) := Array(u8, usize(16)).fill(u8(0));
+  written := unsafe(snprintf((*char)(addr_of(room(usize(0)))), usize(16), "%d", int(n)));
+  // C refuses a format it cannot read under `-Werror=format-security`.
+  bare := unsafe(snprintf((*char)(addr_of(room(usize(0)))), usize(16), "a@b"));
+  i32(written) + i32(bare) + i32(unsafe(abs(int(n))))
+});
+/// Atomic operations of C11, whose memory order is an enumerator.
+flagged :: (fn(cell : *atomic_bool) -> bool)({
+  before := unsafe(atomic_load_explicit(cell, memory_order_acquire));
+  unsafe(atomic_store_explicit(cell, !before, memory_order_release));
+  before != unsafe(atomic_load_explicit(cell, memory_order_acquire))
+});
+/// A function as a value: chosen, passed and called.
+applied :: (fn(f : (fn(n : i32) -> i32), n : i32) -> i32)(f(f(n)));
+chosen :: (fn(first : bool) -> (fn(n : i32) -> i32))(if(first, half, spelled));
+/// The payload of a `Box`, whose word has a bit set when an allocator placed it.
+boxed :: (fn(b : &Box(i64)) -> i64)(b.*.* + i64(1));
+/// A closure's call: its record is passed by its address.
+captured :: (fn(n : i64, f : Impl(Fn(v : i64) -> i64)) -> i64)(f(n) + f(n + i64(1)));
+/// A function lent by a reference: C passes the function itself.
+lent :: (fn(f : &(fn(n : i32) -> i32), n : i32) -> i32)(f.*(n) + i32(1));
+lent_twice :: (fn(f : &(fn(n : i32) -> i32), n : i32) -> i32)(lent(f, lent(f, n)));
+/// A closure that is only lent: its record keeps the captured `String`, and its
+/// body reads it through a reference.
+said :: (fn(f : &Impl(Fn(n : usize) -> usize)) -> usize)(f.*(usize(1)) + f.*(usize(2)));
+borrows :: (fn(text : String) -> usize)({
+  n := said(&(i => (text.len() * i)));
+  n + text.len()
+});
+/// The clone of a trait object, by its vtable.
+Shown :: Box(Dyn(Display, Clone));
+twice :: (fn(v : &Shown) -> String)({
+  copy := v.clone();
+  `${copy} ${v.*}`
+});
+/// A closure on another thread: its record is copied to the heap.
+elsewhere :: (fn(n : i64) -> i64)({
+  t := Thread(i64).spawn({ n }(_io) => (n * i64(3)));
+  t.join()
+});
+/// A clause with a message of its own.
+small :: (fn(n : i32, requires(n < i32(10), "one digit")) -> i32)(n + i32(1));
+/// Structs that a header lays out, by value both ways: two floats, one with a
+/// field this program does not declare, one of 12 bytes, one in memory, and an
+/// enumerator.
+swapped :: (fn(x : f64) -> f64)({
+  p := unsafe(pair_swapped(Pair(x : x, y : f64(1.0))));
+  p.x - p.y
+});
+hidden :: (fn(n : i32) -> i64)({
+  p := unsafe(partly_next(partly_next(Partly(tag : char(u8(1)), n : n))));
+  unsafe(partly_seen(p)) + i64(p.n)
+});
+opaque :: (fn(n : i32) -> i64)({
+  three := unsafe(three_of(n));
+  large := unsafe(large_of(i64(n)));
+  i64(unsafe(three_sum(three))) + unsafe(large_sum(large))
+});
+/// The enumerator is signed: -3 stays -3 in 64 bits.
+wide :: (fn(n : i32) -> i64)({
+  k := unsafe(kind_of(n));
+  unsafe(kind_wide(k))
+});
+/// The header's result is a `const char*` that may be null.
+named :: (fn(n : i32) -> bool)(unsafe(kind_name(kind_of(n))).is_some());
+/// `struct tm`, copied out of C's own object: the length of its month.
+broken_down :: (fn() -> usize)({
+  now := unsafe(time(.None));
+  match(
+    unsafe(gmtime(addr_of(now))),
+    .Some(at) => {
+      parts := unsafe(at.*);
+      mut(room) := Array(u8, usize(16)).fill(u8(0));
+      unsafe(strftime((*char)(addr_of(room(usize(0)))), usize(16), (*char)("%m".ptr()), addr_of(parts)))
+    },
+    .None => usize(0)
+  )
+});
+/// A mutex of the run time inside a counted block, and atomic counts.
+counted :: (fn(n : i64) -> i64)({
+  shared := Arc.new(Mutex(i64).new(n));
+  other := shared.clone();
+  t := Thread(unit).spawn({ other }(_io) => other.*.with_lock(v => {
+    v.* = (v.* * i64(2));
+  }));
+  t.join();
+  shared.*.with_lock(v => v.*)
+});
+/// Inline assembly: outputs and inputs in registers, one in memory, one tied to
+/// its input, a constant in the text and a dollar sign.
+assembled :: (fn(a : i32, b : i32) -> i32)(
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl {a}, {sum}", "addl {b}, {sum}", "addl ${five}, {twice}", "addl {twice}, {twice}", out("sum", reg, i32), in("a", reg, a), in("b", mem, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("add {sum:w}, {a:w}, {b:w}", "add {twice:w}, {twice:w}, #{five}", "add {twice:w}, {twice:w}, {twice:w}", out("sum", reg, i32), in("a", reg, a), in("b", reg, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    true => (a + b + ((b + i32(5)) * i32(2)))
+  )
+);
+/// A `match` on the text a call answers: what it compares is held as `str`.
+picked :: (fn(text : &String) -> i32)(match(text.as_str(), "north" => i32(1), "south" => i32(2), _ => i32(0)));
+/// A trait object's method with a `unit` parameter, which C keeps as one byte.
+Adds :: trait(add : (fn(self : &Self, a : i32, u : unit) -> i32));
+impl(i32, Adds(add : ((self, a, _u) -> (self.* + a))));
+asked :: (fn(d : &Dyn(Adds)) -> i32)(d.add(i32(4), ()));
+/// The call of a closure trait through a `Dyn`: its slot takes a reference as a
+/// closure's function does, and not as a method's slot.
+Rank :: struct(n : i32);
+ranked :: (fn(f : &Dyn(Fn(r : &Rank) -> i32), r : &Rank) -> i32)(f(r));
+tenfold :: (fn(r : &Rank) -> i32)(r.n * i32(10));
+/// A constant with the addresses of functions that only the header knows, and a
+/// call through a value of a function whose parameters end in `...`.
+{ toupper, tolower } :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32), tolower : (fn(c : i32) -> i32));
+cased :: (fn(up : bool, c : i32) -> i32)({
+  both := [unsafe(toupper), unsafe(tolower)];
+  at := if(up, usize(0), usize(1));
+  (both(at))(c)
+});
+/// The value of a function whose result the header has narrower.
+W :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
+widened :: (fn(c : i32) -> i64)({
+  up := unsafe(W.toupper);
+  up(c)
+});
+digits :: (fn(n : i32) -> i32)({
+  mut(room) := Array(u8, usize(16)).fill(u8(0));
+  write := unsafe(snprintf);
+  i32(unsafe(write((*char)(addr_of(room(usize(0)))), usize(16), "%d,%d", int(n), int(n))))
+});
+main :: (fn() -> unit)({
+  p := moved(moved(Point(x : f64(3.0), y : f64(4.0)), false), true);
+  println(`moved ${p.x} ${p.y}`);
+  r := renamed(Row(id : i64(41), name : `old`, at : p), `new`);
+  println(`renamed ${r.id} ${r.name} ${r.at.x}`);
+  n := later(Noisy(n : i32(1)), Noisy(n : i32(2)));
+  println(`later ${n.n}`);
+  xs := ArrayList(i64).from([i64(5), i64(6), i64(7)]);
+  println(`total ${total(xs.as_slice())}`);
+  println(`half ${half(i32(-9))}`);
+  println(`errno ${errno_is_not(i32(1))}`);
+  println(`spelled ${spelled(i32(-120))}`);
+  cell := atomic_bool(false);
+  println(`flagged ${unsafe(flagged(addr_of(cell)))}`);
+  println(`applied ${applied(chosen(true), i32(100))} ${applied(chosen(false), i32(7))}`);
+  println(`lent ${lent_twice(half, i32(100))}`);
+  println(`boxed ${boxed(Box.new(i64(7)))} ${boxed(Box.new(i64(7), alloc : .Some(Allocator.global())))}`);
+  more := total(xs.as_slice());
+  println(`captured ${captured(i64(1), v => (v * more))}`);
+  println(`borrows ${borrows(`four`)}`);
+  (shown : Shown) = dyn(Box.new(`text`));
+  println(`cloned ${twice(&shown)}`);
+  println(`elsewhere ${elsewhere(i64(14))}`);
+  println(`small ${small(i32(9))}`);
+  println(`swapped ${swapped(f64(4.0))}`);
+  println(`hidden ${hidden(i32(30))}`);
+  println(`opaque ${opaque(i32(5))}`);
+  println(`wide ${wide(i32(-1))} ${wide(i32(1))}`);
+  println(`named ${named(i32(-1))} ${named(i32(1))}`);
+  println(`month ${broken_down()}`);
+  println(`counted ${counted(i64(21))}`);
+  three := i32(3);
+  println(`asked ${asked(dyn(&three))}`);
+  rank := Rank(n : i32(2));
+  by_name := tenfold;
+  println(`ranked ${ranked(dyn(&by_name), &rank)}`);
+  println(`picked ${picked(&`south`)} ${picked(&`up`)}`);
+  println(`assembled ${assembled(i32(1), i32(3))}`);
+  println(`cased ${cased(true, i32(97))} ${cased(false, i32(66))}`);
+  println(`digits ${digits(i32(-45))}`);
+  println(`widened ${widened(i32(-1))}`);
+  println(`raised ${raised(i32(97))}`);
+});
+/// Inline assembly that calls a function of a header, which may be a macro too.
+raised :: (fn(c : i32) -> i32)(
+  cond(
+    (arch == Arch.X86_64) => unsafe(
+      asm(
+        "movq %rsp, %rbx",
+        "leaq -128(%rsp), %rsp",
+        "andq $-16, %rsp",
+        "movl {c}, %edi",
+        "movl {c}, %ecx",
+        "call {f}",
+        "movq %rbx, %rsp",
+        sym("f", toupper),
+        lateout("up", "eax", i32),
+        in("c", reg, c),
+        clobber("rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc")
+      )
+    ),
+    (arch == Arch.Aarch64) => unsafe(asm("mov w0, {c:w}", "bl {f}", "mov {c:w}, w0", sym("f", toupper), inout("c", reg, c), clobber_abi("C"))),
+    true => unsafe(toupper(c))
+  )
+);
+export(main);

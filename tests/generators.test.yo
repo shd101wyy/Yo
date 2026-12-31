@@ -111,10 +111,7 @@ until_negative :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
     });
   })
 );
-/// Generic over the iterator's type: an `Impl(Iterator)` parameter given a
-/// function's `Impl(Iterator)` result does not transpile yet
-/// (issues/2026-12-10-an-impl-iterator-parameter-given-a-functions-impl-iterator-result-fails-to-transpile.md).
-_collect_i32 :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item := i32))) -> ArrayList(i32))({
+_collect_i32 :: (fn(it : Impl(Iterator(Item := i32))) -> ArrayList(i32))({
   mut(out) := ArrayList(i32).new();
   for(it, v => {
     out.push(v);
@@ -457,7 +454,7 @@ test("an item may not borrow the body (G2, G6)", {
       x := i32(1);
       yield(&x);
     });
-  }, "hands out a reference into");
+  }, "hands out");
   comptime_expect_error({
     _g := gen(() => {
       mut(xs) := ArrayList(i32).new();
@@ -491,15 +488,8 @@ _push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
     yield(i32(buf.len()));
   })
 );
-/// The same generator inside an `Option`.
-_maybe_push_len :: (fn(buf : &mut ArrayList(i32)) -> Option(Impl(Iterator(Item := i32))))(
-  .Some(
-    gen({ buf }() => {
-      buf.push(i32(42));
-      yield(i32(buf.len()));
-    })
-  )
-);
+/// A value inside an `Option`: a type variable may be a generator's type.
+_held :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
 /// A generator that reads the list it borrows.
 _read_all :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
   gen({ xs }() => {
@@ -528,7 +518,7 @@ test("a generator inside an Option result keeps its `&mut` argument's loan (G7, 
   comptime_expect_error({
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    q := _maybe_push_len(&mut xs);
+    q := _held(_push_len(&mut xs));
     ys := xs;
     drop(ys);
     match(
@@ -638,7 +628,7 @@ comptime_expect_error(
       yield(i32(xs.len()));
     })
   }),
-  "Cannot return a value holding `xs`: the origin names a local of this function"
+  "Cannot return a value holding a reference to `xs`: `xs` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _g7_returns_bound_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
@@ -648,7 +638,7 @@ comptime_expect_error(
     });
     g
   }),
-  "Cannot return a value holding `xs`: the origin names a local of this function"
+  "Cannot return a value holding a reference to `xs`: `xs` is a local of this function"
 );
 /// A generator that borrows what the caller lent may be returned, bound or not
 /// (G7: a reference parameter's origin forwards), and so may one whose
@@ -1289,4 +1279,154 @@ test("a &Dyn match binding passed as a call argument after a yield reads its fra
   assert(g.next() == Option(usize).Some(usize(0)), "the source");
   assert(g.next() == Option(usize).Some(usize(4)), "boom");
   assert(g.next() == Option(usize).None, "done");
+});
+// The frame's state holds the number of every `yield`, not of the deepest arm:
+// 132 of them here, of which one run meets two
+// (issues/fixed/2026-12-30-a-generator-or-coroutine-with-128-yields-in-arms-loses-its-state.md).
+_gen_many_arms :: (fn(k : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ k }() => {
+    cond(
+      (k == i32(0)) => yield(i32(0)),
+      (k == i32(1)) => yield(i32(3)),
+      (k == i32(2)) => yield(i32(6)),
+      (k == i32(3)) => yield(i32(9)),
+      (k == i32(4)) => yield(i32(12)),
+      (k == i32(5)) => yield(i32(15)),
+      (k == i32(6)) => yield(i32(18)),
+      (k == i32(7)) => yield(i32(21)),
+      (k == i32(8)) => yield(i32(24)),
+      (k == i32(9)) => yield(i32(27)),
+      (k == i32(10)) => yield(i32(30)),
+      (k == i32(11)) => yield(i32(33)),
+      (k == i32(12)) => yield(i32(36)),
+      (k == i32(13)) => yield(i32(39)),
+      (k == i32(14)) => yield(i32(42)),
+      (k == i32(15)) => yield(i32(45)),
+      (k == i32(16)) => yield(i32(48)),
+      (k == i32(17)) => yield(i32(51)),
+      (k == i32(18)) => yield(i32(54)),
+      (k == i32(19)) => yield(i32(57)),
+      (k == i32(20)) => yield(i32(60)),
+      (k == i32(21)) => yield(i32(63)),
+      (k == i32(22)) => yield(i32(66)),
+      (k == i32(23)) => yield(i32(69)),
+      (k == i32(24)) => yield(i32(72)),
+      (k == i32(25)) => yield(i32(75)),
+      (k == i32(26)) => yield(i32(78)),
+      (k == i32(27)) => yield(i32(81)),
+      (k == i32(28)) => yield(i32(84)),
+      (k == i32(29)) => yield(i32(87)),
+      (k == i32(30)) => yield(i32(90)),
+      (k == i32(31)) => yield(i32(93)),
+      (k == i32(32)) => yield(i32(96)),
+      (k == i32(33)) => yield(i32(99)),
+      (k == i32(34)) => yield(i32(102)),
+      (k == i32(35)) => yield(i32(105)),
+      (k == i32(36)) => yield(i32(108)),
+      (k == i32(37)) => yield(i32(111)),
+      (k == i32(38)) => yield(i32(114)),
+      (k == i32(39)) => yield(i32(117)),
+      (k == i32(40)) => yield(i32(120)),
+      (k == i32(41)) => yield(i32(123)),
+      (k == i32(42)) => yield(i32(126)),
+      (k == i32(43)) => yield(i32(129)),
+      (k == i32(44)) => yield(i32(132)),
+      (k == i32(45)) => yield(i32(135)),
+      (k == i32(46)) => yield(i32(138)),
+      (k == i32(47)) => yield(i32(141)),
+      (k == i32(48)) => yield(i32(144)),
+      (k == i32(49)) => yield(i32(147)),
+      (k == i32(50)) => yield(i32(150)),
+      (k == i32(51)) => yield(i32(153)),
+      (k == i32(52)) => yield(i32(156)),
+      (k == i32(53)) => yield(i32(159)),
+      (k == i32(54)) => yield(i32(162)),
+      (k == i32(55)) => yield(i32(165)),
+      (k == i32(56)) => yield(i32(168)),
+      (k == i32(57)) => yield(i32(171)),
+      (k == i32(58)) => yield(i32(174)),
+      (k == i32(59)) => yield(i32(177)),
+      (k == i32(60)) => yield(i32(180)),
+      (k == i32(61)) => yield(i32(183)),
+      (k == i32(62)) => yield(i32(186)),
+      (k == i32(63)) => yield(i32(189)),
+      (k == i32(64)) => yield(i32(192)),
+      (k == i32(65)) => yield(i32(195)),
+      (k == i32(66)) => yield(i32(198)),
+      (k == i32(67)) => yield(i32(201)),
+      (k == i32(68)) => yield(i32(204)),
+      (k == i32(69)) => yield(i32(207)),
+      (k == i32(70)) => yield(i32(210)),
+      (k == i32(71)) => yield(i32(213)),
+      (k == i32(72)) => yield(i32(216)),
+      (k == i32(73)) => yield(i32(219)),
+      (k == i32(74)) => yield(i32(222)),
+      (k == i32(75)) => yield(i32(225)),
+      (k == i32(76)) => yield(i32(228)),
+      (k == i32(77)) => yield(i32(231)),
+      (k == i32(78)) => yield(i32(234)),
+      (k == i32(79)) => yield(i32(237)),
+      (k == i32(80)) => yield(i32(240)),
+      (k == i32(81)) => yield(i32(243)),
+      (k == i32(82)) => yield(i32(246)),
+      (k == i32(83)) => yield(i32(249)),
+      (k == i32(84)) => yield(i32(252)),
+      (k == i32(85)) => yield(i32(255)),
+      (k == i32(86)) => yield(i32(258)),
+      (k == i32(87)) => yield(i32(261)),
+      (k == i32(88)) => yield(i32(264)),
+      (k == i32(89)) => yield(i32(267)),
+      (k == i32(90)) => yield(i32(270)),
+      (k == i32(91)) => yield(i32(273)),
+      (k == i32(92)) => yield(i32(276)),
+      (k == i32(93)) => yield(i32(279)),
+      (k == i32(94)) => yield(i32(282)),
+      (k == i32(95)) => yield(i32(285)),
+      (k == i32(96)) => yield(i32(288)),
+      (k == i32(97)) => yield(i32(291)),
+      (k == i32(98)) => yield(i32(294)),
+      (k == i32(99)) => yield(i32(297)),
+      (k == i32(100)) => yield(i32(300)),
+      (k == i32(101)) => yield(i32(303)),
+      (k == i32(102)) => yield(i32(306)),
+      (k == i32(103)) => yield(i32(309)),
+      (k == i32(104)) => yield(i32(312)),
+      (k == i32(105)) => yield(i32(315)),
+      (k == i32(106)) => yield(i32(318)),
+      (k == i32(107)) => yield(i32(321)),
+      (k == i32(108)) => yield(i32(324)),
+      (k == i32(109)) => yield(i32(327)),
+      (k == i32(110)) => yield(i32(330)),
+      (k == i32(111)) => yield(i32(333)),
+      (k == i32(112)) => yield(i32(336)),
+      (k == i32(113)) => yield(i32(339)),
+      (k == i32(114)) => yield(i32(342)),
+      (k == i32(115)) => yield(i32(345)),
+      (k == i32(116)) => yield(i32(348)),
+      (k == i32(117)) => yield(i32(351)),
+      (k == i32(118)) => yield(i32(354)),
+      (k == i32(119)) => yield(i32(357)),
+      (k == i32(120)) => yield(i32(360)),
+      (k == i32(121)) => yield(i32(363)),
+      (k == i32(122)) => yield(i32(366)),
+      (k == i32(123)) => yield(i32(369)),
+      (k == i32(124)) => yield(i32(372)),
+      (k == i32(125)) => yield(i32(375)),
+      (k == i32(126)) => yield(i32(378)),
+      (k == i32(127)) => yield(i32(381)),
+      (k == i32(128)) => yield(i32(384)),
+      (k == i32(129)) => yield(i32(387)),
+      true => yield(i32(-1))
+    );
+    yield(k);
+  })
+);
+test("a generator that yields in 130 arms goes on after each of them", {
+  mut(k) := i32(0);
+  while(k < i32(130), k = (k + i32(1)), {
+    mut(g) := _gen_many_arms(k);
+    assert(g.next() == Option(i32).Some(k * i32(3)), "the arm's value");
+    assert(g.next() == Option(i32).Some(k), "the statement after the arms");
+    assert(g.next() == Option(i32).None, "done");
+  });
 });

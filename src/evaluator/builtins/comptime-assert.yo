@@ -8,31 +8,85 @@
   AstExpr,
   ast_expr_token,
   ast_expr_id,
-  ast_expr_to_string
+  ast_expr_is_atom,
+  ast_expr_is_atom_of,
+  ast_expr_is_fn_call_of,
+  ast_expr_is_type_of_call,
+  ast_expr_to_string,
+  clone_expr_fresh_ids,
+  BF_DOT,
+  BK_COLON,
+  BF_RUNTIME
 } :: import("../../expr.yo");
 {
   new_expr_info,
   expr_info_table_set,
-  expr_info_table_get
+  expr_info_table_get,
+  lookup_method_callee_type
 } :: import("../../expr-info.yo");
-{ Environment } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{ EvalContext, in_untaken_match_arm } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   is_bool_val,
   is_unknown_val,
+  is_type_value,
   create_unknown_val,
   value_to_string
 } :: import("../../value.yo");
 { TypeValue } :: import("../../types/definitions.yo");
+{ FuncId } :: import("../../func-id.yo");
+{ get_func_param_comptime } :: import("../../function-value.yo");
+{ get_all_some_types } :: import("../../types/utils.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ is_unit_type } :: import("../../types/guards.yo");
-{ is_bool_type } :: import("../../types/guards.yo");
-{ format_error_message } :: import("../../error.yo");
+{ is_unit_type, is_function_type } :: import("../../types/guards.yo");
+{ is_bool_type, is_str_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { witness_as_bool_note } :: import("../utils.yo");
+{ clause_head_of_check, condition_type_error, message_type_error } :: import("../clause-message.yo");
+/// The text of the evaluated message argument `msg`, empty when it has no value.
+_assert_message_text :: (fn(msg : &AstExpr, ctx : &EvalContext, ensures(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(msg)).is_some() || (r.len() == usize(0)))) -> (r : String))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(msg)),
+    .Some(mi) => match(
+      mi.value(),
+      .Some(mv) => match(
+        Rc.clone(mv),
+        Rc(.StrLit(raw)) => {
+          rn := raw.len();
+          raw.substring(usize(1), rn - usize(1))
+        },
+        _ => value_to_string(&mv)
+      ),
+      .None => String.from("")
+    ),
+    .None => String.from("")
+  )
+);
+/// The message a `requires` carries, the third argument of its check, is a
+/// `&str`. Its type is judged wherever the check is; its value is read on
+/// failure only.
+_check_clause_message_type :: (fn(check : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || !ast_expr_is_atom(check))) -> (r : Result(unit, AnyError)))({
+  message := match(check, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(2)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
+  match(
+    &message,
+    .Some(msg) => {
+      evaluated := try(evaluate_expression_raw(msg, env, ctx));
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+        .Some(info) => if(!is_str_type(&info.ty()) && !is_comptime_string_type(&info.ty()), {
+          return(.Err(message_type_error(msg, &info.ty())));
+        }),
+        .None => ()
+      );
+    },
+    .None => ()
+  );
+  .Ok(())
+});
 /// Raise the assertion failure, using the optional second argument as the
 /// message. Shared by the executing path and the validation path — a
 /// `comptime_assert` whose condition is a CONCRETE `false` is a failure in
@@ -49,23 +103,19 @@ _throw_assert_failed :: (
   err_msg := match(
     msg_expr_opt,
     .Some(msg_expr) => {
-      eval_msg := try(evaluate_expression_raw(&msg_expr.*, env, ctx));
-      msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
+      text := _assert_message_text(&try(evaluate_expression_raw(msg_expr, env, ctx)), ctx);
+      // The message a `requires` carries follows the clause.
       match(
-        msg_info_opt,
-        .Some(mi) => match(
-          mi.value(),
-          .Some(mv) => match(
-            Rc.clone(mv),
-            Rc(.StrLit(raw)) => {
-              rn := raw.len();
-              raw.substring(usize(1), rn - usize(1))
-            },
-            _ => value_to_string(&mv)
-          ),
-          .None => String.from("")
+        expr,
+        Rc(.FnCall(_, _, Rc(args), _, _)) => match(
+          args.get(usize(2)),
+          .Some(detail) => {
+            why := _assert_message_text(&try(evaluate_expression_raw(detail, env, ctx)), ctx);
+            `${text}: ${why}`
+          },
+          .None => text
         ),
-        .None => String.from("")
+        Rc(.Atom(..)) => text
       )
     },
     .None => String.from("")
@@ -84,6 +134,202 @@ _throw_assert_failed :: (
           )
         )
       )
+    );
+  });
+  .Ok(())
+});
+/// Whether the body being evaluated has nothing left open: a `test` block, or
+/// a function with no type parameter and no compile-time parameter. Every
+/// value a compile-time condition can read there is bound, so it can run.
+_body_has_nothing_open :: (fn(ctx : &EvalContext) -> bool)(
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(body) => match(
+      body.kind,
+      .TestBlock => true,
+      .AsyncBlock => false,
+      .FunctionBody => match(
+        &body.func_value,
+        .Some(Rc(.FuncVal(fvd, _))) => ((fvd.*.*.forall_names.len() == usize(0)) && (_has_no_comptime_param(&fvd.*.*.func_id) && _has_no_open_param(&body.func_type))),
+        _ => false
+      )
+    ),
+    .None => false
+  )
+);
+_has_no_comptime_param :: (fn(func_id : &FuncId, ensures(r || (get_func_param_comptime(func_id.clone()).len() > usize(0)))) -> (r : bool))({
+  flags := get_func_param_comptime(func_id.clone());
+  (i : usize) = usize(0);
+  (none : bool) = true;
+  while(i < flags.len(), i = (i + usize(1)), {
+    if(match(flags.get(i).copied(), .Some(f) => f, .None => false), {
+      none = false;
+    });
+  });
+  none
+});
+_has_no_open_param :: (fn(func_type : &Option(TypeValue), ensures(!r || match(func_type, .Some(Rc(.Func(..))) => true, _ => false))) -> (r : bool))(
+  match(
+    func_type,
+    .Some(Rc(.Func({ param_types }))) => {
+      (i : usize) = usize(0);
+      (none : bool) = true;
+      while(i < param_types.len(), i = (i + usize(1)), {
+        if(match(param_types.get(i), .Some(pt) => (get_all_some_types(&pt).len() > usize(0)), .None => false), {
+          none = false;
+        });
+      });
+      none
+    },
+    _ => false
+  )
+);
+/// The part of `e` that only the running program has: a binding that is not a
+/// compile-time one (`x`, `x.n`), `runtime(..)`, or a call of a function that
+/// is no compile-time function (by name, a method, a function value). `.None`
+/// for a condition over compile-time values alone, which may be unknown for
+/// another reason.
+_run_time_part :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures(!ast_expr_is_atom(e) || match(&r, .Some(p) => ast_expr_is_atom(p), .None => true))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+      .Some(v) => if(v.*.is_compile_time_only(), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(e.*))),
+      .None => Option(AstExpr).None
+    ),
+    Rc(.FnCall(_, func, Rc(args), is_infix, _)) => {
+      (found : Option(AstExpr)) = .None;
+      (first : usize) = usize(0);
+      (last : usize) = args.len();
+      cond(
+        // A field name and a label are no reads: `x.n` reads `x`, `n : x` reads `x`.
+        ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => {
+          last = usize(1);
+        },
+        ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2))) => {
+          first = usize(1);
+        },
+        ast_expr_is_atom_of(&func.*, BF_RUNTIME) => {
+          found = .Some(Rc.clone(e.*));
+        },
+        is_infix.* => (),
+        // `type_of(x)` reads the type of `x`, which is known.
+        ast_expr_is_type_of_call(e, Option(usize).None) => {
+          last = usize(0);
+        },
+        true => match(
+          &func.*,
+          Rc(.Atom(_, f_tok)) => match(
+            get_variables_from_env(env, &f_tok.*.*.value.*).last().cloned(),
+            .Some(f) => if(_is_run_time_fn_type(&variable_value_type(&f)), {
+              found = .Some(Rc.clone(e.*));
+            }),
+            .None => ()
+          ),
+          Rc(.FnCall(_, _, Rc(callee_args), _, _)) => {
+            callee_type := match(
+              expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&func.*)),
+              .Some(i) => Option(TypeValue).Some(i.ty()),
+              .None => Option(TypeValue).None
+            );
+            // A method or an associated function is recorded under the call;
+            // `E.V(x)` on a type is not, and constructs.
+            object_is_type := (
+              ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))) && match(
+                callee_args.get(usize(0)).cloned(),
+                .Some(o) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .Some(i) => is_type_value(&i.value()), .None => false),
+                .None => false
+              )
+            );
+            runs := match(
+              lookup_method_callee_type(ast_expr_id(e)),
+              .Some(t) => _is_run_time_fn_type(&t),
+              .None => (!object_is_type && match(&callee_type, .Some(t) => _is_run_time_fn_type(t), .None => false))
+            );
+            if(runs, {
+              found = .Some(Rc.clone(e.*));
+            }, {
+              found = _run_time_part(&func.*, env, ctx);
+            });
+          }
+        )
+      );
+      (i : usize) = first;
+      while(found.is_none() && (i < last) && (i < args.len()), i = (i + usize(1)), {
+        match(
+          args.get(i).cloned(),
+          .Some(a) => {
+            found = recur(&a, env, ctx);
+          },
+          .None => ()
+        );
+      });
+      found
+    }
+  )
+);
+/// The type of a function whose result is no compile-time value.
+_is_run_time_fn_type :: (fn(ty : &TypeValue, ensures(!r || is_function_type(ty))) -> (r : bool))(
+  match(ty, Rc(.Func({ meta })) => !meta.*.*.result_is_comptime_only, _ => false)
+);
+/// Run the condition of a `comptime_assert` that validating its body could not
+/// decide: validation calls no compile-time function, so a condition over one
+/// read as unknown and a false assertion passed. A condition that is still
+/// unknown because it reads a run-time value is an error: it would check nothing
+/// (issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md).
+_run_undecided_condition :: (
+  fn(
+    expr : &AstExpr,
+    arg_expr : &AstExpr,
+    msg_expr_opt : &Option(AstExpr),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.is_executing == old(ctx.is_executing)),
+    ensures(ctx.is_validating_function_definition == old(ctx.is_validating_function_definition))
+  ) -> Result(unit, AnyError)
+)({
+  was_validating := ctx.is_validating_function_definition;
+  was_executing := ctx.is_executing;
+  ctx.is_validating_function_definition = false;
+  ctx.is_executing = true;
+  mut(condition) := clone_expr_fresh_ids(arg_expr);
+  outcome := evaluate_expression_raw(&condition, env, ctx);
+  ctx.is_validating_function_definition = was_validating;
+  ctx.is_executing = was_executing;
+  evaluated := try(outcome);
+  value := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(info) => info.value(),
+    .None => Option(EvalValue).None
+  );
+  // What is still unknown and reads a run-time value no later evaluation
+  // decides either: the check would be dropped.
+  undecided := match(&value, .Some(v) => !is_bool_val(v), .None => true);
+  match(
+    value,
+    .Some(v) => match(
+      &v,
+      Rc(.BoolVal(b)) => if(!b.*, {
+        try(_throw_assert_failed(expr, arg_expr, msg_expr_opt, env, ctx));
+      }),
+      _ => ()
+    ),
+    .None => ()
+  );
+  if(undecided, {
+    match(
+      _run_time_part(arg_expr, env, ctx),
+      .Some(part) => {
+        return(.Err(dyn(Box.new(format_error_message_with_help(ast_expr_token(&part), &`\`comptime_assert\` cannot check this condition: \`${ast_expr_to_string(&part)}\` is a run-time value`, Option(String).Some(String.from("use `assert` from \"std/assert\", which checks it when the program runs")))))));
+      },
+      .None => ()
     );
   });
   .Ok(())
@@ -122,6 +368,7 @@ evaluate_comptime_assert :: (
           arg_info_opt,
           .Some(ai) => {
             if(!is_bool_type(&ai.ty()) && !is_unknown_val(match(ai.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))), {
+              match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &ai.ty()))), .None => ());
               return(
                 .Err(
                   dyn(
@@ -151,8 +398,16 @@ evaluate_comptime_assert :: (
               .Some(v) => match(v, Rc(.BoolVal(b)) => !b, _ => false),
               .None => false
             );
-            if(is_false, {
+            if(is_false && !in_untaken_match_arm(ctx), {
               try(_throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx));
+            });
+            (is_true : bool) = match(
+              ai.value(),
+              .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false),
+              .None => false
+            );
+            if(!is_true && (!is_false && _body_has_nothing_open(ctx)), {
+              try(_run_undecided_condition(expr, &arg_expr, &msg_expr_opt, env, ctx));
             });
           },
           .None => ()
@@ -160,6 +415,7 @@ evaluate_comptime_assert :: (
       },
       .None => ()
     );
+    try(_check_clause_message_type(expr, env, ctx));
     // Return type: use expectedType if provided; else unit.
     (ret_type : TypeValue) = match(
       &ctx.expected_type,
@@ -223,6 +479,9 @@ evaluate_comptime_assert :: (
     }
   );
   if(!is_bool_val(&arg_val), {
+    if(!is_bool_type(&arg_info.ty()), {
+      match(clause_head_of_check(expr), .Some(head) => return(.Err(condition_type_error(&arg_expr, &head, &arg_info.ty()))), .None => ());
+    });
     return(
       .Err(
         dyn(
@@ -238,6 +497,13 @@ evaluate_comptime_assert :: (
   });
   bool_val := match(arg_val, Rc(.BoolVal(b)) => b, _ => false);
   if(bool_val, {
+    // The message of a `requires` that holds is typed, and not run: a second
+    // condition written there is not one more thing the check reads.
+    was_executing := ctx.is_executing;
+    ctx.is_executing = false;
+    typed := _check_clause_message_type(expr, env, ctx);
+    ctx.is_executing = was_executing;
+    try(typed);
     // Assertion passed — return unit.
     out_info := new_expr_info(env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));

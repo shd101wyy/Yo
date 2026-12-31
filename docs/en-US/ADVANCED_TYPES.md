@@ -51,8 +51,8 @@ Functor :: (fn(comptime(F) : (fn(comptime(T) : Type) -> comptime(Type))) -> comp
 
 // Implement Functor for Option
 impl(
-  generic(A : Type),
-  Option(A),
+  generic(T : Type),
+  Option(T),
   Functor(Option)(
     map : (fn(generic(A : Type, B : Type), self : Option(A), f : (fn(a : A) -> B)) -> Option(B))(
       match(
@@ -66,7 +66,7 @@ impl(
 
 // Use the trait method
 (x : Option(i32)) = .Some(i32(42));
-result := x.map(generic(i32), (fn(a : i32) -> i32)(a + i32(1)));
+result := x.map(generic(_, i32), (fn(a : i32) -> i32)(a + i32(1)));
 // result = .Some(i32(43))
 ```
 
@@ -81,7 +81,7 @@ do_map :: (
     where(F(A) <: Functor(F))
   ) -> F(B)
 )(
-  container.map(generic(B), f)
+  container.map(generic(A, B), f)
 );
 
 (x : Option(i32)) = .Some(i32(10));

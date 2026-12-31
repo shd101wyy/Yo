@@ -79,7 +79,7 @@ lib.yo
   的类型变量或 `Impl(...)`（静态分派），或者 `Dyn(...)`、函数值（动态分派）；
   `Fn`、`FnMut`、`FnOnce` 约束也算。标记约束（`Send`、`Copy`）或无约束的类型变量
   不算：函数体对这样的值只能移动或丢弃。
-- `duck`：列在 `duck(...)` 子句中的类型变量。
+- `duck`：由 `duck(...)` 子句指出的类型变量。
 
 参数按书写形式打印，包括引用（`c : &mut Ctx`）。结果有自己的种类：
 
@@ -215,7 +215,7 @@ total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
 
 // 驱动方持有协程和处理器，并带着每个答案恢复。
 run :: (
-  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64), H <: Lookup)) -> i64
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64)), where(H <: Lookup)) -> i64
 )({
   mut(answer) := i64(0);
   while(true, {

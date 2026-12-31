@@ -48,6 +48,14 @@ test("a private field is not destructurable from another directory", {
   { label : l2 } := c;
   assert(l2 == "x", "naming only public fields still works");
 });
+test("a private field is not named in a struct pattern from another directory", {
+  // issues/fixed/2026-12-24-a-match-pattern-reads-a-private-field.md
+  comptime_expect_error(match(Counter.new(String.from("x")), Counter(_count : n) => n), "field \"_count\" of Counter");
+  comptime_expect_error(match(Counter.new(String.from("x")), Counter(_count) => _count), "field \"_count\" of Counter");
+  comptime_expect_error(match(Cell(i32).wrap(i32(7)), Cell(i32)(_inner : n) => n));
+  n := match(Counter.new(String.from("xy")), Counter(label : l) => l.len());
+  assert(n == usize(2), "naming only public fields still works");
+});
 test("generic-impl methods carry their declaring module", {
   cell := Cell(i32).wrap(i32(7));
   assert(cell.get() == i32(7), "public generic method");

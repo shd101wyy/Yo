@@ -15,7 +15,7 @@ Usage:
         --counts /tmp/re/prof_counts.txt \
         --ctor 'ArrayList(u8)' --ctor Variable --fn add_variable_to_env
 
-    clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 /tmp/re/s1prof.c -o /tmp/re/s1prof
+    clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 /tmp/re/s1prof.c -o /tmp/re/s1prof
     <binary> compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/x
     python3 scripts/bootstrap/report_calls.py            # joins counts + map
 

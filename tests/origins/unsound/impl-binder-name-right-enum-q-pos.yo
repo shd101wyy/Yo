@@ -1,0 +1,43 @@
+// expect: accept
+// std's list iterator through an adapter, under a name the impl does not use.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Own :: struct(text : String);
+View :: (fn(comptime(w) : Origin) -> comptime(Type))(struct(item : &(Own, w), kind : i32));
+Src :: (fn(comptime(k) : Origin) -> comptime(Type))(struct(list : &(ArrayList(Own), k), at : usize));
+impl(
+  generic(p : Origin),
+  Src(p),
+  view : (fn(self : &Self) -> View(p))(View(p)(item : self.list.index(usize(0)), kind : i32(1))),
+  pair : (fn(self : &Self) -> Tuple(i32, &(Own, p)))((i32(1), self.list.index(usize(0)))),
+  opt : (fn(self : &Self) -> Option(View(p)))(.Some(View(p)(item : self.list.index(usize(0)), kind : i32(1))))
+);
+impl(
+  generic(p : Origin),
+  Src(p),
+  Iterator(
+    Item : View(p),
+    next : (fn(self : &mut Self) -> Option(View(p)))(
+      cond(
+        (self.at >= self.list.len()) => .None,
+        true => {
+          i := self.at;
+          self.at = (i + usize(1));
+          .Some(View(p)(item : self.list.index(i), kind : i32(1)))
+        }
+      )
+    )
+  )
+);
+items :: (fn(generic(q : Origin), ts : &(ArrayList(Own), q)) -> ArrayList(&(Own, q)))({
+  mut(out) := ArrayList(&Own).new();
+  for(ts.iter().enumerate(), e => {
+    out.push(e.1);
+  });
+  out
+});
+main :: (fn() -> unit)({
+  println("ok");
+});
+export(main);

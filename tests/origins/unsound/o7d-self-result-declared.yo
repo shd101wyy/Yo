@@ -1,0 +1,18 @@
+// expect: E0923
+// The declared form: `Self` is `Pair(Box(i32), &(i32, p))`, and `self.a.*` is not in `p`.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(generic(p : Origin), Pair(Box(i32), &(i32, p)), Dupl(dupl : (fn(self : &Self) -> Self)(Pair(Box(i32), &(i32, p))(a : Box.new(i32(1)), b : &self.a.*))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := Pair(Box(i32), &i32)(a : Box.new(i32(2)), b : &n);
+  {
+    mut(h) := Pair(Box(i32), &i32)(a : Box.new(i32(7)), b : &n);
+    keep = via(&mut h);
+  };
+  println(&keep.b.*);
+});
+export(main);

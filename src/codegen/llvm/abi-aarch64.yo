@@ -1,0 +1,116 @@
+//! AAPCS64, the C ABI of arm64, as Linux and FreeBSD have it, with what macOS
+//! and Windows change (plans/backlog/LLVM_BACKEND.md §3.4).
+//!
+//! An aggregate of one to four equal floats crosses in as many float
+//! registers. Any other of up to 16 bytes crosses in one or two integer
+//! registers, and a larger one through a pointer to a copy the caller made.
+//! Running out of registers is LLVM's to handle: an array type is one
+//! argument, which goes to the stack whole.
+//!
+//! macOS: a small integer is widened, and a run of floats keeps its own
+//! alignment on the stack. Windows: the second of these, and a parameter of a
+//! variadic function is never a run of floats.
+{ String } :: import("std/string");
+{ TargetInfo, Os } :: import("../../target.yo");
+{ TypeShape, type_shape } :: import("../../layout/shape.yo");
+{ shape_layout, scalar_layout, scalar_table } :: import("../../layout/layout.yo");
+{ IrType, AbiAttr, Slot, Writer } :: import("./writer.yo");
+{ CValue, Passing, plain, by_pointer, one_part, scalar_ir_type, settled, scalar_of, whole, members_of, has_no_scalar } :: import("./abi-parts.yo");
+/// The floats of a homogeneous aggregate: `count` of them, each of `size`
+/// bytes and the type `ty`.
+_Floats :: struct(ty : IrType, size : usize, count : usize);
+derive(_Floats, Copy, Clone);
+/// What a walk over the members knows so far.
+_Walk :: enum(None, Some(floats : _Floats), Mixed);
+derive(_Walk, Copy, Clone);
+/// Whether `shape` is an array without elements, or one of such arrays.
+_no_elements :: (fn(shape : &TypeShape, ensures(!none || has_no_scalar(shape))) -> (none : bool))({
+  whole_shape := settled(shape);
+  match(&whole_shape, .Elements(elem, count) => ((count.* == usize(0)) || recur(&type_shape(elem))), _ => false)
+});
+_floats_of :: (fn(shape : &TypeShape, target : &TargetInfo, ensures(match(&r, .Ok(.Some(f)) => (f.count > usize(0)), _ => true))) -> (r : Result(_Walk, String)))({
+  match(
+    scalar_of(shape),
+    .Some(kind) => return(
+      .Ok(
+        match(
+          kind,
+          (.Float(_) | .CLongDouble) => _Walk.Some(floats : _Floats(ty : scalar_ir_type(kind, target), size : scalar_layout(kind, &scalar_table(target)).size, count : usize(1))),
+          _ => _Walk.Mixed
+        )
+      )
+    ),
+    .None => ()
+  );
+  size := try(shape_layout(shape, target)).size;
+  if(size > usize(64), {
+    return(.Ok(_Walk.Mixed));
+  });
+  overlaid := match(settled(shape), .Overlay(..) => true, _ => false);
+  (mut(known) : _Walk) = _Walk.None;
+  members := try(members_of(shape, target));
+  for(&members, m => {
+    // clang's rule for a member without a scalar: a struct is skipped, an
+    // array without elements ends the run.
+    if(has_no_scalar(&m.shape), {
+      if(_no_elements(&m.shape), {
+        return(.Ok(_Walk.Mixed));
+      });
+      continue;
+    });
+    match(
+      (try(recur(&m.shape, target)), known),
+      (.None, _) => (),
+      (.Mixed, _) => return(.Ok(_Walk.Mixed)),
+      (.Some(f), .Some(k)) => {
+        if(f.size != k.size, {
+          return(.Ok(_Walk.Mixed));
+        });
+        known = _Walk.Some(floats : _Floats(ty : k.ty, size : k.size, count : cond(overlaid => k.count.max(f.count), true => (k.count + f.count))));
+      },
+      (.Some(f), _) => {
+        known = _Walk.Some(floats : f);
+      }
+    );
+  });
+  // Padding between them, or after, makes it no such aggregate.
+  .Ok(match(known, .Some(f) => cond(((f.size * f.count) == size) => known, true => _Walk.Mixed), _ => known))
+});
+/// How a value crosses, as a parameter or as the result, of a function that
+/// is `variadic`.
+aarch64_passing :: (fn(w : &mut Writer, value : &CValue, target : &TargetInfo, is_result : bool, variadic : bool, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(Passing, String)))({
+  match(scalar_of(&value.shape), .Some(kind) => return(.Ok(whole(value, kind, target, target.os == Os.Macos))), .None => ());
+  layout := try(shape_layout(&value.shape, target));
+  if(has_no_scalar(&value.shape), {
+    return(.Ok(Passing.Nothing));
+  });
+  windows := (target.os == Os.Windows);
+  floats := cond((windows && variadic && !is_result) => _Walk.Mixed, true => try(_floats_of(&value.shape, target)));
+  match(
+    floats,
+    .Some(f) => if(f.count <= usize(4), {
+      // On the stack of an ELF target an argument is aligned to 8, or to 16
+      // for a quad.
+      abi := cond((is_result || windows || (target.os == Os.Macos)) => AbiAttr.None, true => AbiAttr.AlignStack(align : cond((layout.align >= usize(16)) => usize(16), true => usize(8))));
+      return(.Ok(one_part(Slot(ty : w.array_type(f.count, f.ty), abi : abi), layout.size)));
+    }),
+    _ => ()
+  );
+  if(layout.size > usize(16), {
+    return(.Ok(by_pointer(cond(is_result => AbiAttr.SRet(size : layout.size, align : layout.align), true => AbiAttr.None))));
+  });
+  if(layout.align >= usize(16), {
+    return(.Ok(one_part(plain(IrType.Int(u32(128))), usize(16))));
+  });
+  if(layout.size > usize(8), {
+    return(.Ok(one_part(plain(w.array_type(usize(2), IrType.Int(u32(64)))), usize(16))));
+  });
+  // A result keeps its own width; the rest of the register is unspecified.
+  .Ok(
+    cond(
+      is_result => one_part(plain(IrType.Int(u32(layout.size * usize(8)))), layout.size),
+      true => one_part(plain(IrType.Int(u32(64))), usize(8))
+    )
+  )
+});
+export(aarch64_passing);

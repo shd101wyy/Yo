@@ -1,17 +1,21 @@
 $ yo compile --help
 Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11).
+Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
 
 Options:
   -o <path>                 Output binary path
+  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
+                            LLVM IR, which needs clang 18 or newer, zig or bundled.
+                            Never falls back to the other one
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
                             pairing that --emit-chunks requires.
   -g, --debug-symbols       Emit debug symbols
   -s, --strip               Strip the output binary
-  --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc)
+  --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc, or bundled:
+                            Yo's own toolchain, see 'yo toolchain --help')
   -t, --target <triple>     Cross-compile target (e.g. <TARGET>, wasm32-wasip1)
   --sysroot <dir>           Sysroot for cross-compilation
   --cflags '<flags>'        Extra flags passed to the C compiler
@@ -27,7 +31,10 @@ Options:
   --max-frame-size <bytes>  Fail the C compile when an async frame is larger
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
+  --emit-llvm <path>        With --backend llvm: write the LLVM IR to <path>, and the C
+                            that belongs to it beside it (app.ll: app_chunk000.c, ...)
   --emit-deps <path>        Write the files this compile read, one per line
+  --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
   --verify-package <root>   Count the unchecked clauses of every module of the package at <root> (not std, not a dependency), not only the entry's (yo build passes it)
   --skip-c-compiler         Generate C but skip the C compile
@@ -37,7 +44,10 @@ Options:
   --chunk-by <name|module>  Group chunked units by C name (default) or by defining module
                             (an edit then dirties only the edited module's units)
   --no-chunk-lto            Opt out of LTO for chunked builds
+  --chunk-fallback          With --optimize: one C file where units cannot be linked
+                            with ThinLTO (gcc, or no linker that reads bitcode)
   --jobs <n>                Parallel C compiles for chunked builds
+  --no-cache                Take nothing from the cache that checkouts share, and add nothing
   --line-directives         Emit #line directives mapping the C back to .yo
                             sources, so a C debugger steps through Yo and C
                             diagnostics carry .yo positions

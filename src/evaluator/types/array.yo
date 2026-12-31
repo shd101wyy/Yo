@@ -4,7 +4,6 @@
 //! Note: `Array(T, _)` (underscore length inference) is NOT supported in the
 //! self-hosted compiler because `t_array` requires a concrete `usize` length.
 //! Attempting to use `_` produces an explicit error.
-pragma(Pragma.AllowUnsafe);
 import("std/string");
 import("std/fmt");
 { replace } :: import("std/mem");
@@ -30,7 +29,7 @@ import("std/fmt");
 { t_array, t_array_var, t_usize, COMPUTED_ARRAY_LEN_PREFIX } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { stable_module_id, parse_raw_int } :: import("../../utils.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
 { type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -95,7 +94,7 @@ evaluate_array_type :: (
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   element_type_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   length_expr := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -286,7 +285,7 @@ evaluate_array_type :: (
         ) // unreachable
       }
     ),
-    Rc(.UnknownVal(_, _)) => {
+    Rc(.UnknownVal(..)) => {
       len_is_var = true;
       usize(0)
     },
@@ -358,9 +357,15 @@ evaluate_slice_type :: (
   element_type_expr := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
+  // The element is a type, whatever type the context expects of the brackets:
+  // `[[1, 2]]` written for a one-element array is refused below, not judged
+  // element by element against the array's
+  // (issues/fixed/2026-12-27-an-array-literal-with-one-array-element-is-read-as-a-slice-type.md).
+  saved_expected := ctx.expected_type.take();
   evaluated_elem := try(evaluate_expression_raw(&element_type_expr, env, ctx));
+  ctx.expected_type = saved_expected;
   elem_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem)),
     .Some(info) => Rc.clone(info),
@@ -372,7 +377,19 @@ evaluate_slice_type :: (
     elem_info.value(),
     .Some(Rc(.TypeVal(inner))) => Rc.clone(inner),
     _ => {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&element_type_expr), `Expected a type for the slice's element, got:\n${ast_expr_to_string(&element_type_expr)}`)))))
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_help(
+                ast_expr_token(&element_type_expr),
+                `Expected a type for the slice's element, got:\n${ast_expr_to_string(&element_type_expr)}`,
+                Option(String).Some(String.from("`[x]` is the slice type of `x`; a one-element array value is written `[x,]`"))
+              )
+            )
+          )
+        )
+      );
     }
   );
   if(!type_is_sized(&elem_ty), {

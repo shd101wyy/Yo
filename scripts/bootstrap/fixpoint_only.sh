@@ -28,6 +28,8 @@ else
   echo "stage2 hollow>0 STAGE2_HOLLOW_GATE_FAILED"
   rc=1
 fi
+# A task's "moved out" flag beside another local compiles: it is read here.
+python3 -I scripts/check-moved-out-flags.py /tmp/${P}_stage2.c || rc=1
 # std/http in the compiler closure puts OpenSSL headers into stage2.c —
 # resolve them via pkg-config (brew fallback for the non-pkgconfig keg-only
 # openssl@3), tolerating platforms with a system OpenSSL in the default path.
@@ -46,7 +48,7 @@ MI_FLAGS=""
 if grep -q '^#include <mimalloc.h>' /tmp/${P}_stage2.c; then
   MI_FLAGS="vendor/mimalloc/src/static.c -I vendor/mimalloc/include -DMI_BUILD_RELEASE"
 fi
-clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 $SSL_FLAGS /tmp/${P}_stage2.c $MI_FLAGS -o /tmp/${P}_s2 2> /tmp/${P}_clang.log
+clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 $SSL_FLAGS /tmp/${P}_stage2.c $MI_FLAGS -o /tmp/${P}_s2 2> /tmp/${P}_clang.log
 clang_rc=$?
 echo "CLANG_RC=$clang_rc"
 [ "$clang_rc" -eq 0 ] || rc=1

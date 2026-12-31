@@ -136,7 +136,7 @@ collapse the four byte conversions to one blanket impl each, and give
 resolve in a length position; a trait-declared one does. Writing `BYTES` the
 way `BITS` is written would therefore not work, which is the shape this step
 would naturally have reached for. See
-`issues/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`
+`issues/fixed/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`
 — including a fix attempt that was implemented, measured to change nothing, and
 reverted.
 

@@ -1,0 +1,15 @@
+// The receiver of `io.spawn` is evaluated before the future, although the run
+// time's function takes it second: the emitted C runs it first, and a
+// statement list in the other order would let a loan end too early.
+number :: (fn(a : i32, io : Io) -> Impl(Future(i32)))(io.async({ a }(_e : Io) => a));
+same :: (fn(io : Io) -> Io)(io);
+start :: (fn(io : Io) -> i32)({
+  h := same(io).spawn(number(i32(1), io));
+  h.await().unwrap_or(i32(0))
+});
+wait :: (fn(io : Io) -> i32)(same(io).await(number(i32(2), io)));
+main :: (fn(io : Io) -> unit)({
+  _a := start(io);
+  _b := wait(io);
+});
+export(main);

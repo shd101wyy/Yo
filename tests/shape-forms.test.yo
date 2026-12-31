@@ -422,7 +422,7 @@ test("try_build is a Result: every field built, or the first failure, and no lat
 /// (issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
 /// The fold is a statement: binding it with `:=` is
 /// issues/2026-12-13-binding-a-shape-forms-reference-result-with-colon-equals-is-e0901.md.
-hash_field :: (fn(generic(H : Type, F : Type), acc : &mut H, name : &str, f : &F, where(H <: Hasher, F <: Hash)) -> &mut H)({
+hash_field :: (fn(generic(H : Type, F : Type), acc : &mut H, name : &str, f : &F, where(H <: Hasher), where(F <: Hash)) -> &mut H)({
   f.hash(acc);
   acc
 });
@@ -607,11 +607,11 @@ test("a fold into a formatter is Debug: the same text as derive", {
   assert(dn.debug_string() == `_DNest(_DPt(1, 2), _DSh.Flag(1))`, "a nested type, derived");
 });
 
-/// `Clone` over a struct with a reference field: `F = &i32` is `Clone` as
-/// every `&T` is, and its clone is the copy
+/// A copy of a struct with a reference field: `F = &i32` is `Clone` as every
+/// `&T` is, and its clone is the copy
 /// (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
 _SRef :: struct(at : &i32, lo : usize);
-impl(_SRef, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+_s_ref_copy :: (fn(s : &_SRef) -> _SRef)(Type.map_fields(s, (), clone_field));
 _DRef :: struct(at : &i32, lo : usize);
 derive(_DRef, Clone);
 _s_dup :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
@@ -619,7 +619,7 @@ _s_dup :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
 test("a Clone bound that admits a reference type clones it as the copy", {
   n := i32(5);
   v := _SRef(at : &n, lo : usize(1));
-  w := v.clone();
+  w := _s_ref_copy(&v);
   dv := _DRef(at : &n, lo : usize(1));
   dw := dv.clone();
   assert((w.at.* == dw.at.*) && (w.lo == dw.lo), "a reference field, as derive");

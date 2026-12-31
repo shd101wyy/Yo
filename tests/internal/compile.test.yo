@@ -20,7 +20,6 @@
 //! saw the probe's own `asan` line — the log held one `plain` on machines
 //! with no ASan-capable `cc`, or a bare `asan` where the system `cc` arms
 //! ASan and handed the flag to the fake driver.
-pragma(Pragma.AllowUnsafe);
 pragma(Pragma.SkipWasm32Emscripten); // no process model in WASM
 pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { assert } :: import("std/assert");
@@ -42,9 +41,12 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   match(
     env.var("YO_FAKE_CC_MODE"),
     .Ok(_) => {
-      // Child mode — the fake C compiler. One log line per invocation.
+      // Child mode — the fake C compiler. One log line per invocation that
+      // makes a file (`-o`): `yo` also asks the compiler for its version and its
+      // linker, as often as it needs, and those calls compile nothing.
       cc_argv := args();
       (mut(saw_asan_flag) : bool) = false;
+      (mut(saw_output) : bool) = false;
       (mut(ai) : usize) = usize(0);
       while(ai < cc_argv.len(), {
         match(
@@ -53,10 +55,16 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
             if(a == "-fsanitize=address", {
               saw_asan_flag = true;
             });
+            if(a == "-o", {
+              saw_output = true;
+            });
           },
           .None => ()
         );
         ai = (ai + usize(1));
+      });
+      if(!saw_output, {
+        unsafe(exit(int(0)));
       });
       log_path := String.from("tmp-asan-probe-it/fake-cc.log");
       prev := if(

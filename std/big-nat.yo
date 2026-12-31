@@ -51,6 +51,17 @@
 { String, ParseIntError, FromStr } :: import("./string");
 { Display, Debug, Formatter } :: import("./fmt");
 
+/// Euclid's remainders over words.
+_gcd_u64 :: (fn(x : u64, y : u64, ensures(r == u64(0) == ((x == u64(0)) && (y == u64(0))))) -> (r : u64))({
+  mut(a) := x;
+  mut(b) := y;
+  while(b != u64(0), {
+    t := (a % b);
+    a = b;
+    b = t;
+  });
+  a
+});
 /// An unsigned integer of any size. See the module documentation.
 BigNat :: newtype(
   /// Base 2^32 digits, least significant first; the last one is never zero,
@@ -156,15 +167,17 @@ impl(
   }),
   /// The sum.
   add : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     n := if(la >= lb, la, lb);
     mut(out) := ArrayList(u32).with_capacity(n + usize(1));
     (mut(carry) : u64) = u64(0);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      x := if(i < la, u64(self._limbs(i)), u64(0));
-      y := if(i < lb, u64(other._limbs(i)), u64(0));
+      x := if(i < la, u64(xs(i)), u64(0));
+      y := if(i < lb, u64(ys(i)), u64(0));
       s := (x + y + carry);
       out.push(u32(s));
       carry = (s >> u32(32));
@@ -176,14 +189,16 @@ impl(
   }),
   /// `self - other` for `self >= other`: limb by limb with a borrow.
   _sub_limbs : (fn(self : &Self, other : &Self, requires(self.* >= other.*), ensures(r <= self.*)) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     mut(out) := ArrayList(u32).with_capacity(la);
     (mut(borrow) : u64) = u64(0);
     (mut(i) : usize) = usize(0);
     while(i < la, i = (i + usize(1)), {
-      x := u64(self._limbs(i));
-      y := (if(i < lb, u64(other._limbs(i)), u64(0)) + borrow);
+      x := u64(xs(i));
+      y := (if(i < lb, u64(ys(i)), u64(0)) + borrow);
       cond(
         (x >= y) => {
           out.push(u32(x - y));
@@ -223,8 +238,10 @@ impl(
   /// `x * y + out(i + j) + carry` is at most `(2^32 - 1)^2 + 2 * (2^32 - 1)`,
   /// which is `2^64 - 1`, so it fits a `u64` with nothing to detect.
   mul : (fn(self : &Self, other : &Self, ensures(r._limbs.is_empty() == (self._limbs.is_empty() || other._limbs.is_empty()))) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     if((la == usize(0)) || (lb == usize(0)), {
       return(Self.zero());
     });
@@ -232,11 +249,11 @@ impl(
     out.resize(la + lb, &u32(0));
     (mut(i) : usize) = usize(0);
     while(i < la, i = (i + usize(1)), {
-      x := u64(self._limbs(i));
+      x := u64(xs(i));
       (mut(carry) : u64) = u64(0);
       (mut(j) : usize) = usize(0);
       while(j < lb, j = (j + usize(1)), {
-        t := ((x * u64(other._limbs(j))) + u64(out(i + j)) + carry);
+        t := ((x * u64(ys(j))) + u64(out(i + j)) + carry);
         out(i + j) = u32(t);
         carry = (t >> u32(32));
       });
@@ -247,7 +264,8 @@ impl(
   /// `self * 2^n` (Lean's `Nat.shiftLeft`). The count has no upper bound:
   /// the result has `self.bits() + n` bits.
   shl : (fn(self : &Self, n : u32, ensures(r._limbs.is_empty() == self._limbs.is_empty())) -> (r : Self))({
-    la := self._limbs.len();
+    xs := self._limbs.as_slice();
+    la := xs.len();
     if(la == usize(0), {
       return(Self.zero());
     });
@@ -258,7 +276,7 @@ impl(
     (mut(carry) : u64) = u64(0);
     (mut(i) : usize) = usize(0);
     while(i < la, i = (i + usize(1)), {
-      v := ((u64(self._limbs(i)) << bs) | carry);
+      v := ((u64(xs(i)) << bs) | carry);
       out.push(u32(v));
       carry = (v >> u32(32));
     });
@@ -268,7 +286,8 @@ impl(
   /// `self / 2^n`, rounded down (Lean's `Nat.shiftRight`): zero once `n` is
   /// at least `self.bits()`.
   shr : (fn(self : &Self, n : u32, ensures(r <= self.*)) -> (r : Self))({
-    la := self._limbs.len();
+    xs := self._limbs.as_slice();
+    la := xs.len();
     ls := usize(n / u32(32));
     if(ls >= la, {
       return(Self.zero());
@@ -278,9 +297,9 @@ impl(
     mut(out) := ArrayList(u32).with_capacity(k);
     (mut(i) : usize) = usize(0);
     while(i < k, i = (i + usize(1)), {
-      lo := (self._limbs(i + ls) >> bs);
+      lo := (xs(i + ls) >> bs);
       hi := cond(
-        ((bs != u32(0)) && ((i + ls + usize(1)) < la)) => (self._limbs(i + ls + usize(1)) << (u32(32) - bs)),
+        ((bs != u32(0)) && ((i + ls + usize(1)) < la)) => (xs(i + ls + usize(1)) << (u32(32) - bs)),
         true => u32(0)
       );
       out.push(lo | hi);
@@ -289,40 +308,46 @@ impl(
   }),
   /// Bitwise and (Lean's `Nat.land`).
   and : (fn(self : &Self, other : &Self, ensures((r <= self.*) && (r <= other.*))) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     n := if(la <= lb, la, lb);
     mut(out) := ArrayList(u32).with_capacity(n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      out.push(self._limbs(i) & other._limbs(i));
+      out.push(xs(i) & ys(i));
     });
     Self._canon(out)
   }),
   /// Bitwise or (Lean's `Nat.lor`).
   or : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     n := if(la >= lb, la, lb);
     mut(out) := ArrayList(u32).with_capacity(n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      x := if(i < la, self._limbs(i), u32(0));
-      y := if(i < lb, other._limbs(i), u32(0));
+      x := if(i < la, xs(i), u32(0));
+      y := if(i < lb, ys(i), u32(0));
       out.push(x | y);
     });
     Self._canon(out)
   }),
   /// Bitwise exclusive or (Lean's `Nat.xor`).
   xor : (fn(self : &Self, other : &Self, ensures(r._limbs.is_empty() == (self.* == other.*))) -> (r : Self))({
-    la := self._limbs.len();
-    lb := other._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := other._limbs.as_slice();
+    la := xs.len();
+    lb := ys.len();
     n := if(la >= lb, la, lb);
     mut(out) := ArrayList(u32).with_capacity(n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      x := if(i < la, self._limbs(i), u32(0));
-      y := if(i < lb, other._limbs(i), u32(0));
+      x := if(i < la, xs(i), u32(0));
+      y := if(i < lb, ys(i), u32(0));
       out.push(x ^ y);
     });
     Self._canon(out)
@@ -330,7 +355,8 @@ impl(
   /// `self` divided by the one-limb divisor `d`: the quotient and the
   /// remainder, one O(n) pass from the top limb down.
   _div_rem_limb : (fn(self : &Self, d : u32, requires(d != u32(0)), ensures((r.0 <= self.*) && (r.1 < d))) -> (r : Tuple(BigNat, u32)))({
-    la := self._limbs.len();
+    xs := self._limbs.as_slice();
+    la := xs.len();
     mut(q) := ArrayList(u32).with_capacity(la);
     q.resize(la, &u32(0));
     dd := u64(d);
@@ -338,7 +364,7 @@ impl(
     (mut(i) : usize) = la;
     while(i > usize(0), {
       i = (i - usize(1));
-      cur := ((rem << u32(32)) | u64(self._limbs(i)));
+      cur := ((rem << u32(32)) | u64(xs(i)));
       q(i) = u32(cur / dd);
       rem = (cur % dd);
     });
@@ -360,36 +386,38 @@ impl(
     if(self.* < rhs.*, {
       return((Self.zero(), self.clone()));
     });
-    la := self._limbs.len();
-    n := rhs._limbs.len();
+    xs := self._limbs.as_slice();
+    ys := rhs._limbs.as_slice();
+    la := xs.len();
+    n := ys.len();
     if(n == usize(1), {
-      (q1, r1) := self._div_rem_limb(rhs._limbs(usize(0)));
+      (q1, r1) := self._div_rem_limb(ys(usize(0)));
       return((q1, Self._from_u64(u64(r1))));
     });
     m := (la - n);
     b := u64(4294967296);
     // D1: shift both so the divisor's top limb has its top bit set; the
     // dividend gains one limb.
-    s := rhs._limbs(n - usize(1)).leading_zeros();
+    s := ys(n - usize(1)).leading_zeros();
     mut(vn) := ArrayList(u32).with_capacity(n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
       lo := cond(
-        ((s != u32(0)) && (i > usize(0))) => (rhs._limbs(i - usize(1)) >> (u32(32) - s)),
+        ((s != u32(0)) && (i > usize(0))) => (ys(i - usize(1)) >> (u32(32) - s)),
         true => u32(0)
       );
-      vn.push((rhs._limbs(i) << s) | lo);
+      vn.push((ys(i) << s) | lo);
     });
     mut(un) := ArrayList(u32).with_capacity(la + usize(1));
     i = usize(0);
     while(i < la, i = (i + usize(1)), {
       lo := cond(
-        ((s != u32(0)) && (i > usize(0))) => (self._limbs(i - usize(1)) >> (u32(32) - s)),
+        ((s != u32(0)) && (i > usize(0))) => (xs(i - usize(1)) >> (u32(32) - s)),
         true => u32(0)
       );
-      un.push((self._limbs(i) << s) | lo);
+      un.push((xs(i) << s) | lo);
     });
-    un.push(if(s != u32(0), self._limbs(la - usize(1)) >> (u32(32) - s), u32(0)));
+    un.push(if(s != u32(0), xs(la - usize(1)) >> (u32(32) - s), u32(0)));
     mut(q) := ArrayList(u32).with_capacity(m + usize(1));
     q.resize(m + usize(1), &u32(0));
     vtop := u64(vn(n - usize(1)));
@@ -515,6 +543,18 @@ impl(
     mut(a) := self.clone();
     mut(b) := other.clone();
     while(!b._limbs.is_empty(), {
+      // Two that fit a word go on as words, without an allocation a step.
+      match(
+        a._at_most(u64.MAX),
+        .Some(x) => match(
+          b._at_most(u64.MAX),
+          .Some(y) => {
+            return(Self._from_u64(_gcd_u64(x, y)));
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
       t := a.rem(&b);
       a = b;
       b = t;

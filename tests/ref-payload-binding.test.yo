@@ -5,7 +5,6 @@
 // call and a lend read through it, `r.*` is the referent, and a `&` payload
 // is read-only. Over an `Option(&Dyn(Trait))` this is what a borrowing
 // `Error.source` walk needs (plans/archive/D43_STEP3_N2_DESIGN.md §3.2).
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 _Cell :: struct(n : i32);
 impl(
@@ -65,7 +64,7 @@ comptime_expect_error(
     l := _Cell(n : c.n);
     match(_pick(&l), .Some(s) => &s.*, .None => &c.*)
   }),
-  "its storage ends with the call"
+  "Cannot return a value holding a reference to `l`: `l` is a local of this function, whose storage ends with the call"
 );
 _depth :: (fn(e : &Dyn(_Link)) -> i32)(
   match(e.source(), .Some(s) => (_depth(s) + i32(1)), .None => i32(0))
@@ -249,7 +248,7 @@ test("a borrowed match binding is yielded as a place of `self`", {
       match(&_slot_opt(), .Some(s) => &s.*, .None => &x.fallback)
     );
     _r := _bad_tmp(&full);
-  }, "this is a temporary");
+  }, "is a temporary, dropped before the reference is read");
   // A `mut(name)` binding is a by-value copy of its part (VERDICTS-28 Q2):
   // a `String` part is not implicitly copyable, so the copy out of the
   // match's borrow is E0901 — bind the reference instead.
@@ -343,7 +342,7 @@ comptime_expect_error(
     );
     _ := res;
   }),
-  "holding origin `x`"
+  "Cannot keep a reference to `x` in `res`: its type says it outlives this call, while `x` is a local of this function, whose storage ends with the call"
 );
 // Through a `&` scrutinee a `&mut` payload is reached through a shared
 // borrow, so it binds as a `&` reborrow of its referent, as a `&mut` field

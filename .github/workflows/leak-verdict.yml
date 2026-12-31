@@ -40,7 +40,7 @@ env:
   # THE FIFTH PIN, guarded by test.yml's `changes` job and bumped by
   # release.yml's publish-release like the other four. Full rationale:
   # test.yml's SEED_VERSION comment. The guard requires all five to agree.
-  SEED_VERSION: v0.2.92
+  SEED_VERSION: v0.2.97
 
 jobs:
   leak-verdict:
@@ -72,11 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           cat > /tmp/leak-probe.test.yo <<'EOF'
-          pragma(Pragma.AllowUnsafe);
           { assert } :: import("std/assert");
 
           test("deliberate leak (the vacuity probe)", {
-            p := __yo_malloc(usize(65536));
+            p := unsafe(__yo_malloc(usize(65536)));
             ok := match(
               p,
               .Some(_) => true,
@@ -121,6 +120,14 @@ jobs:
           "$S1" test ./tests/async/waker.test.yo --c-compiler clang --verbose
           "$S1" test ./tests/async/exit-release.test.yo --c-compiler clang --verbose
           "$S1" test ./tests/cross-thread-wake.test.yo --c-compiler clang --verbose
+          # wake-after-main.test.yo: a post to the main thread's loop after its
+          # last drain leaked the waker's token
+          # (issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md).
+          "$S1" test ./tests/async/wake-after-main.test.yo --c-compiler clang --verbose
+          # task-release-at-exit.test.yo counts the drops of the tasks left at the
+          # end of a thread; the verdict adds the memory of the tasks themselves
+          # (issues/fixed/2026-12-28-a-task-parked-on-a-park-when-its-thread-ends-is-not-released.md).
+          "$S1" test ./tests/async/task-release-at-exit.test.yo --c-compiler clang --verbose
           "$S1" test ./tests/sys/socketpair.test.yo --c-compiler clang --verbose
           # http.test.yo joined when the aborted-read 8 KiB buffer leak was
           # fixed (issues/fixed/2026-10-16-a-fetch-that-times-out-leaks-an-8-kib-buffer.md):
@@ -155,3 +162,7 @@ jobs:
           # the descriptor half has an in-language test, the teardown half
           # (an internal future at thread exit) has none.
           "$S1" test ./tests/net/tcp.test.yo --c-compiler clang --verbose
+          # net/unix.test.yo joined when its aborted-accept row stopped leaking
+          # the buffers for an address nobody read
+          # (issues/fixed/2026-12-24-aborting-a-task-with-a-pending-unix-accept-leaks-on-a-6-18-kernel.md).
+          "$S1" test ./tests/net/unix.test.yo --c-compiler clang --verbose

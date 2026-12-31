@@ -1,7 +1,7 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，因此每次安装都需要一个
-可用的 C 编译器。
+本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，或 LLVM IR 加 C
+（[`--backend`](#c-还是-llvm-ir--backend)），因此每次安装都需要一个可用的 C 编译器。
 
 ## 安装脚本
 
@@ -16,7 +16,8 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`），缺少
-clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
+clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己的 C 工具链](#yo-自己的-c-工具链linux)，
+则用它代替 clang）。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
 与它并列，`<prefix>/bin/yo` 链接到它。
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出全部选项：
 
@@ -26,9 +27,16 @@ clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`
 | `--prefix=<dir>`           | 安装前缀（默认 `$HOME/.local`）                        |
 | `--from-source`            | 从发布的单文件 `yo.c` 构建（见下文）                   |
 | `--no-deps`、`--no-verify` | 跳过系统软件包安装，跳过 hello-world 检查              |
+| `--no-toolchain`           | 不下载 Yo 自己的 C 工具链                              |
 | `-f`、`--force`            | 重新安装已经安装过的版本                               |
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
+
+发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
+标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
+几分之一秒，而不是大约十秒。只有编译器、目标平台和 `std/` 都与生成它时相同才会使用
+它；其他情况下，或者该文件不存在时，编译器自行求值标准库，结果相同。
+`YO_IMAGE_VERBOSE=1` 会打印是否使用了它，`YO_IMAGE=off` 则不使用它。
 
 本页其余部分用于手动配置 C 工具链或排查安装失败。
 
@@ -36,7 +44,7 @@ clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`
 
 ### Linux
 
-安装 **Clang**（推荐）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过内嵌在生成 C 中的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
+安装 **Clang**（推荐）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
 
 ```bash
 # Ubuntu/Debian
@@ -51,6 +59,61 @@ $ sudo pacman -S clang pkgconf
 ```
 
 你也可以通过传递 `--cc gcc` 或 `--cc zig` 使用 `gcc` 或 `zig` 代替 `clang`。
+
+使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
+正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
+关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
+循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
+不带 `--cc` 时，只要安装了 `clang`，`yo` 就会使用它，所以只有在没有 `clang` 的机器上才会看到这条警告：
+请安装 `clang`，或使用 [Yo 自己的工具链](#yo-自己的-c-工具链linux)。
+
+#### Yo 自己的 C 工具链（Linux）
+
+发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标的 C 库。
+它是单独的下载，由所有使用它的已安装 `yo` 版本共享，`yo` 会用自己内置的哈希校验它。
+`yo toolchain path` 会说明它在哪里，或者说明该版本没有。
+
+```bash
+$ yo toolchain install                  # 下载（约 45 MB）
+$ yo toolchain install <file>           # 或者取自文件，不需要网络
+$ yo compile main.yo --cc bundled -o app
+$ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
+```
+
+- 不带 `--cc` 时，`yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个；都没有时
+  使用自带的工具链。
+- 机器上没有工具链时，`--cc bundled` 会下载它，`YO_OFFLINE=1` 时除外。
+- 它为 Linux x86_64 和 aarch64 构建，各有 `-gnu` 和 `-musl`，两种机器都可以互相构建。
+  `-gnu` 程序运行时需要 glibc 2.31 或更新；`-musl` 程序是静态的，包含 musl 的代码
+  （MIT 许可证），其声明要随程序一起分发
+  （[程序所含的内容](./BUILD_SYSTEM.md#程序所含内容的许可证)）。
+- 只有为本机自己的目标构建时，才会查找本机的库，包括 `std/crypto/tls` 使用的 OpenSSL。
+  在 musl 机器上需要它们的静态形式（Alpine：`openssl-libs-static`）。
+- `--sanitize address|leak|thread|undefined` 可用于本机自己的 `-gnu` 目标；`-musl` 只支持
+  `undefined`。要得到可读的堆栈，请设置
+  `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
+  `yo test` 会自动设置。
+- `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
+
+#### C 还是 LLVM IR：`--backend`
+
+`yo compile`、`yo build` 和 `yo test` 接受 `--backend c` 或 `--backend llvm`，它决定程序的函数如何编译。
+`c` 是默认值，把整个程序写成 C。`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，
+并由同一个 C 编译器编译两者。
+
+```bash
+$ yo compile main.yo --backend llvm -o app
+$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+```
+
+- `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
+  `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+- 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
+- `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
+  可以编译同一个程序。
+- `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
+  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
+- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 
@@ -122,6 +185,9 @@ $ scoop install vcpkg
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+编译器链接 OpenSSL，因此需要它的开发文件（Debian 与 Ubuntu：`libssl-dev`；Fedora：`openssl-devel`；macOS：
+`brew install openssl@3`）。在 Linux 上，脚本在安装其他依赖时一并安装它；它通过 `pkg-config` 查找其位置，也知道 Homebrew 的安装位置。
 
 这样构建的安装没有 `vendor/` 目录，因此声明了 `Mimalloc` 的根模块在那里无法构建
 （[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#堆)）。

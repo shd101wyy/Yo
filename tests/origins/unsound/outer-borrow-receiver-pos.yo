@@ -1,0 +1,36 @@
+// expect: accept
+// A method's reborrow of its `&mut` field is for `self`.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+impl(
+  generic(q : Origin),
+  H(q),
+  part : (fn(self : &mut Self) -> &mut(ArrayList(i32), self))(&mut self.b.v),
+  whole : (fn(self : &mut Self) -> &mut B)(&mut self.b.*),
+  held : (fn(self : &mut Self) -> W(self))(W(self)(m : &mut self.b.v))
+);
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  mut(r) := H(b)(b : &mut b);
+  s := r.part();
+  grow(&mut s.*);
+  t := r.held();
+  grow(&mut t.m.*);
+  println(r.whole().v.len());
+});
+export(main);

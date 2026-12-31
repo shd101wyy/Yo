@@ -1,0 +1,30 @@
+// expect: E0912
+// An error site of the tree checker, `_projection_call_root_error`. A call that may store its argument where its result
+// points, given a view of a temporary, and the result is returned.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ GlobalAllocator } :: import("std/allocator");
+_Slot :: struct(base : *u8, top : usize);
+Store :: struct(_s : UnsafeCell(_Slot));
+impl(
+  Store,
+  new : (fn() -> Self)(Store(_s : UnsafeCell.new(_Slot(base : (*u8)(unsafe(GlobalAllocator.malloc(usize(4096))).unwrap()), top : usize(0))))),
+  put : (fn(generic(T : Type), self : &Self, v : T) -> &mut(T, self))({
+    s := self._s.get();
+    top := unsafe(s.*.top);
+    unsafe(s.*.top = (top + (((size_of(T) + usize(15)) / usize(16)) * usize(16))));
+    p := (*T)((*void)(unsafe(unsafe(s.*.base).add(top))));
+    unsafe(__yo_ptr_write(p, v));
+    unsafe(&mut p.*)
+  })
+);
+impl(Store, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base))))))));
+H :: struct(r : &str);
+mks :: (fn() -> String)(String.from("a string long enough for the heap, quite long"));
+f :: (fn(st : &Store) -> &(H, st))(st.put(H(r : mks().as_str())));
+main :: (fn() -> unit)({
+  st := Store.new();
+  h := f(&st);
+  println(h.r);
+});
+export(main);

@@ -93,8 +93,7 @@ test("atomic cells are Send and Sync", {
   comptime_assert(Type.impls(Channel(i32), Send), "Channel(i32) is Send");
   comptime_assert(Type.impls(Channel(i32), Sync), "Channel(i32) is Sync");
 });
-// Raw pointers exist only under pragma(Pragma.AllowUnsafe), so their rules are
-// pinned in tests/send-sync-raw-pointer.test.yo.
+// The rules of raw pointers are pinned in tests/send-sync-raw-pointer.test.yo.
 // Naming `JoinHandle(T)` inside a sync test body instantiates the type and
 // emits its Drop body, whose `__yo_join_handle_release_raw` call must pull
 // in the async runtime
@@ -164,11 +163,11 @@ _spawn_send_dyn_box :: (fn() -> i32)({
 test("dyn(Box.new(v)) into a Dyn(Trait, Send) crosses Thread.spawn", {
   assert(_spawn_send_dyn_box() == i32(5), "an Arc-boxed payload");
 });
-// A manual Sync impl needs pragma(Pragma.AllowUnsafe), as a manual Send does.
+// A manual Sync impl is written inside `unsafe(...)`, as a manual Send is.
 comptime_expect_error({
   _SsClaimsSync :: struct(n : i32);
   impl(_SsClaimsSync, Sync());
-}, "requires pragma(Pragma.AllowUnsafe)");
+}, "A manual 'Sync' claim is a raw operation");
 // An `Arc`'s payload is shared by every handle, so it must be Send.
 comptime_expect_error({
   _SsArcRc :: Arc(struct(r : Rc(i32)));

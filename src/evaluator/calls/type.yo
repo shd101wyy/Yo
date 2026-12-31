@@ -10,7 +10,6 @@
 //!   uses its default/assigned value, `runtimeArgExprsInOrder[i]` is set to the
 //!   function callee expr as a placeholder (acceptable since codegen is not yet done).
 //! - `isComptimeOnlyType` is approximated via `_is_comptime_only_type_approx`.
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -24,9 +23,9 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   ast_expr_strip_borrow_marker,
+  ast_expr_names_a_slot,
   ast_place_text,
   BF_ADDRESS_OF,
-  BF_DOT,
   BK_BORROW_MUT
 } :: import("../../expr.yo");
 {
@@ -41,12 +40,13 @@ pragma(Pragma.AllowUnsafe);
   note_mut_lend_value
 } :: import("../../expr-info.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
-{ Environment, env_adopt, get_variables_from_env, is_shared_reborrow_binding } :: import("../../env.yo");
+{ Environment, env_adopt, find_variable_in_env, is_shared_reborrow_binding } :: import("../../env.yo");
 { TypeValue, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
+{ lent_slot_value } :: import("../../constant-object.yo");
+{ type_is_sized, same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -54,9 +54,9 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext, ExpectedTypeCtx, TypeCallResult, in_def_time_trial } :: import("../context.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
-{ TypeField } :: import("../types/field.yo");
-{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
-{ shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
+{ TypeField, positional_field_index, instantiate_field_default } :: import("../types/field.yo");
+{ transfer_value_into, component_lend_require_mut, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
+{ shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, judge_mut_lend_value } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
 { E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
@@ -79,6 +79,7 @@ _is_comptime_only_type_approx :: (fn(t : &TypeValue) -> bool)(
 ///
 /// `type_fields`  — the TypeField descriptors for the target type (from field registry).
 /// `is_union_type` — when `true`, exactly one argument is expected.
+/// `self_ty`        — the type being built.
 ///
 ///
 try_to_call_type_with_arguments :: (
@@ -88,7 +89,8 @@ try_to_call_type_with_arguments :: (
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
     ctx : &mut EvalContext,
-    is_union_type : bool
+    is_union_type : bool,
+    self_ty : &TypeValue
   ) -> Result(TypeCallResult, AnyError)
 )({
   n_fields := type_fields.len();
@@ -107,15 +109,23 @@ try_to_call_type_with_arguments :: (
     );
     sp_i = (sp_i + usize(1));
   });
-  // Validate argument count.
-  if(n_args > n_fields, {
+  // Validate argument count. A field whose declaration gives its value takes no
+  // argument.
+  (n_open : usize) = usize(0);
+  for(
+    type_fields,
+    f => if(f.assigned_value.is_none(), {
+      n_open = (n_open + usize(1));
+    })
+  );
+  if(n_args > n_open, {
     return(
       .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(function_callee_expr),
-              `Failed to call the type. Too many members provided. Expected ${n_fields.to_string()} arguments, got ${n_args.to_string()}.`
+              `Failed to call the type. Too many members provided. Expected ${n_open.to_string()} arguments, got ${n_args.to_string()}.`
             )
           )
         )
@@ -183,7 +193,8 @@ try_to_call_type_with_arguments :: (
       i = (i + usize(1));
     });
     arg_expr := match(arg_expr_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(function_callee_expr.*));
-    field_opt := type_fields.get(i).cloned();
+    (member_element_position_index : usize) = positional_field_index(type_fields, i);
+    field_opt := type_fields.get(member_element_position_index).cloned();
     member_element := match(
       field_opt,
       .Some(f) => f.clone(),
@@ -202,7 +213,6 @@ try_to_call_type_with_arguments :: (
         )
       }
     );
-    (member_element_position_index : usize) = i;
     // Check if the arg uses a label `field: value`.
     (actual_arg_expr : AstExpr) = Rc.clone(arg_expr);
     label_match := ast_expr_is_fn_call_of(&arg_expr, ":", .Some(usize(2)));
@@ -350,7 +360,7 @@ try_to_call_type_with_arguments :: (
           // `&r` over a reference binding, or `&h.r` over a reference field,
           // lends its own storage, a `&&T`
           // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-          if(ast_expr_is_atom(&actual_arg_expr) || ast_expr_is_fn_call_of(&actual_arg_expr, BF_DOT, Option(usize).Some(usize(2))), {
+          if(ast_expr_names_a_slot(&actual_arg_expr), {
             note_self_lend_operand(ast_expr_id(&actual_arg_expr), t9_is_mut_marker);
             // A field that takes a reference to a reference: the place lends
             // itself in every tree.
@@ -378,7 +388,7 @@ try_to_call_type_with_arguments :: (
     // reference there (the read rule, decision 43 step 2 N1e-2b — the
     // expected type is the field's). `&r`/`&mut r` lends `r` itself, a
     // `&&T` (§7 P3); the referent is spelled `&r.*`.
-    t9_field_is_reference := match(&member_element.ty, Rc(.Reference(_, _, _)) => true, _ => false);
+    t9_field_is_reference := match(&member_element.ty, Rc(.Reference(..)) => true, _ => false);
     evaluated_arg := try(evaluate_expression_raw(&actual_arg_expr, &env, ctx));
     ctx.expected_type = saved_expected;
     arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
@@ -412,7 +422,7 @@ try_to_call_type_with_arguments :: (
         // for a lend.
         // `&r` of a reference binding (§7 P3): a lend of `r`'s own storage,
         // whose place is typed as the reference itself.
-        Rc(.Reference(_, _, _)) => cond(
+        Rc(.Reference(..)) => cond(
           is_reference_self_place(ast_expr_id(&evaluated_arg)) => {
             t9w_lend_ty = lend_place_reference_type(&evaluated_arg, &arg_info, t9w_mut.*, ctx);
           },
@@ -455,6 +465,9 @@ try_to_call_type_with_arguments :: (
     // callee's body the `lends_mut` bit of the parameter it is rooted in.
     t9w_made_mut := (t_slot_is_mut_ref(&member_element.ty) && (t9w_lend_ty.is_some() || t_slot_is_mut_ref(&arg_info.ty())));
     note_mut_lend_value(ast_expr_id(&evaluated_arg), t9w_made_mut);
+    if(t9w_made_mut && t9w_lend_ty.is_some(), {
+      try(judge_mut_lend_value(&evaluated_arg, &env, ctx));
+    });
     // The `&mut` the field takes is exclusive: not through a `&` path. A
     // `&mut` reference field read bare (`M(r : m.r, …)`) is the reborrow
     // `&mut m.r.*` (REFERENCES_AND_ORIGINS.md O3 "Reborrows"), and through
@@ -465,6 +478,7 @@ try_to_call_type_with_arguments :: (
     // (`origin_of`, R-FIELD)
     // (issues/fixed/2026-11-11-a-mut-reference-field-read-by-value-is-copied-so-two-holders-share-one-exclusive-borrow.md).
     if(t9w_made_mut, {
+      if(t9_is_mut_marker, try(component_lend_require_mut(&evaluated_arg, &ast_expr_token(&actual_arg_expr), "a `&mut` argument", &env, ctx)));
       t9w_what := `store \`${local_borrow_place_text(&evaluated_arg)}\` in the \`&mut\` field \`${member_element.label}\``;
       match(
         shared_borrow_param_root_of_place(&evaluated_arg, &env, ctx),
@@ -490,7 +504,7 @@ try_to_call_type_with_arguments :: (
     // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
     if(t_slot_is_mut_ref(&member_element.ty) && ast_expr_is_atom(&evaluated_arg) && is_reference_read(ast_expr_id(&evaluated_arg)), {
       match(
-        get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()),
         .Some(srb_v) => if(is_shared_reborrow_binding(srb_v.*.id()), {
           try(
             raise_flow_violation(
@@ -603,7 +617,8 @@ try_to_call_type_with_arguments :: (
     // call through the field trusts.
     try(raise_function_value_origin_mismatch(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx));
     // Store the result.
-    values(member_element_position_index) = arg_info.value();
+    // A reference field that lends a constant keeps which constant it is.
+    values(member_element_position_index) = if(t_slot_is_borrow(&member_element.ty) && type_is_sized(&t_slot_pointee(&member_element.ty)), lent_slot_value(arg_info.value(), &evaluated_arg, &ctx.expr_info_table), arg_info.value());
     runtime_arg_exprs_in_order(member_element_position_index) = evaluated_arg;
     arg_types(member_element_position_index) = Option(TypeValue).Some(arg_type);
     checked_indices.insert(member_element_position_index, true);
@@ -619,7 +634,7 @@ try_to_call_type_with_arguments :: (
         match(
           field_opt2,
           .Some(field) => {
-            has_default := field.default_value.is_some();
+            has_default := field.default_value_expr.is_some();
             has_assigned := field.assigned_value.is_some();
             if(!(has_default || has_assigned), {
               // C18: a missing required field is ALWAYS a hard error (never a
@@ -634,6 +649,22 @@ try_to_call_type_with_arguments :: (
               mf_msg := `Missing field "${field.label}" in the call to ${ast_expr_to_string(function_callee_expr)}: the field has no default value.`;
               try(raise_flow_violation(with_code(format_error_message(ast_expr_token(function_callee_expr), &mf_msg), E_ARGUMENT_COUNT_MISMATCH), ctx));
             }, {
+              // A default evaluated for this struct.
+              match(
+                &field.default_env,
+                .Some(de) => match(
+                  &field.default_value_expr,
+                  .Some(dve) => {
+                    made := try(instantiate_field_default(&field, dve, de, self_ty, ctx));
+                    values(ci) = made.info.value();
+                    runtime_arg_exprs_in_order(ci) = Rc.clone(&made.expr);
+                    ci = (ci + usize(1));
+                    continue;
+                  },
+                  .None => ()
+                ),
+                .None => ()
+              );
               // Use default or assigned value.
               default_val := cond(
                 has_default => field.default_value.clone(),

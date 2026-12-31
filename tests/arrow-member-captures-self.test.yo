@@ -1,0 +1,50 @@
+//! The parameters of a `->` literal are parameters: a future the body returns
+//! may borrow the place of a reference-typed one, as the body of a `fn(...)`
+//! literal may.
+//! issues/fixed/2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+
+Reader :: trait(
+  bare : (fn(self : &Self, io : Io) -> Impl(Future(usize))),
+  annotated : (fn(self : &Self, io : Io) -> Impl(Future(usize))),
+  typed : (fn(self : &Self, io : Io) -> Impl(Future(usize))),
+  waits : (fn(self : &mut Self, by : usize, io : Io) -> Impl(Future(usize))),
+  (by_default : (fn(self : &Self, io : Io) -> Impl(Future(usize)))) ?= (
+    (self, io) -> io.async({ self : &self.* }(io : Io) => {
+      n := io.await(self.*.bare(io));
+      n + usize(1)
+    })
+  )
+);
+Named :: struct(name : String);
+impl(
+  Named,
+  Reader(
+    bare : (
+      (self, io) -> io.async({ self : &self.* }(io : Io) => self.name.len())
+    ),
+    annotated : (
+      (self : &Self, io : Io) -> io.async({ self : &self.* }(io : Io) => self.name.len())
+    ),
+    typed : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(io.async({ self : &self.* }(io : Io) => self.name.len())),
+    waits : (
+      (self, by, io) -> io.async({ self : &mut self.*, by }(io : Io) => {
+        before := self.name.len();
+        io.await(yield_now(io));
+        self.name.push_str("!");
+        before + by
+      })
+    )
+  )
+);
+test("a future of an arrow member borrows `self`", {
+  mut(s) := Named(name : String.from("abc"));
+  assert(io.await(s.bare(io)) == usize(3), "bare parameters");
+  assert(io.await(s.annotated(io)) == usize(3), "annotated parameters");
+  assert(io.await(s.typed(io)) == usize(3), "a signature");
+  assert(io.await(s.waits(usize(10), io)) == usize(13), "a `&mut` borrow across an await");
+  assert(s.name == String.from("abc!"), "the write went through the borrow");
+  assert(io.await(s.by_default(io)) == usize(5), "a default of the trait");
+});

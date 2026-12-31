@@ -361,3 +361,41 @@ test("body of the wrong type is rejected", {
     wrong_body()
   });
 });
+// ---------- an impl above the impl of its supertrait, or above a derive ----------
+// (issues/fixed/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md)
+_Sup :: trait(sup_tag : (fn(self : &Self) -> i32));
+_Sub :: trait(where(Self <: _Sup));
+_CopySub :: trait(where(Self <: Copy));
+_Above :: struct(x : i32);
+impl(_Above, _Sub());
+impl(_Above, _Sup(sup_tag : (fn(self : &Self) -> i32)(self.x)));
+impl(_Above, _CopySub());
+derive(_Above, Clone, Copy);
+test("an impl above the impl or derive that its trait requires", {
+  p := _Above(x : i32(3));
+  q := p;
+  assert(p.sup_tag() == i32(3), "the supertrait's member");
+  assert(q.x == i32(3), "a Copy of it");
+});
+// ---------- a method of a built-in type declared below code that is forced early ----------
+// (issues/fixed/2026-12-29-a-method-of-a-primitive-declared-further-down-is-not-found-from-code-forced-early.md)
+_Early :: struct(n : i32);
+_early_width :: (fn() -> i32)(_Early(n : i32(1)).width_of("ab"));
+_early_twice :: (fn() -> i32)(_Early(n : i32(21)).twice());
+impl(_Early, width_of : (fn(self : &Self, t : &str) -> i32)(t.later_width()));
+impl(_Early, twice : (fn(self : &Self) -> i32)(self.n.later_doubled()));
+impl(str, later_width : (fn(self : &Self) -> i32)(i32(7)));
+impl(i32, later_doubled : (fn(self : Self) -> i32)(self * i32(2)));
+test("a method of str or i32 declared below is found from a definition forced early", {
+  assert(_early_width() == i32(7), "str.later_width");
+  assert(_early_twice() == i32(42), "i32.later_doubled");
+});
+// A reference impl on `String` changes which of its members `std/string` looks
+// up first, so a member of `str` that it declares further down is asked for early.
+_Reads :: trait(read_back : (fn(self : Self) -> i32));
+impl(generic(p : Origin), &(String, p), _Reads(read_back : (fn(self : Self) -> i32)(i32(1))));
+test("a reference impl on String leaves std's own methods of str in place", {
+  s := String.from("ab");
+  assert((&s).read_back() == i32(1), "the reference impl");
+  assert(s.chars().count() == usize(2), "String.chars goes through str.chars");
+});

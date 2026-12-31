@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 test("Test comptime f32", {
@@ -147,9 +146,12 @@ test("Test comptime f32", {
     small :: f32(0.001); // 1e-3
     large :: f32(1000.0); // 1e3
     sci_prod :: (small * large); // 1.0f32
-    sci_div :: (large / small); // 1000000.0f32 (1e6)
+    // The f32 nearest 0.001 is a little above it, so the f32 quotient is just
+    // below 1e6, at compile time as at run time.
+    sci_div :: (large / small); // 999999.9375f32
     comptime_assert(sci_prod == f32(1.0));
-    comptime_assert(sci_div == f32(1000000.0));
+    comptime_assert(sci_div == f32(999999.9375));
+    assert(sci_div == (runtime(f32(1000.0)) / runtime(f32(0.001))), "the run-time quotient");
   };
   // Test precision limits (f32 has about 7 decimal digits of precision)
   {
@@ -3001,24 +3003,28 @@ test("Test mutation", {
       Rectangle(width : f32, height : f32)
     );
     derive(Shape, Copy, Clone);
-    c1 :: Shape.Circle(5.0);
+    mut(c1) :: Shape.Circle(5.0);
     c2 :: c1;
-    c1.radius = 10.0;
+    c1 = Shape.Circle(10.0);
     // comptime_print("c1 ", c1);
     // comptime_print("c2 ", c2);
-    // issues/fixed/comptime-enum-payload-field-assignment-is-a-silent-no-op.md:
-    // the assignment used to be accepted and discarded.
-    comptime_assert(c1.radius == 10.0);
-    comptime_assert(c2.radius == 5.0); // c2 should remain unchanged with value semantics
-    r1 :: Shape.Rectangle(1.0, 2.0);
-    r1.width = 7.0;
-    comptime_assert(r1.width == 7.0);
-    comptime_assert(r1.height == 2.0);
+    comptime_assert(match(c1, .Circle(radius) => (radius == 10.0), .Rectangle(..) => false));
+    comptime_assert(match(c2, .Circle(radius) => (radius == 5.0), .Rectangle(..) => false)); // c2 should remain unchanged with value semantics
+    // The payload of an enum's one variant is written by its field's name; the
+    // assignment used to be accepted and discarded
+    // (issues/fixed/comptime-enum-payload-field-assignment-is-a-silent-no-op.md).
     Single :: enum(Only(v : i32));
     derive(Single, Copy, Clone);
     o1 :: Single.Only(3);
     o1.v = 9;
     comptime_assert(o1.v == 9);
+    Pair2 :: enum(Both(a : i32, b : i32));
+    derive(Pair2, Copy, Clone);
+    p1 :: Pair2.Both(1, 2);
+    p2 :: p1;
+    p1.a = 7;
+    comptime_assert((p1.a == 7) && (p1.b == 2));
+    comptime_assert(p2.a == 1);
   };
   // A reference-counted handle (`Rc`) is not allowed in a compile-time context
   {
@@ -3165,57 +3171,64 @@ test("Test comptime Ptr value", {
   // Test 1: Simple address-of and dereference
   {
     val :: i32(42);
-    p :: addr_of(val);
-    comptime_assert(p.* == i32(42));
+    p :: unsafe(addr_of(val));
+    comptime_assert(unsafe(p.*) == i32(42));
   };
   // Test 2: Pointer assignment
   {
-    val :: i32(10);
-    p :: addr_of(val);
-    p.* = i32(20);
-    comptime_assert(val == i32(20));
+    assigned :: (fn() -> comptime(i32))({
+      val :: i32(10);
+      p :: unsafe(addr_of(val));
+      unsafe(p.* = i32(20));
+      val
+    });
+    comptime_assert(assigned() == i32(20));
   };
   // Test 3: Multiple derefs
   {
     val :: i32(5);
-    p1 :: addr_of(val);
-    p2 :: addr_of(p1);
-    comptime_assert(p2.*.* == i32(5));
+    p1 :: unsafe(addr_of(val));
+    p2 :: unsafe(addr_of(p1));
+    comptime_assert(unsafe(p2.*.*) == i32(5));
   };
   // Test 4: Another pointer value test
   {
     val :: i32(100);
-    p :: addr_of(val);
-    comptime_assert(p.* == i32(100));
+    p :: unsafe(addr_of(val));
+    comptime_assert(unsafe(p.*) == i32(100));
   };
   // Test 5: Function that reads through pointer
   {
     read_ptr :: (fn(comptime(p) : *i32) -> comptime(i32))({
-      return(p.*);
+      return(unsafe(p.*));
     });
     val :: i32(42);
-    comptime_assert(read_ptr(addr_of(val)) == i32(42));
+    comptime_assert(unsafe(read_ptr(addr_of(val))) == i32(42));
   };
   // Test 6: Function that mutates through pointer
   {
     increment :: (fn(comptime(p) : *i32) -> comptime(unit))({
-      p.* = (p.* + i32(1));
+      unsafe(p.* = (p.* + i32(1)));
     });
     counter :: i32(0);
     comptime_assert(counter == i32(0));
-    increment(addr_of(counter));
+    unsafe(increment(addr_of(counter)));
     comptime_assert(counter == i32(1));
-    increment(addr_of(counter));
+    unsafe(increment(addr_of(counter)));
     comptime_assert(counter == i32(2));
   };
 });
 // Test 7: Test pointer to Array value
 test("Test comptime Array value", {
-  arr :: [i32(0), i32(1), i32(2)];
-  p :: addr_of(arr(0));
-  p.* = 16;
-  p2 :: addr_of(arr(1));
-  p2.* = 18;
+  assigned :: (fn() -> comptime([i32 ; 3]))({
+    arr :: [i32(0), i32(1), i32(2)];
+    p :: unsafe(addr_of(arr(0)));
+    unsafe(p.* = 16);
+    p2 :: unsafe(addr_of(arr(1)));
+    unsafe(p2.* = 18);
+    arr
+  });
+  arr :: assigned();
   comptime_assert(arr(0) == i32(16));
   comptime_assert(arr(1) == i32(18));
   comptime_assert(arr(2) == i32(2));
@@ -3319,7 +3332,8 @@ test("Comptime SomeType constraint validation", {
     trait(
       Output : Type,
       index : (fn(comptime(self) : *Self, comptime(idx) : Idx) -> comptime(*Self.Output)),
-      where(Self <: Comptime, Self.Output <: Comptime)
+      where(Self <: Comptime),
+      where(Self.Output <: Comptime)
     )
   );
 });

@@ -1,0 +1,316 @@
+//! `CNames` over the compiler's codegen context: what the C printer of
+//! lowered bodies asks of the C program, answered by the registries and the
+//! leaf functions the tree emitter uses too, so that a program may mix the two
+//! function by function (plans/backlog/LOWERED_IR.md §8.2).
+{ FuncId } :: import("../../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ EvalValue } :: import("../../value.yo");
+{ replace } :: import("std/mem");
+{ Emitter } :: import("../../emitter.yo");
+{ Token } :: import("../../token.yo");
+{ TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_ptr, t_with_func_result, t_with_resolution } :: import("../../types/creators.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ CaptureMode, capture_mode, may_be_a_bit_field, resolution_chain_end, type_is_sized } :: import("../../types/utils.yo");
+{ get_adopted_extern_c_type, is_function_type, is_never_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
+{ AstExpr } :: import("../../expr.yo");
+{ MemberName } :: import("../../layout/shape.yo");
+{ get_func_type, is_closure_fn } :: import("../../function-value.yo");
+{ is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
+{ FfiCheck, FfiCheckForm, get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
+{ FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
+{ should_skip_function_codegen, declare_value_function, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
+{ generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
+{ resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
+{ emit_unsized_place_drop } :: import("../exprs/rc-fns.yo");
+{ get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
+{ panic_path_text } :: import("../exprs/panic.yo");
+{ spawn_entry_function } :: import("../exprs/parallelism.yo");
+{ start_gen_frame, gen_member_name } :: import("../exprs/gen.yo");
+{ emit_io_op_place } :: import("../async/state-machine.yo");
+{ sig_is_variadic } :: import("../../yir/place-type.yo");
+{ CNames, CSymbol, CAwait, CHECK_REPORT } :: import("./names.yo");
+{ value_c_type, future_value_of, future_literal_of, runs_at_once_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of } :: import("./future-names.yo");
+/// The type `sig` of the function whose evaluated body is `root`, with the type
+/// of that body behind the `Impl(...)` that the result spells: the one its
+/// prototype returns. The signature of a generic function's instance has none,
+/// or the one of the definition's trial.
+closed_signature :: (fn(context : &FunctionGenerationContext, sig : &TypeValue, root : &AstExpr, ensures(is_function_type(&closed) == is_function_type(sig))) -> (closed : TypeValue))({
+  slot := match(sig, Rc(.Func({ result })) => Rc.clone(result), _ => return(Rc.clone(sig.*)));
+  result := t_slot_pointee(&slot);
+  if(t_slot_is_borrow(&slot) || !is_some_type(&result), {
+    return(Rc.clone(sig.*));
+  });
+  hidden := match(context.base.get_expr_info(root), .Some(info) => resolution_chain_end(&info.ty()), .None => return(Rc.clone(sig.*)));
+  if(is_never_type(&hidden), Rc.clone(sig.*), t_with_func_result(sig, &t_with_resolution(&result, &hidden)))
+});
+/// The future that the function `instance` returns, whose prototype returns
+/// `result` (`CSymbol.future`).
+returned_future :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, result : &String, ensures(match(&future, .Some(ty) => !is_function_type(ty), .None => true))) -> (future : Option(TypeValue)))(
+  match(emitted_future_type(instance, &mut context.base), .Some(ty) => if(get_type_string(&ty, &mut context.base) == result.*, .Some(ty), .None), .None => .None)
+);
+/// The function a call of `instance` names, when a definition of it is
+/// printed.
+_fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
+  entry := match(context.base.get_function_entry(instance), .Some(found) => found, .None => return(_member_symbol(context, instance.text())));
+  // Calls of a function that only calls a builtin are the builtin: who asks
+  // for its symbol takes its address.
+  if((entry.c_name.len() == usize(0)) || (should_skip_function_codegen(instance, &entry.c_name, &entry.value) && !declare_value_function(instance, &mut context.base)), {
+    return(.None);
+  });
+  result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
+  note_step_call(instance);
+  sig := match(&entry.value, Rc(.FuncVal(f, _)) => closed_signature(context, &get_func_type(instance), &f.*.*.body), _ => get_func_type(instance));
+  future := returned_future(context, instance, &result);
+  .Some(CSymbol(name : entry.c_name.clone(), sig : sig, result : result, takes_captures : is_closure_fn(instance), future : future))
+});
+/// The function that the member `def` is, `<type id>.<name>` (`FnRef`): the
+/// first of the type's members of that name that has a definition, as the tree
+/// emitter finds it.
+_member_symbol :: (fn(context : &mut FunctionGenerationContext, def : &String, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
+  dot := match(def.rfind("."), .Some(at) => at, .None => return(.None));
+  for(get_type_trait_methods_by_name(&def.substring(usize(0), dot), &def.substring(dot + usize(1), def.len())), entry => {
+    match(
+      &entry.value,
+      .Some(Rc(.FuncVal(f, _))) => {
+        id := f.*.*.func_id.clone();
+        if(context.base.get_function_entry(&id).is_some(), {
+          return(_fn_symbol(context, &id));
+        });
+      },
+      _ => ()
+    );
+  });
+  .None
+});
+/// The drop glue of `ty`, defined on its first use (`CNames.drop_glue`). Two
+/// types that share a C type get two names, told apart by a number in the
+/// order of first use.
+_drop_glue :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(name.starts_with("__yo_drop_glue_"))) -> (name : String))({
+  key := type_key(ty);
+  match(context.base.drop_glue_names.get(&key).cloned(), .Some(known) => return(known), .None => ());
+  is_sized := type_is_sized(ty);
+  c_type := if(is_sized, get_type_string(ty, &mut context.base), get_type_string(&t_ptr(ty), &mut context.base));
+  name := `__yo_drop_glue_${context.base.drop_glue_names.len()}_${c_symbol_name(&c_type)}`;
+  // Named before its body is made: a field may reach this type again.
+  _before := context.base.drop_glue_names.insert(key, name.clone());
+  saved := replace(&mut context.base.emitter, Emitter.new());
+  rest := if(is_sized, generate_drop_code_for_value(&`(*__yo_v)`, ty, context), {
+    emit_unsized_place_drop(ty, &`(*__yo_v)`, &String.from("  "), context);
+    String.new()
+  });
+  if(rest.len() > usize(0), {
+    context.base.emitter.emit_string_line(&`${rest};`);
+  });
+  scratch := replace(&mut context.base.emitter, saved);
+  define_drop_fn(&name, &c_type, &scratch, context);
+  name
+});
+/// The id of `ty`: the address of a static of its own, declared on its first
+/// use, by whichever emitter meets it first (`generate_typeid`).
+_type_id :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(id.starts_with("((uintptr_t)&__yo_typeid_"))) -> (id : String))({
+  key := type_key(ty);
+  c_type := match(context.base.get_type_c_name(key.clone()), .Some(known) => known, .None => get_type_string(ty, &mut context.base));
+  name := `__yo_typeid_${c_symbol_name(&c_type)}`;
+  if(!context.base.type_id_static_names.contains(&name), {
+    _new := context.base.type_id_static_names.insert(name.clone());
+    _before := context.base.type_id_statics.insert(key, name.clone());
+    context.base.emit_typeid_static(name.clone(), String.new());
+  });
+  `((uintptr_t)&${name})`
+});
+/// The vtable that `dyn(...)` of such a value names (`generate_dyn_call`):
+/// the pass that collects the program's functions registered every one, so a
+/// key it does not have is a vtable the program does not build.
+_vtable :: (fn(context : &mut FunctionGenerationContext, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue), ensures(match(&name, .Some(text) => text.starts_with("__yo_vtable_"), .None => true))) -> (name : Option(String)))({
+  held := resolve_some_type_to_concrete(payload);
+  // A payload with no C type of its own (`i32`) is named by its key
+  // (`fixup_dyn_impl_keys`).
+  concrete := match(dyn_concrete_c_name(&held, &context.base), .Some(found) => found, .None => `unknown_${type_key(&held)}`);
+  suffix := match(counted, .Some(handle) => dyn_impl_key_suffix(false, handle), .None => dyn_impl_key_suffix(true, payload));
+  key := `${concrete}_${get_type_string(dyn_ty, &mut context.base)}${suffix}`;
+  if(context.base.dyn_impls.contains_key(&key), .Some(`__yo_vtable_${key}`), .None)
+});
+/// The function of the closure over `record`, as the pass before the bodies
+/// registered it (`register_impl_closure_call_mappings`).
+_closure_symbol :: (fn(context : &mut FunctionGenerationContext, record : &TypeValue, ensures(match(&symbol, .Some(s) => s.takes_captures, .None => true))) -> (symbol : Option(CSymbol)))({
+  id := match(resolve_some_type_to_concrete(record), Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => return(.None));
+  instance := match(context.base.impl_closure_call_map.get(&id), .Some(call) => call.closure_fid.clone(), .None => return(.None));
+  match(_fn_symbol(context, &instance), .Some(symbol) => if(symbol.takes_captures, .Some(symbol), .None), .None => .None)
+});
+/// The entry of a thread that runs the closure over `record`.
+_thread_entry :: (fn(context : &mut FunctionGenerationContext, record : &TypeValue, ensures(match(&name, .Some(text) => (text.len() > usize(0)), .None => true))) -> (name : Option(String)))({
+  concrete := resolve_some_type_to_concrete(record);
+  id := match(&concrete, Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => return(.None));
+  instance := match(context.base.impl_closure_call_map.get(&id), .Some(call) => call.closure_fid.clone(), .None => return(.None));
+  symbol := match(_fn_symbol(context, &instance), .Some(found) => found, .None => return(.None));
+  c_type := get_type_string(&concrete, &mut context.base);
+  .Some(spawn_entry_function(&symbol.name, &instance, &c_type, &concrete, context))
+});
+/// The C lvalue of a module's binding, as `get_variable_name_for_codegen`
+/// spells it.
+_global_name :: (fn(at : &Token, name : &String, ensures(match(&place, .Some(text) => (text.len() > name.len()), .None => true))) -> (place : Option(String)))({
+  module_path := at.*.*.module_path.*.clone();
+  if(!is_module_level_global(&module_path, name), {
+    return(.None);
+  });
+  c_name := `${sanitize_for_c_identifier(name, false)}${module_global_c_suffix(&module_path)}`;
+  // The first touch on each thread runs a thread-local's initializer.
+  .Some(if(is_thread_local(&module_path, name), `(*${c_name}__tl_get())`, c_name))
+});
+_fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeValue, ensures(text.contains("(*)"))) -> (text : String))({
+  // Whatever future the function returns, a pointer to it is called as
+  // returning the interface (`fn_value_c_name`).
+  erased := match(sig, Rc(.Func({ result : slot })) => erased_future_result_type_string(&t_slot_pointee(slot), &mut context.base), _ => Option(String).None);
+  pointer := generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false);
+  // A variadic C function takes its other arguments where the target's ABI
+  // puts them only when it is called as variadic.
+  if(sig_is_variadic(sig), `${pointer.substring(usize(0), pointer.len() - usize(1))}, ...)`, pointer)
+});
+_CHECK_FAILED :: "__yo_ir_check_failed";
+_CHECK_FAILED_WITH :: "__yo_ir_check_failed_with";
+_UNSIGNED_DIFFERENCE :: "__yo_ir_unsigned_difference";
+/// The function a failed check calls, defined on its first use, so that a
+/// program printed by the tree emitter alone does not have it.
+_check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED)) -> (name : String))({
+  key := String.from(_CHECK_FAILED);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    params := "(const uint8_t* message, size_t message_len, const uint8_t* detail, size_t detail_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit)";
+    context.base.value_enum_rc_protos.push_str(`__attribute__((cold, noinline)) static _Noreturn void ${key}${params};\n`.as_str());
+    context.base.value_enum_rc_defs.push_str(
+      `__attribute__((cold, noinline)) static _Noreturn void ${key}${params} {
+  fflush(stdout);
+  fprintf(stderr, "%.*s", (int)message_len, (const char*)message);
+  if (detail != NULL) fprintf(stderr, ": %.*s", (int)detail_len, (const char*)detail);
+  if (shown == 1) fprintf(stderr, ": %llu not in [0, %llu)", (unsigned long long)found, (unsigned long long)limit);
+  if (shown == 2) fprintf(stderr, ": %lld not in [0, %lld)", (long long)found, (long long)limit);
+  fprintf(stderr, " (at %.*s:%u:%u)\\n", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);
+  __yo_abort();
+}
+`.as_str()
+    );
+  });
+  key
+});
+/// The function of a check whose report is a static record, and the record's
+/// type, defined on the first use.
+_check_failed_with :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED_WITH)) -> (name : String))({
+  key := String.from(_CHECK_FAILED_WITH);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    failed := _check_failed(context);
+    params := `(const ${CHECK_REPORT}* r, uint64_t found, uint64_t limit)`;
+    context.base.value_enum_rc_protos.push_str(
+      `typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } ${CHECK_REPORT};
+__attribute__((cold, noinline)) static _Noreturn void ${key}${params};
+`.as_str()
+    );
+    context.base.value_enum_rc_defs.push_str(
+      `__attribute__((cold, noinline)) static _Noreturn void ${key}${params} {
+  ${failed}(r->message, r->message_len, r->detail, r->detail_len, r->file, r->file_len, r->line, r->column, r->shown, found, limit);
+}
+`.as_str()
+    );
+  });
+  key
+});
+/// `a - b` and whether it is less than zero, for unsigned operands, defined
+/// on the first use. gcc's second CSE pass drops the subtraction that
+/// `__builtin_sub_overflow` made while another `a - b` still reads its result
+/// (issues/fixed/2026-12-29-gcc-drops-the-difference-of-builtin-sub-overflow.md),
+/// so only clang, which makes better code of the builtin, is given it.
+_unsigned_difference :: (fn(context : &mut FunctionGenerationContext, ensures(name == _UNSIGNED_DIFFERENCE)) -> (name : String))({
+  key := String.from(_UNSIGNED_DIFFERENCE);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    context.base.value_enum_rc_protos.push_str(
+      `#if defined(__clang__)
+#define ${key}(a, b, to) (!__builtin_sub_overflow((a), (b), (to)))
+#else
+#define ${key}(a, b, to) (*(to) = (a) - (b), (a) >= (b))
+#endif
+`.as_str()
+    );
+  });
+  key
+});
+/// Ask the C compiler whether the field has an address (`CNames.takes_address`).
+_takes_address :: (fn(context : &mut FunctionGenerationContext, at : &Token, owner : &TypeValue, name : &MemberName, ty : &TypeValue, ensures(!asked || is_struct_type(owner))) -> (asked : bool))({
+  if(!may_be_a_bit_field(owner, ty), {
+    return(false);
+  });
+  adopted := match(get_adopted_extern_c_type(owner), .Some(found) => found, .None => return(false));
+  label := match(name, .Yo(written) => written.*.clone(), .Fixed(_) => return(false));
+  context.base.add_ffi_check(
+    FfiCheck(form : FfiCheckForm.Address(owner : Rc.clone(owner)), c_name : c_field_name(owner, &label), ty : Rc.clone(ty), token : at.clone(), header : adopted.c_header.clone(), const_args : ArrayList(Option(EvalValue)).new())
+  );
+  true
+});
+/// The codegen context as the printer sees it. `CNames` may import nothing of
+/// codegen, and the context's module nothing of what answers here, so the impl
+/// stands with a type of this module (E0643).
+///
+/// SAFETY: made by `over` for one call of `print_body` and gone with it, while
+/// the caller holds the context exclusively. A field `&mut(FunctionGenerationContext, p)`
+/// would say so to the compiler, but a `Dyn(CNames)` names no origin and takes no
+/// value that borrows a local (E0912).
+ContextNames :: struct(_at : *FunctionGenerationContext);
+impl(
+  ContextNames,
+  over : (fn(context : &mut FunctionGenerationContext, ensures(r._at == unsafe(addr_of(context.*)))) -> (r : Self))(Self(_at : unsafe(addr_of(context.*)))),
+  _context : (fn(self : &mut Self, ensures(unsafe(addr_of(r.*)) == self._at)) -> (r : &mut FunctionGenerationContext))(unsafe(&mut self._at.*)),
+  _read : (fn(self : &Self, ensures(unsafe(addr_of(r.*)) == self._at)) -> (r : &FunctionGenerationContext))(unsafe(&self._at.*))
+);
+export(ContextNames);
+impl(
+  ContextNames,
+  CNames(
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> value_c_type(self._context(), ty)),
+    fn_symbol : ((self : &mut Self, instance : &FuncId) -> _fn_symbol(self._context(), instance)),
+    fn_value : ((self : &mut Self, instance : &FuncId) -> fn_value_c_name(instance, &mut self._context().base)),
+    c_function_value : ((self : &mut Self, sig : &TypeValue, c_name : &String) -> c_function_value_code(sig, c_name.clone(), &mut self._context().base)),
+    drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self._context(), ty)),
+    site_path : ((self : &Self, at : &Token, written : bool) -> if(written, panic_path_text(at), guard_path_text(&at.*.*.module_path.*))),
+    member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => c_field_name(owner, label), .Fixed(fixed) => fixed.clone())),
+    takes_address : ((self : &mut Self, at : &Token, owner : &TypeValue, name : &MemberName, ty : &TypeValue) -> _takes_address(self._context(), at, owner, name, ty)),
+    holds_lent_value : (
+      (self : &Self, owner : &TypeValue, name : &MemberName) -> match(
+        owner,
+        Rc(.Struct({ id })) => match(name, .Yo(label) => match(capture_mode(id, label), .Some(mode) => (mode == CaptureMode.Lent), .None => false), .Fixed(_) => false),
+        _ => false
+      )
+    ),
+    variant_tag : ((self : &Self, enum_ty : &TypeValue, variant : &String) -> get_enum_variant_c_name(enum_ty, variant, &self._read().base)),
+    type_id : ((self : &mut Self, ty : &TypeValue) -> _type_id(self._context(), ty)),
+    vtable : ((self : &mut Self, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue)) -> _vtable(self._context(), dyn_ty, payload, counted)),
+    closure_symbol : ((self : &mut Self, record : &TypeValue) -> _closure_symbol(self._context(), record)),
+    thread_entry : ((self : &mut Self, record : &TypeValue) -> _thread_entry(self._context(), record)),
+    static_object : ((self : &mut Self, id : &String, c_type : &String, init : &String) -> self._context().base.comptime_pointer_static(id, c_type, init)),
+    global_name : ((self : &Self, at : &Token, name : &String) -> _global_name(at, name)),
+    fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> _fn_pointer_type(self._context(), sig)),
+    use_intel_syntax : (
+      (self : &mut Self) -> {
+        context := self._context();
+        context.base.needs_intel_asm_syntax = true;
+        mark_needs_intel_asm_syntax();
+        context.base.needs_intel_asm_syntax
+      }
+    ),
+    start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> start_gen_frame(ty, at, record, self._context())),
+    frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self._context())),
+    check_failed : ((self : &mut Self) -> _check_failed(self._context())),
+    check_failed_with : ((self : &mut Self) -> _check_failed_with(self._context())),
+    unsigned_difference : ((self : &mut Self) -> _unsigned_difference(self._context())),
+    future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self._context(), ty)),
+    future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self._context(), ty)),
+    io_call : ((self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> io_call_of(io_ty, io_code, entry, future)),
+    runs_at_once : ((self : &mut Self, ty : &TypeValue) -> runs_at_once_of(self._context(), ty)),
+    await_lines : ((self : &mut Self, wait : &CAwait) -> await_lines_of(self._context(), wait)),
+    new_operation : ((self : &mut Self) -> emit_io_op_place(self._context()).unwrap_or(`__yo_io_op_new()`)),
+    scoped_cell : ((self : &mut Self, member : &String, ty : &TypeValue, future : &String, cell : &String) -> scoped_cell_of(self._context(), member, ty, future, cell)),
+    task_wait : ((self : &mut Self, future : &String) -> task_wait_of(self._context(), future))
+  )
+);
+export(closed_signature, returned_future);

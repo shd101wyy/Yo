@@ -38,7 +38,7 @@ The callee's `.None` arm is `return(out)`, a sibling of the arm that calls `.clo
 
 - A standalone program with the same shape did not reproduce it: `restore(&exprs, &idx)` with the `return(out)` sibling arm, called from a `Result` function as `exprs = restore(&exprs, &idx)`.
 - Which step sets `consumed_at_token` on the caller's binding.
-- Whether a test runs this path: the leak `tests/internal/verifier-list-len.test.yo` showed under P-1 came from a different defect, `issues/2026-12-08-a-try-inside-a-return-skips-the-drop-of-a-local-its-call-lends.md`.
+- Whether a test runs this path: the leak `tests/internal/verifier-list-len.test.yo` showed under P-1 came from a different defect, `issues/fixed/2026-12-08-a-try-inside-a-return-skips-the-drop-of-a-local-its-call-lends.md`.
 
 ## Mitigation in the P-1 PR
 

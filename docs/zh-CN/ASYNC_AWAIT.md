@@ -47,15 +47,16 @@ main :: (fn(io : Io) -> unit)({
   hb := io.spawn(b); // 启动 b 但不等待
   _ra := ha.await();
   _rb := hb.await();
-});
 
-// 并行：不同线程，真正的同时执行
-thread := Thread(unit).spawn(io => {
-  // 运行在不同的线程上，拥有自己独立的事件循环。
-  // 隔离：只有 Send 值能越过线程边界。
-  ();
+  // 并行：不同线程，真正的同时执行
+  thread := Thread(unit).spawn(io => {
+    // 运行在不同的线程上，拥有自己独立的事件循环。
+    // 隔离：只有 Send 值能越过线程边界。
+    ();
+  });
+  thread.join();
 });
-thread.join();
+export(main);
 ```
 
 ## 执行模型：惰性启动
@@ -190,7 +191,7 @@ test("my test", {
 `Allocator` 是一个分配器那样。
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` 接收调用线程的原生 `Io`。`Thread` 或线程池任务拿到的是其工作线程的
@@ -204,7 +205,7 @@ Io :: struct(ctx : ?*void, vtable : *IoVTable);
 
 测试可以给代码换一个不同的 `Io`，例如伪造时钟或模拟对端的 `Io`，它由原生值或
 自己的表构建。不要在测试之外自己构造 `Io`：`Io.native()`（调用线程的原生
-`Io`）需要 `pragma(Pragma.AllowUnsafe)`，它是为运行时的入口点而存在的。
+`Io`）要写在 `unsafe(...)` 里，它是为运行时的入口点而存在的。
 
 ### API
 
@@ -298,6 +299,7 @@ export(main);
 - `cond` 或 `match` 的两个分支、被重新赋值的局部变量，或同一函数的两个 `return`，让一个位置接收了
   两个不同的 future（E0630）；
 - 类型为 `Impl(Future(T))` 的结构体字段（E0631）；
+- 在另一个类型内部持有它的结果，`-> Option(Impl(Future(T)))`（E0644，见 [TRAITS.md](./TRAITS.md)）；
 - 返回 `Impl(Future(T))` 的 `Dyn(Fn(...))` 或 `Dyn` 方法，以及为参数、返回值、绑定、字段或类型实参
   写出的函数指针类型 `fn(...) -> Impl(Future(T))`（E0632）。`Impl(Fn(...) -> Impl(Future(T)))`
   参数是在每次调用处特化的一个闭包或函数，可以接受；
@@ -386,7 +388,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`Io` 本身就是一个普通的 struct，两个字（`ctx` 和 `vtable`，见
+`Io` 本身就是一个普通的 struct，两个字（`_ctx` 和 `_vtable`，见
 “`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
 绑定到编译器自己的操作：
 
@@ -396,7 +398,7 @@ impl(
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io，需要 pragma(Pragma.AllowUnsafe)
+  native : __yo_io_native  // () -> Io，在 unsafe(...) 里调用
 );
 ```
 
@@ -433,6 +435,8 @@ export(main);
 - 它可以作为组合器的操作数，即按值参数和结果都是 Future 的泛型函数（`both(a, b, io)`，参数类型为 `Impl(Future(A))` 和 `Impl(Future(B))`）：组合器自己的 Future 随之借用其操作数所借用的位置，并同样遵守这些规则。操作数可以是已绑定的 Future：`s := select(f, g, io)` 会把 `f` 冻结的位置一直冻结到 `s` 的最后一次使用。同一调用的两个操作数在任一方为 `&mut` 时不能借出重叠的位置（E0910）；对同一位置的两个 `&` 借用是允许的。结果不是 Future 的函数的按值 Future 参数，以及非泛型函数的按值 Future 参数（其函数体只在定义处检查一次，其 Future 无法携带操作数的借用），仍然拒绝它（E0909）。泛型组合器可以返回其操作数的值：仅通过 `Impl(Future(T))` 参数绑定的 `T` 会在调用的特化处解析，因此 `io.async({ op }(io : Io) => io.await(op))` 会以操作数自己的 `T` 交回其结果。`std/async` 的 `timeout` 和 `select` 就是这样的组合器（见[借用的 Future 上的超时与 select](#借用的-future-上的超时与-select)）；
 - 当它借用的每个位置都是某个函数自己的 `&`/`&mut` 参数时，该函数可以返回它，因为调用方借出的位置比它活得久。`&T` 参数要通过函数体自己的捕获列表借用（`{ &c }`）；只通过所捕获的闭包间接借用 `&T` 参数的 Future 被返回时是 E0909。函数经由 `&Impl(Fn(...))` 参数借到的借用闭包算作该参数（`m.with_lock({ &s }(v : &mut i64) => ..., io)`）；
 - 它可以用 `:=` 绑定。与局部借用一样，绑定从声明处到 Future 的最后一次使用冻结 Future 借用的每个位置，每个位置按其被借出时的方式冻结：`f := bump(&mut c, io);` 之后、`io.await(f)` 之前写 `c` 是 E0911，先 await 则没有问题（Future 的类型是 `Future(T, p)`，`p` 是它所借用内容的 origin）。函数也可以返回另一个调用在其自身参数上创建的 Future（`f(c : &mut C, io)` 返回 `bump(&mut c.*, io)`）；
+- 丢弃它会丢弃其函数体所捕获的值。如果某个被捕获的值的 `Drop` 可以读取它所借用的内容（带引用字段并实现了 `Drop` 的结构体），那么这次丢弃就是 Future 的最后一次使用：没有被 await 的 Future 会把它借用的位置冻结到所在块的末尾。请在写入之前 await 它，或者把它绑定在内层块中；
+- 借用的 Future 还持有它借出的位置和函数参数本身所持有的引用。设 `H :: struct(r : &String)`、`h := H(r : &y)`，方法为 `go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))`，则 `f := h.go(io);` 使 `y` 一直被借用到 `f` 的最后一次使用（此时写 `y` 是 E0911）。函数返回借用的 Future 时，每个持有引用的参数（带引用字段的结构体、`Option(&T)`、引用的列表）都计入，不论函数体用到了哪一个。只捕获拥有的值的 Future 不借用任何东西：先复制或 clone 它需要的内容；
 - 它不能通过 `match` 分支的模式绑定、用 `=` 重新赋值、用 `_ := ...` 丢弃、存储、被逃逸的闭包捕获或被 spawn（E0909），借用了函数局部变量的 Future 不能被返回（E0912）；
 - 调用的接收者和各个参数一经求值，它们借出的位置就由 Future 持有，因此同一调用中靠后的参数不能移动被借出的位置、给它赋值或再次以 `&mut` 借出它（`bump_by(&mut c, take(c), io)`，以及 `touch` 为 `&mut self` 方法时的 `bump_by(&mut c, c.touch(), io)`，都是 E0910）。请在语句之前算好这样的参数。普通调用同样拒绝这三种写法，只是它的借用随调用结束（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#两阶段借用与参数重叠)）。
 
@@ -505,6 +509,8 @@ export(main);
 `handle.abort()` 取消一个已 spawn 的任务。任务被标记为中止（-2），而且取消是
 **结构化的**：任务当前挂起所等待的东西会随它一起被取消。
 
+- 任务可以通过自己够得到的 `JoinHandle` 中止自己。它的函数体会继续运行到下一个需要等待的
+  await（任务在那里结束）或运行到末尾；在那之前所有局部变量都可读。
 - 挂起中的 I/O 操作或定时器会在操作系统层面被取消，前提是后端有取消路径（所有
   平台的定时器；Linux 上的 epoll 与 io_uring 描述符和数据报操作；macOS 上停在
   kqueue 中的描述符操作；Windows 上的 socket 操作）。没有取消路径的操作会运行到
@@ -694,7 +700,8 @@ while(c, {
 
 在 `io.async` 的 lambda 内部，`recur` 指的是**这个 lambda**，而不是返回它的那个函数。
 lambda 的签名是 `(io : Io) => …`，所以在那里写 `recur(n, io)` 会得到
-`E0603: Argument count mismatch: expected 1 arguments, got 2`。应当按名字调用外层的
+`E0603: Argument count mismatch: expected 1 arguments, got 2`；而 `recur(io)` 只有在
+lambda 的体从不 await 时才会再次运行它，在会 await 的体中是 E0936。应当按名字调用外层的
 `::` 函数：
 
 ```yo
@@ -1018,7 +1025,7 @@ static _Thread_local size_t __yo_pending_io_count = 0;
 static _Thread_local size_t __yo_active_watch_count = 0;
 
 // 每线程 I/O 后端（以 Linux 为例）
-static _Thread_local struct __yo_uring __yo_io_ring;
+static _Thread_local __yo_kring_t __yo_io_ring;
 ```
 
 这意味着：
@@ -1056,7 +1063,7 @@ int main(int argc, char** argv) {
 
 | 平台    | 后端                                            | 文件                    |
 | ------- | ----------------------------------------------- | ----------------------- |
-| Linux   | `io_uring`（内嵌环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
+| Linux   | `io_uring`（自有环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
 | macOS   | `kqueue`（kevent 就绪通知 + 同步 pread/pwrite） | `src/codegen/async/runtime-io-macos.yo`   |
 | Windows | I/O 完成端口（IOCP）                            | `src/codegen/async/runtime-io-windows.yo` |
 | WASM    | POSIX I/O（NODERAWFS）+ 定时器队列              | `src/codegen/async/runtime-io-wasm.yo`    |
@@ -1151,9 +1158,13 @@ export(main);
 
 **线程的程序体返回时仍处于 pending 或排队状态的任务，会在该线程退出时被 abort 并
 释放。** 之后不会再有任何东西驱动这个线程的事件循环，因此运行时会 abort 所有仍排队、
-或仍停靠在定时器 / I/O 操作上的任务，并释放任务本身、它等待中的 future 以及它捕获的
-全部内容——任务的 `Drop` 实现会在那里运行。`main` 返回之后不会再有任何任务体被
+或仍在等待的任务（无论等待的是定时器、I/O 操作、`Park`、channel、`Mutex`、`yield_now`
+还是另一个任务），并释放任务本身、它等待中的 future 以及它捕获的全部内容——任务的 `Drop` 实现会在那里运行。`main` 返回之后不会再有任何任务体被
 恢复执行：被 abort 任务的 resume 只运行它的释放守卫。
+
+在 Windows 上，系统可能仍在使用套接字、管道或文件操作的缓冲区，因此线程会先取消这些操作，
+并等到每个操作都结束；文件操作不会被取消，只会等待它完成。如果一秒之内没有任何进展，
+仍未结束的操作所属的任务就不会被释放。
 
 **实现细节：**
 
@@ -1589,7 +1600,9 @@ io.await(
 `std/async/mutex` 的 `Mutex(T)` 是一把临界区可以跨越 await 的锁：发现锁被占用的任务会停放自己，`unlock` 把锁移交给等待最久的任务。它与 Rust 的 `tokio::sync::Mutex` 一致：
 
 - `Mutex` 是只能移动的值（复制它是 E0901），任务以 `Arc(Mutex(T))` 共享它，每个任务持有 `Arc` 上自己的句柄；
-- `lock(self : &Self, io)` 和 `with_lock` 返回借用该互斥锁的 Future，所以它要在创建处通过句柄等待：`io.await(m.*.lock(io))`（经由 `Arc` 的共享借用可以跨越挂起点，见上文“借用的 Future”）；
+- 临界区是有作用域的，与 `std/sync` 的锁一样：`with_lock(body, io)` 运行同步的函数体，`with_lock_async(section, io)` 运行一个会 await 的临界区的 Future。无论临界区如何结束（包括提前 `return`、`try`，或等待它的任务被中止），二者都会释放锁；
+- `lock` 和 `unlock` 是给没有作用域可依附的临界区用的两个半边。两者之间没有任何绑定：在它们中间提前 `try` 或 `return` 会让锁一直保持占用；
+- `lock(self : &Self, io)`、`with_lock` 和 `with_lock_async` 返回借用该互斥锁的 Future，所以它要在创建处通过句柄等待：`io.await(m.*.lock(io))`（经由 `Arc` 的共享借用可以跨越挂起点，见上文“借用的 Future”）；
 - 当 `T` 是 `Send` 时它是 `Send` 和 `Sync`：一个短暂的阻塞守卫保护它的状态，所以不同线程的事件循环上的任务也可以争用同一把锁。`with_lock` 的函数体运行时从不持有这个守卫；
 - 等待者按到达顺序获得锁，无论各自运行在哪个线程的事件循环上：`unlock` 让锁保持占用，并把它标记为队首等待者所有，所以后来者和 `try_lock` 都无法抢先拿走它。
 
@@ -1603,16 +1616,23 @@ main :: (fn(io : Io) -> unit)({
   worker := Arc.clone(m); // 同一把锁的另一个句柄
   h := io.spawn(
     io.async({ worker }(io : Io) => {
-      io.await(worker.*.lock(io));
-      before := worker.*.get();
-      io.await(sleep(u64(1), io)); // 临界区跨越 await 仍然互斥
-      worker.*.set(before + i64(1));
-      worker.*.unlock();
+      io.await(
+        worker.*.with_lock_async(
+          io.async({ worker : worker.clone() }(io : Io) => {
+            before := worker.*.get();
+            io.await(sleep(u64(1), io)); // 临界区跨越 await 仍然互斥
+            worker.*.set(before + i64(1));
+          }),
+          io
+        )
+      );
     })
   );
-  io.await(m.*.lock(io));
-  m.*.set(m.*.get() + i64(1));
-  m.*.unlock();
+  io.await(
+    m.*.with_lock(v => {
+      v.* = (v.* + i64(1));
+    }, io)
+  );
   h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });

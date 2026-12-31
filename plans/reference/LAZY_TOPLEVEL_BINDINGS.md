@@ -183,6 +183,12 @@ inside a free function finds `impl(File, ...)` whether it is above or below.
 Impls whose receiver head is not a simple atom (rare) are forced at the first
 miss of ANY method lookup, then at module end.
 
+A lookup that misses repairs itself. Three questions do not miss: whether a type is move-only (`Drop`), what its copy
+kind is (`Copy`, `Clone`), and whether it implements a trait that a negative impl denies (`Send` is derived from the
+fields). One rule covers them (v0.2.95): before such a question is answered, the pending impls and derives of the type
+that could answer it are registered (`_register_pending_answers`, `src/evaluator/context.yo`). One that cannot be
+registered yet waits, and no answer given while one waits is remembered (`pending_answers_waited`).
+
 ### 4.5 Retiring the shell pre-pass
 
 Once 4.3 exists, `_try_create_forward_shell` and the `__forward_shell`

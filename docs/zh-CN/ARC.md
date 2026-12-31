@@ -145,8 +145,6 @@ Arc.make_mut(&mut b) = i32(2); // b 得到自己的单元
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
 
-安全代码只能调用 `Arc.try_unwrap`：编译器把 `Arc.get_mut` 与 `Arc.make_mut` 视为可能通过原子对象写入的调用，在安全代码中拒绝它们。
-
 ## 如何选择
 
 | 需求                       | 推荐工具                   |
@@ -158,6 +156,7 @@ assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ## 语义
 
 - **原子引用计数**：`Arc` 使用原子递增/递减操作，`Arc.strong_count(&a)` 以原子加载读取计数
+- **同一性**：当两个句柄指向同一个单元时，`Arc.ptr_eq(&a, &b)` 为 `true`；`==` 比较的是载荷。
   （[SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md#读取计数)）。
 - **共享所有权**：`Arc.clone(a)` 共享底层分配；源值之后仍被使用的句柄隐式拷贝是 E0901。
 - **借用解引用**：`.*` 提供对内部值的借用访问。

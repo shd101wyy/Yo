@@ -6,10 +6,6 @@
 //!
 //! This file keeps the `EvalModuleFieldResult` / `evaluate_module_field`
 //! symbols.
-//!
-//! Stubs (deferred):
-//!   - ?= (default value) and =/`:=` (assigned value) module field forms
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
 {
@@ -31,7 +27,7 @@ import("std/fmt");
   create_unknown_val
 } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_repair } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { is_valid_variable_name } :: import("../utils.yo");
@@ -44,9 +40,7 @@ EvalModuleFieldResult :: struct(
 );
 /// Evaluate a single module field expression.
 ///
-/// Handles `label: type` form only.
-/// Stubs `?=` (default value) and `=`/`:=` (assigned value) forms — Phase 3.
-/// Rejects `::` form with a descriptive error.
+/// Handles the form `label : type` only.
 evaluate_module_field :: (
   fn(
     expr : &AstExpr,
@@ -58,45 +52,19 @@ evaluate_module_field :: (
 )({
   module_field_idx;
   is_for_module_type;
-  // Stub: ?= default value form
-  if(ast_expr_is_fn_call_of(expr, "?=", Option(usize).Some(usize(2))), {
+  // A member has a type and nothing else: `f :: T`, `f := T`, `f = T` and
+  // `f ?= T` give one message.
+  has_value := (ast_expr_is_fn_call_of(expr, "::", Option(usize).Some(usize(2))) || (ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(expr, "=", Option(usize).Some(usize(2)))));
+  if(has_value || ast_expr_is_fn_call_of(expr, "?=", Option(usize).Some(usize(2))), {
+    message := String.from("A member of `extern(...)` or `c_include(...)` is declared with its type, `f : T`: C has its value.");
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("evaluate_module_field: ?= (default value) is not yet supported (Phase 3)")
-            )
-          )
-        )
-      )
-    );
-  });
-  // : form is explicitly disallowed in module fields
-  if(ast_expr_is_fn_call_of(expr, "::", Option(usize).Some(usize(2))), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Cannot use \"::\" for module field. Use \":=\" instead.\nAll module fields are compile-time only by default.")
-            )
-          )
-        )
-      )
-    );
-  });
-  // Stub: =/`:=` assigned value forms
-  if(ast_expr_is_fn_call_of(expr, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("evaluate_module_field: assigned value form is not yet supported (Phase 3)")
+            if(
+              has_value,
+              format_error_message_with_repair(ast_expr_token(expr), &message, Option(String).None, String.from(":"), String.from("write `:`")),
+              format_error_message(ast_expr_token(expr), &message)
             )
           )
         )
@@ -118,7 +86,7 @@ evaluate_module_field :: (
       )
     );
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   label_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   type_expr := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   // Validate label identifier

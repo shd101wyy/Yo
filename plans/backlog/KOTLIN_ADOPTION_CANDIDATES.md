@@ -11,7 +11,7 @@ from Kotlin for Yo"). The Kotlin member of the candidate catalogues
 [`JAI_ADOPTION_CANDIDATES.md`](../archive/JAI_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: each candidate ends
 with a verdict and with what would decide it, and the catalogue is pull-only
-(`POST_VBD_PLAN.md` rule 4). *Judgment* marks an assessment.
+(`plans/README.md`). *Judgment* marks an assessment.
 
 **Sources and their limits.** The Kotlin claims were read on 2026-12-02 from
 kotlinlang.org and the KEEP repository; the list is at the end, and each

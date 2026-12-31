@@ -1,0 +1,42 @@
+//! Two borrows that something can write under: of a `mut(G)` module-level place across a
+//! call, and through a handle that is moved. Their twins, which nothing can write, are
+//! tests/origins/unsound/rc-payload-*-pos.yo and immutable-module-place-*-pos.yo: only the
+//! loan-facts pass accepts those (plans/backlog/LOAN_FACTS_PASS.md §5.3 rule 3, §8.5 item 2a),
+//! so they are refused until it decides alone. A `mut(G)` place across an `await` is
+//! tests/cli-cases/*-across-an-await-*-a-mutable-module-place-is-e0911.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+Counter :: struct(n : i32, name : Option(String));
+(mut(g_hits) : i32) = i32(0);
+_hit :: (fn() -> i32)({
+  g_hits = (g_hits + i32(1));
+  g_hits
+});
+_counter :: (fn(n : i32) -> Rc(Counter))(
+  Rc.new(Counter(n : n, name : Option(String).Some(String.from("a name on the heap"))))
+);
+test("a payload is read before its handle is moved", {
+  c := _counter(i32(4));
+  n := c.*.n;
+  _gone := c;
+  assert((n + _hit()) == i32(5), "the value, and one call");
+});
+comptime_expect_error(
+  mutable_module_place_across_a_call_rejected :: (fn() -> i32)({
+    hits := &g_hits;
+    _n := _hit();
+    hits.*
+  }),
+  "Cannot call `_hit` while `hits` is live"
+);
+comptime_expect_error(
+  handle_moved_under_its_borrow_rejected :: (fn() -> i32)({
+    c := _counter(i32(4));
+    n := &c.*.n;
+    {
+      _gone := c;
+    };
+    n.*
+  }),
+  "Cannot move `c` here"
+);

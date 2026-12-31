@@ -46,6 +46,13 @@ TokenData :: struct(
   /// beside `kind` so it fills the padding after the 4-byte enum: the
   /// struct stays the size it was.
   (written : bool) ?= false,
+  /// True for a token of a signature (a clause, a result type) that an exit
+  /// check splices into the body (`signature_part`). It keeps its position in
+  /// the signature, for messages and for the loan rules, and it is no part
+  /// of the body's own source: the rules that read the extent of a tree off
+  /// its tokens compare only tokens of one side (`tokens_of_one_source`).
+  /// Beside `written`, in the same padding.
+  (spliced : bool) ?= false,
   /// The token's text, a SHARED cell like `input`/`module_path` below:
   /// identifier, keyword, operator, dot and number tokens take the
   /// canonical cell of `intern_token_str` (one per distinct text), the
@@ -95,6 +102,65 @@ TokenData :: struct(
 );
 derive(TokenData, Eq(TokenData));
 Token :: Rc(TokenData);
+/// Whether `a` and `b` are positions in one source text: of one module, and
+/// both of the code written there or both of a spliced signature part
+/// (`TokenData.spliced`). Only such two are ordered by `character` when the
+/// extent of a tree is read off its tokens.
+tokens_of_one_source :: (fn(a : &Token, b : &Token, ensures(!r || (a.*.*.spliced == b.*.*.spliced))) -> (r : bool))(
+  (a.*.*.spliced == b.*.*.spliced) && (a.*.*.module_path == b.*.*.module_path)
+);
+/// The width of the token's text in runes, the unit of `character`.
+token_width :: (fn(t : &Token, ensures(usize(r) <= t.*.*.value.*.len())) -> (r : u32))({
+  text := t.*.*.value.*.as_bytes();
+  (n : u32) = u32(0);
+  (i : usize) = usize(0);
+  while(i < text.len(), i = (i + usize(1)), {
+    // A continuation byte (`10xxxxxx`) starts no rune.
+    if((text(i) & u8(192)) != u8(128), {
+      n = (n + u32(1));
+    });
+  });
+  n
+});
+/// A token at the end of `last` (its start plus its text's width), carrying
+/// the text `value`: a node synthesized to run after an operand that ends at
+/// `last` stands there, so every pass that compares positions (a move or a
+/// temporary of the operand against an exit) sees the operand first. Within
+/// `f(...)` it is at most at the closing parenthesis. Not written by a person
+/// (`written` stays false).
+token_after :: (fn(last : &Token, value : &String) -> Token)({
+  width := token_width(last);
+  Rc.new(
+    TokenData(
+      kind : last.*.*.kind,
+      value : Rc.new(value.clone()),
+      row : last.*.*.row,
+      column : (last.*.*.column + width),
+      character : (last.*.*.character + width),
+      byte_offset : (last.*.*.byte_offset + u32(last.*.*.value.*.len())),
+      module_path : Rc.clone(last.*.*.module_path),
+      input : Rc.clone(last.*.*.input)
+    )
+  )
+});
+/// `tok` at its own position, marked as no part of the source around it
+/// (`TokenData.spliced`).
+spliced_token :: (fn(tok : &Token, ensures(r.*.spliced)) -> (r : Token))(
+  Rc.new(
+    TokenData(
+      kind : tok.*.*.kind,
+      written : tok.*.*.written,
+      spliced : true,
+      value : Rc.clone(tok.*.*.value),
+      row : tok.*.*.row,
+      column : tok.*.*.column,
+      character : tok.*.*.character,
+      byte_offset : tok.*.*.byte_offset,
+      module_path : Rc.clone(tok.*.*.module_path),
+      input : Rc.clone(tok.*.*.input)
+    )
+  )
+);
 is_operator_char :: (fn(c : rune) -> bool)(
   cond(
     (c.char == u32(61)) => true,
@@ -304,6 +370,10 @@ find_matching_bracket :: (fn(tokens : &ArrayList(Token), start : usize) -> Optio
   .None
 });
 export(
+  tokens_of_one_source,
+  token_width,
+  token_after,
+  spliced_token,
   TokenKind,
   Token,
   TokenData,

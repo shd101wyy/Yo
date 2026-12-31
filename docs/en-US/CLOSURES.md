@@ -53,13 +53,15 @@ its environment borrows it in a [capture list](#capture-lists).
 
 The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
 it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
-nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)).
+nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)). It captures by the rules of a `=>` closure
+without a capture list.
 
 ## Closure Capture Semantics
 
 Closures capture variables from their environment:
 
 - **Value types** (primitives, structs) are captured by value: a `Copy` value is copied, any other is moved in
+- **A `&T` reference** (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding) is captured by copying the reference, so the closure refers to what it refers to: `() => p.len()` is `{ p }() => p.len()`. To keep a value of its own, the closure captures one: `{ n : p.* }`, or `{ s : p.clone() }`. A `&mut T` reference is captured only in a [capture list](#capture-lists)
 - **A shared cell** (`Rc`, `Arc`) is captured as a handle the closure owns; a second handle is spelled in the capture list, `{ data : Rc.clone(data) }`
 - A closure may write its own by-value state only when it is typed `FnMut` or `FnOnce` (E0913 otherwise)
 
@@ -135,7 +137,9 @@ export(main);
   boxing it into a `Dyn(Fn(...))` is E0909 (a `Dyn` payload may not borrow).
 - **The list is exhaustive.** With a list the body may read only the listed
   captures and module-level items; `{}()` captures nothing. Without a list,
-  capture stays implicit.
+  capture stays implicit: a name the body reads is the entry `name`. A closure,
+  an `io.async` body, a `gen` and a `coro` body, and a `Thread.spawn` body
+  follow this one rule.
 - **Lending a literal.** A borrow marker in front of a literal lends the whole
   literal: `&mut { &mut z }(x) => …` is `&mut ({ &mut z }(x) => …)`, and
   `&x => …`, `&() => …` and `&(x, y) => …` are lent closures. A by-value slot
@@ -155,6 +159,13 @@ export(main);
   (`ArrayList(type_of(f))`), an `io.async` body or a slot carrying `Escapable`
   or `Send` (E0909), and it may not outlive what it borrows (E0911/E0912). A
   `&mut` capture also makes the closure move-only (E0901 on a copy).
+- **A closure that can be called again does not hand out what its `&mut` capture
+  refers to**, as in Rust: `{ &mut x }() => x.as_str()` at an `FnMut` slot is
+  E0912, because the next call could write what the first result reads. Return
+  an owned value, or let the caller pass the place as a parameter. A closure
+  with a capture list at an `FnOnce` slot is called once and may return it. What
+  the captured value itself refers to (a `&str` read out of a captured list) may
+  be returned at every call.
 - **`Copy` and `Clone` follow the capture record**, as in Rust: a closure is
   `Copy` (`Clone`) exactly when every by-value capture is. A closure whose
   captures are all `&` is `Copy`; one that owns a `String`, an `Rc` or a
@@ -171,7 +182,7 @@ export(main);
 - **Call arguments are exclusive.** A closure that holds a `&mut` capture is
   lent exclusively, so a call may not also pass anything that reaches the
   borrowed place, the receiver and a called closure included (E0910):
-  `bump({ &z }() => z, &mut z)` is rejected. A `Copy` value passed by value
+  `bump({ &z }() => z.*, &mut z)` is rejected. A `Copy` value passed by value
   is copied before the call and reaches nothing, so `self.mix(self.tail)`
   with a `u64` field is accepted.
 - A capture list on a `->` function literal or an `io.async` body is an

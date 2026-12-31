@@ -140,3 +140,18 @@ test("a generic impl's observer reads a list held in a field", {
   b.tick();
   assert(b.count() == usize(3), "two ticks appended two copies");
 });
+/// A clause that is a `match`, inherited by a method whose result is a `Result`.
+/// issues/fixed/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md
+_BoundedStep :: trait(
+  step_to : (fn(self : &Self, k : i32, ensures(match(&r, .Ok(n) => (n.* < i32(1000)), .Err(n) => (n.* < i32(1000))))) -> (r : Result(i32, i32)))
+);
+_StepsBy :: struct(by : i32);
+impl(
+  _StepsBy,
+  _BoundedStep(
+    step_to : (fn(self : &Self, k : i32) -> (r : Result(i32, i32)))(.Ok(k + self.by))
+  )
+);
+test("an inherited clause that is a `match`", {
+  assert(_StepsBy(by : i32(2)).step_to(i32(1)).unwrap_or(i32(0)) == i32(3), "the member runs under it");
+});

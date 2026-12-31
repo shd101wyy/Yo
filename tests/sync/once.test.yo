@@ -8,6 +8,8 @@ import("std/libc/stdio");
 { Thread, ThreadPool, spawn } :: import("std/thread");
 { WaitGroup } :: import("std/sync/waitgroup");
 { AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+{ RefCell } :: import("std/sync/refcell");
+{ Mutex } :: import("std/sync/mutex");
 // ============================================================================
 // Basic operations
 // ============================================================================
@@ -218,6 +220,21 @@ comptime_expect_error({
   NonSendObj :: struct(x : Rc(i32));
   Bad :: OnceLock(NonSendObj);
 });
+// `get` lends `&T` to every thread that shares the cell, so the cell is `Sync`
+// only when `T` is: a `RefCell` moves with its cell, and is never read by two
+// threads
+// (issues/fixed/2026-12-29-a-oncelock-of-a-refcell-is-shared-between-threads.md).
+comptime_assert(Type.impls(OnceLock(RefCell(i32)), Send), "the cell moves with its value");
+comptime_assert(!Type.impls(OnceLock(RefCell(i32)), Sync), "a shared cell lends its RefCell to two threads");
+comptime_assert(Type.impls(OnceLock(i32), Sync), "a cell of a Sync value is shared");
+comptime_assert(Type.impls(Arc(OnceLock(Mutex(i32))), Send), "and a value that guards its own writes");
+// `Arc` asks `Sync` of what it shares, so no thread gets a handle of such a cell.
+comptime_expect_error({
+  _share_a_refcell :: (fn() -> unit)({
+    _l := Arc.new(OnceLock(RefCell(i32)).new());
+  });
+  _share_a_refcell();
+}, "does not implement required trait Sync");
 test("OnceLock new is empty", {
   cell := OnceLock(i32).new();
   assert(!cell.is_initialized(), "a fresh cell is not initialized");

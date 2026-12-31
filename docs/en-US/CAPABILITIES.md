@@ -93,7 +93,7 @@ its kinds:
   dispatch); an `Fn`, `FnMut` or `FnOnce` bound is one. A marker bound
   (`Send`, `Copy`) or an unbounded type variable is not: the body can only
   move or drop such a value.
-- `duck`: a type variable listed in a `duck(...)` clause.
+- `duck`: a type variable named in a `duck(...)` clause.
 
 A parameter prints as written, its reference included (`c : &mut Ctx`). A
 result has kinds of its own:
@@ -248,7 +248,7 @@ total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
 
 // The driver holds the coroutine and the handler, and resumes with each answer.
 run :: (
-  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64), H <: Lookup)) -> i64
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64)), where(H <: Lookup)) -> i64
 )({
   mut(answer) := i64(0);
   while(true, {

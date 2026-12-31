@@ -1,0 +1,32 @@
+//! An enum with a discriminant no `int` holds is 8 bytes in C on the GNU
+//! ABIs, and `size_of` and `align_of` say so: a `Box` of one was allocated
+//! with a 4-byte tag and the store wrote past it
+//! (issues/fixed/2026-12-25-an-enum-with-a-discriminant-above-u32-is-sized-with-a-4-byte-tag.md).
+//! The batch runs under AddressSanitizer.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Platform, platform } :: import("std/process");
+Code :: enum(Small(x : u8) = 1, Large = 5000000000);
+Bare :: enum(Below = -1, Above = 4000000000);
+Fits :: enum(Zero = 0, Top = 4294967295);
+test("a boxed enum with a wide discriminant fits its block", {
+  b := Box.new(Code.Small(x : u8(7)));
+  assert(match(&b.*, .Small(x) => (x.* == u8(7)), .Large => false), "the payload is read back");
+});
+test("a list of enums with a wide discriminant keeps its elements apart", {
+  mut(xs) := ArrayList(Code).new();
+  for(i32(0) .. i32(9), i => xs.push(Code.Small(x : u8(i))));
+  (mut(sum) : i32) = i32(0);
+  for(&xs, c => {
+    sum = (sum + match(c, .Small(x) => i32(x.*), .Large => i32(100)));
+  });
+  assert(sum == i32(36), "0 to 8");
+});
+test("size_of and align_of count the wide tag", {
+  // The MSVC ABI keeps every enum an int.
+  windows := (platform == Platform.Windows);
+  assert(size_of(Code) == cond(windows => usize(8), true => usize(16)), "tag and payload");
+  assert(align_of(Code) == cond(windows => usize(4), true => usize(8)), "the tag's alignment");
+  assert(size_of(Bare) == cond(windows => usize(4), true => usize(8)), "a negative value beside one above int");
+  assert(size_of(Fits) == usize(4), "unsigned int holds these");
+});

@@ -474,8 +474,8 @@ export(main);
 ## Contracts per step: `accepts`, `yields`, `completes`
 
 A function that returns a coroutine states what each step does in the
-`ensures` of its labelled result. Three clauses, each a whole argument of
-`ensures(...)`:
+`ensures` of its labelled result. Three clauses, each an `ensures(...)` of its
+own:
 
 | Clause | States | Checked |
 | --- | --- | --- |
@@ -491,7 +491,9 @@ On a generator the same word has one binder, `yields(g, v => P)`
 
 exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -518,7 +520,7 @@ export(main);
   directly, and any other parameter only through `old(...)`.
 - **Form.** A clause that is part of a larger predicate, names something other
   than the labelled result, sits on a function whose body does not end in the
-  `coro` expression, reads what it may not, or cannot run as a check is
+  `coro` expression (`return(coro(...))` does not), reads what it may not, or cannot run as a check is
   E0948. A `yields` or `completes` clause that cannot run is the exception in
   a module `check`, `compile` or `build` reads as its own: no site checks it,
   and the run counts it `unchecked` in its one `contracts:` line. In a module
@@ -548,7 +550,7 @@ a body is a `gen`.
 | --- | --- |
 | E0941 | `yield` outside a `gen` or `coro` body, or inside a closure or `fn` literal nested in one |
 | E0942 | a value is live across a `yield` that cannot be: a borrow of the body's own local or a by-value capture, a method receiver borrowed before a `yield` in its arguments, or a value that carries the resume argument's lend |
-| E0943 | the body's form: not a closure literal, a `gen` with a parameter or a `return(v)`, a `coro` with two or more parameters, a resume type that is not known or spells an origin |
+| E0943 | the body's form: not a closure literal, a `gen` with a parameter or a `return(v)`, a `coro` with two or more parameters, a resume type that is not known or spells an origin, or a `recur` in the body, which is no function (call the outer function by name) |
 | E0944 | the frame contains itself; box the recursive use (`yo fix` writes the box) |
 | E0945 | `io.await` in the body |
 | E0946 | `try` in a `gen` body whose item is not a `Result` |

@@ -108,7 +108,7 @@ IoVTable :: struct(
   // net: socket, bind, listen, accept, connect, send, recv, sendto, recvfrom, shutdown, setsockopt, getsockopt, …
   // process: spawn_cwd, wait, …; watch: poll_add, fs_event, …; dns: lookup
 );
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 derive(Io, Copy, Clone);
 impl(Io, !Send());
 impl(Io, !Sync());
@@ -121,9 +121,9 @@ impl(
   state : __yo_io_state,
   spawn : __yo_io_spawn,
   /// The calling thread's native loop and reactor: the value `main` received,
-  /// and the one a `Thread` or pool worker is handed. Pragma-gated: ordinary
+  /// and the one a `Thread` or pool worker is handed. A raw operation: ordinary
   /// code takes `io` as an argument and never constructs one.
-  native : (fn() -> Io)(…)      // under Pragma.AllowUnsafe; extern __yo_io_native()
+  native : (fn() -> Io)(…)      // called inside unsafe(...); extern __yo_io_native()
 );
 ```
 
@@ -320,7 +320,7 @@ Why not port it to Yo now, in order of weight:
 2. **What Yo would add is not where the work is.** Yo brings the type
    checker, `Drop` and the verifier. The runtime is raw pointers,
    `_Thread_local` statics, atomics on the cross-thread inbox and a
-   `_Static_assert`ed future prefix. Ported to Yo under `Pragma.AllowUnsafe`,
+   `_Static_assert`ed future prefix. Ported to Yo as unsafe code,
    it would be C with a worse spelling, and `yo verify` would have nothing to
    say about it.
 3. **Bootstrapping and compile time.** The compiler is the heaviest user of
@@ -482,7 +482,7 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   exn)` (`std/fs/watch`; the watcher keeps its `Io` for the `Drop` that
   unregisters it, as its two words while a struct reaching `IoVTable`
   breaks `Stream.map`:
-  `issues/2026-11-25-a-stream-combinator-on-a-type-reaching-a-future-returning-fn-field-calls-an-unemitted-function.md`), and the private `_park_sender`/`_park_receiver`
+  `issues/fixed/2026-11-25-a-stream-combinator-on-a-type-reaching-a-future-returning-fn-field-calls-an-unemitted-function.md`), and the private `_park_sender`/`_park_receiver`
   (`std/async/channel`), `_acquire_or_park` (`std/async/mutex`) and
   `_wait_any` (`std/async`).
 - **Guard rails** (ALLOCATION_FREE_ASYNC §4): `scripts/check-io-guard-rails.sh`

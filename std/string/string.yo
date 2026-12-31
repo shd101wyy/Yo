@@ -29,7 +29,6 @@
 //! unstable — the surface is Rust-shaped and settled, and the D12
 //! `parse_*() -> Option(T)` spellings are gone (`s.parse(T)` is the one way),
 //! so no pending deletion blocks it; it awaits a freeze review.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list.yo");
 { rune } :: import("./rune.yo");
 // The shared UTF-8 primitives (std/encoding/utf8) — one decoder for the whole
@@ -139,7 +138,7 @@ impl(
     });
     (count : usize) = (end - start);
     mut(buf) := ArrayList(u8).with_capacity(count);
-    buf.extend_from_ptr(self.ptr().add(start), count);
+    unsafe(buf.extend_from_ptr(self.ptr().add(start), count));
     String(_bytes : buf)
   }),
   /// An owned `String` with the same text — Rust's `to_owned`.
@@ -185,8 +184,9 @@ impl(
   _bytes_equal_at : (fn(self : &Self, at : usize, other : &str, len : usize) -> bool)(
     cond(
       (len == usize(0)) => true,
+      // The first byte decides most candidates of a search without a call.
       // SAFETY: both runs are inside their strings (the caller's bounds).
-      true => (unsafe(memcmp((*void)(self.ptr().add(at)), (*void)(other.ptr()), len)) == int(0))
+      true => unsafe((self.ptr().add(at).* == other.ptr().*) && (memcmp((*void)(self.ptr().add(at)), (*void)(other.ptr()), len) == int(0)))
     )
   ),
   /// Byte offset of the first occurrence of `substr` at or after `from_index`
@@ -366,7 +366,7 @@ impl(
     mut(buf) := ArrayList(u8).with_capacity(len * n);
     (mut(i) : usize) = usize(0);
     while(i < n, i = (i + usize(1)), {
-      buf.extend_from_ptr(self.ptr(), len);
+      unsafe(buf.extend_from_ptr(self.ptr(), len));
     });
     String(_bytes : buf)
   })
@@ -423,7 +423,7 @@ impl(
       return(Self(_bytes : ArrayList(u8).new()));
     });
     mut(bytes) := ArrayList(u8).with_capacity(slen);
-    bytes.extend_from_ptr(slice.ptr(), slen);
+    unsafe(bytes.extend_from_ptr(slice.ptr(), slen));
     return(Self(_bytes : bytes));
   }),
   /// Create a string from a C null-terminated string *(u8)
@@ -442,7 +442,7 @@ impl(
       return(.Ok(Self(_bytes : ArrayList(u8).new())));
     });
     mut(bytes) := ArrayList(u8).with_capacity(len);
-    bytes.extend_from_ptr(cstr, len);
+    unsafe(bytes.extend_from_ptr(cstr, len));
     return(.Ok(Self(_bytes : bytes)));
   }),
   /// Convert the string to a C string, rejecting an interior NUL.
@@ -474,7 +474,7 @@ impl(
     mut(bytes_with_null) := ArrayList(u8).with_capacity(bytes_len + usize(1));
     match(
       self._bytes.ptr(),
-      .Some(src) => bytes_with_null.extend_from_ptr(src, bytes_len),
+      .Some(src) => unsafe(bytes_with_null.extend_from_ptr(src, bytes_len)),
       .None => ()
     );
     bytes_with_null.push(u8(0));
@@ -521,13 +521,12 @@ impl(
     match(self, String(_bytes : b) => b)
   ),
   /// Get a str view into the string's UTF-8 bytes
-  /// PRIVILEGED raw pointer to the heap buffer for C interop and pragma'd
-  /// std internals — `ArrayList.ptr()`'s shape: `.None` before the first
+  /// The raw pointer to the heap buffer, for C interop and std's own
+  /// internals — `ArrayList.ptr()`'s shape: `.None` before the first
   /// allocation. The POINTER result (not a ptr+len struct) is what gates it:
-  /// a raw pointer value is a compile error in safe code, so a safe file
-  /// cannot hold the buffer at all — a `RawSlice` handout was measured
-  /// passing through safe code and into `random_bytes`, a use-after-free
-  /// WRITE after the string reallocated
+  /// every use of a raw pointer is written inside `unsafe(...)` — a
+  /// `RawSlice` handout was measured passing through safe code and into
+  /// `random_bytes`, a use-after-free WRITE after the string reallocated
   /// (issues/fixed/safe-code-holds-a-use-after-free-through-rawslice.md).
   /// The pointer dangles if the String mutates or dies — callers must not
   /// let it escape the borrow site; pair it with `.len()` at the same
@@ -582,7 +581,7 @@ impl(
     // origin is `self`'s (the elided origin of `-> &str`), so a caller
     // cannot keep it past the string's borrow.
     view := unsafe(__yo_str_from_raw_parts(base.add(st), e - st));
-    addr_of(view.*)
+    unsafe(addr_of(view.*))
   }),
   /// Decode the rune that STARTS at byte offset `index`.
   ///
@@ -607,11 +606,11 @@ impl(
     mut(new_bytes) := ArrayList(u8).with_capacity(self_len + other_len);
     match(
       self._bytes.ptr(),
-      .Some(p) => new_bytes.extend_from_ptr(p, self_len),
+      .Some(p) => unsafe(new_bytes.extend_from_ptr(p, self_len)),
       .None => ()
     );
     if(other_len > usize(0), {
-      new_bytes.extend_from_ptr(other.ptr(), other_len);
+      unsafe(new_bytes.extend_from_ptr(other.ptr(), other_len));
     });
     return(Self(_bytes : new_bytes));
   }),
@@ -623,7 +622,7 @@ impl(
       // pointer may view this very buffer, and a pointer taken before the
       // growth would dangle (issues/fixed/a-string-pushed-onto-itself-reads-its-freed-buffer.md).
       self._bytes.ensure_total_capacity(self._bytes.len() + slen);
-      self._bytes.extend_from_ptr(s.ptr(), slen);
+      unsafe(self._bytes.extend_from_ptr(s.ptr(), slen));
     });
   }),
   /// Append a single byte to this string in-place (mutates `self`).
@@ -652,17 +651,11 @@ impl(
   // (Inherent `clone` removed; the Clone trait impl below provides
   // the same semantics via `self : &mut Self` after the Phase D
   // migration. Calling `s.clone()` resolves to the trait method.)
-  /// Get the byte at the given index. Panics if the index is out of
-  /// bounds (mirrors `str`'s byte indexing). Use `len()` for the
-  /// valid range and `bytes()` for sequential iteration.
-  byte_at : (fn(self : &Self, index : usize) -> u8)({
-    b := &self._bytes;
-    match(
-      b.get(index).copied(),
-      .Some(v) => v,
-      .None => __yo_panic("String.byte_at: index out of bounds")
-    )
-  }),
+  /// The byte at `index`, which must be below `len()`. `bytes()` walks them
+  /// all.
+  byte_at : (fn(self : &Self, index : usize, requires(index < self.len(), "String.byte_at: index out of bounds")) -> u8)(
+    self._bytes(index)
+  ),
   /// Owned copy of the bytes in `[start, end)`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — these were
@@ -705,7 +698,7 @@ impl(
     mut(new_bytes) := ArrayList(u8).with_capacity(count);
     match(
       al.ptr(),
-      .Some(src_p) => new_bytes.extend_from_ptr(src_p.add(start_byte), count),
+      .Some(src_p) => unsafe(new_bytes.extend_from_ptr(src_p.add(start_byte), count)),
       .None => ()
     );
     Self(_bytes : new_bytes)
@@ -815,7 +808,7 @@ impl(
                     // once identifier tokens are interned (yo-self
                     // lexer intern table).
                     .Some(other_ptr) =>
-                      (unsafe(__yo_ptr_eq(&self_ptr, &other_ptr)) || (unsafe(memcmp((*void)(self_ptr), (*void)(other_ptr), self_len)) == int(0))),
+                      (__yo_ptr_eq(&self_ptr, &other_ptr) || (unsafe(memcmp((*void)(self_ptr), (*void)(other_ptr), self_len)) == int(0))),
                     .None => false
                   ),
                 .None => false
@@ -1269,10 +1262,10 @@ impl(
           search_value.index_in(self, pos),
           .Some(at) => {
             if(at > cut, {
-              out.extend_from_ptr(self.ptr().add(cut), at - cut);
+              unsafe(out.extend_from_ptr(self.ptr().add(cut), at - cut));
             });
             if(new_value.len() > usize(0), {
-              out.extend_from_ptr(new_value.ptr(), new_value.len());
+              unsafe(out.extend_from_ptr(new_value.ptr(), new_value.len()));
             });
             done = (done + usize(1));
             mlen := search_value.length_in(self, at);
@@ -1303,7 +1296,7 @@ impl(
       );
     });
     if(cut < n, {
-      out.extend_from_ptr(self.ptr().add(cut), n - cut);
+      unsafe(out.extend_from_ptr(self.ptr().add(cut), n - cut));
     });
     String(_bytes : out)
   }),
@@ -1507,21 +1500,6 @@ impl(
 
       };
       // Terminator, so adjacent strings stay prefix-free (Rust does the same).
-      hasher.write_u8(u8(255));
-    })
-  )
-);
-/// `str` hashes as `String` does (its bytes, then the `0xFF` terminator), so a
-/// `HashMap(String, V)` or `HashSet(String)` is probed with a `&str`.
-impl(
-  str,
-  Hash(
-    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
-      len := self.len();
-      cond(
-        (len > usize(0)) => hasher.write(self.ptr(), len),
-        true => ()
-      );
       hasher.write_u8(u8(255));
     })
   )
@@ -2182,7 +2160,7 @@ impl(
       al := &self._bytes;
       match(
         al.ptr(),
-        .Some(src_p) => new_bytes.extend_from_ptr(src_p.add(start), count),
+        .Some(src_p) => unsafe(new_bytes.extend_from_ptr(src_p.add(start), count)),
         .None => ()
       )
     };
@@ -2205,7 +2183,7 @@ impl(
   /// ```
   join : (fn(self : &Self, sep : &str) -> String)({
     n := __yo_slice_len(self);
-    p := unsafe(__yo_slice_ptr(self));
+    p := __yo_slice_ptr(self);
     mut(total) := usize(0);
     mut(k) := usize(0);
     while(k < n, k = (k + usize(1)), {
@@ -2805,7 +2783,7 @@ impl(
     _parse_u64_radix_res(s, radix)
   )
 );
-/// Byte index: `s(i)` reads the byte at offset `i` and panics out of bounds,
+/// Byte index: `s(i)` reads the byte at offset `i` and requires `i < len()`,
 /// like `byte_at(i)`. There is deliberately no `IndexMut`: a write through
 /// `s(i)` would reach every string sharing the buffer and could break UTF-8
 /// (issues/fixed/a-string-byte-index-is-a-writable-place.md), so `s(i) = b`
@@ -2814,12 +2792,10 @@ impl(
   String,
   Index(usize)(
     Output : u8,
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._bytes.len()),
     index : (fn(self : &Self, idx : usize) -> &Self.Output)({
       b := &self._bytes;
-      if(idx >= b.len(), {
-        __yo_panic("String: byte index out of bounds");
-      });
-      // SAFETY: `idx` is in bounds, so the buffer is allocated, and the
+      // SAFETY: the clause puts `idx` in bounds, so the buffer is allocated, and the
       // list `b` shares it with `self._bytes`, which the `&Self` receiver
       // keeps alive. (A raw step: a match binding is not yet a projection
       // root, plans/archive/VALUES_BY_DEFAULT.md V2b.)
@@ -2854,7 +2830,7 @@ impl(
         mut(buf) := ArrayList(u8).with_capacity(n, alloc : alloc);
         match(
           al.ptr(),
-          .Some(ptr) => buf.extend_from_ptr(ptr, n),
+          .Some(ptr) => unsafe(buf.extend_from_ptr(ptr, n)),
           .None => ()
         );
         Self(_bytes : buf)

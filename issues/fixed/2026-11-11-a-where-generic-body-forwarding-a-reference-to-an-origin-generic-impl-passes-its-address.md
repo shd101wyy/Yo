@@ -1,0 +1,87 @@
+# A `where`-generic body forwarding a reference to an origin-generic impl passes its address
+
+**Severity:** S2. **Fixed** 2026-12-23. `via(generic(T), t : &mut T, v : &Rc(X), where(T <: Store))` whose body is `t.put(v)`, called at
+`T := Slot(x)` where the impl is `impl(generic(p : Origin), Slot(p), Store(…))`, passes `yo check`, and the C
+compiler rejects the specialization: the forwarded `v` is emitted as `&v`, one indirection too many. The same
+`via` at a plain struct, and the same forward through a `generic(p : Origin)` function, compile and run.
+Pre-existing: v0.2.76 fails the same way.
+
+Found 2026-11-11 by the ownership / borrowing / origin audit
+(`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 B3). Confirmed on develop `64f33c710`.
+
+## Reproducers
+
+`issues/repros/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.yo`
+(expects accept, exit 0; failed in the C compiler before the fix; replaced 2026-12-23, the first program stopped at E0623 once `.` no longer read through `Rc`):
+
+```yo
+{ assert } :: import("std/assert");
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Pull2 :: trait(Item : Type, pull : (fn(self : &Self) -> Option(Self.Item)));
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), W(p), Pull2(Item : &(i32, p), pull : (fn(self : &Self) -> Option(&(i32, p)))(.Some(self.r))));
+_from :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy, S <: Pull2(Item := E))) -> unit)({
+  match(
+    s.pull(),
+    .Some(k) => {
+      a.v = k;
+    },
+    .None => ()
+  );
+});
+main :: (fn() -> unit)({
+  base := i32(1);
+  x := i32(7);
+  mut(dst) := Bx(&i32)(v : &base);
+  {
+    src := W(x)(r : &x);
+    _from(&mut dst, &src);
+  };
+  assert(dst.v.* == i32(7), "read");
+});
+export(main);
+```
+
+```text
+$ yo check repro.yo        # accepted
+$ yo compile repro.yo -o t
+error: incompatible pointer types passing '__yo_t_… **' (aka 'struct …_struct **') to parameter of type
+'__yo_t_… *' (aka 'struct …_struct *') [-Wincompatible-pointer-types]
+yo: error: compile: C compiler failed (exit 1)
+```
+
+Seen on v0.2.91 and on develop `15bbad2141` (2026-12-23). It needs no associated type: with
+`T :: trait(pull : (fn(self : &Self) -> Option(i32)))`, `impl(generic(p : Origin), W(p), T(…))` and
+`go :: (fn(generic(S : Type), s : &S, where(S <: T)) -> Option(i32))(s.pull())` fails the same way.
+
+The program of 2026-11-11 passed the forwarded parameter `v : &Rc(X)` to `t.put(v)` at `T := Slot(x)`. The emitted specialization of `via`, where `__yo_t_4850…` is `Rc(X)`:
+
+```text
+static inline void __yo_fs_3057…(__yo_t_7015…* __yo_v_t, __yo_t_4850…* __yo_v_v) {
+  yo_id_9632…(__yo_v_t, (&(__yo_v_v)));      // Slot(p)'s put takes `__yo_t_4850…* __yo_v_v`
+}
+```
+
+- `…-pos.yo` (positive control): the same `via` and trait at `T := S`, `S` a plain struct with a plain impl; compiles
+  and prints `OUT: 3`.
+
+## The family (develop `64f33c710`)
+
+| Shape | Verdict | Correct |
+| --- | --- | --- |
+| `where(T <: Store)` body `t.put(v)` at `T := Slot(x)`, impl `generic(p : Origin)` over `Slot(p)` | check OK, C compile fails | accept |
+| the same `via` at a plain `S` with a plain impl | compiles, `OUT: 3` | accept |
+| `via(generic(p : Origin), t : &mut Slot(p), v : &Rc(X))` with body `t.put(v)` | compiles, `OUT: 3` (passes `__yo_v_v`) | accept |
+| `s.put(&b)` called directly on the `Slot(x)` | compiles, `OUT: 3` | accept |
+
+## Root cause
+
+The C prototype and the body disagreed on how the parameter is passed. `fn_param_is_ptr_borrow` passes a `&T` parameter by pointer when a parameter's type may hold a reference. The specialization's prototype asks it of the specialized types (`s : &W(x)`: a pointer). The body's binding asked it of the generic signature, where `S` is a type variable that shows no origin (a value), so codegen read `s` as the struct and took its address to lend it again.
+
+The first analysis looked for the cause in the impl method's own specialization over `p`. It is not there: the same C error appears with no trait in the program (`issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md`).
+
+## Fix
+
+`create_specialized_function_inline` (`src/evaluator/calls/helper.yo`) asks `_specialized_pointer_borrows` which `&T` parameters the specialized prototype passes by pointer and the generic one does not, and binds those as references. The body then reads `(*s)`.
+
+Test: `tests/generic-ref-instance-param.test.yo`, which has the forward of `v : &Rc(X)` at `T := Slot(x)` too.

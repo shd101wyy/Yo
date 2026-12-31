@@ -619,7 +619,7 @@ Each is reported as `subset` or `outside-subset`; none is a silent `ok`.
 
 ## 8. The pieces
 
-Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are POST_VBD_PLAN's.
+Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are those of `plans/README.md`.
 
 | PR | Content | Size, lane | Depends on | Seed | Tests and probes |
 | --- | --- | --- | --- | --- | --- |

@@ -1,0 +1,349 @@
+name: Bundled toolchain
+run-name: ${{ (github.event_name == 'schedule' || inputs.archives_run == 'published') && 'G-T with the published archives' || 'Bundled toolchain' }}
+
+# Builds the toolchain that Yo will ship so that nobody installs a C compiler (plans/backlog/BUNDLED_TOOLCHAIN.md), for
+# the Linux hosts (stage S1), from the sources that toolchain.lock pins: `yo-cc`, which is clang and lld, on a runner of
+# each architecture, then once the C library of every target, then one archive for each host.
+#
+# Building it is started by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
+#
+# Every night the gate G-T runs with the published archives and the `yo` of develop's tip, unless a run of that commit is
+# green already. By hand: `gh workflow run toolchain.yml --ref <branch> -f archives_run=published`.
+# It publishes nothing: the archives are artifacts of the run.
+#
+# No Actions cache: the repository's 10 GB hold the compiler binaries that every battery restores.
+
+on:
+  schedule:
+    # Nightly, 19:23 UTC.
+    - cron: "23 19 * * *"
+  workflow_dispatch:
+    inputs:
+      yo_cc_run:
+        description: "Take yo-cc from this earlier run (its id) and build the rest. Empty: build it."
+        required: false
+        default: ""
+      archives_run:
+        description: "With the gate: take the archives from this earlier run (its id), or `published` for those of toolchain.lock, and build none"
+        required: false
+        default: ""
+      gate:
+        description: "Also build this commit's yo and run the gate G-T with it"
+        type: boolean
+        default: false
+
+concurrency:
+  group: toolchain-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read # the artifact of an earlier run
+
+# `bash` by name turns `pipefail` on: a proof that fails must not pass because its output goes through `tee`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tip:
+    name: Does the gate run
+    if: github.event_name == 'schedule' || inputs.archives_run == 'published'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      gate: ${{ steps.tip.outputs.gate }}
+    steps:
+      - id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run list --workflow toolchain.yml --branch develop --status success --limit 100 --json displayTitle,headSha \
+            --jq '.[] | select(.displayTitle == "G-T with the published archives") | .headSha' | sort -u > green
+          gate=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && grep -qx "$GITHUB_SHA" green; then
+            gate=false
+            echo "G-T is green on $GITHUB_SHA already: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
+
+  yo-cc:
+    name: yo-cc for ${{ matrix.triple }}
+    if: github.event_name != 'schedule' && inputs.yo_cc_run == '' && inputs.archives_run == ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, triple: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The machine
+        run: nproc; free -m; df -h /
+      - name: Fetch the pinned LLVM source and check its hash
+        run: |
+          read -r _ version sha url < <(grep '^llvm ' toolchain.lock)
+          curl -fsSL --retry 3 --retry-connrefused -o "$RUNNER_TEMP/llvm.tar.xz" "$url"
+          echo "$sha  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm"
+          tar xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          rm "$RUNNER_TEMP/llvm.tar.xz"
+          echo "LLVM_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          mkdir "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-yo-cc.sh /t/llvm /t/build /t/out
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/out"
+      - name: Size, and what the executable needs from its host
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ./tree/bin/yo-cc --help || true
+          ./tree/bin/yo-cc clang --version
+          ./tree/bin/yo-cc ld.lld --version
+          file tree/bin/yo-cc
+          if readelf -lW tree/bin/yo-cc | grep -E 'INTERP|DYNAMIC'; then
+            echo "::error::yo-cc is not a static executable"; exit 1
+          fi
+          if ! readelf -hW tree/bin/yo-cc | grep -q 'EXEC'; then
+            echo "::error::yo-cc is position independent: its relocations are applied at every start"; exit 1
+          fi
+          tar cf yo-cc.tar tree
+          {
+            echo "### yo-cc, LLVM $LLVM_VERSION, ${{ matrix.triple }}"
+            echo
+            echo "| Bytes, raw | \`xz -9\` |"
+            echo "| --- | --- |"
+            echo "| $(stat -c %s tree/bin/yo-cc) | $(xz -9 -T0 -c tree/bin/yo-cc | wc -c) |"
+            echo
+            echo "| Phase | Seconds |"
+            echo "| --- | --- |"
+            awk -F'\t' '{ print "| " $1 " | " $2 " |" }' times.tsv
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /; du -sh "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-cc-${{ matrix.triple }}
+          path: ${{ runner.temp }}/out/yo-cc.tar
+          retention-days: 30
+
+  archives:
+    name: The C library of every target, and one archive for each host
+    needs: yo-cc
+    if: ${{ !cancelled() && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: yo-cc-*
+          path: ${{ runner.temp }}/yo-cc
+          run-id: ${{ inputs.yo_cc_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Fetch the pinned sources and check their hashes
+        run: |
+          mkdir "$RUNNER_TEMP/src" "$RUNNER_TEMP/dl"
+          for name in llvm musl glibc linux wasi-libc; do
+            read -r _ _ sha url < <(grep "^$name " toolchain.lock)
+            file=$RUNNER_TEMP/dl/$name
+            curl -fsSL --retry 3 --retry-connrefused -o "$file" "$url"
+            echo "$sha  $file" | sha256sum -c -
+            mkdir "$RUNNER_TEMP/src/$name"
+            tar xf "$file" -C "$RUNNER_TEMP/src/$name" --strip-components=1
+            rm "$file"
+          done
+          for host in x86_64 aarch64; do
+            mkdir "$RUNNER_TEMP/$host"
+            tar xf "$RUNNER_TEMP/yo-cc/yo-cc-$host-unknown-linux-musl/yo-cc.tar" -C "$RUNNER_TEMP/$host"
+          done
+      - name: glibc
+        run: |
+          image=$(awk '$1 == "debian" { print $4 "@sha256:" $3 }' toolchain.lock)
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-glibc.sh /t/src/glibc /t/src/linux /t/glibc-build /t/glibc
+      - name: The other libraries, the compiler's runtimes and mimalloc
+        run: |
+          image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-sysroots.sh /t/x86_64/tree /t/src /t/glibc /t/sysroots-build /t/sysroots
+      - name: The archives
+        run: |
+          for host in x86_64 aarch64; do
+            python3 -I scripts/toolchain/assemble.py $host-unknown-linux-musl "$RUNNER_TEMP/$host/tree" \
+              "$RUNNER_TEMP/sysroots" "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" | tee "$RUNNER_TEMP/$host.txt"
+          done
+          {
+            echo "### The archives, as \`host\` lines of toolchain.lock"
+            echo '```'
+            for f in "$RUNNER_TEMP"/out/*.tar.xz; do
+              triple=$(basename "$f" .tar.xz | sed "s/^yo-toolchain-$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)-//")
+              echo "host $triple $(sha256sum "$f" | cut -d' ' -f1) $(stat -c %s "$f")"
+            done
+            cat "$RUNNER_TEMP"/*.txt
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/out/*.tar.xz
+          compression-level: 0
+          retention-days: 90
+
+  prove:
+    name: Compile and link with the archive alone (${{ matrix.triple }})
+    needs: archives
+    if: ${{ !cancelled() && needs.archives.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, triple: x86_64-unknown-linux-musl, gnu: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-musl, gnu: aarch64-unknown-linux-gnu }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/archives
+      - id: seed
+        run: |
+          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Install the released yo whose C is compiled
+        uses: ./.github/actions/install-seed
+        with:
+          version: ${{ steps.seed.outputs.version }}
+      - name: Emit C with the released yo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YO_RELEASE: ${{ steps.seed.outputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/emitted" "$RUNNER_TEMP/tree"
+          for p in hello hello-mimalloc; do
+            yo compile scripts/toolchain/proof/$p.yo -t ${{ matrix.triple }} --emit-c --skip-c-compiler \
+              -o "$RUNNER_TEMP/emitted/$p" > /dev/null
+          done
+          gh release download "$YO_RELEASE" -p "yo-$YO_RELEASE-${{ matrix.gnu }}.c.gz" -O "$RUNNER_TEMP/yo.c.gz"
+          gunzip "$RUNNER_TEMP/yo.c.gz"
+          tar xf "$RUNNER_TEMP"/archives/yo-toolchain-*-${{ matrix.triple }}.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
+          echo "YO_RELEASED=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")" >> "$GITHUB_ENV"
+      - name: Prove
+        run: |
+          alpine=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          YO_C="$RUNNER_TEMP/yo.c" sh scripts/toolchain/prove-yo-cc.sh "$RUNNER_TEMP/tree" "$RUNNER_TEMP/proof" \
+            "$RUNNER_TEMP/emitted" debian:stable-slim "$alpine" scratch 2>&1 | tee "$RUNNER_TEMP/proof.log"
+          python3 -I scripts/toolchain/object-formats.py "$RUNNER_TEMP"/proof/out-debian-stable-slim/free* | tee -a "$RUNNER_TEMP/proof.log"
+          { echo '```'; grep -E '^(ok|fact|time|machine|peak|format)' "$RUNNER_TEMP/proof.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  yo:
+    name: A static yo of this commit (${{ matrix.arch }})
+    needs: tip
+    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - id: seed
+        run: |
+          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/install-seed
+        with:
+          version: ${{ steps.seed.outputs.version }}
+      - uses: ./.github/actions/install-deps
+      - name: Yo to C, then C to a static executable, as the release does
+        env:
+          YO_MAIN_STACK_MB: "4096"
+        run: |
+          yo compile src/main.yo --optimize 2 --std-path ./std --emit-c --skip-c-compiler -o yo-musl > /dev/null
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh scripts/musl-compile.sh yo-musl.c yo-musl
+          mkdir -p yo-bundle/bin yo-bundle/vendor
+          cp yo-musl yo-bundle/bin/yo
+          cp -R std pack yo-bundle/
+          cp -R vendor/mimalloc yo-bundle/vendor/mimalloc
+          tar cf "$RUNNER_TEMP/yo-bundle.tar" yo-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}/yo-bundle.tar
+          retention-days: 14
+
+  gate:
+    name: G-T ${{ matrix.part }} (${{ matrix.image }}, ${{ matrix.host.arch }})
+    needs: [archives, yo]
+    if: ${{ !cancelled() && (needs.archives.result == 'success' || github.event_name == 'schedule' || inputs.archives_run != '') && needs.yo.result == 'success' }}
+    runs-on: ${{ matrix.host.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6 # the repository's other batteries use the same runners
+      matrix:
+        host:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+        image: ["debian:stable-slim", alpine]
+        part: [smoke, self, "again 3", "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: github.event_name != 'schedule' && inputs.archives_run != 'published'
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/archives
+          run-id: ${{ inputs.archives_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: The published archive
+        if: github.event_name == 'schedule' || inputs.archives_run == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r _ triple sha _ < <(grep '^host ${{ matrix.host.arch }}-unknown-linux-musl ' toolchain.lock)
+          id=$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)
+          gh release download "toolchain-$id" -p "yo-toolchain-$id-$triple.tar.xz" -D "$RUNNER_TEMP/archives"
+          echo "$sha  $RUNNER_TEMP/archives/yo-toolchain-$id-$triple.tar.xz" | sha256sum -c -
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-bundle-${{ matrix.host.arch }}
+          path: ${{ runner.temp }}/yo
+      - name: The gate
+        run: |
+          image=${{ matrix.image }}
+          if [ "$image" = alpine ]; then image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock); fi
+          tar xf "$RUNNER_TEMP/yo/yo-bundle.tar" -C "$RUNNER_TEMP/yo"
+          # shellcheck disable=SC2086 # a part is one or two words
+          sh scripts/toolchain/gate.sh "$RUNNER_TEMP/yo/yo-bundle" \
+            "$RUNNER_TEMP"/archives/yo-toolchain-*-${{ matrix.host.arch }}-unknown-linux-musl.tar.xz \
+            "$RUNNER_TEMP/gate" "$image" ${{ matrix.part }} 2>&1 | tee "$RUNNER_TEMP/gate.log"
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### G-T ${{ matrix.part }}, ${{ matrix.image }}, ${{ matrix.host.arch }}"; echo '```'
+            grep -E '^(ok|fact|time|machine|toolchain|FAIL)|passed|failed|✗' "$RUNNER_TEMP/gate.log" | tail -100
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"

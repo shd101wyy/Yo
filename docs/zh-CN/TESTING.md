@@ -25,6 +25,10 @@ test("With io", {
 });
 ```
 
+第二个参数是要运行的代码，类型为 `unit`：一个块，或一次返回 `unit` 的调用。写任何其他值都是错误 E0601，因为没有任何代码会使用它：没有人调用的函数，如 `test("...", (fn() -> unit)(...))` 或 `test("...", my_fn)`，没有人等待的 future，没有人读取的 `Result`。
+
+`test` 是所在文件的顶层形式。写在其他表达式内部的 `test`（位于 `if`、`cond`、`match` 的分支中、函数体中或另一个测试中）是错误 E0410：测试运行器永远不会运行它。若某个测试依赖某个条件，请把条件放进它的测试体里。
+
 ## 运行测试
 
 可以使用 Yo CLI 运行测试：
@@ -58,6 +62,25 @@ $ yo test ./tests --json
 任何测试、`--test-name-pattern` 没有匹配到测试、测试根目录为空的 `build.test` 步骤。
 唯一仍然成功的空运行是超出文件列表末尾的 `--shard i/n`（四个文件上的 `--shard 5/9`），
 它会打印其余分片负责运行这些文件。对空集合执行 `--list` 只是一次列举，退出码为 0。
+
+## 多个文件编译为一个程序
+
+```bash
+$ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
+```
+
+`yo test` 接受一个路径，并单独编译每个测试文件。加上 `--together` 后可以给出多个文件或目录，它们的测试会编译进
+同一个程序：各文件共用的模块只求值、编译一次。适合导入同一个大程序的多个测试文件。
+
+- 每个文件的名称相互独立；两个文件可以各自定义 `helper`。
+- 每个测试仍在自己的进程中运行，有各自的时限和泄漏检查。
+- `--test-name-pattern`、`--exclude`、`--shard`、`--bail`、`--list` 和 `--json` 的行为不变。
+- 只要有一个文件无法编译，整次运行就失败，因为只有一个程序。
+
+`--optimize 0|1|2|3|s` 设置测试程序的 C 代码的优化级别，默认为 `0`。级别越高，耗时长的测试运行得越快，编译则越慢。
+地址检查器始终开启；高于 `0` 时，如果读取已释放内存得到的值没有被使用，可能不会报告。
+
+`--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试，同样带有地址清理器。
 
 ## 时间限制
 
@@ -110,7 +133,7 @@ test("Runtime assertions", {
 test("Compile-time assertions", {
   // 这些在编译期间检查
   comptime_assert((2 + 2) == 4);
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
   comptime_assert(f32(3.14) > f32(3.0));
 
   // 类型级断言
@@ -147,6 +170,20 @@ test("Expected compile errors", {
   }, "Cannot reassign variable");
 });
 ```
+
+借用规则是对整个函数体检查的。违反借用规则的参数会与其所在的函数体一起判断，就像它写在那里一样：
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` 在调用之后仍被使用，所以这次写入被拒绝
+});
+```
+
+没有被调用的泛型函数没有这样的函数体。其中的参数如果求值时没有报错，就没有任何检查判断过它，这本身就是一个错误：请调用该函数，
+或者把 `comptime_expect_error` 移到函数外面。
 
 ## 测试组织
 

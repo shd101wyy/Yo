@@ -17,6 +17,8 @@
 //!     store.lock               — the flock around landing a tree and `yo cache gc`
 //!     git/<sha256(url)>.lock   — the flock around fetching into one remote's mirror
 //!     projects                 — the projects `yo install` ran in (for `yo cache gc`)
+//!     objects/                 — compiled C and finished builds that every checkout shares (`shared-cache.yo`), named by
+//!                                the hash of what they were made from; `YO_CACHE_MAX` megabytes at most
 //!     versions/                — versioned Yo installations (<version>/)
 //! ```
 //!
@@ -34,21 +36,34 @@
 // ---------------------------------------------------------------------------
 // Cache root resolution
 // ---------------------------------------------------------------------------
+_var_not_empty :: (fn(name : &str, ensures(match(&r, .Some(v) => !v.is_empty(), .None => true))) -> (r : Option(String)))(
+  env.var(name).ok().filter(v => !v.is_empty())
+);
+/// Make `dir` and its parents. The error names it.
+make_dir :: (fn(dir : String, io : Io) -> Impl(Future(Result(unit, AnyError))))(
+  io.async({ dir }(e : Io) => match(
+    e.await(create_dir_all(Path.new(dir.as_str()), e)),
+    .Ok(_) => .Ok(()),
+    .Err(why) => .Err(dyn(Box.new(`cannot make the directory ${dir}: ${why}`)))
+  ))
+);
 /// Return the global Yo cache root directory.
 ///
 /// Resolution order:
 ///   1. `$YO_CACHE_DIR`
 ///   2. `$XDG_CACHE_HOME/yo`
 ///   3. Platform default — `%LOCALAPPDATA%\yo\cache` (Windows) or `~/.cache/yo`
+///
+/// An empty variable counts as one that is not set.
 get_global_cache_dir :: (fn() -> String)({
   match(
-    env.var("YO_CACHE_DIR"),
-    .Ok(d) => d,
-    .Err(_) => {
+    _var_not_empty("YO_CACHE_DIR"),
+    .Some(d) => d,
+    .None => {
       match(
-        env.var("XDG_CACHE_HOME"),
-        .Ok(d) => d.concat("/yo"),
-        .Err(_) =>
+        _var_not_empty("XDG_CACHE_HOME"),
+        .Some(d) => d.concat("/yo"),
+        .None =>
           cond(
             (platform == Platform.Windows) => {
               local_app_data := match(
@@ -77,6 +92,12 @@ get_global_cache_dir :: (fn() -> String)({
 /// cache gc` sweeps it wholesale, and a query rebuilds any missing key.
 get_context_dir :: (fn(cache_root : &String) -> String)(
   Path.new(cache_root.as_str()).join(Path.new("context")).to_string()
+);
+/// `<cache_root>/objects` — compiled C and finished builds, for every program
+/// and checkout that asks for the same (`shared-cache.yo`).
+/// A PURE cache: `yo cache clean` and `yo cache gc` empty it.
+get_objects_dir :: (fn(cache_root : &String) -> String)(
+  cache_root.concat("/objects")
 );
 /// The lock's `integrity` values start with this (`fetch.compute_content_hash`,
 /// the yo1 tree hash of lock v3); the store names the tree by the hex after it.
@@ -252,9 +273,9 @@ projects_registry_path :: (fn(cache_root : &String) -> String)(
 ensure_cache_layout :: (fn(io : Io) -> Impl(Future(Result(String, AnyError))))(
   io.async((e : Io) => {
     root := get_global_cache_dir();
-    try(e.await(create_dir_all(Path.new(get_store_dir(root.clone()).as_str()), e)));
-    try(e.await(create_dir_all(Path.new(get_git_mirrors_dir(root.clone()).as_str()), e)));
-    try(e.await(create_dir_all(Path.new(get_index_dir(root.clone()).as_str()), e)));
+    try(e.await(make_dir(get_store_dir(root.clone()), e)));
+    try(e.await(make_dir(get_git_mirrors_dir(root.clone()), e)));
+    try(e.await(make_dir(get_index_dir(root.clone()), e)));
     .Ok(root)
   })
 );
@@ -326,10 +347,12 @@ get_install_version_dir :: (fn(version : &String) -> Option(String))(
 );
 export(
   get_global_cache_dir,
+  make_dir,
   INTEGRITY_PREFIX,
   integrity_hex,
   get_store_dir,
   get_context_dir,
+  get_objects_dir,
   store_tree_dir,
   store_verified_marker,
   get_git_mirrors_dir,

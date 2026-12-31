@@ -4,7 +4,6 @@
 //! origin `xs`. A tail struct's last field is `[T]`: `unsize` turns a pointer
 //! to its fixed-size instance into a pointer to it, whose fields read through
 //! the fat pointer. `static` is the empty origin.
-pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { malloc, free } :: import("std/libc/stdlib.yo");
@@ -18,14 +17,14 @@ impl(
     Output : [i32],
     index : (fn(self : &Self, r : Range(usize)) -> &[i32])({
       assert((r.start <= r.end) && (r.end <= usize(4)), "range in bounds");
-      p := unsafe(__yo_slice_ptr(unsize(&self.items)));
+      p := __yo_slice_ptr(unsize(&self.items));
       part := unsafe(__yo_slice_from_raw_parts(p.add(r.start), r.end - r.start));
-      &part.*
+      unsafe(&part.*)
     })
   )
 );
 _up_sum :: (fn(xs : &[i32]) -> i32)({
-  p := unsafe(__yo_slice_ptr(xs));
+  p := __yo_slice_ptr(xs);
   (mut(total) : i32) = i32(0);
   (mut(i) : usize) = usize(0);
   while(i < __yo_slice_len(xs), i = (i + usize(1)), {
@@ -151,7 +150,7 @@ test("a &(str, static) field and an ArrayList(&(str, static)) element", {
   mut(xs) := ArrayList(&(str, static)).new();
   xs.push("def");
   // Bound first: a method call straight on `xs(i)` emits invalid C
-  // (issues/2026-11-23-a-method-call-on-an-arraylist-str-element-read-by-index-emits-a-dot-on-a-pointer.md).
+  // (issues/fixed/2026-11-23-a-method-call-on-an-arraylist-str-element-read-by-index-emits-a-dot-on-a-pointer.md).
   e := xs(usize(0));
   assert((h.name.len() == usize(3)) && (e.len() == usize(3)), "static slots hold literals");
 });
@@ -169,7 +168,7 @@ _UpStaticCopyField :: (fn(s : &mut _UpStaticSlot, t : &_UpStaticSlot) -> unit)({
 });
 test("a read of a static parameter or of a static-typed field is a static value", {
   // A bare static parameter returned as `-> &(T, static)` checks but emits
-  // invalid C (issues/2026-11-25-a-static-reference-parameter-returned-bare-emits-its-referent.md).
+  // invalid C (issues/fixed/2026-11-25-a-static-reference-parameter-returned-bare-emits-its-referent.md).
   mut(h) := _UpStaticSlot(r : .None);
   h.r = _UpStaticWrap(&_UpG);
   mut(k) := _UpStaticSlot(r : .None);
@@ -217,7 +216,7 @@ test("a static field read through a reference is a static argument", {
 // diagnostic names the parameter and its declared type.
 comptime_expect_error(
   _up_static_len_of_param :: (fn(t : &str) -> usize)(_up_static_len(t)),
-  "Cannot keep this value in `bytes`: its type is declared over the empty origin `static` (`&(str, static)`)"
+  "Cannot let `_up_static_len` keep a value that holds the origin of `t`: the type there is declared over the empty origin `static`"
 );
 // A generic container's method types `v : T` from the argument, so the
 // receiver's type argument spelled over `static` is what judges a stored
@@ -241,7 +240,7 @@ comptime_expect_error(
     b.put(&x);
     b
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `b`: `b` is declared over `static` (`_UpBox1(&_UpX)`)"
 );
 comptime_expect_error(
   _up_static_box_put_bound_ref :: (fn() -> _UpBox1(&(_UpX, static)))({
@@ -251,7 +250,7 @@ comptime_expect_error(
     b.put(r);
     b
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `b`: `b` is declared over `static` (`_UpBox1(&_UpX)`)"
 );
 comptime_expect_error(
   _up_static_box_put_inner_block :: (fn() -> unit)({
@@ -262,7 +261,7 @@ comptime_expect_error(
     };
     _ := b;
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `b`: `b` is declared over `static` (`_UpBox1(&_UpX)`)"
 );
 comptime_expect_error(
   _up_static_holder_field_put :: (fn() -> _UpBoxHolder)({
@@ -271,7 +270,7 @@ comptime_expect_error(
     h.inner.put(&x);
     h
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `h`: `h` is declared over `static` (`_UpBoxHolder`)"
 );
 comptime_expect_error(
   _up_static_list_push_local :: (fn() -> ArrayList(&(_UpX, static)))({
@@ -280,7 +279,7 @@ comptime_expect_error(
     xs.push(&x);
     xs
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `xs`: `xs` is declared over `static` (`ArrayList(&_UpX)`)"
 );
 // The elided-origin instance keeps its flow check when the static one
 // specialized `put` first: its `self` slot is the static instance's, which
@@ -295,7 +294,7 @@ comptime_expect_error(
     };
     _ := b;
   }),
-  "Cannot store a reference to `x` in `b` here"
+  "Cannot keep a reference to `x` in `b`: `x` ends with its block"
 );
 // A method result is typed by the receiver's own instance, not by whichever
 // instance looked the method up first: `_UpBox1(&_UpX).get()` is no static
@@ -311,7 +310,7 @@ comptime_expect_error(
     k.r = b.get();
     _ := k;
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `k`: `k` is declared over `static` (`_UpStaticSlot`)"
 );
 // The instance that specializes the method first does not decide: the
 // elided-origin instance's `put` runs first here, then the static one's.
@@ -330,12 +329,12 @@ comptime_expect_error(
     x := _UpX(n : i32(1));
     mut(e) := _UpBox2(&_UpX)(v : .None);
     e.put(&x);
-    mut(b) := _UpBox2(&(_UpX, static))(v : .None);
+    (mut(b) : _UpBox2(&(_UpX, static))) = _UpBox2(&(_UpX, static))(v : .None);
     b.put(&x);
     _ := e;
     _ := b;
   }),
-  "declared over the empty origin `static`"
+  "Cannot store a reference to `x` in `b`: `b` is declared over `static` (`_UpBox2(&_UpX)`)"
 );
 test("a generic container over a static reference stores static values", {
   mut(b) := _UpBox1(&(_UpX, static))(v : .None);
@@ -363,30 +362,30 @@ _UpView :: struct(s : &[i32], n : usize);
 _UpCell :: struct(r : &i32, n : usize);
 _up_raw_tuple :: (fn(xs : &mut [i32]) -> Tuple(&[i32], usize))({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
-  (&a.*, usize(1))
+  unsafe((&a.*, usize(1)))
 });
 _up_raw_struct :: (fn(xs : &mut [i32]) -> _UpView)({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
-  _UpView(s : &a.*, n : usize(2))
+  unsafe(_UpView(s : &a.*, n : usize(2)))
 });
 _up_raw_payload :: (fn(xs : &mut [i32]) -> Option(&[i32]))({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
-  .Some(&a.*)
+  unsafe(.Some(&a.*))
 });
 _up_param_tuple :: (fn(xs : &[i32]) -> Tuple(&[i32], usize))((&xs.*, usize(3)));
 _up_param_mut_tuple :: (fn(xs : &mut [i32]) -> Tuple(&mut [i32], usize))((&mut xs.*, usize(4)));
 _up_param_struct :: (fn(xs : &[i32]) -> _UpView)(_UpView(s : &xs.*, n : usize(5)));
 _up_deref_tuple :: (fn(v : &ArrayList(i32)) -> Tuple(&[i32], usize))((&v.*.*, usize(6)));
 _up_raw_sized_struct :: (fn(x : &i32) -> _UpCell)({
-  p := addr_of(x.*);
-  _UpCell(r : &p.*, n : usize(7))
+  p := unsafe(addr_of(x.*));
+  unsafe(_UpCell(r : &p.*, n : usize(7)))
 });
 _up_split_at_mut :: (fn(xs : &mut [i32], mid : usize) -> Tuple(&mut [i32], &mut [i32]))({
   assert(mid <= xs.len(), "mid in bounds");
-  p := unsafe(__yo_slice_ptr(xs));
+  p := __yo_slice_ptr(xs);
   a := unsafe(__yo_slice_from_raw_parts(p, mid));
   b := unsafe(__yo_slice_from_raw_parts(p.add(mid), xs.len() - mid));
-  (&mut a.*, &mut b.*)
+  unsafe((&mut a.*, &mut b.*))
 });
 test("a lend of an unsized place fills a tuple element, a struct field and a payload", {
   mut(v) := ArrayList(i32).new();
@@ -431,7 +430,7 @@ comptime_expect_error(
     v.push(i32(2));
     _up_sum(lo)
   }),
-  "`lo` borrows `((v.deref_mut))()` with `&mut` and is still live"
+  "Cannot write `v` here: `lo` borrows `v` with `&mut` and is still live"
 );
 // A `&str` argument of a generic call whose result is a reference is the
 // view itself, not a place lent to the `&str` slot: the instance's parameter

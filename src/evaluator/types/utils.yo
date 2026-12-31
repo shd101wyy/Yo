@@ -30,15 +30,15 @@
   type_implements_sync,
   type_implements_comptime,
   type_implements_runtime_full,
-  register_type_trait
+  fn_type_has_no_run_time_form,
+  register_derived_marker
 } :: import("../trait-checking.yo");
-{ get_all_some_types } :: import("../../types/utils.yo");
+{ get_all_some_types, type_representation_contains_raw_ptr } :: import("../../types/utils.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
 { Token } :: import("../../token.yo");
 { format_error_message } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 // ---------------------------------------------------------------------------
 // Helpers: check all field types for a trait
 // ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ _all_fields_implement_runtime :: (fn(field_types : &ArrayList(TypeValue), env : 
   (all_ok : bool) = true;
   while((i < n) && all_ok, {
     ft := match(field_types.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(!type_implements_runtime_full(&ft, env), {
+    if(!type_implements_runtime_full(&ft, env) || fn_type_has_no_run_time_form(&ft), {
       all_ok = false;
     });
     i = (i + usize(1));
@@ -120,24 +120,24 @@ auto_derive_traits_for_struct_type :: (
   if(!(is_reference_semantics && !is_atomic_rc), {
     all_sync := _all_fields_implement_sync(field_types, env);
     if(all_sync, {
-      register_type_trait(struct_id, "Sync", env);
+      register_derived_marker(struct_id, "Sync", env);
     });
     if(if(is_atomic_rc, all_sync, _all_fields_implement_send(field_types, env)), {
-      register_type_trait(struct_id, "Send", env);
+      register_derived_marker(struct_id, "Send", env);
     });
   });
   // Comptime — object types never; struct types if all fields Comptime.
   if(!is_reference_semantics, {
     if(_all_fields_implement_comptime(field_types, env), {
-      register_type_trait(struct_id, "Comptime", env);
+      register_derived_marker(struct_id, "Comptime", env);
     });
   });
   // Runtime — object types always; struct types if all fields Runtime.
   if(is_reference_semantics, {
-    register_type_trait(struct_id, "Runtime", env);
+    register_derived_marker(struct_id, "Runtime", env);
   }, {
     if(_all_fields_implement_runtime(field_types, env), {
-      register_type_trait(struct_id, "Runtime", env);
+      register_derived_marker(struct_id, "Runtime", env);
     });
   });
   // End Send/Sync derivation cycle guard.
@@ -207,18 +207,18 @@ auto_derive_traits_for_union_type :: (
 )({
   // Send: all fields Send. Sync: all fields Sync.
   if(_all_fields_implement_send(field_types, env), {
-    register_type_trait(union_id, "Send", env);
+    register_derived_marker(union_id, "Send", env);
   });
   if(_all_fields_implement_sync(field_types, env), {
-    register_type_trait(union_id, "Sync", env);
+    register_derived_marker(union_id, "Sync", env);
   });
   // Comptime: all fields Comptime.
   if(_all_fields_implement_comptime(field_types, env), {
-    register_type_trait(union_id, "Comptime", env);
+    register_derived_marker(union_id, "Comptime", env);
   });
   // Runtime: all fields Runtime.
   if(_all_fields_implement_runtime(field_types, env), {
-    register_type_trait(union_id, "Runtime", env);
+    register_derived_marker(union_id, "Runtime", env);
   });
 });
 // ---------------------------------------------------------------------------
@@ -228,16 +228,16 @@ auto_derive_traits_for_union_type :: (
 /// begin/end_send_derivation bracket lives in
 /// `auto_derive_traits_for_struct_type` above, so the cycle breaker cannot
 /// interfere with this check), an `atomic(ref(struct(...)))` that is not
-/// `Sync` (derived, or declared by an `impl(T, Sync())` under the pragma) is an
+/// `Sync` (derived, or declared by an `unsafe(impl(T, Sync()))`) is an
 /// error listing the non-Sync fields. Every copy of an atomic object shares
 /// one payload across threads, so sharing is the question
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.8).
 ///
-/// A type declared in a `pragma(Pragma.AllowUnsafe)` file is not checked here:
-/// it may hold a raw pointer and opt in with `impl(T, Sync())` /
-/// `impl(T, Send())`, an impl registered after the type is created. Skipping
-/// the check makes nothing `Sync`: without the opt-in such a type is neither
-/// marker, and every thread boundary rejects it. Acyclic is NOT
+/// A type with a field whose representation holds a raw pointer is not
+/// checked here: it may opt in with `unsafe(impl(T, Sync()))` /
+/// `unsafe(impl(T, Send()))`, an impl registered after the type is created.
+/// Skipping the check makes nothing `Sync`: without the opt-in such a type is
+/// neither marker, and every thread boundary rejects it. Acyclic is NOT
 /// enforced here — self-referential atomic objects are valid (e.g. tree nodes
 /// via Option(Self)).
 ///
@@ -253,7 +253,13 @@ enforce_atomic_object_send :: (
     error_token : &Token
   ) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(error_token.*.*.module_path.*.clone())), {
+  (holds_raw : bool) = false;
+  for(field_types, ft => {
+    if(type_representation_contains_raw_ptr(ft), {
+      holds_raw = true;
+    });
+  });
+  if(holds_raw, {
     return(.Ok(()));
   });
   if(!type_implements_sync(struct_ty, env), {

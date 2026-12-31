@@ -71,6 +71,14 @@ answered with workload examples before an API is chosen.
 
 ## 2. A portable SIMD layer — `std/simd`
 
+> **Waits for one code generator** (maintainer, 2026-12-28; registry:
+> `LANGUAGE_FEATURE_CANDIDATES.simd-waits`): no work on `std/simd`, a library
+> version included, before v0.2.99 deletes the old C emitter, so that a vector
+> type is lowered once, into YIR. The four riders MJ27 to MJ30
+> ([`MOJO_ADOPTION_CANDIDATES`](MOJO_ADOPTION_CANDIDATES.md)) are read then. It is
+> not a way to a faster compiler: in a profile of `check src/main.yo` of the same
+> day, lexing is 0.9%, parsing 1.3% and SipHash 0.6% of the samples.
+
 **What.** Fixed vector types (`f32x4`, `i32x8`, …) with the arithmetic
 operators, lanes, loads/stores, lowering to clang/gcc vector extensions.
 
@@ -245,13 +253,13 @@ checked — the reason every claim here carries its citation).
 
 ## 8. 2026-12-16 gap audit (Fable)
 
-**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
+**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
 
 **Status: BACKLOG — sixteen candidates, none adopted.** The design advisor's answer to the maintainer's 2026-12-16 question, "what other language feature not in backlog would you suggest to bring to Yo?", as an audit of the tree at `92858b5c8` (v0.2.90 release candidate): `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` (the probes were `yo check` runs, not committed). Labels in that audit: *measured* (a probe or a count), *read* (a tree path), *Judgment*. Nothing here drives a phase; a candidate leaves this file only by becoming its own plan, and no separate plan doc is written for N1 to N3 until the maintainer adopts them.
 
 **The finding in brief.** The backlog is close to saturated: thirteen catalogues (Rust, Zig, Jai, Kotlin, Effect, F\*, Aeneas and Verus, Lean, goose, Anneal, Dafny, logic programming, Ada/SPARK) already cover most of what the audit would have named, and the languages not catalogued before (Swift, OCaml/F#, Haskell, Scala 3, Go, C#, Koka/Effekt/Unison, Mojo, Vale, Hylo, Austral, Pony) mostly repeat what Yo has or has refused. What survives from them: Austral's linear types and capability security, F#'s units of measure, Haskell's typed holes, and the orphan rule Rust and Haskell learned they needed. Thirteen candidates are in no plan; N9 restates a stalled backlog item, and N14 and N16 reopen something refused in passing.
 
-Rulings the audit respected: VERDICTS-120 keeps `for`; verification overhead does not gate a feature (`DEFAULT_ON_VERIFICATION.D16`); the 0.3 surface is fixed at the v0.2.94 freeze, so every slot is 0.3.x, 0.4 or later unless it adds no surface.
+Rulings the audit respected: VERDICTS-120 keeps `for`; verification overhead does not gate a feature (`DEFAULT_ON_VERIFICATION.D16`); the language is never frozen (`AGENTS.never-freeze`), so every slot is an order of work.
 
 ### 8.1 The candidates, in the audit's rank order
 
@@ -274,7 +282,7 @@ Ranks 1 to 10 are the audit's top ten; N11 to N16 are unranked. "Slot" is the au
 | - | N13 | Scoped projections with an epilogue (**closed 2026-12-22**: the `entry` question found a library answer, the stored-loan `HashMapEntry` built in v0.2.91) | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
 | - | N14 | Half-open ranges `(a ..)`, `(.. b)`, patterns first | Rust, Swift, C# | Investigate (reopens a refusal for indexing, `INDEX_TRAIT.md:370`; VERDICTS-88 keeps the spelling free) | 0.4 |
 | - | N15 | `Wrapping(T)`, `Saturating(T)` | Rust `std::num` | Adopt as std filler | any |
-| - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
+| - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/fixed/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
 
 The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: tuples are a compiler builtin, containers are std impls); G5 under N6; G7 as [`container method parity`](../../issues/fixed/2026-12-16-container-method-parity-stops-at-arraylist-and-hashmap.md) (built in v0.2.91 with G1's impls, G2 and G4); G8 as a second occurrence on the existing E0401 issue. One observation was not run to ground: `comptime_print(...)` in a function body printed nothing under `yo check`, where `comptime_assert` in the same position fired; it may be by design.
 
@@ -284,7 +292,7 @@ The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: t
 | --- | --- | --- |
 | Linear types | `REFERENCES_AND_ORIGINS.md:1056`; `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md:36,88` | N3 and the [must-consume question](../../issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md): both were written with `unwind` and compile-time RC in the language |
 | Integer narrowing truncates | `plans/backlog/SAFE_MODE.md:560`; not in `SAFE_MODE.traps` | N9 and the [narrowing question](../../issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md) |
-| No orphan rule | `plans/reference/TRAIT_COHERENCE.md:25` | N2 and the [package-boundary question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) |
+| An orphan rule, per module since v0.2.97 | `plans/reference/TRAIT_COHERENCE.md` rule 5 | N2 and the [package-boundary question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) |
 | "`Fn` types carry no clauses" | `plans/backlog/LEXICAL_HANDLERS.md:690` (Q6) | Right for handlers; with N1 the `Fn` type stays clause-free and the spec terms are added, so no question doc |
 | Half-open ranges | `plans/reference/INDEX_TRAIT.md:370` | Only for patterns (N14, low priority), so no question doc |
 
@@ -315,6 +323,8 @@ apply :: (fn(generic(F : Type), f : &mut F, x : i32, where(F <: (FnMut(x : i32) 
 - (d) Mechanism 1 alone is small and could ride stage B.
 
 #### N2. A package boundary
+
+**The second rule is decided** (`TRAIT_COHERENCE.impl-module`, 2026-12-28), stricter than below: per module, with no exception for the root package. The first is open.
 
 Today every `export` of every module of a dependency is its API (`import("dep/...")` reaches any module, `pack/context.md`), and coherence is whole-program with no orphan rule (`plans/reference/TRAIT_COHERENCE.md:25`). Both are harmless with one user and become unfixable habits once a registry exists.
 
@@ -442,6 +452,5 @@ Zig's Z1 (`defer`, `errdefer`) and Z2 (error return traces) are open questions, 
 [`an error return trace`](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md). Zig's Z3
 (`comptime_int` of any size) landed in v0.2.92
 ([`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C5). SICP's
-two open bugs stay in `issues/`:
-[`a local fn cannot call itself by name`](../../issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md),
+one open bug stays in `issues/`:
 [`the E0401 help suggests operator names`](../../issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md).

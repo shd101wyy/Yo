@@ -1,0 +1,54 @@
+// `G.clone()` on a `mut` global copies the value out when it runs no `Clone` a
+// user wrote (E0916 otherwise). A generic `Clone` of another type is not one it
+// runs (issues/fixed/2026-12-27-a-generic-clone-of-any-struct-refuses-the-clone-of-a-global-string.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(id : i32));
+impl(
+  generic(T : Type),
+  Tag(T),
+  Clone(
+    clone : (fn(self : &Self) -> Self)(Self(id : (self.id + i32(1))))
+  )
+);
+Either :: (fn(comptime(T) : Type) -> comptime(Type))(enum(Left(id : i32), Right(id : i32)));
+impl(
+  generic(T : Type),
+  Either(T),
+  Clone(
+    clone : (fn(self : &Self) -> Self)(match(self, .Left(id) => Self.Right(id : id.*), .Right(id) => Self.Left(id : id.*)))
+  )
+);
+(mut(g_text) : String) = String.from("a");
+(mut(g_list) : ArrayList(i32)) = ArrayList(i32).new();
+(mut(g_some) : Option(String)) = Option(String).None;
+(mut(g_tag) : Tag(i32)) = Tag(i32)(id : i32(1));
+(mut(g_tags) : ArrayList(Tag(i32))) = ArrayList(Tag(i32)).new();
+(mut(g_either) : Either(i32)) = Either(i32).Left(id : i32(1));
+write_all :: (fn() -> unit)({
+  g_text = String.from("bc");
+  g_list = ArrayList(i32).with_capacity(usize(4));
+  g_some = Option(String).Some(String.from("d"));
+  g_tag = Tag(i32)(id : i32(2));
+  g_tags = ArrayList(Tag(i32)).new();
+  g_either = Either(i32).Left(id : i32(2));
+});
+test("The clone of a global is not refused for a generic Clone of another type", {
+  write_all();
+  text := g_text.clone();
+  list := g_list.clone();
+  some := g_some.clone();
+  assert((text == "bc") && (list.len() == usize(0)) && some.is_some(), "the values");
+});
+test("The clone of a global that runs a hand-written generic Clone is refused", {
+  comptime_expect_error({
+    _a := g_tag.clone();
+  }, "Cannot lend `g_tag`");
+  comptime_expect_error({
+    _b := g_tags.clone();
+  }, "Cannot lend `g_tags`");
+  comptime_expect_error({
+    _c := g_either.clone();
+  }, "Cannot lend `g_either`");
+});

@@ -1,0 +1,120 @@
+//! `tests/diverging-arm-value.test.yo` in a task: the arm that always leaves
+//! stands after a suspension, holds one, or tests an awaited value.
+//! issues/fixed/2026-12-24-a-nested-match-whose-arms-all-return-as-an-arms-value-is-invalid-c.md
+pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
+pragma(Pragma.SkipWasm32Wasi);
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_text :: (fn(r : Result(String, String)) -> String)(
+  match(r, .Ok(s) => `ok ${s}`, .Err(e) => `err ${e}`)
+);
+_later :: (fn(b : Option(i32), io : Io) -> Impl(Future(Option(i32))))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    b
+  })
+);
+
+_after :: (fn(a : Option(i32), b : Option(i32), io : Io) -> Impl(Future(Result(String, String))))(
+  io.async((e : Io) => {
+    _k := D(n : i32(1));
+    e.await(yield_now(e));
+    v := match(a, .Some(x) => x, .None => match(b, .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none")))));
+    e.await(yield_now(e));
+    w := cond(a.is_some() => v, true => cond(b.is_some() => return(.Ok(String.from("b"))), true => return(.Err(String.from("none")))));
+    .Ok(`${w}`)
+  })
+);
+_awaits_in_the_exit :: (fn(a : Option(i32), b : Option(i32), io : Io) -> Impl(Future(Result(String, String))))(
+  io.async((e : Io) => {
+    _k := D(n : i32(1));
+    v := match(
+      a,
+      .Some(x) => x,
+      .None => cond(
+        b.is_some() => {
+          _inner := D(n : i32(10));
+          e.await(yield_now(e));
+          return(.Ok(String.from("b")))
+        },
+        true => return(.Err(String.from("none")))
+      )
+    );
+    .Ok(`${v}`)
+  })
+);
+_awaits_in_the_test :: (fn(a : Option(i32), b : Option(i32), io : Io) -> Impl(Future(Result(String, String))))(
+  io.async((e : Io) => {
+    _k := D(n : i32(1));
+    v := cond(
+      a.is_some() => i32(1),
+      true => match(e.await(_later(b, e)), .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none"))))
+    );
+    .Ok(`${v}`)
+  })
+);
+_in_a_loop :: (fn(b : Option(i32), io : Io) -> Impl(Future(String)))(
+  io.async((e : Io) => {
+    (mut(sum) : i32) = i32(0);
+    (mut(i) : i32) = i32(0);
+    while(i < i32(5), i = (i + i32(1)), {
+      _k := D(n : i32(1));
+      v := match(
+        i,
+        0 => i32(4),
+        1 => i32(5),
+        _ => match(e.await(_later(b, e)), .Some(n) => cond((n == i) => break, true => continue), .None => return(`none ${sum}`))
+      );
+      sum = (sum + v);
+    });
+    `${sum}`
+  })
+);
+_expect_drops :: (fn(expected : i32) -> unit)({
+  got := g_drops;
+  g_drops = i32(0);
+  assert(got == expected, "each local is dropped once on every path");
+});
+
+test("a diverging arm after a suspension", {
+  assert(_text(io.await(_after(.Some(i32(1)), .None, io))) == "ok 1", "the value arm");
+  _expect_drops(i32(1));
+  assert(_text(io.await(_after(.None, .Some(i32(2)), io))) == "ok b", "the first exit");
+  _expect_drops(i32(1));
+  assert(_text(io.await(_after(.None, .None, io))) == "err none", "the second exit");
+  _expect_drops(i32(1));
+});
+test("a diverging arm that suspends before it leaves", {
+  assert(_text(io.await(_awaits_in_the_exit(.Some(i32(1)), .None, io))) == "ok 1", "the value arm");
+  _expect_drops(i32(1));
+  assert(_text(io.await(_awaits_in_the_exit(.None, .Some(i32(2)), io))) == "ok b", "the first exit");
+  _expect_drops(i32(11));
+  assert(_text(io.await(_awaits_in_the_exit(.None, .None, io))) == "err none", "the second exit");
+  _expect_drops(i32(1));
+});
+test("a diverging arm that tests an awaited value", {
+  assert(_text(io.await(_awaits_in_the_test(.Some(i32(1)), .None, io))) == "ok 1", "the value arm");
+  _expect_drops(i32(1));
+  assert(_text(io.await(_awaits_in_the_test(.None, .Some(i32(2)), io))) == "ok b", "the first exit");
+  _expect_drops(i32(1));
+  assert(_text(io.await(_awaits_in_the_test(.None, .None, io))) == "err none", "the second exit");
+  _expect_drops(i32(1));
+});
+test("a diverging arm that leaves a loop", {
+  assert(io.await(_in_a_loop(.None, io)) == "none 9", "return");
+  _expect_drops(i32(3));
+  assert(io.await(_in_a_loop(.Some(i32(3)), io)) == "9", "continue, then break");
+  _expect_drops(i32(4));
+});

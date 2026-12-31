@@ -1,0 +1,23 @@
+// expect: E0942
+// An error site of the tree checker, `_check_coro_body`. The value of an assignment is the old value, which holds the
+// borrow of the resume before.
+{ println } :: import("std/fmt");
+W :: struct(n : i32);
+H :: struct(w : &W);
+co :: (fn() -> Impl(Coroutine(H)(Yield := i32, Return := unit)))(
+  coro((first : H) => {
+    mut(h) := first;
+    was := (h = yield(i32(0)));
+    println(&was.w.n);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := co();
+  {
+    w := W(n : i32(1));
+    c.resume(H(w : &w));
+  };
+  v := W(n : i32(2));
+  c.resume(H(w : &v));
+});
+export(main);

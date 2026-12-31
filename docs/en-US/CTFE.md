@@ -35,6 +35,12 @@ parameters and its return type is `comptime(...)`. A loop whose condition
 depends on comptime values must opt into compile-time unrolling explicitly
 with `while(comptime(cond), body)`.
 
+In a run-time function such a loop is written out: each iteration's body and
+step run in order, with that iteration's constants, and there is no loop at run
+time. `break` skips the remaining iterations, and `continue` goes on with
+its own iteration's step. The condition must be known at compile time on every
+iteration.
+
 ```yo
 // comptime(n) + comptime return: this runs during compilation
 sum_squares :: (fn(comptime(n) : i32) -> comptime(i32))({
@@ -283,7 +289,19 @@ When the compiler evaluates a call at compile time, it:
    value to its own `::` local, is rejected, because every use of the binding
    was already folded to its value. Declare such a binding with `:=` (at
    module level, `mut(G) := v`: a written global needs `mut`); a
-   body's own `mut(a) :: 1; a = 2;` with a compile-time value works (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
+   body's own `mut(a) :: 1; a = 2;` with a compile-time value works where the
+   compiler knows that the write happens (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
+   In a branch or a loop that is decided when the program runs, an `if` on a
+   parameter or a `while` without `comptime`, a write of a binding declared
+   before it is E0918 too: the uses after it are folded to one value. A binding
+   declared inside may be written there, and a branch on a compile-time value
+   may write any. After a `while(comptime(...))` that a run-time `break` can
+   leave, a binding that has another value on each way out cannot be read until
+   it is assigned again.
+   A store through the address, `unsafe(addr_of(a).* = v)`, is a run-time store
+   in code that runs, wherever the constant is declared: a read through the
+   address sees it and the constant's name does not. A store the compiler
+   performs belongs in a function with a `comptime(...)` result.
 2. Preserves function argument values for compile-time evaluation
 3. Marks parameters as compile-time only
 
@@ -306,6 +324,12 @@ CTFE cannot be used when:
 - The function uses async/await
 - The function calls external C functions
 - The function accesses mutable global state
+
+A compile-time recursion must end. Calls of one function nested 1024 deep, or 64 deep when an argument is a type (`Nest(Option(T))` inside `Nest`), are error E1106, whose notes print the first call, the current one and the functions between them. There is no flag to raise the limit; a deeper count is a compile-time `while` loop, which has none. A type constructor that names its own instance (`List(T)` inside the body of `List`) is no recursion: it is the type being made.
+
+A module-level `mut(x) ::` binding is read and reassigned by statements, in source order. A `::` definition is
+evaluated at its first use, so it may not read such a binding, itself or through a function it calls (E0906):
+its value would depend on where that use stands.
 
 ## Best Practices
 
@@ -429,13 +453,17 @@ test("Compile-time assertions", {
   // These are checked at compile time
   comptime_assert((2 + 2) == 4);
   comptime_assert(f32(100.5) > f32(50.0));
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
 
   // Compile-time type checks
   T :: i32;
   comptime_assert(Type.to_comptime_string(T) == "i32");
 });
 ```
+
+A condition that reads a run-time value (a parameter, a local, a call of a function that runs, `runtime(..)`) and
+that nothing decides at compile time is an error: it would check nothing. Use `assert` for it. What a type says about a
+run-time value is known at compile time, so `comptime_assert(size_of(type_of(x)) == usize(4))` is checked.
 
 ### Compile-Time Expected Errors
 

@@ -1,0 +1,26 @@
+// expect: accept
+// A `&mut` field to a shared reference: a reborrow through the shared one keeps `q`.
+// issues/fixed/2026-12-24-a-shared-reference-behind-a-mut-reference-field-is-refused-and-a-fields-origin-is-read-as-declared.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+R :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(&(ArrayList(i32), p), p)));
+S :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(ArrayList(i32), p)));
+held :: (fn(generic(q : Origin), x : &mut R(q)) -> S(q))(S(q)(m : &x.r.*.*));
+go :: (fn(generic(q : Origin), x : &mut R(q), ys : &(ArrayList(i32), q)) -> usize)({
+  s := held(x);
+  x.r.* = ys;
+  s.m.len() + x.r.*.len()
+});
+main :: (fn() -> unit)({
+  xs := one();
+  ys := one();
+  mut(i) := &xs;
+  mut(h) := R((xs, ys, i))(r : &mut i);
+  println(&go(&mut h, &ys));
+});
+export(main);

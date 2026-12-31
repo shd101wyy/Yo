@@ -1,0 +1,266 @@
+//! What the families of the C ABI share: the value that crosses a call, how it
+//! crosses, and the questions a rule asks of a type's bytes
+//! (plans/backlog/LLVM_BACKEND.md §3.4).
+//!
+//! The rules read the shape of a type (`src/layout/shape.yo`), so a value has
+//! the parts, the offsets and the padding the C backend gives it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ char_is_signed, integer_layout } :: import("../../types/utils.yo");
+{ TargetInfo, Arch } :: import("../../target.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ ScalarKind, TypeShape, foreign_is_signed, type_shape } :: import("../../layout/shape.yo");
+{ scalar_layout, scalar_table, shape_layout } :: import("../../layout/layout.yo");
+{ IrType, I1, AbiAttr, Slot } :: import("./writer.yo");
+// ---------------------------------------------------------------------------
+// What crosses
+// ---------------------------------------------------------------------------
+/// A parameter or a result as C declares it. `signed` is read of an integer
+/// alone: some targets have the caller widen a small one by its sign.
+CValue :: struct(shape : TypeShape, signed : bool);
+derive(CValue, Clone);
+/// The type whose representation `ty` has: the one inside a newtype.
+_inside :: (fn(ty : &TypeValue, ensures(match(type_shape(&r), .Same(_) => false, _ => true))) -> (r : TypeValue))({
+  (mut(cur) : TypeValue) = Rc.clone(ty);
+  while(true, {
+    match(
+      type_shape(&cur),
+      .Same(inner) => {
+        cur = inner;
+      },
+      _ => break
+    );
+  });
+  cur
+});
+_is_signed :: (fn(ty : &TypeValue, target : &TargetInfo) -> bool)(
+  match(
+    step_base(&_inside(ty)),
+    Rc(.CChar) => char_is_signed(target),
+    base => match(integer_layout(&base), .Some(l) => l.signed, .None => foreign_is_signed(&type_key(&base)))
+  )
+);
+/// The C value of the type `ty`.
+c_value :: (fn(ty : &TypeValue, target : &TargetInfo) -> CValue)(CValue(shape : TypeShape.Same(ty : Rc.clone(ty)), signed : _is_signed(ty, target)));
+/// A thin pointer.
+pointer_value :: (fn() -> CValue)(CValue(shape : TypeShape.Scalar(kind : ScalarKind.Pointer), signed : false));
+/// What C passes for a parameter of a type without bytes: one byte.
+dead_byte :: (fn() -> CValue)(CValue(shape : TypeShape.Scalar(kind : ScalarKind.Int(bytes : u8(1))), signed : false));
+// ---------------------------------------------------------------------------
+// How it crosses
+// ---------------------------------------------------------------------------
+/// Some of a value's bytes as one IR value: the ones from `at` on.
+Part :: struct(slot : Slot, at : usize);
+derive(Part, Copy, Clone);
+/// How a value crosses a call.
+///
+/// - `Nothing`: it has no bytes.
+/// - `Whole`: a scalar, or an aggregate that crosses as the only scalar it has,
+///   as one IR value of the scalar's type. A `bool` is an `i1` here and a byte
+///   in memory.
+/// - `Parts`: its bytes, read as one IR value per part. Each part is a
+///   parameter. A result has one part, returned as it is, or two, returned as
+///   the struct of both. The parts span `room` bytes from the value's first,
+///   which can be more than the value has: a copy with that much room is read
+///   then, never the value itself.
+/// - `Memory`: through a pointer to its bytes. A parameter without `byval`
+///   points at a copy the caller made, which the callee may write; as a result
+///   the slot is the hidden first parameter, `sret`.
+Passing :: enum(Nothing, Whole(slot : Slot), Parts(parts : ArrayList(Part), room : usize), Memory(slot : Slot));
+derive(Passing, Clone);
+plain :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
+/// Through a pointer, with what the ABI says of it.
+by_pointer :: (fn(abi : AbiAttr) -> Passing)(Passing.Memory(slot : Slot(ty : IrType.Ptr, abi : abi)));
+/// All the bytes as one part, of `room` bytes.
+one_part :: (fn(slot : Slot, room : usize, ensures(match(&r, .Parts(parts, _) => (parts.len() == usize(1)), _ => false))) -> (r : Passing))({
+  mut(parts) := ArrayList(Part).new();
+  parts.push(Part(slot : slot, at : usize(0)));
+  Passing.Parts(parts : parts, room : room)
+});
+// ---------------------------------------------------------------------------
+// Scalars
+// ---------------------------------------------------------------------------
+/// The IR type a scalar has as a value on `target`.
+scalar_ir_type :: (fn(kind : ScalarKind, target : &TargetInfo, ensures(ty != IrType.Void)) -> (ty : IrType))({
+  size := scalar_layout(kind, &scalar_table(target)).size;
+  match(
+    kind,
+    .Bool => I1,
+    .Float(_) => if(size == usize(4), IrType.Float, IrType.Double),
+    // `double` where the ABI has no wider type, x87's on x86, IEEE quad on
+    // the others.
+    .CLongDouble => cond(
+      (size == usize(8)) => IrType.Double,
+      ((target.arch == Arch.X86_64) || (target.arch == Arch.X86)) => IrType.X86Fp80,
+      true => IrType.Fp128
+    ),
+    .Pointer => IrType.Ptr,
+    (.Int(_) | .CLong | .Size | .Tag(_)) => IrType.Int(u32(size * usize(8)))
+  )
+});
+/// `shape`, or the shape of the type it is the same as.
+settled :: (fn(shape : &TypeShape, ensures(match(&r, .Same(_) => false, _ => true))) -> (r : TypeShape))(
+  match(shape, .Same(ty) => type_shape(&_inside(ty)), _ => shape.clone())
+);
+/// The scalar of `shape`, `.None` for an aggregate and for a type without
+/// bytes.
+scalar_of :: (fn(shape : &TypeShape) -> Option(ScalarKind))(match(settled(shape), .Scalar(kind) => .Some(kind), _ => .None));
+/// Whether `shape` has no bytes and C spells its value `void`.
+is_erased_shape :: (fn(shape : &TypeShape) -> bool)(
+  match(settled(shape), .Erased => true, _ => false)
+);
+/// A scalar as one value. `widened`: the ABI has whoever makes a small integer
+/// widen it to 32 bits, a `bool` as a number without a sign.
+whole :: (fn(value : &CValue, kind : ScalarKind, target : &TargetInfo, widened : bool, ensures(match(&r, .Whole(_) => true, _ => false))) -> (r : Passing))({
+  ty := scalar_ir_type(kind, target);
+  narrow := match(ty, .Int(bits) => (bits < u32(32)), _ => false);
+  Passing.Whole(
+    slot : Slot(
+      ty : ty,
+      abi : cond(!(widened && narrow) => AbiAttr.None, (value.signed && (kind != ScalarKind.Bool)) => AbiAttr.SignExt, true => AbiAttr.ZeroExt)
+    )
+  )
+});
+// ---------------------------------------------------------------------------
+// The bytes of an aggregate
+// ---------------------------------------------------------------------------
+/// A member and where it lies in the aggregate.
+Member :: struct(shape : TypeShape, at : usize);
+derive(Member, Clone);
+/// The members of `shape` in order, an array's elements one by one; none for
+/// a scalar. Ask it of a type whose size is known to be small.
+members_of :: (fn(shape : &TypeShape, target : &TargetInfo, ensures(match(shape, .Scalar(_) => match(&r, .Ok(ms) => ms.is_empty(), .Err(_) => true), _ => true))) -> (r : Result(ArrayList(Member), String)))({
+  mut(out) := ArrayList(Member).new();
+  whole_shape := settled(shape);
+  match(
+    &whole_shape,
+    .Elements(elem, count) => {
+      element := type_shape(elem);
+      size := try(shape_layout(&element, target)).size;
+      for(usize(0) .. count.*, i => out.push(Member(shape : element.clone(), at : (i * size))));
+    },
+    (.Record(_, members) | .Overlay(_, members)) => {
+      layout := try(shape_layout(&whole_shape, target));
+      for(members.indices(), i => out.push(Member(shape : members(i).clone(), at : layout.offsets(i))));
+    },
+    .Unknown(why) => return(.Err(why.clone())),
+    (.Erased | .Scalar(_) | .Same(_) | .Tail(_)) => ()
+  );
+  .Ok(out)
+});
+/// Whether no scalar is in `shape`. MSVC gives such a type bytes all the same.
+has_no_scalar :: (fn(shape : &TypeShape, ensures(match(shape, .Scalar(_) => !none, _ => true))) -> (none : bool))({
+  whole_shape := settled(shape);
+  match(
+    &whole_shape,
+    .Erased => true,
+    .Elements(elem, count) => ((count.* == usize(0)) || recur(&type_shape(elem))),
+    (.Record(_, members) | .Overlay(_, members)) => {
+      for(members, m => {
+        if(!recur(m), {
+          return(false);
+        });
+      });
+      true
+    },
+    _ => false
+  )
+});
+/// Whether a scalar of `shape` has a byte in `from .. to`. Every member of a
+/// union counts: padding of one can be data of another.
+has_data :: (fn(shape : &TypeShape, target : &TargetInfo, from : usize, to : usize, ensures((from < to) || match(&r, .Ok(yes) => !yes.*, .Err(_) => true))) -> (r : Result(bool, String)))({
+  size := try(shape_layout(shape, target)).size;
+  if((from >= to) || (from >= size), {
+    return(.Ok(false));
+  });
+  if(scalar_of(shape).is_some(), {
+    return(.Ok(true));
+  });
+  members := try(members_of(shape, target));
+  for(&members, m => {
+    if(m.at < to, {
+      if(try(recur(&m.shape, target, cond((from > m.at) => (from - m.at), true => usize(0)), to - m.at)), {
+        return(.Ok(true));
+      });
+    });
+  });
+  .Ok(false)
+});
+/// The member of a union that stands for it: the one of the greatest
+/// alignment, then of the greatest size, then the first.
+_widest :: (fn(members : &ArrayList(Member), target : &TargetInfo, ensures(match(&r, .Ok(.Some(i)) => (i.* < members.len()), _ => true))) -> (r : Result(Option(usize), String)))({
+  (mut(best) : Option(usize)) = .None;
+  (mut(size) : usize) = usize(0);
+  (mut(align) : usize) = usize(0);
+  for(members.indices(), i => {
+    l := try(shape_layout(&members(i).shape, target));
+    if((l.align > align) || ((l.align == align) && (l.size > size)), {
+      best = .Some(i);
+      size = l.size;
+      align = l.align;
+    });
+  });
+  .Ok(best)
+});
+/// The scalar clang's type for `shape` has at the byte `at`, `.None` when none
+/// starts there. A union is its widest member and then bytes, so a byte past
+/// that member is an 8-bit integer.
+scalar_at :: (fn(shape : &TypeShape, target : &TargetInfo, at : usize, ensures(match(&r, .Ok(.Some(_)) => true, .Ok(.None) => true, .Err(why) => !why.is_empty()))) -> (r : Result(Option(ScalarKind), String)))({
+  match(
+    settled(shape),
+    .Scalar(kind) => return(.Ok(cond((at == usize(0)) => .Some(kind), true => .None))),
+    // Not within its length: clang reads an array without elements as if it
+    // had them.
+    .Elements(elem, _) => {
+      element := type_shape(&elem);
+      size := try(shape_layout(&element, target)).size;
+      return(cond((size == usize(0)) => .Ok(.None), true => recur(&element, target, at % size)));
+    },
+    _ => ()
+  );
+  members := try(members_of(shape, target));
+  if(match(settled(shape), .Overlay(..) => true, _ => false), {
+    return(
+      match(
+        try(_widest(&members, target)),
+        .Some(i) => cond(
+          (at < try(shape_layout(&members(i).shape, target)).size) => recur(&members(i).shape, target, at),
+          true => .Ok(.Some(ScalarKind.Int(bytes : u8(1))))
+        ),
+        .None => .Ok(.None)
+      )
+    );
+  });
+  // The last member that starts at `at` or before it: one without bytes can
+  // start where the next one does.
+  (mut(found) : Option(usize)) = .None;
+  for(members.indices(), i => {
+    if(members(i).at <= at, {
+      found = .Some(i);
+    });
+  });
+  match(found, .Some(i) => recur(&members(i).shape, target, at - members(i).at), .None => .Ok(.None))
+});
+export(
+  CValue,
+  c_value,
+  pointer_value,
+  dead_byte,
+  Part,
+  Passing,
+  plain,
+  by_pointer,
+  one_part,
+  scalar_ir_type,
+  settled,
+  scalar_of,
+  is_erased_shape,
+  whole,
+  Member,
+  members_of,
+  has_no_scalar,
+  has_data,
+  scalar_at
+);

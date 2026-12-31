@@ -109,7 +109,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
-| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file |
+| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
 
 ### `StaticLibrary`
 
@@ -142,6 +142,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `verbose`  | `bool`         | `false`       | Name each test as it runs (`yo test --verbose`); `yo build --verbose` forces it on. Under `--verbose` the batch compiles also print their C compile line (`Compiling with: …`), so a forwarded flag's arrival at the C compiler is visible in the log |
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
 | `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
+| `timeout`  | `usize`        | `60`          | The limit of each test, in seconds (`yo test --timeout`); `0` = no limit |
 
 ### Optimization Levels
 
@@ -172,9 +173,35 @@ An install that `scripts/install.sh` built from the published single-file
 not available on wasm targets either, so importing it there is an error as
 well.
 
+mimalloc is compiled once for each C compiler and set of flags, into
+`<cache>/objects/`, and every program built that way links the same object. The
+object's name is the hash of the compiler and its version, the flags, and the
+preprocessed source, so a change to any of them compiles it again.
+`YO_BUILD_NO_CACHE=1` compiles it with the program instead, and
+[`yo cache clean`](#yo-cache-reference) removes the objects.
+
 A program that links a Yo library (`exe.link(lib)`) is on `System`: the
 library's blocks come from the C library's heap, so a root that declares another
 heap fails the build and names the library (E0966).
+
+### Licences of what a program contains
+
+A compiled program holds some of Yo's own code: its runtime and the parts of `std` that it uses. That code asks for
+nothing. The LLVM exceptions of Yo's licence (`LICENSE.md`) lift the notice duty for it.
+
+Work by others can be in a program too, and its licences ask you to pass on their notices with the program. All the texts
+are in `THIRD-PARTY-NOTICES.txt` beside `LICENSE.md` in the Yo download, ready to copy:
+
+| In the program | When | Licence |
+| --- | --- | --- |
+| mimalloc | the root declares `Mimalloc` | MIT |
+| musl | a static musl build: `--target *-unknown-linux-musl`, or a static link on a musl machine | MIT |
+| Unicode data | it calls `to_lowercase` or `to_uppercase` of a string, itself or through `std` | Unicode License v3 |
+| WHATWG's character names | it uses `std/encoding/html` | BSD-3-Clause |
+
+A library that you link, OpenSSL for `std/crypto/tls` among them, has its own licence; a static link puts its code into
+the program. A WebAssembly build holds parts of the C library of Emscripten or of the WASI SDK, whose licence texts are in
+those tools. This is our reading of the licences, not legal advice.
 
 ### Sanitizers
 
@@ -434,14 +461,12 @@ export(add);
 **Executable module** (`demo.yo`):
 
 ```yo
-// `extern(...)` is an FFI declaration, so the file must opt into unsafe code.
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 
 extern("Yo", add : (fn(a : i32, b : i32) -> i32));
 
 main :: (fn() -> unit)({
-  println(add(i32(3), i32(4)).to_string());
+  println(unsafe(add(i32(3), i32(4))).to_string());
 });
 
 export(main);
@@ -673,7 +698,8 @@ Options:
   --build-file <path>    Path to build file (default: ./build.yo)
   --target <triple>      Override target for all artifacts
   --sysroot <path>       Sysroot directory for cross-compilation
-  --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc
+  --backend <c|llvm>     Backend of every step (default: c; see INSTALL.md, "C or LLVM IR")
+  --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          Verbose build output
   --dry-run              Resolve the build graph and print it; build nothing
   --list-steps           List available build steps
@@ -685,17 +711,17 @@ Options:
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
-  --watch                Rebuild on source changes (artifacts recompile in-process)
+  --no-cache             Build everything again and take nothing from a cache
+  --watch                Rebuild on source changes
   --poll-ms <ms>         Watch poll interval (default 200)
-  --max-rss-mb <N>       Watch only: restart the resident process once it exceeds N MB
-  --profile              Per-phase timing; under --watch also one line per round
+  --profile              Under --watch: one line per round, with its time
 ```
 
 ### Incremental builds
 
 An artifact is recompiled only when one of its **inputs** changed. The inputs
 are the files the previous compile actually opened — every `.yo` module it
-reached, and nothing else — plus the compile's own argument list, the compiler
+reached and every C header of the project, and nothing else — plus the compile's own argument list, the compiler
 version, the compiler binary itself (its path, size and modification time),
 the project's `yo.toml` and `yo.lock`, and the bytes of everything the artifact
 links: each C source and static-library archive it is handed, and each shared
@@ -718,31 +744,64 @@ list yet and falls back to hashing every `.yo` under the project and the whole
 standard library; so does a build whose recorded inputs include a file that has
 since been deleted.
 
-`YO_BUILD_NO_CACHE=1` skips the whole mechanism: nothing is hashed and every
-artifact is recompiled.
+`yo build --no-cache`, or `YO_BUILD_NO_CACHE=1`, skips the whole mechanism:
+nothing is hashed and every artifact is recompiled.
+
+### Checkouts share their builds
+
+Two checkouts of one repository, such as two git worktrees, give the same C and
+the same program, wherever they are. So a build that one of them made is not
+made again in the other: `yo build` and `yo compile` keep the finished programs
+and libraries in `<cache>/objects/`, and a compile that finds its own there
+prints
+
+```
+Copied the same build from the shared cache
+```
+
+A build is found again only when all of this is what it was: the compiler, the
+options, the content of every module, manifest, C header and linked file, the
+C compiler and the linker, and the environment variables that any of them
+reads. A checkout that differs in a few files compiles again only the C units
+that changed (with `--emit-chunks`).
+
+Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
+and builds with debug information on macOS. A shared build prints its warnings
+again. With debug information a build is shared only with the same directory, because the
+debugger's information names it. A small program (less than 512 KB of C) is not shared
+when the compiler starts from its evaluated standard library (`std.img`, see
+[INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
+
+The cache is kept under 1 GB: at most once an hour, a build removes what was
+used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit. `yo cache
+clean` empties it, and `--no-cache` neither reads nor writes it.
 
 ### Watch mode
 
-`yo build --watch` keeps one compiler process alive. It runs the requested
-steps once, then polls the files those compiles read (`--poll-ms`, default
-200 ms) and re-runs the steps on every change. Two things make a watch round
-cheaper than a fresh `yo build`:
+`yo build --watch` runs the requested steps once, then polls the project's `.yo`
+files (`--poll-ms`, default 200 ms) and runs the steps again after every change.
+Each round is a process of its own and does what a `yo build` with the same
+arguments does: it evaluates the project again and writes the same C, and an artifact
+whose recorded inputs are unchanged is skipped, as in the previous section. A round
+that fails prints its errors, and the watch goes on. Ctrl-C ends the watch and the
+round that runs.
 
-- **Artifacts recompile in-process.** A plain build spawns one `yo compile`
-  child per artifact, and every child evaluates the standard library and the
-  project's modules from scratch. A watch round compiles the artifact inside
-  the resident process, against the modules it already evaluated; only the
-  definitions the edit touched (and whatever depends on them) are re-evaluated.
-  The C compiler still runs as a child process.
-- **The input stamp still applies.** An artifact whose recorded inputs are
-  unchanged is skipped exactly as in the previous section, so a round only
-  pays for the artifacts the edit reached.
+From the second round on a build is faster than one without `--watch`: the watch
+evaluates the modules of the standard library that the project uses, and a round
+starts from them. This does not hold on Windows, for an artifact with a `target`
+other than the host, for an artifact of a dependency, or with `--report`.
 
-`--profile` prints one line per round, `profile: watch round N <ms>
-rss=<MB>MB`; round 1 is the cold baseline. A resident process accumulates
-memory across rounds. `--max-rss-mb N` restarts it cleanly (same process id,
-fresh image) at the first round boundary after its resident set exceeds N MB;
-the default is never.
+The watch looks at the `.yo` files below the current directory, `build.yo` among
+them, but not in `vendor/`, `node_modules/` or `.git/`; at `yo.toml` and `yo.lock`;
+and at every other file that a compile read: a file of `comptime_read_file`, a module
+of a dependency, the standard library. It lists the files again for each round, so a
+file you add is watched from the next round on, and an edit made while a round runs
+starts another. When a file of the standard library changes, the watch starts anew. A
+change of a C header starts no round; the next round sees it.
+
+`--profile` prints one line per round, `profile: watch round N <ms>`. There is no
+`--max-rss-mb` any more (since v0.2.96): what the watch holds of the standard library
+does not grow with the number of rounds.
 
 ### Chunked C emission
 
@@ -751,10 +810,11 @@ emitted C into `n` translation units and compiles them in parallel
 (`--jobs <n>`; `auto` picks the count from the emitted size and the core
 count, `YO_JOBS` overrides). When `--jobs` is not given, the job count is
 also capped so the concurrent C compilers fit in half of physical memory (the
-cgroup limit on Linux when that is lower); `YO_ASSUME_MEMORY_MB=<n>` sets the
-memory figure the cap uses. Each unit has its own object cache beside the
-object file (`<obj>.inputs-sha256`), so a later compile of an edited program
-recompiles only the units whose C changed:
+cgroup limit on Linux when that is lower) and, on Linux, in what is free now;
+`YO_ASSUME_MEMORY_MB=<n>` sets the memory figure the cap uses. The objects are kept in `<cache>/objects/`, for
+every checkout, so a later compile of an edited program recompiles only the
+units whose C changed, or all of them after a change of a C header, of the
+flags or of the C compiler:
 
 ```
 chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
@@ -764,9 +824,16 @@ Units are grouped by C name by default; `--chunk-by module` groups a module's
 functions into one unit, so a body edit in one module dirties one unit.
 `--emit-chunks` pairs the units with LTO at any `--optimize` level above
 0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` chunked parallel compilation is about three times faster than a
-single file with identical runtime behaviour; at `-O2` the LTO link is the
-floor and chunking buys little. `YO_BUILD_NO_CACHE=1` disables the object
-cache as well.
+single file with identical runtime behaviour. At `-O2` the ThinLTO link is most of
+the work. It uses `lld` where clang finds one, runs on every core that memory
+allows, and keeps what it made in `<cache>/objects/`; an edit of a unit that many
+others take functions from makes it work again. So units pay for a large program on
+a machine with many cores, and little for a small one. `--no-cache` disables these
+caches as well.
+
+`--chunk-fallback` turns units into a wish: with gcc, or where no linker of clang
+reads LLVM's bitcode, the program is one C file, and one line says why. `yo build`
+passes it for an artifact with `emit_chunks`.
 
 ### Reading the environment: `build.env`
 
@@ -925,7 +992,10 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
   fn@src/table.yo:40 decreases
 ```
 
-No build calls a solver. A dependency's clauses are its own package's: its
+`yo build --report` also tries to prove the checks the package runs, and says in
+one line how many it proved
+([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#what-is-proved)). The artifacts
+are the same, and no build calls an external solver. A dependency's clauses are its own package's: its
 consumer asserts the ones that run, and counts none.
 
 ## Dependencies
@@ -1172,6 +1242,7 @@ The layout under the cache root:
 ├── git/<sha256(url)>.git/        # a bare repository per remote, holding the commits fetched from it
 ├── git/<sha256(url)>.lock        # the lock two installs fetching from one remote take turns on
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
+├── objects/                      # compiled C units and finished builds, shared by every checkout, under 1 GB (`YO_CACHE_MAX`)
 ├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
 └── versions/                     # cached Yo toolchains (`yo version`)
@@ -1185,6 +1256,8 @@ A package tree's name **is** its content hash, so `import("dep")` resolves from 
 2. `$XDG_CACHE_HOME/yo` (XDG standard)
 3. `~/.cache/yo` (Linux/macOS default)
 4. `%LOCALAPPDATA%\yo\cache` (Windows default)
+
+A variable that is set to the empty string counts as one that is not set.
 
 ### Cache Integrity
 
@@ -1317,11 +1390,11 @@ yo cache <action>
 
 Actions:
   path                   Print the global cache directory path
-  clean                  Remove the dependency store (store/, git/, index/); cached Yo versions are kept
-  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references
+  clean                  Remove the dependency store (store/, git/, index/) and the compiled objects (objects/); cached Yo versions are kept
+  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references, and the compiled objects
 ```
 
-`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. Everything it removes is fetched again on the next `yo install` that needs it. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
+`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. Everything it removes is fetched again on the next `yo install` that needs it. It also empties `<cache>/objects/`, which the next build that needs an object fills again. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
 
 ## Documentation Generation
 
@@ -1375,7 +1448,6 @@ yo doc --format json        # Machine-readable JSON
 # Other options
 yo doc -o docs/api          # Custom output directory
 yo doc --title "My Library" # Site title
-yo doc --document-private   # Include non-exported items
 yo doc --version v1.0.0     # Set version (auto-detects from git if omitted)
 yo doc --allow-token-only   # Accept token-only docs for modules the
                             # evaluator cannot load
@@ -1449,8 +1521,6 @@ DocConfig :: struct(
   // Output directory
   (format : DocFormat) ?= DocFormat.Html,
   // Output format
-  (include_private : bool) ?= false,
-  // Document non-exported items
   (title : comptime_str) ?= "",
   // Custom site title
   (version : comptime_str) ?= "",
@@ -1498,7 +1568,6 @@ Options:
   --version <v>          Release version (auto-detects from git if omitted)
   --logo <path>          Image shown in the sidebar header
   --favicon <path>       Site icon
-  --document-private     Include non-exported declarations
   --allow-token-only     Document modules the evaluator cannot load from
                          their tokens only
   --std-path <dir>       Override the std library directory

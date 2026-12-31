@@ -1,0 +1,113 @@
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+Loud :: struct(name : String);
+impl(Loud, Drop(drop : ((self : &mut Self) -> println(`drop ${self.name}`))));
+loud :: (fn(name : &str) -> Loud)(Loud(name : String.from(name)));
+silence :: (fn(l : Loud) -> usize)(l.name.len());
+// A lent item, a copied one and an owned one, with a capture of each kind.
+lent :: (fn(xs : &ArrayList(String)) -> Impl(Iterator(Item := &String)))(
+  gen({ xs }() => {
+    (mut(i) : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      yield(&xs(i));
+    });
+  })
+);
+pairs :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    for(i32(0) .. n, i => {
+      for(i32(0) .. i, j => {
+        yield((i * i32(10)) + j);
+      });
+    });
+  })
+);
+// Locals and a capture that own: what is held is not the same in any state.
+held :: (fn(cap : Loud, go : bool) -> Impl(Iterator(Item := usize)))(
+  gen({ cap, go }() => {
+    first := loud("first");
+    yield(first.name.len());
+    if(go, {
+      yield(silence(cap));
+    });
+    {
+      inner := loud("inner");
+      yield(inner.name.len());
+    };
+    second := loud("second");
+    yield(second.name.len());
+    println("end held");
+  })
+);
+// Recursion through a box.
+Tree :: struct(at : i32, kids : ArrayList(Self));
+walk :: (fn(t : &Tree) -> Impl(Iterator(Item := i32)))(
+  gen({ t }() => {
+    yield(t.at);
+    for(&t.kids, kid => {
+      for(Box.new(walk(kid)), v => yield(v));
+    });
+  })
+);
+leaf :: (fn(at : i32) -> Tree)(Tree(at : at, kids : ArrayList(Tree).new()));
+// A coroutine: owned arguments in, owned items out, an owned result.
+talk :: (fn(cap : Loud) -> Impl(Coroutine(Option(Loud))(Yield := String, Return := String)))(
+  coro({ cap }(first : Option(Loud)) => {
+    (mut(count) : i32) = i32(0);
+    (mut(next) : Option(Loud)) = first;
+    while(true, {
+      heard := match(next, .Some(l) => l, .None => return(`left ${count}`));
+      count = (count + i32(1));
+      next = yield(`${cap.name} heard ${heard.name}`);
+    });
+    String.from("left never")
+  })
+);
+take :: (fn(n : i32, g : Impl(Iterator(Item := usize))) -> usize)({
+  mut(it) := g;
+  (mut(sum) : usize) = usize(0);
+  (mut(i) : i32) = i32(0);
+  while(i < n, i = (i + i32(1)), {
+    sum = (sum + it.next().unwrap_or(usize(0)));
+  });
+  println(`cut after ${n}: ${sum}`);
+  sum
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a"));
+  xs.push(String.from("b"));
+  mut(line) := String.from("items");
+  for(lent(&xs), s => line.push_str(` ${s}`.as_str()));
+  for(pairs(i32(4)), v => line.push_str(` ${v}`.as_str()));
+  println(&line);
+  for(i32(0) .. i32(6), n => {
+    _sum := take(n, held(loud("cap"), (n % i32(2)) == i32(0)));
+  });
+  mut(all) := usize(0);
+  for(held(loud("whole"), true), v => {
+    all = (all + v);
+  });
+  println(`items ${all}`);
+  mut(kids) := ArrayList(Tree).new();
+  kids.push(leaf(i32(2)));
+  kids.push(leaf(i32(3)));
+  tree := Tree(at : i32(1), kids : kids);
+  mut(boxed) := String.from("boxed");
+  for(walk(&tree), v => boxed.push_str(` ${v}`.as_str()));
+  println(&boxed);
+  mut(c) := talk(loud("ear"));
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    match(
+      c.resume(if(i < i32(2), .Some(Loud(name : `word ${i}`)), .None)),
+      .Yielded(said) => println(`got ${said}`),
+      .Complete(last) => println(&last)
+    );
+  });
+  mut(d) := talk(loud("cold"));
+  match(d.resume(.Some(loud("only"))), .Yielded(said) => println(`got ${said}`), .Complete(last) => println(&last));
+  println("cut talk");
+});
+export(main);

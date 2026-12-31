@@ -2,14 +2,13 @@
 //!
 //! Handles the `addr_of(expr)` address-of builtin. Creates a pointer type and,
 //! when the target is compile-time known, a PtrVal.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, projection_call_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe } :: import("../../expr.yo");
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
 { fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ E_ADDR_OF_BORROW_PARAM, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
+{ E_INCOMPATIBLE_TYPES, E_ADDR_OF_BORROW_PARAM, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 {
   new_expr_info,
   expr_info_table_set,
@@ -27,8 +26,8 @@ pragma(Pragma.AllowUnsafe);
   is_global_allocator_variable,
   is_contract_exit_name
 } :: import("../../expr-info.yo");
-{ note_rewritten_node } :: import("../../expr.yo");
-{ Variable, Environment, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ note_rewritten_node, ast_expr_is_atom } :: import("../../expr.yo");
+{ Variable, Environment, find_variable_in_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 {
   EvalValue,
@@ -39,14 +38,18 @@ pragma(Pragma.AllowUnsafe);
   ValueCell,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_mut_ref, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
+{ raise_rejection } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, in_unsafe_region } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
+{ require_mut_lend } :: import("../exprs/assignment.yo");
 { AnyError } :: import("std/error");
+{ constant_place_of, is_constant_data } :: import("../../constant-object.yo");
 /// A fresh single-element PtrVal cell.
 _cell1 :: (fn(v : &EvalValue) -> ValueCell)({
   mut(c) := ArrayList(EvalValue).new();
@@ -78,7 +81,7 @@ _aggregate_type_of :: (fn(place : &AstExpr, ctx : &EvalContext) -> Option(TypeVa
       });
       found
     },
-    Rc(.Atom(_, _)) => .None
+    Rc(.Atom(..)) => .None
   )
 );
 /// A projection result's root error: the message and its code (E0912 for a
@@ -164,7 +167,7 @@ _spelled_reference_binding_error :: (fn(v : &Variable, ctx : &EvalContext) -> Op
     return(Option(Option(_ProjRootError)).None);
   });
   sr_ty := variable_slot_type(v);
-  if(!match(&sr_ty, Rc(.Reference(_, _, _)) => true, _ => false), {
+  if(!match(&sr_ty, Rc(.Reference(..)) => true, _ => false), {
     return(Option(Option(_ProjRootError)).None);
   });
   _field_origin_error(&sr_ty, ctx)
@@ -248,7 +251,7 @@ _join_names :: (fn(names : &SharedList(String)) -> String)({
 /// `_projection_root_error` of the place the binding `name` names.
 _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))(
   match(
-    get_variables_from_env(env, name.clone()).last().cloned(),
+    find_variable_in_env(env, name.clone()),
     .Some(v) => cond(
       // A closure's result origin is per-call (O2): its own reference
       // parameters, never a capture, which outlives the call.
@@ -294,11 +297,79 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
     .None => if(is_yield_origin_root(name), _proj_err(String.from("This value carries the resume argument's origin and cannot be returned: the consumer's borrow ends when `resume` returns."), Option(&(str, static)).Some(E_ORIGIN_MISMATCH)), _proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters; \`${name}\` is not one.`, Option(&(str, static)).None))
   )
 );
+/// The root rule for `e.*`, `e` a reference that is no owning handle. An
+/// element of a collection (`xs(i).*`) points into the places that the
+/// collection holds, each judged by its name. `.None` for any other `e`: a raw
+/// pointer's place is wherever it points.
+_element_referent_root_error :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    // A name is no element.
+    ensures(r.is_none() || !ast_expr_is_atom(e))
+  ) -> (r : Option(_ProjRootError))
+)({
+  is_element := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => expr_info_index_trait_ptr_type(&ei).is_some(), .None => false);
+  if(ast_expr_is_atom(e) || !is_element, {
+    return(Option(_ProjRootError).None);
+  });
+  roots := origin_of(e, env, ctx);
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
+    match(
+      _projection_root_name_error(&roots(i).place.root_name, false, env, ctx),
+      .Some(err) => return(Option(_ProjRootError).Some(err)),
+      .None => ()
+    );
+  });
+  Option(_ProjRootError).None
+});
+/// The root rule through the reference stored at `base`, itself a place behind
+/// a reference (`&mut x.*.*` through `x : &mut &mut(T, q)`). A reborrow
+/// through a `&mut` reference lives no longer than the borrow `base` is
+/// reached through, so `base`'s own root is judged and `q` alone does not
+/// admit it. A shared reference is `Copy`: its own origin admits the result,
+/// or, as that origin outlives the borrow around it, `base`'s root does.
+_reborrow_root_error :: (
+  fn(
+    base : &AstExpr,
+    is_mut : bool,
+    env : &Environment,
+    ctx : &EvalContext,
+    // An error says what it is.
+    ensures(match(&r, .Some(e) => (e.msg.len() > usize(0)), .None => true))
+  ) -> (r : Option(_ProjRootError))
+)({
+  outer := _projection_root_error(base, is_mut, env, ctx);
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(base)),
+    .Some(bi) => {
+      ref_ty := reference_crossed_at(base, &bi);
+      if(outer.is_some() && !t_slot_is_mut_ref(&ref_ty), {
+        // A field's reference at the place, not as the constructor declares it;
+        // `r : &mut &T` read as `x.r` is the inner one.
+        at_place := if(
+          reference_field_read_type(ast_expr_id(base)).is_some(),
+          match(
+            _field_own_type(base, env, ctx),
+            .Some(ft) => if(t_slot_is_borrow(&bi.ty()) && !t_slot_is_mut_ref(&bi.ty()), t_slot_pointee(&ft), ft),
+            .None => ref_ty
+          ),
+          ref_ty
+        );
+        match(_field_origin_error(&at_place, ctx), .Some(own) => return(own), .None => ());
+      });
+    },
+    .None => ()
+  );
+  outer
+});
 /// Decision 24's root rule (the first cut of `REFERENCES_AND_ORIGINS.md` O3's return rule; R3 before 2026-10-20): the
 /// place a projection yields is reached from one of its own borrow
 /// parameters, through field steps, element accesses, an owning handle's
 /// `.*` (a field step: `&h.*.s` is rooted at `h`) and derefs through a
-/// reference or a raw pointer (`p.*`, which only a `pragma(AllowUnsafe)` file
+/// reference or a raw pointer (`p.*`, which only `unsafe(...)`
 /// can write; the place is wherever it points). A `&mut place`
 /// result needs a `&mut` parameter. A place whose storage ends with the call
 /// (a local, a by-value parameter, a temporary) is E0912; a root outside a
@@ -323,7 +394,11 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
         // is rooted where the handle is (O3's return rule, A30).
         .Some(f) => if(ast_expr_is_atom_of(&f, "*"), {
           star_base := match(pr_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr());
-          if(deref_is_owning_handle_step(&star_base, ctx), _projection_root_error(&star_base, is_mut, env, ctx), Option(_ProjRootError).None)
+          cond(
+            deref_is_owning_handle_step(&star_base, ctx) => _projection_root_error(&star_base, is_mut, env, ctx),
+            place_is_behind_reference(&star_base, env, ctx) => _reborrow_root_error(&star_base, is_mut, env, ctx),
+            true => _element_referent_root_error(&star_base, env, ctx)
+          )
         }, {
           base := match(pr_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr());
           // A reference field of a holder parameter (N1e-2: `v.r` with
@@ -333,7 +408,7 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
           rb_param := match(
             ast_rewritten_node(&base),
             Rc(.Atom(_, rb_tok)) => match(
-              get_variables_from_env(env, rb_tok.*.value.*.clone()).last().cloned(),
+              find_variable_in_env(env, rb_tok.*.value.*.clone()),
               .Some(rb_v) => if(rb_v.*.is_parameter() && !rb_v.*.is_compile_time_only(), Option(String).Some(rb_tok.*.value.*.clone()), Option(String).None),
               .None => Option(String).None
             ),
@@ -343,10 +418,17 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
           // elided one is judged by the holder parameter's origins.
           match(
             reference_field_read_type(ast_expr_id(place)),
-            .Some(rb_fty) => match(
-              _field_origin_error(&rb_fty, ctx),
-              .Some(rb_fe) => rb_fe,
-              .None => match(rb_param, .Some(rb_name) => _spelled_origin_error(&rb_name, ctx), .None => _projection_root_error(&base, is_mut, env, ctx))
+            // A `&mut` field of a holder that is itself behind a reference.
+            .Some(rb_fty) => if(
+              t_slot_is_mut_ref(&rb_fty) && place_is_behind_reference(&base, env, ctx),
+              _projection_root_error(&base, is_mut, env, ctx),
+              match(
+                // At the place, not as the constructor declares it: its own
+                // `p` is no name of this function's.
+                _field_origin_error(&match(_field_own_type(place, env, ctx), .Some(rb_at) => rb_at, .None => Rc.clone(rb_fty)), ctx),
+                .Some(rb_fe) => rb_fe,
+                .None => match(rb_param, .Some(rb_name) => _spelled_origin_error(&rb_name, ctx), .None => _projection_root_error(&base, is_mut, env, ctx))
+              )
             ),
             .None => _projection_root_error(&base, is_mut, env, ctx)
           )
@@ -487,7 +569,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
         if(slot_roots(sri).place.own_storage || (slot_roots(sri).place.root_name == ORIGIN_SCOPED_ROOT), {
           return(
             _proj_err(
-              `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(call)}\` points into \`${ast_expr_to_string(&root_arg)}\` itself, the slot that holds the reference, whose storage ends with the call.`,
+              `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(call)}\` points into \`${ast_expr_to_string(&root_arg)}\` itself, the slot that holds the reference, whose storage ends with the call. To pass on what the reference points to, write \`&${ast_expr_to_string(&root_arg)}.*\`.`,
               Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
             )
           );
@@ -554,7 +636,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
 /// (rule U3), which a parameter reaches whatever origin it spells.
 _held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &AstExpr, env : &Environment, ctx : &EvalContext, (stored : bool) ?= false) -> Option(_ProjRootError))(
   match(
-    get_variables_from_env(env, hp.place.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, hp.place.root_name.clone()),
     .Some(v) => cond(
       // The held place's root is a destructured holder's reference field
       // (`{ _map, _key } := self`, no place of this frame): it points where
@@ -619,6 +701,28 @@ _is_by_value_borrow_param :: (fn(v : &Variable, ctx : &EvalContext) -> bool)({
     .None => true
   )
 });
+/// The by-value `&T` parameter whose storage the binding `v` names: `v` itself
+/// (`_is_by_value_borrow_param`), or the parameter that a capture `v` refers to.
+/// A capture has a binding of its own in the body (`{ x }`, `{ y : x }`,
+/// `{ y : &x.f }`, or a bare `x`, which an implicit capture copies), and holds a
+/// pointer to the callee's copy, which dies with the call
+/// (issues/fixed/2026-12-28-addr-of-a-captured-reference-parameter-is-accepted.md).
+_by_value_borrow_param_of :: (fn(v : &Variable, ctx : &EvalContext) -> Option(Variable))(
+  match(
+    capture_source(v),
+    .Some(source) => _enclosing_by_value_param(&source),
+    .None => if(_is_by_value_borrow_param(v, ctx), Option(Variable).Some(Rc.clone(v)), Option(Variable).None)
+  )
+);
+/// `_by_value_borrow_param_of` for a binding of an enclosing function: its own
+/// flags decide, not the declared modes of the function being evaluated.
+_enclosing_by_value_param :: (fn(v : &Variable, ensures(match(&r, .Some(p) => (p.*.*.is_parameter() && p.*.*.is_imm_borrow()), .None => true))) -> (r : Option(Variable)))(
+  match(
+    capture_source(v),
+    .Some(source) => _enclosing_by_value_param(&source),
+    .None => if(v.*.*.is_parameter() && v.*.*.is_imm_borrow() && !v.*.*.is_ref() && variable_is_reference_binding(v), Option(Variable).Some(Rc.clone(v)), Option(Variable).None)
+  )
+);
 /// A value aggregate holds its fields and elements inline, so a place inside
 /// it is inside its storage; a `ref(struct(...))` handle's fields live in the
 /// shared cell, a pointer's target elsewhere.
@@ -642,8 +746,8 @@ _by_value_borrow_param_root :: (fn(place : &AstExpr, env : &Environment, ctx : &
   match(
     br_rw,
     Rc(.Atom(_, br_tok)) => match(
-      get_variables_from_env(env, br_tok.*.value.*.clone()).last().cloned(),
-      .Some(v) => if(_is_by_value_borrow_param(&v, ctx), Option(Variable).Some(v), Option(Variable).None),
+      find_variable_in_env(env, br_tok.*.value.*.clone()),
+      .Some(v) => _by_value_borrow_param_of(&v, ctx),
       .None => Option(Variable).None
     ),
     Rc(.FnCall(_, br_callee, Rc(br_args), _, _)) => cond(
@@ -665,6 +769,30 @@ _by_value_borrow_param_root :: (fn(place : &AstExpr, env : &Environment, ctx : &
 /// (`PROJECTION_*_CALL_PATH`, once its call is known to be a projection's).
 _tail_mode :: (fn(e : &AstExpr) -> Option(bool))(
   match(projection_tail_mode(e), .Some(m) => Option(bool).Some(m), .None => projection_call_tail_mode(e))
+);
+/// E0601 for `e`, the result of a function that returns a reference, when it is a
+/// raw pointer. A place's address and a raw pointer are one type here, so the
+/// check of the body's type tells them apart nowhere
+/// (issues/fixed/2026-12-26-a-raw-pointer-binding-as-the-result-of-a-reference-function-passes-check-and-aborts-at-run-time.md).
+_reject_raw_pointer_result :: (fn(e : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).map(i => t_refine_inner(&i.ty())),
+    .Some(Rc(.Pointer(pointee))) => .Err(
+      dyn(
+        Box.new(
+          with_code(
+            &format_error_message_with_help(
+              &ast_expr_token(e),
+              &`Incompatible types:\n- Expected: &${type_to_string(&pointee)}\n- Given   : *(${type_to_string(&pointee)})\nThe function returns a reference, and \`${ast_expr_to_string(e)}\` is a raw pointer, which says nothing about how long its pointee lives.`,
+              &Option(String).Some(`lend what it points to, \`unsafe(&${ast_expr_to_string(e)}.*)\`, where the pointee outlives the result`)
+            ),
+            E_INCOMPATIBLE_TYPES
+          )
+        )
+      )
+    ),
+    _ => .Ok(())
+  )
 );
 evaluate_address_call :: (
   fn(
@@ -695,9 +823,9 @@ evaluate_address_call :: (
     pr_name := match(
       &arg_expr,
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.get(usize(0)).cloned(), .Some(n) => n, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
-    pr_var := get_variables_from_env(env, ast_expr_token(&pr_name).*.value.*.clone()).last().cloned();
+    pr_var := find_variable_in_env(env, ast_expr_token(&pr_name).*.value.*.clone());
     pr_ref := match(&pr_var, .Some(v) => variable_is_reference_binding(v), .None => false);
     if(!pr_ref, {
       mut(pr_out) := ArrayList(AstExpr).new();
@@ -718,6 +846,7 @@ evaluate_address_call :: (
           .None => ()
         );
       });
+      try(_reject_raw_pointer_result(&po, ctx));
       return(.Ok(po));
     });
     // A `&mut T` result hands out an exclusive reference: a `&` binding
@@ -743,19 +872,28 @@ evaluate_address_call :: (
   if(ast_expr_is_atom_of(&arg_expr, "global_allocator"), {
     allow_global_allocator_address(ast_expr_id(&arg_expr));
   });
-  // Phase C structural gate: `addr_of(expr)` produces a raw pointer value
-  // (`*(T)`). In safe code that value would have type `*(T)`, which the
-  // surrounding rules forbid. Reject at the construction site so the
-  // diagnostic points at `addr_of(...)` rather than some downstream use.
+  // `addr_of(x)` makes a raw pointer from a place: the point where the
+  // origin checker stops seeing the place. It is a raw operation
+  // (VERDICTS-112), written inside `unsafe(...)`.
   ptok := ast_expr_token(expr);
-  if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
+  // The address a method call takes of its receiver (`self : *Self`) has no
+  // text of its own: the receiver goes on into the call, so the call is what
+  // `unsafe(...)` wraps, as for a place.
+  auto_ref := ast_expr_is_auto_ref_receiver(expr);
+  gate_what := if(auto_ref, String.from("calling a method that takes its receiver's address"), String.from("taking an address with addr_of"));
+  if(!unsafe_gate(&ptok, expr, &gate_what, auto_ref), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &ptok,
-              `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+              &if(
+                auto_ref,
+                `Calling a method whose \`self\` is a raw pointer, which takes the address of \`${ast_expr_to_string(&arg_expr)}\`,`,
+                `Taking the address of \`${ast_expr_to_string(&arg_expr)}\` with 'addr_of(...)'`
+              ),
+              &String.from("The raw pointer it makes carries no origin, so the compiler cannot see when the place it points at moves or dies. To lend a value, pass '&x' or '&mut x' to a 'name : &T' or 'name : &mut T' parameter.")
             )
           )
         )
@@ -808,6 +946,7 @@ evaluate_address_call :: (
   // (`clone_expr_info_for_shared_begin_result`), and codegen emits the call
   // it is lowered to.
   if(projection_call_tail_mode(expr).is_some() && projection_call_mode_of(&eval_arg, ctx).is_none(), {
+    if(!in_unsafe_region(&ast_expr_token(&eval_arg)), try(_reject_raw_pointer_result(&eval_arg, ctx)));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
       .Some(ca_info) => {
@@ -880,7 +1019,7 @@ evaluate_address_call :: (
       _projection_root_error(&eval_arg, pt_mut, env, ctx),
       .Some(pt_err) => {
         pt_e := format_error_message(ast_expr_token(&arg_expr), &pt_err.msg);
-        return(.Err(dyn(Box.new(match(pt_err.code, .Some(c) => with_code(&pt_e, c), .None => pt_e)))));
+        try(raise_rejection(&match(pt_err.code, .Some(c) => with_code(&pt_e, c), .None => pt_e), ctx));
       },
       .None => ()
     ),
@@ -898,7 +1037,9 @@ evaluate_address_call :: (
       .Some(bp) => {
         bp_place := ast_place_text(&ast_expr_strip_unsafe(&arg_expr));
         bp_ty := type_to_string(&variable_value_type(&bp));
-        bp_what := if(match(Rc.clone(place_arg), Rc(.Atom(_, _)) => true, _ => false), `\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`, `a place inside \`${bp.*.name}\`, a \`&${bp_ty}\` parameter`);
+        bp_named := match(&place_arg, Rc(.Atom(_, bp_tok)) => (bp_tok.*.*.value.* == bp.*.name), _ => false);
+        bp_captured := match(&place_arg, Rc(.Atom(_, bp_tok)) => (bp_tok.*.*.value.* != bp.*.name), _ => false);
+        bp_what := `${cond(bp_named => "", bp_captured => "what the closure captured from ", true => "a place inside ")}\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`;
         return(
           .Err(
             dyn(
@@ -929,20 +1070,23 @@ evaluate_address_call :: (
   // aliasing is preserved through the aggregate's SHARED inner
   // elements list, and `target_index` selects the element within it.
   agg_ty := _aggregate_type_of(&place_arg, ctx);
+  // The constant the place lies in: the pointer is the address of that
+  // constant's object (src/constant-object.yo).
+  const_place := constant_place_of(&place_arg, &ctx.expr_info_table);
   ptr_val_from_comptime_ref := match(
     &comptime_ref_opt,
     .Some(cref) => Option(EvalValue).Some(
       match(
         cref,
         .ArrayRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .ComptimeListRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .StructRef(field_values, field_index) =>
           // Treat field_values as an array to enable indexed access.
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty, const_place.clone())),
         .TupleRef(fields, field_index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty))
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty, const_place.clone()))
       )
     ),
     .None => Option(EvalValue).None
@@ -950,7 +1094,7 @@ evaluate_address_call :: (
   // A compile-time PLACE: `comptimeRef` first, then `sourceVariable`
   // — kept separate from the UnknownValue fallback so the ladder
   // below keeps its order.
-  ptr_place_val_opt := match(
+  ptr_mutable_place_val_opt := match(
     ptr_val_from_comptime_ref.clone(),
     .Some(_) => ptr_val_from_comptime_ref.clone(),
     .None => match(
@@ -970,9 +1114,22 @@ evaluate_address_call :: (
       // Only an executing (CTFE) evaluation addresses the cell.
       .Some(src_var) => if(
         (src_var.*.value().len() > usize(0)) && (!(src_var.*.is_parameter() && !src_var.*.is_compile_time_only()) || ctx.is_executing),
-        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None))),
+        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None, const_place.clone()))),
         Option(EvalValue).None
       ),
+      .None => Option(EvalValue).None
+    )
+  );
+  // A field of a constant struct (`addr_of(C.f)`) has no `comptime_ref`, and
+  // another constant may hold its address. In a function body the pointer
+  // stays a run-time value: a compile-time store through it would write a
+  // copy, and codegen has the address from the place itself
+  // (`_lent_constant_address`).
+  ptr_place_val_opt := cond(
+    ptr_mutable_place_val_opt.is_some() => ptr_mutable_place_val_opt,
+    true => match(
+      arg_info.value(),
+      .Some(part) => if(const_place.is_some() && ctx.is_evaluating_function_body_or_async_block.is_none() && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place.clone()))), Option(EvalValue).None),
       .None => Option(EvalValue).None
     )
   );
@@ -1057,7 +1214,7 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
   operand := match(
     expr,
     Rc(.FnCall(_, _, Rc(l_args), _, _)) => match(l_args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Ok(Rc.clone(expr.*)))),
-    Rc(.Atom(_, _)) => return(.Ok(Rc.clone(expr.*)))
+    Rc(.Atom(..)) => return(.Ok(Rc.clone(expr.*)))
   );
   l_gout := ArrayList(AstExpr).new();
   l_gerr := evaluate_expression_guarded(&operand, env, ctx, &mut l_gout);
@@ -1088,6 +1245,9 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
       )
     }
   );
+  if(is_mut, {
+    try(require_mut_lend(&evaluated, ast_expr_token(&operand), "a block's or an arm's result", env, ctx));
+  });
   out := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   .Ok(Rc.clone(expr.*))

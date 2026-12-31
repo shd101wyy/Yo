@@ -1,0 +1,34 @@
+// Which object each static is: one id is one object, whoever names it. Two
+// constants with equal data are two objects.
+_FIRST :: i32(9);
+_SECOND :: i32(9);
+At :: struct(n : i32, p : *i32);
+first :: (fn() -> *i32)(unsafe(addr_of(_FIRST)));
+first_again :: (fn() -> *i32)(unsafe(addr_of(_FIRST)));
+second :: (fn() -> *i32)(unsafe(addr_of(_SECOND)));
+lent :: (fn() -> Option(&(i32, static)))(.Some(&_FIRST));
+held :: (fn() -> At)(At(n : i32(1), p : unsafe(addr_of(_FIRST))));
+// A part is a place inside its constant's object, and an untyped number is one
+// object for each type it is lent at.
+_ROW :: (i32(1), i32(2));
+_UNTYPED :: 3;
+_narrow :: (fn(x : &i32) -> i32)(x.*);
+_wide :: (fn(x : &i64) -> i64)(x.*);
+part :: (fn() -> i32)(_narrow(&_ROW.1));
+untyped :: (fn() -> i64)(_wide(&_UNTYPED) + i64(_narrow(&_UNTYPED)));
+// The whole and a part of it in one body: one static.
+_both :: (fn(whole : &Tuple(i32, i32), x : &i32) -> i32)(whole.0 + x.*);
+together :: (fn() -> i32)(_both(&_ROW, &_ROW.1));
+// The address of a part inside another constant is a path into the object.
+_LIST :: Array(i32, usize(2))(i32(1), i32(2));
+_LENT_PART :: Option(&(i32, static)).Some(&_ROW.1);
+_TO_ELEMENT :: At(n : i32(0), p : unsafe(addr_of(_LIST(usize(1)))));
+lent_part :: (fn() -> Option(&(i32, static)))(_LENT_PART);
+to_element :: (fn() -> At)(_TO_ELEMENT);
+// So is one that a body takes: a place in the object, and no copy of it.
+part_address :: (fn() -> *i32)(unsafe(addr_of(_ROW.1)));
+// The numbers of an untyped table have the type of the slot, so an element of
+// it and the whole table lie in one object: one static.
+_NUMS :: [1, 2];
+_sum :: (fn(all : &Array(i32, usize(2)), x : &i32) -> i32)(all.*(usize(0)) + x.*);
+untyped_part :: (fn() -> i32)(_sum(&_NUMS, &_NUMS(usize(1))));

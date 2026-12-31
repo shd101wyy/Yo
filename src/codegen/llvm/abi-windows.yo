@@ -1,0 +1,29 @@
+//! The x64 ABI of Windows (plans/backlog/LLVM_BACKEND.md §3.4).
+//!
+//! A parameter is one register or one stack slot of 8 bytes, whatever it is. An
+//! aggregate of 1, 2, 4 or 8 bytes crosses as an integer of its size, any other
+//! through a pointer to a copy the caller made. Only a `bool` is widened.
+//!
+//! One rule serves both triples: MinGW's `long double` is x87's and crosses
+//! through a pointer, and its struct without members has no size, which is none
+//! of the four.
+{ String } :: import("std/string");
+{ TargetInfo } :: import("../../target.yo");
+{ ScalarKind } :: import("../../layout/shape.yo");
+{ shape_layout } :: import("../../layout/layout.yo");
+{ IrType, AbiAttr } :: import("./writer.yo");
+{ CValue, Passing, plain, by_pointer, one_part, scalar_of, whole } :: import("./abi-parts.yo");
+/// How a value crosses, as a parameter or as the result.
+windows_x64_passing :: (fn(value : &CValue, target : &TargetInfo, is_result : bool, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(.Nothing) => false, .Ok(_) => true))) -> (r : Result(Passing, String)))({
+  layout := try(shape_layout(&value.shape, target));
+  (small : bool) = match(layout.size, (usize(1) | usize(2) | usize(4) | usize(8)) => true, _ => false);
+  .Ok(
+    match(
+      (small, scalar_of(&value.shape)),
+      (true, .Some(kind)) => whole(value, kind, target, kind == ScalarKind.Bool),
+      (true, .None) => one_part(plain(IrType.Int(u32(layout.size * usize(8)))), layout.size),
+      _ => by_pointer(cond(is_result => AbiAttr.SRet(size : layout.size, align : layout.align), true => AbiAttr.None))
+    )
+  )
+});
+export(windows_x64_passing);

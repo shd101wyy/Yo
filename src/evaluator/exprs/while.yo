@@ -9,20 +9,24 @@
   ast_expr_token,
   ast_expr_id,
   ast_expr_to_string,
-  ast_expr_text,
   ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
   make_err_expr,
+  synthesized_call,
+  loop_condition_as_written,
   BK_COMPTIME,
+  BK_BEGIN,
+  BK_TUPLE,
   BF_DROP,
-  BF_FORALL,
-  BF_EXISTS,
+  BF_INVARIANT,
+  BF_DECREASES,
   WhileParts,
   while_parts,
   for_desugar_site_of,
+  for_binder_names,
+  first_read_of,
   clone_expr_fresh_ids
 } :: import("../../expr.yo");
-{ TokenKind } :: import("../../token.yo");
 {
   new_expr_info,
   expr_info_table_get,
@@ -31,18 +35,24 @@
   has_control_flow,
   has_any_control_flow,
   expr_info_adopt_env,
+  expr_info_set_lowered_to,
+  record_lowering,
+  expr_info_is_compile_time_only_assignment,
   expr_info_set_comptime_unrolled_bodies,
+  expr_info_set_comptime_unrolled_steps,
+  ExprInfo,
   branch_init_log_len
 } :: import("../../expr-info.yo");
-{ check_loop_flow, snapshot_loop_flow, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
+{ check_loop_flow, snapshot_loop_flow, split_compile_time_values, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
 { expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
 { Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
-{ get_variables_from_env } :: import("../../env.yo");
+{} :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { Variable } :: import("../../env.yo");
-{ EvalContext, SpecContext, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition } :: import("../context.yo");
+{ EvalContext, SpecContext, in_ghost_context, fn_ctx_returns_comptime, LoopBodyCtx, LoopKind, LoopFlowSnapshot, enter_run_time_region, resolve_pending_definition, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
+{ t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_bool_type, is_unit_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
@@ -51,6 +61,8 @@
 { E_FOR_CLAUSE_OUTER_NAME } :: import("../../diagnostics.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
+{ ensures_is_runtime_checkable, loop_check_guard, loop_entry_value_missing, pending_clause_calls, take_clause_calls, reject_calls_of_unrun_clause, signature_part } :: import("../builtins/contracts.yo");
+{ reject_literal_message, condition_type_error } :: import("../clause-message.yo");
 { AnyError } :: import("std/error");
 // `env` is the Environment parameter name throughout this file, so std/env's
 // process-environment namespace is bound under a different name (main.yo:19
@@ -96,146 +108,10 @@ max_comptime_loop_iterations :: (fn() -> usize)(
 );
 // ---------------------------------------------------------------------------
 // A loop's clauses are arguments of its head (VERDICTS-123):
-// `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`, and
-// `for(source, [invariant(p, …),] binder => body)` through the `while` it
+// `while(cond, [step,] [invariant(p),]... [decreases(m),] body)`, and
+// `for(source, [invariant(p),]... binder => body)` through the `while` it
 // desugars to.
 // ---------------------------------------------------------------------------
-/// The names the binder pattern `p` of a `for` handle binds (`x`, `(k, v)`,
-/// and what decision 42's rewrite makes of the borrowed forms). The pattern is
-/// irrefutable, so every identifier in it binds; a variant's name (`.Name`)
-/// and a field's label (`label : pattern`) do not.
-_for_binder_names :: (
-  fn(p : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
-)(
-  match(
-    p,
-    Rc(.Atom(_, tok)) => {
-      if((tok.*.*.kind == TokenKind.Identifier) && (tok.*.*.value.* != "_") && !out.contains(&tok.*.*.value.*), {
-        out.push(tok.*.*.value.*.clone());
-      });
-    },
-    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
-      if(!infix.* && ast_expr_is_atom_of(&f.*, "."), {
-        return(());
-      });
-      labelled := (infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)));
-      (i : usize) = if(labelled, usize(1), usize(0));
-      while(i < args.len(), i = (i + usize(1)), {
-        match(args.get(i).cloned(), .Some(a) => recur(&a, out), .None => ());
-      });
-    }
-  )
-);
-/// The names the parameter list `params` of a closure written inside a clause
-/// binds: `j`, `(j : usize)`, `(a, b)`.
-_closure_param_names :: (
-  fn(params : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
-)(
-  match(
-    params,
-    Rc(.Atom(_, tok)) => {
-      if(tok.*.*.kind == TokenKind.Identifier, {
-        out.push(tok.*.*.value.*.clone());
-      });
-    },
-    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
-      typed := (infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)));
-      n := if(typed, usize(1), args.len());
-      (i : usize) = usize(0);
-      while(i < n, i = (i + usize(1)), {
-        match(args.get(i).cloned(), .Some(a) => recur(&a, out), .None => ());
-      });
-    }
-  )
-);
-/// The first read of one of `names` as a variable in the clause expression
-/// `e`. A member's name (`a.name`), a variant's (`.name`), an argument's
-/// label (`f(name : v)`) and a name a closure or a quantifier inside `e`
-/// binds are not reads of it.
-_first_read_of :: (
-  fn(
-    e : &AstExpr,
-    names : &ArrayList(String),
-    ensures(match(&r, .None => true, .Some(found) => ((ast_expr_token(found).*.kind == TokenKind.Identifier) && names.contains(&ast_expr_text(found).*))))
-  ) -> (r : Option(AstExpr))
-)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => cond(
-      ((tok.*.*.kind == TokenKind.Identifier) && names.contains(&tok.*.*.value.*)) => Option(AstExpr).Some(Rc.clone(e.*)),
-      true => Option(AstExpr).None
-    ),
-    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
-      if(ast_expr_is_atom_of(&f.*, "."), {
-        // `a.name` reads `a`; `.name` reads nothing.
-        return(
-          cond(
-            infix.* => match(args.get(usize(0)).cloned(), .Some(recv) => recur(&recv, names), .None => Option(AstExpr).None),
-            true => Option(AstExpr).None
-          )
-        );
-      });
-      if(infix.* && ast_expr_is_atom_of(&f.*, "=>") && (args.len() == usize(2)), {
-        bound := ArrayList(String).new();
-        match(args.get(usize(0)).cloned(), .Some(ps) => _closure_param_names(&ps, &mut bound), .None => ());
-        rest := ArrayList(String).new();
-        (ni : usize) = usize(0);
-        while(ni < names.len(), ni = (ni + usize(1)), {
-          match(
-            names.get(ni).cloned(),
-            .Some(nm) => if(!bound.contains(&nm), {
-              rest.push(nm);
-            }),
-            .None => ()
-          );
-        });
-        return(match(args.get(usize(1)).cloned(), .Some(body) => recur(&body, &rest), .None => Option(AstExpr).None));
-      });
-      if(infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)), {
-        return(match(args.get(usize(1)).cloned(), .Some(v) => recur(&v, names), .None => Option(AstExpr).None));
-      });
-      // `forall((k : T), …, body)` / `exists(...)`: every argument but the
-      // last is a binder of the body.
-      if((ast_expr_is_atom_of(&f.*, BF_FORALL) || ast_expr_is_atom_of(&f.*, BF_EXISTS)) && (args.len() >= usize(2)), {
-        q_bound := ArrayList(String).new();
-        (q_found : Option(AstExpr)) = Option(AstExpr).None;
-        (qi : usize) = usize(0);
-        while(((qi + usize(1)) < args.len()) && q_found.is_none(), qi = (qi + usize(1)), {
-          match(
-            args.get(qi).cloned(),
-            .Some(binder) => {
-              _closure_param_names(&binder, &mut q_bound);
-              // The binder's type is read in the scope the quantifier stands in.
-              q_found = recur(&binder, names);
-            },
-            .None => ()
-          );
-        });
-        if(q_found.is_some(), {
-          return(q_found);
-        });
-        q_rest := ArrayList(String).new();
-        (qn : usize) = usize(0);
-        while(qn < names.len(), qn = (qn + usize(1)), {
-          match(
-            names.get(qn).cloned(),
-            .Some(nm) => if(!q_bound.contains(&nm), {
-              q_rest.push(nm);
-            }),
-            .None => ()
-          );
-        });
-        return(match(args.last().cloned(), .Some(body) => recur(&body, &q_rest), .None => Option(AstExpr).None));
-      });
-      (found : Option(AstExpr)) = recur(&f.*, names);
-      (i : usize) = usize(0);
-      while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
-        found = match(args.get(i).cloned(), .Some(a) => recur(&a, names), .None => Option(AstExpr).None);
-      });
-      found
-    }
-  )
-);
 /// Ruling 5 of VERDICTS-123 (E0949): a name in a `for` loop's clause that
 /// both the loop's binder and an enclosing scope bind. The clause is written
 /// before the binder and reads the binder's; a reader going left to right
@@ -254,13 +130,13 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
   handle := match(
     for_call,
     Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.last().cloned(), .Some(h) => h, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   binders := ArrayList(String).new();
   match(
     handle,
-    Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(pat) => _for_binder_names(&pat, &mut binders), .None => ()),
-    Rc(.Atom(_, _)) => ()
+    Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(pat) => for_binder_names(&pat, &mut binders), .None => ()),
+    Rc(.Atom(..)) => ()
   );
   // Only the binders some enclosing scope binds too can be misread.
   clashing := ArrayList(String).new();
@@ -269,7 +145,7 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
     name := match(binders.get(bi).cloned(), .Some(b) => b, .None => String.new());
     bound_outside := (
       find_variable_in_env(env, &name).is_some() ||
-        match(resolve_pending_definition(name.clone(), ast_expr_token(clause).*.module_path.*.clone()), .Resolved(_, _) => true, .NotPending => false, .Error(_) => false)
+        match(resolve_pending_definition(name.clone(), ast_expr_token(clause).*.module_path.*.clone()), .Resolved(..) => true, .NotPending => false, .Error(_) => false)
     );
     if(bound_outside, {
       clashing.push(name);
@@ -279,7 +155,7 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
     return(.Ok(()));
   });
   match(
-    _first_read_of(clause, &clashing),
+    first_read_of(clause, &clashing),
     .Some(use_) => {
       name := ast_expr_token(&use_).*.value.*.clone();
       return(
@@ -303,12 +179,13 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
   );
   .Ok(())
 });
-/// A clause of a loop's head, `invariant(p1, p2, …)` or `decreases(m)`
+/// A clause of a loop's head, `invariant(p)` or `decreases(m1, m2, …)`
 /// (VERDICTS-123): each argument is evaluated as a contract predicate, so
 /// its errors surface and the verifier finds its types, and the clause
-/// itself is `unit`. Every argument gets a block frame of its own, as the
-/// loop's condition does: a clause emits no code, so nothing it builds may
-/// join the scope-end drops of the block the loop stands in.
+/// itself is `unit`. An `invariant`'s argument is a `bool` (E0601). Every argument gets a block frame of its own, as the
+/// loop's condition does: a clause emits no code here (its check is
+/// `evaluate_loop_check`'s), so nothing it builds may join the scope-end drops
+/// of the block the loop stands in.
 evaluate_loop_clause :: (
   fn(
     clause : &AstExpr,
@@ -320,22 +197,36 @@ evaluate_loop_clause :: (
   args := match(
     clause,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(args.len() == usize(0), {
     return(.Err(dyn(Box.new(format_error_message(ast_expr_token(clause), `'${ast_expr_token(clause).*.value.*}(...)' with zero arguments is a syntax error.`)))));
   });
+  is_measure := ast_expr_is_fn_call_of(clause, BF_DECREASES, Option(usize).None);
+  try(reject_literal_message(&args, if(is_measure, usize(0), usize(1)), &ast_expr_token(clause).*.value.*));
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    // The specification context every contract predicate is evaluated in.
+    // An `invariant` runs unless something in it cannot, as an `ensures`
+    // does; a measure never runs.
     prev_spec_context := ctx.spec_context;
-    ctx.spec_context = SpecContext.Spec;
+    may_run := (!is_measure && !in_ghost_context(ctx));
+    ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+    calls_before := pending_clause_calls();
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
     ctx.spec_context = prev_spec_context;
+    calls := take_clause_calls(calls_before);
     evaluated := try(result);
-    if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))));
+    if(may_run, {
+      try(reject_calls_of_unrun_clause(&arg, &calls, ctx));
+    });
+    arg_ty := match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+      .Some(info) => Rc.clone(info.ty()),
+      .None => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))))
+    );
+    if(!is_measure && !is_bool_type(&t_slot_pointee(&arg_ty)) && !is_unit_type(&arg_ty), {
+      return(.Err(condition_type_error(&arg, &String.from(BF_INVARIANT), &arg_ty)));
     });
   });
   clause_info := new_expr_info(env, t_unit());
@@ -343,37 +234,91 @@ evaluate_loop_clause :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(clause), &clause_info);
   .Ok(())
 });
+/// `__yo_loop_check(p)`: the condition `p` of a loop's `invariant`, checked
+/// where the desugar put it (`_place_loop_checks`, src/expr.yo). `p` is typed
+/// as a clause of the head is. One that can run, by the rule of an `ensures`
+/// (`ensures_is_runtime_checkable`), becomes a guard that panics with
+/// `invariant failed: p`; any other becomes `()`, and is counted `unchecked`.
+/// The call lowers to that expression, a block of its own, so what `p` builds
+/// is dropped where the check ends and what it borrows is given back there.
+evaluate_loop_check :: (
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError))
+)({
+  p := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => Rc.clone(args(usize(0))), Rc(.Atom(..)) => return(.Ok(Rc.clone(expr.*))));
+  tok := ast_expr_token(expr);
+  mut(stmts) := ArrayList(AstExpr).new();
+  if(!in_ghost_context(ctx), {
+    mut(items) := ArrayList(AstExpr).new();
+    items.push(Rc.clone(p));
+    try(evaluate_loop_clause(&synthesized_call(BF_INVARIANT, items, &tok), env, ctx));
+    if(ensures_is_runtime_checkable(&p, &ctx.expr_info_table), {
+      match(
+        loop_entry_value_missing(&p, env),
+        .Some(o) => {
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&o), String.from("`old(e)` is the value of `e` when the function was called, and this loop stands in no function's body."))))));
+        },
+        .None => ()
+      );
+      holds := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&p)), .Some(info) => match(info.value(), .Some(Rc(.BoolVal(b))) => b, _ => false), .None => false);
+      stmts.push(loop_check_guard(&p, holds, fn_ctx_returns_comptime(ctx)));
+    });
+  });
+  if(stmts.is_empty(), {
+    stmts.push(synthesized_call(BK_TUPLE, ArrayList(AstExpr).new(), &tok));
+  });
+  block := signature_part(&synthesized_call(BK_BEGIN, stmts, &tok));
+  evaluated := try(evaluate_expression_raw(&block, env, ctx));
+  info := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(i) => i,
+    .None => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Failed to evaluate the check of '${ast_expr_to_string(&p)}'.`)))))
+  );
+  out_info := new_expr_info(env, info.ty());
+  out_info.set_value(info.value());
+  expr_info_set_lowered_to(&out_info, Option(AstExpr).Some(Rc.clone(evaluated)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  record_lowering(ast_expr_id(expr), &evaluated);
+  .Ok(Rc.clone(expr.*))
+});
+/// The loop's condition, body and step are evaluated: judge what its back edge
+/// carries (cluster 4) and close its flow region. A compile-time loop is
+/// unrolled, each iteration evaluated after the previous one, so it has no back
+/// edge to judge.
+_end_loop_borrows :: (
+  fn(depth : usize, region : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, env : &Environment, ctx : &EvalContext, is_runtime : bool, ensures(r.is_ok() || is_runtime)) -> (r : Result(unit, AnyError))
+)({
+  try(local_borrow_loop_end(depth, loop_expr, head, body, env, ctx, check : is_runtime));
+  local_borrow_flow_region_end(region);
+  .Ok(())
+});
 /// Evaluate the clauses of a loop's head. They hold at the head of the loop,
 /// so they are evaluated where the condition is, before the body; they emit
-/// no code. A `for` loop's clause is the exception: it may name what the
-/// loop's binder binds (ruling 4), so it is returned for the loop's `match`
-/// to evaluate where the binder is in scope (`LoopBodyCtx.for_clause`).
+/// no code there (`evaluate_loop_check` does). A `for` loop's clause is the exception: it may name what the
+/// loop's binder binds (ruling 4), so its clauses are returned for the loop's
+/// `match` to evaluate where the binder is in scope (`LoopBodyCtx.for_clauses`).
 _evaluate_head_clauses :: (
   fn(
     loop_expr : &AstExpr,
     parts : &WhileParts,
     env : &Environment,
     ctx : &mut EvalContext,
-    // The clause's binding is not named like the body's local `for_clause`: a
+    // The clause's binding is not named like the body's local `for_clauses`: a
     // clause binding that shares a name with a local of the body is renamed
     // where the two are in scope together, and loses the read of its reference
     // when it is passed on (issues/2026-12-20-a-contract-s-binding-named-like-a-body-local-loses-its-read-the-c-does-not-compile.md).
-    ensures(match(&r, .Err(_) => true, .Ok(for_clause_out) => (for_clause_out.*.is_none() || parts.invariant.is_some())))
-  ) -> (r : Result(Option(AstExpr), AnyError))
+    ensures(match(&r, .Err(_) => true, .Ok(for_clauses_out) => (for_clauses_out.*.len() <= parts.invariants.len())))
+  ) -> (r : Result(ArrayList(AstExpr), AnyError))
 )({
-  (for_clause : Option(AstExpr)) = Option(AstExpr).None;
-  match(
-    &parts.invariant,
-    .Some(inv) => {
-      if(for_desugar_site_of(&ast_expr_token(loop_expr)).is_some(), {
-        try(_reject_for_clause_outer_name(loop_expr, inv, env));
-        for_clause = Option(AstExpr).Some(Rc.clone(inv.*));
-      }, {
-        try(evaluate_loop_clause(inv, env, ctx));
-      });
-    },
-    .None => ()
-  );
+  for_clauses := ArrayList(AstExpr).new();
+  is_for := for_desugar_site_of(&ast_expr_token(loop_expr)).is_some();
+  for(&parts.invariants, inv => {
+    if(is_for, {
+      try(_reject_for_clause_outer_name(loop_expr, inv, env));
+      for_clauses.push(Rc.clone(inv.*));
+    }, {
+      try(evaluate_loop_clause(inv, env, ctx));
+    });
+  });
   match(
     &parts.decreases,
     .Some(dec) => {
@@ -381,7 +326,7 @@ _evaluate_head_clauses :: (
     },
     .None => ()
   );
-  .Ok(for_clause)
+  .Ok(for_clauses)
 });
 // ---------------------------------------------------------------------------
 // Helper: _body_has_any_terminator_guaranteed / _body_has_any_terminator_possible
@@ -453,7 +398,7 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
     .Some(si) => match(
       &si.variable_name(),
       .Some(tname) => match(
-        get_variables_from_env(&si.env(), &tname.*).last().cloned(),
+        find_variable_in_env(&si.env(), &tname.*),
         .Some(tv) => if(tv.*.is_owning_the_rc_value() && type_needs_drop(&variable_value_type(&tv)) && tv.*.consumed_at_token().is_none(), {
           // Once per step: the loop simulation evaluates the step once per
           // iteration, the begin epilogue rebuilds this list each time, and
@@ -478,7 +423,7 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
                       },
                       .None => ()
                     ),
-                    Rc(.Atom(_, _)) => ()
+                    Rc(.Atom(..)) => ()
                   ),
                   .None => ()
                 );
@@ -503,12 +448,268 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
     .None => .Ok(())
   )
 );
+/// The error of a `while(comptime(cond), ...)` whose condition is not known at
+/// compile time, on its first test or on a later one.
+_runtime_comptime_condition_error :: (fn(cond_expr : &AstExpr, ensures(out.is_err())) -> (out : Result(AstExpr, AnyError)))(
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message(
+          ast_expr_token(cond_expr),
+          `"while comptime(...)" requires a compile-time known condition, but the condition evaluates to a runtime value.\nRemove the "comptime" modifier to use a runtime while loop: \`while cond, body\`.`
+        )
+      )
+    )
+  )
+);
+/// Whether an evaluated body or step of a compile-time loop has code that
+/// runs. An unknown value is one (an `if` on a run-time value whose arms are
+/// unit has it), and an assignment is one unless its target is compile-time
+/// only: its value is the old one, which says nothing about the store.
+_has_code_that_runs :: (fn(info : &ExprInfo, ensures(info.value().is_some() || expr_info_is_compile_time_only_assignment(info).is_some() || out)) -> (out : bool))(
+  match(
+    expr_info_is_compile_time_only_assignment(info),
+    .Some(known) => !known,
+    .None => match(info.value(), .Some(v) => is_unknown_val(&v), .None => true)
+  )
+);
+/// `true`, or a block that holds nothing else: a condition no iteration
+/// changes.
+_is_literal_true :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom_of(e, "true") || out)) -> (out : bool))(
+  ast_expr_is_atom_of(e, "true") || (
+    ast_expr_is_fn_call_of(e, "begin", .Some(usize(1))) && match(
+      e,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(only) => ast_expr_is_atom_of(only, "true"), .None => false),
+      Rc(.Atom(..)) => false
+    )
+  )
+);
+/// The compile-time variables of the function, async or test body that is being
+/// evaluated: those a loop in it can write.
+_compile_time_variables_around :: (fn(env : &Environment, ctx : &EvalContext, ensures((r.len() == usize(0)) || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : ArrayList(Variable)))({
+  mut(found) := ArrayList(Variable).new();
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(around) => {
+      // A function's parameters sit in the last frame of its `eval_env`.
+      floor := match(around.kind, .FunctionBody => (around.eval_env.frame_count() - usize(1)), _ => around.eval_env.frame_count());
+      (fi : usize) = floor;
+      while(fi < env.frames_len(), fi = (fi + usize(1)), {
+        match(
+          env.frame_at(fi),
+          .Some(frame) => {
+            (vi : usize) = usize(0);
+            while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+              match(
+                frame.variable_at(vi),
+                .Some(v) => if(v.*.is_compile_time_only(), {
+                  found.push(v);
+                }),
+                .None => ()
+              );
+            });
+          },
+          .None => ()
+        );
+      });
+    },
+    .None => ()
+  );
+  found
+});
+/// Unroll a compile-time loop whose body has code that runs.
+///
+/// `first_body` is the body's `ExprInfo`, evaluated once with the condition
+/// true, and `first_lc` the context that evaluation filled; `first_step` is
+/// the step, when it is evaluated too (the body was known altogether and the
+/// step is what has code that runs). Each further copy
+/// is a clone, so its `ExprInfo`s keep that iteration's constants. After a
+/// copy that some path completes (its end, or a `continue`) the step is
+/// evaluated in a copy of its own and the condition is tested again. The
+/// copies are recorded on the loop (`comptime_unrolled_bodies` and
+/// `comptime_unrolled_steps`), and codegen emits them in sequence, with no C
+/// loop.
+///
+/// The control flow is that of the copies written out: a `continue` meets the
+/// end of its own copy, a `break` leaves the copies that are left, and the
+/// ways that meet must agree on what was moved (`check_loop_flow`, given the
+/// jumps as its ways out). A copy that every path leaves is the last one.
+///
+/// A run-time expression in the step used to be evaluated and thrown away
+/// with no diagnostic
+/// (issues/fixed/2026-12-23-run-time-code-in-the-step-of-an-unrolled-loop-never-runs.md).
+_unroll_comptime_loop :: (
+  fn(
+    expr : &AstExpr,
+    parts : &WhileParts,
+    cond_expr : &AstExpr,
+    first_body : &ExprInfo,
+    first_lc : &LoopBodyCtx,
+    first_step : &Option(AstExpr),
+    borrow_depth : usize,
+    borrow_region : usize,
+    borrow_head : &ArrayList(AstExpr),
+    ctx : &mut EvalContext,
+    ensures(match(&out, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))
+  ) -> (out : Result(AstExpr, AnyError))
+)({
+  bodies := ArrayList(AstExpr).new();
+  steps := ArrayList(AstExpr).new();
+  break_states := ArrayList(LoopFlowSnapshot).new();
+  (body : AstExpr) = Rc.clone(parts.body);
+  (body_info : ExprInfo) = Rc.clone(first_body.*);
+  (lc : LoopBodyCtx) = first_lc.clone();
+  (env : Environment) = expr_info_adopt_env(&body_info);
+  // What the last copy leaves with when every path leaves something that
+  // encloses the loop: a `return` in the body, or an exit in the step.
+  (leaves : Option(ExprInfo)) = Option(ExprInfo).None;
+  (test_fails : bool) = false;
+  limit := max_comptime_loop_iterations();
+  (open : bool) = true;
+  while(open, {
+    // `body` is evaluated: record it.
+    bodies.push(Rc.clone(body));
+    for(&lc.break_states, s => break_states.push(s.*.clone()));
+    ends := !has_any_control_flow(body_info.control_flow());
+    if(ends && !is_unit_type(&body_info.ty()), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&body), `Expected the while loop body to return unit, but got: ${type_to_string(&body_info.ty())}`)))));
+    });
+    has_next := (ends || (lc.continue_states.len() > usize(0)));
+    // A body that is known altogether moved nothing.
+    step_is_evaluated := ((steps.len() == usize(0)) && first_step.is_some());
+    if((lc.continue_states.len() > usize(0)) && !step_is_evaluated, {
+      (joined : LoopBodyCtx) = lc.clone();
+      joined.break_states = lc.continue_states.clone();
+      joined.continue_states = ArrayList(LoopFlowSnapshot).new();
+      body_end := snapshot_loop_flow(&lc, &env, ast_expr_token(&body));
+      split_compile_time_values(&lc, &lc.continue_states, &body_end, ends);
+      try(check_loop_flow(&joined, &body_end, false, ends, &env, &body));
+    });
+    if(!has_next, {
+      if(has_control_flow(body_info.control_flow(), .Return), {
+        leaves = Option(ExprInfo).Some(Rc.clone(body_info));
+      });
+      open = false;
+    }, {
+      match(
+        &parts.step,
+        .Some(step_expr) => {
+          // The step runs once per iteration, so its temporaries get their own
+          // begin frame, as a runtime loop's do.
+          step := if(steps.len() == usize(0), Rc.clone(step_expr.*), clone_expr_fresh_ids(step_expr));
+          eval_step := match(
+            first_step,
+            .Some(done) => if(step_is_evaluated, Rc.clone(done.*), try(evaluate_begin_expression(&step, &env, ctx, ArrayList(Variable).new(), false))),
+            .None => try(evaluate_begin_expression(&step, &env, ctx, ArrayList(Variable).new(), false))
+          );
+          if(!step_is_evaluated, {
+            try(_append_step_save_drop(&eval_step, ctx));
+          });
+          step_info := match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_step)),
+            .Some(si) => si,
+            .None => {
+              return(.Err(dyn(Box.new(format_error_message(ast_expr_token(step_expr), `Failed to evaluate the step expression: ${ast_expr_to_string(step_expr)}`)))));
+            }
+          );
+          steps.push(step);
+          env = expr_info_adopt_env(&step_info);
+          if(has_any_control_flow(step_info.control_flow()), {
+            leaves = Option(ExprInfo).Some(Rc.clone(step_info));
+            open = false;
+          });
+        },
+        .None => ()
+      );
+    });
+    // The loop is entered on some paths only, and its copies are judged one
+    // after the other: the region closes with the first one.
+    if(bodies.len() == usize(1), {
+      try(_end_loop_borrows(borrow_depth, borrow_region, expr, borrow_head, &body, &env, ctx, false));
+    });
+    // A generic function's body is tried at its definition, before its
+    // compile-time parameters have values, and an exit that asks one is on
+    // some path of every copy: a literal `true` would be unrolled to the
+    // limit. The call unrolls the loop, so one copy is tried here.
+    if(open && in_def_time_trial() && _is_literal_true(cond_expr), {
+      test_fails = true;
+      open = false;
+    });
+    if(open, {
+      next_cond := clone_expr_fresh_ids(cond_expr);
+      eval_cond := try(evaluate_begin_expression(&next_cond, &env, ctx, ArrayList(Variable).new(), false));
+      match(
+        match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_cond)), .Some(ti) => ti.value(), .None => Option(EvalValue).None),
+        .Some(Rc(.BoolVal(again))) => {
+          test_fails = !again;
+          open = again;
+        },
+        // Known on one iteration and not on the next: what is left of the
+        // loop cannot be written out.
+        _ => {
+          return(_runtime_comptime_condition_error(cond_expr));
+        }
+      );
+    });
+    if(open, {
+      if(bodies.len() >= limit, {
+        try(_throw_max_iterations_error(expr, &body, body_info.control_flow()));
+      });
+      body = clone_expr_fresh_ids(&parts.body);
+      lc.env = Rc.clone(env);
+      lc.copy = `${first_lc.copy}#${bodies.len()}`;
+      lc.break_states = ArrayList(LoopFlowSnapshot).new();
+      lc.continue_states = ArrayList(LoopFlowSnapshot).new();
+      enclosing := replace(&mut ctx.is_evaluating_loop_body, Option(LoopBodyCtx).Some(lc.clone()));
+      eval_body := try(evaluate_begin_expression(&body, &env, ctx, ArrayList(Variable).new(), false));
+      match(
+        replace(&mut ctx.is_evaluating_loop_body, enclosing),
+        .Some(filled) => {
+          lc = filled;
+        },
+        .None => ()
+      );
+      body_info = match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_body)),
+        .Some(bi) => bi,
+        .None => {
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&body), `Failed to evaluate the body expression: ${ast_expr_to_string(&body)}`)))));
+        }
+      );
+      env = expr_info_adopt_env(&body_info);
+    });
+  });
+  // The ways out meet: the failed test and every `break`.
+  if(break_states.len() > usize(0), {
+    end_state := snapshot_loop_flow(&lc, &env, ast_expr_token(expr));
+    split_compile_time_values(&lc, &break_states, &end_state, test_fails);
+    lc.break_states = break_states.clone();
+    lc.continue_states = ArrayList(LoopFlowSnapshot).new();
+    try(check_loop_flow(&lc, &end_state, false, test_fails, &env, expr));
+    leaves = Option(ExprInfo).None;
+  });
+  out_info := new_expr_info(&env, match(&leaves, .Some(li) => li.ty(), .None => t_unit()));
+  match(
+    &leaves,
+    .Some(li) => {
+      // A `return` in a compile-time function carries its value.
+      out_info.set_value(li.value());
+      out_info.set_path_collection(li.path_collection());
+      out_info.set_control_flow(li.control_flow());
+    },
+    .None => ()
+  );
+  expr_info_set_comptime_unrolled_bodies(&out_info, Option(ArrayList(AstExpr)).Some(bodies));
+  expr_info_set_comptime_unrolled_steps(&out_info, Option(ArrayList(AstExpr)).Some(steps));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(Rc.clone(expr.*))
+});
 // ---------------------------------------------------------------------------
 // evaluate_while — main function
 // ---------------------------------------------------------------------------
 /// Evaluate a `while(...)` or `while comptime(...), ...` loop expression.
 ///
-/// The head is `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`.
+/// The head is `while(cond, [step,] [invariant(p),]... [decreases(m),] body)`.
 ///
 /// Parameters:
 ///   - `expr`                      The while() call expression to evaluate.
@@ -546,10 +747,18 @@ evaluate_while :: (
     is_comptime_modifier => match(
       raw_cond_expr,
       Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     ),
     true => raw_cond_expr
   );
+  // The condition without the checks of the invariant that stand before it
+  // (`_place_loop_checks`): what it is, and what a message shows.
+  written_cond := loop_condition_as_written(&inner_cond_expr);
+  // A loop that is not unrolled runs its condition, body and step as often as
+  // the program says.
+  if(!is_comptime_modifier, {
+    enter_run_time_region(ctx, &ast_expr_token(expr));
+  });
   // Cluster 4: the loop (its condition, body and step) runs on some paths
   // only, and a runtime loop's back edge is judged at its end
   // (`local_borrow_loop_end`), from the accesses recorded from here on.
@@ -584,8 +793,8 @@ evaluate_while :: (
         dyn(
           Box.new(
             format_error_message(
-              ast_expr_token(&inner_cond_expr),
-              `Failed to evaluate the condition expression: ${ast_expr_to_string(&inner_cond_expr)}`
+              ast_expr_token(&written_cond),
+              `Failed to evaluate the condition expression: ${ast_expr_to_string(&written_cond)}`
             )
           )
         )
@@ -606,8 +815,8 @@ evaluate_while :: (
         dyn(
           Box.new(
             format_error_message(
-              ast_expr_token(&inner_cond_expr),
-              `Expected bool type for condition expression, got: ${ast_expr_to_string(&inner_cond_expr)}`
+              ast_expr_token(&written_cond),
+              `Expected bool type for condition expression, got: ${ast_expr_to_string(&written_cond)}`
             )
           )
         )
@@ -615,7 +824,7 @@ evaluate_while :: (
     );
   });
   // Snapshot the condition value before any potential mutation below.
-  condition_value := cond_info.value();
+  condition_value := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&written_cond)), .Some(wi) => wi.value(), .None => cond_info.value());
   // A condition is comptime-KNOWN only if it has a value that is NOT an
   // `UnknownVal` ("type known, value unknown" is represented as
   // `Some(UnknownVal)`); a bare
@@ -626,33 +835,22 @@ evaluate_while :: (
   // Enforce comptime() modifier semantics:
   // With comptime(): condition MUST be compile-time known; error if runtime.
   if(is_comptime_modifier && condition_value.is_none(), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&inner_cond_expr),
-              `"while comptime(...)" requires a compile-time known condition, but the condition evaluates to a runtime value.\nRemove the "comptime" modifier to use a runtime while loop: \`while cond, body\`.`
-            )
-          )
-        )
-      )
-    );
+    return(_runtime_comptime_condition_error(&written_cond));
   });
   // Without comptime(): if condition happens to be compile-time known, it must
   // be a literal `true`/`false` atom (not a comptime-only variable that can
   // never change inside a runtime loop).
   if(!is_comptime_modifier && cond_is_comptime_known, {
     (is_literal_bool : bool) = false;
-    if(ast_expr_is_atom_of(&inner_cond_expr, "true") || ast_expr_is_atom_of(&inner_cond_expr, "false"), {
+    if(ast_expr_is_atom_of(&written_cond, "true") || ast_expr_is_atom_of(&written_cond, "false"), {
       is_literal_bool = true;
     }, {
       // begin-wrapped literal: begin(true) / begin(false)
-      if(ast_expr_is_fn_call_of(&inner_cond_expr, "begin", .None), {
+      if(ast_expr_is_fn_call_of(&written_cond, "begin", .None), {
         inner_args_lb := match(
-          Rc.clone(inner_cond_expr),
+          Rc.clone(written_cond),
           Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         if(inner_args_lb.len() == usize(1), {
           first_lb := match(inner_args_lb.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -668,7 +866,7 @@ evaluate_while :: (
           dyn(
             Box.new(
               format_error_message(
-                ast_expr_token(&inner_cond_expr),
+                ast_expr_token(&written_cond),
                 `while loop condition is compile-time known but the \`comptime\` modifier is missing.\nThe condition depends on comptime-only variable(s) that cannot change inside a runtime loop, which will cause an infinite loop.\nUse \`while comptime(cond), body\` to unroll the loop at compile time.`
               )
             )
@@ -695,7 +893,7 @@ evaluate_while :: (
     .Some(v) => match(v, Rc(.BoolVal(b)) => !b, _ => false)
   );
   if(eff_cond_is_false, {
-    try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, ctx, check : false));
+    try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, &env, ctx, check : false));
     local_borrow_flow_region_end(loop_region);
     out_info := new_expr_info(&env, t_unit());
     out_info.set_value(
@@ -713,7 +911,7 @@ evaluate_while :: (
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     return(.Ok(Rc.clone(expr.*)));
   });
-  for_clause := try(_evaluate_head_clauses(expr, &parts, &env, ctx));
+  for_clauses := try(_evaluate_head_clauses(expr, &parts, &env, ctx));
   // Evaluate the body with the loop-body context set so that break/continue
   // inside the body know they are inside a while loop.
   old_loop_body := ctx.is_evaluating_loop_body.clone();
@@ -724,7 +922,16 @@ evaluate_while :: (
     log_start : loop_log_start,
     break_states : ArrayList(LoopFlowSnapshot).new(),
     continue_states : ArrayList(LoopFlowSnapshot).new(),
-    for_clause : for_clause
+    for_clauses : for_clauses,
+    copy : {
+      outer := match(&ctx.is_evaluating_loop_body, .Some(around) => around.copy.clone(), .None => String.new());
+      if(comptime_iteration_count > usize(0), `${outer}#${comptime_iteration_count}`, outer)
+    },
+    compile_time_variables : if(
+      is_comptime_modifier && (expr_contains_loop_terminator(&body_expr) || expr_contains_own_continue(&body_expr)),
+      _compile_time_variables_around(&env, ctx),
+      ArrayList(Variable).new()
+    )
   );
   // The state the condition leaves: the normal way out sees it.
   cond_exit := snapshot_loop_flow(&loop_ctx, &env, ast_expr_token(&inner_cond_expr));
@@ -744,10 +951,6 @@ evaluate_while :: (
   // the previous iteration's moves. The loop can end without a `break` unless
   // its condition is compile-time `true`.
   is_runtime_loop := effective_condition_value.is_none();
-  // The back edge's loans (cluster 4): a compile-time loop is unrolled, each
-  // iteration evaluated after the previous one.
-  try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, ctx, check : is_runtime_loop));
-  local_borrow_flow_region_end(loop_region);
   loop_has_normal_exit := !match(condition_value, .Some(cv) => match(cv, Rc(.BoolVal(cb)) => cb, _ => false), .None => false);
   // Require ExprInfo for the body.
   body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
@@ -772,6 +975,24 @@ evaluate_while :: (
       return(.Ok(Rc.clone(expr.*)));
     }
   );
+  // The condition is compile-time `true` (an unknown one is a definition's,
+  // evaluated before its parameters have values).
+  eff_cond_is_true := match(effective_condition_value, .Some(Rc(.BoolVal(b))) => b, _ => false);
+  if(eff_cond_is_true, {
+    // A literal `true` never turns false, so the loop ends by a `break` or a
+    // `return` or not at all. The tree is asked: a flow flag says only what
+    // every path does, and one iteration's arm may exit where this one's does
+    // not.
+    if(_is_literal_true(&inner_cond_expr) && !_body_has_any_terminator_possible(&body_expr, body_info.control_flow()), {
+      try(_throw_max_iterations_error(expr, &body_expr, body_info.control_flow()));
+    });
+    // The body has code that runs, or leaves the function: each iteration's is
+    // written out. One whose body is known altogether falls through and is
+    // evaluated in place.
+    if(_has_code_that_runs(&body_info) || has_control_flow(body_info.control_flow(), .Return), {
+      return(_unroll_comptime_loop(expr, &parts, &inner_cond_expr, &body_info, &loop_ctx, &Option(AstExpr).None, loop_depth, loop_region, &loop_head, ctx));
+    });
+  });
   // Handle control flow produced by the body.
   if(has_any_control_flow(body_info.control_flow()), {
     // The body never completes normally: its back edges are the `continue`s.
@@ -785,8 +1006,10 @@ evaluate_while :: (
     // (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
     // A `continue` under a branch sets no flag on the body, so the tree is
     // asked. A body that only continues reaches the `continue` arm below,
-    // which evaluates the step itself.
-    if((has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
+    // which evaluates the step itself. A loop that is evaluated here has left at
+    // the `break`: its step does not run again
+    // (issues/fixed/2026-12-31-a-compile-time-loop-with-a-continue-runs-its-step-once-more-after-a-break.md).
+    if(!eff_cond_is_true && (has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
       match(
         &step_expr_opt,
         .Some(step_expr_rb) => {
@@ -796,33 +1019,22 @@ evaluate_while :: (
         .None => ()
       );
     });
+    // The body only continues: the arm below evaluates the step first.
+    only_continues := (has_control_flow(body_info.control_flow(), .Continue) && !(has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)));
+    if(!only_continues, {
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
+    });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {
-      eff_cond_is_true_re := match(
-        effective_condition_value,
-        .None => false,
-        .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false)
+      // We might not even enter the loop body — return unit.
+      out_info := new_expr_info(&env, t_unit());
+      out_info.set_value(
+        cond(
+          is_compile_time => Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)),
+          true => Option(EvalValue).None
+        )
       );
-      if(eff_cond_is_true_re, {
-        // Condition is compile-time true: propagate return, clear break/continue.
-        cf_ret := has_control_flow(body_info.control_flow(), .Return);
-        prop_cf := ControlFlowFlags(return_flag : cf_ret, break_flag : false, continue_flag : false);
-        out_info := new_expr_info(&body_info.env(), &body_info.ty());
-        out_info.set_value(body_info.value());
-        out_info.set_path_collection(body_info.path_collection());
-        out_info.set_control_flow(Option(ControlFlowFlags).Some(prop_cf));
-        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-      }, {
-        // We might not even enter the loop body — return unit.
-        out_info := new_expr_info(&env, t_unit());
-        out_info.set_value(
-          cond(
-            is_compile_time => Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)),
-            true => Option(EvalValue).None
-          )
-        );
-        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-      });
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
       return(.Ok(Rc.clone(expr.*)));
     });
     // --- break ---
@@ -867,17 +1079,16 @@ evaluate_while :: (
               )
             );
           });
+          if(eff_cond_is_true && match(&step_info_cont_opt, .Some(si) => (_has_code_that_runs(si) || has_any_control_flow(si.control_flow())), .None => false), {
+            return(_unroll_comptime_loop(expr, &parts, &inner_cond_expr, &body_info, &loop_ctx, &Option(AstExpr).Some(eval_step_cont), loop_depth, loop_region, &loop_head, ctx));
+          });
           // Private copy: the loop body is re-evaluated in this env (its blocks pop).
           updated_env_cont = match(step_info_cont_opt, .Some(si) => expr_info_adopt_env(&si), .None => updated_env_cont);
         }
       );
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
       // If the condition is compile-time known, re-evaluate the loop.
-      eff_is_bool_cont := match(
-        effective_condition_value,
-        .None => false,
-        .Some(v) => match(v, Rc(.BoolVal(_)) => true, _ => false)
-      );
-      if(eff_is_bool_cont, {
+      if(eff_cond_is_true, {
         return(.Ok(try(recur(expr, &updated_env_cont, ctx, comptime_iteration_count + usize(1)))));
       }, {
         // Runtime condition: treat continue as returning unit for this evaluation.
@@ -894,64 +1105,6 @@ evaluate_while :: (
     });
     // Fallthrough: some other combination of flags — return the expression.
     return(.Ok(Rc.clone(expr.*)));
-  });
-  // --- Static analysis for infinite compile-time `while true` loops ---
-  //
-  // Only applies when the condition is a LITERAL `true` atom (not an expression
-  // like `i < 10` that happens to evaluate to true on the first iteration).
-  // A literal `while true` will never have its condition change, so we check
-  // whether the body can terminate via break/return.
-  //
-  // We walk the body AST instead of checking `control_flow` flags because
-  // control_flow only reflects *guaranteed* control flow. A `break` inside
-  // one branch of `cond` means the loop *may* terminate at runtime, but
-  // `control_flow.break_flag` won't be set on the cond expression.
-  (is_cond_literal_true : bool) = false;
-  {
-    eff_cond_is_true_lt := match(
-      effective_condition_value.clone(),
-      .None => false,
-      .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false)
-    );
-    if(eff_cond_is_true_lt, {
-      // Direct atom: `true`
-      if(ast_expr_is_atom_of(&inner_cond_expr, "true"), {
-        is_cond_literal_true = true;
-      }, {
-        // Wrapped in begin: `begin(true)` — check first arg.
-        if(ast_expr_is_fn_call_of(&inner_cond_expr, "begin", .None), {
-          inner_args_lt := match(
-            Rc.clone(inner_cond_expr),
-            Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-            Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-          );
-          if(inner_args_lt.len() == usize(1), {
-            first_lt := match(inner_args_lt.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-            if(ast_expr_is_atom_of(&first_lt, "true"), {
-              is_cond_literal_true = true;
-            });
-          });
-        });
-      });
-    });
-  };
-  if(is_cond_literal_true, {
-    guaranteed := _body_has_any_terminator_guaranteed(body_info.control_flow());
-    possible := _body_has_any_terminator_possible(&body_expr, body_info.control_flow());
-    if(!guaranteed && !possible, {
-      // No terminator anywhere — this loop can never end.
-      try(_throw_max_iterations_error(expr, &body_expr, body_info.control_flow()));
-    });
-    if(!guaranteed && possible, {
-      // Conditional terminator exists — emit as a runtime loop.
-      if(is_runtime_loop, {
-        try(check_loop_flow(&loop_ctx, &cond_exit, true, loop_has_normal_exit, &env, expr));
-      });
-      out_info := new_expr_info(&body_info.env(), t_unit());
-      out_info.set_value(Option(EvalValue).None);
-      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-      return(.Ok(Rc.clone(expr.*)));
-    });
   });
   // The while loop body must return unit.
   if(!is_unit_type(&body_info.ty()), {
@@ -993,144 +1146,20 @@ evaluate_while :: (
           )
         );
       });
+      if(eff_cond_is_true && match(&step_info_s_opt, .Some(si) => (_has_code_that_runs(si) || has_any_control_flow(si.control_flow())), .None => false), {
+        return(_unroll_comptime_loop(expr, &parts, &inner_cond_expr, &body_info, &loop_ctx, &Option(AstExpr).Some(eval_step_s), loop_depth, loop_region, &loop_head, ctx));
+      });
       // Same: private copy of the recorded env.
       env = match(step_info_s_opt, .Some(si) => expr_info_adopt_env(&si), .None => env);
     }
   );
+  try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, &env, ctx, is_runtime_loop));
   if(is_runtime_loop, {
     try(check_loop_flow(&loop_ctx, &cond_exit, true, loop_has_normal_exit, &env, expr));
   });
-  // Comptime while loop unrolling with a RUNTIME body. When the condition is
-  // compile-time TRUE but the body
-  // carries runtime values, deep-clone and re-evaluate the body per
-  // iteration (each clone's ExprInfos bake THAT iteration's comptime
-  // constants) and record the clones on `comptime_unrolled_bodies`; the
-  // codegen emits them sequentially with no C loop. Without this the
-  // recursion re-evaluated the SAME nodes (last iteration's constants won)
-  // and codegen emitted a runtime loop whose comptime step leaked a raw
-  // identifier (`i = 5;` — basic arm 26's undeclared-identifier hard fail).
-  eff_cond_is_true_main := match(
-    effective_condition_value,
-    .None => false,
-    .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false)
-  );
-  body_has_runtime_value := body_info.value().is_none();
-  if(eff_cond_is_true_main && body_has_runtime_value, {
-    check_cond := clone_expr_fresh_ids(&inner_cond_expr);
-    check_res := try(evaluate_begin_expression(&check_cond, &env, ctx, ArrayList(Variable).new(), false));
-    next_cond_val := match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&check_res)),
-      .Some(ci) => ci.value(),
-      .None => Option(EvalValue).None
-    );
-    next_is_bool := match(next_cond_val.clone(), .Some(v) => match(v, Rc(.BoolVal(_)) => true, _ => false), .None => false);
-    if(next_is_bool, {
-      unrolled_bodies := ArrayList(AstExpr).new();
-      unrolled_bodies.push(Rc.clone(body_expr));
-      (current_env : Environment) = Rc.clone(env);
-      (cond_still_true : bool) = match(next_cond_val, .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false);
-      (unroll_iter : usize) = usize(1);
-      (unroll_abort : bool) = false;
-      // Hoisted: the limit is memoized, but reading it once per loop keeps the
-      // per-iteration condition a plain comparison.
-      unroll_limit := max_comptime_loop_iterations();
-      while(cond_still_true && (unroll_iter < unroll_limit) && !unroll_abort, {
-        cloned_body := clone_expr_fresh_ids(&body_expr);
-        old_loop_body_u := ctx.is_evaluating_loop_body.clone();
-        ctx.is_evaluating_loop_body = Option(LoopBodyCtx).Some(
-          LoopBodyCtx(
-            kind : LoopKind.While,
-            env : Rc.clone(current_env),
-            entry_frame_count : current_env.frames_len(),
-            log_start : branch_init_log_len(),
-            break_states : ArrayList(LoopFlowSnapshot).new(),
-            continue_states : ArrayList(LoopFlowSnapshot).new(),
-            for_clause : Option(AstExpr).None
-          )
-        );
-        eval_body_u := try(evaluate_begin_expression(&cloned_body, &current_env, ctx, ArrayList(Variable).new(), false));
-        ctx.is_evaluating_loop_body = old_loop_body_u;
-        match(
-          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_body_u)),
-          .None => {
-            unroll_abort = true;
-          },
-          .Some(ebi) => {
-            unrolled_bodies.push(cloned_body);
-            current_env = expr_info_adopt_env(&ebi);
-            // Execute step if provided (3-argument form).
-            match(
-              step_expr_opt.clone(),
-              .None => (),
-              .Some(step_expr_u) => {
-                cloned_step := clone_expr_fresh_ids(&step_expr_u);
-                eval_step_u := try(evaluate_expression_raw(&cloned_step, &current_env, ctx));
-                match(
-                  expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_step_u)),
-                  .Some(sui) => {
-                    current_env = expr_info_adopt_env(&sui);
-                  },
-                  .None => {
-                    unroll_abort = true;
-                  }
-                );
-              }
-            );
-            if(!unroll_abort, {
-              // Re-evaluate the condition with the updated env.
-              cond_clone_u := clone_expr_fresh_ids(&inner_cond_expr);
-              cond_res_u := try(evaluate_begin_expression(&cond_clone_u, &current_env, ctx, ArrayList(Variable).new(), false));
-              cond_val_u := match(
-                expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&cond_res_u)),
-                .Some(cui) => cui.value(),
-                .None => Option(EvalValue).None
-              );
-              match(
-                cond_val_u,
-                .Some(cv_u) => match(
-                  cv_u,
-                  Rc(.BoolVal(b_u)) => {
-                    cond_still_true = b_u;
-                  },
-                  _ => {
-                    // Condition became runtime — can't unroll further; keep
-                    // what we have and fall back.
-                    out_rt_u := new_expr_info(&current_env, t_unit());
-                    out_rt_u.set_value(Option(EvalValue).None);
-                    expr_info_set_comptime_unrolled_bodies(&out_rt_u, Option(ArrayList(AstExpr)).Some(unrolled_bodies));
-                    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_rt_u);
-                    return(.Ok(Rc.clone(expr.*)));
-                  }
-                ),
-                .None => {
-                  out_rt_u2 := new_expr_info(&current_env, t_unit());
-                  out_rt_u2.set_value(Option(EvalValue).None);
-                  expr_info_set_comptime_unrolled_bodies(&out_rt_u2, Option(ArrayList(AstExpr)).Some(unrolled_bodies));
-                  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_rt_u2);
-                  return(.Ok(Rc.clone(expr.*)));
-                }
-              );
-            });
-          }
-        );
-        unroll_iter = (unroll_iter + usize(1));
-      });
-      if(!cond_still_true, {
-        // Loop terminates — store unrolled bodies.
-        out_done_u := new_expr_info(&current_env, t_unit());
-        out_done_u.set_value(Option(EvalValue).None);
-        expr_info_set_comptime_unrolled_bodies(&out_done_u, Option(ArrayList(AstExpr)).Some(unrolled_bodies));
-        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_done_u);
-        return(.Ok(Rc.clone(expr.*)));
-      });
-    });
-    // Unrolling failed: condition stayed comptime true (or a body/step eval
-    // lost its info).
-    try(_throw_max_iterations_error(expr, &body_expr, body_info.control_flow()));
-  });
   // If the effective condition is compile-time true (pure-comptime body),
   // recurse to evaluate the next iteration.
-  if(eff_cond_is_true_main, {
+  if(eff_cond_is_true, {
     next_count := (comptime_iteration_count + usize(1));
     if(next_count >= max_comptime_loop_iterations(), {
       try(_throw_max_iterations_error(expr, &body_expr, body_info.control_flow()));
@@ -1150,4 +1179,4 @@ evaluate_while :: (
   });
   .Ok(expr)
 });
-export(evaluate_while, evaluate_loop_clause);
+export(evaluate_while, evaluate_loop_clause, evaluate_loop_check);

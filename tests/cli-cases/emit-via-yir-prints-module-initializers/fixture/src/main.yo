@@ -1,0 +1,59 @@
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ Thread } :: import("std/thread");
+
+/// Says when it is made and when it is dropped.
+Noisy :: struct(name : String);
+impl(Noisy, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.name}`))));
+noisy :: (fn(name : &str) -> Noisy)({
+  println(`made ${name}`);
+  Noisy(name : String.from(name))
+});
+width :: (fn(n : &Noisy) -> usize)(n.name.len());
+twice :: (fn(n : usize) -> usize)(n * usize(2));
+
+// A temporary that owns something, lent to a call.
+(first : usize) = width(&noisy("temporary"));
+// Branches, one of which makes a value and drops it, and a read of the first.
+(second : usize) = cond(
+  (first > usize(100)) => usize(0),
+  (first > usize(5)) => {
+    inner := noisy("in a branch");
+    twice(width(&inner))
+  },
+  true => usize(1)
+);
+(names : ArrayList(String)) = {
+  mut(list) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(3), i = (i + usize(1)), {
+    if(i != usize(1), {
+      list.push(`name ${i}`);
+    });
+  });
+  list
+};
+(table : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+(kept : Noisy) = noisy("kept");
+(picked : Option(String)) = match(names.get(usize(1)).cloned(), .Some(n) => .Some(`picked ${n}`), .None => .None);
+// The right operand makes a temporary, on its own path alone.
+longer :: (fn(name : String) -> Option(String))(if(name.len() > usize(3), Option(String).Some(name), Option(String).None));
+(asked : bool) = (longer(`one`).is_some() || longer(`three`).is_some());
+(thread_local(mine) : usize) = twice(width(&noisy("of a thread")));
+
+main :: (fn() -> unit)({
+  println(`order ${first} ${second} ${names.len()} ${width(&kept)}`);
+  shown := picked.clone();
+  println(`main ${shown.unwrap_or(String.from("none"))}`);
+  table.with_mut(m => m.insert(String.from("a"), usize(7)));
+  println(`asked ${asked}`);
+  println(`table ${table.with(m => m.len())}`);
+  println(`local ${mine}`);
+  println(`again ${mine}`);
+  t := Thread(usize).spawn(io => mine);
+  println(`local ${t.join()}`);
+});
+export(main);

@@ -70,6 +70,12 @@
 #                                         starts asserting THE failure. A
 #                                         pattern that matches nothing is
 #                                         vacuous and fails the case.
+#                  stdout_sort=1          sort the lines that are left. For a
+#                                         case that asserts WHICH lines come
+#                                         out, where their order follows the
+#                                         path of the checkout.
+#                  cwd=<dir>              run the yo commands in this directory
+#                                         of the sandbox project
 #                  network=1              (skipped unless --network is passed)
 #                  offline=0              run without YO_OFFLINE=1, which every
 #                                         other case without network=1 gets:
@@ -235,6 +241,9 @@ DEFAULT_IGNORES=(
   '*.yo.c' '*.bin.c'
   '*.pdb'
   './.DS_Store' '*/.DS_Store'
+  # The shared build cache of the sandbox HOME: its names are hashes of this
+  # machine's compiler and C toolchain. The cases about it read what `yo` says.
+  './.cache/yo/objects/*' './.cache/yo/pruned'
 )
 
 strip_ansi() { "${SED[@]}" $'s/\x1b\\[[0-9;]*m//g'; }
@@ -423,7 +432,8 @@ explain_golden_tree_diff() {
 }
 
 # Apply the case's stdout filters to $1 in place: stdout_keep keeps matching
-# LINES, stdout_keep_match keeps only the matched SUBSTRINGS (grep -oE).
+# LINES, stdout_keep_match keeps only the matched SUBSTRINGS (grep -oE), and
+# stdout_sort sorts what is left.
 apply_stdout_filters() {
   local f="$1"
   # `-e` is required, not stylistic: a pattern that begins with a dash — which
@@ -437,6 +447,10 @@ apply_stdout_filters() {
   fi
   if [[ -n "$stdout_keep_match" ]]; then
     grep -oE -e "$stdout_keep_match" "$f" > "$f.kept" || true
+    mv "$f.kept" "$f"
+  fi
+  if [[ "$stdout_sort" == 1 ]]; then
+    LC_ALL=C sort "$f" > "$f.kept"
     mv "$f.kept" "$f"
   fi
 }
@@ -515,7 +529,9 @@ run_case() {
     envkv+=("$kv")
   done <<< "${CASE_ENV_RAW:-}"
 
-  local rc=0 line
+  local rc=0 line cwd
+  cwd="$proj/$(opt "$cdir" cwd "")"
+  cwd="${cwd%/}"
   # A case may provide a `stdin` file (raw bytes, e.g. framed LSP messages
   # for `yo lsp`); commands read /dev/null otherwise so an accidentally
   # interactive subcommand can never hang the harness. Resolve it to an
@@ -543,7 +559,7 @@ run_case() {
     eval "argv=($line)"
     {
       echo "\$ yo ${argv[*]}"
-      ( cd "$proj" && HOME="$home" YO_ORIGINAL_CWD="$proj" YO_STD="$REPO_ROOT/std" \
+      ( cd "$cwd" && HOME="$home" YO_ORIGINAL_CWD="$cwd" YO_STD="$REPO_ROOT/std" \
           run_with_timeout "$tmo" env ${envkv[@]+"${envkv[@]}"} "$YO_SELF_BIN" "${argv[@]}" 2>&1 \
           < "$stdin_file" )
       rc=$?
@@ -574,6 +590,7 @@ for cdir in "${CASES[@]}"; do
   stdout_mode="$(opt "$cdir" stdout strict)"
   stdout_keep="$(opt "$cdir" stdout_keep '')"
   stdout_keep_match="$(opt "$cdir" stdout_keep_match '')"
+  stdout_sort="$(opt "$cdir" stdout_sort '')"
   extra_ignores=""
   [[ -f "$cdir/ignore" ]] && extra_ignores="$(cat "$cdir/ignore")"
   CASE_ENV_RAW=""
@@ -597,6 +614,18 @@ for cdir in "${CASES[@]}"; do
       if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
       continue
     fi
+  fi
+  # A module's internal name (`root:/x.yo`, `store:/<hash>/x.yo`, `std:/x.yo`) is
+  # for ids, table keys and the C, where a `#line` may hold it: a person reads a
+  # path (`module_text`, `source_display_path`). Looked for in the RAW output, so
+  # that no `stdout_keep` hides it. A case that records is held to it too.
+  named="$(grep -av '^#line ' "$work/run/stdout.raw" | grep -aE '(^|[^[:alnum:]_])(root|store|std):/[^/[:space:]]*[^[:space:]]*\.yo' | head -5 | cut -c1-240)"
+  if [[ -n "$named" ]]; then
+    COUNT[GOLDEN-DIFF]=$(( COUNT[GOLDEN-DIFF] + 1 ))
+    REPORT+=("GOLDEN-DIFF|$name|a module's internal name in the output")
+    { echo "── GOLDEN-DIFF  $name  (a module's internal name in the output)"; printf '%s\n' "$named" | sed 's/^/      /'; } >&2
+    if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
+    continue
   fi
   normalize_stream "$work/run/proj" "$work/run/home" < "$work/run/stdout.raw" > "$work/run.out"
   apply_stdout_filters "$work/run.out"

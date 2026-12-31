@@ -1,8 +1,8 @@
 # FFI：`c_include` 与 `extern`
 
-Yo 通过两种声明形式访问 C。两者都是特权操作——文件需要
-`pragma(Pragma.AllowUnsafe);`——并且每一次 `extern "c"` 函数调用都要在调用处包上
-`unsafe(...)`（见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)）。
+Yo 通过两种声明形式访问 C。任何文件都可以书写它们，而每一次对 `extern "c"` 或
+`c_include` 函数的调用都要在调用处包上 `unsafe(...)`（见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)），把这样的函数当作值
+使用时也一样（见下文）。
 
 - `c_include("<header.h>", name : Type, ...)` 声明某个 C 头文件提供的符号。代码生成会在用到
   它们的地方 `#include` 该头文件。
@@ -16,8 +16,6 @@ Yo 通过两种声明形式访问 C。两者都是特权操作——文件需要
 绑定这个模块，或者解构它：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 // 绑定模块，逐个限定访问。
 c :: c_include(
   "<stdio.h>",
@@ -67,6 +65,26 @@ c_include("<stdlib.h>", abs : (fn(x : int) -> int));
 解决办法是限定访问（`libc :: c_include(...)`，然后 `libc.abs`）或重命名
 （`{ abs : c_abs } :: c_include(...)`）。
 
+## 把 C 函数当作值
+
+通过函数值（参数、字段、元素、变量）进行的调用不需要 `unsafe(...)`，无论该值持有哪个
+函数。因此，用 C 函数制造这个值才是原始操作，写在 `unsafe(...)` 之外是错误 E1001：
+
+```yo
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
+
+// SAFETY: toupper 对 EOF 和 0..=255 有定义，97 在其中。
+upper := apply(unsafe(C.toupper), i32(97));
+```
+
+写下 `unsafe(C.toupper)` 的代码要为此后调用该函数的每个实参负责。做不到时，请传入一个先检查
+参数再进行调用的 Yo 函数。签名接收原始指针的函数值，在调用处同样需要 `unsafe(...)`，与任何
+接收原始指针的函数一样。
+
+`upper :: C.toupper` 不产生值：它是该 C 函数的另一个名字，因此 `upper(c)` 是一次 C 调用；
+`type_of(C.toupper)` 只读取类型。
+
 ## 定义顺序
 
 声明语句和任何 `::` 绑定一样是惰性的顶层定义（见 [MODULES.md](./MODULES.md#定义顺序)）：
@@ -99,10 +117,52 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 
 如果你只是要把自己分配的缓冲区（例如按结构体大小开的 `ArrayList(u64)`）交给 C 函数，把参数
 拼写为 `*void`，并用 `(*void)(ptr)` 转换缓冲区指针：C 会把 `void *` 隐式转换为任意对象指针。
-不要把它拼写成缓冲区元素类型的指针。Yo 不会为 `c_include` 函数生成自己的原型——头文件里的
-原型是唯一的——所以与头文件不一致的参数类型在调用处就是不兼容的指针类型，C 编译步骤会在
-所有平台上用 `-Werror=incompatible-pointer-types` 拒绝它。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
+不要把它拼写成缓冲区元素类型的指针：指向的类型与头文件不同的指针会被拒绝（见下一节）。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
 `Point` 是一个 Yo `struct`）会把该 Yo 类型降低为该拼写。
+
+## 头文件检查声明
+
+Yo 不会为 `c_include` 成员生成自己的原型：头文件里的原型是唯一的。C 编译器会用它检查程序
+用到的每个声明，与头文件不一致的声明是错误 E0638，位置就在声明所在的行：
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+规则是**值在传递时保持不变**，而不是类型完全相同：
+
+| 声明的成员 | 检查什么 |
+| --- | --- |
+| 函数 | 参数个数（可变参数函数的固定参数）、每个传入 C 的参数、从 C 传出的结果 |
+| 全局量或常量（`EOF : int`） | 从 C 传出的值 |
+| 由 `Name : Type` 采纳的 Yo 结构体 | 每个字段，双向；数组字段检查元素类型和大小 |
+
+- 更宽的结果可以通过：C 的 `int` 声明为 `i64` 或 `f64`。`-> unit` 可以用于任何结果；`bool` 可以
+  用于 `int`，读取的是 C 的真假值。
+- 更窄的结果（`size_t` 声明为 `i32`）、改变的符号性（`ssize_t` 声明为 `usize`）以及给整数参数用
+  浮点类型都会被拒绝。
+- 指针必须指向兼容的类型；所指类型上的 `const` 等限定符被忽略，因此 `const char *` 声明为 `*char`
+  可以通过。函数指针必须完全匹配，而接受 `const` 指针的 C 回调（如 `qsort` 的）没有 Yo 写法：
+  绑定你自己头文件中的一个包装函数，让它的回调接受 `void *`。
+- 被采纳结构体的位域可以读取（`f.high`）、写入（`f.high = v`），也可以用 `&f.high` 借给不保留引用的
+  调用，该调用得到的是一份副本。位域没有地址，因此 `&mut f.high` 以及被保留的 `&f.high` 是错误
+  E0968：请修改你自己的变量，再把它写回。位域比它的 Yo 类型窄时，gcc 会拒绝编译该结构体（E0638），
+  clang 则接受。
+- 头文件要求为常量的参数（例如 intrinsic 的立即数操作数）写作 `comptime(name) : T`：
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+检查在 C 编译器运行的地方进行，即 `yo compile`、`yo build` 和 `yo test`；`yo check` 从不打开头文件。
+未使用的声明不受检查。不透明的 `Name : Type` 和 `c_type` 拼写没有值可检查。`extern("c", ...)`
+没有头文件，因此没有任何东西检查它：它的类型由作者负责。
 
 ## 字符串字面量与 C 字符串
 
@@ -144,7 +204,7 @@ swap(addr_of(x), addr_of(y)); // 传入 x 和 y 的指针
 
 日常的就地修改应优先使用 `name : &mut T` 参数形式（见[Type Methods](./FUNCTIONS.md#类型方法)）——它在 C 中降为相同的 `T*` ABI，但保持安全，调用方用 `&mut` 借出位置（`swap(&mut x, &mut y)`），而不是取裸地址。原始 `*(T)` 仅保留给 FFI 和本节涉及的底层场景。
 
-当 `x` 是 `&T` 参数或其中的位置（`addr_of(x.field)`）时，`addr_of(x)` 是错误 E0921：`&T` 参数作为调用方值的副本传入，因此它的地址是被调用方的副本，调用返回后即悬空。需要调用方地址的代码应接受 `x : *T` 并由调用方传入 `addr_of(place)`，或接受按指针传递的 `x : &mut T`。投影（返回 `&T` 或 `&mut T` 的函数）的 `&T` 参数按指针传递，保留 `addr_of`；prelude 中 `Array` 的 `Index` 实现正是这样取得元素的。`T` 在自身存储中持有 `UnsafeCell` 的 `&T`（`Cell`、用户自定义的单元）同样如此：它的地址就是调用方的地址，`UnsafeCell.get` 与 `Cell.set` 正是这样到达调用方的单元的。
+当 `x` 是 `&T` 参数或其中的位置（`addr_of(x.field)`）时，`addr_of(x)` 是错误 E0921：`&T` 参数作为调用方值的副本传入，因此它的地址是被调用方的副本，调用返回后即悬空。需要调用方地址的代码应接受 `x : *T` 并由调用方传入 `addr_of(place)`，或接受按指针传递的 `x : &mut T`。对该参数的捕获指向同一个副本，因此在闭包、`io.async` 体或生成器中对捕获（`x`、`{ y : x }`、`{ y : &x.f }`）取 `addr_of` 同样是 E0921。结果可能持有该引用的函数（返回 `&T`、`&mut T`、`Option(&T)`，或 `Impl(...)`：闭包、future、迭代器）按指针接收 `&T` 参数，保留 `addr_of`，在它返回的体中也是如此；prelude 中 `Array` 的 `Index` 实现正是这样取得元素的。`T` 在自身存储中持有 `UnsafeCell` 的 `&T`（`Cell`、用户自定义的单元）同样如此：它的地址就是调用方的地址，`UnsafeCell.get` 与 `Cell.set` 正是这样到达调用方的单元的。
 
 ### 指针操作
 
@@ -170,12 +230,11 @@ float_ptr := (*f32)(ptr); // 将指针转换为 *(f32)
 指针算术使用方法 — `p.add(n)`、`p.sub(n)`、`p.offset_from(q)` — 需要 `unsafe(...)` 包装；指针比较使用普通运算符（`==`、`!=`、`<`、`<=`、`>`、`>=`，经由 `*(T)` 上的 `Eq`/`Ord` impl）并保持安全 — 比较地址本身不会破坏内存安全。注意 `*(T) ==` 比较的是地址（同一性），而 `Rc(T)` 这样的句柄通过自己的 `Eq` impl 比较值。
 
 ```yo
-pragma(Pragma.AllowUnsafe); // 原始指针需要 unsafe 能力的 pragma
 { assert } :: import("std/assert");
 
 test("Pointer arithmetic", {
   x := 12;
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
 
   // 加法和减法（需要 unsafe — 可能产生越界地址）
   q := unsafe(p.add(2)); // 指针前进 2 个元素
@@ -200,6 +259,11 @@ test("Pointer arithmetic", {
 - `p.add(n)` ：前进 `n` 个元素
 - `p.sub(n)` ：后退 `n` 个元素
 - `p.offset_from(q)` ：带符号的元素距离（`isize`）
+
+在每个目标平台上，一个元素都是 `size_of(T)` 个字节：
+
+- 指向类型的大小为 0 时（例如 `*unit`），`add` 和 `sub` 返回原指针（计数仍会求值），`offset_from` 会 panic，因为没有任何元素个数能分隔两个地址。
+- `*void`、指向不透明 extern 类型的指针（`c_include` 中的 `FILE : Type`）以及指向非定长类型的指针（`*[T]`、`*str`）没有可用来计数的大小：三个方法都是编译期错误（E0639）。先转换：`(*u8)(p).add(n)` 以字节计数。
 
 比较（普通运算符，经由 `*(T)` 上的 `Eq`/`Ord` impl，安全）：
 
@@ -247,8 +311,6 @@ match(
 当 `T` 是裸指针**或**计数或装箱的句柄（`Rc`、`Arc`、`Box`）时，`Option(T)` 直接编译为裸指针，用 `NULL` 表示 `.None`。同样的 niche 优化也适用于「一个无字段变体 + 一个单字段句柄载荷」的二变体枚举。没有 tag 字、没有额外填充：`size_of` 就是指针本身的大小，对这类值的 `match` 编译为一次 NULL 判断。
 
 ```yo
-pragma(Pragma.AllowUnsafe); // 仅为让 size_of 能写出指针类型
-
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) —— 就是指针本身
 sz_box :: size_of(Box(i32)); // == size_of(*u8)   —— 就是句柄本身
 Tree :: enum(Empty, Node(child : Rc(Self)));
@@ -257,7 +319,7 @@ sz_tree :: size_of(Tree); // == size_of(*u8)   —— NULL 即 Empty
 
 ### 内存安全
 
-面向用户的指南见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md) —— 覆盖默认安全的契约、`&mut T` 参数、`pragma(Pragma.AllowUnsafe);` opt-in、`unsafe(...)` 逐操作包装、`// SAFETY:` 注释约定、`yo unsafe-report`、`unwrap` 禁令，以及整数算术规则（溢出、除以零和越界移位都会中止程序）。
+面向用户的指南见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md) —— 覆盖默认安全的契约、`&mut T` 参数、包住每个原始操作的 `unsafe(...)`、`// SAFETY:` 注释约定、`yo unsafe-report`、`unwrap` 与 `expect` 的前置条件，以及整数算术规则（溢出、除以零和越界移位都会中止程序）。
 
 所有权、移动与拷贝、`&T`/`&mut T` 引用及其来源，以及编译器检查的借用规则，见 [OWNERSHIP_AND_BORROWING.md](OWNERSHIP_AND_BORROWING.md)。
 
@@ -265,7 +327,7 @@ Yo 的安全模型是分层的（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）：
 
 - **`Rc(T)`** 是引用计数的单元，在最后一个句柄处自动释放（环会泄漏，除非用 `Weak` 打破），从构造上保证内存安全。
 - **`Arc(T)`** 提供跨线程的原子 RC 共享所有权；`Send` 值通过移动转移到另一个线程。
-- **`*(T)` 原始指针**的解引用、算术运算和「穿透指针的 `consume`」操作必须显式包裹在 `unsafe(...)` 中，否则编译报错。
+- **`*(T)` 原始指针**可以在任何文件中书写和持有。每个作用于它的操作都要写在 `unsafe(...)` 里，写在外面就是 E1001。
 
 `unsafe(...)` 是一个普通的内建函数调用，接受一个表达式作为参数。它纯粹是编译时标记 — 在代码生成阶段会被还原为其内部表达式，没有运行时开销。
 
@@ -288,31 +350,26 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 // 保持安全 — 它们不解引用，因此不被门控。
 ```
 
-**需要 `unsafe(...)` 的操作**：指针解引用（`.*`）、指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`）、对指针解引用的 `consume(p.* = v)`。
+**需要 `unsafe(...)` 的操作**：指针解引用（`.*`）、`consume(p.* = v)`、指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`）、`addr_of(x)`、C 调用、把 C 函数变成函数值、`asm(...)`、读取 union 成员，以及把原始指针传给签名接收它的函数。
 
-**仍然安全的操作**：取地址（`addr_of(x)`）、传递/存储/返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）、`asm(...)`（本身已经隐式不安全）。
+**不需要包装的操作**：书写指针类型、存储和返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）。
 
-不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。文件必须在顶部声明 `pragma(Pragma.AllowUnsafe);` 才能使用 `unsafe(...)` 或执行原始指针操作。`std/`、`src/` 和 `tests/` 下的文件都显式声明了此 pragma；用户代码（`main.yo` 及项目中的其他文件）默认是安全模式，若尝试使用 `unsafe(...)` 将得到编译错误。
+不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。
 
-如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块、`extern(...)` 声明以及声明 pragma 的文件，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
+如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块和 `extern(...)` 声明，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
 
 ```yo ignore
-// 没有 pragma 的文件 — `unsafe(...)` 被拒绝：
 main :: (fn() -> unit)({
   x := i32(42);
-  v := unsafe(x); // error: 'unsafe(...)' is not available in safe code.
-  //        To use raw pointer operations, declare at the top:
-  //            pragma(Pragma.AllowUnsafe);
+  p := addr_of(x); // error[E1001]：取地址是原始操作
+  v := unsafe(x); // error[E1002]：这个 `unsafe(...)` 没有包住任何原始操作
 });
 ```
 
 ```yo
-// 在文件顶部添加 pragma 即可启用：
-pragma(Pragma.AllowUnsafe);
-
 main :: (fn() -> unit)({
   x := i32(42);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*); // OK
 });
 ```

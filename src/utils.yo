@@ -13,6 +13,7 @@
 { Path } :: import("std/path");
 { current_dir, env } :: import("std/env");
 { RefCell } :: import("std/sync/refcell");
+{ realpath } :: import("std/sys/path");
 { BigNat } :: import("std/big-nat");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -21,6 +22,27 @@
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(String)` (5 uses)
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
+/// The directory that holds std in this run (`set_std_module_root`).
+(g_std_module_root : RefCell(String)) = RefCell(String).new(String.new());
+/// The directory the modules of this run's project are named from
+/// (`set_project_module_root`); empty when the command named none.
+(g_project_module_root : RefCell(String)) = RefCell(String).new(String.new());
+/// The directories beside the project's root whose modules are named from it
+/// too: the repository around it, the packages it depends on by path.
+(g_project_module_dirs : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The directory of the fetched packages, one below it per content hash.
+(g_store_module_root : RefCell(String)) = RefCell(String).new(String.new());
+/// The same three directories with every symlink followed.
+(g_real_std_root : RefCell(String)) = RefCell(String).new(String.new());
+(g_real_project_root : RefCell(String)) = RefCell(String).new(String.new());
+(g_real_store_root : RefCell(String)) = RefCell(String).new(String.new());
+/// What `_real_path` answered for a path that exists.
+(g_real_paths : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// True once a `file://` key was made with no project root set. A root that
+/// came later would give that module a second name.
+(mut(g_file_key_made) : bool) = false;
+/// The path each entry file was given by, by its name (`name_entry_module`).
+(g_entry_spellings : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Unicode escape scanning — shared by the lexer (template strings, and
@@ -177,10 +199,9 @@ surrogate_escape_error_message :: (fn() -> String)(
 /// The shared content-hash behind the stable id/name schemes.
 fnv1a64 :: (fn(s : &String) -> u64)({
   (state : u64) = u64(14695981039346656037);
-  bytes := s.clone();
   (i : usize) = usize(0);
-  while(i < bytes.len(), {
-    b := match(bytes.get_byte(i), .Some(x) => x, .None => u8(0));
+  while(i < s.len(), {
+    b := match(s.get_byte(i), .Some(x) => x, .None => u8(0));
     // FNV-1a's multiply wraps BY DESIGN (the hash identity depends on the
     // modular arithmetic; -fwrapv used to make that silent — Phase 3a-ii
     // migrated std/hash's copy but missed this inlined one).
@@ -196,9 +217,15 @@ fnv1a64 :: (fn(s : &String) -> u64)({
 /// which an edit elsewhere in the tree never changes.
 _stable_id_module_stem :: (fn(module_path : &String) -> String)({
   p := module_path.clone();
-  if(p.starts_with(String.from("file://")), {
-    p = p.substring(usize(7), p.len());
-  });
+  cond(
+    p.starts_with(String.from("file://")) => {
+      p = p.substring(usize(7), p.len());
+    },
+    names_no_directory(&p) => {
+      p = module_key_display(&p);
+    },
+    true => ()
+  );
   if((p.len() > usize(3)) && p.ends_with(String.from(".yo")), {
     p = p.substring(usize(0), p.len() - usize(3));
   });
@@ -266,6 +293,104 @@ stable_occurrence_reset :: (fn() -> unit)({
   g_stable_occurrence.with_mut(m => m.clear());
   ()
 });
+/// What the id of a type variable made for one call starts with
+/// (`generate_some_type_id`); a number follows. No Yo name starts with a digit.
+TYPE_VARIABLE_MARK :: "0tv";
+/// `s` with the number of each type variable in it (`TYPE_VARIABLE_MARK`)
+/// replaced by what `name` gives for that number. The numbers count every type
+/// variable the compiler has made, so a name in the C, or a hash that ends in
+/// one, that holds them would change with a module the program does not use.
+map_type_variable_numbers :: (fn(s : &String, name : Impl(Fn(number : &String) -> String), ensures(s.contains(TYPE_VARIABLE_MARK) || (r == s.*))) -> (r : String))({
+  if(!s.contains(TYPE_VARIABLE_MARK), {
+    return(s.clone());
+  });
+  n := s.len();
+  mut(out) := String.new();
+  (mut(from) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    marked := ((s.byte_at(i) == u8(48)) && ((i + usize(3)) < n) && (s.byte_at(i + usize(1)) == u8(116)) && (s.byte_at(i + usize(2)) == u8(118)));
+    if(marked, {
+      start := (i + usize(3));
+      (mut(end) : usize) = start;
+      while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
+      out.push_str(s.substring(from, start).as_str());
+      if(end > start, {
+        out.push_str(name(&s.substring(start, end)).as_str());
+      });
+      from = end;
+      i = end;
+    }, {
+      i = (i + usize(1));
+    });
+  });
+  out.push_str(s.substring(from, n).as_str());
+  out
+});
+_is_digit_at :: (fn(s : &String, i : usize, ensures(!r || (i < s.len()))) -> (r : bool))((i < s.len()) && (s.byte_at(i) >= u8(48)) && (s.byte_at(i) <= u8(57)));
+/// `s` without the numbers in it that count what the compiler made before: that of
+/// a type variable (`TYPE_VARIABLE_MARK`), that of a type among those of one
+/// position (`r0c17_n4`, `stable_type_id`), and the last six digits of a function's id
+/// (`stable_func_id`). It is what the evaluator hashes into an id, so that a name in
+/// the C does not change when something else is evaluated once more or once less.
+/// Two keys that differ in those numbers alone then have one hash, so the caller
+/// tells them apart by a suffix.
+without_made_before_counts :: (fn(s : &String, ensures(r.len() <= s.len())) -> (r : String))({
+  text := map_type_variable_numbers(s, _number => String.new());
+  n := text.len();
+  mut(out) := String.new();
+  (mut(from) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    type_count := ((text.byte_at(i) == u8(95)) && (i > usize(0)) && _is_digit_at(&text, i - usize(1)) && ((i + usize(1)) < n) && (text.byte_at(i + usize(1)) == u8(110)) && _is_digit_at(&text, i + usize(2)));
+    function_id := (!type_count && (text.byte_at(i) == u8(121)) && ((i + usize(6)) < n) && _is_digit_at(&text, i + usize(6)) && (text.substring(i, i + usize(6)) == "yo_id_"));
+    if(type_count || function_id, {
+      (mut(end) : usize) = (i + if(type_count, usize(2), usize(6)));
+      digits := end;
+      while(_is_digit_at(&text, end), end = (end + usize(1)), {});
+      kept := cond(type_count => i, ((end - digits) > usize(6)) => (end - usize(6)), true => end);
+      out.push_str(text.substring(from, kept).as_str());
+      from = end;
+      i = end;
+    }, {
+      i = (i + usize(1));
+    });
+  });
+  out.push_str(text.substring(from, n).as_str());
+  out
+});
+/// `text` in which each name that the parser or the evaluator minted
+/// (`__yo_tpl_<n>`, `__yo_contract_ret_<n>`, `__sf_<n>_<field>`) has no number: the
+/// number counts every expression that the compiler has read.
+without_minted_digits :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))({
+  if(!text.contains("__"), {
+    return(text.clone());
+  });
+  parts := text.split("__").map(p => p.to_string()).collect(ArrayList(String));
+  mut(out) := parts(usize(0)).clone();
+  for(parts.iter().skip(usize(1)), part => {
+    (mut(end) : usize) = usize(0);
+    if(part.starts_with("yo_") || part.starts_with("sf"), while((end < part.len()) && ((part.byte_at(end) == u8(95)) || ((part.byte_at(end) >= u8(97)) && (part.byte_at(end) <= u8(122)))), end = (end + usize(1)), {}));
+    (mut(rest) : usize) = end;
+    while((end > usize(0)) && (rest < part.len()) && (part.byte_at(rest) >= u8(48)) && (part.byte_at(rest) <= u8(57)), rest = (rest + usize(1)), {});
+    out.push_str("__");
+    out.push_str(part.substring(usize(0), end).as_str());
+    out.push_str(part.substring(rest, part.len()).as_str());
+  });
+  out
+});
+/// The hash of `text`, code printed from a tree, by which a watch round tells an edited
+/// definition from the others. The number in a minted name differs in every parse, so
+/// it does not count.
+printed_code_hash :: (fn(text : &String) -> u64)(fnv1a64(without_minted_digits(text)));
+/// `names` in an order that no minted number decides: by the names without those
+/// numbers, and names that differ in them alone by the number. The order of a
+/// hash map's keys is one of the hashes, so it would change with the numbers.
+in_unminted_order :: (fn(names : ArrayList(String), ensures(r.len() == old(names.len()))) -> (r : ArrayList(String)))({
+  mut(r) := names;
+  r.sort_by(&mut ((a, b) => without_minted_digits(a).cmp(&without_minted_digits(b)).then(a.len().cmp(&b.len())).then(a.cmp(b))));
+  r
+});
 /// Emission-name occurrence counters — a SEPARATE namespace from
 /// `g_stable_occurrence`, reset at the start of EVERY compile (cold or warm).
 /// Emission names (temp variables, loop labels, short-circuit temps) are
@@ -317,6 +442,71 @@ stable_occurrence_key :: (fn(key : &String) -> usize)({
 /// it: once `String` is a value (VALUES_BY_DEFAULT V2b) a copy out of the map
 /// is a byte copy per mint (plans/archive/VBD_HANDOVER_2026-10-19.md §3.1).
 (g_stable_type_id_owner_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
+// ---------------------------------------------------------------------------
+// The rows of a file that one process parses more than once
+// ---------------------------------------------------------------------------
+//
+// Many facts are kept under the source position they were found at. A watch that
+// evaluates the new text of a file would find a fact of the old text wherever new
+// code stands in the place of old code. So there every parse of a file has rows of
+// its own: a token's row is the row in the text plus `ROWS_PER_PARSE` times the
+// number of parses of the file before. A place that shows a row takes the offset
+// off, with `row_in_text` or `line_of_row` (`scripts/check-shown-rows.py`).
+//
+// Nothing else asks for it, so a build never has such a row: names in the C are
+// made from positions.
+/// More rows than any file has that a watch takes (`rows_of_next_parse`).
+ROWS_PER_PARSE :: usize(262144);
+/// `u32` rows leave room for this many parses of one file.
+PARSES_PER_FILE :: usize(16384);
+(mut(g_parses_have_rows) : bool) = false;
+/// The most parses that any one file has had.
+(mut(g_most_parses) : usize) = usize(0);
+(g_parses_of : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number of a file's first parse: 0 but for `YO_DEBUG_PARSES_BEFORE`.
+(mut(g_parses_before) : usize) = usize(0);
+/// From here on every parse of a file has rows of its own, as if it had been parsed `before`
+/// times. For `yo check` alone: nothing that makes C may come after it.
+give_every_parse_its_rows :: (fn(before : usize) -> unit)({
+  g_parses_have_rows = true;
+  g_parses_before = before;
+});
+parses_have_rows :: (fn(ensures(r == g_parses_have_rows)) -> (r : bool))(g_parses_have_rows);
+/// The row at which the next parse of `module_path` starts: 0, unless parses have rows of their
+/// own. `.None` when the text `src` has too many rows for that, or the file too many parses.
+rows_of_next_parse :: (fn(module_path : &String, src : &String, ensures(match(&r, .Some(first) => ((first.* % ROWS_PER_PARSE) == usize(0)), .None => g_parses_have_rows))) -> (r : Option(usize)))({
+  if(!g_parses_have_rows, return(.Some(usize(0))));
+  (mut(rows) : usize) = usize(1);
+  (mut(i) : usize) = usize(0);
+  while(i < src.len(), i = (i + usize(1)), {
+    if(src.byte_at(i) == u8(10), {
+      rows = (rows + usize(1));
+    });
+  });
+  key := canonical_module_path(module_path);
+  n := g_parses_of.with({ key : &key }(m) => m.get(key).copied()).unwrap_or(g_parses_before);
+  if((rows >= ROWS_PER_PARSE) || (n >= PARSES_PER_FILE), return(.None));
+  _old := g_parses_of.with_mut({ key, n }(m) => m.insert(key, n + usize(1)));
+  g_most_parses = if(g_most_parses > n, g_most_parses, n + usize(1));
+  .Some(n * ROWS_PER_PARSE)
+});
+/// Whether every file can be parsed `n` times more.
+parses_left :: (fn(n : usize, ensures(r == ((g_most_parses + n) <= PARSES_PER_FILE))) -> (r : bool))((g_most_parses + n) <= PARSES_PER_FILE);
+/// Which parse of its file the row `row` belongs to, from 0.
+parse_of_row :: (fn(row : usize, ensures(g_parses_have_rows || (r == usize(0)))) -> (r : usize))(
+  if(g_parses_have_rows, row / ROWS_PER_PARSE, usize(0))
+);
+/// The row in the text of a token's `row`, from 0.
+row_in_text :: (fn(row : usize, ensures(!g_parses_have_rows || (r < ROWS_PER_PARSE))) -> (r : usize))(
+  if(g_parses_have_rows, row % ROWS_PER_PARSE, row)
+);
+/// The number of the line of a token's `row`, from 1, as it is shown.
+line_of_row :: (fn(row : usize, ensures(r > usize(0))) -> (r : usize))(row_in_text(row) + usize(1));
+/// What a key made from a place inside a file says of the parse: nothing for the first one.
+parse_mark :: (fn(row : usize, ensures(r.is_empty() == (parse_of_row(row) == usize(0)))) -> (r : String))({
+  n := parse_of_row(row);
+  if(n == usize(0), String.new(), `~${n.to_string()}`)
+});
 /// A top-level statement of a module, as an anchor for identity mints
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.3): where it starts, and a label
 /// that does not depend on where it is — the bound name (`P` for
@@ -348,7 +538,25 @@ register_top_level_anchors :: (fn(module_path : &String, anchors : &ArrayList(To
 /// exactly one enclosing anchor (the last one starting at or before it), labels
 /// are unique within a module, and `(row offset, column)` is unique within one
 /// anchor.
-_anchored_position :: (fn(module_path : &String, row : usize, column : usize) -> Tuple(String, String))({
+_anchored_position :: (fn(module_path : &String, row : usize, column : usize, ensures(!p.0.is_empty() && !p.1.is_empty())) -> (p : Tuple(String, String)))(
+  match(
+    _enclosing_anchor(module_path, row, column),
+    .Some(a) => {
+      // The offset of a parse is the same in both rows and falls out of the
+      // difference, so the mark says which parse this is.
+      drow := (row - a.row);
+      mark := parse_mark(row);
+      (`@${a.label}:${drow}:${column}${mark}`, `_${a.label}_r${drow}c${column}${mark}`)
+    },
+    .None => (`${row}:${column}`, `_r${row}c${column}`)
+  )
+);
+/// The key of `_anchored_position` alone.
+_anchored_key :: (fn(module_path : &String, row : usize, column : usize, ensures(!key.is_empty())) -> (key : String))(
+  match(_enclosing_anchor(module_path, row, column), .Some(a) => `@${a.label}:${row - a.row}:${column}${parse_mark(row)}`, .None => `${row}:${column}`)
+);
+/// The top-level statement of a registered module that encloses a position.
+_enclosing_anchor :: (fn(module_path : &String, row : usize, column : usize, ensures(match(&r, .Some(a) => (a.row <= row), .None => true))) -> (r : Option(TopLevelAnchor)))({
   // Canonical: a module's tokens carry one spelling of its path and codegen
   // may pass the other (AGENTS.md), and both must find the same anchors.
   owner := _stable_type_id_owner_key(module_path);
@@ -358,32 +566,25 @@ _anchored_position :: (fn(module_path : &String, row : usize, column : usize) ->
       (lo : usize) = usize(0);
       (hi : usize) = list.*.len();
       while(lo < hi, {
+        // Bounds are owned by the loop guard: read the anchor in place.
         mid := ((lo + hi) / usize(2));
-        at_or_before := match(
-          list.*.get(mid).cloned(),
-          .Some(a) => ((a.row < row) || ((a.row == row) && (a.column <= column))),
-          .None => false
-        );
-        if(at_or_before, {
+        if((list.*(mid).row < row) || ((list.*(mid).row == row) && (list.*(mid).column <= column)), {
           lo = (mid + usize(1));
         }, {
           hi = mid;
         });
       });
-      match(
-        if(lo > usize(0), list.*.get(lo - usize(1)).cloned(), Option(TopLevelAnchor).None),
-        .Some(a) => {
-          drow := (row - a.row);
-          (`@${a.label}:${drow.to_string()}:${column.to_string()}`, `_${a.label}_r${drow.to_string()}c${column.to_string()}`)
-        },
-        .None => (`${row.to_string()}:${column.to_string()}`, `_r${row.to_string()}c${column.to_string()}`)
-      )
+      if(lo > usize(0), list.*.get(lo - usize(1)).cloned(), Option(TopLevelAnchor).None)
     },
-    .None => (
-      `${row.to_string()}:${column.to_string()}`,
-      `_r${row.to_string()}c${column.to_string()}`
-    )
+    .None => Option(TopLevelAnchor).None
   )
+});
+/// A source position as a part of a name's key: the module, and the place in the
+/// enclosing top-level statement (`_anchored_position`). An edit above that
+/// statement leaves it as it is, and two positions have two.
+stable_site :: (fn(module_path : &String, row : usize, column : usize, ensures(site.starts_with(module_path))) -> (site : String))({
+  (place, _part) := _anchored_position(module_path, row, column);
+  `${module_path}:${place}`
 });
 /// A stable, unique-per-emission label for `prefix` at a source position:
 /// `<prefix>r<row>c<col>_n<k>`, where k is that position's occurrence index.
@@ -639,11 +840,18 @@ export(
   stable_label_id,
   stable_type_id,
   stable_func_id,
+  stable_site,
   stable_module_id,
   stable_sns_module_id,
   stable_decl_key,
   stable_occurrence_reset,
   emission_occurrence_reset,
+  TYPE_VARIABLE_MARK,
+  map_type_variable_numbers,
+  without_made_before_counts,
+  without_minted_digits,
+  printed_code_hash,
+  in_unminted_order,
   fnv1a64,
   _stable_id_module_stem
 );
@@ -872,29 +1080,22 @@ profile_reset :: (fn() -> unit)({
 /// Every non-alphanumeric character of the module path is replaced with `_`
 /// and the first 12 bytes are taken, which is unique enough to keep
 /// modules' temps from colliding.
-generate_temp_variable_name_prefix :: (fn(module_path : &String) -> String)({
-  result := String.new();
-  bytes := module_path.clone();
-  n := bytes.len();
-  i := usize(0);
-  taken := usize(0);
-  while((i < n) && (taken < usize(12)), {
-    b := match(bytes.get_byte(i), .Some(x) => x, .None => u8(0));
+generate_temp_variable_name_prefix :: (fn(module_path : &String, ensures(prefix.len() >= usize(7))) -> (prefix : String))({
+  mut(prefix) := String.with_capacity(usize(48));
+  prefix.push_byte(u8(95));
+  n := module_path.len();
+  (i : usize) = usize(0);
+  while((i < n) && (i < usize(12)), i = (i + usize(1)), {
+    b := module_path.byte_at(i);
     is_alnum := (
       ((b >= u8(97)) && (b <= u8(122))) || // 'a'-'z'
       ((b >= u8(65)) && (b <= u8(90))) || // 'A'-'Z'
       ((b >= u8(48)) && (b <= u8(57))) // '0'-'9'
     );
-    if(is_alnum, {
-      result.push_byte(b);
-    }, {
-      result.push_str("_");
-    });
-    i = (i + usize(1));
-    taken = (taken + usize(1));
+    prefix.push_byte(if(is_alnum, b, u8(95)));
   });
-  out := `_${result}_temp_`;
-  out
+  prefix.push_str("_temp_");
+  prefix
 });
 /// Generate a unique temp variable name for `_` discarded bindings.
 ///
@@ -912,9 +1113,6 @@ generate_new_temp_variable_name :: (
     (anchor_module_opt : &Option(String)) ?= .None
   ) -> String
 )({
-  slot := match(slot_opt, .Some(s) => s.clone(), .None => String.new());
-  anchor_module := match(anchor_module_opt, .Some(a) => a.clone(), .None => String.new());
-  prefix := generate_temp_variable_name_prefix(module_path);
   // The digit tail is a HASH of the mint site's identity (prefix + position
   // + slot) with this key's occurrence index appended — digits only, keeping
   // the `_<prefix>_temp_<digits>` shape the predicates match. The hash
@@ -925,34 +1123,79 @@ generate_new_temp_variable_name :: (
   // COEXISTING temps from one site — a trial and a real evaluation of the
   // same binding mint into the same frame with different types, which the
   // old global counter kept apart by construction.
-  // The key uses the CANONICAL module path, not the truncated prefix: the
-  // 12-byte prefix is shared by every `file:///home/**` module, so keying by
-  // it merged the occurrence counters of unrelated modules — a new binding
-  // anywhere renumbered same-position temps elsewhere. `file://` stripped,
-  // the two spellings of one module hash equal; different modules never
-  // share a key.
-  mp := module_path.clone();
-  if(mp.starts_with(String.from("file://")), {
-    mp = mp.substring(usize(7), mp.len());
-  });
-  // Anchored to the enclosing top-level statement of the module the POSITION
-  // belongs to (`anchor_module`: the token's module, which is not
-  // `module_path` when a std specialization is evaluated in its caller's env),
-  // so a comment added above a function leaves its temps' names alone. A
-  // positionless mint passes no anchor module and keeps the raw key.
-  pos_key := cond(
-    (anchor_module.len() > usize(0)) => {
-      (k0, _k1) := _anchored_position(&anchor_module, row, column);
-      k0.clone()
-    },
-    true => `${row.to_string()}:${column.to_string()}`
+  // The module of the key is the one the POSITION is in (`anchor_module_opt`),
+  // not `module_path`: a specialization of a std function is evaluated in the
+  // environment of the module that asks for it first, and which one that is
+  // depends on everything the process evaluated. The key uses the CANONICAL
+  // path, not the truncated prefix: the 12-byte prefix is shared by every
+  // `file:///home/**` module, so keying by it merged the occurrence counters of
+  // unrelated modules. `file://` stripped, the two spellings of one module hash
+  // equal; different modules never share a key.
+  (owner : &str) = match(anchor_module_opt, .Some(anchor_module) => if(anchor_module.is_empty(), module_path.as_str(), anchor_module.as_str()), .None => module_path.as_str());
+  mut(key) := String.with_capacity(owner.len() + usize(48));
+  key.push_str(owner.strip_prefix("file://").unwrap_or(owner));
+  key.push_byte(u8(58));
+  // Anchored to the enclosing top-level statement of that module, so a comment
+  // added above a function leaves its temps' names alone. A positionless mint
+  // passes no anchor module and keeps the raw key.
+  match(
+    anchor_module_opt,
+    .Some(anchor_module) => if(anchor_module.is_empty(), key.push_str(`${row}:${column}`.as_str()), key.push_str(_anchored_key(anchor_module, row, column).as_str())),
+    .None => key.push_str(`${row}:${column}`.as_str())
   );
-  key := `${mp}:${pos_key}:${slot}`;
+  key.push_byte(u8(58));
+  match(slot_opt, .Some(slot) => key.push_str(slot.as_str()), .None => ());
   k := fnv1a64(&key);
   // EMISSION-name namespace (reset per compile) — see g_emission_occurrence.
   n := emission_occurrence_hashed(k);
-  `${prefix}${k.to_string()}${n.to_string()}`
+  // `9`, how many bytes of the module path the prefix has in two digits, the
+  // hash in twenty, the index: the emitter reads the parts back. It leaves the
+  // path out and numbers the temporaries of one site by their order in the C.
+  mut(name) := generate_temp_variable_name_prefix(module_path);
+  path_bytes := (name.len() - usize(7));
+  name.push_str(`9${path_bytes:02}${k:020}${n}`.as_str());
+  name
 });
+/// Where the number that `generate_new_temp_variable_name` minted starts (its
+/// `9`) in the identifier `[start, end)` of `text`, looked for from `from`; `end`
+/// when there is none. The identifier can hold more: a state machine's struct is
+/// `_<module>_temp_<number>_state_t`. The emitter rewrites such a number
+/// (`_TempNumbers`), so no identifier of a program may have one: the lexer
+/// refuses it (E0407).
+minted_number_at :: (fn(text : &String, start : usize, from : usize, end : usize, ensures((at == end) || ((at + usize(21)) < end))) -> (at : usize))({
+  made := ((start < end) && ((text.byte_at(start) == u8(95)) || (((start + usize(5)) < end) && text.substring(start, start + usize(5)).starts_with("var__"))));
+  if(!made, {
+    return(end);
+  });
+  (mut(at) : usize) = from;
+  while((at + usize(21)) < end, at = (at + usize(1)), {
+    if((text.byte_at(at) == u8(57)) && (at > start) && (text.byte_at(at - usize(1)) == u8(95)) && (_follows_role(text, start, at, "_temp_") || _follows_role(text, start, at, "_pin_") || _follows_role(text, start, at, "_discard_")), {
+      (mut(i) : usize) = (at + usize(1));
+      while((i < end) && (text.byte_at(i) >= u8(48)) && (text.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+      if(i > (at + usize(21)), {
+        return(at);
+      });
+    });
+  });
+  end
+});
+_follows_role :: (fn(text : &String, start : usize, at : usize, role : &str, ensures(!r || (at >= (start + role.len())))) -> (r : bool))(
+  (at >= (start + role.len())) && text.substring(at - role.len(), at).starts_with(role)
+);
+/// The name of an owning local that the program does not name, from a name
+/// `temp` minted at its site (`generate_new_temp_variable_name`):
+/// `__yo_<role>_<digits>`. `discard` is what `_ := v` binds; `pin` is the handle
+/// that keeps the cell of a borrowed place alive. Such a local lives and drops
+/// as a named one does, and must not have a temporary's name: the emitter leaves
+/// out the drop of a temporary it never declared, and a temporary's task slot
+/// has no flag that says it is empty
+/// (issues/fixed/2026-12-24-a-discarded-owned-value-in-a-suspending-task-is-never-dropped.md).
+hidden_local_name :: (fn(role : &str, temp : &String, ensures(r.starts_with("__yo_"))) -> (r : String))({
+  marker := String.from("_temp_");
+  match(temp.find(&marker), .Some(at) => `__yo_${role}_${temp.substring(at + marker.len(), temp.len())}`, .None => `__yo_${role}_${temp}`)
+});
+/// Whether `name` is the name of a `_ := v` binding (`hidden_local_name`).
+is_discard_binding_name :: (fn(name : &String, ensures(!r || (name.len() > usize(12)))) -> (r : bool))(name.starts_with("__yo_discard_"));
 /// Return true if `var_name` was generated by `generate_new_temp_variable_name`
 /// for the given `module_path`.
 is_temp_variable_name :: (fn(module_path : &String, var_name : &String) -> bool)({
@@ -1046,6 +1289,27 @@ debug_knob :: (fn(name : &String) -> Option(String))(
     }
   )
 );
+/// The knobs that the hottest paths ask, read once: an answer costs neither the
+/// name's text nor a lookup.
+(g_trace_dispatch : bool) = debug_knob(`YO_DEBUG_DISPATCH`).is_some();
+(g_trace_warm : bool) = debug_knob(`YO_DEBUG_WARM`).is_some();
+(g_trace_impl_origins : bool) = debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some();
+(g_trace_bind : bool) = debug_knob(`YO_DEBUG_BIND`).is_some();
+(g_trace_ctfe : bool) = debug_knob(`YO_DEBUG_CTFE`).is_some();
+(g_trace_params : bool) = match(debug_knob(`YO_DEBUG_PARAMCHECK`), .Some(on) => !on.is_empty(), .None => false);
+/// Is `YO_DEBUG_DISPATCH` set?
+trace_dispatch :: (fn(ensures(on == g_trace_dispatch)) -> (on : bool))(g_trace_dispatch);
+/// Is `YO_DEBUG_WARM` set?
+trace_warm :: (fn(ensures(on == g_trace_warm)) -> (on : bool))(g_trace_warm);
+/// Is `YO_DEBUG_IMPL_ORIGINS` set?
+trace_impl_origins :: (fn(ensures(on == g_trace_impl_origins)) -> (on : bool))(g_trace_impl_origins);
+/// Is `YO_DEBUG_BIND` set?
+trace_bind :: (fn(ensures(on == g_trace_bind)) -> (on : bool))(g_trace_bind);
+/// Is `YO_DEBUG_CTFE` set?
+trace_ctfe :: (fn(ensures(on == g_trace_ctfe)) -> (on : bool))(g_trace_ctfe);
+/// Is `YO_DEBUG_PARAMCHECK` set, and not to the empty text?
+trace_params :: (fn(ensures(on == g_trace_params)) -> (on : bool))(g_trace_params);
+export(trace_dispatch, trace_warm, trace_impl_origins, trace_bind, trace_ctfe, trace_params);
 /// The loading key of the module whose evaluation is registering things
 /// (mirrored here by `type_trait_methods.set_registration_owner`, which the
 /// module loader drives), so low-level modules such as `types/intern.yo` can
@@ -1056,9 +1320,9 @@ set_current_owner :: (fn(owner : &String) -> unit)({
 });
 /// Whether the owner logs (`OwnedKeys` and the owned expr/func-id logs) are
 /// recorded at all. They exist only so `mm_invalidate_document`
-/// can purge an edited module's entries, which `yo lsp`, `check --watch`,
-/// `build --watch` and `yo fix` do. A one-shot `check`, top-level `compile`
-/// (every `build` child and `test` batch), `doc` or `verify` never invalidates,
+/// can purge an edited module's entries, which `yo lsp`, `check --watch`
+/// and `yo fix` do. A one-shot `check`, top-level `compile` (every `build`
+/// child and `test` batch), `build --watch`, `doc` or `verify` never invalidates,
 /// so it switches them off and saves the logs' copies of every registry key
 /// (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.15). Default on, so every other entry
 /// point (including in-process watch rebuilds and internal tests) keeps them.
@@ -1070,8 +1334,10 @@ owner_logs_enabled :: (fn() -> bool)(g_owner_logs_enabled);
 /// Whether the evaluator records the side tables only codegen reads: each
 /// match's mode and arm-entry drops (`pattern.yo`), the io.async closure
 /// await analyses (`g_closure_await_analysis`) and the await-fusion
-/// candidates. `check`, `doc` and the LSP never generate code, so they switch
-/// it off (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). Only the recording is
+/// candidates. The YIR builder reads them too, and with it the loans pass, so
+/// `check`, `doc` and the LSP, which generate no code, switch it off only when
+/// no body is lowered (`YO_BORROW_FACTS=off`,
+/// plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). Only the recording is
 /// skipped; the analyses and their errors run as before. Default on, so every
 /// entry point that may generate code keeps them. The compiled match arms
 /// have their own switch, below: the verifier reads them too.
@@ -1084,8 +1350,9 @@ codegen_tables_enabled :: (fn() -> bool)(g_codegen_tables_enabled);
 /// `g_match_arms`). Codegen reads them, and so does the verifier's `match`
 /// walk (`lookup_match_arms` in `verifier/vc.yo`), which `check` runs on
 /// every verify-mode file and which can reach a match in any imported module
-/// through a spec-transparent callee. So only the commands that neither
-/// generate code nor verify switch it off: `doc` and the LSP
+/// through a spec-transparent callee. The YIR builder reads them for the loans
+/// pass. So only the commands that neither generate code nor verify, `doc` and
+/// the LSP, switch it off, and only when no body is lowered
 /// (issues/fixed/2026-10-15-yo-check-of-a-verify-file-with-match-arms-fails-coverage.md).
 (mut(g_match_arms_table_enabled) : bool) = true;
 set_match_arms_table_enabled :: (fn(on : bool) -> unit)({
@@ -1522,6 +1789,9 @@ export(
   generate_new_temp_variable_name,
   is_temp_variable_name,
   is_any_temp_variable_name,
+  hidden_local_name,
+  minted_number_at,
+  is_discard_binding_name,
   profile_set_enabled,
   profile_enabled,
   profile_record_phase,
@@ -1555,15 +1825,309 @@ export(
 /// (`src/lib.yo`, so diagnostics stay relative) — so two paths naming the
 /// same file must never be compared with `==` (AGENTS.md; the
 /// `--static-library exports no symbols` bug was exactly that). Strip the
-/// scheme, absolutize against the cwd, normalize.
-canonical_module_path :: (fn(p : &String) -> String)({
-  stripped := p.replace(String.from("file://"), "");
-  abs := if(Path.new(stripped.as_str()).is_absolute(), stripped, {
-    cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
-    Path.new(cwd_str.as_str()).join(Path.new(stripped.as_str())).to_string()
+/// scheme, absolutize against the cwd, normalize. A module of std, of the
+/// project or of a fetched package has its name (`std:/fmt/index.yo`,
+/// `root:/src/lexer.yo`), however it was spelled.
+canonical_module_path :: (fn(p : &String, ensures(!r.starts_with("file://"))) -> (r : String))({
+  if(names_no_directory(p) || _is_no_file(p), {
+    return(p.clone());
   });
-  Path.new(abs.as_str()).normalize().to_string()
+  abs := _absolute_path(&p.replace(String.from("file://"), ""));
+  _named_module_key(&abs).unwrap_or(abs)
 });
+/// The module path of a token that comes from no file: one the compiler made
+/// (`_`, `drop`), or one of the text it wrote for itself (`auto-generated://`).
+_is_no_file :: (fn(p : &String) -> bool)((p.* == "_") || (p.* == "drop") || p.starts_with("auto-generated://"));
+/// Memo of `display_module_path`, by the path as a token spells it: the
+/// lowering asks for a position at every read of a variable, and each answer
+/// reads the working directory twice. The compiler never changes directory.
+(g_display_module_path_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
+/// The names of std's modules hold no directory. The key of a module of std
+/// is `std:/<path in std>`, so nothing derived from it (a type key, a function
+/// id, a C name) says where this toolchain's std is installed: the same program
+/// gives the same C on every machine, and evaluated std can be stored
+/// (plans/backlog/COMPILE_TIME.md §5.2). Only `module_fs_path` turns a name into
+/// a path, and only to open the file or to print a position.
+_STD_KEY_PREFIX :: "std:/";
+/// The key of the prelude, which every file's evaluation starts from.
+PRELUDE_MODULE_KEY :: "std:/prelude.yo";
+_absolute_path :: (fn(p : &String, ensures(!r.is_empty() || p.is_empty())) -> (r : String))({
+  path := Path.new(p.as_str());
+  if(path.is_absolute(), {
+    return(path.normalize().to_string());
+  });
+  match(current_dir(), .Ok(c) => c.join(&path).normalize().to_string(), .Err(_) => path.normalize().to_string())
+});
+/// The file at the absolute path `abs` with every symlink followed. What does
+/// not exist yet is named in the directory it would be in.
+_real_path :: (fn(abs : &String, ensures(!r.is_empty() || abs.is_empty())) -> (r : String))({
+  match(g_real_paths.with({ abs : &abs.* }(m) => m.get(abs).cloned()), .Some(known) => return(known), .None => ());
+  path_c := match(abs.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(abs.clone()));
+  mut(space) := MaybeUninit(Array(u8, usize(4096))).new();
+  resolved := (*u8)(space.as_ptr());
+  if(unsafe(realpath(path_c.ptr().unwrap(), resolved)) == i32(0), {
+    // SAFETY: `realpath` answered 0, so it wrote a C string there.
+    real := match(unsafe(String.from_cstr(resolved)), .Ok(text) => Path.new(text.as_str()).normalize().to_string(), .Err(_) => abs.clone());
+    g_real_paths.with_mut({ asked : abs.clone(), answer : real.clone() }(m) => m.insert(asked, answer));
+    return(real);
+  });
+  path := Path.new(abs.as_str());
+  match(
+    (path.parent(), path.file_name()),
+    (.Some(dir), .Some(name)) => if(dir.to_string().len() < abs.len(), Path.new(recur(&dir.to_string()).as_str()).join(&Path.new(name.as_str())).to_string(), abs.clone()),
+    _ => abs.clone()
+  )
+});
+/// Name the directory that holds std for this run. Every maker of a std key
+/// calls it first, so a key always has a directory.
+set_std_module_root :: (fn(root : &String, ensures(root.is_empty() || !g_std_module_root.with(r => r.is_empty()))) -> unit)({
+  if(root.is_empty() || g_std_module_root.with({ root : &root.* }(r) => (r.* == root.*)), {
+    return;
+  });
+  abs := _absolute_path(root);
+  if(g_std_module_root.with({ abs : &abs }(r) => (r.* == abs.*)), {
+    return;
+  });
+  real := _real_path(&abs);
+  g_real_std_root.with_mut({ real }(r) => {
+    r.* = real;
+  });
+  g_std_module_root.with_mut({ abs }(r) => {
+    r.* = abs;
+  });
+  // The place a key is printed at depends on the root.
+  g_display_module_path_memo.with_mut(m => m.clear());
+});
+is_std_module_key :: (fn(p : &String, ensures(!r || (p.len() >= _STD_KEY_PREFIX.len()))) -> (r : bool))(p.starts_with(_STD_KEY_PREFIX));
+/// Whether a module outside std declares something of C (`c_include`, `extern`).
+(mut(g_program_names_c) : bool) = false;
+note_c_declaration :: (fn(module : &String, ensures(g_program_names_c || !old(g_program_names_c))) -> unit)({
+  if(!is_std_module_key(&canonical_module_path(module)), {
+    g_program_names_c = true;
+  });
+});
+program_names_c :: (fn() -> bool)(g_program_names_c);
+/// The key of the module at the absolute path `abs`, when it lies in std.
+std_module_key :: (fn(abs : &String, ensures(match(&r, .Some(k) => is_std_module_key(k), .None => true))) -> (r : Option(String)))(
+  g_std_module_root.with({ abs : &abs.* }(root) => _path_below(abs, root)).map(rest => `${_STD_KEY_PREFIX}${rest}`)
+);
+/// The modules of the project are named from its root, `root:/src/lexer.yo`,
+/// and those of a fetched package from the store, `store:/<hash>/src/lib.yo`.
+/// So two checkouts of one repository, in directories of any length, give one
+/// C and cost the same (plans/backlog/COMPILE_TIME.md §5.5). A module beside
+/// the root, in its repository or in a package it depends on by path, has a
+/// name that climbs out of it: `root:/../lib/src/lib.yo`.
+_ROOT_KEY_PREFIX :: "root:/";
+_STORE_KEY_PREFIX :: "store:/";
+/// `abs` without the directory `dir` and its separator, when `abs` lies below
+/// `dir`.
+_path_below :: (fn(abs : &String, dir : &String, ensures(match(&r, .Some(rest) => (rest.len() < abs.len()), .None => true))) -> (r : Option(String)))(
+  cond(
+    (!dir.is_empty() && (abs.len() > (dir.len() + usize(1))) && abs.starts_with(dir) && (abs.byte_at(dir.len()) == u8(47))) => .Some(abs.substring(dir.len() + usize(1), abs.len())),
+    true => .None
+  )
+);
+/// Name the directory of this run's project, and the directories beside it
+/// whose modules are named from it. The first root holds for the process:
+/// another one would give the modules already loaded a second name. For the
+/// same reason nothing is set once a module has been named by its path.
+set_project_module_root :: (fn(root : &String, beside : &ArrayList(String), store : &String, ensures(!done || has_project_module_root())) -> (done : bool))({
+  if(root.is_empty() || g_file_key_made || has_project_module_root(), {
+    return(false);
+  });
+  abs := _absolute_path(root);
+  dirs := beside.iter().map(d => _absolute_path(d)).collect(ArrayList(String));
+  packages := if(store.is_empty(), String.new(), _absolute_path(store));
+  real := _real_path(&abs);
+  real_packages := if(packages.is_empty(), String.new(), _real_path(&packages));
+  g_real_project_root.with_mut({ real }(r) => {
+    r.* = real;
+  });
+  g_real_store_root.with_mut({ real_packages }(r) => {
+    r.* = real_packages;
+  });
+  g_project_module_root.with_mut({ abs }(r) => {
+    r.* = abs;
+  });
+  g_project_module_dirs.with_mut({ dirs }(xs) => {
+    xs.* = dirs;
+  });
+  g_store_module_root.with_mut({ packages }(r) => {
+    r.* = packages;
+  });
+  g_display_module_path_memo.with_mut(m => m.clear());
+  true
+});
+has_project_module_root :: (fn() -> bool)(!g_project_module_root.with(r => r.is_empty()));
+/// The project's root directory, empty before `set_project_module_root`.
+project_module_root :: (fn() -> String)(g_project_module_root.with(r => r.clone()));
+/// Forget the project's root: a test that names several.
+forget_project_module_root :: (fn(ensures(!has_project_module_root())) -> unit)({
+  g_project_module_root.with_mut(r => r.clear());
+  g_project_module_dirs.with_mut(xs => xs.clear());
+  g_store_module_root.with_mut(r => r.clear());
+  g_real_project_root.with_mut(r => r.clear());
+  g_real_store_root.with_mut(r => r.clear());
+  g_entry_spellings.with_mut(m => m.clear());
+  g_file_key_made = false;
+  g_display_module_path_memo.with_mut(m => m.clear());
+});
+/// Is `p` a module's name, which holds no directory of this machine?
+names_no_directory :: (fn(p : &String, ensures(!r || !p.starts_with("file://"))) -> (r : bool))(
+  is_std_module_key(p) || p.starts_with(_ROOT_KEY_PREFIX) || p.starts_with(_STORE_KEY_PREFIX)
+);
+/// The name of the module at the absolute path `abs`, when it is one of std,
+/// of a fetched package or of the project. std and the store come first: both
+/// can lie inside a project.
+///
+/// A file of std or of a package has that name through a symlink as well: were
+/// it another module there, its types would be other types. So has a file that
+/// is reached from outside the project by a symlink into it. Two paths inside
+/// one project, one of them through a symlink, stay two modules, as they
+/// import their neighbours by different relative paths.
+_named_module_key :: (fn(abs : &String, ensures(match(&r, .Some(k) => names_no_directory(k), .None => true))) -> (r : Option(String)))({
+  match(std_module_key(abs), .Some(key) => return(.Some(key)), .None => ());
+  match(g_store_module_root.with({ abs : &abs.* }(d) => _path_below(abs, d)), .Some(rest) => return(.Some(`${_STORE_KEY_PREFIX}${rest}`)), .None => ());
+  real := _real_path(abs);
+  match(g_real_std_root.with({ real : &real }(d) => _path_below(real, d)), .Some(rest) => return(.Some(`${_STD_KEY_PREFIX}${rest}`)), .None => ());
+  match(g_real_store_root.with({ real : &real }(d) => _path_below(real, d)), .Some(rest) => return(.Some(`${_STORE_KEY_PREFIX}${rest}`)), .None => ());
+  root := g_project_module_root.with(r => r.clone());
+  match(_path_below(abs, &root), .Some(rest) => return(.Some(`${_ROOT_KEY_PREFIX}${rest}`)), .None => ());
+  beside := (
+    !root.is_empty() && g_project_module_dirs.with({ abs : &abs.* }(xs) => xs.iter().any({ abs : &abs.* }(d) => _path_below(abs, d).is_some()))
+  );
+  if(!beside, {
+    return(g_real_project_root.with({ real : &real }(d) => _path_below(real, d)).map(rest => `${_ROOT_KEY_PREFIX}${rest}`));
+  });
+  .Some(`${_ROOT_KEY_PREFIX}${Path.new(abs.as_str()).relative_to(Path.new(root.as_str())).to_string()}`)
+});
+/// The key of the module at the absolute path `abs`: its name when it is one
+/// of std, of the project or of a fetched package, else the `file://` spelling
+/// of the path.
+module_key_of_path :: (fn(abs : &String, ensures(names_no_directory(&r) || r.starts_with("file://"))) -> (r : String))(
+  match(
+    _named_module_key(abs),
+    .Some(key) => key,
+    .None => {
+      if(!has_project_module_root(), {
+        g_file_key_made = true;
+      });
+      `file://${abs}`
+    }
+  )
+);
+/// The path an entry file's tokens carry in a run that has a project: the
+/// module's name, so that the C is one for every spelling and every directory.
+/// A position prints the path as typed (`module_shown_path`). Without a
+/// project, and for a file of none, it is the path as typed.
+name_entry_module :: (fn(typed : &String, ensures((r == typed.*) || names_no_directory(&r))) -> (r : String))({
+  key := if(has_project_module_root(), canonical_module_path(typed), typed.clone());
+  if(!names_no_directory(&key), {
+    return(typed.clone());
+  });
+  g_entry_spellings.with_mut({ named : key.clone(), spelled : typed.clone() }(m) => m.insert(named, spelled));
+  key
+});
+/// The module `key` is parsed as an import from now on: its positions print
+/// the path of its file.
+forget_entry_spelling :: (fn(key : &String) -> unit)({
+  _spelled := g_entry_spellings.with_mut({ key : &key.* }(m) => m.remove(key));
+});
+/// How an entry file's path was typed, for a module that is one.
+entry_spelling :: (fn(p : &String) -> Option(String))(g_entry_spellings.with({ p : &p.* }(m) => m.get(p).cloned()));
+/// The path a position prints: as typed for an entry file, else its file.
+module_shown_path :: (fn(p : &String) -> String)(entry_spelling(p).unwrap_or(module_fs_path(p)));
+/// The module `p` in a text the compiler prints: an entry file as typed, any
+/// other module by the `file://` spelling of its file. A module's name
+/// (`root:/…`) is for ids, table keys and the C, and never reaches a message,
+/// a report or a debug line: write `module_text(&path)` or `site_text(&key)`
+/// there, and `source_display_path` for a text the program itself prints.
+/// `scripts/cli-diff-test.sh` fails a case whose output holds a name.
+module_text :: (fn(p : &String, ensures(!names_no_directory(&r))) -> (r : String))(
+  match(entry_spelling(p), .Some(typed) => typed, .None => if(names_no_directory(p), `file://${module_fs_path(p)}`, p.clone()))
+);
+/// A table's key `<module>:<row>:<column>…` in such a text.
+site_text :: (fn(site : &String, ensures(!names_no_directory(&r))) -> (r : String))(
+  match(
+    if(names_no_directory(site), site.find(".yo:"), Option(usize).None),
+    .Some(at) => `${module_text(&site.substring(usize(0), at + usize(3)))}${site.substring(at + usize(3), site.len())}`,
+    .None => module_text(site)
+  )
+);
+/// What another process needs to print the positions of this one: the three
+/// directories, then a name and its spelling for each entry file.
+module_names_state :: (fn(ensures(state.len() >= usize(3))) -> (state : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  out.push(g_std_module_root.with(r => r.clone()));
+  out.push(g_project_module_root.with(r => r.clone()));
+  out.push(g_store_module_root.with(r => r.clone()));
+  named := g_entry_spellings.with(m => m.clone());
+  for(&named, e => {
+    out.push(e.0.clone());
+    out.push(e.1.clone());
+  });
+  out
+});
+restore_module_names :: (fn(state : &ArrayList(String)) -> unit)({
+  if(state.len() < usize(3), {
+    return;
+  });
+  set_std_module_root(&state(usize(0)));
+  _set := set_project_module_root(&state(usize(1)), &ArrayList(String).new(), &state(usize(2)));
+  (mut(i) : usize) = usize(3);
+  while((i + usize(1)) < state.len(), i = (i + usize(2)), {
+    g_entry_spellings.with_mut({ named : state(i).clone(), spelled : state(i + usize(1)).clone() }(m) => m.insert(named, spelled));
+  });
+});
+/// The path of the file the module key `p` names; a path that is no key (an
+/// entry file as typed) is returned as it is.
+module_fs_path :: (fn(p : &String, ensures(!names_no_directory(&r))) -> (r : String))(
+  cond(
+    is_std_module_key(p) => `${g_std_module_root.with(r => r.clone())}/${p.substring(_STD_KEY_PREFIX.len(), p.len())}`,
+    p.starts_with(_ROOT_KEY_PREFIX) => {
+      rest := p.substring(_ROOT_KEY_PREFIX.len(), p.len());
+      root := g_project_module_root.with(r => r.clone());
+      if(rest.starts_with("../"), Path.new(`${root}/${rest}`.as_str()).normalize().to_string(), `${root}/${rest}`)
+    },
+    p.starts_with(_STORE_KEY_PREFIX) => `${g_store_module_root.with(r => r.clone())}/${p.substring(_STORE_KEY_PREFIX.len(), p.len())}`,
+    p.starts_with("file://") => p.substring(usize(7), p.len()),
+    true => p.clone()
+  )
+);
+/// A module's name as the C prints it: `std/<path in std>`, the path from the
+/// project's root, or the path in the fetched package.
+module_key_display :: (fn(key : &String, requires(names_no_directory(key)), ensures(!names_no_directory(&r))) -> (r : String))(
+  cond(
+    is_std_module_key(key) => std_module_display(key),
+    key.starts_with(_ROOT_KEY_PREFIX) => key.substring(_ROOT_KEY_PREFIX.len(), key.len()),
+    true => {
+      rest := key.substring(_STORE_KEY_PREFIX.len(), key.len());
+      match(rest.find("/"), .Some(at) => rest.substring(at + usize(1), rest.len()), .None => rest)
+    }
+  )
+);
+/// The prefixes of the names, each with the directory it stands for.
+module_key_directories :: (fn(ensures(r.len() >= usize(1))) -> (r : ArrayList(Tuple(String, String))))({
+  mut(out) := ArrayList(Tuple(String, String)).new();
+  out.push((String.from(_STD_KEY_PREFIX), `${g_std_module_root.with(r => r.clone())}/`));
+  if(has_project_module_root(), {
+    out.push((String.from(_ROOT_KEY_PREFIX), `${g_project_module_root.with(r => r.clone())}/`));
+    out.push((String.from(_STORE_KEY_PREFIX), `${g_store_module_root.with(r => r.clone())}/`));
+  });
+  out
+});
+/// The directories beside the project's root, as names: what the same project
+/// elsewhere must have alike for its modules to have the same names.
+module_names_beside :: (fn(ensures(r.is_empty() || has_project_module_root())) -> (r : ArrayList(String)))(
+  g_project_module_dirs.with(xs => xs.clone()).iter().map(d => canonical_module_path(&`${d}/x`)).collect(ArrayList(String))
+);
+/// The path of the file the module `p` (any spelling) is in: `canonical_module_path`
+/// for a caller that opens the file or looks for its package. A directory
+/// that is compared with such a path goes through this too: std's own one,
+/// which lies in the Yo repository, is `root:/std` to `canonical_module_path`.
+canonical_module_file :: (fn(p : &String, ensures(!names_no_directory(&r))) -> (r : String))(module_fs_path(&canonical_module_path(p)));
+/// A std key as a position prints it: `std/<path in std>`.
+std_module_display :: (fn(key : &String, requires(is_std_module_key(key)), ensures(r.starts_with("std/"))) -> (r : String))(`std/${key.substring(_STD_KEY_PREFIX.len(), key.len())}`);
 /// The module path as an ID / DIAGNOSTIC spelling: `file://` stripped and,
 /// when the module lives under the working directory, relative to it.
 ///
@@ -1575,8 +2139,29 @@ canonical_module_path :: (fn(p : &String) -> String)({
 /// reaches the query text and through it the verification cache key. An
 /// absolute path there makes every cached verdict machine-specific.
 /// See `issues/fixed/verify-report-fn-id-carries-file-scheme-absolute-path.md`.
+///
+/// A module of std is `std/<path in std>` wherever std is installed and
+/// whatever the working directory: evaluated std holds such texts, and an image
+/// of it is made on another machine (plans/backlog/COMPILE_TIME.md §5.8).
 display_module_path :: (fn(p : &String) -> String)({
-  canon := canonical_module_path(p);
+  match(
+    g_display_module_path_memo.with({ p : &p.* }(m) => m.get(p).cloned()),
+    .Some(shown) => shown.*.clone(),
+    .None => {
+      shown := _display_module_path_of(p);
+      key := p.clone();
+      kept := Rc.new(shown.clone());
+      g_display_module_path_memo.with_mut({ key, kept }(m) => m.insert(key, kept));
+      shown
+    }
+  )
+});
+_display_module_path_of :: (fn(p : &String, ensures((shown.len() > usize(0)) || (p.len() == usize(0)))) -> (shown : String))({
+  key := canonical_module_path(p);
+  if(is_std_module_key(&key), {
+    return(std_module_display(&key));
+  });
+  canon := module_fs_path(&key);
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.new());
   if(cwd_str.len() == usize(0), {
     return(canon);
@@ -1647,6 +2232,18 @@ private_member_blocked :: (
   if(!is_private_member_name(label.clone()) || label.starts_with(String.from("___")), {
     return(false);
   });
+  _hidden_from(decl_module_opt, access_module)
+});
+/// True when a private member of a type declared in `decl_module_opt` is out
+/// of reach of code in `access_module`.
+_hidden_from :: (
+  fn(
+    decl_module_opt : &Option(String),
+    access_module : &String,
+    // With no declaring module on record nothing is hidden.
+    ensures(!r || decl_module_opt.is_some())
+  ) -> (r : bool)
+)({
   // A synthesized token has no lexical module — `synthetic_token`,
   // `placeholder_token`'s `"_"`, and the `auto-generated://` pseudo-path
   // `generate_expr_from_code` stamps on code the compiler writes for itself
@@ -1663,4 +2260,7 @@ private_member_blocked :: (
     .None => false
   )
 });
-export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked);
+export(ROWS_PER_PARSE, PARSES_PER_FILE, give_every_parse_its_rows, parses_have_rows, rows_of_next_parse, parses_left, parse_of_row, row_in_text, line_of_row, parse_mark);
+export(PRELUDE_MODULE_KEY, set_std_module_root, is_std_module_key, note_c_declaration, program_names_c, std_module_key, module_key_of_path, module_fs_path, std_module_display, canonical_module_file);
+export(set_project_module_root, has_project_module_root, project_module_root, forget_project_module_root, names_no_directory, name_entry_module, forget_entry_spelling, entry_spelling, module_shown_path, module_names_state, restore_module_names, module_key_display, module_key_directories, module_names_beside);
+export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked, module_text, site_text);

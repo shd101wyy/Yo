@@ -1,6 +1,5 @@
 pragma(Pragma.SkipWasm32Emscripten); // no network stack in WASM (TCP sockets unavailable)
 pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM (TCP sockets unavailable)
-pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 { gets, printf, EOF } :: import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
@@ -13,6 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { Error, AnyError } :: import("std/error");
 { Stream } :: import("std/async/stream");
 { timeout } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
 { Instant } :: import("std/time/instant");
@@ -593,10 +593,10 @@ test("connecting to a non-routable address does not park the event loop", {
 _lowest_free_fd :: (fn() -> i32)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
-  assert(pipe_io.pipe(fds) == i32(0), "pipe");
-  read_fd := (fds.add(usize(0))).*;
+  assert(unsafe(pipe_io.pipe(fds)) == i32(0), "pipe");
+  read_fd := unsafe((fds.add(usize(0))).*);
   close_sync(read_fd);
-  close_sync((fds.add(usize(1))).*);
+  close_sync(unsafe((fds.add(usize(1))).*));
   read_fd
 });
 /// Spawn a connect to `addr`, let it start, abort it, and give the loop a
@@ -676,4 +676,28 @@ test("a connected TcpStream write to an accepted peer that has closed is an Err 
   assert(_tcp_write_until_error(&client, io), "a write to the closed peer reported an error");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
+});
+// A pending accept no client answers, then aborted: the peer-address buffers
+// it asked the kernel to fill are released with the task (the leak verdict of
+// this file fails otherwise).
+_accepts_once :: (fn(listener : TcpListener, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener }(e : Io) => {
+    _r := e.await(listener.accept(e));
+  })
+);
+test("aborting a task whose TCP accept is pending releases it", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  server := io.spawn(_accepts_once(listener, io));
+  io.await(yield_now(io));
+  server.abort();
+  _r := server.await();
+});
+test("an incoming stream's next that times out releases its accept", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  mut(conns) := listener.incoming();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(3), i = (i + usize(1)), {
+    r := io.await(timeout(conns.next(io), Duration.from_millis(i64(5)), io));
+    assert(r.is_err(), "no client connects");
+  });
 });

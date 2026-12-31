@@ -10,7 +10,6 @@
 //!   test "test_name", { body };
 //!
 //! Returns unit (no-op, preserves original env).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -50,8 +49,14 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
+{ reject_test_body_that_runs_nothing, reject_test_body_of_type } :: import("../test-body.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
+{ with_loop_entry_values } :: import("../builtins/contracts.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
+{ unanswered_mark, drop_unanswered_since } :: import("../loans/expected.yo");
+{ no_verdict_mark, drop_no_verdict_since } :: import("../loans/rejections.yo");
+{ yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
+{ raise_pass_errors } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // _trial_eval_test_body
@@ -101,11 +106,16 @@ _trial_eval_test_body :: (
     g_strict_test_bodies => try(evaluate_expression_raw(body, env, ctx)),
     true => {
       mut(out) := ArrayList(AstExpr).new();
+      waits_mark := unanswered_mark();
+      faults_mark := no_verdict_mark();
       _trial_err := evaluate_expression_guarded(body, env, ctx, &mut out);
       match(
         out.get(usize(0)).cloned(),
         .Some(ev) => ev,
         .None => {
+          // The test's own compile judges what its body expects.
+          drop_unanswered_since(waits_mark);
+          drop_no_verdict_since(faults_mark);
           return(.Ok(()));
         }
       )
@@ -115,6 +125,7 @@ _trial_eval_test_body :: (
   match(
     body_info_opt,
     .Some(body_info) => {
+      try(reject_test_body_of_type(original_body, &body_info.ty()));
       if(is_unit_type(&body_info.ty()), {
         expr_info_set_original_expr(&body_info, Option(AstExpr).Some(Rc.clone(original_body.*)));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&evaluated), &body_info);
@@ -122,6 +133,13 @@ _trial_eval_test_body :: (
     },
     .None => ()
   );
+  // The YIR builder's hook (plans/backlog/LOAN_FACTS_PASS.md §2). The body is
+  // evaluated as a block of its own, not as a function's, so
+  // `evaluate_begin_expression` does not call it.
+  if(yir_on(), {
+    yir_body_evaluated(&evaluated, ctx);
+    try(raise_pass_errors(ctx));
+  });
   .Ok(())
 });
 // ---------------------------------------------------------------------------
@@ -160,7 +178,7 @@ evaluate_test :: (
   (arg_count : usize) = match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.len(),
-    Rc(.Atom(_, _)) => usize(0)
+    Rc(.Atom(..)) => usize(0)
   );
   if(arg_count != usize(2), {
     return(
@@ -179,13 +197,14 @@ evaluate_test :: (
   test_name_expr := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   test_body_expr := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
+  try(reject_test_body_that_runs_nothing(&test_body_expr));
   // Evaluate test name to ensure it's a comptime_str.
   evaluated_test_name_expr := try(evaluate_expression_raw(&test_name_expr, &env, ctx));
   name_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_test_name_expr));
@@ -320,7 +339,8 @@ evaluate_test :: (
   // Trial-evaluate the body (best effort; errors are swallowed — see the
   // helper). This surfaces obvious mistakes early; the authoritative check
   // is the test runner's compile step.
-  try(_trial_eval_test_body(&test_body_expr, &original_test_body_expr, &env, ctx));
+  // Its loops' invariants read `old(...)` as those of the `main` it becomes do.
+  try(_trial_eval_test_body(&with_loop_entry_values(&test_body_expr, &env, ctx, false), &original_test_body_expr, &env, ctx));
   // Restore context.
   ctx.is_executing = old_is_executing;
   ctx.is_validating_function_definition = old_is_validating;

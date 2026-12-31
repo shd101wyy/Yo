@@ -1,0 +1,304 @@
+//! An owning local that the program does not name lives and drops as a named
+//! one does, in a task that suspends too: what `_ := v` binds, and the handle
+//! that keeps the cell of `r := &rc.*.f` alive.
+//! issues/fixed/2026-12-24-a-discarded-owned-value-in-a-suspending-task-is-never-dropped.md
+pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+
+(mut(g_drops) : i32) = i32(0);
+(mut(g_empty) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+      if(self.n == i32(0), {
+        g_empty = (g_empty + i32(1));
+      });
+    })
+  )
+);
+_make :: (fn(n : i32, io : Io) -> Impl(Future(D)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    D(n : n)
+  })
+);
+_fallible :: (fn(fail : bool) -> Result(D, i32))(if(fail, .Err(i32(1)), .Ok(D(n : i32(100)))));
+/// `expected` values were dropped since the last call, and no empty one.
+_expect :: (fn(expected : i32) -> unit)({
+  got := g_drops;
+  empty := g_empty;
+  g_drops = i32(0);
+  g_empty = i32(0);
+  assert(got == expected, "each value is dropped once");
+  assert(empty == i32(0), "no empty value is dropped");
+});
+
+_discard_in_a_loop :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = i32(1);
+    (mut(seen) : i32) = i32(0);
+    while(i <= i32(3), i = (i + i32(1)), {
+      // The value of the round before is gone.
+      seen = ((seen * i32(10)) + g_drops);
+      _ := e.await(_make(i, e));
+      e.await(yield_now(e));
+    });
+    seen
+  })
+);
+_discard_in_a_block :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    if(k > i32(0), {
+      _ := D(n : i32(1));
+      _ := e.await(_make(i32(10), e));
+      e.await(yield_now(e));
+      assert(g_drops == i32(0), "alive to the end of the block");
+    });
+    assert(g_drops == i32(11), "dropped at the end of the block");
+    match(
+      k,
+      1 => {
+        _ := D(n : i32(100));
+        e.await(yield_now(e));
+      },
+      _ => ()
+    );
+  })
+);
+_discard_before_an_exit :: (fn(k : i32, io : Io) -> Impl(Future(Result(unit, i32))))(
+  io.async((e : Io) => {
+    _ := e.await(_make(i32(1), e));
+    if(k == i32(1), return(.Ok(())));
+    _ := D(n : i32(10));
+    e.await(yield_now(e));
+    _ := try(_fallible(k == i32(2)));
+    e.await(yield_now(e));
+    .Ok(())
+  })
+);
+_discard_with_exits :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < i32(5), i = (i + i32(1)), {
+      _ := D(n : i32(1));
+      e.await(yield_now(e));
+      _ := match(i, 1 => continue, 3 => break, _ => D(n : i32(10)));
+      e.await(yield_now(e));
+    });
+  })
+);
+test("a discarded value in a loop is dropped at the end of each round", {
+  assert(io.await(_discard_in_a_loop(io)) == i32(13), "0, then 1, then 1 + 2");
+  _expect(i32(6));
+});
+test("a discarded value in a block is dropped at the end of the block", {
+  io.await(_discard_in_a_block(i32(1), io));
+  _expect(i32(111));
+  g_drops = i32(11);
+  io.await(_discard_in_a_block(i32(0), io));
+  _expect(i32(11));
+});
+test("a discarded value is dropped at every exit after it", {
+  assert(io.await(_discard_before_an_exit(i32(0), io)).is_ok(), "the end");
+  _expect(i32(111));
+  assert(io.await(_discard_before_an_exit(i32(1), io)).is_ok(), "return");
+  _expect(i32(1));
+  assert(io.await(_discard_before_an_exit(i32(2), io)).is_err(), "try");
+  _expect(i32(11));
+});
+test("an exit inside the initializer of a discard drops nothing of it", {
+  io.await(_discard_with_exits(io));
+  _expect(i32(24));
+});
+
+_aborted :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    e.await(yield_now(e));
+    _ := D(n : i32(1));
+    e.await(yield_now(e));
+    e.await(yield_now(e));
+    e.await(yield_now(e));
+  })
+);
+_abort_after :: (fn(rounds : i32, io : Io) -> unit)({
+  h := io.spawn(_aborted(io));
+  (mut(i) : i32) = i32(0);
+  while(i < rounds, i = (i + i32(1)), io.await(yield_now(io)));
+  h.abort();
+  io.await(yield_now(io));
+});
+test("a task aborted before a discard drops no empty value, after it drops the value", {
+  _abort_after(i32(1), io);
+  _expect(i32(0));
+  _abort_after(i32(4), io);
+  _expect(i32(1));
+});
+
+_pin_in_a_loop :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(i) : i32) = i32(1);
+    (mut(sum) : i32) = i32(0);
+    while(i <= i32(3), i = (i + i32(1)), {
+      cell := Rc.new(D(n : i));
+      n := &cell.*.n;
+      sum = (sum + n.*);
+      e.await(yield_now(e));
+    });
+    sum
+  })
+);
+_pin_before_an_exit :: (fn(k : bool, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    cell := Rc.new(D(n : i32(1)));
+    n := &cell.*.n;
+    got := n.*;
+    e.await(yield_now(e));
+    if(k, return(got));
+    e.await(yield_now(e));
+    got + i32(1)
+  })
+);
+test("the cell behind a borrow is released with the borrow's scope", {
+  assert(io.await(_pin_in_a_loop(io)) == i32(6), "the sum");
+  _expect(i32(6));
+  assert(io.await(_pin_before_an_exit(true, io)) == i32(1), "return");
+  _expect(i32(1));
+  assert(io.await(_pin_before_an_exit(false, io)) == i32(2), "the end");
+  _expect(i32(1));
+});
+
+Node :: struct(d : D, next : Option(Rc(Self)));
+/// A borrow that is re-pointed holds the one cell it stands in.
+_step_pin :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (mut(round) : i32) = i32(0);
+    (mut(sum) : i32) = i32(0);
+    while(round < i32(2), round = (round + i32(1)), {
+      list := Option(Rc(Node)).Some(Rc.new(Node(d : D(n : i32(1)), next : .Some(Rc.new(Node(d : D(n : i32(10)), next : .None))))));
+      mut(cur) := &list;
+      (mut(on) : bool) = true;
+      while(on, {
+        match(
+          cur,
+          .Some(n) => {
+            sum = (sum + n.*.*.d.n);
+            cur = &n.*.*.next;
+          },
+          .None => {
+            on = false;
+          }
+        );
+      });
+      e.await(yield_now(e));
+    });
+    sum
+  })
+);
+test("the cells a re-pointed borrow stepped through are released", {
+  assert(io.await(_step_pin(io)) == i32(22), "the sum of both rounds");
+  _expect(i32(22));
+});
+
+/// The same shapes outside a task.
+_plain :: (fn(k : i32) -> Result(unit, i32))({
+  _ := D(n : i32(1));
+  (mut(i) : i32) = i32(0);
+  while(i < i32(2), i = (i + i32(1)), {
+    _ := D(n : i32(10));
+    cell := Rc.new(D(n : i32(100)));
+    n := &cell.*.n;
+    if((k == i32(1)) && (n.* == i32(100)), return(.Err(i32(0))));
+  });
+  _ := try(_fallible(k == i32(2)));
+  .Ok(())
+});
+test("the same values in a function", {
+  assert(_plain(i32(0)).is_ok(), "the end");
+  _expect(i32(321));
+  assert(_plain(i32(1)).is_err(), "return");
+  _expect(i32(111));
+  assert(_plain(i32(2)).is_err(), "try");
+  _expect(i32(221));
+});
+
+/// A discard that is an arm by itself, in one arm and in both, and a borrow in
+/// the block of an arm: the arms name their hidden locals differently.
+_in_arms :: (fn(k : bool, o : Option(i32)) -> unit)({
+  a := Rc.new(D(n : i32(1000)));
+  b := Rc.new(D(n : i32(2000)));
+  cond(k => (_ := D(n : i32(1))), true => (_ := D(n : i32(2))));
+  if(k, _ := D(n : i32(10)));
+  match(o, .Some(n) => (_ := D(n : n)), .None => (_ := D(n : i32(200))));
+  cond(
+    k => {
+      p := &a.*.n;
+    },
+    true => {
+      q := &b.*.n;
+    }
+  );
+  got := cond(
+    k => {
+      _ := D(n : i32(10000));
+      r := &a.*.n;
+      r.*
+    },
+    true => {
+      s := &b.*.n;
+      _ := D(n : i32(20000));
+      s.*
+    }
+  );
+  assert(got == if(k, i32(1000), i32(2000)), "the value of the arm");
+});
+_in_arms_of_a_task :: (fn(k : bool, o : Option(i32), io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    a := Rc.new(D(n : i32(1000)));
+    b := Rc.new(D(n : i32(2000)));
+    e.await(yield_now(e));
+    cond(k => (_ := D(n : i32(1))), true => (_ := e.await(_make(i32(2), e))));
+    if(k, _ := e.await(_make(i32(10), e)));
+    match(o, .Some(n) => (_ := e.await(_make(n, e))), .None => (_ := D(n : i32(200))));
+    cond(
+      k => {
+        p := &a.*.n;
+      },
+      true => {
+        q := &b.*.n;
+      }
+    );
+    e.await(yield_now(e));
+    got := cond(
+      k => {
+        _ := D(n : i32(10000));
+        e.await(yield_now(e));
+        r := &a.*.n;
+        r.*
+      },
+      true => {
+        s := &b.*.n;
+        v := s.*;
+        _ := D(n : i32(20000));
+        e.await(yield_now(e));
+        v
+      }
+    );
+    assert(got == if(k, i32(1000), i32(2000)), "the value of the arm");
+  })
+);
+test("a hidden local of one arm, or of each arm, is dropped where that arm ran", {
+  _in_arms(true, .Some(i32(100)));
+  _expect(i32(13111));
+  _in_arms(false, .None);
+  _expect(i32(23202));
+  io.await(_in_arms_of_a_task(true, .Some(i32(100)), io));
+  _expect(i32(13111));
+  io.await(_in_arms_of_a_task(false, .None, io));
+  _expect(i32(23202));
+});

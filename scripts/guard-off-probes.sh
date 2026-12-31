@@ -10,7 +10,7 @@
 #       the verdict (`accept`, `panic` and `E0xxx` are the `expect` header
 #       test 7 and G-B read). A recorded <VERDICT> (`DIRTY
 #       heap-use-after-free`) is either a known open hole, and the program
-#       then carries an `// issue:` line naming its open doc, or unsafe-capable
+#       then carries an `// issue:` line naming its open doc, or unsafe
 #       code (outside claim (S)) whose aliasing nothing in the compiler guards.
 #   // issue: issues/<doc>.md   (optional) the open bug a recorded verdict
 #       stands for; fixing it changes the verdict, and the fix re-records it.

@@ -7,7 +7,8 @@ compile-time context, "should we also make comptime in Yo purely functional with
 answers the first half ([`RATTLE_ADOPTION_CANDIDATES.md`](../../plans/backlog/RATTLE_ADOPTION_CANDIDATES.md) §13)
 finds that no prover belongs in compile-time evaluation, so purity is not owed to one. The question stands on its
 own ground, and one bug already rests on it:
-`issues/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md`.
+`issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md`,
+fixed on its own (option 3 below); the write case and the memo are what stays open.
 
 ## What depends on it
 
@@ -35,7 +36,7 @@ Parallel and incremental compilation would assume the same.
 | Read a file | `comptime_read_file` only, inside the package root, recorded as a build input |
 | Print | `comptime_print` |
 | Clock, random numbers, `extern` calls, `async`, an `Io` value | not available |
-| Recurse without bound | allowed, and hangs (`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`) |
+| Recurse without bound | allowed, and hangs (`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`) |
 
 The manual lists "The function accesses mutable global state" among what CTFE cannot do
 (`docs/en-US/CTFE.md:296`). The evaluator does not enforce it. A module-level `mut(x) ::` occurs nowhere in `std/`
@@ -57,8 +58,8 @@ the feature.
 
 ## Recommendation
 
-Option 2, as two rules, before the freeze at v0.2.94 (it narrows what is accepted, so it cannot land between the
-freeze and 1.0).
+Option 2, as two rules, in any release: it narrows what is accepted, so it lands as a breaking change
+(`AGENTS.never-freeze`).
 
 1. **A function evaluated at compile time assigns only what its own body declares, and reads a module-level
    binding only if it is immutable.** A violation is a compile error at the read or the write, under a new

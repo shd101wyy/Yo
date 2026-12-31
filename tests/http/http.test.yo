@@ -7,7 +7,7 @@ pragma(Pragma.SkipWasm32Wasi); // https needs a network stack + TLS
 // root cause, fixed with an overlapped AcceptEx). Every test in this file
 // runs on Windows again.
 { assert, panic } :: import("std/assert");
-{ HttpMethod, HttpRequest, HttpResponse, parse_response } :: import("std/http/http");
+{ HttpError, HttpMethod, HttpRequest, HttpResponse, parse_response } :: import("std/http/http");
 { HttpHeader, HeaderMap, StatusCode } :: import("std/http/http");
 { fetch, fetch_with, FetchOptions, HttpClient } :: import("std/http/client");
 _wire :: import("std/http/wire.yo");
@@ -43,7 +43,6 @@ _is_dns_failure :: (fn(err : &AnyError) -> bool)(
     .None => false
   )
 );
-pragma(Pragma.AllowUnsafe);
 test("HttpRequest build GET request", {
   mut(req) := HttpRequest.new(HttpMethod.GET, "/index.html");
   req.set_host("example.com");
@@ -278,6 +277,26 @@ _redirect_to :: (fn(location : &String) -> String)(
 _ok_body :: (fn(body : &String) -> String)(
   `HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`
 );
+// The request's `Host` is the URL's authority (RFC 9110 §7.2): the port when
+// the URL writes one, and the caller's own `Host` in place of it, never both.
+test("fetch sends the URL's port in Host, and one Host", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
+  mut(responses) := ArrayList(String).new();
+  responses.push(_ok_body(`a`));
+  responses.push(_ok_body(`b`));
+  seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
+  _first := io.await(fetch_with(`http://user@127.0.0.1:${port}/x`.as_str(), FetchOptions.new(), io)).expect("the first fetch");
+  opts := FetchOptions.new().with_header("host", "example.test");
+  _second := io.await(fetch_with(`http://127.0.0.1:${port}/y`.as_str(), &opts, io)).expect("the second fetch");
+  first := seen.*.with(xs => (xs(usize(0))).clone());
+  assert(first.contains(`Host: 127.0.0.1:${port}\r\n`), `Host must carry the port: ${first}`);
+  second := seen.*.with(xs => (xs(usize(1))).clone());
+  assert(second.contains(`host: example.test\r\n`) || second.contains(`Host: example.test\r\n`), `the caller's Host: ${second}`);
+  assert(!second.contains(`127.0.0.1:${port}\r\n`), `no second Host line: ${second}`);
+  server.await();
+});
 test("fetch follows redirects, resolving relative and absolute-path Locations", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   port := listener.local_addr().port;
@@ -1459,4 +1478,41 @@ test("writing through the entries() borrow is a compile-time error (D26)", {
     e := h.entries();
     e.push(HttpHeader.new("B", "2"))
   }, "a `&` borrow, which is read-only");
+});
+_is_incomplete_body :: (fn(r : Result(HttpResponse, AnyError), received : usize, announced : usize) -> bool)(
+  match(
+    r,
+    .Ok(_) => false,
+    .Err(e) => match(
+      downcast(&e.*, HttpError),
+      .Some(why) => match(why, .IncompleteBody(got, all) => ((got.* == received) && (all.* == announced)), _ => false),
+      .None => false
+    )
+  )
+);
+// issues/fixed/2026-12-28-an-http-body-shorter-than-its-content-length-is-a-success.md
+test("fetch of a body that the server's close cuts short is an IncompleteBody Err", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
+  mut(responses) := ArrayList(String).new();
+  responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789`);
+  responses.push(`HTTP/1.1 200 OK\r\nContent-Le`);
+  responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n`);
+  responses.push(`HTTP/1.1 304 Not Modified\r\nContent-Length: 100\r\n\r\n`);
+  responses.push(`HTTP/1.0 200 OK\r\n\r\nup to the close`);
+  seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  server := io.spawn(_serve_scripted(listener, responses, seen, io));
+  url := `http://127.0.0.1:${port}/`;
+  short := io.await(fetch(url.as_str(), io));
+  assert(_is_incomplete_body(short, usize(10), usize(100)), "10 of 100 bytes");
+  headers := io.await(fetch(url.as_str(), io));
+  assert(headers.is_err(), "a header section that did not end");
+  opts := FetchOptions.new().with_method(HttpMethod.HEAD);
+  head := io.await(fetch_with(url.as_str(), &opts, io)).expect("the answer to a HEAD");
+  assert(head.get_header("Content-Length") == .Some(`100`), "a HEAD tells the length of the body it leaves out");
+  not_modified := io.await(fetch(url.as_str(), io)).expect("a 304");
+  assert(not_modified.body.is_empty(), "a 304 has no body");
+  http10 := io.await(fetch(url.as_str(), io)).expect("a body that ends with the connection");
+  assert(http10.body == `up to the close`, `all of it: ${http10.body}`);
+  server.await();
 });

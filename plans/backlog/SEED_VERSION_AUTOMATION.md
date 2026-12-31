@@ -95,96 +95,46 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
-## Seed-gated follow-up (2026-12-21): `src/` and `std/` may spell a `comptime_int` wider than 64 bits (VERDICTS-126)
+## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
 
-**Generation A (branch `v0292/comptime-int`):** a `comptime_int` is exact at any size on
-`BigNat`, so a literal above `u64.MAX` and a fold outside -9223372036854775808..=18446744073709551615 are values.
-Stage 1 is built by the seed, which refuses both with E0952, so `src/` and `std/` spell no literal above
-`u64.MAX` and rely on no fold outside that window. The seed's `check ./src` and `check ./std` (Tier 1) catch a
-slip. The prelude's `<<`, `>>`, `&`, `|`, `^` and `~` on untyped constants (branch `v0292/comptime-bitwise`) go
-through the seed's own fold in a stage-1 build: v0.2.91's is exact inside that window and refuses a result outside
-it (E0952) and a shift count of 64 or more (E1102), so the same rule covers them. Until then a docs-only PR that edits `docs/*/SYNTAX.md`'s 25-digit
-example after a stage-1 cache eviction checks it with the seed and fails (`.github/workflows/test.yml`'s docs job);
-rerun once develop's stage 1 is cached.
+**Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
+backend. A build file that needs it calls the builtin directly (the cli case `backend-of-a-build-step`).
 
-**Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
-and folds. Nothing to rewrite; delete this entry.
+**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo` gets `Backend :: enum(Default, C, Llvm)`,
+and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
+functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
 
-## Seed-gated follow-up (2026-12-23): `build.TestSuite` gets a `timeout` field (SK10)
+## Follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked, waits for a repair)
 
-**Generation A (v0.2.93):** `__yo_build_test` reads an optional eighth argument, the suite's limit in seconds, and
-`yo build` passes it to the suite's run as `yo test --timeout` (`0` = no limit; absent leaves the default of 60). A
-build file that needs it calls the builtin directly (the cli case `build-test-suite-timeout`).
+`Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock` `_value_ptr` and async `Mutex._value_ptr` can spell
+`self._slot.get()` / `self._state.*._value.get()` / `self._value.*.get()` instead of
+`UnsafeCell(T).raw_get(addr_of(...))`, so a cell access evaluates no `UnsafeCell(` comptime call, and each `ensures` is
+`r == self._slot.get()`. The seed takes it since v0.2.92, and `check ./std` passes.
 
-**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo`'s `TestSuite` gets
-`(timeout : usize) ?= usize(60)`, `test` passes `config.timeout` as the eighth argument, and
-`docs/{en-US,zh-CN}/TESTING.md` and `BUILD_SYSTEM.md` name the field.
+**Tried and reverted on 2026-12-31** (batch 2 of v0.2.98): `tests/sync/refcell.test.yo` then gives C that names a type
+nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
+with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
+accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
 
-## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
+## Seed-gated follow-up (2026-12-30): `proved_checks` in the configs of `std/build.yo` (PROOF_KERNEL KE)
 
-**Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The
-seed evaluates the tree's `std/build.yo`, and its `__yo_build_executable` still takes eight arguments and its
-`__yo_build_static_library`/`__yo_build_shared_library` five, the last being `proved_checks`. So `std/build.yo`
-passes the literal `"keep"` there, and the tree's builtins accept that position absent or `"keep"` and reject any
-other value (`_build_check_kept_position`, `src/evaluator/builtins/build.yo`). A build that runs the seed still
-fetches Z3 on a build with no solver, so the workflows' seed-run `yo build` steps keep `--offline`, and their comments
-say why.
+**Generation A (v0.2.98):** the artifact builtins take a last argument `"keep"` or `"erase"`
+(`_build_erases_proved_checks`, `src/evaluator/builtins/build.yo`), and `std/build.yo` passes none. A build file that
+wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-checks`).
 
-**Once `SEED_VERSION` carries K0 (v0.2.92 or later):** `std/build.yo` passes seven and four arguments, the builtins
-take exactly that many, `_build_check_kept_position` is deleted, and the seed-run steps' `--offline` comments drop
-the Z3 reason.
+**Generation B (parked, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in `std/build.yo` get
+`(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
+`FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
+(the repository's own) has to wait for `SEED_VERSION`.
 
-## Seed-gated follow-up (2026-12-22): `_clause_calls_in` states what it counts at a match
+## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
-**Generation A (branch `v0292/k0`):** `_clause_calls_in` (`src/verifier/driver.yo`) keeps one `ensures`. Its second
-clause, `!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`, is left out, because the v0.2.91
-seed refuses it twice over: it resolves a clause's imported names in the caller's scope, and it binds a
-`&(str, static)` parameter with its own origin
-(`issues/fixed/2026-12-22-a-static-str-parameter-is-bound-with-its-own-origin-in-the-proving-pass.md`).
+The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
+`[T]` have three since a range of them is a view, so eleven reads in `src/` bind `x := xs.index(i)` first. The
+compiler in the tree picks the method by the argument, and user code needs no binding.
 
-**Once `SEED_VERSION` carries `v0292/clause-scope` (v0.2.92 or later):** write the clause back.
-
-## Seed-gated follow-up (2026-12-22): contract clauses in `src/` name imported constants
-
-**Generation A (branch `v0292/clause-scope`):** a contract clause is evaluated in the scope that declares it
-(issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
-The compiler's own source is checked and built by the seed. With Z3 in the solver cache, the v0.2.91 seed evaluates
-a callee's clause in the caller's scope: with `BK_CONTINUE` in `expr_contains_own_continue`'s `ensures`
-(`src/expr-traversal.yo`), both `yo check ./src` (21 files) and `yo build` stop with E0601 (`Expected: "str"`,
-`Given: "unit"`).
-The clause spells `"continue"` instead.
-
-**Once `SEED_VERSION` carries the fix (v0.2.92 or later):** name `BK_CONTINUE` there and drop the comment that cites
-this section.
-
-## Seed-gated follow-up (2026-12-19): `to_owned` on `[T]` and the `slice`/`slice_copy*` deletion (STD_RUST_ALIGNMENT §3.5)
-
-The v0291/slices branch landed the parts of §3.5 the v0.2.90 seed loads: `[T]`'s borrowing `Chunks(T, p)` /
-`Windows(T, p)` iterators, `ArrayList.extend_from_slice(&[T])` (for `extend_cloned(&ArrayList)`), and `[T]`'s
-`Index(Range(usize))` / `Index(RangeInclusive(usize))` views (`&s(a .. b)`, `str`'s clamping policy).
-`to_owned` on `[T]` — the `xs(a .. b).to_owned()` shape the `slice` / `slice_copy*` deletion waits for — is
-parked: the seed def-time-evaluates a `[T]`-receiver method body (it is judged concrete — the bug
-`6b5b36f5ec` fixes), and every way its body can obtain an `ArrayList(T)` fails there
-(`ArrayList(T).new()` is E0610 "No method new on ArrayList(T : (Clone))", a deferred helper fn is E0610 at its
-own definition, direct record construction is E0405 — the fields are private). Probes: the branch's
-`tmp/sl-town.yo` / `tmp/sl-own.yo`.
-
-**Once `SEED_VERSION` is v0.2.91 or later (a seed carrying `6b5b36f5ec`):** add `[T]`'s `to_owned ->
-ArrayList(T)` (`where(T <: Clone)`, built by cloning through the view), delete `ArrayList`'s `slice`,
-`slice_copy`, `slice_copy_inclusive` and `Array`'s `slice_copy`, `slice_copy_inclusive`, retire
-`_try_rewrite_range_index_to_slice_copy` (`src/evaluator/calls/function.yo`) so `xs(a .. b)` becomes the `[T]`
-range view, and update the "Range operations COPY" bullet of `docs/en-US/DATA_TYPES.md` (and its zh-CN twin).
-
-## Seed-gated follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked)
-
-**Generation A (parked, done in `v0291/cells-u0`):** `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock`
-`_value_ptr` and async `Mutex._value_ptr` spell `self._slot.*.get()` / `self._state.*._value.get()` /
-`self._value.*.get()` instead of `UnsafeCell(T).raw_get(addr_of(...))`, so a cell access evaluates no
-`UnsafeCell(` comptime call. It passes old-stage1 `check ./std` 207/207 and the 13 cell/sync/async test files.
-The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879` (seed `check ./std` 198/207).
-
-**Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
-`r == self._slot.*.get()`; `raw_get` stays in the prelude.
+**Once `SEED_VERSION` is v0.2.93 or later:** write them as `match(&xs(i).f, …)` where that reads better. New code in
+`src/` and `std/` needs the binding until then.
 
 ## Seed-gated follow-up (2026-11-06): the `with` fillers go back to closure literals
 
@@ -206,3 +156,51 @@ because the builtin requires ten arguments (`__yo_build_doc expects 10 arguments
 **Generation A (not built):** the builtin accepts nine arguments beside ten. **Generation B (once `SEED_VERSION`
 carries it):** `std/build.yo` drops the literal and the builtin takes exactly nine. Failure mode if early: LOUD
 (`build.doc` reports too few arguments while the seed evaluates the build file).
+
+## Seed-gated follow-up (2026-12-25): one clause for each condition in `src/` and `std/` (v0.2.95)
+
+Since #2739 a `requires`, `where` or `duck` states one thing and is repeated for the next (E0957). The v0.2.93 seed
+refuses a second `requires` or `ensures` in one signature, so until `SEED_VERSION` is v0.2.94 or later, code that the
+seed compiles (`src/`, `std/`, `build.yo`) writes several conditions as `requires(a && b)`, and may list them in one
+`ensures(a, b)`. `yo fix --one-clause` writes the repeated form: do not run it on those trees before then.
+
+**Generation B, once the seed is v0.2.94:** run `yo fix --one-clause` over `src/` and `std/`, split the joined
+`requires(a && b)` by hand where the two conditions are separate facts (each failed check then names its own), and
+end the lists still accepted in `ensures`, `invariant` and the `where` of a trait and a derive.
+
+## Seed-gated follow-up (2026-12-29): a static binary's image of std (v0.2.98)
+
+`yo __std-image` needs two tables that codegen writes into the compiler: its module variables and the padding of their
+types (`g_module_variable_table`, `g_module_padding_table`). CI's musl leg (`build-linux-musl-static` in `test.yml`)
+tests a compiler that the seed emitted, so until `SEED_VERSION` emits both, the step "Assert the static binary writes an
+image of std and uses it" prints a notice and passes. The release itself is not gated on it: `release.yml` ships a
+bundle without an image and says so in the job's summary and in the smoke tests.
+
+**Once `SEED_VERSION` is v0.2.98 or later** the step fails when no image is written or used, without an edit. Then
+delete its `an older one built it` branch, so that a compiler that loses a table fails too. Failure mode if forgotten:
+SILENT (a notice in a green job).
+
+## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
+
+`src/evaluator/exprs/pattern-compile.yo` compiles a structural pattern at a unique `Box(T)` position against `T`.
+`Box(p)` spells that (decision 31), and every seed since it carries the spelling. **The gate is open**: sweep
+`src/`, `std/` and `tests/` to `Box(p)`, then reject the implicit form (a breaking change).
+
+## Open follow-up (2026-12-31): `src/` is exempt from the rule for `mut` below module level
+
+`is_global_mut_rule_exempt` (`src/evaluator/memory-safety.yo`, decision 47 step 2) still leaves the trees that the
+seed builds out. **The gate is open** (since the v0.2.72 seed): mark every written binding of `src/` `mut` and delete
+the exemption.
+
+## Open follow-up (2026-12-31): `black_box` takes scalars only
+
+Both faults that kept `std/testing/bench`'s `black_box` from passing an aggregate by address are fixed
+(issues/fixed/address-of-a-parameter-in-a-generic-fn-emits-a-placeholder.md,
+issues/fixed/rc-value-copied-address-taken-and-returned-is-double-dropped.md). **The gate is open**: widening it is a
+change of its own, with its sanitizer tests.
+
+## Open follow-up (2026-12-31): `sm_lowering_restore_scope` copies the logs back
+
+`src/codegen/functions/context.yo` clones the three logs out of the consumed `Option(SmLoweringScope)`, written when a
+binding of it was a borrow under the seed. Move them once the file is next edited, unless the deletion of the tree
+emitter takes it first.

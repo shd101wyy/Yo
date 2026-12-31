@@ -1,0 +1,27 @@
+// expect: accept
+// Each element of a list of `&mut` is reborrowed in the loop body, twice.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(r) := ArrayList(&mut ArrayList(i32)).new();
+  r.push(&mut xs);
+  for(&mut r, e => {
+    grow(&mut e.*.*);
+    grow(&mut e.*.*);
+  });
+  println(xs.len());
+});
+export(main);

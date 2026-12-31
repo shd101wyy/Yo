@@ -1,0 +1,30 @@
+// expect: E0911
+// A reference read out through an element a closure stores outlives what it refers to.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+main :: (fn() -> unit)({
+  x := String.from("x, long enough to be on the heap");
+  mut(out) := x.as_str();
+  {
+    y := String.from("y, long enough to be on the heap");
+    mut(k) := ArrayList(&str).new();
+    k.push(y.as_str());
+    mut(o) := Option(&str).None;
+    {
+      (mut(g) : Impl(FnMut() -> unit)) = ({ &mut o, &k }() => {
+        o.* = .Some(k.*(usize(0)));
+      });
+      g();
+    };
+    match(
+      o,
+      .Some(r) => {
+        out = r;
+      },
+      .None => ()
+    );
+  };
+  println(out);
+});
+export(main);

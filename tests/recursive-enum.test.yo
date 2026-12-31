@@ -1,4 +1,3 @@
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -14,33 +13,35 @@ MyExpr :: enum(
 derive(MyExpr, Clone);
 eval :: (fn(e : *MyExpr) -> i32)({
   return(
-    match(
-      &e.*,
-      .Lit(v) => v.*,
-      .Add(l, r) => {
-        lv := recur(addr_of(l.*.*));
-        rv := recur(addr_of(r.*.*));
-        lv + rv
-      },
-      .Mul(l, r) => {
-        lv := recur(addr_of(l.*.*));
-        rv := recur(addr_of(r.*.*));
-        lv * rv
-      },
-      .List(items) => {
-        mut(sum) := i32(0);
-        mut(i) := usize(0);
-        while(i < items.len(), i = (i + usize(1)), {
-          match(
-            items.get(i).cloned(),
-            .Some(it) => {
-              sum = (sum + recur(addr_of(it)));
-            },
-            .None => ()
-          );
-        });
-        sum
-      }
+    unsafe(
+      match(
+        &e.*,
+        .Lit(v) => v.*,
+        .Add(l, r) => {
+          lv := recur(addr_of(l.*.*));
+          rv := recur(addr_of(r.*.*));
+          lv + rv
+        },
+        .Mul(l, r) => {
+          lv := recur(addr_of(l.*.*));
+          rv := recur(addr_of(r.*.*));
+          lv * rv
+        },
+        .List(items) => {
+          mut(sum) := i32(0);
+          mut(i) := usize(0);
+          while(i < items.len(), i = (i + usize(1)), {
+            match(
+              items.get(i).cloned(),
+              .Some(it) => {
+                sum = (sum + recur(addr_of(it)));
+              },
+              .None => ()
+            );
+          });
+          sum
+        }
+      )
     )
   );
 });
@@ -49,7 +50,7 @@ test("Recursive enum: construct + match Rc(Self) leaves", {
     Rc.new(MyExpr.Lit(i32(2))),
     Rc.new(MyExpr.Lit(i32(3)))
   );
-  v := eval(addr_of(e));
+  v := unsafe(eval(addr_of(e)));
   assert(v == i32(5), "2 + 3 == 5");
 });
 test("Recursive enum: ArrayList(Self) variant", {
@@ -58,7 +59,7 @@ test("Recursive enum: ArrayList(Self) variant", {
   items.push(MyExpr.Lit(i32(20)));
   items.push(MyExpr.Add(Rc.new(MyExpr.Lit(i32(3))), Rc.new(MyExpr.Lit(i32(4)))));
   e := MyExpr.List(items);
-  v := eval(addr_of(e));
+  v := unsafe(eval(addr_of(e)));
   assert(v == i32(37), "10 + 20 + 7 == 37");
 });
 test("Recursive enum: nested Rc(Self) tree", {
@@ -67,7 +68,7 @@ test("Recursive enum: nested Rc(Self) tree", {
     Rc.new(MyExpr.Add(Rc.new(MyExpr.Lit(i32(1))), Rc.new(MyExpr.Lit(i32(2))))),
     Rc.new(MyExpr.Add(Rc.new(MyExpr.Lit(i32(3))), Rc.new(MyExpr.Lit(i32(4)))))
   );
-  v := eval(addr_of(tree));
+  v := unsafe(eval(addr_of(tree)));
   assert(v == i32(21), "(1+2)*(3+4) == 21");
 });
 build_spine :: (fn(n : i32) -> MyExpr)({
@@ -80,7 +81,7 @@ build_spine :: (fn(n : i32) -> MyExpr)({
 });
 test("Recursive enum: deeply nested drop terminates", {
   spine := build_spine(i32(50));
-  v := eval(addr_of(spine));
+  v := unsafe(eval(addr_of(spine)));
   assert(v == i32(51), "spine of 50 Adds + 1 Lit sums to 51");
 });
 // === derive(Clone) on a recursive type ===
@@ -115,7 +116,7 @@ _holder_weight :: (fn(h : Holder, stop : bool) -> i32)({
   if(stop, {
     return(i32(1));
   });
-  match(h, .HPair(_, _) => i32(2), .HNest(_) => i32(3), _ => i32(4))
+  match(h, .HPair(..) => i32(2), .HNest(_) => i32(3), _ => i32(4))
 });
 _holder_sum_ids :: (fn(hs : &ArrayList(Holder)) -> i32)({
   (mut(total) : i32) = i32(0);
@@ -316,7 +317,9 @@ test("Substituted recursive instance: the struct twin and an origin-parameter ho
   assert(k.v77_has_next(), "the struct has a next");
   x := i32(5);
   e := _V77Ref(x).End(r : &x);
-  h := _V77Ref(x).More(next : &e);
+  // `next` borrows `e` itself, whose payload points to `x`: the one origin of
+  // `h` names both (tests/origins/facts/review/recursive-link-outside-its-origin.yo).
+  h := _V77Ref((x, e)).More(next : &e);
   assert(h.v77_is_more(), "a More");
 });
 // Two named recursive structs with the same fields are two types. Each one's
@@ -371,8 +374,45 @@ test("recursive origin-parameterized struct: reading the link type-checks", {
 test("recursive origin-parameterized enum: reading the payload type-checks", {
   mut(x) := i32(0);
   mut(a) := _RecList(x).End;
-  mut(b) := _RecList(x).More(v : i32(2), next : .Some(&a));
-  mut(c) := _RecList(x).More(v : i32(1), next : .Some(&b));
+  mut(b) := _RecList((x, a)).More(v : i32(2), next : .Some(&a));
+  mut(c) := _RecList((x, a, b)).More(v : i32(1), next : .Some(&b));
   assert(_rec_len(&b) == i32(1), "one More over End");
   assert(_rec_len(&c) == i32(2), "two Mores over End");
+});
+// issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md:
+// two instances that differ in an origin only had two C types, and a payload of
+// one pointed at the other.
+test("recursive origin-parameterized enum: two origins are one C type", {
+  mut(a) := _RecList(static).End;
+  mut(b) := _RecList(a).More(v : i32(1), next : .Some(&a));
+  mut(c) := _RecList((a, b)).More(v : i32(2), next : .Some(&b));
+  assert(_rec_len(&b) == i32(1), "one More over End");
+  assert(_rec_len(&c) == i32(2), "two Mores over End");
+});
+_RecBoth :: (fn(comptime(p) : Origin, comptime(T) : Type) -> comptime(Type))(enum(End(v : T), More(v : T, next : &(_RecBoth(p, T), p))));
+_rec_last_i64 :: (fn(generic(p : Origin), l : &_RecBoth(p, i64)) -> i64)(match(l, .End(v) => v.*, .More(_, next) => _rec_last_i64(next)));
+_rec_last_u8 :: (fn(generic(p : Origin), l : &_RecBoth(p, u8)) -> u8)(match(l, .End(v) => v.*, .More(_, next) => _rec_last_u8(next)));
+test("recursive enum over an origin and a type: one C type per type argument", {
+  mut(a) := _RecBoth(static, i64).End(v : i64(7));
+  mut(b) := _RecBoth(a, i64).More(v : i64(2), next : &a);
+  mut(s) := _RecBoth(static, u8).End(v : u8(3));
+  mut(t) := _RecBoth(s, u8).More(v : u8(4), next : &s);
+  assert(_rec_last_i64(&b) == i64(7), "the end of the i64 list");
+  assert(_rec_last_u8(&t) == u8(3), "the end of the u8 list");
+});
+
+// A reference payload of the recursive enum reaches a generic function as a
+// pointer, not by value
+// (issues/fixed/2026-12-28-a-reference-payload-of-a-recursive-generic-enum-reaches-a-generic-function-by-value-in-c.md).
+_RecGen :: (fn(comptime(p) : Origin, comptime(T) : Type) -> comptime(Type))(enum(End(v : T), More(v : T, next : &(Self, p))));
+_rec_head :: (fn(generic(p : Origin, T : Type), l : &_RecGen(p, T), where(T <: Copy)) -> T)(match(l, .End(v) => v.*, .More(v, _) => v.*));
+_rec_next_head :: (fn(generic(p : Origin, T : Type), l : &_RecGen(p, T), where(T <: Copy)) -> T)(match(l, .End(v) => v.*, .More(_, next) => _rec_head(next)));
+_rec_end :: (fn(generic(p : Origin, T : Type), l : &_RecGen(p, T), where(T <: Copy)) -> T)(match(l, .End(v) => v.*, .More(_, next) => _rec_end(next)));
+test("a reference payload of a recursive generic enum passed on to a generic function", {
+  mut(a) := _RecGen(static, i64).End(v : i64(7));
+  mut(b) := _RecGen(a, i64).More(v : i64(2), next : &a);
+  mut(c) := _RecGen((a, b), i64).More(v : i64(1), next : &b);
+  assert(_rec_next_head(&b) == i64(7), "the head of the tail");
+  assert(_rec_next_head(&c) == i64(2), "the head of the tail of a longer list");
+  assert(_rec_end(&c) == i64(7), "a recursive call passes the payload on");
 });

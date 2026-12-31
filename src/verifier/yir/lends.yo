@@ -1,0 +1,234 @@
+//! Which locals of a body somebody else may have the address of
+//! (plans/backlog/PROOF_KERNEL.md §11.3, "Who has the address of a local").
+//!
+//! This is the one place that says so. The walk of a body (`gen.yo`) and a
+//! contract at a call (`contract.yo`) both ask it. TRUSTED is all of it: a local that
+//! it leaves out keeps its value over a write through a raw pointer.
+//!
+//! A local whose address no statement has taken YET is nobody else's. The
+//! statements of a body run in the order of their numbers, but for the way back
+//! to the head of a loop. So a local is lent from the first statement that
+//! lends it on, and when that one is in a loop, from the head of the outermost
+//! loop that it is in. The other arm of a branch counts as well, which only
+//! forgets more.
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, LocalId, Operand, OperandList, PlaceId, RegionKind, RuntimeFn, Rvalue, Stmt } :: import("../../yir/body.yo");
+{ has_drop_glue, place_type } :: import("../../yir/place-type.yo");
+/// Whether `place` lies outside its local, behind a reference or a raw
+/// pointer. A `Box` is the local's own.
+leads_elsewhere :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!leads || (body.places(usize(place)).step_count > u32(0)))) -> (leads : bool))({
+  pl := body.places(usize(place));
+  mut(leads) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    leads = (leads || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, .DerefRaw => true, _ => false));
+  });
+  leads
+});
+/// The place that `stmt` stores a value in. A new kind of statement does not
+/// compile until it is decided here.
+stored_place :: (fn(stmt : &Stmt, ensures(place.is_none() || match(stmt, .Assign(_, _) => true, .Suspend(..) => true, _ => false))) -> (place : Option(PlaceId)))(
+  match(
+    stmt,
+    .Assign(dest, _) => dest.*,
+    .Suspend(_, _, _, dest) => dest.*,
+    // The places it writes are a list, and a body that has one is not walked.
+    .Asm(..) => .None,
+    (.Read(_) | .Drop(..) | .StorageDead(_) | .Check(..) | .Branch(..) | .Jump(_) | .Return | .Diverge) => .None
+  )
+);
+/// Nothing but drops comes between the drop at statement `s` of a value in
+/// `local` and the end of the local's storage, so nothing is read there again.
+_is_last_drop :: (fn(body : &Body, s : usize, local : LocalId, requires(s < body.stmts.len()), ensures(!last || (body.stmts.len() > usize(0)))) -> (last : bool))({
+  for(
+    (s + usize(1)) .. body.stmts.len(),
+    next => match(
+      &body.stmts(next),
+      .StorageDead(l) => if(l.* == local, {
+        return(true);
+      }),
+      .Return => {
+        return(true);
+      },
+      .Drop(place, _, _) => if(body.places(usize(place.*)).local == local, {
+        return(false);
+      }),
+      _ => {
+        return(false);
+      }
+    )
+  );
+  false
+});
+/// The statement that a local which nobody lends is lent from.
+_NEVER :: usize.MAX;
+/// The position of a frame whose statements all may have run.
+_ANYWHERE :: (usize.MAX - usize(1));
+/// For each local, of one body or of the open frames of a walk: `since`: the
+/// statement from which on somebody else may have its address. `since_mut`:
+/// and not only by a `&`. `outside`: it is no local of the body's own, so what
+/// the function was handed may name it. `frame`: the frame it is in. `now` is
+/// the statement that each frame is at.
+Lends :: struct(since : ArrayList(usize), since_mut : ArrayList(usize), outside : ArrayList(bool), frame : ArrayList(usize), now : ArrayList(usize));
+derive(Lends, Clone);
+no_lends :: (fn() -> Lends)(Lends(since : ArrayList(usize).new(), since_mut : ArrayList(usize).new(), outside : ArrayList(bool).new(), frame : ArrayList(usize).new(), now : ArrayList(usize).new()));
+/// A run-time function gets the values of its arguments and no address of
+/// where they lie. One that is handed a frame or a variable list does not count.
+_runtime_takes_values :: (fn(f : RuntimeFn, ensures(!takes || (f != RuntimeFn.VaStart))) -> (takes : bool))(
+  match(
+    f,
+    (.RcIncr | .RcDecr | .RcIncrAtomic | .RcDecrAtomic | .RcForgetPayload | .CellNew | .AtomicCellNew | .Panic | .MsSleep | .Errno | .GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy) => true,
+    (.GenNext | .GenDrop | .CoroResume | .FutureStart | .VaStart) => false
+  )
+);
+impl(
+  Lends,
+  /// Add the locals of `body`, the frame that is entered. Until `arrive` says
+  /// where the walk of it is, every lend of the body counts.
+  ///
+  /// Every kind of local, statement, rvalue and callee has its arm, and there is
+  /// none for the rest: a new kind does not compile until it is decided here.
+  open : (fn(self : &mut Self, body : &Body, ensures(self.since.len() == (old(self.since.len()) + body.locals.len()))) -> unit)({
+    first := self.since.len();
+    self.now.push(_ANYWHERE);
+    frame := (self.now.len() - usize(1));
+    for(&body.locals, l => {
+      // Any function can take the address of a global, and a capture record
+      // lies where the closure was made.
+      outside := match(
+        l.kind,
+        (.Param | .Named | .Temp | .Hidden | .Old | .Result) => false,
+        (.Captures | .Global | .GlobalMut | .Frame) => true
+      );
+      from := if(outside, usize(0), _NEVER);
+      self.since.push(from);
+      self.since_mut.push(from);
+      self.outside.push(outside);
+      self.frame.push(frame);
+    });
+    // Where the outermost loop around a statement begins, or the statement.
+    mut(from) := ArrayList(usize).with_capacity(body.stmts.len());
+    for(body.stmts.indices(), s => from.push(s));
+    for(
+      &body.regions,
+      r => if(
+        r.kind == RegionKind.Loop,
+        for(usize(r.first) .. usize(r.end).min(from.len()), s => {
+          from(s) = from(s).min(usize(r.first));
+        })
+      )
+    );
+    for(
+      body.stmts.indices(),
+      s => match(
+        &body.stmts(s),
+        .Assign(_, rv) => self._by_rvalue(first, from(s), body, rv),
+        .Read(_) => (),
+        // The destructor is handed a `&mut` that no statement makes.
+        .Drop(place, _, _) => {
+          glue := match(place_type(body, place.*), .Ok(t) => has_drop_glue(&t), .Err(_) => true);
+          if(glue && !_is_last_drop(body, s, body.places(usize(place.*)).local), self._place(first, from(s), body, place.*, true));
+        },
+        .StorageDead(_) => (),
+        .Check(_, _, _) => (),
+        // The locals lie in a frame, whose fields nobody else reads or writes: who
+        // holds the frame can only go on with the body or drop it. The future and
+        // the item are values that move out.
+        .Suspend(..) => (),
+        // An operand may be in memory, and then the code has its address.
+        .Asm(_, ins, outs, _) => {
+          self._operands(first, from(s), body, ins.*);
+          for(usize(0) .. usize(outs.count), i => self._place(first, from(s), body, body.place_lists(usize(outs.first) + i), true));
+        },
+        .Branch(_, _) => (),
+        .Jump(_) => (),
+        .Return => (),
+        .Diverge => ()
+      )
+    );
+  }),
+  /// Take the locals from `first` on away, those of the frames that ended.
+  close : (fn(self : &mut Self, first : usize, ensures(self.since.len() <= first)) -> unit)({
+    self.since.truncate(first);
+    self.since_mut.truncate(first);
+    self.outside.truncate(first);
+    self.frame.truncate(first);
+    _done := self.now.pop();
+  }),
+  /// The walk of the innermost frame is at statement `s`. The frames around it
+  /// stay at their calls.
+  arrive : (fn(self : &mut Self, s : usize, ensures(self.now.len() == old(self.now.len()))) -> unit)(
+    if(self.now.len() > usize(0), {
+      top := (self.now.len() - usize(1));
+      self.now(top) = s;
+    })
+  ),
+  /// Somebody else may have the address of local `l` where its frame is now.
+  any : (fn(self : &Self, l : usize, requires((l < self.since.len()) && (l < self.frame.len())), ensures(!lent || (self.since(l) != _NEVER))) -> (lent : bool))(self.since(l) <= self.now(self.frame(l))),
+  /// The same, and not only by a `&`.
+  by_mut : (fn(self : &Self, l : usize, requires((l < self.since_mut.len()) && (l < self.frame.len())), ensures(!lent || (self.since_mut(l) != _NEVER))) -> (lent : bool))(self.since_mut(l) <= self.now(self.frame(l))),
+  /// Some statement of its body lends local `l`, wherever the walk is.
+  ever : (fn(self : &Self, l : usize, requires(l < self.since.len()), ensures(lent == (self.since(l) != _NEVER))) -> (lent : bool))(self.since(l) != _NEVER),
+  /// From statement `s` on others may have the address of `place`: by a `&mut` or a raw pointer
+  /// (`is_mut`), or by a `&`. What lies behind a reference or a raw pointer in
+  /// the local is not the local's: who is given its address has no way to the
+  /// local itself.
+  _place : (fn(self : &mut Self, first : usize, s : usize, body : &Body, place : PlaceId, is_mut : bool, requires(usize(place) < body.places.len()), ensures(leads_elsewhere(body, place) || (self.since(first + usize(body.places(usize(place)).local)) <= s))) -> unit)(
+    if(!leads_elsewhere(body, place), {
+      l := (first + usize(body.places(usize(place)).local));
+      self.since(l) = self.since(l).min(s);
+      if(is_mut, {
+        self.since_mut(l) = self.since_mut(l).min(s);
+      });
+    })
+  ),
+  /// `_place` for the place that `operand` reads.
+  _operand : (fn(self : &mut Self, first : usize, s : usize, body : &Body, operand : Operand, ensures(self.since.len() == old(self.since.len()))) -> unit)(
+    match(
+      operand,
+      .Copy(place) => self._place(first, s, body, place, true),
+      .Move(place) => self._place(first, s, body, place, true),
+      .Const(_) => (),
+      .Func(_) => (),
+      .Static(_) => ()
+    )
+  ),
+  _operands : (fn(self : &mut Self, first : usize, s : usize, body : &Body, operands : OperandList, ensures(self.since.len() == old(self.since.len()))) -> unit)(
+    for(usize(0) .. usize(operands.count), i => self._operand(first, s, body, body.operands(usize(operands.first) + i)))
+  ),
+  /// What `rv` lets out of the places it reads. A value that is copied or
+  /// moved takes no address along. A raw pointer is made by `AddrOf`, or of a
+  /// reference that a `Ref` made.
+  _by_rvalue : (fn(self : &mut Self, first : usize, s : usize, body : &Body, rv : &Rvalue, ensures(self.since.len() == old(self.since.len()))) -> unit)(
+    match(
+      rv,
+      .Ref(is_mut, place, _) => self._place(first, s, body, place.*, is_mut.*),
+      .AddrOf(place) => self._place(first, s, body, place.*, true),
+      .Call(callee, args) => match(
+        callee,
+        // The arguments are values, and so is a function that is called.
+        .Direct(_) => (),
+        .Indirect(_, _) => (),
+        // A receiver is a reference, or the closure itself, whose code then has
+        // the captures where the caller put them.
+        .Dyn(_, recv) => self._operand(first, s, body, recv.*),
+        .Closure(_, recv, _, _) => self._operand(first, s, body, recv.*),
+        .Runtime(f, _) => if(!_runtime_takes_values(f.*), self._operands(first, s, body, args.*))
+      ),
+      .Use(_) => (),
+      .Aggregate(_, _, _) => (),
+      .Discriminant(_) => (),
+      .Len(_) => (),
+      .Prim(_, _, _) => (),
+      .Cast(_, _, _) => (),
+      // What it does with its operands stays in the tree.
+      .Opaque(_, _, operands) => self._operands(first, s, body, operands.*)
+    )
+  )
+);
+/// The lends of `body` alone, all of them.
+lends_of :: (fn(body : &Body, ensures(l.since.len() == body.locals.len())) -> (l : Lends))({
+  mut(l) := no_lends();
+  l.open(body);
+  l
+});
+export(Lends, no_lends, lends_of, leads_elsewhere, stored_place);

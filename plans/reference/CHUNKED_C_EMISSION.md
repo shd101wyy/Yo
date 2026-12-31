@@ -117,7 +117,7 @@ emits **byte-identical** C to a single-file-built one
 | Symbol class | Chunked treatment |
 |---|---|
 | Preprocessor/`#include`s, `__yo_tN` typedefs, FSM/GC structs | shared header verbatim |
-| `yo_id_N` prototypes (declarations.yo:660) + definitions (generation.yo:435) | drop `static inline ` → external; prototypes in the header |
+| `yo_id_N` prototypes (declarations.yo:660) + definitions (generation.yo:435) | drop `static inline ` → external; prototypes in the header. Since 2026-12-28 a function that only its own chunk names keeps `static`, and its prototype is in that chunk (`_ca_function_homes`; [`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §7.3) |
 | RC helpers `___drop`/`___dispose`, `__yo_new_*` constructors | **stay `static inline` with BODIES in the shared header** (per-TU copies). They are the RC hot path (`__yo_decr_rc` history: 54% of a self-compile); their addresses are stored (`dispose_fn`) but never compared (verified: no fn-pointer `==` in the emit), so duplication is safe. `__yo_dispose_dispatch` must be externalized (header-inlined helpers call it from every TU). |
 | Runtime functions (GC/sys/async/parallelism string literals) | definitions in **chunk 0** with `static` dequalified on the externally-referenced subset (allowlist, seeded from declarations.yo:298-309 + clang undefined-symbol errors); extern prototypes in the header |
 | Runtime-private `static _Thread_local` globals inside the runtime literals | unchanged — private to chunk 0 (the key simplification) |
@@ -152,6 +152,11 @@ content-stable; today the global expr-id counter in `yo_id_N` renames symbols
 in every module parsed after an edit, churning all chunks regardless of
 grouping. The defining module path exists in the evaluator but is not recorded
 on `CodegenFunctionEntry`, so this is a design choice, not a limitation.
+
+**There is no shared header since v0.2.97** ([`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §5.6). What this document
+calls the header is a text that `assemble_chunks` gathers and no file holds: each unit begins with the declarations
+of it that the unit reaches (`src/codegen/unit-declarations.yo`). In the self-build a unit carries 0.04 to 3.7 MB of
+the 8 MB. The next two paragraphs are the measurements of the shared one.
 
 **The shared-header tax (measured, changed the design's assumptions):** every
 TU `#include`s the whole shared header, so aggregate compiler input is
@@ -201,6 +206,9 @@ passes.
 - Edit stability: assignment = `fnv1a(c_name) mod N` (round-robin by
   definition order shifts every later function on any insertion). N default
   16 (≥ 2× cores; ±10-20% skew acceptable).
+- **Out of date since function names are position hashes** (read 2026-12-27; how many chunks an
+  edit makes dirty now is not measured): an edit renames the functions below it in its own file.
+  As written then:
 - **Honest caveat**: `yo_id_N` names embed the single global expr-id counter
   (src/expr.yo:311-323), so an edit that changes expr counts renames symbols
   in every module parsed after it — chunk hashes then churn broadly.
@@ -222,14 +230,13 @@ by construction. Everything recorded up to the point where inputs are added is
 the compile flag set; it is replayed verbatim for each `cc -c`, and the link
 runs from the same recorded argv with `.o` paths substituted for the `.c`.
 
-Parallelism does NOT use `io.spawn`: spawning in a loop hangs
-(`issues/fixed/io-spawn-in-loop-or-recursion-hangs.md`). The driver instead generates
-a POSIX `sh` script — one backgrounded `cc` per chunk in waves of `--jobs`
-(default 8), collecting each job's status individually with `wait $pid`,
-because bare `wait` always reports success. That is one child process and no
-async machinery. On a WINDOWS host there is no `sh`, so the compiles run
-sequentially (the `.o` cache still applies). Flag values reach the script
-single-quoted (`_sh_quote`), since `-D`/`-I`/`--cflags` carry user text.
+`--jobs` C compilers run at a time on every host, each unit a task of one worker
+of that many (`_compile_units`), the largest unit first. Until v0.2.97 a generated
+`sh` script ran them in waves, one after another on Windows. A wave waits for its
+slowest unit: by the sizes of the compiler's 512 units, waves of 8 take four times
+as long as the workers. On `windows-latest` (4 threads, clang 20) 32 units of 3.7 MB
+take 7.7 s with one job and 2.0 s with four; in one of three CI runs four jobs brought
+nothing (4.8 s and 4.7 s).
 
 `.o` cache: key is `sha256(chunk text hash ‖ compile flags ‖ compiler
 version)`, where the text hash is taken AT WRITE TIME so the ~140 MB of chunk
@@ -394,6 +401,9 @@ Measured (interleaved, `check ./src`, 262/262 on every run):
 | single-file (`yo-step3`) | 90.02 s | — |
 | **chunked N=4 + ThinLTO** | **87.41 s** | **-2.9% (faster)** |
 | chunked N=4, no LTO | 102.81 s | +14.2% |
+
+(2026-12-28: no longer so for the compiler at 32 units, +17% instructions. The two causes and their repair:
+[`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §7.3.)
 
 So the design decision changes: **a chunked build at `-O1`+ gets `-flto=thin`
 automatically** (`--no-chunk-lto` opts out, wasm excluded; at `-O0` it is

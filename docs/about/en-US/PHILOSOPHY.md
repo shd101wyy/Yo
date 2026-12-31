@@ -10,7 +10,7 @@ A model that has read `yo context` writes Yo.
 
 **Written by models, checked by the machine, auditable by people.** Yo is
 designed for a loop with no person in it: a model writes, the compiler, the
-contracts and the tests check, and a model reads what they report. The design
+verifier and the tests check, and a model reads what they report. The design
 lever is still explicitness. Every effect, parameter and capture is visible
 where it is used, so a reader with no memory of the session, a model or a
 person auditing later, sees what runs. People keep one artifact, the

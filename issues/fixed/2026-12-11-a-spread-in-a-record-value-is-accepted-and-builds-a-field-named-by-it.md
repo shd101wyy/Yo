@@ -47,7 +47,7 @@ VERDICTS-108 §2 removes the form rather than implementing it. `record_spread_er
 - `try_to_call_type_with_arguments` (`src/evaluator/calls/type.yo`): a `...` or `...(e)` argument to a struct, variant or union constructor is E0012, before the count and label checks.
 - `yo explain E0012` (`src/diagnostics-registry.yo`, English and Chinese).
 
-A binder's `{ ... }`, a glob import `{ ... } :: import("m")`, `export(...(m))` and the `{ ... }` placeholder block are unchanged. That a bare `...` or `...(e)` is `unit` anywhere else is filed separately: `issues/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md`.
+A binder's `{ ... }`, a glob import `{ ... } :: import("m")`, `export(...(m))` and the `{ ... }` placeholder block are unchanged. That a bare `...` or `...(e)` is `unit` anywhere else is filed separately: `issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md`.
 
 ## Tests
 

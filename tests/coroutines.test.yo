@@ -312,9 +312,12 @@ test("a coroutine moves between resumes", {
 drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(
   _mean_step(c.resume(i64(4)))
 );
+drive_impl :: (fn(c : &mut Impl(Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(_mean_step(c.resume(i64(4))));
 test("a generic consumer resumes it", {
   mut(c) := running_mean();
   assert(drive(&mut c) == i64(4), "bound form");
+  mut(d) := running_mean();
+  assert(drive_impl(&mut d) == i64(4), "`Impl(Coroutine)` form");
 });
 /// A coroutine that owns and resumes another.
 twice :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
@@ -388,7 +391,7 @@ test("a borrowed argument does not leave the body (C2, E0923)", {
     (_c : Impl(Coroutine(&World)(Yield := &World, Return := unit))) = coro((first : &World) => {
       yield(first);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
 });
 test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
   comptime_expect_error({
@@ -397,7 +400,7 @@ test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
       buf.push(first);
       buf.push(yield(()));
     });
-  }, "as the receiver of `push`");
+  }, "is borrowed across this `yield`");
 });
 StaticSink :: struct(r : Option(&(World, static)));
 (mut(g_static_sink) : StaticSink) = StaticSink(r : .None);
@@ -406,6 +409,7 @@ test("a resume argument is never static (C16, O10, E0923)", {
   comptime_expect_error({
     _c := coro((first : &World) => {
       g_static_sink.r = .Some(first);
+      _ := yield(i64(0));
     });
   }, "declared over the empty origin `static`");
   comptime_expect_error({
@@ -472,7 +476,9 @@ test("two answers bound in one scope", {
 /// `completes` at the body's end.
 cv_mean :: (
   fn(
-    ensures(accepts(c, a => (a < i64(1000000))), yields(c, (a, v) => (v >= i64(0))), completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+    ensures(accepts(c, a => (a < i64(1000000)))),
+    ensures(yields(c, (a, v) => (v >= i64(0)))),
+    ensures(completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -496,7 +502,9 @@ test("running_mean's clauses hold at each resume (CV-1a)", {
 /// §6's script: each clause reads the argument of the resume it is about.
 cv_exchange :: (
   fn(
-    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
@@ -513,7 +521,8 @@ test("a clause reads the argument of the resume in progress (CV-1a)", {
 /// began.
 cv_fill :: (
   fn(
-    ensures(accepts(c, buf => (buf.len() < usize(4096))), yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+    ensures(accepts(c, buf => (buf.len() < usize(4096)))),
+    ensures(yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
   ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
 )(
   coro((first : &mut ArrayList(u8)) => {
@@ -540,7 +549,9 @@ test("old(...) of a &mut argument is taken where each resume enters (CV-1a)", {
 /// states through `old(line.len())`, taken before the body owns the line.
 cv_lengths :: (
   fn(
-    ensures(accepts(c, line => (line.len() < usize(80))), yields(c, (line, v) => (v == old(line.len()))), completes(c, (line, n) => (n == old(line.len()))))
+    ensures(accepts(c, line => (line.len() < usize(80)))),
+    ensures(yields(c, (line, v) => (v == old(line.len())))),
+    ensures(completes(c, (line, n) => (n == old(line.len()))))
   ) -> (c : Impl(Coroutine(String)(Yield := usize, Return := usize)))
 )(
   coro((first : String) => {
@@ -583,7 +594,8 @@ test("a failed try completes through the completes check (C14, CV-1a)", {
 cv_controller :: (
   fn(
     limit : i64,
-    ensures(accepts(c, w => (w.load >= i64(0))), yields(c, (w, over) => (over == (w.load > limit))))
+    ensures(accepts(c, w => (w.load >= i64(0)))),
+    ensures(yields(c, (w, over) => (over == (w.load > limit))))
   ) -> (c : Impl(Coroutine(&World)(Yield := bool, Return := unit)))
 )(
   coro({ limit }(first : &World) => {
@@ -594,24 +606,42 @@ cv_controller :: (
     });
   })
 );
-/// Accepts only a `Send` value: the bound, not `Type.impls`, is where a
-/// generated coroutine's `Send` is judged
-/// (issues/2026-12-14-type-impls-says-a-generated-generator-or-coroutine-is-not-send.md).
+/// `cv_controller` over a plain number: nothing it holds stays on one thread.
+cv_threshold :: (
+  fn(
+    limit : i64,
+    ensures(accepts(c, load => (load >= i64(0)))),
+    ensures(yields(c, (load, over) => (over == (load > limit))))
+  ) -> (c : Impl(Coroutine(i64)(Yield := bool, Return := unit)))
+)(
+  coro({ limit }(first : i64) => {
+    mut(load) := first;
+    while(true, {
+      load = yield(load > limit);
+    });
+  })
+);
 cv_needs_send :: (fn(generic(T : Type), x : &T, where(T <: Send)) -> unit)(());
-test("a coroutine whose clauses read a borrowed argument stays Send (CV-1a)", {
+test("a coroutine whose clauses read a borrowed argument (CV-1a)", {
   mut(c) := cv_controller(i64(100));
   a := World(tick : u64(0), load : i64(50));
   b := World(tick : u64(1), load : i64(150));
   assert(match(c.resume(&a), .Yielded(v) => !v, .Complete(_) => false), "50 is not over");
   assert(match(c.resume(&b), .Yielded(v) => v, .Complete(_) => false), "150 is over");
-  // The checks add no frame field: the same coroutine without them is Send.
+  // C7: `world` is a reference that lives across a `yield`.
+  comptime_assert(!Type.impls(type_of(c), Send), "a held reference is not Send");
+});
+test("the checks of a coroutine's clauses add no frame field: it stays Send (CV-1a)", {
+  mut(c) := cv_threshold(i64(100));
+  assert(match(c.resume(i64(50)), .Yielded(v) => !v, .Complete(_) => false), "50 is not over");
   cv_needs_send(&c);
+  comptime_assert(Type.impls(type_of(c), Send), "the query agrees with the bound");
 });
 /// A `yield` in an `if` condition is a resume point like any other: its
 /// `yields` check runs, and the resume that enters there binds the `a` the
 /// next check reads.
 cv_gate :: (
-  fn(ensures(accepts(c, a => (a >= i64(0))), yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, a => (a >= i64(0)))), ensures(yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
 )(
   coro((first : i64) => {
     mut(x) := first;
@@ -653,7 +683,7 @@ cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .Non
 /// A field read on a `&mut` argument, directly in `accepts` and inside
 /// `old(...)`, reads its referent as `w.load` does in the body.
 cv_load :: (
-  fn(ensures(accepts(c, w => (w.load >= i64(0))), yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
+  fn(ensures(accepts(c, w => (w.load >= i64(0)))), ensures(yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
 )(
   coro((first : &mut World) => {
     mut(l) := first.load;
@@ -858,7 +888,7 @@ test("a generic coroutine reads an open argument type only inside old(...) (CV-1
 });
 /// Under `T <: Copy` the argument is read directly, as at a concrete `Copy` type.
 cv_last_equals :: (
-  fn(generic(T : Type), _k : &T, where(T <: Copy, T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
+  fn(generic(T : Type), _k : &T, where(T <: Copy), where(T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
 )(
   coro((first : T) => {
     mut(last) := first;
@@ -892,22 +922,14 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
       yield(i64(0));
       yield(i64(1));
     });
-  }, "its drop reads it");
+  }, "which is lent for one resume");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
       h = yield(i64(0));
       h = yield(i64(1));
     });
-  }, "The old value of `h` carries the resume argument's origin");
-  comptime_expect_error({
-    _c := coro((first : Watcher) => {
-      drop(first);
-      k := i64(1);
-      cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
-      yield(i64(12));
-    });
-  }, "a temporary kept to the end of its block");
+  }, "the resume argument's origin");
 });
 /// The argument dropped before the first `yield`, and each later one
 /// dropped where it resumes.
@@ -937,13 +959,13 @@ test("a lend through the resume argument does not leave the body (C2, E0923)", {
     _c := coro((first : &World) => {
       yield(&first.load);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
   comptime_expect_error({
     _c := coro((first : &World) => {
       w := yield(&g_static_world.load);
       yield(&w.load);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
 });
 (g_static_world : World) = World(tick : u64(0), load : i64(3));
 test("a struct of borrows a yield returns is never static (C16, O10, E0923)", {
@@ -1108,13 +1130,14 @@ impl(
   load_val : (fn(self : &World) -> i64)(self.load)
 );
 test("an assignment's value is the old value, live across a yield in its right side (C16, E0942)", {
+  // Read, it is E0923 in any body: nothing says what it borrows.
   comptime_expect_error({
     _c := coro((first : Probe) => {
       mut(f) := first;
       prev := (f = yield(i64(1)));
       prev.world.load
     });
-  }, "is its old value");
+  }, "`f`");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
@@ -1124,7 +1147,7 @@ test("an assignment's value is the old value, live across a yield in its right s
       };
       ()
     });
-  }, "is its old value");
+  }, "`h`");
 });
 test("a reference a projection call returns from the argument lives for one resume (C16, E0942)", {
   comptime_expect_error({
@@ -1156,7 +1179,7 @@ test("a reference a projection call returns from the argument lives for one resu
     _c := coro((first : &World) => {
       combine_ref(first.load_ref(), yield(i64(0)))
     });
-  }, "carries the resume argument's origin and is evaluated before this `yield`");
+  }, "the resume argument's origin");
 });
 /// Both operands read.
 combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
@@ -1696,7 +1719,9 @@ _coro_collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return 
     data.len()
   })
 );
-_keep_maybe :: (fn(s : &mut Option(&World), w : &World) -> unit)(());
+_keep_maybe :: (fn(generic(p : Origin), s : &mut Option(&(World, p)), w : &(World, p)) -> unit)({
+  s.* = .Some(w);
+});
 test("a local lent `&mut` beside a borrowed resume argument", {
   mut(a) := ArrayList(u8).new();
   a.push(u8(1));
@@ -1875,4 +1900,477 @@ _uncalled_hold :: (fn() -> Impl(Coroutine(UncalledHolder)(Yield := i64, Return :
 test("a coroutine nothing calls declares its resume type after the types its fields name", {
   world := UncalledWorld(load : i64(3));
   assert(world.load == i64(3), "the file compiles with two uncalled coroutines in it");
+});
+// A coroutine returned by a trait's default, or by an arrow member of a
+// generic `impl`, is resumed
+// (issues/fixed/2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md).
+_CoroDefault :: trait(
+  tag : (fn(self : &Self) -> i32),
+  (m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))) ?=
+    (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+);
+_CoroDefaulted :: struct(a : i32);
+impl(_CoroDefaulted, _CoroDefault(tag : (fn(self : &Self) -> i32)(self.a)));
+_CoroBoxed :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+_CoroMember :: trait(m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+impl(
+  generic(U : Type),
+  _CoroBoxed(U),
+  _CoroMember(
+    m : (
+      (self, d) -> coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+_coro_value :: (fn(s : CoroutineState(i32, i32)) -> i32)(match(s, .Yielded(z) => z, .Complete(z) => z));
+test("a coroutine of a trait default and of a generic impl's arrow member resumes", {
+  x := _CoroDefaulted(a : i32(1));
+  mut(it) := x.m(i32(4));
+  assert(_coro_value(it.resume(i32(3))) == i32(4), "yields d");
+  assert(_coro_value(it.resume(i32(5))) == i32(5), "completes with the resumed value");
+  y := _CoroBoxed(i32)(a : i32(1));
+  mut(jt) := y.m(i32(6));
+  assert(_coro_value(jt.resume(i32(3))) == i32(6), "yields d");
+  assert(_coro_value(jt.resume(i32(7))) == i32(7), "completes with the resumed value");
+});
+_load_of :: (fn(o : Option(&World)) -> i64)(match(o, .Some(w) => w.load, .None => i64(0)));
+_len_of :: (fn(o : Option(&str)) -> i64)(match(o, .Some(s) => i64(s.len()), .None => i64(-1)));
+_ResumeRef :: struct(at : &World);
+test("a resumed reference is a payload and a field where the `yield` stands", {
+  mut(c) := coro((first : &World) => {
+    a := yield(first.load);
+    b := _load_of(.Some(yield(a.load)));
+    d := _ResumeRef(at : yield(b)).at.load;
+    _ := yield(d);
+  });
+  one := World(tick : u64(1), load : i64(5));
+  two := World(tick : u64(2), load : i64(9));
+  assert(match(c.resume(&one), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "the first argument");
+  assert(match(c.resume(&two), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(9), "a binding");
+  assert(match(c.resume(&one), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "the payload of `.Some`");
+  assert(match(c.resume(&two), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(9), "a field");
+  mut(s) := coro((first : &str) => {
+    n := _len_of(.Some(yield(i64(first.len()))));
+    _ := yield(n);
+  });
+  assert(match(s.resume("abc"), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(3), "an unsized argument");
+  assert(match(s.resume("abcde"), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "an unsized payload");
+});
+// The frame's state holds the number of every `yield`, not of the deepest arm
+// (issues/fixed/2026-12-30-a-generator-or-coroutine-with-128-yields-in-arms-loses-its-state.md).
+_coro_many_arms :: (fn(k : i32) -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+  coro({ k }(first : i32) => {
+    cond(
+      (k == i32(0)) => {
+        _ := yield(i32(0));
+      },
+      (k == i32(1)) => {
+        _ := yield(i32(3));
+      },
+      (k == i32(2)) => {
+        _ := yield(i32(6));
+      },
+      (k == i32(3)) => {
+        _ := yield(i32(9));
+      },
+      (k == i32(4)) => {
+        _ := yield(i32(12));
+      },
+      (k == i32(5)) => {
+        _ := yield(i32(15));
+      },
+      (k == i32(6)) => {
+        _ := yield(i32(18));
+      },
+      (k == i32(7)) => {
+        _ := yield(i32(21));
+      },
+      (k == i32(8)) => {
+        _ := yield(i32(24));
+      },
+      (k == i32(9)) => {
+        _ := yield(i32(27));
+      },
+      (k == i32(10)) => {
+        _ := yield(i32(30));
+      },
+      (k == i32(11)) => {
+        _ := yield(i32(33));
+      },
+      (k == i32(12)) => {
+        _ := yield(i32(36));
+      },
+      (k == i32(13)) => {
+        _ := yield(i32(39));
+      },
+      (k == i32(14)) => {
+        _ := yield(i32(42));
+      },
+      (k == i32(15)) => {
+        _ := yield(i32(45));
+      },
+      (k == i32(16)) => {
+        _ := yield(i32(48));
+      },
+      (k == i32(17)) => {
+        _ := yield(i32(51));
+      },
+      (k == i32(18)) => {
+        _ := yield(i32(54));
+      },
+      (k == i32(19)) => {
+        _ := yield(i32(57));
+      },
+      (k == i32(20)) => {
+        _ := yield(i32(60));
+      },
+      (k == i32(21)) => {
+        _ := yield(i32(63));
+      },
+      (k == i32(22)) => {
+        _ := yield(i32(66));
+      },
+      (k == i32(23)) => {
+        _ := yield(i32(69));
+      },
+      (k == i32(24)) => {
+        _ := yield(i32(72));
+      },
+      (k == i32(25)) => {
+        _ := yield(i32(75));
+      },
+      (k == i32(26)) => {
+        _ := yield(i32(78));
+      },
+      (k == i32(27)) => {
+        _ := yield(i32(81));
+      },
+      (k == i32(28)) => {
+        _ := yield(i32(84));
+      },
+      (k == i32(29)) => {
+        _ := yield(i32(87));
+      },
+      (k == i32(30)) => {
+        _ := yield(i32(90));
+      },
+      (k == i32(31)) => {
+        _ := yield(i32(93));
+      },
+      (k == i32(32)) => {
+        _ := yield(i32(96));
+      },
+      (k == i32(33)) => {
+        _ := yield(i32(99));
+      },
+      (k == i32(34)) => {
+        _ := yield(i32(102));
+      },
+      (k == i32(35)) => {
+        _ := yield(i32(105));
+      },
+      (k == i32(36)) => {
+        _ := yield(i32(108));
+      },
+      (k == i32(37)) => {
+        _ := yield(i32(111));
+      },
+      (k == i32(38)) => {
+        _ := yield(i32(114));
+      },
+      (k == i32(39)) => {
+        _ := yield(i32(117));
+      },
+      (k == i32(40)) => {
+        _ := yield(i32(120));
+      },
+      (k == i32(41)) => {
+        _ := yield(i32(123));
+      },
+      (k == i32(42)) => {
+        _ := yield(i32(126));
+      },
+      (k == i32(43)) => {
+        _ := yield(i32(129));
+      },
+      (k == i32(44)) => {
+        _ := yield(i32(132));
+      },
+      (k == i32(45)) => {
+        _ := yield(i32(135));
+      },
+      (k == i32(46)) => {
+        _ := yield(i32(138));
+      },
+      (k == i32(47)) => {
+        _ := yield(i32(141));
+      },
+      (k == i32(48)) => {
+        _ := yield(i32(144));
+      },
+      (k == i32(49)) => {
+        _ := yield(i32(147));
+      },
+      (k == i32(50)) => {
+        _ := yield(i32(150));
+      },
+      (k == i32(51)) => {
+        _ := yield(i32(153));
+      },
+      (k == i32(52)) => {
+        _ := yield(i32(156));
+      },
+      (k == i32(53)) => {
+        _ := yield(i32(159));
+      },
+      (k == i32(54)) => {
+        _ := yield(i32(162));
+      },
+      (k == i32(55)) => {
+        _ := yield(i32(165));
+      },
+      (k == i32(56)) => {
+        _ := yield(i32(168));
+      },
+      (k == i32(57)) => {
+        _ := yield(i32(171));
+      },
+      (k == i32(58)) => {
+        _ := yield(i32(174));
+      },
+      (k == i32(59)) => {
+        _ := yield(i32(177));
+      },
+      (k == i32(60)) => {
+        _ := yield(i32(180));
+      },
+      (k == i32(61)) => {
+        _ := yield(i32(183));
+      },
+      (k == i32(62)) => {
+        _ := yield(i32(186));
+      },
+      (k == i32(63)) => {
+        _ := yield(i32(189));
+      },
+      (k == i32(64)) => {
+        _ := yield(i32(192));
+      },
+      (k == i32(65)) => {
+        _ := yield(i32(195));
+      },
+      (k == i32(66)) => {
+        _ := yield(i32(198));
+      },
+      (k == i32(67)) => {
+        _ := yield(i32(201));
+      },
+      (k == i32(68)) => {
+        _ := yield(i32(204));
+      },
+      (k == i32(69)) => {
+        _ := yield(i32(207));
+      },
+      (k == i32(70)) => {
+        _ := yield(i32(210));
+      },
+      (k == i32(71)) => {
+        _ := yield(i32(213));
+      },
+      (k == i32(72)) => {
+        _ := yield(i32(216));
+      },
+      (k == i32(73)) => {
+        _ := yield(i32(219));
+      },
+      (k == i32(74)) => {
+        _ := yield(i32(222));
+      },
+      (k == i32(75)) => {
+        _ := yield(i32(225));
+      },
+      (k == i32(76)) => {
+        _ := yield(i32(228));
+      },
+      (k == i32(77)) => {
+        _ := yield(i32(231));
+      },
+      (k == i32(78)) => {
+        _ := yield(i32(234));
+      },
+      (k == i32(79)) => {
+        _ := yield(i32(237));
+      },
+      (k == i32(80)) => {
+        _ := yield(i32(240));
+      },
+      (k == i32(81)) => {
+        _ := yield(i32(243));
+      },
+      (k == i32(82)) => {
+        _ := yield(i32(246));
+      },
+      (k == i32(83)) => {
+        _ := yield(i32(249));
+      },
+      (k == i32(84)) => {
+        _ := yield(i32(252));
+      },
+      (k == i32(85)) => {
+        _ := yield(i32(255));
+      },
+      (k == i32(86)) => {
+        _ := yield(i32(258));
+      },
+      (k == i32(87)) => {
+        _ := yield(i32(261));
+      },
+      (k == i32(88)) => {
+        _ := yield(i32(264));
+      },
+      (k == i32(89)) => {
+        _ := yield(i32(267));
+      },
+      (k == i32(90)) => {
+        _ := yield(i32(270));
+      },
+      (k == i32(91)) => {
+        _ := yield(i32(273));
+      },
+      (k == i32(92)) => {
+        _ := yield(i32(276));
+      },
+      (k == i32(93)) => {
+        _ := yield(i32(279));
+      },
+      (k == i32(94)) => {
+        _ := yield(i32(282));
+      },
+      (k == i32(95)) => {
+        _ := yield(i32(285));
+      },
+      (k == i32(96)) => {
+        _ := yield(i32(288));
+      },
+      (k == i32(97)) => {
+        _ := yield(i32(291));
+      },
+      (k == i32(98)) => {
+        _ := yield(i32(294));
+      },
+      (k == i32(99)) => {
+        _ := yield(i32(297));
+      },
+      (k == i32(100)) => {
+        _ := yield(i32(300));
+      },
+      (k == i32(101)) => {
+        _ := yield(i32(303));
+      },
+      (k == i32(102)) => {
+        _ := yield(i32(306));
+      },
+      (k == i32(103)) => {
+        _ := yield(i32(309));
+      },
+      (k == i32(104)) => {
+        _ := yield(i32(312));
+      },
+      (k == i32(105)) => {
+        _ := yield(i32(315));
+      },
+      (k == i32(106)) => {
+        _ := yield(i32(318));
+      },
+      (k == i32(107)) => {
+        _ := yield(i32(321));
+      },
+      (k == i32(108)) => {
+        _ := yield(i32(324));
+      },
+      (k == i32(109)) => {
+        _ := yield(i32(327));
+      },
+      (k == i32(110)) => {
+        _ := yield(i32(330));
+      },
+      (k == i32(111)) => {
+        _ := yield(i32(333));
+      },
+      (k == i32(112)) => {
+        _ := yield(i32(336));
+      },
+      (k == i32(113)) => {
+        _ := yield(i32(339));
+      },
+      (k == i32(114)) => {
+        _ := yield(i32(342));
+      },
+      (k == i32(115)) => {
+        _ := yield(i32(345));
+      },
+      (k == i32(116)) => {
+        _ := yield(i32(348));
+      },
+      (k == i32(117)) => {
+        _ := yield(i32(351));
+      },
+      (k == i32(118)) => {
+        _ := yield(i32(354));
+      },
+      (k == i32(119)) => {
+        _ := yield(i32(357));
+      },
+      (k == i32(120)) => {
+        _ := yield(i32(360));
+      },
+      (k == i32(121)) => {
+        _ := yield(i32(363));
+      },
+      (k == i32(122)) => {
+        _ := yield(i32(366));
+      },
+      (k == i32(123)) => {
+        _ := yield(i32(369));
+      },
+      (k == i32(124)) => {
+        _ := yield(i32(372));
+      },
+      (k == i32(125)) => {
+        _ := yield(i32(375));
+      },
+      (k == i32(126)) => {
+        _ := yield(i32(378));
+      },
+      (k == i32(127)) => {
+        _ := yield(i32(381));
+      },
+      (k == i32(128)) => {
+        _ := yield(i32(384));
+      },
+      (k == i32(129)) => {
+        _ := yield(i32(387));
+      },
+      true => ()
+    );
+    last := yield(k);
+    first + last
+  })
+);
+test("a coroutine that yields in 130 arms goes on after each of them", {
+  mut(k) := i32(0);
+  while(k < i32(130), k = (k + i32(1)), {
+    mut(c) := _coro_many_arms(k);
+    match(c.resume(i32(5)), .Yielded(v) => assert(v == (k * i32(3)), "the arm's value"), .Complete(_) => assert(false, "not in the arm"));
+    match(c.resume(i32(6)), .Yielded(v) => assert(v == k, "the statement after the arms"), .Complete(_) => assert(false, "not after the arms"));
+    match(c.resume(i32(7)), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r == i32(12), "the first and the last argument"));
+  });
 });

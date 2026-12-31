@@ -1,0 +1,339 @@
+//! The calls of the YIR builder (plans/backlog/LOWERED_IR.md §14.4, lane
+//! `calls`; `src/evaluator/yir-build/calls.yo`): one program per kind of
+//! callee, each compared with its golden under `tests/yir/dump/calls/`. The
+//! harness is the spine's (`yir-build-spine.test.yo`): the program is
+//! evaluated in this process with every body lowered and kept.
+//!
+//! The programs use only calls and what the spine lowers by itself.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Body, token_position } :: import("../../src/yir/body.yo");
+{ type_to_string_for_message } :: import("../../src/types/string.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+
+/// What one lowered program left: whether its evaluation was clean, the
+/// dumps of its own bodies in the order they were lowered, how many bodies
+/// those are, every fault line of the run, and what its bodies call: a line
+/// `<caller> calls <name> : <the signature as written>, <binder> := <type>,
+/// …;` for each function of a body's table.
+_Run :: struct(ok : bool, dumps : String, bodies : usize, faults : ArrayList(String), callees : String);
+/// The lines of `_Run.callees` for `body`.
+_callees :: (fn(body : &Body) -> String)({
+  mut(out) := String.new();
+  (mut(f) : usize) = usize(0);
+  while(f < body.fns.len(), f = (f + usize(1)), {
+    found := body.fns.index(f);
+    out.push_str((`${body.name} calls ${found.name} : ${type_to_string_for_message(&found.def_sig)}`).as_str());
+    (mut(a) : u32) = u32(0);
+    while(a < found.type_arg_count, a = (a + u32(1)), {
+      arg := body.type_args.index(usize(found.first_type_arg + a));
+      out.push_str((`, ${arg.name} := ${type_to_string_for_message(&arg.ty)}`).as_str());
+    });
+    out.push_str(";\n");
+  });
+  out
+});
+
+/// Evaluate `text` as the module `tests/yir/dump/calls/<name>.yo` under
+/// `mode`. The prelude is evaluated first with the knob off: its bodies are
+/// not the program's.
+_lower :: (fn(name : &(str, static), text : &(str, static), mode : YirMode, io : Io) -> _Run)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  warm_path := String.from("tests/yir/dump/calls/warm.yo");
+  warm_text := String.from("warm :: i32(0);\n");
+  mm_set_open_document(warm_path.clone(), warm_text.clone());
+  _i0 := mm_invalidate_document(warm_path.clone());
+  mut(warm) := ArrayList(AnalyzeOutcome).new();
+  _d0 := analyze_document(&warm_path, &warm_text, &std_path, io, &mut warm);
+  path := `tests/yir/dump/calls/${name}.yo`;
+  source := String.from(text);
+  mm_set_open_document(path.clone(), source.clone());
+  _i1 := mm_invalidate_document(path.clone());
+  _b0 := yir_take_bodies();
+  _f0 := yir_take_faults();
+  yir_keep_bodies(true);
+  yir_set_mode(mode);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _d1 := analyze_document(&path, &source, &std_path, io, &mut out);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  bodies := yir_take_bodies();
+  mut(dumps) := String.new();
+  mut(callees) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      callees.push_str(_callees(&bodies(i)).as_str());
+      n = (n + usize(1));
+    });
+  });
+  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : yir_take_faults(), callees : callees)
+});
+/// Print the fault lines of a run and say whether it had none.
+_no_fault :: (fn(run : &_Run) -> bool)({
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    println(&run.faults(i));
+  });
+  run.faults.is_empty()
+});
+_is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+/// `text` without the digits that follow each `mark`.
+_without_digits :: (fn(text : &String, mark : &(str, static)) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  while(at < text.len(), {
+    next := match(text.find(mark, at), .Some(found) => (found + mark.len()), .None => text.len());
+    out.push_str(text.substring(at, next).as_str());
+    at = next;
+    while((at < text.len()) && _is_digit(text.byte_at(at)), at = (at + usize(1)), {});
+  });
+  out
+});
+/// A dump without the numbers in the names of its instances: they are made
+/// from the program's absolute path, so they differ in every checkout.
+_steady :: (fn(text : &String) -> String)(_without_digits(&_without_digits(text, "yo_id_"), "capture_"));
+/// Compare the dumps of a run with `tests/yir/dump/calls/<name>.yir`.
+_matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
+  golden_path := `tests/yir/dump/calls/${name}.yir`;
+  golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  got := _steady(&run.dumps);
+  if(got != golden, {
+    println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
+    println(&got);
+    println("---- end ----");
+  });
+  got == golden
+});
+
+/// A call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference.
+_FUNCTIONS :: "Pair :: struct(a : i32, b : i32);\nadd :: (fn(a : i32, b : i32) -> i32)({\n  b\n});\nscaled :: (fn(a : i32, (by : i32) ?= i32(3)) -> i32)({\n  by\n});\nfirst :: (fn(p : &Pair) -> &i32)({\n  &p.a\n});\nswap :: (fn(p : &mut Pair, n : i32) -> &mut i32)({\n  &mut p.b\n});\ncall_add :: (fn(x : i32) -> i32)({\n  add(x, i32(2))\n});\nnested :: (fn(x : i32) -> i32)({\n  add(add(x, i32(1)), x)\n});\nwith_default :: (fn(x : i32) -> i32)({\n  scaled(x)\n});\nlent :: (fn(p : Pair) -> i32)({\n  first(&p).*\n});\nhanded :: (fn(p : &Pair) -> &i32)({\n  first(p)\n});\ntwo_phase :: (fn(p : &mut Pair, x : i32) -> i32)({\n  swap(p, add(x, x)).*\n});\nagain :: (fn(x : i32) -> i32)({\n  recur(x)\n});\n";
+/// A callee that is itself a call runs before its arguments, and an operand is settled before a later one that lowers to a statement.
+_ORDER :: "id :: (fn(x : i32) -> i32)({\n  x\n});\nadd :: (fn(a : i32, b : i32) -> i32)({\n  b\n});\nget :: (fn(n : i32) -> (fn(x : i32) -> i32))({\n  id\n});\ncallee_first :: (fn(n : i32) -> i32)({\n  get(n)(id(n))\n});\nsettled :: (fn(n : i32) -> i32)({\n  add(n, id(n))\n});\n";
+/// A receiver lent as its `self` slot says, a by-value receiver, an operator of a user type.
+_METHODS :: "Counter :: struct(n : i32);\nimpl(\n  Counter,\n  peek : (fn(self : &Self) -> i32)({\n    self.n\n  }),\n  slot : (fn(self : &mut Self) -> &mut i32)({\n    &mut self.n\n  }),\n  into : (fn(self : Self) -> i32)({\n    self.n\n  })\n);\nimpl(Counter, Add(Counter)(Output : Counter, (+) : (fn(lhs : Self, rhs : Counter) -> Self)({\n  rhs\n})));\npeeked :: (fn(c : Counter) -> i32)({\n  c.peek()\n});\nthrough :: (fn(c : &Counter) -> i32)({\n  c.peek()\n});\nslotted :: (fn(c : &mut Counter) -> i32)({\n  c.slot().*\n});\nconsumed :: (fn(c : Counter) -> i32)({\n  c.into()\n});\nsum :: (fn(a : Counter, b : Counter) -> Counter)({\n  a + b\n});\n";
+/// A function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure.
+_VALUES :: "echo :: (fn(x : i32) -> i32)({\n  x\n});\nthrough_value :: (fn(f : (fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_value :: (fn(n : i32) -> i32)({\n  through_value(echo, n)\n});\nshared :: (fn(f : Impl(Fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nexclusive :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nonce :: (fn(f : Impl(FnOnce(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_shared :: (fn(n : i32) -> i32)({\n  shared((x) => x, n)\n});\nuse_exclusive :: (fn(n : i32) -> i32)({\n  (mut(c) : Impl(FnMut(x : i32) -> i32)) = ((x) => x);\n  exclusive(&mut c, n)\n});\nuse_once :: (fn(n : i32) -> i32)({\n  once((x) => x, n)\n});\nby_name :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))(\n  cond((n == i32(0)) => Impl(Fn(x : i32) -> i32)(x), true => by_name(n - i32(1)))\n);\nby_recur :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))(\n  cond((n == i32(0)) => Impl(Fn(x : i32) -> i32)(x), true => recur(n - i32(1)))\n);\napplied :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))({\n  if(n > i32(0), {\n    _r := applied(n - i32(1))(i32(3));\n  });\n  (x) => x\n});\nWide :: trait(width : (fn() -> usize));\nPair :: struct(a : i32);\nimpl(Pair, Wide(width : (() -> usize(4))));\nof_bound :: (fn(comptime(D) : Type, n : usize, where(D <: Wide)) -> usize)({\n  (D <: Wide).width() + n\n});\nuse_bound :: (fn(n : usize) -> usize)(of_bound(Pair, n));\n";
+/// `recur` in a closure literal: a call of the closure whose record the body
+/// is lent, `&` for an `Fn` and `&mut` for an `FnMut`.
+_OWN :: "make :: (fn(k : i32) -> Impl(Fn(n : i32) -> i32))({ k }(n : i32) => cond(\n  (n <= i32(0)) => i32(0),\n  true => (k + recur(n - i32(1)))\n));\ncounted :: (fn(n : i32) -> i32)({\n  (mut(calls) : i32) = i32(0);\n  (mut(f) : Impl(FnMut(m : i32) -> unit)) = ({ &mut calls }(m : i32) => {\n    calls.* = (calls.* + i32(1));\n    if(m > i32(0), {\n      recur(m - i32(1));\n    });\n  });\n  f(n);\n  calls\n});\n";
+/// An instance of a function that hides a closure: the call has the type of the instance's closure, not of the definition's.
+_HIDDEN :: "hidden :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U));\nuse_hidden :: (fn() -> usize)({\n  hidden(u8)()\n});\n";
+/// A method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`.
+_DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  grow : (fn(self : &mut Self, by : i32) -> i32)\n);\narea_of :: (fn(s : &Dyn(Shape), k : i32) -> i32)({\n  s.area(k)\n});\ngrow_it :: (fn(s : &mut Dyn(Shape), k : i32) -> i32)({\n  s.grow(k)\n});\nboxed :: (fn(f : &Box(Dyn(Fn(x : i32) -> i32)), n : i32) -> i32)({\n  f(n)\n});\n";
+/// A read and the two borrows through `Index` and `IndexMut`, on a list.
+_INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\nlend_mut_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)({\n  &mut xs(i)\n});\n";
+/// A wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type.
+_WRAPPERS :: "plus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
+/// A compile-time string, a `::` constant and a number at `&T` slots.
+_CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\nPAIR :: (\"de\", i32(1));\npart :: (fn() -> usize)({\n  size(PAIR.0)\n});\nNamed :: struct(name : &(str, static), n : i32);\nNAMED :: Named(name : \"fg\", n : i32(1));\nfield :: (fn() -> usize)({\n  size(NAMED.name)\n});\nnumber :: (fn() -> i32)({\n  peek(&NAMED.n)\n});\nTABLE :: [\"hi\", \"jk\"];\nelement :: (fn() -> usize)({\n  size(TABLE(1))\n});\nreceiver :: (fn() -> usize)({\n  NAMED.name.len()\n});\n";
+/// A generic callee names its type arguments, a static method, a method of a std generic with a default.
+_INSTANCES :: "same :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  n\n});\nuse_same :: (fn(n : i32) -> i32)({\n  same(n, n)\n});\nCounter :: struct(n : i32);\nimpl(\n  Counter,\n  twice : (fn(n : i32) -> i32)({\n    n\n  })\n);\nuse_static :: (fn(n : i32) -> i32)({\n  Counter.twice(n)\n});\ncell :: (fn(n : i32) -> Rc(i32))({\n  Rc.new(n)\n});\nspin :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  recur(x, n)\n});\nuse_spin :: (fn(n : i32) -> i32)({\n  spin(n, n)\n});\nshown :: (fn(comptime(name) : comptime_str, comptime(U) : Type, v : &U) -> usize)({\n  usize(1)\n});\nuse_shown :: (fn(n : i32) -> usize)({\n  shown(\"a\", i32, &n)\n});\nflip :: (fn(n : u32) -> u32)({\n  ~n\n});\nequal :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(T))) -> bool)({\n  T.(==)(a, b)\n});\nuse_equal :: (fn(n : i32) -> bool)({\n  equal(&n, &n)\n});\n";
+/// A function of a module value (`json.decode(T, s)`): the module is no receiver.
+_MODULE :: "Tools :: impl({\n  sized :: (fn(comptime(T) : Type, n : i32) -> usize)(size_of(T));\n  export(sized);\n});\nWide :: struct(b : u64);\nuse_module :: (fn(n : i32) -> usize)(Tools.sized(Wide, n));\n";
+/// A C function that headers declare, one that is only a linker's symbol, and a variable that holds the one and then the other.
+_EXTERNS :: "C :: c_include(\"<stdlib.h>\", abs : (fn(n : i32) -> i32));\nextern(\"c\", toupper : (fn(n : i32) -> i32));\nthrough_header :: (fn(n : i32) -> i32)(unsafe(C.abs(n)));\nthrough_symbol :: (fn(n : i32) -> i32)(unsafe(toupper(n)));\nheld :: (fn(n : i32) -> i32)({\n  mut(f) := unsafe(toupper);\n  f = unsafe(C.abs);\n  f(n)\n});\nKey :: struct(code : i32);\nimpl(Key, upper : unsafe(toupper));\nthrough_member :: (fn(n : i32) -> i32)(Key.upper(n));\nHook :: struct(run : (fn(n : i32) -> i32));\nthrough_field :: (fn(h : &Hook, n : i32) -> i32)((h.run)(n));\n";
+/// A trait's default that a member of the impl calls, so that it is registered while the impl is evaluated.
+_DEFAULTS :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nForced :: struct(v : i32);\nimpl(Forced, Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v, i32(0)))));\nuse_forced :: (fn(f : &Forced) -> bool)(f.has());\n";
+_UNBOUND :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nSingle :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));\nimpl(generic(p : Origin), Single(p), Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v.*, i32(0)))));\nWide :: struct(b : u64);\nimpl(Wide, type_size : (fn(self : &Self, (comptime(T) : Type) ?= Self) -> usize)({\n  self;\n  size_of(T)\n}));\nuse_type_size :: (fn(w : &Wide) -> usize)(w.type_size());\n";
+/// `next` on a value that hides its type: a list's own iterator, whose impl has an origin binder, and a generator.
+_HIDDEN_RECEIVER :: "{ ArrayList } :: import(\"std/collections/array-list\");\neach :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(xs.iter());\nof_list :: (fn(xs : &ArrayList(i32)) -> bool)({\n  mut(it) := each(xs);\n  it.next().is_some()\n});\nmade :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(gen({ xs }() => {\n  yield(&xs(usize(0)));\n}));\nof_generator :: (fn(xs : &ArrayList(i32)) -> bool)({\n  mut(it) := made(xs);\n  it.next().is_some()\n});\n";
+/// A trait's method: called on a concrete type, through a bound, through a bound that names an associated type, and on a local of the type the bound's variable has.
+_TRAITS :: "Holder :: struct(own : Box(i32), r : &i32);\nderive(Holder, Clone);\ncopied :: (fn(h : &Holder) -> Holder)({\n  h.clone()\n});\nSlot :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));\nimpl(generic(E : Type), Slot(E), peek : (fn(self : &Self) -> usize)({\n  usize(1)\n}));\nPull :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(pull : (fn(self : &Self) -> E)));\nimpl(generic(E : Type), where(E <: Copy), Slot(E), Pull(E)(pull : (fn(self : &Self) -> E)({\n  self.v\n})));\nbound :: (fn(generic(T : Type, S : Type), s : &S, t : &T, where(T <: Copy), where(S <: Pull(T))) -> T)({\n  s.pull()\n});\nuse_bound :: (fn(n : &i32) -> i32)({\n  s := Slot(&i32)(v : n);\n  bound(&s, &n).*\n});\nbeside :: (fn(generic(T : Type, S : Type), s : &S, t : &T, n : &i32, where(T <: Copy), where(S <: Pull(T))) -> i32)({\n  local := Slot(&i32)(v : n);\n  local.pull().*\n});\nuse_beside :: (fn(n : &i32) -> i32)({\n  s := Slot(&i32)(v : n);\n  beside(&s, &n, n)\n});\nstepped :: (fn(generic(T : Type, I : Type), it : &mut I, t : &T, where(I <: Iterator(Item := T))) -> Option(T))({\n  it.next()\n});\nCount :: struct(n : i32);\nimpl(Count, Iterator(Item : i32, next : (fn(self : &mut Self) -> Option(i32))(.Some(self.n))));\nuse_stepped :: (fn(c : &mut Count) -> Option(i32))({\n  stepped(c, &i32(1))\n});\nsized :: (fn(s : &Slot(i32)) -> usize)({\n  s.peek()\n});\nPair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));\napply :: (fn(generic(T : Type), t : &Pair(i32, T), f : Impl(Fn(x : &Pair(i32, T)) -> Option(T))) -> Option(T))({\n  f(t)\n});\nuse_apply :: (fn(p : &Pair(i32, &i32)) -> Option(&i32))({\n  apply(p, x => .Some(x.b))\n});\nTag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));\nimpl(generic(T : Type), Tag(T), count : (fn(self : &Self) -> usize)({\n  self.n\n}));\ncounted :: (fn(t : &Tag(i32)) -> usize)({\n  t.count()\n});\nMark :: struct(n : i32);\nderive(Mark, Copy, Clone);\nSeen :: trait(seen : (fn(self : &Self) -> i32));\nimpl(Mark, Seen(seen : (fn(self : Self) -> i32)({\n  self.n\n})));\nsee :: (fn(m : &Mark) -> i32)({\n  m.seen()\n});\nKeep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(i64, p))));\nSink :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, arg : R) -> unit)));\nimpl(generic(p : Origin), Keep(p), Sink(&(i64, p))(take : (fn(self : &mut Self, arg : &(i64, p)) -> unit)({\n  self.kept = .Some(arg);\n})));\nstores :: (fn(n : i64) -> bool)({\n  mut(c) := Keep(n)(kept : .None);\n  c.take(&n);\n  c.kept.is_some()\n});\n";
+/// Calls through a function value of a generic body: a parameter, one read before an argument that
+/// runs, a field of a parameter, a function given to a closure's slot or to a bounded variable's; and
+/// two that have their own type alone, a local and a plain function's parameter.
+_WRITTEN :: "Ops :: (fn(comptime(E) : Type) -> comptime(Type))(struct(get : (fn(x : &E) -> E)));\ntwice :: (fn(x : &i32) -> i32)({\n  x.* + x.*\n});\nplain :: (fn(f : (fn(x : &i32) -> i32), n : &i32) -> i32)({\n  f(n)\n});\nheld :: (fn(generic(T : Type), f : (fn(x : &T) -> T), t : &T) -> T)({\n  f(t)\n});\nsettled :: (fn(generic(T : Type), f : (fn(x : &T, n : i32) -> T), t : &T, n : &i32) -> T)({\n  f(t, twice(n))\n});\nfield :: (fn(generic(T : Type), o : &Ops(T), t : &T) -> T)({\n  (o.get)(t)\n});\nlocal :: (fn(generic(T : Type), f : (fn(x : &T) -> T), t : &T) -> T)({\n  g := f;\n  g(t)\n});\nclosed :: (fn(generic(T : Type), f : Impl(Fn(x : &T) -> T), t : &T) -> T)({\n  f(t)\n});\nbounded :: (fn(generic(T : Type, F : Type), f : F, t : &T, where(F <: (Fn(x : &T) -> T))) -> T)({\n  f(t)\n});\nfirst :: (fn(x : &i32, n : i32) -> i32)({\n  x.* + n\n});\nuse_all :: (fn(n : &i32) -> i32)({\n  o := Ops(i32)(get : twice);\n  held(twice, n) + settled(first, n, n) + field(&o, n) + local(twice, n) + plain(twice, n) + closed(twice, n) + bounded(twice, n)\n});\n";
+
+test("yir build, calls: a call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference", {
+  run := _lower("functions", _FUNCTIONS, YirMode.All, io);
+  same := _matches_golden("functions", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(11), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/functions.yir");
+});
+test("yir build, calls: a callee that is itself a call runs before its arguments, and an operand is settled before a later one that lowers to a statement", {
+  run := _lower("order", _ORDER, YirMode.All, io);
+  same := _matches_golden("order", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/order.yir");
+});
+test("yir build, calls: a receiver lent as its `self` slot says, a by-value receiver, an operator of a user type", {
+  run := _lower("methods", _METHODS, YirMode.All, io);
+  same := _matches_golden("methods", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(9), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/methods.yir");
+});
+test("yir build, calls: a function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure", {
+  run := _lower("values", _VALUES, YirMode.All, io);
+  same := _matches_golden("values", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(same, "the dumps differ from tests/yir/dump/calls/values.yir");
+});
+test("yir build, calls: a closure's own call is a call of the record its body is lent", {
+  run := _lower("own", _OWN, YirMode.All, io);
+  same := _matches_golden("own", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(4), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/own.yir");
+});
+test("yir build, calls: a call of an instance that hides a closure, called at once", {
+  run := _lower("hidden", _HIDDEN, YirMode.All, io);
+  same := _matches_golden("hidden", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(same, "the dumps differ from tests/yir/dump/calls/hidden.yir");
+});
+test("yir build, calls: a method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`", {
+  run := _lower("dyns", _DYNS, YirMode.All, io);
+  same := _matches_golden("dyns", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(3), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/dyns.yir");
+});
+test("yir build, calls: a read and the two borrows through `Index` and `IndexMut`, on a list", {
+  run := _lower("index", _INDEX, YirMode.All, io);
+  same := _matches_golden("index", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(3), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/index.yir");
+});
+test("yir build, calls: a wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type", {
+  run := _lower("wrappers", _WRAPPERS, YirMode.All, io);
+  same := _matches_golden("wrappers", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(10), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/wrappers.yir");
+});
+test("yir build, calls: a compile-time string, a `::` constant and a number at `&T` slots", {
+  run := _lower("constants", _CONSTANTS, YirMode.All, io);
+  same := _matches_golden("constants", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(14), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/constants.yir");
+});
+test("yir build, calls: a generic callee names its type arguments, a static method, a method of a std generic with a default", {
+  run := _lower("instances", _INSTANCES, YirMode.All, io);
+  same := _matches_golden("instances", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(12), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/instances.yir");
+});
+test("yir build, calls: a trait's method is entered with the trait's signature, as the bound writes it for a type parameter's value", {
+  run := _lower("traits", _TRAITS, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.callees.contains("copied calls clone : fn(self : &Self) -> Self, Self := Holder;"), "a derived `clone` is not read as `Clone.clone`");
+  assert(run.callees.contains("bound calls pull : fn(self : &Self : ((pull : fn(self : &Self) -> T : (Copy)))) -> T, Self := Slot(&i32), T := &i32;"), "a call through a bound is not read as the bound writes it");
+  // `traits.yo:21:117` is the body of `beside`, whose instance has no name of
+  // its own.
+  assert(run.callees.contains("traits.yo:21:117 calls pull : fn(self : &Slot(E : (Copy))) -> E : (Copy), E := &i32;"), "a member whose trait names a binder of the impl is not read by the impl, which ties it to the receiver");
+  // `Self` has the bounds of the type parameter it is called on.
+  // The printer names the enum as `Iterator` declares it, `Option(Item)`; that
+  // `T` is among the binders, and `Item` is not, says the slot holds `T`.
+  assert(run.callees.contains("stepped calls next : fn(self : &mut Self : (Iterator)) -> Option(") && run.callees.contains("), Self := Count, T := i32;"), "an associated type is not read as the bound gives it");
+  assert(run.callees.contains("counted calls count : fn(self : &Tag(T)) -> usize, T := i32;"), "a parameter that no field has is not bound");
+  assert(run.callees.contains("see calls seen : ") && !run.callees.contains("see calls seen : fn(self : &Self)"), "an impl that takes `self` by value is read as the trait's `&Self`");
+  assert(run.callees.contains("stores calls take : fn(self : &mut Keep("), "a member that stores its argument in the receiver does not say that the two share an origin");
+  assert(run.callees.contains("sized calls peek : fn(self : &Slot(E)) -> usize, E := i32;"), "an inherent method lost its impl's signature");
+});
+test("yir build, calls: `next` on a receiver that hides its type is the trait's, so an item holds what the iterator holds", {
+  run := _lower("hidden-receiver", _HIDDEN_RECEIVER, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.callees.contains("of_list calls next : fn(self : &mut Self) -> Option("), "the `next` of an iterator that a function hands out is not read as the trait writes it");
+  assert(run.callees.contains("of_generator calls next : fn(self : &mut Self) -> Option("), "the `next` of a generator that a function hands out is not read as the trait writes it");
+  assert(run.callees.contains("Item := &i32"), "the item is not what the call says");
+});
+test("yir build, calls: a trait's default that a sibling member forced first, while its impl was evaluated, is entered with the trait's signature", {
+  run := _lower("defaults", _DEFAULTS, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.callees.contains("use_forced calls has : fn(self : &Self) -> bool, Self := Forced;"), "a default registered from inside its impl is not read as `Look.has`");
+});
+test("yir build, calls: a binder that no argument and no capture says is read off the instance or the parameter's default", {
+  run := _lower("unbound", _UNBOUND, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  // The impl is generic over an origin alone, so the default captures no `Self`.
+  assert(run.callees.contains(" calls has : fn(self : &Self) -> bool, Self := Single("), "a default called from inside its impl has no `Self`");
+  assert(run.callees.contains("use_type_size calls type_size : ") && run.callees.contains("T := Wide;"), "a type parameter left to its default has no type");
+});
+test("yir build, calls: a function of a module value is given the type written for it", {
+  run := _lower("module", _MODULE, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.callees.contains("use_module calls sized : ") && run.callees.contains("T := Wide;"), "the module was taken for a receiver, and the type for a value");
+});
+test("yir build, calls: a C function says where its code is, the headers that declare it or a linker's symbol", {
+  run := _lower("externs", _EXTERNS, YirMode.All, io);
+  same := _matches_golden("externs", &run, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(same, "the dumps differ from tests/yir/dump/calls/externs.yir");
+});
+// No golden: the instance ids of a body with a closure's slot hold numbers of the run.
+test("yir build, calls: a call through a function value has the type the definition writes for it", {
+  run := _lower("written", _WRITTEN, YirMode.All, io);
+  clean := _no_fault(&run);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  parameter := run.dumps.contains("indirect(copy _1, written fn(x : &T) -> T)(copy _3)");
+  settled := run.dumps.contains("indirect(copy _4, written fn(x : &T, n : i32) -> T)(copy _5, copy _7)");
+  field := run.dumps.contains("indirect(copy _1.*.f0, written fn(x : &");
+  closed := run.dumps.contains("indirect(copy _1, written Fn(&T) -> T)(copy _3)");
+  plain := (run.dumps.contains("indirect(copy _1)(copy _3)") && run.dumps.contains("indirect(copy _3)(copy _4)"));
+  if(!(parameter && settled && field && closed && plain), {
+    println(&run.dumps);
+  });
+  assert(parameter, "a parameter has the instance's type alone");
+  assert(settled, "a parameter read before the arguments has the instance's type alone");
+  assert(field, "a field of a parameter has the instance's type alone");
+  assert(closed, "a function given to a closure's slot is not called as the slot writes it");
+  assert(plain, "a value that is no parameter of a generic body has another type than its own");
+});

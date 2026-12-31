@@ -1,0 +1,292 @@
+//! `YO_DROP_TRACE=1`: the C emitter says where it drops
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.2). The lowering's `drop` and
+//! `storage_dead` statements are compared with these lines.
+//!
+//! One line each, to standard error, in emission order. `<key>` names the
+//! body (`body_key`), `<site>` is `<module>:<row>:<col>` as diagnostics print
+//! it, `<id>` an expression id, `-` an unknown part:
+//!
+//!   [drop-trace] <key> body fn=<instance> c=<C function> in=<key|->
+//!   [drop-trace] <key> drop id=<id|-> why=<why> target=<name>@<site> node=<id>@<site> c=<C place>
+//!   [drop-trace] <key> temp-end how=<drop|scope> target=<name>@<site> node=<id>@<site>
+//!   [drop-trace] <key> slots state=<state> why=<await|yield> node=<id>@<site> locals=<name>@<site>,… operands=<id>,…
+//!
+//! - `body` opens a body. `fn` is the function id it is emitted for, which
+//!   spells the instance of a generic one, or its frame's id; `c` is its C
+//!   function. `in` is the body whose C it is emitted into, and `c` is then
+//!   `-`: an await-site fusion emits a wrapper's body and its block again
+//!   there, under their own keys, so a key's lines after a `body` line belong
+//!   to that emission.
+//! - `drop`: `id` is the scheduled `__yo_drop` node, `-` for a drop with none.
+//!   `node` is the node the drop is emitted for, and with `why` it names the
+//!   path: `scope` a block's end, `statement` the end of the statement that
+//!   lent the temporary, `node` after the node's value was taken (a call's
+//!   temporaries, a condition, a guard, an arm), `branch` inside or after a
+//!   short circuit, `exit` a `return`, `break` or `continue` (two exits that
+//!   drop one value are two lines, each with its exit's `node`), `old-value`
+//!   the value an assignment replaced, `unbound` a part a consuming pattern
+//!   binds to no name, `step-pin` the cell a re-pointed borrow leaves,
+//!   `resume-argument` the argument a discarded `yield` receives, `captures`
+//!   a fused block's capture record, `in-place` `drop_in_place`, and
+//!   `explicit` a written `drop(x)` or `consume(x)`.
+//! - `temp-end`: a minted temporary ends. `how=drop` right after its drop on a
+//!   path that goes on; `how=scope` where the C block that declares it closes,
+//!   for one that was moved out or has nothing to drop. An exit ends every
+//!   storage and prints none.
+//! - `slots`: the locals of the frame being emitted that have a field in it,
+//!   at one suspension; `state` is the state that resumes, `none` for an await
+//!   of a frame that never suspends, `fused` for a fused await. `operands` are
+//!   the operands held in the frame across a later operand's suspension.
+//!
+//! Not traced: what no body emits. That is drop glue, a frame's release and
+//! abort walk (they drop a task's captures and result), the thread wrappers'
+//! captures, and the runtime's own releases (an await's of its future).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ eprintln } :: import("std/fmt");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, BK_RETURN, BK_BEGIN } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
+{ Variable } :: import("../../env.yo");
+{ debug_knob, display_module_path, is_any_temp_variable_name } :: import("../../utils.yo");
+{ scope_variables } :: import("../../expr-info.yo");
+{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ get_deferred_drop_target_atom } :: import("./index.yo");
+(g_drop_trace : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
+/// A body being emitted: its key, and the temporaries whose `temp-end` is
+/// printed on the path that goes on.
+_TraceBody :: struct(key : String, ended : HashSet(String));
+/// A scheduled drop about to be emitted: the operand it releases, its id, and
+/// the reason and node its emission point gave.
+_TraceDrop :: struct(operand : ExprId, id : ExprId, why : String, node : AstExpr);
+derive(_TraceDrop, Clone);
+/// The bodies being emitted, innermost last.
+(g_trace_bodies : RefCell(ArrayList(_TraceBody))) = RefCell(ArrayList(_TraceBody)).new(ArrayList(_TraceBody).new());
+/// The reason and node of the drop list being flushed (`trace_drop_site`).
+(g_trace_site : RefCell(Option(_TraceDrop))) = RefCell(Option(_TraceDrop)).new(Option(_TraceDrop).None);
+/// The scheduled drop announced and not emitted yet.
+(g_trace_next : RefCell(Option(_TraceDrop))) = RefCell(Option(_TraceDrop)).new(Option(_TraceDrop).None);
+/// A module path as the lines spell it. The path of code the compiler wrote is
+/// `auto-generated://` and its text.
+_module_text :: (fn(path : &String, ensures(!r.contains("\n") || !path.starts_with("auto-generated://"))) -> (r : String))(
+  if(path.starts_with("auto-generated://"), String.from("auto-generated"), display_module_path(path))
+);
+/// A token's position as `<module>:<row>:<col>`.
+_token_site :: (fn(tok : &Token, ensures(r.contains(":"))) -> (r : String))(
+  `${_module_text(&tok.*.*.module_path.*)}:${usize(tok.*.*.row) + usize(1)}:${usize(tok.*.*.column) + usize(1)}`
+);
+/// The key of the body `body`, the root node of a function's, a closure's or a
+/// frame's body: its position and its id. The id is what identifies it. A
+/// function id does not: a definition is evaluated under a throwaway one, and
+/// the instances of a generic function are clones with ids of their own.
+/// The rule for the module: the path as diagnostics print it, and plain
+/// `auto-generated` for a token of generated code, whose path is
+/// `auto-generated://` and then the text itself, of several lines. Any other
+/// writer of this key follows the same rule, or the two do not match.
+body_key :: (fn(body : &AstExpr, ensures(r.contains("#"))) -> (r : String))(
+  `${_token_site(&ast_expr_token(body))}#${ast_expr_id(body)}`
+);
+_current_key :: (fn(ensures(r.len() > usize(0))) -> (r : String))(
+  match(g_trace_bodies.with(bs => match(bs.last(), .Some(b) => Option(String).Some(b.key.clone()), .None => Option(String).None)), .Some(k) => k, .None => String.from("-"))
+);
+_node_text :: (fn(node : &AstExpr, ensures(r.contains("@"))) -> (r : String))(
+  `${ast_expr_id(node)}@${_token_site(&ast_expr_token(node))}`
+);
+/// `body` is emitted from now on, for the instance `instance`, into the C
+/// function `c_name`.
+trace_body_begin :: (fn(body : &AstExpr, instance : &String, c_name : &String, ensures(!g_drop_trace || g_trace_bodies.with(bs => (bs.len() > usize(0))))) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  key := body_key(body);
+  eprintln(`[drop-trace] ${key} body fn=${instance.*} c=${c_name.*} in=${_current_key()}`);
+  g_trace_bodies.with_mut({ key }(bs) => bs.push(_TraceBody(key : key, ended : HashSet(String).new())));
+});
+/// The innermost body is emitted.
+trace_body_end :: (fn() -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  g_trace_bodies.with_mut(bs => {
+    _popped := bs.pop();
+  });
+});
+/// The drops announced next (`trace_scheduled_drop`) are emitted for `node`,
+/// for the reason `why`.
+trace_drop_site :: (fn(why : &(str, static), node : &AstExpr) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  site := _TraceDrop(operand : ast_expr_id(node), id : ast_expr_id(node), why : String.from(why), node : Rc.clone(node.*));
+  g_trace_site.with_mut({ site }(s) => {
+    s.* = Option(_TraceDrop).Some(site);
+  });
+});
+/// The scheduled drop `drop_expr` is generated next, at the current site.
+trace_scheduled_drop :: (fn(drop_expr : &AstExpr) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  match(
+    g_trace_site.with(s => s.clone()),
+    .Some(site) => {
+      operand := match(get_deferred_drop_target_atom(drop_expr), .Some(a) => ast_expr_id(&a), .None => ast_expr_id(drop_expr));
+      next := _TraceDrop(operand : operand, id : ast_expr_id(drop_expr), why : site.why.clone(), node : Rc.clone(site.node));
+      g_trace_next.with_mut({ next }(n) => {
+        n.* = Option(_TraceDrop).Some(next);
+      });
+    },
+    .None => ()
+  );
+});
+/// The scheduled drop `drop_expr` is generated next, for `node`.
+trace_drop_at :: (fn(why : &(str, static), node : &AstExpr, drop_expr : &AstExpr) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  trace_drop_site(why, node);
+  trace_scheduled_drop(drop_expr);
+});
+/// The reason of a flush of `carrier`'s own drop list.
+trace_carrier_drop :: (fn(carrier : &AstExpr, drop_expr : &AstExpr) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  cond(
+    (ast_expr_is_fn_call_of(carrier, BK_RETURN, Option(usize).None) || ast_expr_is_atom_of(carrier, BK_RETURN)) => trace_drop_at("exit", carrier, drop_expr),
+    ast_expr_is_fn_call_of(carrier, BK_BEGIN, Option(usize).None) => trace_drop_at("scope", carrier, drop_expr),
+    true => trace_drop_at("node", carrier, drop_expr)
+  );
+});
+/// `name@site` of the variable the atom `operand` names; `-` for any other
+/// operand.
+_operand_target :: (fn(operand : &AstExpr, context : &FunctionGenerationContext, ensures(r.0.len() > usize(0))) -> (r : Tuple(String, String)))({
+  if(!ast_expr_is_atom(operand), {
+    return((String.from("-"), String.from("-")));
+  });
+  name := ast_expr_token(operand).*.value.*.clone();
+  site := match(
+    context.base.get_expr_info(operand),
+    .Some(ei) => match(scope_variables(ast_expr_id(operand), &ei.env(), &name).last().cloned(), .Some(v) => _token_site(&v.*.token), .None => String.from("-")),
+    .None => String.from("-")
+  );
+  (if(name.len() > usize(0), name, String.from("-")), site)
+});
+_print_temp_end :: (fn(how : &(str, static), name : &String, site : &String, node : &AstExpr) -> unit)({
+  eprintln(`[drop-trace] ${_current_key()} temp-end how=${how} target=${name.*}@${site.*} node=${_node_text(node)}`);
+  ended := name.clone();
+  g_trace_bodies.with_mut({ ended }(bs) => match(
+    bs.last_mut(),
+    .Some(b) => {
+      _new := b.ended.insert(ended);
+    },
+    .None => ()
+  ));
+});
+/// The drop of `operand`, the C place `code`, is emitted: its statements are
+/// `written`, or its text goes back to the emission point. The drop announced
+/// last is this one when it names the operand; otherwise it is written in the
+/// program.
+trace_drop_emitted :: (fn(operand : &AstExpr, code : &String, context : &FunctionGenerationContext) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  announced := g_trace_next.with_mut(n => n.take());
+  (name, site) := _operand_target(operand, context);
+  (id, why, node) := match(
+    announced,
+    .Some(a) => if(a.operand == ast_expr_id(operand), (a.id.to_string(), a.why.clone(), Rc.clone(a.node)), (String.from("-"), String.from("explicit"), Rc.clone(operand.*))),
+    .None => (String.from("-"), String.from("explicit"), Rc.clone(operand.*))
+  );
+  is_exit := (why == "exit");
+  eprintln(`[drop-trace] ${_current_key()} drop id=${id} why=${why} target=${name}@${site} node=${_node_text(&node)} c=${code.*}`);
+  if(!is_exit && is_any_temp_variable_name(&name), {
+    _print_temp_end("drop", &name, &site, &node);
+  });
+});
+/// A drop with no `__yo_drop` node, of the C place `code`.
+trace_direct_drop :: (fn(why : &(str, static), node : &AstExpr, code : &String) -> unit)(
+  _print_direct_drop(why, node, &String.from("-@-"), code)
+);
+/// A drop with no `__yo_drop` node, of the variable `target` held in `code`.
+trace_variable_drop :: (fn(why : &(str, static), node : &AstExpr, target : &Variable, code : &String) -> unit)(
+  if(g_drop_trace, _print_direct_drop(why, node, &`${target.*.*.name}@${_token_site(&target.*.*.token)}`, code))
+);
+_print_direct_drop :: (fn(why : &(str, static), node : &AstExpr, target : &String, code : &String) -> unit)(
+  if(g_drop_trace, eprintln(`[drop-trace] ${_current_key()} drop id=- why=${why} target=${target.*} node=${_node_text(node)} c=${code.*}`))
+);
+/// The innermost open C block closes: the temporaries it declares end, but for
+/// those whose end is printed.
+trace_scope_end :: (fn(block : &AstExpr, context : &FunctionGenerationContext) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  names := context.base.declared_scopes.*.with(xs => xs.clone());
+  mut(ended) := g_trace_bodies.with(bs => match(bs.last(), .Some(b) => b.ended.clone(), .None => HashSet(String).new()));
+  (mut(i) : usize) = names.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    name := names(i).clone();
+    if(name == "{", {
+      return(());
+    });
+    if(is_any_temp_variable_name(&name) && !ended.contains(&name), {
+      ended.insert(name.clone());
+      _print_temp_end("scope", &name, &String.from("-"), block);
+    });
+  });
+});
+/// `SuspensionCapturedVariable.decl_site` (0-based, the module path as its
+/// token spells it) as a site, `-` for a synthesized local's empty one.
+_decl_site_text :: (fn(decl_site : &String, ensures(r.len() > usize(0))) -> (r : String))({
+  mut(parts) := decl_site.split(":").map(piece => piece.to_string()).collect(ArrayList(String));
+  n := parts.len();
+  if(n < usize(3), {
+    return(String.from("-"));
+  });
+  col := parts.pop().unwrap_or(String.new()).parse(usize).unwrap_or(usize(0));
+  row := parts.pop().unwrap_or(String.new()).parse(usize).unwrap_or(usize(0));
+  `${_module_text(&parts.join(":"))}:${row + usize(1)}:${col + usize(1)}`
+});
+/// The frame being emitted suspends at `node` and resumes in `state`: the
+/// locals that have a field in it.
+trace_slots :: (fn(why : &(str, static), state : &String, node : &AstExpr, context : &FunctionGenerationContext) -> unit)({
+  if(!g_drop_trace, {
+    return(());
+  });
+  mut(locals) := ArrayList(String).new();
+  match(
+    &context.state_machine_variables,
+    .Some(vars) => for(vars, (_id, cv) => {
+      if(match(cv.kind, .Local => true, .Outer => false), {
+        locals.push(`${cv.base.name}@${_decl_site_text(&cv.base.decl_site)}`);
+      });
+    }),
+    .None => ()
+  );
+  locals.sort();
+  mut(operands) := ArrayList(usize).new();
+  match(
+    &context.sm_operand_holds,
+    .Some(holds) => for(holds, id => operands.push(id.*)),
+    .None => ()
+  );
+  operands.sort();
+  ids := operands.iter().map(id => id.to_string()).collect(ArrayList(String));
+  eprintln(`[drop-trace] ${_current_key()} slots state=${state.*} why=${why} node=${_node_text(node)} locals=${locals.join(",")} operands=${ids.join(",")}`);
+});
+export(
+  body_key,
+  trace_body_begin,
+  trace_body_end,
+  trace_drop_site,
+  trace_scheduled_drop,
+  trace_drop_at,
+  trace_carrier_drop,
+  trace_drop_emitted,
+  trace_direct_drop,
+  trace_variable_drop,
+  trace_scope_end,
+  trace_slots
+);

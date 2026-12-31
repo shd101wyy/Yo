@@ -6,12 +6,15 @@
 { Display } :: import("std/fmt");
 { arch, Arch } :: import("std/process");
 { String } :: import("std/string");
+{ Path } :: import("std/path");
+{ read_dir } :: import("std/fs/dir");
+{ read_file_sync } :: import("../../src/manifest.yo");
 { NONE } :: import("../../src/kernel/tables.yo");
-{ Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
+{ Mark, Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
 { Const, C_AXIOM, C_DEF, C_THEOREM, C_OPAQUE, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
-{ Checker } :: import("../../src/kernel/check.yo");
-{ check_export } :: import("../../src/kernel/driver.yo");
+{ Checker, MAX_TERMS } :: import("../../src/kernel/check.yo");
+{ Report, Session, Stream, check_export } :: import("../../src/kernel/driver.yo");
 ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
 /// A checker with a few constants, all without universe parameters:
 /// `A : Type`, `a b : A`, `P Q : Prop`, `p q : P`, `f : A → A`,
@@ -326,28 +329,257 @@ test("a file with a declaration that was not looked at is accepted in part", {
   ck(r.0 == Verdict.InPart, r.1.clone());
   _refuse(`${bad}\n{"axiom":{"name":2,"levelParams":[],"type":5,"isUnsafe":false}}`.as_str(), "type was expected");
 });
-test("axioms: any by default, else only the allowed ones", {
-  ax := "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  one := _run(ax, "a");
+/// `axiom a : Prop`.
+_AXIOM :: "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n";
+/// Term 6 is `a`, and `def b : Prop := a`.
+_USE_A :: "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}\n";
+/// The verdict on `body` when only the axiom `b` is allowed is `ok`, or a refusal that says `why`.
+_with_list :: (fn(body : &str, why : &str) -> unit)({
+  r := _run(body, "b");
+  if(why.len() == usize(0), ck(r.0 == Verdict.Accepted, r.1.clone()), ck((r.0 == Verdict.Refused) && r.1.contains(why), `"${r.1}", not "${why}"`));
+});
+test("axioms: any by default, else only the allowed ones are used", {
+  _accept(`${_AXIOM}${_USE_A}`.as_str());
+  one := _run(`${_AXIOM}${_USE_A}`.as_str(), "a");
   ck(one.0 == Verdict.Accepted, one.1.clone());
-  two := _run(ax, "b");
-  ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
+  // Stated and used by nothing: no claim rests on it.
+  _with_list(_AXIOM, "");
+  _with_list(`${_AXIOM}{"def":{"name":2,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"safe","all":[2]}}`.as_str(), "");
+  // Used in a value.
+  _with_list(`${_AXIOM}${_USE_A}`.as_str(), "uses the axiom a,");
+  // Used by an opaque constant, and only in the type of another: `opaque b : a → a`.
+  imp := "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"ie\":7,\"forallE\":{\"name\":0,\"type\":6,\"body\":6,\"binderInfo\":\"default\"}}\n{\"ie\":8,\"lam\":{\"name\":0,\"type\":6,\"body\":4,\"binderInfo\":\"default\"}}\n";
+  _with_list(`${_AXIOM}${imp}{"opaque":{"name":2,"levelParams":[],"type":7,"value":8,"isUnsafe":false,"all":[2]}}`.as_str(), "uses the axiom a,");
+  // Named by the statement of another axiom, allowed itself, and by nothing else.
+  _with_list(`${_AXIOM}${imp}{"axiom":{"name":2,"levelParams":[],"type":7,"isUnsafe":false}}`.as_str(), "uses the axiom a,");
+  // The term that names it stands in the file before the axiom does, and nothing uses the term.
+  _with_list(`{"ie":6,"const":{"name":1,"us":[]}}\n${_AXIOM}`.as_str(), "");
+  _with_list(`{"ie":6,"const":{"name":1,"us":[]}}\n${_AXIOM}{"def":{"name":2,"levelParams":[],"type":1,"value":6,"hints":"abbrev","safety":"safe","all":[2]}}`.as_str(), "uses the axiom a,");
+});
+test("a theorem that uses a theorem over an axiom that is not allowed never comes up", {
+  // `theorem b : ∀ p : Prop, p → p` needs none; `theorem x : a := y` is where the check stops, before `z : a := x`.
+  body := `${_AXIOM}{"ie":6,"const":{"name":1,"us":[]}}\n{"in":4,"str":{"pre":0,"str":"y"}}\n{"in":5,"str":{"pre":0,"str":"x"}}\n{"in":6,"str":{"pre":0,"str":"z"}}\n{"axiom":{"name":4,"levelParams":[],"type":6,"isUnsafe":false}}\n{"ie":7,"const":{"name":4,"us":[]}}\n{"thm":{"name":5,"levelParams":[],"type":6,"value":7,"all":[5]}}\n{"ie":8,"const":{"name":5,"us":[]}}\n{"thm":{"name":6,"levelParams":[],"type":6,"value":8,"all":[6]}}`;
+  text := `${_HEADER}${_BASE}${body}`;
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(text.as_str().as_bytes());
+  only_a := check_export(&src, &(.Some(ArrayList(String).from([String.from("a"),]))));
+  ck((only_a.verdict() == Verdict.Refused) && (only_a.decl == "x"), only_a.decl.clone());
+  all_ := check_export(&src, &(.None));
+  ck((all_.verdict() == Verdict.Accepted) && (all_.theorems == usize(2)), `${all_.theorems}`);
+  ck((all_.axioms.len() == usize(2)) && all_.unused.is_empty(), all_.axioms.join(", "));
+});
+test("the report tells the axioms that nothing uses from the others", {
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${_AXIOM}{"in":4,"str":{"pre":0,"str":"c"}}\n{"axiom":{"name":4,"levelParams":[],"type":1,"isUnsafe":false}}\n${_USE_A}`.as_str().as_bytes());
+  r := check_export(&src, &(.Some(ArrayList(String).from([String.from("a"),]))));
+  ck(r.verdict() == Verdict.Accepted, r.decl.clone());
+  ck((r.axioms.join(",") == "a") && (r.unused.join(",") == "c"), `${r.axioms.join(",")} / ${r.unused.join(",")}`);
+  // A session answers questions about terms that come later, so there an axiom outside
+  // the list is refused where it is stated.
+  match(
+    Session.open(&src, &(.Some(ArrayList(String).from([String.from("a"),])))),
+    .Ok(_) => ck(false, "a session took an axiom that is not in its list"),
+    .Err(rep) => ck(rep.decl == "c", rep.decl.clone())
+  );
 });
 test("an axiom is allowed by its name, not by the text of its name", {
   // One part `a.b`, and the parts `a` and 1: neither is `a.b` or `a.1`.
-  dot := "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"a.b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  one := _run(dot, "a.b");
+  use_ := "{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"ie\":6,\"const\":{\"name\":4,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
+  one := _run(`{"in":4,"str":{"pre":0,"str":"a.b"}}\n${use_}`.as_str(), "a.b");
   ck((one.0 == Verdict.Refused) && one.1.contains("allowed"), one.1.clone());
-  number := "{\"in\":4,\"num\":{\"pre\":1,\"i\":1}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  two := _run(number, "a.1");
+  two := _run(`{"in":4,"num":{"pre":1,"i":1}}\n${use_}`.as_str(), "a.1");
   ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
-  parts := "{\"in\":4,\"str\":{\"pre\":1,\"str\":\"b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
-  three := _run(parts, "a.b");
+  three := _run(`{"in":4,"str":{"pre":1,"str":"b"}}\n${use_}`.as_str(), "a.b");
   ck(three.0 == Verdict.Accepted, three.1.clone());
 });
 test("an empty file is no accepted export", {
   r := check_export(&ArrayList(u8).new(), &(.None));
   ck(r.verdict() == Verdict.Refused, "empty");
+});
+/// The report on `src` when it arrives in blocks of `size` bytes.
+_in_blocks :: (fn(src : &ArrayList(u8), size : usize) -> Report)(_through(Stream.new(&(.None)), src, size));
+_through :: (fn(started : Stream, src : &ArrayList(u8), size : usize) -> Report)({
+  mut(stream) := started;
+  mut(buf) := ArrayList(u8).new();
+  (mut(at) : usize) = usize(0);
+  while(stream.feed(&mut buf) && (at < src.len()), {
+    (mut(n) : usize) = usize(0);
+    while((n < size) && (at < src.len()), n = (n + usize(1)), {
+      buf.push(src(at));
+      at = (at + usize(1));
+    });
+  });
+  stream.end(&buf)
+});
+_said :: (fn(r : &Report) -> String)(
+  `${r.line} ${r.decl} ${match(&r.error, .Some(e) => e.message(), .None => `accepted`)} ${r.axioms.join(",")} ${r.format}`
+);
+test("an export says the same in blocks of any size", {
+  // The name `é` is two bytes: a block may end between them.
+  body := "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"é\"}}\r\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"ie\":6,\"const\":{\"name\":4,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+  beyond := (src.len() + usize(1));
+  whole := _said(&check_export(&src, &(.None)));
+  ck(whole.contains("accepted é"), whole.clone());
+  (mut(size) : usize) = usize(1);
+  while(size <= beyond, size = (size + usize(1)), {
+    r := _in_blocks(&src, size);
+    ck(_said(&r) == whole, `${size}: ${_said(&r)}`);
+  });
+});
+/// The report on `src` when what the kernel knows is dropped after every `room` terms, and
+/// the file is judged after every `batch` terms of it.
+_dropping :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), batch : usize, room : usize) -> String)(_within(src, allowed, batch, room, MAX_TERMS));
+_within :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), batch : usize, room : usize, terms : usize) -> String)({
+  mut(stream) := Stream.new(allowed);
+  stream.tables(batch, room, terms);
+  r := _through(stream, src, usize(1000000));
+  `${_said(&r)} ${r.unused.join(",")} ${r.definitions} ${r.theorems} ${r.opaques} ${r.inductives} ${r.quotients} ${r.native.join(",")} ${r.skipped}`
+});
+test("an export says the same whatever the kernel knows from its other declarations", {
+  known := Option(ArrayList(String)).Some(ArrayList(String).from([String.from("propext"), String.from("Classical.choice"), String.from("Quot.sound")]));
+  (mut(files) : usize) = usize(0);
+  for("axiom-names block-as-derived exit-codes forged-constants forged-prelude".split(" "), case_ => {
+    dir := `tests/cli-cases/kernel-check-${case_}/fixture`;
+    entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("the fixtures are there (the cwd must be the repo root)");
+    for(&entries, e => {
+      path := `${dir}/${e.file_name}`;
+      src := match(read_file_sync(&path), .Ok(b) => b, .Err(_) => ArrayList(u8).new());
+      files = (files + usize(1));
+      // After each declaration, and with each judged as soon as it is read.
+      empty := _dropping(&src, &known, usize(0), usize(0));
+      if(path.contains("two-nested-types"), ck(empty.contains(" accepted "), empty.clone()));
+      for([(usize(0), usize(1000000)), (usize(100), usize(100)), (usize(1000000), usize(1000000))], t => {
+        said := _dropping(&src, &known, t.0, t.1);
+        ck(said == empty, `${path}, ${t.0}, ${t.1}: ${said}\nnot ${empty}`);
+      });
+    });
+  });
+  ck(files > usize(80), files);
+});
+test("terms that are only kept do not bring a declaration to its limit", {
+  // `d0 := fun x => x`, and then each one is the one before it, twice.
+  mut(body) := String.from("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"d0\"}}\n{\"def\":{\"name\":4,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[4]}}");
+  for(usize(1) .. usize(40), i => {
+    n := (usize(4) + i);
+    t := (usize(2) + (usize(4) * i));
+    body.push_str(
+      `\n{"in":${n},"str":{"pre":0,"str":"d${i}"}}\n{"ie":${t},"const":{"name":${n - usize(1)},"us":[]}}\n{"ie":${t + usize(1)},"app":{"fn":${t},"arg":4}}\n{"ie":${t + usize(2)},"app":{"fn":${t},"arg":${t + usize(1)}}}\n{"ie":${t + usize(3)},"lam":{"name":0,"type":1,"body":${t + usize(2)},"binderInfo":"default"}}\n{"def":{"name":${n},"levelParams":[],"type":3,"value":${t + usize(3)},"hints":"abbrev","safety":"safe","all":[${n}]}}`.as_str()
+    );
+  });
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+  far := usize(100000000);
+  accepted := " accepted ";
+  // The least limit under which the file is accepted when nothing is kept.
+  (mut(low) : usize) = usize(0);
+  (mut(terms) : usize) = usize(1000000);
+  whole := _within(&src, &(.None), far, usize(0), terms);
+  ck(whole.contains(accepted), whole.clone());
+  while((low + usize(1)) < terms, {
+    half := ((low + terms) / usize(2));
+    if(_within(&src, &(.None), far, usize(0), half).contains(accepted), {
+      terms = half;
+    }, {
+      low = half;
+    });
+  });
+  said := _within(&src, &(.None), far, far, terms);
+  ck(said == whole, `${terms}: ${said}`);
+});
+test("the first fault of a file is the one reported, however late it is judged", {
+  bad := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}";
+  good := "{\"axiom\":{\"name\":2,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  for([usize(0), usize(1000000)], batch => {
+    for([`${bad}\n{`, `${bad}\n${bad}`, `${bad}\n${good}\n${good}`], body => {
+      mut(src) := ArrayList(u8).new();
+      src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+      said := _dropping(&src, &(.None), batch, usize(1000000));
+      ck(said.starts_with("13 a ") && said.contains("type"), said);
+    });
+    mut(src) := ArrayList(u8).new();
+    src.extend_from_slice(`${_HEADER}${_BASE}${good}\n{`.as_str().as_bytes());
+    said := _dropping(&src, &(.None), batch, usize(1000000));
+    ck(said.starts_with("14  "), said);
+  });
+});
+test("an export that is cut inside a line is refused", {
+  body := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}";
+  text := `${_HEADER}${_BASE}${body}`;
+  mut(src) := ArrayList(u8).new();
+  for(text.bytes(), c => {
+    // `src` ends inside a line unless a line break is its last byte or the next one.
+    inside := (!src.is_empty() && (src(src.len() - usize(1)) != u8(10)) && (c != u8(10)));
+    if(inside, {
+      r := _in_blocks(&src, usize(100));
+      ck((r.verdict() == Verdict.Refused) && (r.line > usize(0)), `cut at ${src.len()}: ${_said(&r)}`);
+    });
+    src.push(c);
+  });
+  ck(_in_blocks(&src, usize(100)).verdict() == Verdict.Accepted, "the whole export");
+});
+test("a type that was only found is no check", {
+  for([false, true], keep => {
+    mut(w) := _world();
+    k := &mut w.ck;
+    k.keep = keep;
+    // `f p` is no term: `p` is not in `A`. `infer` is for terms that were checked, and does
+    // not look.
+    fp := k.st.app(w.f, w.p);
+    ck(match(k.infer(fp), .Ok(t) => (t == w.a_ty), .Err(_) => false), "the type of a value of `f`");
+    _no(k, fp, "argument");
+    _ := k.infer(fp);
+    k.start(EMPTY);
+    _no(k, fp, "argument");
+    ck(k.infer(fp).is_ok(), "the type that was found is still known");
+  });
+});
+/// Judges `t` after `before`, or alone when that is `NONE`: whether it is accepted, and
+/// whether empty tables are known to say the same.
+_after :: (fn(k : &mut Checker, m : Mark, before : u32, t : u32) -> Tuple(bool, bool))({
+  k.forget(m);
+  if(before != NONE, {
+    k.start(EMPTY);
+    match(k.check(before), .Ok(_) => (), .Err(e) => ck(false, `the first is beyond a limit: ${e.message()}`));
+  });
+  k.start(EMPTY);
+  yes := k.check(t).is_ok();
+  (yes, k.settled())
+});
+test("an answer that empty tables may not reach within the limits is told from the others", {
+  // It nests as deep as the test after it.
+  if(arch == Arch.Wasm32, return(()));
+  mut(w) := _world();
+  k := &mut w.ck;
+  k.keep = true;
+  mut(towers) := ArrayList(u32).new();
+  (mut(t) : u32) = w.a;
+  for(usize(0) .. usize(60000), i => {
+    if((i % usize(100)) == usize(0), towers.push(t));
+    t = k.st.app(w.f, t);
+  });
+  m := k.st.mark();
+  steps := k.max_steps;
+  // The limit on depth and on steps, each with two towers: the higher one alone does not
+  // pass, and does after the lower one, whose height it is spared. For the limit on terms
+  // the kept ones count.
+  (mut(deep) : usize) = usize(50);
+  while(_after(k, m, NONE, towers(deep)).0, deep = (deep + usize(50)), ());
+  for("depth steps".split(" "), which => {
+    (low, high) := if(which == "depth", (deep - usize(50), deep), (usize(20), usize(30)));
+    _after(k, m, NONE, towers(high));
+    if(which == "steps", {
+      k.max_steps = (k.steps() - u64(1));
+    });
+    ck(!_after(k, m, NONE, towers(high)).0, `${which}: alone it is beyond the limit`);
+    r := _after(k, m, towers(low), towers(high));
+    ck(!(r.0 && r.1), `${which}: after another it is accepted, and said to be alone`);
+    ck(r.0, `${which}: it is accepted after the lower one`);
+    k.max_steps = steps;
+  });
+  r := _after(k, m, towers(usize(20)), towers(usize(30)));
+  ck(r.0 && r.1, "far from the limits the answer stands");
 });
 test("a term deeper than the check may recurse is not judged", {
   // The check nests one frame per application, so `MAX_DEPTH` (50,000) is met
@@ -362,4 +594,49 @@ test("a term deeper than the check may recurse is not judged", {
     t = w.ck.st.app(w.f, t);
   });
   match(w.ck.check(t), .Ok(_) => ck(false, "accepted"), .Err(e) => ck(e.verdict() == Verdict.NotJudged, e.message()));
+});
+/// How many of the lines of `src` start with `head`.
+_starting :: (fn(src : &String, head : &str) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(src.split("\n"), l => {
+    if(l.starts_with(&head.*), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+test("nothing is kept over a block, a quotient or an operation on naturals", {
+  for([("lift-ok", usize(0)), ("shift-left-ok", usize(3))], t => {
+    path := `tests/cli-cases/kernel-check-forged-constants/fixture/${t.0}.ndjson`;
+    src := match(read_file_sync(&path), .Ok(b) => b, .Err(_) => ArrayList(u8).new());
+    text := String.from_utf8(src.clone()).expect("an export is text");
+    alone := (_starting(&text, "{\"inductive") + _starting(&text, "{\"quot") + t.1);
+    ck(alone > usize(4), alone);
+    match(
+      Session.open(&src, &(.None)),
+      // Before the first declaration and after the last, and after each of these.
+      .Ok(s) => ck(s.ck.forgets == (alone + usize(2)), `${path}: ${s.ck.forgets}, and ${alone} such declarations`),
+      .Err(r) => ck(false, _said(&r))
+    );
+  });
+});
+test("a yes is taken over from full tables when it is far from each limit", {
+  mut(w) := _world();
+  w.ck.keep = true;
+  m := w.ck.st.mark();
+  w.ck.forget(m);
+  floor := w.ck.st.size();
+  w.ck.start(EMPTY);
+  fa := w.ck.st.app(w.f, w.a);
+  ffa := w.ck.st.app(w.f, fa);
+  ck(w.ck.check(ffa).is_ok(), "a term with a type");
+  w.ck.start(EMPTY);
+  ck(w.ck.check(ffa).is_ok() && w.ck.warm() && w.ck.settled(), "far from each limit");
+  // Exactly half of what a declaration may build, and one term less.
+  built := (w.ck.st.size() - floor);
+  ck(built > usize(0), built);
+  w.ck.max_terms = (floor + (built * usize(2)));
+  ck(w.ck.settled(), "half of the terms");
+  w.ck.max_terms = (w.ck.max_terms - usize(1));
+  ck(!w.ck.settled(), "more than half of the terms");
 });

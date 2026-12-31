@@ -1,0 +1,19 @@
+// expect: accept
+// The right twin of capture-flow-state-then-out: `h` is read while `x` lives.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  z := String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  mut(h) := Option(&String).Some(&z);
+  {
+    x := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+    (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut h, rx : &x, last : Option(&String).None }() => {
+      s.* = last;
+      last = .Some(rx);
+    });
+    c();
+    c();
+    match(h, .Some(r) => println(`OUT: ${r.*.substring(usize(0), usize(5))}`), .None => println("none"));
+  };
+});
+export(main);

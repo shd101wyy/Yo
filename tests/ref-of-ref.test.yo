@@ -2,7 +2,6 @@
 //! `&r` on a reference binding `r` lends `r` itself, a reference to a
 //! reference, and `&mut r` on a `mut(r)` binding a `&mut &T`. Nothing coerces
 //! a `&&T` to a `&T`: the reborrow of the referent is spelled `&r.*`.
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -161,7 +160,7 @@ comptime_expect_error(
   rr_store_other_origin :: (fn(generic(p : Origin, q : Origin), a : &mut&(i32, p), b : &mut&(i32, q)) -> unit)({
     a.* = b.*;
   }),
-  "Cannot assign a value holding origin `q`"
+  "Cannot store a value through `a.*` that holds origin `q`: the type there is declared over origin `p`, and nothing says that origin `q` lives as long"
 );
 
 // A `&mut` binding of a reference passed bare at a `&mut &T` slot is a
@@ -896,4 +895,125 @@ test("a borrow capture of a reference to an unsized value", {
   assert(rr_cap_slice(&xs.as_slice()) == usize(2), "the referent of a & &[T] parameter");
   assert(rr_cap_store(&mut r) == usize(6), "a &mut capture, read after its write");
   assert(r.len() == usize(6), "the write reached the binding");
+});
+// A parameter over a reference to a STATIC reference is a pointer to the
+// place that holds the reference, as over any other reference
+// (issues/fixed/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md).
+rr_g_int := i32(7);
+rr_g_foo := _RrFoo(n : i32(8));
+rr_static_read :: (fn(s : & &(i32, static)) -> i32)(s.*.*);
+rr_static_field :: (fn(s : & &(_RrFoo, static)) -> i32)(s.*.n);
+rr_static_store :: (fn(s : & &(i32, static), h : &mut Option(&(i32, static))) -> unit)({
+  h.* = .Some(s.*);
+});
+rr_static_len :: (fn(s : & &(str, static)) -> usize)(s.*.len());
+rr_static_beside :: (fn(s : & &(i32, static), x : &i32, k : i32) -> i32)((s.*.* * i32(100)) + (x.* * i32(10)) + k);
+rr_static_copy :: (fn(generic(T : Type), v : &T, where(T <: Copy)) -> T)(v.*);
+rr_static_call :: (fn(f : &Impl(Fn(s : & &(i32, static)) -> i32), s : & &(i32, static)) -> i32)(f(&s.*));
+rr_static_fn :: (fn(f : (fn(s : & &(i32, static)) -> i32), s : & &(i32, static)) -> i32)(f(&s.*));
+_RrStatic :: trait(rr_st : (fn(self : &Self, s : & &(i32, static)) -> i32));
+_RrStaticK :: struct(k : i32);
+impl(_RrStaticK, _RrStatic(rr_st : (fn(self : &Self, s : & &(i32, static)) -> i32)(self.k + s.*.*)));
+rr_static_bound :: (fn(generic(T : Type), t : &T, s : & &(i32, static), where(T <: _RrStatic)) -> i32)(t.rr_st(&s.*));
+rr_static_later :: (fn(s : & &(i32, static), io : Io) -> Impl(Future(i32)))(
+  io.async({ s : &s.* }(io : Io) => {
+    io.await(yield_now(io));
+    s.*.* + i32(1)
+  })
+);
+rr_static_task :: (fn(g : &(i32, static), io : Io) -> Impl(Future(i32)))(
+  io.async({ g }(io : Io) => {
+    r := g;
+    a := rr_static_read(&r);
+    b := io.await(rr_static_later(&r, io));
+    a + b
+  })
+);
+rr_static_all :: (fn(g : &(i32, static), f : &(_RrFoo, static)) -> unit)({
+  r := g;
+  q := f;
+  (mut(h) : Option(&(i32, static))) = .None;
+  rr_static_store(&r, &mut h);
+  assert(match(h, .Some(v) => v.*, .None => i32(0)) == i32(7), "stored through the parameter");
+  assert(rr_static_read(&r) == i32(7), "read");
+  assert(rr_static_field(&q) == i32(8), "a struct's field");
+  assert(rr_static_beside(&r, &i32(3), i32(1)) == i32(731), "beside a parameter passed by value");
+  c := rr_static_copy(&r);
+  assert(c.* == i32(7), "a type parameter bound to the static reference");
+  assert(rr_static_call(&(s => s.*.*), &r) == i32(7), "a closure's parameter");
+  assert(rr_static_fn(rr_static_read, &r) == i32(7), "a function value");
+  k := _RrStaticK(k : i32(1));
+  assert(k.rr_st(&r) == i32(8), "a trait's method");
+  assert(rr_static_bound(&k, &r) == i32(8), "a bound's method");
+  (d : Box(Dyn(_RrStatic))) = dyn(Box.new(_RrStaticK(k : i32(2))));
+  assert(d.*.rr_st(&r) == i32(9), "a Dyn method");
+  (t : &(str, static)) = "abc";
+  assert(rr_static_len(&t) == usize(3), "a &str");
+});
+test("a parameter over a reference to a static reference", {
+  rr_static_all(&rr_g_int, &rr_g_foo);
+  assert(io.await(rr_static_task(&rr_g_int, io)) == i32(15), "in a task, and kept in a future's frame");
+});
+// issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md
+rr_static_pick :: (fn(x : &(_RrFoo, static), early : bool) -> &(_RrFoo, static))({
+  if(early, {
+    return(x);
+  });
+  assert(x.n == i32(8), "a field, after a `return` of the parameter");
+  x
+});
+test("a static reference parameter is still what it refers to after a return of it", {
+  assert(rr_static_pick(&rr_g_foo, true).n == i32(8), "returned early");
+  assert(rr_static_pick(&rr_g_foo, false).n == i32(8), "returned last");
+});
+// issues/fixed/2026-12-26-a-static-reference-parameter-returned-by-its-name-is-emitted-as-its-referent.md
+rr_static_last :: (fn(x : &(_RrFoo, static)) -> &(_RrFoo, static))(x);
+rr_static_int :: (fn(x : &(i32, static)) -> &(i32, static))({
+  x
+});
+rr_static_at :: (fn(x : &(i32, static)) -> *i32)(unsafe(addr_of(x.*)));
+rr_static_arm :: (fn(x : &(_RrFoo, static), y : &(_RrFoo, static), first : bool) -> &(_RrFoo, static))(
+  if(first, x, y)
+);
+rr_static_payload :: (fn(o : Option(&(_RrFoo, static)), other : &(_RrFoo, static)) -> &(_RrFoo, static))(
+  match(o, .Some(r) => r, .None => other)
+);
+rr_static_over :: (fn(generic(T : Type), x : &(T, static)) -> &(T, static))(x);
+rr_static_unsized :: (fn(s : &(str, static)) -> &(str, static))({
+  s
+});
+rr_static_arrow :: (fn(f : (fn(x : &(_RrFoo, static)) -> &(_RrFoo, static)), x : &(_RrFoo, static)) -> i32)(f(x).n);
+_RrStaticLast :: struct(k : i32);
+impl(
+  _RrStaticLast,
+  give : (fn(self : &Self, x : &(_RrFoo, static)) -> &(_RrFoo, static))(x)
+);
+_RR_OTHER :: _RrFoo(n : i32(21));
+test("a static reference parameter named in a result position is the reference it holds", {
+  assert(rr_static_last(&rr_g_foo).n == i32(8), "a body that is the name");
+  assert(rr_static_int(&rr_g_int).* == i32(7), "the last expression of a block");
+  assert(unsafe(rr_static_at(rr_static_int(&rr_g_int)) == addr_of(rr_g_int)), "the same place, not a copy");
+  assert(rr_static_arm(&rr_g_foo, &_RR_OTHER, true).n == i32(8), "the first arm");
+  assert(rr_static_arm(&rr_g_foo, &_RR_OTHER, false).n == i32(21), "the last arm");
+  assert(rr_static_payload(.Some(&_RR_OTHER), &rr_g_foo).n == i32(21), "a payload");
+  assert(rr_static_payload(.None, &rr_g_foo).n == i32(8), "beside a payload");
+  assert(rr_static_over(&rr_g_foo).n == i32(8), "over a type parameter");
+  assert(rr_static_unsized("abc").len() == usize(3), "a &str");
+  assert(rr_static_arrow(x -> x, &rr_g_foo) == i32(8), "an arrow given as a function");
+  assert(_RrStaticLast(k : i32(0)).give(&rr_g_foo).n == i32(8), "a method");
+});
+// The value behind an element that is a reference is read in place
+// (issues/fixed/2026-12-23-an-element-that-is-a-reference-is-not-dereferenced-in-place.md).
+_RrCell :: struct(n : i32);
+test("xs(i).* and xs(i).*.n read through an element that is a reference", {
+  a := i32(41);
+  mut(xs) := ArrayList(&i32).new();
+  xs.push(&a);
+  (v : i32) = xs(usize(0)).*;
+  assert(v == i32(41), "the value behind the element");
+  c := _RrCell(n : i32(7));
+  mut(ys) := ArrayList(&_RrCell).new();
+  ys.push(&c);
+  (w : i32) = ys(usize(0)).*.n;
+  assert(w == i32(7), "a field behind the element");
 });

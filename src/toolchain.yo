@@ -1,0 +1,380 @@
+//! The bundled toolchain (plans/backlog/BUNDLED_TOOLCHAIN.md): `yo-cc`, which is clang and lld in one executable, with
+//! the C library of each target it serves. This module finds it on the machine and says how it is run; `src/cli.yo`
+//! puts the command line together. `scripts/toolchain/` builds it.
+//!
+//! ```text
+//! <dir>/bin/yo-cc                    every tool, chosen by the first argument (`yo-cc clang …`)
+//! <dir>/sysroot/<triple>/            the C library of a target
+//! <dir>/runtime/<triple>/mimalloc.o  mimalloc, compiled
+//! ```
+{ String } :: import("std/string");
+{ println, eprintln } :: import("std/fmt");
+{ AnyError } :: import("std/error");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ env } :: import("std/env");
+{ read, write } :: import("std/fs/file");
+{ create_dir_all, rename } :: import("std/fs/dir");
+{ TempDir } :: import("std/fs/temp");
+{ walk, remove_dir_all } :: import("std/fs/walker");
+{ Command } :: import("std/process/command");
+{ tls_available } :: import("std/crypto/tls");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ platform, Platform } :: import("std/process");
+{ Backend, backend_asked } :: import("./backend.yo");
+{ file_exists_sync } :: import("./manifest.yo");
+{ get_global_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
+{ yo_releases_download_url } :: import("./version.yo");
+{ download_file } :: import("./version-cache.yo");
+{ xz_decompress } :: import("./xz.yo");
+{
+  Os,
+  TargetInfo,
+  arch_triple_str,
+  clang_triple,
+  host_target,
+  is_target_linux,
+  is_target_musl,
+  is_target_wasm,
+  _find_available_compiler
+} :: import("./target.yo");
+/// The toolchain this `yo` works with: LLVM's version and a counter. The same value as `toolchain-id` in
+/// `toolchain.lock` (tests/internal/toolchain.test.yo compares them).
+TOOLCHAIN_ID :: "22.1.8-3";
+/// One host's archive of the toolchain, as it was published: `host <triple> <SHA-256> <bytes>` in `toolchain.lock`.
+ToolchainPin :: struct(triple : String, sha256 : String, bytes : usize);
+derive(ToolchainPin, Clone);
+/// The archives this `yo` takes, one for each host. A machine that has none uses a toolchain only from a directory that
+/// is named or already there.
+toolchain_pins :: (fn() -> ArrayList(ToolchainPin))(
+  ArrayList(ToolchainPin).from(
+    [
+      ToolchainPin(triple : `x86_64-unknown-linux-musl`, sha256 : `b5fb6db44acb3ab99f8ee285742e39785356a9edcbd89fd4deb474547c2daac4`, bytes : usize(44653168)),
+      ToolchainPin(triple : `aarch64-unknown-linux-musl`, sha256 : `e9082ce5dc051df8cf94f013798a96ff1f14cd4d9137cea68a526fcc90827554`, bytes : usize(41957784))
+    ]
+  )
+);
+/// The archive for this machine, or `.None` when none is published for it.
+toolchain_pin :: (fn(ensures(match(&r, .Some(found) => (found.sha256.len() == usize(64)), .None => true))) -> (r : Option(ToolchainPin)))({
+  host := host_target();
+  // One static executable serves glibc and musl hosts alike.
+  triple := if(host.os == Os.Linux, `${arch_triple_str(host.arch)}-unknown-linux-musl`, host.triple.clone());
+  for(&toolchain_pins(), pin => {
+    if(pin.triple == triple, {
+      return(.Some(pin.clone()));
+    });
+  });
+  .None
+});
+/// `yo-toolchain-<id>-<triple>`: the archive's one directory, and with `.tar.xz` its file name.
+toolchain_archive_name :: (fn(pin : &ToolchainPin, ensures(r.ends_with(pin.triple.as_str()))) -> (r : String))(`yo-toolchain-${TOOLCHAIN_ID}-${pin.triple}`);
+/// Where the archive is published.
+toolchain_archive_url :: (fn(pin : &ToolchainPin, ensures(r.ends_with(".tar.xz"))) -> (r : String))(
+  `${yo_releases_download_url()}/toolchain-${TOOLCHAIN_ID}/${toolchain_archive_name(pin)}.tar.xz`
+);
+/// The value of `--cc` that names the bundled toolchain.
+BUNDLED_CC :: "bundled";
+/// `<dir>/bin/yo-cc`.
+toolchain_program :: (fn(dir : &String, ensures(r.starts_with(dir))) -> (r : String))(
+  `${dir}/bin/yo-cc${if(platform == Platform.Windows, String.from(".exe"), String.new())}`
+);
+/// Where the toolchain may be, first match first: `$YO_TOOLCHAIN_DIR`, beside the installed versions of `yo`
+/// (`<prefix>/lib/yo/toolchains/<id>`), and the cache (`<cache>/toolchains/<id>`). Every installed `yo` that works with
+/// one toolchain shares it.
+toolchain_places :: (fn(ensures(!r.is_empty())) -> (r : ArrayList(String)))({
+  places := ArrayList(String).new();
+  match(env.var("YO_TOOLCHAIN_DIR"), .Ok(dir) => if(!dir.is_empty(), places.push(dir)), .Err(_) => ());
+  match(get_install_versions_dir(), .Some(root) => places.push(`${root}/toolchains/${TOOLCHAIN_ID}`), .None => ());
+  places.push(toolchain_cache_dir());
+  places
+});
+/// `<cache>/toolchains/<id>`.
+toolchain_cache_dir :: (fn(ensures(r.ends_with(TOOLCHAIN_ID))) -> (r : String))(`${get_global_cache_dir()}/toolchains/${TOOLCHAIN_ID}`);
+/// The toolchain's directory, or `.None` when the machine has none.
+find_toolchain :: (fn(ensures(match(&r, .Some(found) => file_exists_sync(&toolchain_program(found)), .None => true))) -> (r : Option(String)))({
+  for(&toolchain_places(), dir => {
+    if(file_exists_sync(&toolchain_program(dir)), {
+      return(.Some(dir.clone()));
+    });
+  });
+  .None
+});
+/// Why there is no toolchain and what to do about it.
+missing_toolchain_message :: (fn(ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
+  looked := `the bundled C toolchain (${TOOLCHAIN_ID}) is not on this machine. Looked in:\n  ${toolchain_places().join("\n  ")}\n`;
+  // gcc does not read LLVM IR (E1507).
+  others := if(backend_asked() == Backend.Llvm, "clang|zig", "clang|gcc|zig");
+  match(
+    toolchain_pin(),
+    .Some(pin) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(&pin)}\n  SHA-256 ${pin.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
+    .None => `${looked}Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
+  )
+});
+/// Put the toolchain of the archive `file` at `dest`: the file's SHA-256 is compared with the pin before a byte of it is
+/// unpacked, and the finished directory takes its name in one step, so another `yo` never sees half of it.
+install_toolchain_file :: (
+  fn(file : &String, pin : &ToolchainPin, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
+  bytes := match(io.await(read(Path.new(file.as_str()), io)), .Ok(b) => b, .Err(e) => return(.Err(dyn(Box.new(`toolchain: cannot read ${file}: ${e.to_string()}`)))));
+  found := sha256_hex(&bytes);
+  if(found != pin.sha256, {
+    return(.Err(dyn(Box.new(`toolchain: ${file} is not the archive this yo takes.\n  its SHA-256 is ${found}\n  the pin is     ${pin.sha256} (${toolchain_archive_name(pin)}.tar.xz)`))));
+  });
+  tar := match(xz_decompress(&bytes), .Ok(t) => t, .Err(why) => return(.Err(dyn(Box.new(`toolchain: ${file}: ${why}`)))));
+  parent := match(Path.new(dest.as_str()).parent(), .Some(p) => p, .None => return(.Err(dyn(Box.new(`toolchain: ${dest} has no parent directory`)))));
+  try(io.await(make_dir(parent.to_string(), io)));
+  // Beside `dest`: a rename does not cross file systems.
+  staging := try(io.await(TempDir.new_in(&parent, io)));
+  done := _unpack_toolchain(file, &tar, staging.path().to_string(), dest, io);
+  // A `TempDir` takes only an empty directory away.
+  try(io.await(remove_dir_all(staging.path(), io)));
+  done
+});
+/// The rest of `install_toolchain_file`, in a directory that its caller takes away.
+_unpack_toolchain :: (
+  fn(file : &String, tar : &ArrayList(u8), staging_dir : String, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
+  tar_path := `${staging_dir}/toolchain.tar`;
+  try(io.await(write(Path.new(tar_path.as_str()), tar, io)));
+  tree := `${staging_dir}/tree`;
+  try(io.await(create_dir_all(Path.new(tree.as_str()), io)));
+  // The archive holds one directory, which gives its place to `tree`.
+  unpack := Command.new("tar").arg("xf").arg(tar_path.as_str()).arg("--strip-components=1").arg("-C").arg(tree.as_str());
+  out := try(io.await(unpack.output(io)));
+  if(!out.status.success() || !file_exists_sync(&toolchain_program(&tree)), {
+    return(.Err(dyn(Box.new(`toolchain: tar could not unpack ${file}: ${String.from_bytes(out.stderr.clone())}`))));
+  });
+  // Another `yo` may have put the same toolchain there meanwhile.
+  match(
+    io.await(rename(Path.new(tree.as_str()), Path.new(dest.as_str()), io)),
+    .Ok(_) => (),
+    .Err(e) => if(!file_exists_sync(&toolchain_program(dest)), {
+      return(.Err(dyn(Box.new(`toolchain: cannot put it at ${dest}: ${e.to_string()}`))));
+    })
+  );
+  .Ok(())
+});
+/// Fetch this machine's archive and put it at `dest`.
+fetch_toolchain :: (
+  fn(pin : &ToolchainPin, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
+  if(!tls_available(), {
+    return(.Err(dyn(Box.new(`toolchain: this yo has no TLS, which a download needs. Bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(pin)}`))));
+  });
+  // On stderr: `yo compile`'s stdout is the program's build and nothing else.
+  eprintln(`Fetching the C toolchain ${TOOLCHAIN_ID} (${pin.bytes / usize(1000000)} MB), once for every project...`);
+  tmp := try(io.await(TempDir.new(io)));
+  done := _download_and_install(pin, &`${tmp.path().to_string()}/${toolchain_archive_name(pin)}.tar.xz`, dest, io);
+  try(io.await(remove_dir_all(tmp.path(), io)));
+  done
+});
+/// The rest of `fetch_toolchain`: the archive goes to `file`, in a directory that its caller takes away.
+_download_and_install :: (
+  fn(pin : &ToolchainPin, file : &String, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
+  url := toolchain_archive_url(pin);
+  status := try(io.await(download_file(&url, file, io)));
+  if(status != "200", {
+    return(.Err(dyn(Box.new(`toolchain: HTTP ${status} for ${url}`))));
+  });
+  install_toolchain_file(file, pin, dest, io)
+});
+/// Bring the toolchain here when `yo` was not told to stay off the network and an archive is published for this
+/// machine. The compile that follows says what is missing when it is still not there.
+fetch_missing_toolchain :: (fn(io : Io) -> Result(unit, AnyError))({
+  offline := match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false);
+  match(
+    toolchain_pin(),
+    .Some(pin) => if(!offline && find_toolchain().is_none(), {
+      try(fetch_toolchain(&pin, &toolchain_cache_dir(), io));
+    }),
+    .None => ()
+  );
+  .Ok(())
+});
+/// The C compiler of a command that was given no `--cc`: the first one on `PATH`, and the bundled toolchain when there
+/// is none (plans/backlog/BUNDLED_TOOLCHAIN.md §10: opt-in until its gate has held).
+default_cc :: (fn(io : Io) -> Option(String))(
+  match(
+    _find_available_compiler(io),
+    .Some(cc) => .Some(cc),
+    .None => if(find_toolchain().is_some() || toolchain_pin().is_some(), .Some(String.from(BUNDLED_CC)), .None)
+  )
+);
+/// The program's first argument, for a compiler that is one of several tools in its executable: `zig cc`,
+/// `yo-cc clang`.
+cc_subcommand :: (fn(program : &String) -> Option(String))(
+  cond(
+    (program.* == "zig") => .Some(String.from("cc")),
+    (program.ends_with("/yo-cc") || program.ends_with("/yo-cc.exe")) => .Some(String.from("clang")),
+    true => .None
+  )
+);
+/// The bundled C compiler for one target.
+BundledCc :: struct(
+  dir : String,
+  /// `<dir>/bin/yo-cc`
+  program : String,
+  /// After `clang`, for a compile and for a link.
+  flags : ArrayList(String),
+  /// For the link alone, after every `-L` and `-l` of the program.
+  link_flags : ArrayList(String)
+);
+/// Where a Linux machine of `target` keeps its own libraries.
+_machine_library_dirs :: (fn(target : &TargetInfo, ensures(!r.is_empty())) -> (r : ArrayList(String)))({
+  multiarch := `${arch_triple_str(target.arch)}-linux-gnu`;
+  ArrayList(String).from([`/usr/lib/${multiarch}`, `/lib/${multiarch}`, String.from("/usr/lib64"), String.from("/lib64"), String.from("/usr/lib"), String.from("/lib")])
+});
+/// Can the machine's OpenSSL be linked into a program of `target`? It is a library of the machine's own target alone,
+/// and a static musl program needs its static form, which a distribution packages apart (Alpine: openssl-libs-static).
+bundled_links_openssl :: (fn(target : &TargetInfo, ensures(!r || (target.triple == host_target().triple))) -> (r : bool))(
+  (target.triple == host_target().triple)
+  && (!is_target_musl(target) || _machine_library_dirs(target).iter().any(lib => file_exists_sync(&`${lib}/libssl.a`)))
+);
+/// The bundled compiler for `target`, with the sysroot the user named (`--sysroot`, else empty). `static_link` and
+/// `shared_library` are the command's own `--static` and `--shared-library`. `.Err` says why the toolchain cannot
+/// build this.
+bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, shared_library : bool, ensures(match(&r, .Ok(cc) => !cc.flags.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(BundledCc, String)))({
+  if(is_target_wasm(target), {
+    return(.Err(`--cc bundled does not build ${target.triple} yet: that target is built by Emscripten (--cc emcc).`));
+  });
+  dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message())));
+  flags := ArrayList(String).new();
+  link_flags := ArrayList(String).new();
+  flags.push(`--target=${clang_triple(target)}`);
+  if(!sysroot.is_empty(), {
+    // The flag itself is passed with the rest of the command's own.
+    return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
+  });
+  own := `${dir}/sysroot/${target.triple}`;
+  if(!file_exists_sync(&own), {
+    return(.Err(`the bundled C toolchain has no C library for ${target.triple}. Name one with --sysroot, or a C compiler of the system with --cc.`));
+  });
+  flags.push(`--sysroot=${own}`);
+  if(is_target_musl(target), {
+    if(shared_library, {
+      return(.Err(`the bundled musl is a static library, and a shared library of ${target.triple} needs a dynamic one. Build it for ${arch_triple_str(target.arch)}-unknown-linux-gnu.`));
+    });
+    if(!static_link, link_flags.push(String.from("-static")));
+  }, if(is_target_linux(target) && static_link, {
+    return(.Err(`--static needs a static C library, and the bundled glibc has none. Use --target ${arch_triple_str(target.arch)}-unknown-linux-musl.`));
+  }));
+  // The machine's own libraries (OpenSSL, what `-l` names), for a program of this machine alone, after the sysroot's.
+  if(target.triple == host_target().triple, {
+    for(&ArrayList(String).from([`/usr/include/${arch_triple_str(target.arch)}-linux-gnu`, String.from("/usr/include")]), include => flags.push(`-idirafter${include}`));
+    for(&_machine_library_dirs(target), lib => link_flags.push(`-Wl,-L${lib}`));
+    // They may need a newer glibc than the sysroot's stubs name: the machine has it.
+    if(!is_target_musl(target), link_flags.push(String.from("-Wl,--allow-shlib-undefined")));
+  });
+  .Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags))
+});
+/// Why the bundled toolchain has no runtime for `--sanitize <kind>` on `target`, or `.None` when it has one
+/// (plans/backlog/BUNDLED_TOOLCHAIN.md §6: the host's own targets alone).
+bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(match(&r, .Some(why) => why.contains(target.triple.as_str()), .None => true))) -> (r : Option(String)))({
+  host := host_target();
+  same_machine := ((host.arch == target.arch) && (host.os == target.os));
+  cond(
+    !same_machine => .Some(`the bundled C toolchain has sanitizer runtimes for the machine it runs on (${host.triple}), not for ${target.triple}.`),
+    (is_target_musl(target) && (kind.* != "undefined")) => .Some(`there is no ${kind} sanitizer for musl; only \`undefined\` works on ${target.triple}. Use --target ${arch_triple_str(target.arch)}-unknown-linux-gnu.`),
+    true => .None
+  )
+});
+/// Is `flag` one that every plain `--optimize 2` build passes to mimalloc's compile, or one that does not change its
+/// object: a warning, an include path, the target and its C library?
+_is_plain_mimalloc_flag :: (fn(flag : &String) -> bool)({
+  plain := ArrayList(String).from([`clang`, `-std=c11`, `-fno-strict-aliasing`, `-fwrapv`, `-ffp-contract=off`, `-O2`, `-DMI_BUILD_RELEASE`, `-static`, `-flto=thin`]);
+  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`]);
+  plain.contains(flag) || prefixes.iter().any({ flag }(prefix) => flag.starts_with(prefix.as_str()))
+});
+/// The toolchain's own object of mimalloc for a program of `target` compiled with `flags`, or `.None` when it has none
+/// for them. `mimalloc_dir` is the source this `yo` came with: the object is taken only when it was made from the same.
+bundled_mimalloc_object :: (fn(cc : &BundledCc, target : &TargetInfo, flags : &ArrayList(String), mimalloc_dir : &String, io : Io, ensures(match(&r, .Some(taken) => taken.starts_with(cc.dir.as_str()), .None => true))) -> (r : Option(String)))({
+  if(!flags.contains(&String.from("-O2")) || flags.iter().any(f => !_is_plain_mimalloc_flag(f)), {
+    return(.None);
+  });
+  lto := flags.contains(&String.from("-flto=thin"));
+  object := `${cc.dir}/runtime/${target.triple}/mimalloc${if(lto, String.from("-lto"), String.new())}.o`;
+  if(!file_exists_sync(&object), return(.None));
+  recorded := match(io.await(read(Path.new(`${cc.dir}/runtime/mimalloc/source.sha256`.as_str()), io)), .Ok(b) => String.from_bytes(b), .Err(_) => return(.None));
+  match(mimalloc_source_hash(mimalloc_dir, io), .Some(hash) => if(recorded.trim() == hash.as_str(), .Some(object), .None), .None => .None)
+});
+/// The SHA-256 of every file of `include/` and `src/` under `mimalloc_dir`, one after the other in the byte order of
+/// their paths (scripts/toolchain/build-sysroots.sh writes the same).
+mimalloc_source_hash :: (fn(mimalloc_dir : &String, io : Io, ensures(match(&r, .Some(hash) => (hash.len() == usize(64)), .None => true))) -> (r : Option(String)))({
+  paths := ArrayList(String).new();
+  for(&ArrayList(String).from([`include`, `src`]), part => {
+    entries := match(io.await(walk(Path.new(`${mimalloc_dir}/${part}`.as_str()), io)), .Ok(found) => found, .Err(_) => return(.None));
+    for(&entries, entry => if(match(entry.file_type, .File => true, _ => false), paths.push(entry.path.to_string())));
+  });
+  paths.sort();
+  all := ArrayList(u8).new();
+  for(&paths, path => {
+    bytes := match(io.await(read(Path.new(path.as_str()), io)), .Ok(b) => b, .Err(_) => return(.None));
+    all.extend_from_slice(bytes.as_slice());
+  });
+  .Some(sha256_hex(&all))
+});
+/// `yo toolchain <action>`.
+run_toolchain_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
+  usage := "Usage: yo toolchain <path|install [file]>";
+  if(argv.len() < usize(3), {
+    return(.Err(dyn(Box.new(`toolchain: missing action. ${usage}`))));
+  });
+  action := argv(usize(2)).clone();
+  installs := (action == "install");
+  if(argv.len() > if(installs, usize(4), usize(3)), {
+    return(.Err(dyn(Box.new(`toolchain: unexpected extra argument '${argv(argv.len() - usize(1))}'. ${usage}`))));
+  });
+  cond(
+    (action == "path") => match(
+      find_toolchain(),
+      .Some(dir) => println(&dir),
+      .None => return(.Err(dyn(Box.new(`toolchain: ${missing_toolchain_message()}`))))
+    ),
+    installs => {
+      pin := match(
+        toolchain_pin(),
+        .Some(p) => p,
+        .None => return(.Err(dyn(Box.new(`toolchain: no toolchain is published for ${host_target().triple} with this yo.`))))
+      );
+      // Beside the installed versions of `yo` when this one is among them, else in the cache.
+      dest := match(get_install_versions_dir(), .Some(root) => `${root}/toolchains/${TOOLCHAIN_ID}`, .None => toolchain_cache_dir());
+      if(file_exists_sync(&toolchain_program(&dest)), {
+        println(`The C toolchain ${TOOLCHAIN_ID} is already at ${dest}`);
+        return(.Ok(()));
+      });
+      if(argv.len() == usize(4), {
+        try(install_toolchain_file(&argv(usize(3)), &pin, &dest, io));
+      }, {
+        try(fetch_toolchain(&pin, &dest, io));
+      });
+      println(`Installed the C toolchain ${TOOLCHAIN_ID} at ${dest}`);
+    },
+    true => return(.Err(dyn(Box.new(`toolchain: unknown action '${action}'. ${usage}`))))
+  );
+  .Ok(())
+});
+export(
+  TOOLCHAIN_ID,
+  BUNDLED_CC,
+  BundledCc,
+  toolchain_program,
+  toolchain_places,
+  toolchain_cache_dir,
+  ToolchainPin,
+  toolchain_pins,
+  toolchain_pin,
+  toolchain_archive_name,
+  install_toolchain_file,
+  fetch_missing_toolchain,
+  find_toolchain,
+  missing_toolchain_message,
+  default_cc,
+  cc_subcommand,
+  bundled_cc,
+  bundled_links_openssl,
+  bundled_sanitizer_problem,
+  bundled_mimalloc_object,
+  mimalloc_source_hash,
+  run_toolchain_cmd
+);

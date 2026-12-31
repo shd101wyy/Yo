@@ -12,7 +12,6 @@
 //!   - No AST cloning needed (Yo uses ExprInfoTable — AST re-evaluation is safe).
 //!   - TypeValue is a pure enum: no display-name or FuncVal back-patching.
 //!   - SomeType id comparison uses `SomeT.id` for exact identity.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -22,17 +21,21 @@ pragma(Pragma.AllowUnsafe);
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
-{ ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
-{ Variable, Environment, snapshot_env } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
-{ are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
-{ type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
+{ trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
+{ ExprInfo, expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
+{ Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of } :: import("../../env.yo");
+{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name, type_value_tag } :: import("../../types/creators.yo");
+{ are_types_compatible, are_types_identical, TypeMark, type_heads_differ } :: import("../../types/compatibility.yo");
+{ type_decl_module, is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive } :: import("../../types/guards.yo");
+{ comptime_value_at_type } :: import("../values/integer.yo");
+{ type_contains_some_type, get_all_some_types, type_is_open, is_bound_closure_identity, is_type_variable, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text, value_parameter_names, note_constructor_stand_in } :: import("../../types/utils.yo");
 {
+  create_type_value,
   EvalValue,
   EvalValueNode,
   eval_value_eq,
+  eval_value_marks,
   is_type_val,
   is_unknown_val,
   create_unknown_val,
@@ -41,11 +44,14 @@ pragma(Pragma.AllowUnsafe);
   note_enum_cfid_variants,
   lookup_enum_cfid,
   register_type_ctor_value,
+  note_ctor_over_variables,
   value_to_string
 } :: import("../../value.yo");
 { stable_module_id, debug_knob } :: import("../../utils.yo");
 {
   EvalContext,
+  in_untaken_compile_time_arm,
+  ExpectedTypeCtx,
   ArgValues,
   CalledComptimeFnCache,
   CapturedVarInfo,
@@ -55,12 +61,15 @@ pragma(Pragma.AllowUnsafe);
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
   ImplConcreteTypeInfo,
-  in_def_time_trial
+  in_def_time_trial,
+  type_has_a_part_in
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
-{ format_error_message, YoError } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code, note_diagnostic_of_token, YoError } :: import("../../error.yo");
+{ E_RECURSIVE_ORIGIN_CHANGED, E_SPECIALIZATION_DEPTH, Diagnostic } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
+{ _elide_nested_text } :: import("./helper.yo");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -148,6 +157,37 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
     });
   })
 );
+/// Is one of a call's arguments a type with such a part?
+_any_argument_declared_in :: (fn(args : &ArrayList(EvalValue), modules : &HashSet(String), ensures(!r || (args.len() > usize(0)))) -> (r : bool))({
+  for(args, a => {
+    if(match(a, Rc(.TypeVal(t)) => type_has_a_part_in(t, modules), _ => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// Drop every cached call that has an argument with a type that one of `modules`
+/// declares (`mm_invalidate_document`: they are evaluated again). A type id is
+/// stable, so the new `Node` finds the entry `Items(Rc(Node))` of the old one,
+/// whose fields still hold the old `Node`; the old `Node` itself is forgotten too
+/// (issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md).
+purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
+  g_comptime_fn_caches.with_mut({ gone : &modules.* }(xs) => {
+    (mut(ei) : usize) = usize(0);
+    while(ei < xs.len(), ei = (ei + usize(1)), {
+      entry := xs.index_mut(ei);
+      (mut(ci) : usize) = entry.caches.len();
+      while(ci > usize(0), {
+        ci = (ci - usize(1));
+        stale := match(entry.caches.get(ci), .Some(c) => _any_argument_declared_in(&c.arg_values, gone), .None => false);
+        if(stale, {
+          entry.caches.drain(ci .. (ci + usize(1)));
+        });
+      });
+    });
+  });
+  forget_type_finals({ modules }(ty) => type_has_a_part_in(ty, modules));
+});
 // Internal helper: compare two EvalValues for CTFE cache lookup.
 //
 // For TypeVal arguments:
@@ -157,7 +197,9 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
 //   - Otherwise: use standard type compatibility.
 // For non-TypeVal arguments: use eval_value_eq.
 // ---------------------------------------------------------------------------
-/// TRUE when `ty` still carries a GENUINELY ABSTRACT `SomeT` anywhere inside it.
+/// What `ty` leaves open: the ids of the GENUINELY ABSTRACT `SomeT`s that it still
+/// carries anywhere inside it, in the order they occur, and then the names of its
+/// unbound lengths (the `N` of `Array(u8, N)`), each behind a `[`, which starts no id.
 ///
 /// `get_all_some_types` (types/utils.yo) is the DEEP walk — it recurses through
 /// `Pointer`/`Struct`/`Func`/… where `type_contains_some_type` only looks at the
@@ -166,22 +208,20 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
 /// reason: an `extern(...)` opaque and a `SomeT` that already carries a resolved
 /// concrete are CONCRETE, and counting them as abstract splits one memo entry
 /// into two (the era hazard `_ctfe_types_era_equal` exists to avoid).
-_has_abstract_some :: (fn(ty : &TypeValue) -> bool)({
-  somes := get_all_some_types(ty);
-  (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < somes.len()) && !found, {
-    match(
-      somes.get(i).cloned(),
-      .Some(Rc(.SomeT({ resolution : has_rc }))) => if(has_rc.is_none(), {
-        found = true;
+_open_parameters :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || match(ty, Rc(.Unit) => false, _ => true))) -> (r : ArrayList(String)))({
+  open := ArrayList(String).new();
+  for(
+    get_all_some_types(ty),
+    s => match(
+      s,
+      Rc(.SomeT({ id : as_id, resolution : as_rc })) => if(as_rc.is_none(), {
+        open.push(as_id.clone());
       }),
-      .Some(_) => (),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
+      _ => ()
+    )
+  );
+  for(value_parameter_names(ty, false), n => open.push(`[${n}`));
+  open
 });
 /// ERA-equivalence for CTFE cache identity (depth-bounded): two type values
 /// are the SAME instantiation when their ids match — or when they are ERA
@@ -228,11 +268,11 @@ _ctfe_same_id_type_args_agree :: (fn(aty : &TypeValue, bty : &TypeValue, d : usi
 _either_substituted_shell :: (fn(aty : &TypeValue, bty : &TypeValue) -> bool)(is_substituted_shell(aty) || is_substituted_shell(bty));
 /// Exact comparison of the two sides with their shells resolved.
 _ctfe_shells_resolved_exact :: (fn(aty : &TypeValue, bty : &TypeValue) -> bool)(
-  are_types_compatible_exact(&resolve_enum_shell(&resolve_struct_shell(aty)), &resolve_enum_shell(&resolve_struct_shell(bty)))
+  are_types_identical(&resolve_enum_shell(&resolve_struct_shell(aty)), &resolve_enum_shell(&resolve_struct_shell(bty)))
 );
 _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> bool)({
   if(d > usize(6), {
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
   if(_either_substituted_shell(aty, bty), {
     return(_ctfe_shells_resolved_exact(aty, bty));
@@ -251,6 +291,9 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_sid.len() > usize(0)) && (b_sid.len() > usize(0)), {
     a_cf := match(lookup_struct_ctor_fid(&a_sid), .Some(f) => f, .None => String.from(""));
     b_cf := match(lookup_struct_ctor_fid(&b_sid), .Some(f) => f, .None => String.from(""));
+    if((a_cf.len() > usize(0)) && (a_cf == b_cf) && !nominal_values_same(&a_sid, &b_sid), {
+      return(false);
+    });
     if((a_cf.len() > usize(0)) && (a_cf == b_cf), {
       a_ta := match(aty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
       b_ta := match(bty, Rc(.Struct({ type_arguments : t })) => Rc.clone(t), _ => no_types());
@@ -270,12 +313,15 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
         });
       });
     });
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
   // Enum era instances: same cfid + era-equal variant field lists.
   if((a_eid.len() > usize(0)) && (b_eid.len() > usize(0)), {
     a_ecf := lookup_enum_cfid(&a_eid);
     b_ecf := lookup_enum_cfid(&b_eid);
+    if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf) && !nominal_values_same(&a_eid, &b_eid), {
+      return(false);
+    });
     if((a_ecf.len() > usize(0)) && (a_ecf == b_ecf), {
       a_vf := match(aty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       b_vf := match(bty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
@@ -319,17 +365,17 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
         });
       });
     });
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
-  are_types_compatible_exact(aty, bty)
+  are_types_identical(aty, bty)
 });
 /// The facts `_ctfe_args_equal` walks from one argument (`CtfeArgFacts`).
 /// A value that is not a type has none; the comparison never reads them.
 _ctfe_arg_facts :: (fn(av : &EvalValue) -> CtfeArgFacts)(
   match(
     av,
-    Rc(.TypeVal(caf_t)) => CtfeArgFacts(marks : static_origin_marks_text(caf_t), abstract_some : _has_abstract_some(caf_t)),
-    _ => CtfeArgFacts(marks : String.new(), abstract_some : false)
+    Rc(.TypeVal(caf_t)) => CtfeArgFacts(marks : static_origin_marks_text(caf_t), open_parameters : _open_parameters(caf_t)),
+    _ => CtfeArgFacts(marks : String.new(), open_parameters : ArrayList(String).new())
   )
 );
 /// `_ctfe_arg_facts` of each argument.
@@ -341,16 +387,15 @@ _ctfe_args_facts :: (fn(args : &ArrayList(EvalValue)) -> ArrayList(CtfeArgFacts)
   out
 });
 /// What a memo lookup already knows about the two type arguments it
-/// compares: whether their static-origin marks differ, and whether each
-/// carries an abstract `SomeT`. `known` is false for a caller that has not
-/// walked them; the comparison then walks them itself.
+/// compares: whether their static-origin marks differ, and whether what they
+/// leave open does (`_open_parameters`). `known` is false for a caller that has not walked
+/// them; the comparison then walks them itself.
 CtfePre :: struct(
   known : bool,
   marks_differ : bool,
-  cached_abstract : bool,
-  given_abstract : bool
+  open_differ : bool
 );
-_ctfe_pre_unknown :: (fn() -> CtfePre)(CtfePre(known : false, marks_differ : false, cached_abstract : false, given_abstract : false));
+_ctfe_pre_unknown :: (fn() -> CtfePre)(CtfePre(known : false, marks_differ : false, open_differ : false));
 /// Whether the two types' static-origin marks differ (`static_origin_marks_differ`),
 /// read from `pre` when it knows.
 _ctfe_marks_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
@@ -362,16 +407,16 @@ _ctfe_marks_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) ->
   });
   pre.marks_differ
 });
-/// Whether exactly one of the two types carries an abstract `SomeT`
-/// (`_has_abstract_some`), read from `pre` when it knows.
-_ctfe_abstract_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
+/// Whether the two types leave different parameters open (`_open_parameters`; only
+/// one of them leaving any counts), read from `pre` when it knows.
+_ctfe_open_parameters_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre, ensures(!pre.known || (r == pre.open_differ))) -> (r : bool))({
   if(!pre.known, {
-    return(_has_abstract_some(aty) != _has_abstract_some(bty));
+    return(_open_parameters(aty) != _open_parameters(bty));
   });
-  if(ctfe_memo_check_enabled() && ((pre.cached_abstract != _has_abstract_some(aty)) || (pre.given_abstract != _has_abstract_some(bty))), {
-    panic(`YO_DEBUG_CTFE_MEMO_CHECK: a remembered abstract-SomeT bit of ${type_to_string(aty)} or ${type_to_string(bty)} differs from a fresh walk`);
+  if(ctfe_memo_check_enabled() && (pre.open_differ != (_open_parameters(aty) != _open_parameters(bty))), {
+    panic(`YO_DEBUG_CTFE_MEMO_CHECK: the remembered open parameters of ${type_to_string(aty)} or ${type_to_string(bty)} differ from a fresh walk`);
   });
-  pre.cached_abstract != pre.given_abstract
+  pre.open_differ
 });
 _ctfe_args_equal :: (
   fn(
@@ -407,7 +452,7 @@ _ctfe_args_equal_with :: (
           return(_ctfe_shells_resolved_exact(&aty, &bty));
         });
         // One handle on both sides: every test below is reflexive.
-        same_handle := __yo_ptr_eq(&aty, &bty);
+        same_handle := unsafe(__yo_ptr_eq(&aty, &bty));
         if(same_handle && !ctfe_memo_check_enabled(), {
           return(true);
         });
@@ -446,7 +491,7 @@ _ctfe_args_equal_with :: (
           // capture struct as its resolution, so `ArrayList(typeof(k2))` memo-hit
           // `ArrayList(typeof(k1))`
           // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
-          (is_bound_closure_identity(&aty) && is_bound_closure_identity(&bty)) => are_types_compatible_exact(&aty, &bty),
+          (is_bound_closure_identity(&aty) && is_bound_closure_identity(&bty)) => are_types_identical(&aty, &bty),
           (a_is_some && b_is_some && (is_bound_closure_identity(&aty) || is_bound_closure_identity(&bty))) => false,
           // Both bare SomeT: must be the exact same id
           (a_is_some && b_is_some) => (
@@ -460,7 +505,7 @@ _ctfe_args_equal_with :: (
           // an ABSTRACT instantiation and the other a CONCRETE one — never the
           // same memo entry. `type_contains_some_type` below is SHALLOW (top
           // level `SomeT`/`TypeAppT` only), so it cannot see into a `Pointer`,
-          // and `are_types_compatible_exact` is a SUBTYPING predicate that
+          // and `are_types_identical` is a SUBTYPING predicate that
           // answers TRUE for an unconstrained `SomeT` against anything. With
           // neither able to tell them apart, a concrete `Option(*(Dyn(Trait)))`
           // request memo-hit the abstract `Option(*(T))` shell (and, while an
@@ -468,13 +513,19 @@ _ctfe_args_equal_with :: (
           // `std/libc/stdio` creates) — so `ArrayList(T)._ptr : ?(*(T))`
           // at `T = Dyn(Trait)` bound to a payload that was not `*(Dyn(Trait))`,
           // and `_ptr.add(self._length)` in `push` had no `.add` to resolve.
-          // `_has_abstract_some` is the DEEP walk, and a `DynT` contributes no
+          // `_open_parameters` is the DEEP walk, and a `DynT` contributes no
           // SomeTs at all — which is the whole distinction.
           // issues/fixed/an-extern-opaque-type-unifies-with-every-dyn.md
-          _ctfe_abstract_differ(&aty, &bty, pre) => false,
+          //
+          // Two type variables are one only by id, inside a type as at its top:
+          // `are_types_identical` takes two of one name for one, so the
+          // first module to write `Option(*T)` gave every other `T` its own.
+          // Nor is an unbound length the length that a caller wrote: `Un(Array(u8, N))`
+          // in a bound was the first `Un(Array(u8, 4))` of the module.
+          _ctfe_open_parameters_differ(&aty, &bty, pre) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
-            are_types_compatible_exact(&aty, &bty),
+            are_types_identical(&aty, &bty),
           // ERA INSTANCES of one instantiation (same ctor fid + era-equal
           // args/fields) memo-hit — see _ctfe_types_era_equal. This is what
           // keeps Option(Node-era-A) and Option(Node-era-B) in ONE memo
@@ -489,7 +540,7 @@ _ctfe_args_equal_with :: (
           // `HashMap(.., ArrayList(<RC>)).new()`'s data field `?(*(ME))` and
           // failing method resolution. See
           // issues/fixed/phase3-nested-generic-method-resolution-unit.md.
-          true => are_types_compatible_exact(&aty, &bty)
+          true => are_types_identical(&aty, &bty)
         );
         if(same_handle && !equal, {
           panic(`YO_DEBUG_CTFE_MEMO_CHECK: ${type_to_string(aty_b)} does not compare equal to itself`);
@@ -502,12 +553,37 @@ _ctfe_args_equal_with :: (
   )
 );
 /// Facts of the arguments a lookup compares (`CtfeArgFacts`), walked in
-/// type-shape epoch `epoch`; empty until the lookup first needs them.
+/// type-shape epoch `epoch`; empty until the lookup first needs them. Their
+/// marks are read for every entry.
 CtfeGivenFacts :: struct(
   facts : ArrayList(CtfeArgFacts),
-  epoch : u64
+  epoch : u64,
+  marks : ArrayList(TypeMark)
 );
-_ctfe_given_facts_new :: (fn() -> CtfeGivenFacts)(CtfeGivenFacts(facts : ArrayList(CtfeArgFacts).new(), epoch : u64(0)));
+_ctfe_given_facts_new :: (fn(args : &ArrayList(EvalValue)) -> CtfeGivenFacts)(CtfeGivenFacts(facts : ArrayList(CtfeArgFacts).new(), epoch : u64(0), marks : eval_value_marks(args)));
+/// Does an argument's mark tell memo entry `ci` of bucket `bi` from a call with
+/// the arguments `args`? Asked before an argument of the entry is copied out.
+_cfc_marks_differ :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), marks : &ArrayList(TypeMark), ensures(!r || !args.is_empty())) -> (r : bool))({
+  at := g_comptime_fn_caches.with({ bi, ci, marks }(xs) => {
+    entry := xs(bi).caches.index(ci);
+    n := if(entry.arg_marks.len() < marks.len(), entry.arg_marks.len(), marks.len());
+    (i : usize) = usize(0);
+    while((i < n) && !type_heads_differ(&entry.arg_marks(i), &marks(i)), {
+      i = (i + usize(1));
+    });
+    if(i < n, i, marks.len())
+  });
+  if(at >= marks.len(), {
+    return(false);
+  });
+  if(ctfe_memo_check_enabled(), {
+    cached := g_comptime_fn_caches.with({ bi, ci, at }(xs) => Rc.clone(xs(bi).caches(ci).arg_values(at)));
+    if(_ctfe_args_equal(&cached, &args(at)), {
+      panic(`YO_DEBUG_CTFE_MEMO_CHECK: the marks tell ${value_to_string(&args(at))} from an equal argument`);
+    });
+  });
+  true
+});
 /// `given`'s facts of `args`, walked again when the type-shape epoch moved.
 _ctfe_given_facts_refresh :: (fn(given : &mut CtfeGivenFacts, args : &ArrayList(EvalValue)) -> unit)({
   now := type_shape_epoch();
@@ -532,6 +608,15 @@ _cfc_entry_facts_refresh :: (fn(bi : usize, ci : usize) -> unit)({
     });
   });
 });
+/// Are the two type arguments of different kinds (a pointer and a struct, two
+/// integer types)? Then no rule of `_ctfe_args_equal_with` finds them equal: each
+/// asks for one id, one constructor, or the identity relation, which compares
+/// like with like. A bucket like `Option`'s holds types of every kind, so this
+/// answers most comparisons. Under YO_DEBUG_CTFE_MEMO_CHECK the rules are asked
+/// all the same.
+_type_args_differ_in_kind :: (fn(cached_av : &EvalValue, given_av : &EvalValue, ensures(!r || !ctfe_memo_check_enabled() || !_ctfe_args_equal(cached_av, given_av))) -> (r : bool))(
+  match(cached_av, Rc(.TypeVal(aty)) => match(given_av, Rc(.TypeVal(bty)) => (type_value_tag(aty) != type_value_tag(bty)), _ => false), _ => false)
+);
 /// Whether memo entry `ci` of bucket `bi` holds `args` (`_ctfe_args_equal`
 /// per argument). The walks the comparison needs are read from `given` (the
 /// facts of `args`) and from the entry's own facts, each walked once per
@@ -545,7 +630,7 @@ _cfc_entry_facts_refresh :: (fn(bi : usize, ci : usize) -> unit)({
 /// across a comparison.
 _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), given : &mut CtfeGivenFacts) -> bool)({
   n := args.len();
-  if(g_comptime_fn_caches.with({ bi, ci }(xs) => xs(bi).caches(ci).arg_values.len()) != n, {
+  if((g_comptime_fn_caches.with({ bi, ci }(xs) => xs(bi).caches(ci).arg_values.len()) != n) || _cfc_marks_differ(bi, ci, args, &given.marks), {
     return(false);
   });
   (ami : usize) = usize(0);
@@ -553,13 +638,16 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
     cached_av := match(g_comptime_fn_caches.with({ bi, ci, ami }(xs) => xs(bi).caches(ci).arg_values.get(ami).cloned()), .Some(v) => v, .None => return(false));
     given_av := match(args.get(ami).cloned(), .Some(v) => v, .None => return(false));
     if(is_type_val(&cached_av) && is_type_val(&given_av), {
+      if(_type_args_differ_in_kind(&cached_av, &given_av), {
+        return(false);
+      });
       // The structure first. `pre_s` decides nothing, so the two fact tests of
       // `_ctfe_args_equal_with` read no walk and its answer is the structure's
       // own; an entry it rejects (the full answer implies this one) costs no
       // fact. Under YO_DEBUG_CTFE_MEMO_CHECK the remembered facts are compared
       // with a fresh walk for every entry, so that mode keeps the one comparison.
       if(!ctfe_memo_check_enabled(), {
-        pre_s := CtfePre(known : true, marks_differ : false, cached_abstract : false, given_abstract : false);
+        pre_s := CtfePre(known : true, marks_differ : false, open_differ : false);
         if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre_s), {
           return(false);
         });
@@ -570,7 +658,7 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
         xs(bi).caches(ci).arg_facts.get(ami),
         .Some(cf) => match(
           gfs.get(ami),
-          .Some(gf) => CtfePre(known : true, marks_differ : !(cf.marks == gf.marks), cached_abstract : cf.abstract_some, given_abstract : gf.abstract_some),
+          .Some(gf) => CtfePre(known : true, marks_differ : !(cf.marks == gf.marks), open_differ : (cf.open_parameters != gf.open_parameters)),
           .None => _ctfe_pre_unknown()
         ),
         .None => _ctfe_pre_unknown()
@@ -749,7 +837,7 @@ canonicalize_instantiation_via_ctfe_memo :: (fn(ty : &TypeValue) -> TypeValue)({
     _cfc_bucket_index(&cfid),
     .Some(cbi) => {
       n_canon := g_comptime_fn_caches.with({ cbi }(xs) => xs(cbi).caches.len());
-      mut(canon_given) := _ctfe_given_facts_new();
+      mut(canon_given) := _ctfe_given_facts_new(&want_args);
       (cci : usize) = usize(0);
       while(cci < n_canon, {
         if(_cfc_entry_matches(cbi, cci, &want_args, &mut canon_given), {
@@ -853,6 +941,7 @@ _recursive_placeholder :: (
     is_type_0(return_type) => {
       placeholder := t_some_t(`recur_${func_id}`, usize(0));
       sid := match(&placeholder, Rc(.SomeT(id : x)) => x.clone(), _ => String.from(""));
+      note_constructor_stand_in(&sid);
       recursive_ref := RecursiveTypeRef(some_id : sid.clone(), func_id : func_id.clone(), arg_values : arg_vals.clone());
       g_recursive_type_refs.with_mut({ recursive_ref }(xs) => xs.push(recursive_ref));
       Rc.new(EvalValueNode.TypeVal(placeholder))
@@ -938,6 +1027,7 @@ _ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
       out.push(txt);
     }),
     Rc(.ValueSlot(os_in)) => recur(&os_in.*, out, depth + u32(1)),
+    Rc(.Pointer(os_to)) => recur(&os_to.*, out, depth + u32(1)),
     Rc(.Struct({ type_arguments : os_sta })) => {
       (j : usize) = usize(0);
       while(j < os_sta.len(), j = (j + usize(1)), {
@@ -969,7 +1059,7 @@ _ctor_result_is_own :: (
   fn(
     v : &EvalValue,
     func_id : &String,
-    ensures(match(v, Rc(.TypeVal(Rc(.Reference(_, _, _)))) => !own, Rc(.TypeVal(_)) => true, _ => own))
+    ensures(match(v, Rc(.TypeVal(Rc(.Reference(..)))) => !own, Rc(.TypeVal(_)) => true, _ => own))
   ) -> (own : bool)
 )(
   match(
@@ -979,10 +1069,392 @@ _ctor_result_is_own :: (
       enum_fid := lookup_enum_cfid(own_eid);
       (enum_fid.len() == usize(0)) || (enum_fid == func_id.*)
     },
-    Rc(.TypeVal(Rc(.TraitT(_, _, _, _, _, _)))) => true,
-    Rc(.TypeVal(Rc(.SomeT(_, _, _, _, _, _, _)))) => true,
+    Rc(.TypeVal(Rc(.TraitT(..)))) => true,
+    Rc(.TypeVal(Rc(.SomeT(..)))) => true,
     Rc(.TypeVal(_)) => false,
     _ => true
+  )
+);
+/// A constructor's type parameters whose arguments hold an origin: each one's
+/// binding, its argument, and the argument with every origin but `static`
+/// (which is part of a type's identity) marked as the argument's own
+/// (`t_origin_of_argument`).
+_OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
+/// A constructor's argument as `register_trait_value_args` and
+/// `register_nominal_value_args` record it: the
+/// text of a scalar, nothing for a type, and `OPEN_VALUE_ARGUMENT` for the rest.
+_trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
+  match(
+    arg,
+    // A value parameter of a generic impl is a type variable where its receiver
+    // and its trait are evaluated.
+    Rc(.TypeVal(Rc(.SomeT({ id })))) => if(some_binder_kind_name(id).is_some(), String.from(OPEN_VALUE_ARGUMENT), String.new()),
+    Rc(.TypeVal(_)) => String.new(),
+    Rc(.IntLit(raw)) => integer_argument_text(raw),
+    Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
+    Rc(.EnumVal(_, fields)) => cond(
+      fields.is_empty() => value_to_string(arg),
+      true => String.from(OPEN_VALUE_ARGUMENT)
+    ),
+    _ => String.from(OPEN_VALUE_ARGUMENT)
+  )
+);
+_value_arguments :: (fn(args : &ArrayList(EvalValue), ensures(r.len() == args.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  for(args, a => out.push(_trait_value_argument(a)));
+  out
+});
+/// Record the value arguments of the instance `id`, where its type arguments leave
+/// one out. An instance with a `unit` argument has a record too: `unit` is what they
+/// hold for a value.
+_note_value_arguments :: (fn(id : &String, args : &ArrayList(EvalValue), type_args : &ArrayList(TypeValue)) -> unit)({
+  values := _value_arguments(args);
+  if(values.iter().any(v => !v.is_empty()) || type_args.iter().any(t => is_unit_type(t)), {
+    register_nominal_value_args(id, &values);
+  });
+});
+/// The type arguments of a constructor's call that hold an origin, with their
+/// parameters' bindings in `callee_env`. None for a constructor of traits: a
+/// trait's members carry its arguments' origins (O7-c).
+_origin_type_args :: (
+  fn(
+    function_value : &EvalValue,
+    return_type : &TypeValue,
+    arg_vals : &ArrayList(EvalValue),
+    callee_env : &Environment,
+    ensures(found.bindings.len() == found.args.len(), found.bindings.len() == found.marked.len())
+  ) -> (found : _OriginTypeArgs)
+)({
+  mut(found) := _OriginTypeArgs(bindings : ArrayList(Variable).new(), args : ArrayList(EvalValue).new(), marked : ArrayList(EvalValue).new());
+  params := match(function_value, Rc(.FuncVal(ot_fv, _)) => ot_fv.*.*.params.clone(), _ => return(found));
+  if(!is_type_0(return_type), {
+    return(found);
+  });
+  (i : usize) = usize(0);
+  while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
+    t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
+    if(type_carries_origin(&t) || type_has_origin_position(&t), {
+      match(
+        find_variable_in_env(callee_env, &params(i)),
+        .Some(binding) => {
+          own := ArrayList(TypeValue).new();
+          origins_in_order(&t, &mut own, u32(0));
+          marks := ArrayList(TypeValue).new();
+          (k : usize) = usize(0);
+          while(k < own.len(), k = (k + usize(1)), {
+            marks.push(if(is_static_origin(&own(k)), Rc.clone(own(k)), t_origin_of_argument(i, k)));
+          });
+          (next : usize) = usize(0);
+          found.bindings.push(binding);
+          found.args.push(Rc.clone(arg_vals(i)));
+          found.marked.push(create_type_value(with_origins_in_order(&t, &marks, &mut next, u32(0))));
+        },
+        .None => ()
+      );
+    });
+  });
+  found
+});
+/// Give each of `bindings` its value of `values`.
+_rebind_type_args :: (fn(bindings : &ArrayList(Variable), values : &ArrayList(EvalValue), requires(bindings.len() == values.len()), ensures(bindings.len() == values.len())) -> unit)({
+  (i : usize) = usize(0);
+  while(i < bindings.len(), i = (i + usize(1)), {
+    bindings(i).*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(values(i)))));
+  });
+});
+/// The refined type arguments of a constructor's call: their parameters'
+/// bindings in `callee_env`, each argument as given and as its plain type, and
+/// the call's arguments with every one of them plain.
+_RefinedTypeArgs :: struct(
+  bindings : ArrayList(Variable),
+  given : ArrayList(EvalValue),
+  plain : ArrayList(EvalValue),
+  plain_values : ArgValues
+);
+/// `v`, a refined type, as the type it refines; `.None` for any other value.
+_plain_type_argument :: (fn(v : &Option(EvalValue), ensures(r.is_none() || v.is_some())) -> (r : Option(EvalValue)))(
+  match(v, .Some(Rc(.TypeVal(Rc(.RefineT(inner, _))))) => Option(EvalValue).Some(create_type_value(t_refine_inner(&inner.*))), _ => Option(EvalValue).None)
+);
+_refined_type_args :: (
+  fn(
+    function_value : &EvalValue,
+    arg_values : &ArgValues,
+    arg_vals : &ArrayList(EvalValue),
+    callee_env : &Environment,
+    ensures(found.bindings.len() == found.given.len(), found.bindings.len() == found.plain.len())
+  ) -> (found : _RefinedTypeArgs)
+)({
+  mut(found) := _RefinedTypeArgs(bindings : ArrayList(Variable).new(), given : ArrayList(EvalValue).new(), plain : ArrayList(EvalValue).new(), plain_values : arg_values.clone());
+  params := match(function_value, Rc(.FuncVal(fv, _)) => fv.*.*.params.clone(), _ => return(found));
+  (i : usize) = usize(0);
+  while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&Option(EvalValue).Some(Rc.clone(arg_vals(i)))),
+      .Some(plain) => match(
+        find_variable_in_env(callee_env, &params(i)),
+        .Some(binding) => {
+          found.bindings.push(binding);
+          found.given.push(Rc.clone(arg_vals(i)));
+          found.plain.push(plain);
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < found.plain_values.forall_args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.forall_args(i).value),
+      .Some(plain) => {
+        found.plain_values.forall_args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < found.plain_values.args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.args(i).value),
+      .Some(plain) => {
+        found.plain_values.args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  found
+});
+/// A constructor whose body is being evaluated: its parameters, and the origins
+/// its call gave each (`origins_in_order` of the argument). `by_name` when the
+/// body reads its origin parameters by name. `memo` is the call's in-progress
+/// memo entry (its bucket and its place there), and `callee` what the program
+/// calls it by.
+_ConstructorFrame :: struct(func_id : String, params : ArrayList(String), origins : ArrayList(ArrayList(TypeValue)), by_name : bool, memo : _MemoPlace, callee : Option(AstExpr));
+/// Where the memo holds a call's entry.
+_MemoPlace :: struct(bucket : usize, entry : usize);
+derive(_MemoPlace, Copy, Clone);
+derive(_ConstructorFrame, Clone);
+/// The constructors being evaluated, the innermost last.
+(g_constructor_frames : RefCell(ArrayList(_ConstructorFrame))) = RefCell(ArrayList(_ConstructorFrame)).new(ArrayList(_ConstructorFrame).new());
+_constructor_params :: (fn(function_value : &EvalValue) -> ArrayList(String))(
+  match(function_value, Rc(.FuncVal(cp_fv, _)) => cp_fv.*.*.params.clone(), _ => ArrayList(String).new())
+);
+_argument_origins :: (fn(arg_vals : &ArrayList(EvalValue), ensures(r.len() == arg_vals.len())) -> (r : ArrayList(ArrayList(TypeValue))))({
+  out := ArrayList(ArrayList(TypeValue)).new();
+  (i : usize) = usize(0);
+  while(i < arg_vals.len(), i = (i + usize(1)), {
+    own := ArrayList(TypeValue).new();
+    match(&arg_vals(i), Rc(.TypeVal(t)) => origins_in_order(t, &mut own, u32(0)), _ => ());
+    out.push(own);
+  });
+  out
+});
+_enter_constructor :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), by_name : bool, memo : _MemoPlace, callee : &Option(AstExpr)) -> unit)({
+  frame := _ConstructorFrame(func_id : func_id.clone(), params : _constructor_params(function_value), origins : _argument_origins(arg_vals), by_name : by_name, memo : memo, callee : callee.clone());
+  g_constructor_frames.with_mut({ frame }(fs) => fs.push(frame));
+});
+_leave_constructor :: (fn() -> unit)({
+  _ := g_constructor_frames.with_mut(fs => fs.pop());
+});
+_frames_open :: (fn() -> usize)(g_constructor_frames.with(fs => fs.len()));
+/// Is `v` a type that holds something not known yet (`Option(T)` with `T` a type variable)?
+_is_open_type_argument :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TypeVal(t)) => type_is_open(t), _ => false));
+/// The calls of `func_id` in progress, the outermost first, by their memo entry.
+_calls_in_progress :: (fn(func_id : &String, ensures(r.len() <= _frames_open())) -> (r : ArrayList(_MemoPlace)))(
+  g_constructor_frames.with({ func_id : &func_id.* }(fs) => {
+    out := ArrayList(_MemoPlace).new();
+    for(&fs.*, f => if(f.func_id == func_id.*, out.push(f.memo)));
+    out
+  })
+);
+/// Calls of one compile-time function nested this deep are E1106. A type that
+/// grows at each level (`Nest(Option(T))`) is stopped earlier: each level's type
+/// holds all before it, and the memo compares it with each of them, which took
+/// 13 seconds for 64 levels and 340 for 128
+/// (issues/2026-12-28-a-type-nested-a-hundred-levels-deep-takes-minutes-to-check.md).
+/// A value (`sum(n - 1)`) costs the same at every level and may go deeper.
+COMPTIME_CALL_DEPTH_LIMIT :: usize(1024);
+COMPTIME_TYPE_CALL_DEPTH_LIMIT :: usize(64);
+/// The E1106 a chain of calls of `func_id` ended in, until that function is called
+/// from outside every chain of it: a probe that swallows the error and asks again
+/// one level up would otherwise descend the whole chain from every level.
+_ComptimeDepthExceeded :: struct(func_id : String, error : YoError);
+(g_comptime_depth_exceeded : RefCell(Option(_ComptimeDepthExceeded))) = RefCell(Option(_ComptimeDepthExceeded)).new(.None);
+/// `f(127)`: a call as the notes of E1106 print it, long types elided.
+_comptime_call_text :: (fn(callee : &Option(AstExpr), arg_vals : &ArrayList(EvalValue), ensures(r.ends_with(")`"))) -> (r : String))({
+  args := ArrayList(String).new();
+  for(arg_vals, v => args.push(_elide_nested_text(&value_to_string(v), usize(3))));
+  `\`${match(callee, .Some(c) => ast_expr_to_string(c), .None => String.from("this function"))}(${args.join(", ")})\``
+});
+/// E1106 for the call `callee(arg_vals)` of `func_id`, when `running` calls of it
+/// are in progress already and that is the limit. The notes name the first call,
+/// the functions between two calls of this one, and this call.
+_check_comptime_call_depth :: (fn(func_id : &String, running : &ArrayList(_MemoPlace), callee : &Option(AstExpr), arg_vals : &ArrayList(EvalValue), body : &AstExpr, ensures(r.is_ok() || !running.is_empty())) -> (r : Result(unit, AnyError)))({
+  if(running.is_empty(), {
+    if(g_comptime_depth_exceeded.with({ func_id : &func_id.* }(d) => match(d, .Some(x) => (x.func_id == func_id.*), .None => false)), {
+      _ := g_comptime_depth_exceeded.replace(.None);
+    });
+    return(.Ok(()));
+  });
+  match(
+    g_comptime_depth_exceeded.with({ func_id : &func_id.* }(d) => match(d, .Some(x) => if(x.func_id == func_id.*, Option(YoError).Some(x.error.clone()), Option(YoError).None), .None => Option(YoError).None)),
+    .Some(known) => return(.Err(dyn(Box.new(known)))),
+    .None => ()
+  );
+  limit := if(arg_vals.iter().any(v => is_type_val(v)), COMPTIME_TYPE_CALL_DEPTH_LIMIT, COMPTIME_CALL_DEPTH_LIMIT);
+  if(running.len() < limit, {
+    return(.Ok(()));
+  });
+  tok := match(callee, .Some(c) => ast_expr_token(c), .None => ast_expr_token(body));
+  base := with_code(&format_error_message(&tok, &`evaluating \`${match(callee, .Some(c) => ast_expr_to_string(c), .None => String.from("this function"))}\` at compile time is ${limit.to_string()} calls deep and has not reached its end`), E_SPECIALIZATION_DEPTH);
+  (mut(ds) : ArrayList(Diagnostic)) = base.diagnostics.clone();
+  first := running(usize(0));
+  first_callee := g_constructor_frames.with({ func_id : &func_id.* }(fs) => match(fs.iter().find({ func_id }(f) => (f.func_id == func_id.*)), .Some(f) => f.callee.clone(), .None => Option(AstExpr).None));
+  first_args := g_comptime_fn_caches.with({ first }(xs) => xs(first.bucket).caches(first.entry).arg_values.clone());
+  ds.push(note_diagnostic_of_token(&match(&first_callee, .Some(c) => ast_expr_token(c), .None => ast_expr_token(body)), &`first: ${_comptime_call_text(&first_callee, &first_args)}`));
+  // The calls since the last one of this function: a mutual recursion's others.
+  between := g_constructor_frames.with({ func_id : &func_id.* }(fs) => {
+    mut(names) := ArrayList(String).new();
+    for(
+      &fs.*,
+      f => if(
+        f.func_id == func_id.*,
+        names.clear(),
+        match(&f.callee, .Some(c) => names.push(`\`${ast_expr_to_string(c)}\``), .None => ())
+      )
+    );
+    names
+  });
+  mut(now) := note_diagnostic_of_token(&tok, &`now:   ${_comptime_call_text(callee, arg_vals)}${if(between.is_empty(), String.new(), `, through ${between.join(", ")}`)}`);
+  now.help = .Some(String.from("end the recursion at an argument it reaches; a count this deep belongs in a compile-time `while` loop"));
+  ds.push(now);
+  err := YoError(diagnostics : ds);
+  _ := g_comptime_depth_exceeded.replace(.Some(_ComptimeDepthExceeded(func_id : func_id.clone(), error : err.clone())));
+  .Err(dyn(Box.new(err)))
+});
+/// The body being evaluated is the one of `function_value`, called with known
+/// arguments: a call of it inside is served by its in-progress memo entry.
+is_running_constructor :: (fn(function_value : &EvalValue) -> bool)(
+  match(function_value, Rc(.FuncVal(rc_fv, _)) => g_constructor_frames.with({ rc_fv }(fs) => match(fs.last(), .Some(f) => (f.*.func_id == rc_fv.*.*.func_id.text().*), .None => false)), _ => false)
+);
+/// `names`, origin names of the body `frame` evaluates, as names of the body
+/// that called it: a parameter is what the call gave it, and a type parameter's
+/// mark the argument's own origin. `.None` when one is neither, and for a body
+/// evaluated with its parameters bound to the call's origins (`by_name` false),
+/// where no name is left to read back.
+_names_at_caller :: (fn(names : &ArrayList(String), frame : &_ConstructorFrame, ensures(frame.by_name || r.is_none())) -> (r : Option(ArrayList(String))))({
+  if(!frame.by_name, {
+    return(Option(ArrayList(String)).None);
+  });
+  out := ArrayList(String).new();
+  (n : usize) = usize(0);
+  while(n < names.len(), n = (n + usize(1)), {
+    (known : bool) = false;
+    (i : usize) = usize(0);
+    while((i < frame.origins.len()) && (i < frame.params.len()), i = (i + usize(1)), {
+      (k : usize) = usize(0);
+      while(k < frame.origins(i).len(), k = (k + usize(1)), {
+        marked := match(origin_argument_mark(&t_origin_of_argument(i, k)), .Some(mark) => (mark == names(n)), .None => false);
+        if(marked || (frame.params(i) == names(n)), {
+          known = true;
+          _origin_names_of(&frame.origins(i)(k), &mut out);
+        });
+      });
+    });
+    if(!known, {
+      return(Option(ArrayList(String)).None);
+    });
+  });
+  Option(ArrayList(String)).Some(out)
+});
+/// The names the origin `o` lists, or its mark.
+_origin_names_of :: (fn(o : &TypeValue, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    o,
+    Rc(.OriginSet(on_places, _)) => {
+      (i : usize) = usize(0);
+      while(i < on_places.len(), i = (i + usize(1)), {
+        match(on_places.get_cloned(i), .Some(n) => out.push(n), .None => ());
+      });
+    },
+    _ => ()
+  )
+);
+/// `static` at position `k` of argument `i` is what the constructor `func_id`,
+/// whose own body is being evaluated, has there itself. An origin parameter
+/// (`is_origin`) is never `static` in the body, whatever the call gave it; a
+/// type argument keeps its `static` origins.
+_static_at_own_place :: (fn(frames : &ArrayList(_ConstructorFrame), func_id : &String, i : usize, k : usize, is_origin : bool, ensures(!frames.is_empty() || own)) -> (own : bool))({
+  (at : usize) = frames.len();
+  while(at > usize(0), at = (at - usize(1)), {
+    if(frames(at - usize(1)).func_id == func_id.*, {
+      if(!frames(at - usize(1)).by_name, {
+        return(true);
+      });
+      return(!is_origin && (i < frames(at - usize(1)).origins.len()) && (k < frames(at - usize(1)).origins(i).len()) && is_static_origin(&frames(at - usize(1)).origins(i)(k)));
+    });
+  });
+  true
+});
+/// The parameter of the constructor `func_id`, whose own body is being
+/// evaluated, that the call of it with `arg_vals` gives another origin than its
+/// own (`next : Option(Box(recur(q, p)))` in `Nd(p, q)`). The type in progress
+/// carries no arguments, so it stands for the call with the constructor's own
+/// parameters in order and for no other. The call may stand in another
+/// constructor's body (`A(p)` holds a `B(p)`, and `B(r)` an `A(r)`): its names
+/// are read back to `func_id`'s own.
+_recursive_origin_changed :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), ensures(match(function_value, Rc(.FuncVal(..)) => true, _ => r.is_none()))) -> (r : Option(String)))({
+  params := _constructor_params(function_value);
+  given := _argument_origins(arg_vals);
+  frames := g_constructor_frames.with(fs => fs.clone());
+  (i : usize) = usize(0);
+  while((i < given.len()) && (i < params.len()), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < given(i).len(), k = (k + usize(1)), {
+      if(is_static_origin(&given(i)(k)), {
+        if(!_static_at_own_place(&frames, func_id, i, k, match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => true, _ => false)), {
+          return(Option(String).Some(params(i).clone()));
+        });
+      }, {
+        names := ArrayList(String).new();
+        _origin_names_of(&given(i)(k), &mut names);
+        (own : bool) = !names.is_empty();
+        (at : usize) = frames.len();
+        while(own && (at > usize(0)) && !(frames(at - usize(1)).func_id == func_id.*), at = (at - usize(1)), {
+          match(
+            _names_at_caller(&names, &frames(at - usize(1))),
+            .Some(outer) => {
+              names = outer;
+            },
+            .None => {
+              own = false;
+            }
+          );
+        });
+        // A body evaluated with its parameters bound to the call's origins
+        // declares no type of its own.
+        if((at > usize(0)) && !frames(at - usize(1)).by_name, {
+          return(Option(String).None);
+        });
+        marked := match(origin_argument_mark(&t_origin_of_argument(i, k)), .Some(mark) => mark, .None => String.new());
+        if(!own || !((names.len() == usize(1)) && ((names(usize(0)) == params(i)) || (names(usize(0)) == marked))), {
+          return(Option(String).Some(params(i).clone()));
+        });
+      });
+    });
+  });
+  Option(String).None
+});
+/// E0958 at `callee`, a call of the constructor being evaluated that gives its
+/// parameter `param` another origin.
+_recursive_origin_error :: (fn(param : &String, callee : &AstExpr, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_RECURSIVE_ORIGIN_CHANGED.to_owned())), .None => false))) -> (r : YoError))(
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(callee),
+      `This \`${ast_expr_to_string(callee)}\` gives \`${param}\` another origin than the type being defined has: a type holds itself over its own origin parameters only, each at its own place.`,
+      Option(String).Some(`pass the definition's own parameters in their order, \`${param}\` for \`${param}\`. What points into other places goes into a type of its own`)
+    ),
+    E_RECURSIVE_ORIGIN_CHANGED
   )
 );
 /// Some argument of a constructor call is an origin.
@@ -994,7 +1466,7 @@ _has_origin_argument :: (
 )({
   (i : usize) = usize(0);
   while(i < arg_vals.len(), i = (i + usize(1)), {
-    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(..))))) => true, _ => false), {
       return(true);
     });
   });
@@ -1011,7 +1483,7 @@ _restamp_instance_origins :: (fn(v : EvalValue, arg_vals : &ArrayList(EvalValue)
   (carries : bool) = false;
   (i : usize) = usize(0);
   while((i < arg_vals.len()) && !carries, {
-    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(t))) => type_carries_origin(&t), _ => false), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(t))) => (type_carries_origin(&t) || type_has_origin_position(&t)), _ => false), {
       carries = true;
     });
     i = (i + usize(1));
@@ -1089,7 +1561,7 @@ evaluate_comptime_fn_call :: (
   // Extract func_id and body from the FuncVal.
   func_id_str := match(
     function_value,
-    Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(),
+    Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.text().clone(),
     _ => String.from("")
   );
   body_box := match(
@@ -1289,6 +1761,27 @@ evaluate_comptime_fn_call :: (
       )
     );
   });
+  // A refinement is no part of a type built over it (types/compatibility.yo
+  // `_compat_impl`), so the struct, enum or trait that a constructor declares
+  // is the one over the plain type: `ArrayList(Pos)` is `ArrayList(i32)`, and
+  // `Eq(Pos)` is `Eq(i32)`. A type function that hands its argument on
+  // (`fn(comptime(T) : Type) -> comptime(Type)(T)`) keeps the refinement.
+  if(is_type_hierarchy_type(&return_type), {
+    mut(refined) := _refined_type_args(function_value, arg_values, &all_arg_vals, callee_env);
+    if(!refined.bindings.is_empty(), {
+      _rebind_type_args(&refined.bindings, &refined.plain);
+      over_plain := recur(function_callee_expr, function_type, function_value, &mut refined.plain_values, caller_env, callee_env, ctx);
+      declares := match(
+        &over_plain,
+        .Ok(built) => match(&built.value, Rc(.TypeVal(t)) => (is_struct_type(t) || is_enum_type(t) || is_trait_type(t)), _ => false),
+        .Err(_) => true
+      );
+      if(declares, {
+        return(over_plain);
+      });
+      _rebind_type_args(&refined.bindings, &refined.given);
+    });
+  });
   if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     (dbge_args : String) = String.from("");
     (dbge_i : usize) = usize(0);
@@ -1455,7 +1948,7 @@ evaluate_comptime_fn_call :: (
                   while((sc_tai < sc_ta.len()) && should_cache, {
                     match(
                       sc_ta.get(sc_tai),
-                      .Some(sc_tat) => if(is_some_type(&sc_tat) || type_contains_some_type(&sc_tat), {
+                      .Some(sc_tat) => if(is_type_variable(&sc_tat) || type_contains_some_type(&sc_tat), {
                         should_cache = false;
                       }),
                       .None => ()
@@ -1481,7 +1974,7 @@ evaluate_comptime_fn_call :: (
   (cached_hit_args : Option(ArrayList(EvalValue))) = Option(ArrayList(EvalValue)).None;
   // The facts of this call's arguments, walked once for the whole lookup and
   // stored with the entry this call adds.
-  mut(given_facts) := _ctfe_given_facts_new();
+  mut(given_facts) := _ctfe_given_facts_new(&all_arg_vals);
   if(should_cache, {
     // The bucket is read in place (`_cfc_entry_matches`). Its length is taken
     // here, as a copy's would be; a nested call appends its temporary entry
@@ -1496,6 +1989,20 @@ evaluate_comptime_fn_call :: (
       });
       ci = (ci + usize(1));
     });
+  });
+  // A call at a type variable is not kept, but one in progress is found: `L(T)`
+  // inside the body of `L` is the type being made, whatever `T` is. Without it
+  // each `L(T)` evaluated the body again, which called `L(T)`
+  // (issues/fixed/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md).
+  running := _calls_in_progress(&func_id_str);
+  if(!should_cache && !trial_unknown_nocache && is_type_0(&return_type), {
+    for(
+      &running,
+      place => if(cached_result.is_none() && _cfc_entry_matches(place.bucket, place.entry, &all_arg_vals, &mut given_facts), {
+        cached_result = Option(EvalValue).Some(g_comptime_fn_caches.with({ at : place.* }(xs) => Rc.clone(xs(at.bucket).caches(at.entry).value)));
+        cached_hit_args = Option(ArrayList(EvalValue)).Some(g_comptime_fn_caches.with({ at : place.* }(xs) => xs(at.bucket).caches(at.entry).arg_values.clone()));
+      })
+    );
   });
   // A trait instantiated over other origins than the memo's first call
   // (`Tr(&T)` after `Tr(&(T, p))`): the memo compares types with origins
@@ -1539,6 +2046,11 @@ evaluate_comptime_fn_call :: (
         Rc(.TypeVal(ph_tb)) => match(
           &ph_tb.*,
           Rc(.SomeT({ id : ph_sid })) => if(match(lookup_recursive_type_ref(&ph_sid.*), .Some(rr) => (rr.func_id == func_id_str), .None => false), {
+            match(
+              _recursive_origin_changed(&func_id_str, function_value, &all_arg_vals),
+              .Some(changed) => return(.Err(dyn(Box.new(_recursive_origin_error(&changed, &match(function_callee_expr, .Some(rc_callee) => Rc.clone(rc_callee), .None => Rc.clone(body_box))))))),
+              .None => ()
+            );
             ph_key := func_id_str.clone();
             _ := g_recursive_placeholder_hits.with_mut({ ph_key }(s) => s.insert(ph_key));
           }),
@@ -1559,6 +2071,39 @@ evaluate_comptime_fn_call :: (
     },
     .None => ()
   );
+  // Nothing can end a recursion whose arguments are all unknown or open types:
+  // `Nest(Option(T))` in the body of `Nest`, read with `T` a type variable. The
+  // result is as unknown as the gate above makes it for a value, and a call at
+  // real types evaluates the body again. A known value (`Repeat(T, 3)`) can.
+  // `should_cache` does not see the `T` in `Option(T)`, so the types are asked too.
+  if(!running.is_empty() && is_type_0(&return_type) && (any_arg_unknown || all_args_are_types) && (!should_cache || all_arg_vals.iter().any(v => _is_open_type_argument(v))), {
+    return(
+      .Ok(
+        ComptimeFnCallResult(
+          value : _ctfe_unknown(&return_type, caller_env),
+          caller_env : Rc.clone(caller_env),
+          callee_env : Rc.clone(callee_env),
+          comptime_ref : Option(ComptimeRef).None
+        )
+      )
+    );
+  });
+  // An arm of compile-time code that its `match` does not take is evaluated for
+  // its types: a call there does not run, so nothing in the function asserts,
+  // panics or recurses. A type it makes is still asked for.
+  if(in_untaken_compile_time_arm(ctx) && !is_type_0(&return_type), {
+    return(
+      .Ok(
+        ComptimeFnCallResult(
+          value : _ctfe_unknown(&return_type, caller_env),
+          caller_env : Rc.clone(caller_env),
+          callee_env : Rc.clone(callee_env),
+          comptime_ref : Option(ComptimeRef).None
+        )
+      )
+    );
+  });
+  try(_check_comptime_call_depth(&func_id_str, &running, function_callee_expr, &all_arg_vals, &body_box));
   // No cache hit.  Push a temporary "in-progress" cache entry to detect
   // recursive calls (they will hit this entry and return the UnknownVal).
   // The facts this entry is stored with are walked only now: a lookup reads
@@ -1572,7 +2117,8 @@ evaluate_comptime_fn_call :: (
     arg_values : all_arg_vals.clone(),
     value : _recursive_placeholder(&return_type, &func_id_str, &all_arg_vals),
     arg_facts : given_facts.facts.clone(),
-    facts_epoch : given_facts.epoch
+    facts_epoch : given_facts.epoch,
+    arg_marks : given_facts.marks.clone()
   );
   _cfc_push(the_entry_idx, temp_cache);
   temp_cache_index := g_comptime_fn_caches.with({ the_entry_idx }(xs) => match(xs.get(the_entry_idx), .Some(entry) => (entry.caches.len() - usize(1)), .None => usize(0)));
@@ -1605,6 +2151,7 @@ evaluate_comptime_fn_call :: (
       func_value : Option(EvalValue).Some(Rc.clone(function_value.*)),
       eval_env : snapshot_env(callee_env),
       ctfe_live : ctfe_live,
+      executed : true,
       ctfe_arm_depth : ctx.ctfe_untaken_arm_depth
     )
   );
@@ -1635,17 +2182,37 @@ evaluate_comptime_fn_call :: (
   // Option(i32)/Option(String) never share identity (SomeT surgery slice 2;
   // see context.yo ctfe_depth).
   ctx.ctfe_depth = (ctx.ctfe_depth + usize(1));
+  // The body's value fills the RESULT slot: a numeric or array result is what
+  // the body is evaluated for, never the slot the call itself sits in.
+  call_expected := ctx.expected_type.clone();
+  if(is_numeric_type(&return_type) || is_array_type(&return_type), {
+    ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(return_type), env : Rc.clone(callee_env)));
+  });
+  body_expected := ctx.expected_type.clone();
   // The body reads its origin parameters by name first, which is what a type
   // it declares needs. A result it does not declare (`&(T, p)`, `Option(&(T,
   // p))`) is read again with the parameters bound to the call's origins:
   // `RefOf(q)` is `&(T, q)`, never `&(T, p)` over an unrelated `p` of the
   // caller's
   // (issues/fixed/2026-12-22-an-origin-constructor-that-returns-no-type-of-its-own-keeps-its-parameters-name.md).
-  origin_body_env := if(_has_origin_argument(&all_arg_vals), Option(Environment).Some(snapshot_env(callee_env)), Option(Environment).None);
+  // A type argument is read twice for the same reason: the fields of a type
+  // the constructor declares hold marks for the argument's origins, which each
+  // instance reads as its own (`t_origin_of_argument`;
+  // issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md).
+  origin_type_args := _origin_type_args(function_value, &return_type, &all_arg_vals, callee_env);
+  has_origin_arg := _has_origin_argument(&all_arg_vals);
+  origin_body_env := if(has_origin_arg || !origin_type_args.bindings.is_empty(), Option(Environment).Some(snapshot_env(callee_env)), Option(Environment).None);
+  _rebind_type_args(&origin_type_args.bindings, &origin_type_args.marked);
   old_origin_args := ctx.origin_arguments_bound;
   ctx.origin_arguments_bound = false;
+  _enter_constructor(&func_id_str, function_value, &all_arg_vals, true, _MemoPlace(bucket : the_entry_idx, entry : temp_cache_index), function_callee_expr);
   named_body := evaluate_begin_expression(&body_expr, callee_env, ctx, ArrayList(Variable).new(), true);
+  _leave_constructor();
   ctx.origin_arguments_bound = old_origin_args;
+  ctx.expected_type = call_expected.clone();
+  _rebind_type_args(&origin_type_args.bindings, &origin_type_args.args);
+  // An entry for a call that failed at a type variable would answer the next one.
+  if(named_body.is_err() && !should_cache, _cfc_drop_at(the_entry_idx, temp_cache_index));
   mut(evaled_body) := try(named_body);
   match(
     origin_body_env,
@@ -1656,9 +2223,13 @@ evaluate_comptime_fn_call :: (
         clone_lo = next_global_expr_id();
         body_expr = clone_expr_fresh_ids(&body_box);
         clone_hi = next_global_expr_id();
-        ctx.origin_arguments_bound = true;
+        ctx.origin_arguments_bound = has_origin_arg;
+        _enter_constructor(&func_id_str, function_value, &all_arg_vals, false, _MemoPlace(bucket : the_entry_idx, entry : temp_cache_index), function_callee_expr);
+        ctx.expected_type = body_expected.clone();
         bound_body := evaluate_begin_expression(&body_expr, &bound_env, ctx, ArrayList(Variable).new(), true);
+        _leave_constructor();
         ctx.origin_arguments_bound = old_origin_args;
+        ctx.expected_type = call_expected.clone();
         evaled_body = try(bound_body);
       });
     },
@@ -1694,7 +2265,7 @@ evaluate_comptime_fn_call :: (
       )
     }
   );
-  return_value := match(
+  body_value := match(
     body_info.value(),
     .Some(v) => v,
     .None => {
@@ -1714,6 +2285,11 @@ evaluate_comptime_fn_call :: (
       )
     }
   );
+  // A constant result is held at the declared result type, and an integer must
+  // fit it (E1102): `comptime(u8)` returned 44 for 300.
+  at_result_type := comptime_value_at_type(&body_value, &body_info.ty(), &return_type, ast_expr_token(&evaled_body));
+  if(at_result_type.is_err(), _cfc_drop_at(the_entry_idx, temp_cache_index));
+  return_value := try(at_result_type);
   // Stamp the returned type with this constructor's func_id.
   // Only set when currently empty. TypeValue is immutable, so rebuild the
   // Struct with the field populated. The synthesizer then unifies two
@@ -1791,7 +2367,8 @@ evaluate_comptime_fn_call :: (
   // `UnsafeCell` too: `unsafe_cell_payload_type` identifies the one
   // interior-mutability primitive by this name plus its newtype shape, so its
   // instantiation must carry the stamp for the wall and the `&T` ABI rule.
-  ctfe_box_name := if(!(is_shared_cell_type_name(&ctfe_fn_name) || (ctfe_fn_name == "Arc") || (ctfe_fn_name == "Box") || (ctfe_fn_name == "UnsafeCell") || (ctfe_fn_name == "Weak") || (ctfe_fn_name == "ArcWeak")), String.from(""), {
+  // `MaybeUninit` too (`maybe_uninit_payload_type`): it has no drop glue.
+  ctfe_box_name := if(!(is_shared_cell_type_name(&ctfe_fn_name) || (ctfe_fn_name == "Arc") || (ctfe_fn_name == "Box") || (ctfe_fn_name == "UnsafeCell") || (ctfe_fn_name == "MaybeUninit") || (ctfe_fn_name == "Weak") || (ctfe_fn_name == "ArcWeak")), String.from(""), {
     nm := ctfe_fn_name.clone();
     nm.push_str("(");
     (cni : usize) = usize(0);
@@ -1821,7 +2398,7 @@ evaluate_comptime_fn_call :: (
       Rc(.FnCall(_, ce_fn, Rc(ce_args), ce_infix, _)) => cond(
         (ce_infix.* && (ce_args.len() == usize(2)) && ast_expr_is_atom_of(&ce_fn.*, ".")) => match(
           ce_args.get(usize(1)).cloned(),
-          .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
+          .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
           .None => String.from("")
         ),
         true => String.from("")
@@ -1861,14 +2438,6 @@ evaluate_comptime_fn_call :: (
           // An origin argument is the call's own (the memo shares the id
           // across origins): its template marks each one for the instance's
           // rendering to fill.
-          (has_origin_arg : bool) = false;
-          (hoi : usize) = usize(0);
-          while(hoi < all_arg_vals.len(), {
-            if(match(all_arg_vals.get(hoi).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
-              has_origin_arg = true;
-            });
-            hoi = (hoi + usize(1));
-          });
           if(has_origin_arg, {
             tpl := String.from("");
             tpl.push_str(ctfe_display_head.as_str());
@@ -1880,7 +2449,7 @@ evaluate_comptime_fn_call :: (
               });
               match(
                 all_arg_vals.get(tpl_i).cloned(),
-                .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
+                .Some(Rc(.TypeVal(Rc(.OriginSet(..))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
                 .Some(tav) => tpl.push_str(value_to_string(&tav).as_str()),
                 .None => ()
               );
@@ -1905,7 +2474,12 @@ evaluate_comptime_fn_call :: (
         // Mirror the shared-object stamp for copies that predate this one
         // (self-recursive shells, memoized embedders) — see expr-info.yo.
         register_struct_ctor_fid(sid.clone(), func_id_str.clone());
+        // As `Box` above: a prelude name cannot be shadowed.
+        if(ctfe_fn_name == "ScopedJoinHandle", {
+          note_scoped_handle_ctor(&func_id_str);
+        });
         stamp_struct_final_type_arguments(sid.clone(), &inst_type_args);
+        _note_value_arguments(&sid, &all_arg_vals, &inst_type_args.*.items);
         register_struct_ctor_value(&func_id_str, function_value);
         stamped_name := if((sname.len() == usize(0)) && (ctfe_box_name.len() > usize(0)), ctfe_box_name.clone(), sname.clone());
         Rc.new(
@@ -1929,6 +2503,7 @@ evaluate_comptime_fn_call :: (
       // instance that reports the same arguments.
       Rc(.EnumT(eid, enm, evns, evfs, esvn, evfl, edis, eirs, eiar, etas)) => if((etas.len() == usize(0)) && ((inst_type_args.len() > usize(0)) && !eid.starts_with("enum_decl_")), {
         stamp_enum_final_type_arguments(eid.clone(), &inst_type_args, ctor_phantom_flags(func_id_str.clone(), inst_type_args.len()));
+        _note_value_arguments(&eid, &all_arg_vals, &inst_type_args.*.items);
         Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.EnumT(eid.clone(), enm.clone(), Rc.clone(evns), Rc.clone(evfs), esvn.clone(), Rc.clone(evfl), Rc.clone(edis), eirs, eiar, inst_type_args.clone()))))
       }, Rc.clone(return_value)),
       // Trait returns: record the constructor funcId so the generic-impl
@@ -1941,6 +2516,12 @@ evaluate_comptime_fn_call :: (
         .None => {
           register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
           register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
+          ct_values := _value_arguments(&all_arg_vals);
+          register_trait_value_args(ct_trait_id.clone(), &ct_values);
+          ct_instance := trait_instance_key(&func_id_str, &inst_type_args.*.items, &ct_values, &no_value_bindings());
+          if(!ct_instance.is_empty(), {
+            register_trait_instance(&ct_instance, &ct_trait_id);
+          });
           if(head_is_ident, {
             register_trait_ctor_head(ct_trait_id.clone(), &ctfe_display_head);
           });
@@ -2222,17 +2803,20 @@ evaluate_comptime_fn_call :: (
       _ => ()
     );
   });
+  match(&final_return_value, Rc(.TypeVal(made)) => note_ctor_over_variables(&func_id_str, made, &inst_type_args.*.items), _ => ());
   // Local copy — `callee_env` is an immutable parameter; thread the updated
   // env through `out_callee_env` and return it.
   (out_callee_env : Environment) = expr_info_adopt_env(&body_info);
   // Update or remove the temp cache entry based on whether caching is enabled.
   if(should_cache, {
+    arg_marks := eval_value_marks(&all_arg_vals);
     updated_cache := CalledComptimeFnCache(
       func_id : func_id_str.clone(),
       arg_values : all_arg_vals,
       value : Rc.clone(final_return_value),
       arg_facts : given_facts.facts.clone(),
-      facts_epoch : given_facts.epoch
+      facts_epoch : given_facts.epoch,
+      arg_marks : arg_marks
     );
     // Replace the temp placeholder: drop it and push the finalized entry.
     // (Recursive sub-calls only append AFTER temp_cache_index, so it is
@@ -2259,7 +2843,7 @@ evaluate_comptime_fn_call :: (
     )
   )
 });
-export(evaluate_comptime_fn_call);
+export(evaluate_comptime_fn_call, is_running_constructor);
 export(ComptimeFnCallResult);
 export(RecursiveTypeRef, lookup_recursive_type_ref, resolve_recursive_type_ref);
-export(canonicalize_instantiation_via_ctfe_memo, _ctfe_args_equal);
+export(canonicalize_instantiation_via_ctfe_memo, purge_comptime_calls_with_types_of, _ctfe_args_equal);

@@ -10,7 +10,7 @@ The fact base is `origin/develop` `821253424` and the released v0.2.80. The reas
 
 This plan assumes the world [`GENERATORS`](GENERATORS.md) assumes: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5, [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7, [`REFERENCES_AND_ORIGINS`](../backlog/REFERENCES_AND_ORIGINS.md) O1–O10. It also assumes GENERATORS.md itself: every rule here is stated as a difference from a `G` rule.
 
-Related: [`TRAIT_COHERENCE`](TRAIT_COHERENCE.md) (why no blanket impl, §4), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (§6), [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) (lanes and the release map).
+Related: [`TRAIT_COHERENCE`](TRAIT_COHERENCE.md) (why no blanket impl, §4), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) (§6), [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) (lanes and the release map).
 
 ## 0. Scope
 
@@ -119,7 +119,7 @@ C1–C15 mirror G1–G15 number for number; each row says only what differs. C16
 | **C8, value** | G8. `resume` borrows the coroutine `&mut` for the call | E0901; E0911 | One owner, exclusive access while the body runs |
 | **C9, drop** | G9 (captures and crossing locals are frame slots dropped by state). An argument is moved into `resume` and owned by the body; a yielded or returned value is moved out. A discarded `yield(e);` drops the received argument at the resumption label (the end of that statement); it is never a frame field. A `yield` in value position is a temporary, dropped with its statement's temporaries, also when the value is discarded further out (the branch value of a `cond` or `match` written as a statement): under C16, a received argument with drop glue that carries the resume origin is then live across a later `yield` of that statement's block (E0942), and the repair is the statement form in the branch, `cond(k => { yield(e); }, …)` (the 0.3 rule; round 2 of the C-1 review). A completed coroutine drops nothing more | — | Every value has one owner in each state |
 | **C10, completion** | After the body ends, `resume` traps. (G10 is the generator's: fused) | Run time: exit 134 | Defined behaviour; no value of `T` is invented |
-| **C11, one type per slot** | G11, for `Impl(Coroutine(R)(…))`. The erased form is `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))`, which is `Escapable`: a coroutine that borrows (a capture `cfg : &Config`) erases only to `Box(Dyn(Coroutine(R)(…), p))`, which waits on N2f ([`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md)) | E0601, with the help naming the erased form; IMPL_POSITION (G11's positional rule) for a struct field, a bare `fn` type, a `Dyn` method | As G11 |
+| **C11, one type per slot** | G11, for `Impl(Coroutine(R)(…))`. The erased form is `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))`, which is `Escapable`: a coroutine that borrows (a capture `cfg : &Config`) erases only to `Box(Dyn(Coroutine(R)(…), p))`, which waits on N2f ([`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md)) | E0601, with the help naming the erased form; IMPL_POSITION (G11's positional rule) for a struct field, a bare `fn` type, a `Dyn` method | As G11 |
 | **C12, no cycle** | G12 | E0933 | The frame has a finite size |
 | **C13, no await** | G13 | E0934; the help: "keep the body free of I/O and let the driver await between resumes; a sequence that awaits is `gen({ … }(io : Io) => …)`". Until ASYNC_GENERATORS AG-1 lands, that form is itself E0943, so C-1's help keeps the first half only ("…, passing what it awaited as the resume argument"; `issues/fixed/2026-12-14-the-coroutine-diagnostics-name-an-unavailable-form-and-only-gen.md`) | A sync frame has no task to suspend |
 | **C14, `try`** | E-1's rule unchanged: `try(e)` is legal iff `T` is a `Result` or `Option` the failure converts into, and the resume then returns `.Complete(.Err(…))`. (G14 is the generator's: a body with no result channel yields the error and ends) | E-1's diagnostic | The exit is a `return`, which C3 types |
@@ -317,7 +317,7 @@ A `gen` body is the `R = unit`, `Return = unit` `coro` body: one kind of body, o
 | `try(e)` on `.Err` | Yields the `.Err`, then ends (G14) | Leaves through `Return` (C14) |
 | Consumer | `for`, every adapter | `resume` and a `match` |
 
-**There is no blanket impl from `Coroutine(unit)(Yield := Y, Return := unit)` to `Iterator`.** A user can write one today, and `for` works over it (`p03a`), but:
+**There is no blanket impl from `Coroutine(unit)(Yield := Y, Return := unit)` to `Iterator`.** A user could write one until v0.2.96, and `for` worked over it (`p03a`); since v0.2.97 it is E0643 (`TRAIT_COHERENCE.impl-module`). It also has these faults:
 
 - **It is not fused.** A `next` after the `.None` resumes a completed coroutine and traps (`p03a`, exit 134).
 - **It takes `Iterator`'s one blanket slot.** Two blanket impls of one trait with different bounds are E0612 at the second (`p03c`; [`TRAIT_COHERENCE`](TRAIT_COHERENCE.md) rule 3).
@@ -505,9 +505,9 @@ Filed with this plan. Each doc has a reproducer under `issues/repros/` and its o
 | Finding | Probe | Severity | Blocks | Issue |
 | --- | --- | --- | --- | --- |
 | A holder with a spelled origin, lent `&mut` to a method or a free function that stores an argument of that origin, does not freeze the lent place afterwards. `yo check` passes; ASan reports a heap use after free. No coroutine is involved | `p05e`, `p05f`, `v_a` | **S1** | Q4 | [`issues/fixed/2026-11-29-a-spelled-origin-holder-lent-mut-to-a-callee-that-stores-does-not-freeze-the-lent-place.md`](../../issues/fixed/2026-11-29-a-spelled-origin-holder-lent-mut-to-a-callee-that-stores-does-not-freeze-the-lent-place.md) |
-| A generic trait impl whose method calls itself passes `yo check` and emits a call to an undeclared C function; the same recursion in a concrete impl runs | `p03f`, `n2a` | S2 | — | [`issues/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md`](../../issues/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md) |
+| A generic trait impl whose method calls itself passes `yo check` and emits a call to an undeclared C function; the same recursion in a concrete impl runs | `p03f`, `n2a` | S2 | — | [`issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md`](../../issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md) |
 | `Keep(p)` where `Keep` is a plain struct reports E0901, "`Origin` is move-only", with the help `derive(Origin, Copy, Clone)` | `v_d` | S3 | — | [`issues/2026-11-29-a-plain-struct-applied-to-an-origin-reports-origin-as-move-only.md`](../../issues/2026-11-29-a-plain-struct-applied-to-an-origin-reports-origin-as-move-only.md) |
-| `.Some(&self.xs(k))`, a reference to an element indexed through a reference field as a variant payload, is E0610 "No method `xs`"; the same expression as a function's tail is accepted | `t9b`, `u1`–`u9` | S3 | — | [`issues/2026-11-29-a-reference-to-an-element-indexed-through-a-reference-field-is-e0610-as-a-variant-payload.md`](../../issues/2026-11-29-a-reference-to-an-element-indexed-through-a-reference-field-is-e0610-as-a-variant-payload.md) |
+| `.Some(&self.xs(k))`, a reference to an element indexed through a reference field as a variant payload, is E0610 "No method `xs`"; the same expression as a function's tail is accepted | `t9b`, `u1`–`u9` | S3 | — | [`issues/fixed/2026-11-29-a-reference-to-an-element-indexed-through-a-reference-field-is-e0610-as-a-variant-payload.md`](../../issues/fixed/2026-11-29-a-reference-to-an-element-indexed-through-a-reference-field-is-e0610-as-a-variant-payload.md) |
 
 **Prerequisites C-1 shares with G-1** (already filed; each has a coroutine face):
 
@@ -560,7 +560,7 @@ Negative rows:
 | `coro-await-in-body` | `io.await(…)` in a `coro` body | E0934 | C13 | — |
 | `coro-try-non-result-return` | `try(e)` with `Return := i64` | E-1's code | C14 | — |
 | `coro-as-for-source` | `for(c, …)` over a coroutine | E0610, the help names `gen` and the adapter | §4 | E0610, no `into_iter` (`t3`) |
-| `coro-blanket-iterator` | A user's blanket `Iterator` impl over `Coroutine(unit)` beside another blanket or a concrete impl | E0612 | §4 | E0612 (`p03b`, `p03c`) |
+| `coro-blanket-iterator` | A user's blanket impl over `Coroutine(unit)`, of a trait of its own module, beside another blanket or a concrete impl (of `Iterator` it is E0643 there, `TRAIT_COHERENCE.impl-module`) | E0612 | §4 | E0612 (`p03b`, `p03c`) |
 | `coro-arg-stored-in-arg-holder` | The argument stores its own `world` into its own `out` (§3's exit table) | E0923 in the body (ruling 5; the model first gave E0911 at the consumer, reading one ρ for both fields) | C16, O3-3 | — (found by C-0b's model) |
 | `coro-capture-stored-in-arg-holder` | A captured `&World` pushed into the argument's `&mut ArrayList(&World)` | E0923 | C16 | — (found by C-0b's model) |
 | `coro-arg-subexpr-across-yield` | `use_two(first, yield(i64(0)))` with `first : &World` | E0931 | C16 | — (audit #2215) |
@@ -649,7 +649,7 @@ Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry
 
 ## 10. The PRs
 
-The releases follow [`POST_VBD_PLAN`](../backlog/POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; taken 2026-12-08, VERDICTS-100: `gen` adopted, the benchmark and eval conditions are quality bars on G-1's merge, M1 and M2, repaired until met, and the maintainer's directive of the same day puts `gen` and `coro` in 0.3 whatever they read), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+The releases follow [`POST_VBD_PLAN`](../archive/POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; taken 2026-12-08, VERDICTS-100: `gen` adopted, the benchmark and eval conditions are quality bars on G-1's merge, M1 and M2, repaired until met, and the maintainer's directive of the same day puts `gen` and `coro` in 0.3 whatever they read), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |

@@ -178,9 +178,6 @@ Arc.make_mut(&mut b) = i32(2); // b gets a cell of its own
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
 
-Safe code can call `Arc.try_unwrap` only: the compiler rejects `Arc.get_mut` and
-`Arc.make_mut` there, as calls that may write through an atomic object.
-
 ## Choosing a tool
 
 | Need                                  | Preferred tool            |
@@ -193,6 +190,7 @@ Safe code can call `Arc.try_unwrap` only: the compiler rejects `Arc.get_mut` and
 
 - **Atomic RC**: `Arc` uses atomic increment/decrement operations, and `Arc.strong_count(&a)` reads
   the count with an atomic load ([SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md#reading-the-count)).
+- **Identity**: `Arc.ptr_eq(&a, &b)` is `true` when the handles name one cell; `==` compares the payloads.
 - **Shared ownership**: `Arc.clone(a)` shares the underlying allocation; an implicit copy of a
   handle whose source is used again is E0901.
 - **Borrowed deref**: `.*` gives borrowed access to the wrapped value.

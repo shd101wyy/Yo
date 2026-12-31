@@ -318,8 +318,7 @@ part's net (twin corpus, mutation score, fixpoint, cache oracle), then the known
 it from the manual.
 
 **Cost and risk.** S, docs. The risk is a page that promises more than the verifier delivers, which the claim
-markers (SV `:82-84`) exist to prevent. No surface, so the freeze at v0.2.94 (`plans/ROADMAP.md:30`) is not
-touched; the page lives in `plans/`, because the manual describes only the current language.
+markers (SV `:82-84`) exist to prevent. No language change; the page lives in `plans/`, because the manual describes only the current language.
 
 **Verdict: adopt, S. Confidence 90%.** Enforcement: its numbers carry claim markers (SV `:76-107`);
 `scripts/check-issue-refs.sh` for the issues it names. Affects: SV's Trust section; DoV D13's "what a build
@@ -839,9 +838,9 @@ There are three readings of the question, and the answer differs.
 magnitude. The evaluator re-evaluates the AST and has no bytecode; a compile-time loop stops at 10,000 turns
 (`src/evaluator/exprs/while.yo:59`); it "refuses to build" an `ArrayList`, a `String` or a `HashMap`
 (`issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md`); recursion has no bound
-(`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`); and one path accepts a false
+(`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`); and one path accepts a false
 `comptime_assert`
-(`issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`). A
+(`issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`). A
 goal cannot reach such a library as a value: "no value becomes code"
 ([`REMOVE_MACROS.md`](../reference/REMOVE_MACROS.md) `:235`), and code does not become a value either. AnTT's
 kernel, which is built to compute, runs "long computations as bytecode" and its bootstrap step is allowed
@@ -894,7 +893,7 @@ prints 6 and 8: one call, two values. Add `comptime_print(B);` above the assignm
 value follows the place of its first use. A compile-time function that assigns `COUNTER` is accepted too, and
 every value it touches becomes `<unknown: i32>` with no diagnostic. The manual says that CTFE cannot be used when
 "The function accesses mutable global state" (`docs/en-US/CTFE.md:296`); nothing enforces it. Filed:
-[`a definition's value follows its first use`](../../issues/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md)
+[`a definition's value follows its first use`](../../issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md)
 (S2).
 
 **The rest is already close to pure.** A compile-time body may reassign its own `mut ::` locals. It reads a file
@@ -919,8 +918,7 @@ one place where purity is a matter of logic.
 
 It is a design decision, so it is a question doc:
 [`should a compile-time function be pure`](../../issues/questions/2026-12-19-should-a-compile-time-function-be-pure.md).
-It narrows what is accepted, so it belongs before the freeze at v0.2.94 (`plans/ROADMAP.md:31`) or not until
-1.0.
+It narrows what is accepted, so it lands as a breaking change, in any release (`AGENTS.never-freeze`).
 
 **What would change it.** A use of module-level compile-time state that an argument cannot replace. None is in
 the tree.

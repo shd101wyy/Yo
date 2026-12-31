@@ -1,0 +1,33 @@
+// A false `ensures` of a generic function that reads a supertrait's member
+// through a subtrait bound: `where(C <: Growing)`, `Growing`'s
+// `where(Self <: Sized2)`, and `Sized2`'s `size`. Until v0.2.94 the clause did
+// not evaluate (VERDICTS-114 F3); now it does, and it must not prove.
+
+Sized2 :: trait(
+  size : (fn(self : &Self) -> i64)
+);
+
+Growing :: trait(
+  grow : (fn(self : &mut Self, ensures(self.size() == (old(self.size()) + i64(1)))) -> unit),
+  where(Self <: Sized2)
+);
+
+impl(
+  i64,
+  Sized2(
+    size : (fn(self : &Self) -> i64)(self.*)
+  )
+);
+impl(
+  i64,
+  Growing(
+    grow : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+claims_three :: (fn(generic(C : Type), c : &mut C, where(C <: Growing), ensures(c.size() == (old(c.size()) + i64(3)))) -> unit)({
+  c.grow();
+  c.grow();
+});

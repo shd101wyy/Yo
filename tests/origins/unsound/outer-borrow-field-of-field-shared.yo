@@ -1,0 +1,29 @@
+// expect: E0923
+// A `&` view of `x.b.v` through `x : &H(q)` is no `&(T, q)`: `x.b` is a `&mut`, which the holder's owner writes through.
+// issues/fixed/2026-12-23-a-mut-reborrow-through-a-mut-reference-to-a-mut-reference-is-returned-under-the-inner-origin.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+S :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &(ArrayList(i32), p)));
+B :: struct(v : ArrayList(i32));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(b : &mut(B, p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+take :: (fn(generic(q : Origin), x : &H(q)) -> S(q))(S(q)(m : &x.b.v));
+main :: (fn() -> unit)({
+  mut(b) := B(v : one());
+  mut(r) := H(b)(b : &mut b);
+  s := take(&r);
+  e := s.m.index(usize(0));
+  grow(&mut r.b.v);
+  println(e);
+});
+export(main);

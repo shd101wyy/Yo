@@ -65,7 +65,7 @@ any page named here; `yo context --docs` lists them.
 - [SHARED_OWNERSHIP](./SHARED_OWNERSHIP.md): `Rc`, `Box`, `RefCell`, `Weak`,
   `Copy`, move-only values and `Drop`.
 - [MEMORY_SAFETY](./MEMORY_SAFETY.md): the safe/unsafe contract,
-  `pragma(Pragma.AllowUnsafe)` and `yo unsafe-report`.
+  `unsafe(...)` and `yo unsafe-report`.
 - [ARC](./ARC.md): `Arc(T)`, atomically counted shared ownership.
 - [WEAK](./WEAK.md): `Weak(T)` and `ArcWeak(T)`, non-owning handles that break
   cycles.
@@ -91,7 +91,7 @@ any page named here; `yo context --docs` lists them.
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md): diagnostic codes, output
   formats, `yo explain` and `yo fix`.
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md): `requires`/`ensures`
-  contracts, checked at run time; no command proves them in this release.
+  contracts, checked at run time; `--report` shows which are proved.
 - [LSP](./LSP.md): `yo lsp` and editor setup.
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version` and
   `yo version`.

@@ -1,5 +1,5 @@
 { assert } :: import("std/assert");
-{ ArgParser, ParsedArgs } :: import("std/cli/arg-parser");
+{ ArgParser, ArgError, ParsedArgs } :: import("std/cli/arg-parser");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 // STD_RUST_ALIGNMENT P-2 (cli/log): every name and description is a `&str` —
@@ -243,4 +243,145 @@ test("ArgParser help text includes subcommands", {
   assert(help.contains(`commit`), "should list commit");
   assert(help.contains(`push`), "should list push");
   assert(help.contains(`Record changes`), "should include description");
+});
+argv2 :: (fn(a : &str, b : &str) -> ArrayList(String))({
+  mut(args) := ArrayList(String).new();
+  args.push(`app`);
+  args.push(a.to_owned());
+  args.push(b.to_owned());
+  return(args);
+});
+argv1 :: (fn(a : &str) -> ArrayList(String))({
+  mut(args) := ArrayList(String).new();
+  args.push(`app`);
+  args.push(a.to_owned());
+  return(args);
+});
+argv0 :: (fn() -> ArrayList(String))({
+  mut(args) := ArrayList(String).new();
+  args.push(`app`);
+  return(args);
+});
+input_parser :: (fn() -> ArgParser)({
+  mut(parser) := ArgParser.new("app", "App");
+  parser.add_flag("--verbose", "-v", "Verbose");
+  parser.add_option("--output", "-o", "Output", "out.txt");
+  parser.add_positional("input", "Input");
+  return(parser);
+});
+is_some_text :: (fn(value : Option(String), text : &str) -> bool)(
+  match(value, .Some(v) => (v == text.*), .None => false)
+);
+parse_error :: (fn(parser : &ArgParser, args : ArrayList(String)) -> String)(
+  match(parser.parse(&args), .Ok(_) => `no error`, .Err(e) => e.to_string())
+);
+test("ArgParser: a required positional that is not given is an error", {
+  parser := input_parser();
+  assert(parse_error(&parser, argv0()) == "Missing required argument: input", "names the argument");
+  assert(parse_error(&parser, argv1("-v")) == "Missing required argument: input", "a flag does not fill the slot");
+});
+test("ArgParser: an optional positional may be left out", {
+  mut(parser) := ArgParser.new("app", "App");
+  parser.add_positional("input", "Input");
+  parser.add_positional("extra", "Extra", required : false);
+  parsed := parser.parse(&argv1("a.txt")).unwrap();
+  assert(is_some_text(parsed.get_positional("input"), "a.txt"), "input");
+  assert(parsed.get_positional("extra").is_none(), "extra is absent");
+});
+test("ArgParser: --help on an incomplete command line asks for help", {
+  parser := input_parser();
+  assert(parse_error(&parser, argv1("--help")) == parser.help_text(), "the help screen, not a missing argument");
+});
+test("ArgParser: a chosen subcommand lifts the parent's required positionals", {
+  mut(parser) := ArgParser.new("tool", "Tool");
+  parser.add_subcommand(ArgParser.new("build", "Build"));
+  parser.add_positional("name", "Name");
+  parsed := parser.parse(&argv1("build")).unwrap();
+  assert(parsed.get_subcommand().is_some(), "subcommand");
+  assert(parse_error(&parser, argv0()) == "Missing required argument: name", "without one it is required");
+});
+test("ArgParser: a repeated option keeps the last value and lists them all", {
+  parser := input_parser();
+  mut(args) := argv2("--output", "a");
+  args.push(`-o`);
+  args.push(`b`);
+  args.push(`in`);
+  parsed := parser.parse(&args).unwrap();
+  assert(is_some_text(parsed.get_option("--output"), "b"), "last wins");
+  all := parsed.get_options("--output");
+  assert(all.len() == usize(2), "two values");
+  assert((all(usize(0)) == "a") && (all(usize(1)) == "b"), "in command-line order");
+  assert(parsed.get_options("--absent").len() == usize(0), "an unregistered name has none");
+});
+test("ArgParser: a repeated flag is counted", {
+  parser := input_parser();
+  mut(args) := argv2("-v", "--verbose");
+  args.push(`in`);
+  parsed := parser.parse(&args).unwrap();
+  assert(parsed.get_flag_count("--verbose") == usize(2), "counted");
+  assert(parsed.get_flag("--verbose"), "still set");
+  none := parser.parse(&argv1("in")).unwrap();
+  assert(none.get_flag_count("--verbose") == usize(0), "zero when absent");
+});
+test("ArgParser: an empty default is a value", {
+  mut(parser) := ArgParser.new("app", "App");
+  parser.add_option("--prefix", "-p", "Prefix", "");
+  absent := parser.parse(&argv0()).unwrap();
+  assert(is_some_text(absent.get_option("--prefix"), ""), "the empty default");
+  given := parser.parse(&argv2("--prefix", "x")).unwrap();
+  assert(is_some_text(given.get_option("--prefix"), "x"), "not overwritten");
+  assert(given.get_options("--prefix").len() == usize(1), "no default added");
+});
+test("ArgParser: -- ends the options", {
+  parser := input_parser();
+  mut(words) := ArrayList(String).new();
+  words.push(`file.txt`);
+  words.push(`--help`);
+  words.push(`--verbose`);
+  words.push(`-5`);
+  words.push(`--`);
+  mut(w) := usize(0);
+  while(w < words.len(), w = (w + usize(1)), {
+    word := words(w).clone();
+    parsed := parser.parse(&argv2("--", word.as_str())).unwrap();
+    assert(is_some_text(parsed.get_positional("input"), word.as_str()), "a positional");
+    assert(!parsed.get_flag("--verbose"), "not a flag");
+  });
+  mut(sub) := ArgParser.new("tool", "Tool");
+  sub.add_subcommand(ArgParser.new("build", "Build"));
+  parsed := sub.parse(&argv2("--", "build")).unwrap();
+  assert(parsed.get_subcommand().is_none(), "no subcommand after --");
+});
+test("ArgParser: a bare - is a positional", {
+  parser := input_parser();
+  parsed := parser.parse(&argv1("-")).unwrap();
+  assert(is_some_text(parsed.get_positional("input"), "-"), "stdin spelling");
+});
+test("ArgParser: --option=value", {
+  parser := input_parser();
+  parsed := parser.parse(&argv2("--output=file.txt", "in")).unwrap();
+  assert(is_some_text(parsed.get_option("--output"), "file.txt"), "value after =");
+  assert(is_some_text(parsed.get_positional("input"), "in"), "the next token is not taken");
+  eq := parser.parse(&argv2("--output=a=b", "in")).unwrap();
+  assert(is_some_text(eq.get_option("--output"), "a=b"), "split at the first =");
+  empty := parser.parse(&argv2("--output=", "in")).unwrap();
+  assert(is_some_text(empty.get_option("--output"), ""), "an empty value");
+  assert(parse_error(&parser, argv1("--verbose=1")) == "Flag takes no value: --verbose", "a flag");
+  assert(parse_error(&parser, argv1("--nope=1")) == "Unknown argument: --nope=1", "unknown name");
+  assert(parse_error(&parser, argv1("--verbse")) == "Unknown argument: --verbse", "a typo still errors");
+  assert(parse_error(&parser, argv1("-5")) == "Unknown argument: -5", "a negative number needs --");
+});
+// `--help` is told apart from a mistake by its variant, not by its text.
+test("ArgParser: --help and -h are HelpRequested, a mistake is not", {
+  mut(parser) := input_parser();
+  mut(build) := ArgParser.new("build", "Build it");
+  build.add_flag("--release", "-r", "Optimize");
+  parser.add_subcommand(build);
+  expected := parser.help_text();
+  assert(match(parser.parse(&argv1("-h")), .Err(.HelpRequested(help)) => (help == expected), _ => false), "-h carries the help screen");
+  assert(
+    match(parser.parse(&argv2("build", "--help")), .Err(.HelpRequested(help)) => help.contains(`--release`), _ => false),
+    "a subcommand's help is its own"
+  );
+  assert(match(parser.parse(&argv1("--nope")), .Err(.UnknownArgument(token)) => (token == "--nope"), _ => false), "a mistake");
 });

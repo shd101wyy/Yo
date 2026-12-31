@@ -8,16 +8,19 @@
 //! regressions in storage / lookup shape are caught in isolation.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ some_t_bounds, trait_t_body, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels } :: import("../../src/types/definitions.yo");
-{ t_i32, t_comptime_int, t_comptime_float, t_comptime_string } :: import("../../src/types/creators.yo");
-{ EvalValue } :: import("../../src/value.yo");
+{ some_t_bounds, trait_t_body, t_slice, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels } :: import("../../src/types/definitions.yo");
+{ t_i32, t_some_t, t_unit, trial_flag_set, t_comptime_int, t_comptime_float, t_comptime_string } :: import("../../src/types/creators.yo");
+{ EvalValue, EvalValueNode } :: import("../../src/value.yo");
+{ get_trait_type_from_env } :: import("../../src/types/env-lookup.yo");
 { assert, panic } :: import("std/assert");
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { write_string } :: import("std/fs/file");
 { analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
 { mm_set_open_document, mm_forget_open_document, resolve_std_path } :: import("../../src/module-manager.yo");
-{ generic_impl_binder_bound_counts, impls_of_constructor_method, note_concrete_ctor_method } :: import("../../src/evaluator/values/impl.yo");
+{ register_derived_marker, is_type_registered_as_trait } :: import("../../src/evaluator/trait-checking.yo");
+{ trait_impl_epoch } :: import("../../src/types/utils.yo");
+{ GenericImplEntry, register_generic_impl, find_methods_from_generic_impls, generic_impl_binder_bound_counts, impls_of_constructor_method, note_concrete_ctor_method, open_question, close_question, meet_question, meet_questions, is_any_question_open, begin_question_search, end_question_search } :: import("../../src/evaluator/values/impl.yo");
 {
   Environment,
   add_where_clause_constraint_for_type_application,
@@ -770,4 +773,110 @@ test("impls_of_constructor_method: repeated calls within one epoch return the sa
     `repeated calls accumulate: first=${first.len().to_string()} second=${second.len().to_string()}`
   );
   assert(second.len() == usize(1), `want the one concrete candidate, got ${second.len().to_string()}`);
+});
+
+// The answers about traits are remembered until an impl is registered. A marker
+// derived for a type that nobody asked about changes none of them.
+_marker_env :: (fn(name : &String, id : &String) -> Environment)({
+  env := new_environment(Rc.new(String.from("test")));
+  marker := Rc.new(
+    TypeValueNode.TraitT(
+      name : name.clone(),
+      body : trait_t_body(ArrayList(String).new(), ArrayList(String).new(), ArrayList(TypeValue).new(), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()),
+      id : id.clone(),
+      is_concrete : Option(TypeValue).None,
+      assoc_constraint_labels : no_labels(),
+      assoc_constraint_types : no_types()
+    )
+  );
+  _d := env.define_val(name.clone(), &marker, true, .Some(Rc.new(EvalValueNode.TypeVal(Rc.clone(marker)))));
+  env
+});
+_marker_of :: (fn(env : &Environment, name : &String) -> TypeValue)(
+  match(get_trait_type_from_env(env, name.clone()), .Some(t) => t, .None => panic("the marker is bound"))
+);
+test("register_derived_marker: a marker that no question missed keeps the epoch", {
+  env := _marker_env(&String.from("Send"), &String.from("trait_send_a"));
+  marker := _marker_of(&env, &String.from("Send"));
+  id := String.from("ty_derived_unasked");
+  // The first one may follow a change of a type.
+  register_derived_marker(&String.from("ty_derived_before"), "Send", &env);
+  before := trait_impl_epoch();
+  register_derived_marker(&id, "Send", &env);
+  assert(trait_impl_epoch() == before, "nobody asked: the epoch stands");
+  assert(is_type_registered_as_trait(&id, &marker, &env), "and the marker is registered");
+});
+test("register_derived_marker: a marker that a question missed moves the epoch", {
+  env := _marker_env(&String.from("Send"), &String.from("trait_send_b"));
+  marker := _marker_of(&env, &String.from("Send"));
+  id := String.from("ty_derived_asked");
+  assert(!is_type_registered_as_trait(&id, &marker, &env), "not registered yet");
+  before := trait_impl_epoch();
+  register_derived_marker(&id, "Send", &env);
+  assert(trait_impl_epoch() != before, "the answer \"not Send\" was given: the epoch moves");
+  assert(is_type_registered_as_trait(&id, &marker, &env), "and the marker is registered");
+});
+// An impl's binder is bound to an open variable only while a definition's body is
+// tried, so one lookup has two answers.
+test("find_methods_from_generic_impls: the answer outside a trial is not given inside one", {
+  env := new_environment(Rc.new(String.from("test")));
+  binder := t_some_t(&String.from("T"), usize(0));
+  mut(binder_names) := ArrayList(String).new();
+  binder_names.push(String.from("T"));
+  mut(binders) := ArrayList(TypeValue).new();
+  binders.push(Rc.clone(binder));
+  method := String.from("asked_in_a_trial");
+  mut(labels) := ArrayList(String).new();
+  labels.push(method.clone());
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(t_i32());
+  mut(values) := ArrayList(EvalValue).new();
+  values.push(Rc.new(EvalValueNode.UnitVal));
+  register_generic_impl(
+    &GenericImplEntry(
+      trait_key : String.from("inherent_asked_in_a_trial"),
+      forall_names : binder_names,
+      forall_some_types : binders,
+      receiver_type_pattern : t_slice(&binder),
+      trait_type : t_unit(),
+      field_names : labels,
+      field_types : types,
+      field_values : values,
+      definition_env : env.clone(),
+      where_constraint_some_types : ArrayList(TypeValue).new(),
+      where_constraint_traits : ArrayList(TypeValue).new(),
+      site : String.from("asked_in_a_trial")
+    )
+  );
+  open := t_slice(&t_some_t(&String.from("U"), usize(0)));
+  before := trait_impl_epoch();
+  _was := trial_flag_set(false);
+  assert(find_methods_from_generic_impls(&open, &method, &env).len() == usize(0), "no binder is bound to an open variable");
+  _off := trial_flag_set(true);
+  assert(find_methods_from_generic_impls(&open, &method, &env).len() == usize(1), "in a trial it is");
+  _on := trial_flag_set(false);
+  assert(find_methods_from_generic_impls(&open, &method, &env).len() == usize(0), "and outside it is not");
+  assert(trait_impl_epoch() == before, "all in one epoch");
+});
+test("a remembered answer is not given below a question that its search read", {
+  (a, b) := (String.from("A:Comptime"), String.from("B:Comptime"));
+  meet_question(&a);
+  whole_from := begin_question_search();
+  meet_question(&a);
+  part_from := begin_question_search();
+  meet_question(&b);
+  meet_question(&b);
+  part := end_question_search(part_from);
+  whole := end_question_search(whole_from);
+  assert(part.len() == usize(1), "each question once, and none from before the search");
+  assert(whole.len() == usize(2), "a search has the questions of those inside it");
+  assert(!is_any_question_open(&whole), "none is open");
+  open_question(&a);
+  assert(is_any_question_open(&whole), "the outer answer read the guard of `A`");
+  assert(!is_any_question_open(&part), "the inner one did not");
+  taken_from := begin_question_search();
+  meet_questions(&whole);
+  assert(is_any_question_open(&end_question_search(taken_from)), "neither is one that took the outer answer given");
+  close_question();
+  assert(!is_any_question_open(&whole), "`A` is closed again");
 });

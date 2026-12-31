@@ -12,7 +12,7 @@
 - `issues/fixed/2026-11-04-the-verifier-walks-past-a-panic-so-a-diverging-path-refutes-or-is-ill-sorted.md` (S2)
 - `issues/fixed/2026-11-04-the-verify-cache-stores-wall-clock-unknown-verdicts-and-keys-on-the-pinned-z3-version-not-the-binary.md` (S3)
 - `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
-- a new reproducer appended to `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`
+- a new reproducer appended to `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`
 
 **Maintainer decision (2026-11-04):** keep Z3 as the one user-facing solver. Multi-solver work stops at the CI-only cvc5 oracle (§2 phases 0–2) until the phase-3 trigger fires.
 
@@ -29,7 +29,7 @@ The short answer on solvers: don't add a second solver that users run, and don't
   - `panic` paths are mis-verified (`src/verifier/vc.yo:4601-4605`).
   - Wall-clock `unknown` verdicts are cached (`src/verifier/driver.yo:391-399`).
   - The cache is keyed on the `Z3_VERSION` constant, not on the binary that ran (`driver.yo:267`).
-  - A never-instantiated generic body with an undefined name passes `yo check` (appended to `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
+  - A never-instantiated generic body with an undefined name passes `yo check` (appended to `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
 - **What to take from Ada and SPARK:** contracts that run as checks and are proved from the same text (executable refinements, type invariants at the `_` boundary), and SPARK's discipline about proof honesty (unreachable panics, validated counter-examples).
 - **What not to take:** most of the rest of Ada is already in Yo in another form, or was rejected on purpose.
 

@@ -1,6 +1,6 @@
 # No libc by default: a Yo program links nothing it did not bring
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/stddoc-str-string-builder-write-f64-truncates.md`, `issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md`, `issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
 >
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x, whose theme this plan was. It is one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md), with no release number; its two std-only phases, P3 and P7, are placed earlier there because they close four open S2s.
 >
@@ -128,9 +128,9 @@ The load-bearing members:
 - **Number formatting is libc's.** Every `to_string()` goes through
   `_snprintf_to_string` (`std/fmt/display.yo`), floats via `%g`,
   which keeps 6 significant digits and so does not round-trip:
-  `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`
+  `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`
   (S2; 123456789 renders `1.23457e+08`) and
-  `issues/stddoc-str-string-builder-write-f64-truncates.md` (S2; an
+  `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md` (S2; an
   unchecked `snprintf` into a 64-byte buffer) are both open. Owning this is
   a fix the tree already wants, independent of this campaign. (Non-finite
   values are already normalized to `NaN`/`inf`/`-inf` before `%g`,
@@ -150,9 +150,9 @@ The load-bearing members:
 - **DNS is `getaddrinfo`/`getnameinfo`**, already behind a typed std
   surface: `std/net/dns.yo` (`lookup_host`) over `std/sys/dns.yo` (Layer
   A's sites back it). It blocks the single-threaded event loop
-  (`issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`, S2, whose
+  (`issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, S2, whose
   own fix sketch 2 is D6's resolver) and returns duplicate addresses
-  (`issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`, S2).
+  (`issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`, S2).
 - **The local UTC offset is libc's.** `_local_utc_offset`
   (`std/time/datetime.yo:199`) calls `localtime_r` (`_localtime64_s` on
   Windows), which reads `TZ`/`/etc/localtime`; the civil-calendar math is
@@ -362,8 +362,8 @@ fixed-precision exp/dec formatter for `{:.N}`-style output; parsing:
 eisel-lemire-style fast path with a slow-path fallback (or vendored musl
 `strtod`, MIT — one license, one supplier), replacing the `atof`/`strtoll`
 call sites (§1.2). This fixes `%g`'s 6-significant-digit lossiness — the
-open S2s `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`
-and `issues/stddoc-str-string-builder-write-f64-truncates.md` — rather
+open S2s `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`
+and `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md` — rather
 than carrying it into a libc-free world where there is no `%g` to delegate
 to. *Recommendation:* ryu + own formatter, musl `strtod` vendored for
 parsing (correctness
@@ -383,12 +383,11 @@ functions std/math actually re-exports, not all of libm.
 `getnameinfo`, reverse lookup) is the one libc dependency that is a
 service (NSS, `/etc/nsswitch.conf`, possible sssd/ldap in enterprise
 setups). The std surface already exists — `std/net/dns.yo`
-(`lookup_host`) over `std/sys/dns.yo` — and today it blocks the
-single-threaded event loop
-(`issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`, S2, which
-waits on the open `spawn_blocking` decision and whose fix sketch 2 is this
-resolver) and returns duplicate addresses
-(`issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`, S2).
+(`lookup_host`) over `std/sys/dns.yo` — and its lookup of a name runs on a
+helper thread, so the event loop goes on
+(`issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, whose fix
+sketch 2 is this resolver). Each address is listed once
+(`issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`, S2).
 Zig answered by writing a DNS client in std; Yo's answer fits its model
 better: replace the implementation behind the existing `std/net/dns` +
 `std/sys/dns` surface with an async resolver — parse `/etc/resolv.conf`
@@ -463,12 +462,12 @@ assertions" in a gate means §5's mechanical definition.
 | P0b | Startup and TLS (D7): own crt0 (`_start`: argc/argv/envp + auxv parse — `AT_PAGESZ`, `AT_RANDOM`, `AT_HWCAP` — static TLS block init + TP register); a no-libc main path with an own `getenv` over envp and `main` run on an `mmap`'d stack of `YO_MAIN_STACK_MB` (a stack switch, no thread; FIXED_REGION §6 item 1). | A program under `--libc off --allocator fixed` that touches TLS and errno runs on both arches and passes the link assertions; `YO_MAIN_STACK_MB` honored (a deep-recursion probe passes). | M |
 | P1 | The allocator, single-threaded half: mimalloc over `__yo_os` in no-libc mode — page calls (`mmap`/`munmap`/`mprotect`/`madvise`) plus its other libc uses (`syscall()`, `environ`, `clock_gettime`, `getrusage`, `prctl`, §1.1), with its `pthread_mutex_t` lock and thread-done key shimmed for one thread; Z11's `--allocator debug` gains a seam-backed backing (tracking over mimalloc or `__yo_os` pages, D3). | The RC corpus subset under `--libc off --allocator mimalloc` green and leak-clean under the seam-backed `--allocator debug`, cross-checked against the libc-free `--allocator fixed --debug-heap` oracle and `--sanitize leak` in libc mode; `--allocator fixed` needs no change (already libc-free). | M |
 | P2 | Console and panic output: one panic sink, FIXED_REGION §6 item 6's `__yo_panic_write(const char*, size_t)` (over `__yo_os` `write` in no-libc mode, over stdio in libc mode) + an owned mini formatter replace every `fflush`/`fprintf`/`abort` in `c/collection.yo`, `__yo_abort`, `runtime_core.yo` and `__yo_alloc_fail`; `__yo_os_exit`; `std/fmt`'s `print`/`println` move from `fwrite` to an owned buffered writer over the seam that keeps today's line-buffering. | A trap corpus (index OOB, div-by-zero, overflow, panic, a panic inside an async task, OOM) prints **byte-identical** stderr/stdout ordering in both modes; the first no-libc hello-world runs on both arches, passes the link assertions, and records the §5 size baseline. | M |
-| P3 | Formatting and parsing: owned integer `to_string`; ryu float print + owned fixed-precision formatter; vendored musl `strtod` for parse; `std/fmt/display.yo`, `std/string`, `std/string/string_builder.yo`, `std/encoding/json.yo`/`toml.yo`, `std/time/duration.yo` and `std/net/{addr,tcp,udp}.yo` rewritten off `std/libc/stdio`/`stdlib`. **Std-only: may start now, in libc mode** — it closes the S2s `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md` and `issues/stddoc-str-string-builder-write-f64-truncates.md`. | A round-trip corpus (`parse(to_string(x)) == x` for every finite f32/f64 in the corpus, shortest form); a differential corpus vs libc for integers and fixed-precision output; goldens updated; if cross-libc identity is wanted, Linux output compared against Windows/macOS output; `yo test ./std` green. | M–L |
+| P3 | Formatting and parsing: owned integer `to_string`; ryu float print + owned fixed-precision formatter; vendored musl `strtod` for parse; `std/fmt/display.yo`, `std/string`, `std/string/string_builder.yo`, `std/encoding/json.yo`/`toml.yo`, `std/time/duration.yo` and `std/net/{addr,tcp,udp}.yo` rewritten off `std/libc/stdio`/`stdlib`. **Std-only: may start now, in libc mode** — it closes the S2s `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md` and `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md`. | A round-trip corpus (`parse(to_string(x)) == x` for every finite f32/f64 in the corpus, shortest form); a differential corpus vs libc for integers and fixed-precision output; goldens updated; if cross-libc identity is wanted, Linux output compared against Windows/macOS output; `yo test ./std` green. | M–L |
 | P4 | The syscall swap: every libc call site in `runtime_io_common.yo` and `runtime_io_linux.yo`'s non-uring path moves to `__yo_os` (`openat`, `statx`, `getdents64`, `fcntl`, `ioctl`, `termios`, `inotify`, socket family, `epoll_pwait2`, `send`/`recv`, …); `clock_gettime`/`clock_nanosleep`. | The fast language suite (fs/net/process-heavy files first) green under `--libc off`, with the leg asserting the D10 auto-opt-in did not fire for any file it counts green; stdout byte-identical to the libc build on the same corpus; `tests/internal/uring_runtime.test.yo` extended with no-libc spellings. | M–L |
 | P4b | std off `std/libc` *functions* (D10): `env` (`getenv`/`setenv`/`environ`/`getcwd`/`realpath`/…), `fs/*`, `process`, `arena` (`atexit`), `log` (`fwrite`/`getenv`, onto P2's writer) and `crypto/random` (its `getrandom` becomes a raw syscall) move onto the seam. `net`, `encoding`, `testing/bench` and `time/duration` use only `snprintf`/`atof`/`strtoll`, which P3 removes; `memcpy`/`memmove`/`memset` (collections, `arena`, `fs/temp`) resolve to the seam's own (P0); `sync`, `sys/errors` and `sys/constants` are header-only and stay. | No libc function is reachable from the prelude or std under `--libc off`; `yo test ./std` green under `--libc off`, with the auto-opt-in asserted not to fire. | M–L |
 | P5 | Threads and thread exit: `clone` with a sized stack + futex join replacing `__yo_raw_thread_create`/join on Linux; a seam futex lock (P6's mutex/cond build on it); an own thread-exit hook that keeps `__yo_async_thread_exit_hook` (async pool teardown, today run by `gc_runtime.yo`'s pthread key destructor, whose collector half is gone after W6b); mimalloc's threaded half onto the seam's futex lock and this hook (D2). | The async suite green no-libc; the threaded RC/allocator corpus leak-clean; link assertions (no `pthread_*` reference survives). | L |
 | P6 | Parallelism: `clone`/`futex` mutex+cond replacing pthreads in the mutex/cond/thread primitives of `types/generation.yo` (the `__yo_raw_*` macros `parallelism/runtime.yo` consumes); CPU count via `sched_getaffinity`. | Parallelism tests green no-libc; TSan legs run in libc mode only (D3), documented. | M |
-| P7 | DNS (D6): the async resolver replaces the implementation behind the existing `std/net/dns` + `std/sys/dns` surface, forward and reverse (`getnameinfo`) lookup, in **both** link modes; `getaddrinfo` stays only as an explicit NSS opt-in. **Std-only over the existing runtime sockets: may start now** — it closes `issues/stddoc-io-dns-resolution-blocks-the-event-loop.md` and `issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md` (both S2). | `std/net` + `std/http` tests against a local server green in both modes; a resolv.conf/hosts fixture corpus; a lookup does not block the event loop (a concurrent timer probe); no duplicate addresses; the NSS caveat documented in both `docs/` languages. | M–L |
+| P7 | DNS (D6): the async resolver replaces the implementation behind the existing `std/net/dns` + `std/sys/dns` surface, forward and reverse (`getnameinfo`) lookup, in **both** link modes; `getaddrinfo` stays only as an explicit NSS opt-in. **Std-only over the existing runtime sockets: may start now** — it closes `issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md` and `issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md` (both S2). | `std/net` + `std/http` tests against a local server green in both modes; a resolv.conf/hosts fixture corpus; a lookup does not block the event loop (a concurrent timer probe); no duplicate addresses; the NSS caveat documented in both `docs/` languages. | M–L |
 | P8 | Math and the local UTC offset: vendored musl libm subset used by `std/math` in both modes (D5); `std/time/datetime.yo`'s `_local_utc_offset` off `localtime_r` — UTC by default, TZ per Q5 (the civil-calendar math is already Yo's). | Accuracy tests of the vendored subset vs glibc libm over a value corpus (±0 ULP except a documented divergence list); math output byte-identical between modes (same code); datetime goldens; `yo test ./std` green. | M |
 | P9 | **The flip.** Linux targets default to `--libc auto`; `--libc on` / `build.executable({ libc : LibcMode.On })` opt in. Full Generation A sweep: `tests/`, both `docs/` languages, cli-cases goldens, the skills' copy, `docs/en-US/BUILD_SYSTEM.md`'s cross-compilation note. The release bundles are the hosted compiler (D9) and stay static musl; P9 changes only what the bundled compiler emits by default. | Develop's battery green with the no-libc leg (§5) promoted; optionally a no-libc hello-world link/size probe in the release job as a non-seed check, never a default asset. | M |
 | P10 (optional, later) | Windows CRT-less default; freestanding/embedded profile (`*-none` style targets, no OS) as a consumer of the same seam. | Decided by measurement and by the first embedded consumer (FIXED_REGION_ALLOCATOR P4's trigger). | — |

@@ -1,6 +1,6 @@
 # `yo build` compiles a modified store tree without checking it, and store trees are writable
 
-**Severity:** S2 — after a file inside `store/sha256/<hash>/` is edited, `yo build run --locked` compiles and runs the edited code with no diagnostic; only `yo install` re-hashes the tree. Bounded to a machine whose store was written into (the 2026-11-01 incident is the real-world case, `issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md`); it extends the still-open `issues/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`, whose two recommended remedies (verify, read-only landing) have not landed (found by the 2026-12-02 build-system audit; `plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md` stage 0, item 3).
+**Severity:** S2 — after a file inside `store/sha256/<hash>/` is edited, `yo build run --locked` compiles and runs the edited code with no diagnostic; only `yo install` re-hashes the tree. Bounded to a machine whose store was written into (the 2026-11-01 incident is the real-world case, `issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md`); it extends the still-open `issues/fixed/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`, whose two recommended remedies (verify, read-only landing) have not landed (found by the 2026-12-02 build-system audit; `plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md` stage 0, item 3).
 
 ## Reproducer
 

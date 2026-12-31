@@ -503,6 +503,49 @@ test("FnMut: a named fn at a `&mut Impl(FnMut)` slot, direct and forwarded", {
   assert(_fm_apply(&x, _fm_seven) == usize(10), "direct");
   assert(_fm_forward(&x, _fm_seven) == usize(10), "forwarded through a second slot");
 });
+// A capture of such a parameter stores the function pointer: it stored the
+// address of the function's code, and the body called what it read there
+// (issues/fixed/2026-12-28-a-capture-of-a-mutable-function-parameter-filled-by-a-named-fn-calls-its-code-as-data.md).
+_fm_inc :: (fn(x : i32) -> i32)(x + i32(1));
+_fm_captured :: (fn(f : &mut Impl(FnMut(x : i32) -> i32)) -> i32)({
+  (h : Impl(FnMut() -> i32)) = ({ g : &mut f.* }() => g(i32(5)));
+  mut(k) := h;
+  k()
+});
+_fm_captured_nested :: (fn(f : &mut Impl(FnMut(x : i32) -> i32)) -> i32)({
+  (h : Impl(FnMut() -> i32)) = ({ g : &mut f.* }() => {
+    (i : Impl(FnMut() -> i32)) = ({ j : &mut g.* }() => j(i32(5)));
+    mut(k) := i;
+    k()
+  });
+  mut(k) := h;
+  k()
+});
+_fm_call_five :: (fn(f : &mut Impl(FnMut(x : i32) -> i32)) -> i32)(f(i32(5)));
+_fm_captured_forwarded :: (fn(f : &mut Impl(FnMut(x : i32) -> i32)) -> i32)({
+  (h : Impl(FnMut() -> i32)) = ({ g : &mut f.* }() => _fm_call_five(g));
+  mut(k) := h;
+  k()
+});
+_fm_captured_future :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ g : &mut f.* }(e : Io) => g(i32(5)))
+);
+test("FnMut: a capture of a `&mut Impl(FnMut)` parameter that a function fills", {
+  assert(_fm_captured(_fm_inc) == i32(6), "a named fn");
+  assert(_fm_captured(x -> (x + i32(1))) == i32(6), "a `->` literal");
+  mut(calls) := i32(0);
+  assert(
+    _fm_captured({ &mut calls }(x) => {
+      calls.* = (calls.* + i32(1));
+      x + i32(1)
+    }) == i32(6),
+    "a closure at the same slot"
+  );
+  assert(calls == i32(1), "the closure wrote its capture");
+  assert(_fm_captured_nested(_fm_inc) == i32(6), "a capture of the capture");
+  assert(_fm_captured_forwarded(_fm_inc) == i32(6), "passed on from the closure");
+  assert(io.await(_fm_captured_future(_fm_inc, io)) == i32(6), "a future");
+});
 // Audit A46: an `Fn` closure, or a literal lent to a borrowing parameter, may
 // not write a capture it holds implicitly: the write would land in the
 // closure's copy (a bitwise alias of the caller's value in a borrowed literal)
@@ -585,14 +628,14 @@ test("FnMut: by-value state may not keep a per-call parameter or a body local", 
       last = .Some(v);
     });
     f(&String.from("a"))
-  }, "a later call cannot name");
+  }, "`last`");
   comptime_expect_error({
     (mut(f) : Impl(FnMut() -> unit)) = ({ last : Option(&String).None }() => {
       k := String.from("a");
       last = .Some(&k);
     });
     f()
-  }, "a local of this literal's body");
+  }, "`k`");
   b := String.from("b");
   (mut(g) : Impl(FnMut() -> usize)) = ({ rb : &b, last : Option(&String).None }() => {
     // `match(&last, …)`: the state is a capture the closure keeps for its

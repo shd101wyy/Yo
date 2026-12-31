@@ -39,7 +39,6 @@
 //! way, with the object's extent (`{size, align}`) in the 16 bytes before the
 //! owner record (a 32-byte prefix, or `max(32, align)`), because their release
 //! path does not know the type; the two sides must never diverge.
-pragma(Pragma.AllowUnsafe);
 { SIZE_MAX } :: import("./libc/stdint.yo");
 { memcpy } :: import("./libc/string.yo");
 /// Memory allocation error variants.
@@ -175,7 +174,7 @@ GlobalAllocator :: impl({
   /// block to the family its `alloc` took.
   aligned_free :: (fn(ptr : ?*void, alignment : usize) -> unit)({
     min_alignment :: size_of(*void);
-    __yo_aligned_free(ptr, cond((alignment < min_alignment) => min_alignment, true => alignment));
+    unsafe(__yo_aligned_free(ptr, cond((alignment < min_alignment) => min_alignment, true => alignment)));
   });
   export(
     malloc,
@@ -214,7 +213,7 @@ _global_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)(
 );
 _global_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
   cond(
-    (align <= ALLOC_PREFIX_SIZE) => __yo_realloc(ptr, new_size),
+    (align <= ALLOC_PREFIX_SIZE) => unsafe(__yo_realloc(ptr, new_size)),
     true => match(
       GlobalAllocator.aligned_alloc(align, new_size),
       .Some(q) => {
@@ -225,7 +224,7 @@ _global_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : 
             // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
             // distinct blocks.
             unsafe(memcpy(q, p, n));
-            GlobalAllocator.aligned_free(ptr, align);
+            unsafe(GlobalAllocator.aligned_free(ptr, align));
           },
           .None => ()
         );
@@ -237,8 +236,8 @@ _global_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : 
 );
 _global_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)(
   cond(
-    (align <= ALLOC_PREFIX_SIZE) => __yo_free(ptr),
-    true => GlobalAllocator.aligned_free(ptr, align)
+    (align <= ALLOC_PREFIX_SIZE) => unsafe(__yo_free(ptr)),
+    true => unsafe(GlobalAllocator.aligned_free(ptr, align))
   )
 );
 // A module-level `:=` global: the vtable is ONE object with one address for
@@ -253,7 +252,7 @@ _GLOBAL_VTABLE := AllocatorVTable(
 );
 /// The calls behind an `Allocator`, one per `AllocatorVTable` entry with the
 /// same labels and contract, on the allocator's state: `state : *Self` where
-/// the entry has `ctx`. Implementing it needs `pragma(Pragma.AllowUnsafe)`,
+/// the entry has `ctx`. Implementing it is unsafe code,
 /// because the receiver is a raw pointer. `Allocator.from` and
 /// `Allocator.from_raw` build the `Allocator` value from an implementor, so no
 /// table is written by hand
@@ -272,14 +271,14 @@ AllocOps :: trait(
 // issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md.)
 _ops_table :: (fn(generic(T : Type), state : *T, where(T <: AllocOps)) -> *AllocatorVTable)({
   table :: AllocatorVTable(
-    alloc : ((ctx : ?*void, size : usize, align : usize) -> T.alloc(unsafe.cast(&ctx, *T), size, align)),
+    alloc : ((ctx : ?*void, size : usize, align : usize) -> unsafe(T.alloc(unsafe.cast(&ctx, *T), size, align))),
     realloc : (
       (ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) ->
-        T.realloc(unsafe.cast(&ctx, *T), ptr, old_size, new_size, align)
+        unsafe(T.realloc(unsafe.cast(&ctx, *T), ptr, old_size, new_size, align))
     ),
-    free : ((ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> T.free(unsafe.cast(&ctx, *T), ptr, size, align))
+    free : ((ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unsafe(T.free(unsafe.cast(&ctx, *T), ptr, size, align)))
   );
-  addr_of(table)
+  unsafe(addr_of(table))
 });
 // The owner record of a block `Allocator.alloc` returned.
 _prefix_of :: (fn(ptr : *void) -> *_AllocPrefix)(
@@ -299,7 +298,7 @@ _raw_of :: (fn(ptr : *void, align : usize) -> *void)(
 _stamp :: (fn(raw : *void, span : usize, owner : Allocator) -> ?*void)({
   p := (*void)(unsafe((*u8)(raw).add(span)));
   // SAFETY: `raw` is a fresh block of at least `span` bytes, `span >= 16`.
-  unsafe(_prefix_of(p).* = _AllocPrefix(ctx : owner.ctx, vtable : owner.vtable));
+  unsafe(_prefix_of(p).* = _AllocPrefix(ctx : owner._ctx, vtable : owner._vtable));
   .Some(p)
 });
 impl(
@@ -307,7 +306,7 @@ impl(
   /// The global allocator as an `Allocator` value. Blocks it returns carry an
   /// owner prefix like any other; the global allocator's own static surface
   /// (`GlobalAllocator`) never does.
-  global : (fn() -> Allocator)(Allocator(ctx : .None, vtable : addr_of(_GLOBAL_VTABLE))),
+  global : (fn() -> Allocator)(unsafe(Allocator(_ctx : .None, _vtable : addr_of(_GLOBAL_VTABLE)))),
   /// The `Allocator` over a state that lives for the whole program: a
   /// module-level `::` or unmarked `:=` binding (`Allocator.from(&STATE)`).
   /// A local is rejected (E0923), and so is a `mut` module-level binding
@@ -318,8 +317,8 @@ impl(
   from : (fn(generic(T : Type), state : &(T, static), where(T <: (AllocOps, Sync))) -> Allocator)({
     // `&(T, static)` reaches C as a pointer, so this is the state's own
     // address.
-    p := addr_of(state.*);
-    Allocator(ctx : .Some((*void)(p)), vtable : _ops_table(p))
+    p := unsafe(addr_of(state.*));
+    Allocator(_ctx : .Some((*void)(p)), _vtable : unsafe(_ops_table(p)))
   }),
   /// The `Allocator` over a state reached through a raw pointer, for a state
   /// that is not static (a local, a field). Nothing is checked: the state
@@ -328,8 +327,14 @@ impl(
   /// block or the value can reach another thread
   /// (`plans/reference/ALLOCATOR_PLACEMENT.md` §11.1).
   from_raw : (fn(generic(T : Type), state : *T, where(T <: AllocOps)) -> Allocator)(
-    Allocator(ctx : .Some((*void)(state)), vtable : _ops_table(state))
+    Allocator(_ctx : .Some((*void)(state)), _vtable : unsafe(_ops_table(state)))
   ),
+  /// The state this allocator names: the first argument of every call of
+  /// `raw_vtable()`.
+  raw_ctx : (fn(self : Self, ensures(r == self._ctx)) -> (r : ?*void))(self._ctx),
+  /// The calls behind this allocator, for an allocator that forwards to
+  /// another one: a block they return carries no owner record.
+  raw_vtable : (fn(self : Self, ensures(r == self._vtable)) -> (r : *AllocatorVTable))(self._vtable),
   /// Allocate `size` bytes owned by this allocator, aligned to `align` (and
   /// to at least 16). `.None` on failure, including an `align` that is not a
   /// power of two and a size too large to carry the prefix. Release with
@@ -338,10 +343,12 @@ impl(
     cond(
       !_valid_align(align) => .None,
       (size > (SIZE_MAX - _span(align))) => .None,
-      true => match(
-        self.vtable.*.alloc(self.ctx, size + _span(align), _span(align)),
-        .Some(raw) => _stamp(raw, _span(align), self),
-        .None => .None
+      true => unsafe(
+        match(
+          self._vtable.*.alloc(self._ctx, size + _span(align), _span(align)),
+          .Some(raw) => _stamp(raw, _span(align), self),
+          .None => .None
+        )
       )
     )
   ),
@@ -355,10 +362,12 @@ impl(
         // SAFETY: the owner record of `ptr` is live (see `_prefix_of`).
         owner := unsafe(_prefix_of(ptr).*);
         span := _span(align);
-        match(
-          owner.vtable.*.realloc(owner.ctx, .Some(_raw_of(ptr, align)), old_size + span, new_size + span, span),
-          .Some(raw) => _stamp(raw, span, Allocator(ctx : owner.ctx, vtable : owner.vtable)),
-          .None => .None
+        unsafe(
+          match(
+            owner.vtable.*.realloc(owner.ctx, .Some(_raw_of(ptr, align)), old_size + span, new_size + span, span),
+            .Some(raw) => _stamp(raw, span, Allocator(_ctx : owner.ctx, _vtable : owner.vtable)),
+            .None => .None
+          )
         )
       }
     )
@@ -373,7 +382,7 @@ impl(
         // SAFETY: the owner record of `p` is live (see `_prefix_of`).
         owner := unsafe(_prefix_of(p).*);
         span := _span(align);
-        owner.vtable.*.free(owner.ctx, .Some(_raw_of(p, align)), size + span, span);
+        unsafe(owner.vtable.*.free(owner.ctx, .Some(_raw_of(p, align)), size + span, span));
       },
       .None => ()
     )
@@ -382,11 +391,11 @@ impl(
   owner_of : (fn(ptr : *void) -> Allocator)({
     // SAFETY: `ptr` came from `Allocator.alloc`/`realloc`.
     pre := unsafe(_prefix_of(ptr).*);
-    Allocator(ctx : pre.ctx, vtable : pre.vtable)
+    Allocator(_ctx : pre.ctx, _vtable : pre.vtable)
   }),
   /// Whether two allocator values are the same allocator.
   same : (fn(self : Self, other : Allocator) -> bool)(
-    (self.ctx == other.ctx) && (self.vtable == other.vtable)
+    (self._ctx == other._ctx) && (self._vtable == other._vtable)
   )
 );
 export(

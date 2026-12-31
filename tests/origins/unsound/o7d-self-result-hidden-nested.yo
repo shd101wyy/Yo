@@ -1,0 +1,18 @@
+// expect: E0923
+// The hidden origin sits inside an `Option`.
+// issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md
+{ println } :: import("std/fmt");
+H :: struct(own : Box(i32), r : Option(&i32));
+Dupl :: trait(dupl : (fn(self : &Self) -> Self));
+impl(H, Dupl(dupl : (fn(self : &Self) -> Self)(H(own : Box.new(i32(1)), r : .Some(&self.own.*)))));
+via :: (fn(generic(T : Type), t : &mut T, where(T <: Dupl)) -> T)(t.dupl());
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(own : Box.new(i32(2)), r : .Some(&n));
+  {
+    mut(h) := H(own : Box.new(i32(7)), r : .Some(&n));
+    keep = via(&mut h);
+  };
+  match(keep.r, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

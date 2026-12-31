@@ -1,8 +1,8 @@
 # Rule D1 rejects a value whose generic `Drop` impl reaches no global when the value can die on another thread
 
-**Severity:** S3: over-rejection, not unsound. A thread closure that can drop a value whose `Drop` impl is generic and defined outside std is rejected with E0602, even when that `drop` reaches no module-level global. The rejection is conservative and sound. No test in the tree hits it. To work around it, make the `Drop` impl concrete for the instantiation, or keep the value on the spawning thread.
+**Severity:** S3: over-rejection, not unsound. A thread closure that can drop a value whose `Drop` impl is generic and defined outside std is rejected with E0602, even when that `drop` reaches no module-level global. The rejection is conservative and sound. `tests/parallelism-soundness.test.yo` pins the rejection. To work around it, claim `Send` for the type, make the `Drop` impl concrete for the instantiation, or keep the value on the spawning thread.
 
-**Status:** OPEN. The conservative rejection was chosen when A41 was fixed (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`, branch `v0283/d1-thread-reach`). Making the walk precise here is follow-up work.
+**Status:** OPEN. The conservative rejection was chosen when A41 was fixed (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`, branch `v0283/d1-thread-reach`). Making the walk precise here is follow-up work. Since v0.2.93 (VERDICTS-112 Generation A) the type's author can vouch for its `drop` with a written claim, `unsafe(impl(generic(T : Type), where(T <: Send), W(T), Send()))`, and the diagnostic names it; the reproducer, which writes none, is still rejected, so this stays open.
 
 **Found:** 2026-12-02, while closing A41.
 

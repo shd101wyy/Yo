@@ -1,0 +1,105 @@
+//! The values of a graph's nodes (`src/verifier/lean/model.yo`), against the
+//! machine's own operators on bytes.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ Nat } :: import("../../src/verifier/lean/nat.yo");
+{ node_value } :: import("../../src/verifier/lean/model.yo");
+{
+  Node,
+  N_NOT,
+  N_AND,
+  N_OR,
+  N_BEQ,
+  N_BITE,
+  N_SLT,
+  N_SLE,
+  N_ULT,
+  N_ULE,
+  N_EQ,
+  N_ITE,
+  N_ADD,
+  N_SUB,
+  N_MUL,
+  N_NEG,
+  N_BNOT,
+  N_BAND,
+  N_BOR,
+  N_BXOR,
+  N_UDIV,
+  N_UMOD,
+  N_SDIV,
+  N_SREM,
+  N_SHL,
+  N_LSHR,
+  N_ASHR,
+  N_ZEXT,
+  N_SEXT,
+  N_EXT
+} :: import("../../src/verifier/lean/graph.yo");
+/// The byte with the bits of `n`.
+_byte :: (fn(n : i32) -> u64)(u64(u32(n + i32(1024)) % u32(256)));
+/// `a op b`, both of 8 bits.
+_ask :: (fn(op : u8, a : u64, b : u64) -> Nat)({
+  mut(vs) := ArrayList(Nat).new();
+  vs.push(Nat.of(a));
+  vs.push(Nat.of(b));
+  truth := ((op >= N_NOT) && (op <= N_EQ));
+  node_value(Node(op : op, w : if(truth, u32(0), u32(8)), v : if(truth, u32(8), u32(0)), a : u32(0), b : u32(1), c : u32(0), lit : u64(0)), &vs)
+});
+_is :: (fn(op : u8, a : u64, b : u64, want : u64) -> unit)({
+  got := _ask(op, a, b);
+  assert(got == Nat.of(want), `operator ${op} of ${a} and ${b}: ${got}, not ${want}`);
+});
+_one :: (fn(b : bool) -> u64)(if(b, u64(1), u64(0)));
+test("a node has the value that the machine gives it, and SMT-LIB's where the machine stops", {
+  for(i32(0) .. i32(256), i => {
+    for([i32(0), i32(1), i32(2), i32(3), i32(7), i32(8), i32(9), i32(16), i32(100), i32(127), i32(128), i32(129), i32(200), i32(254), i32(255)], j => {
+      a := u64(i);
+      b := u64(j);
+      s := if(i > i32(127), i - i32(256), i);
+      t := if(j > i32(127), j - i32(256), j);
+      _is(N_ADD, a, b, _byte(s + t));
+      _is(N_SUB, a, b, _byte(s - t));
+      _is(N_MUL, a, b, (a * b) % u64(256));
+      _is(N_BAND, a, b, a & b);
+      _is(N_BOR, a, b, a | b);
+      _is(N_BXOR, a, b, a ^ b);
+      _is(N_ULT, a, b, _one(a < b));
+      _is(N_ULE, a, b, _one(a <= b));
+      _is(N_SLT, a, b, _one(s < t));
+      _is(N_SLE, a, b, _one(s <= t));
+      _is(N_EQ, a, b, _one(a == b));
+      _is(N_NEG, a, b, _byte(-s));
+      _is(N_BNOT, a, b, u64(255) - a);
+      _is(N_UDIV, a, b, if(b == u64(0), u64(255), a / b));
+      _is(N_UMOD, a, b, if(b == u64(0), a, a % b));
+      _is(N_SDIV, a, b, if(t == i32(0), if(s < i32(0), u64(1), u64(255)), _byte(s / t)));
+      _is(N_SREM, a, b, if(t == i32(0), a, _byte(s % t)));
+      _is(N_SHL, a, b, if(b >= u64(8), u64(0), (a << b) % u64(256)));
+      _is(N_LSHR, a, b, if(b >= u64(8), u64(0), a >> b));
+      _is(N_ASHR, a, b, if(b >= u64(8), if(s < i32(0), u64(255), u64(0)), _byte(s >> u32(b))));
+    });
+  });
+});
+test("a change of width, a choice and the truth operators", {
+  mut(vs) := ArrayList(Nat).new();
+  for([u64(0), u64(1), u64(0x9c), u64(0x5a)], v => vs.push(Nat.of(v)));
+  value := (fn(vs : &ArrayList(Nat), op : u8, w : u32, v : u32, a : u32, b : u32, c : u32) -> Nat)(node_value(Node(op : op, w : w, v : v, a : a, b : b, c : c, lit : u64(0)), vs));
+  assert(value(&vs, N_ZEXT, u32(16), u32(8), u32(2), u32(0), u32(0)) == Nat.of(u64(0x9c)), "zeros above");
+  assert(value(&vs, N_SEXT, u32(16), u32(8), u32(2), u32(0), u32(0)) == Nat.of(u64(0xff9c)), "the sign above");
+  assert(value(&vs, N_SEXT, u32(16), u32(8), u32(3), u32(0), u32(0)) == Nat.of(u64(0x5a)), "no sign above");
+  assert(value(&vs, N_SEXT, u32(128), u32(8), u32(2), u32(0), u32(0)) == Nat.of_words(u64.MAX, u64(0xffffffffffffff9c)), "in two words");
+  assert(value(&vs, N_EXT, u32(4), u32(8), u32(2), u32(3), u32(0)) == Nat.of(u64(3)), "bits 3 to 6 of 1001_1100");
+  assert(value(&vs, N_ITE, u32(8), u32(0), u32(1), u32(2), u32(3)) == Nat.of(u64(0x9c)), "yes");
+  assert(value(&vs, N_ITE, u32(8), u32(0), u32(0), u32(2), u32(3)) == Nat.of(u64(0x5a)), "no");
+  assert(value(&vs, N_BITE, u32(0), u32(0), u32(0), u32(0), u32(1)) == Nat.one(), "a choice of truth values");
+  for([u32(0), u32(1)], a => {
+    assert(value(&vs, N_NOT, u32(0), u32(0), a, u32(0), u32(0)) == Nat.of(u64(u32(1) - a)), "not");
+    for([u32(0), u32(1)], b => {
+      assert(value(&vs, N_AND, u32(0), u32(0), a, b, u32(0)) == Nat.of(u64(a * b)), "and");
+      assert(value(&vs, N_OR, u32(0), u32(0), a, b, u32(0)) == Nat.of(_one((a + b) > u32(0))), "or");
+      assert(value(&vs, N_BEQ, u32(0), u32(0), a, b, u32(0)) == Nat.of(_one(a == b)), "the same");
+    });
+  });
+});

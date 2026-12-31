@@ -1531,7 +1531,7 @@ INSIDE a test batch and ~0 ms outside one, at every optimization level and with
 or without the sanitizer, so a tight bound there would pin the harness rather
 than the feature — and would flake on a slower runner. That discrepancy is
 filed on its own
-(`issues/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md`)
+(`issues/fixed/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md`)
 because it will otherwise mask the next piece of async performance work.
 
 **`JoinHandle` `Dispose` — ANSWERED 2026-09-10, and the answer is `race_first`
@@ -2152,7 +2152,7 @@ emitted C, so it could not be randomized even if that were wanted.
    gives a PRIMITIVE type inherent methods from a non-prelude module — the
    prelude imports nothing and has no `c_include`, so it cannot host them. Its
    constants are Yo literals rather than libc's, which sidesteps
-   issues/c-include-rvalue-macro-constant-cannot-be-addressed.md and is the
+   issues/fixed/c-include-rvalue-macro-constant-cannot-be-addressed.md and is the
    better design anyway (comptime, no header dependency).
 
    **`Default` coverage: DONE (2026-09-09).** The finding was "Default on only

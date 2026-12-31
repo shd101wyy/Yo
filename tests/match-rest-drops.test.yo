@@ -1,0 +1,243 @@
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+// `.V(..)` and `.V(_, _)` mean the same on a payload that has drops: each
+// pair of functions here differs only in that spelling, and leaves the same
+// trace. `yo fix <path> --rest-patterns` writes the first for the second.
+//
+// The trace is a number read left to right: a dropped `Part` writes its id,
+// the arm writes 9, and the code after the `match` writes 8.
+(mut(TRACE) : u64) = u64(0);
+note :: (fn(digit : u64) -> unit)({
+  TRACE = ((TRACE * u64(10)) + digit);
+});
+Part :: struct(id : u64);
+impl(Part, Drop(drop : (fn(self : &mut Self) -> unit)(note(self.id))));
+Held :: enum(Two(a : Part, b : Part), Mixed(a : Part, n : i32, b : Part), Nothing);
+two :: (fn() -> Held)(Held.Two(a : Part(id : u64(1)), b : Part(id : u64(2))));
+mixed :: (fn() -> Held)(Held.Mixed(a : Part(id : u64(3)), n : i32(0), b : Part(id : u64(4))));
+/// The trace `run` leaves.
+traced :: (fn(run : Impl(Fn() -> unit)) -> u64)({
+  TRACE = u64(0);
+  run();
+  TRACE
+});
+
+// An owned local is moved into the `match`: the payload the arm ignores is
+// dropped when the arm is entered.
+owned_rest :: (fn() -> unit)({
+  h := two();
+  match(h, .Two(..) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+owned_wild :: (fn() -> unit)({
+  h := two();
+  match(h, .Two(_, _) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+mixed_rest :: (fn() -> unit)({
+  h := mixed();
+  match(h, .Mixed(..) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+mixed_wild :: (fn() -> unit)({
+  h := mixed();
+  match(h, .Mixed(_, _, _) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+temporary_rest :: (fn() -> unit)({
+  match(two(), .Two(..) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+temporary_wild :: (fn() -> unit)({
+  match(two(), .Two(_, _) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+take_rest :: (fn(h : Held) -> unit)({
+  match(h, .Two(..) => note(u64(9)), .Mixed(..) => note(u64(7)), .Nothing => ());
+  note(u64(8));
+});
+take_wild :: (fn(h : Held) -> unit)({
+  match(h, .Two(_, _) => note(u64(9)), .Mixed(_, _, _) => note(u64(7)), .Nothing => ());
+  note(u64(8));
+});
+nested_rest :: (fn() -> unit)({
+  o := Option(Held).Some(two());
+  match(o, .Some(.Two(..)) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+nested_wild :: (fn() -> unit)({
+  o := Option(Held).Some(two());
+  match(o, .Some(.Two(_, _)) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+// A guard that fails leaves the payload for the next arm.
+guard_rest :: (fn(flag : bool) -> unit)({
+  h := two();
+  match(h, (.Two(..) && flag) => note(u64(9)), _ => note(u64(7)));
+  note(u64(8));
+});
+guard_wild :: (fn(flag : bool) -> unit)({
+  h := two();
+  match(h, (.Two(_, _) && flag) => note(u64(9)), _ => note(u64(7)));
+  note(u64(8));
+});
+
+// Through a borrow nothing moves: the payload is dropped with its owner.
+lent_rest :: (fn() -> unit)({
+  h := two();
+  match(&h, .Two(..) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+lent_wild :: (fn() -> unit)({
+  h := two();
+  match(&h, .Two(_, _) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+lent_mut_rest :: (fn() -> unit)({
+  mut(h) := two();
+  match(&mut h, .Two(..) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+lent_mut_wild :: (fn() -> unit)({
+  mut(h) := two();
+  match(&mut h, .Two(_, _) => note(u64(9)), _ => ());
+  note(u64(8));
+});
+read_rest :: (fn(h : &Held) -> unit)(match(h, (.Two(..) | .Mixed(..)) => note(u64(9)), .Nothing => ()));
+read_wild :: (fn(h : &Held) -> unit)(match(h, (.Two(_, _) | .Mixed(_, _, _)) => note(u64(9)), .Nothing => ()));
+write_rest :: (fn(h : &mut Held) -> unit)(match(h, .Two(..) => note(u64(9)), _ => ()));
+write_wild :: (fn(h : &mut Held) -> unit)(match(h, .Two(_, _) => note(u64(9)), _ => ()));
+// Below an `Rc` cell the arm borrows, and the handle lives until the arm ends.
+shared_rest :: (fn() -> unit)({
+  match(Rc(Held).new(two()), Rc(.Two(..)) => note(u64(9)), Rc(_) => ());
+  note(u64(8));
+});
+shared_wild :: (fn() -> unit)({
+  match(Rc(Held).new(two()), Rc(.Two(_, _)) => note(u64(9)), Rc(_) => ());
+  note(u64(8));
+});
+
+test("an owned scrutinee drops the ignored payload once, as the arm is entered", {
+  assert(traced(() => owned_rest()) == u64(1298), "`..` on an owned local");
+  assert(traced(() => owned_wild()) == u64(1298), "`_` on an owned local");
+  assert(traced(() => mixed_rest()) == u64(3498), "`..` around a field without a drop");
+  assert(traced(() => mixed_wild()) == u64(3498), "`_` around a field without a drop");
+  assert(traced(() => temporary_rest()) == u64(1298), "`..` on a temporary");
+  assert(traced(() => temporary_wild()) == u64(1298), "`_` on a temporary");
+  assert(traced(() => take_rest(two())) == u64(1298), "`..` on a parameter");
+  assert(traced(() => take_wild(two())) == u64(1298), "`_` on a parameter");
+  assert(traced(() => take_rest(mixed())) == u64(3478), "`..` in a second arm");
+  assert(traced(() => take_wild(mixed())) == u64(3478), "`_` in a second arm");
+  assert(traced(() => nested_rest()) == u64(1298), "`..` nested");
+  assert(traced(() => nested_wild()) == u64(1298), "`_` nested");
+  assert(traced(() => guard_rest(true)) == u64(1298), "`..` with a guard that holds");
+  assert(traced(() => guard_wild(true)) == u64(1298), "`_` with a guard that holds");
+  assert(traced(() => guard_rest(false)) == traced(() => guard_wild(false)), "a guard that fails");
+});
+test("a borrowed scrutinee keeps the payload with its owner", {
+  assert(traced(() => lent_rest()) == u64(9812), "`..` through `&`");
+  assert(traced(() => lent_wild()) == u64(9812), "`_` through `&`");
+  assert(traced(() => lent_mut_rest()) == u64(9812), "`..` through `&mut`");
+  assert(traced(() => lent_mut_wild()) == u64(9812), "`_` through `&mut`");
+  assert(
+    traced(() => {
+      h := two();
+      read_rest(&h);
+      note(u64(8));
+    }) == u64(9812),
+    "`..` through a `&Held` parameter"
+  );
+  assert(
+    traced(() => {
+      h := two();
+      read_wild(&h);
+      note(u64(8));
+    }) == u64(9812),
+    "`_` through a `&Held` parameter"
+  );
+  assert(
+    traced(() => {
+      mut(h) := two();
+      write_rest(&mut h);
+      note(u64(8));
+    }) == u64(9812),
+    "`..` through a `&mut Held` parameter"
+  );
+  assert(
+    traced(() => {
+      mut(h) := two();
+      write_wild(&mut h);
+      note(u64(8));
+    }) == u64(9812),
+    "`_` through a `&mut Held` parameter"
+  );
+  assert(traced(() => shared_rest()) == traced(() => shared_wild()), "below an `Rc`");
+});
+test("in a task, across an await", {
+  rest := io.async((io : Io) => {
+    h := two();
+    match(
+      h,
+      .Two(..) => {
+        io.await(yield_now(io));
+        note(u64(9));
+      },
+      _ => ()
+    );
+    note(u64(8));
+  });
+  wild := io.async((io : Io) => {
+    h := two();
+    match(
+      h,
+      .Two(_, _) => {
+        io.await(yield_now(io));
+        note(u64(9));
+      },
+      _ => ()
+    );
+    note(u64(8));
+  });
+  TRACE = u64(0);
+  io.await(rest);
+  seen := TRACE;
+  TRACE = u64(0);
+  io.await(wild);
+  assert(seen == TRACE, "the same trace");
+  assert(seen == u64(1298), "dropped as the arm is entered");
+});
+
+// Payloads that own heap memory. A test runs under the address sanitizer with
+// leak detection, so a `..` that copied a field and dropped the copy, or that
+// lost a drop, fails here.
+Text :: enum(A(s : String, n : i32), B);
+Boxed :: enum(A(s : Box(String), n : i32), B);
+Counted :: enum(A(s : Rc(String), n : i32), B);
+own_text :: (fn(e : Text) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+own_boxed :: (fn(e : Boxed) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+own_counted :: (fn(e : Counted) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_text :: (fn(e : &Text) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_boxed :: (fn(e : &Boxed) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+read_counted :: (fn(e : &Counted) -> i32)(match(e, .A(..) => i32(1), .B => i32(0)));
+heap_text :: (fn() -> String)(`a string long enough to be on the heap ${i32(5)}`);
+
+test("`..` over a payload that owns heap memory, by value and through `&`", {
+  a := Text.A(s : heap_text(), n : i32(1));
+  b := Boxed.A(s : Box.new(heap_text()), n : i32(1));
+  r := Rc.new(heap_text());
+  c := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert((read_text(&a) + read_boxed(&b) + read_counted(&c)) == i32(3), "through `&`");
+  assert(Rc.strong_count(&r) == usize(2), "a borrowing arm holds no handle of its own");
+  assert((own_text(a) + own_boxed(b) + own_counted(c)) == i32(3), "by value");
+  assert(Rc.strong_count(&r) == usize(1), "the consumed payload is dropped once");
+});
+test("the handle count inside a `..` arm is the one inside a `_` arm", {
+  r := Rc.new(heap_text());
+  lent := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert(match(&lent, .A(..) => Rc.strong_count(&r), .B => usize(0)) == usize(2), "`..` through `&`");
+  assert(match(&lent, .A(_, _) => Rc.strong_count(&r), .B => usize(0)) == usize(2), "`_` through `&`");
+  assert(match(lent, .A(..) => Rc.strong_count(&r), .B => usize(0)) == usize(1), "`..` by value");
+  other := Counted.A(s : Rc.clone(&r), n : i32(1));
+  assert(match(other, .A(_, _) => Rc.strong_count(&r), .B => usize(0)) == usize(1), "`_` by value");
+});

@@ -1,0 +1,184 @@
+//! A read of a field of a value built where it is read builds the value, when a
+//! part of it runs at run time or the value has something to drop: the read, and
+//! any expression around it, is not folded to the field's known value
+//! (issues/fixed/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md,
+//! issues/fixed/2026-12-24-a-field-read-of-a-struct-literal-known-at-compile-time-skips-its-drop.md).
+{ assert } :: import("std/assert");
+
+P :: struct(x : i32, y : i32);
+(mut(_calls) : i32) = i32(0);
+_call :: (fn() -> i32)({
+  _calls = (_calls + i32(1));
+  i32(4)
+});
+
+(mut(_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _drops = (_drops + self.*.n);
+    })
+  )
+);
+W :: struct(d : D, k : i32);
+
+test("the calls of a literal run when a known field of it is read", {
+  before := _calls;
+  a := P(x : _call(), y : i32(1)).y;
+  b := (P(x : _call(), y : i32(2)).y + i32(1));
+  c := (_call(), i32(3)).1;
+  after := _calls;
+  assert((a == i32(1)) && (b == i32(3)) && (c == i32(3)), "the fields");
+  assert((after - before) == i32(3), "each call ran");
+});
+
+_read_temporaries :: (fn() -> i32)({
+  a := D(n : i32(1)).n;
+  b := (D(n : i32(10)).n + i32(1));
+  c := W(d : D(n : i32(100)), k : i32(2)).k;
+  d := (D(n : i32(1000)), i32(3)).1;
+  e := W(d : D(n : i32(10000)), k : i32(4)).d.n;
+  a + (b + (c + (d + e)))
+});
+
+test("a value read where it is built is dropped", {
+  before := _drops;
+  sum := _read_temporaries();
+  after := _drops;
+  assert(sum == i32(10017), "the fields");
+  assert((after - before) == i32(11111), "each value was dropped once");
+});
+
+K :: P(x : i32(7), y : i32(8));
+test("a field of a constant, and of a literal with nothing to run or drop, is a compile-time value", {
+  comptime_assert(K.x == i32(7));
+  comptime_assert(P(x : i32(5), y : i32(6)).y == i32(6));
+});
+
+// Known at compile time wherever a compile-time value is asked for, a part
+// that is a builtin (`size_of`) or a compile-time function included.
+Outer :: struct(p : P, k : i32);
+_OneCase :: enum(Only(x : i32, y : i32));
+_square :: (fn(comptime(n) : usize) -> comptime(usize))(n * n);
+_Sized :: struct(n : usize, m : usize);
+// The read in a `?=` default of the type it is a default of: `size_of(Self)`
+// is not known yet there, and the read is.
+_Selves :: struct(x : u64, (n : usize) ?= size_of(Self), (m : usize) ?= Self(x : u64(1), m : usize(8)).m);
+_Defaults :: struct(
+  (a : i32) ?= Outer(p : P(x : i32(1), y : i32(2)), k : i32(3)).p.y,
+  (b : i32) ?= (i32(4), i32(5)).1,
+  (c : i32) ?= _OneCase.Only(x : i32(6), y : i32(7)).y,
+  (d : usize) ?= _Sized(n : size_of(u64), m : usize(9)).m
+);
+_CONSTANT :: Outer(p : P(x : i32(1), y : i32(2)), k : i32(3)).p.y;
+_of :: (fn(comptime(n) : usize) -> usize)(n);
+_in_a_generic_body :: (fn(generic(T : Type), x : T) -> usize)({
+  a := [u8 ; _Sized(n : size_of(T), m : usize(4)).m].fill(u8(0));
+  a.len() + _of(_Sized(n : size_of(T), m : usize(2)).m)
+});
+
+test("a field of a literal with nothing that runs is known in every compile-time place", {
+  s := _Selves(x : u64(1));
+  assert((s.n == size_of(_Selves)) && (s.m == usize(8)), "defaults that read Self");
+  d := _Defaults();
+  assert((d.a == i32(2)) && ((d.b == i32(5)) && ((d.c == i32(7)) && (d.d == usize(9)))), "the other defaults");
+  comptime_assert(_CONSTANT == i32(2));
+  K2 :: _Sized(n : size_of(u64), m : usize(8)).m;
+  comptime_assert(K2 == usize(8));
+  a := [u8 ; _Sized(n : usize(1), m : usize(4)).m].fill(u8(0));
+  b := [u8 ; _Sized(n : size_of(u64), m : usize(3)).m].fill(u8(0));
+  c := [u8 ; _Sized(n : _square(usize(2)), m : usize(5)).m].fill(u8(0));
+  assert((a.len() == usize(4)) && ((b.len() == usize(3)) && (c.len() == usize(5))), "array lengths");
+  assert(_of(_Sized(n : size_of(u64), m : usize(6)).m) == usize(6), "a comptime argument");
+  assert(_of((usize(1), usize(2)).1) == usize(2), "a comptime argument, a tuple");
+  assert(_in_a_generic_body(i32(1)) == usize(6), "in a generic body");
+});
+
+// A temporary is dropped where its scope ends.
+_read_deep :: (fn() -> i32)({
+  n := Outer(p : P(x : _call(), y : i32(2)), k : i32(3)).p.y;
+  m := W(d : D(n : (_call() + i32(1))), k : i32(2)).k;
+  n + m
+});
+
+test("a run-time part that lies deep still runs, and what it built is dropped once", {
+  before_calls := _calls;
+  before_drops := _drops;
+  sum := _read_deep();
+  assert(sum == i32(4), "the fields");
+  assert((_calls - before_calls) == i32(2), "each call ran");
+  assert((_drops - before_drops) == i32(5), "the value was dropped once");
+});
+
+_in_a_function_body :: (fn(k : usize) -> usize)({
+  a := [u8 ; _Sized(n : usize(1), m : usize(4)).m].fill(u8(0));
+  b := [u8 ; _Sized(n : size_of(u64), m : _square(usize(2))).m].fill(u8(0));
+  a.len() + (b.len() + k)
+});
+
+test("an array length read from a literal is known in a function body", {
+  assert(_in_a_function_body(usize(1)) == usize(9), "the lengths");
+});
+
+_Counter :: struct(n : i32);
+impl(
+  _Counter,
+  bump : (fn() -> i32)(_call()),
+  twice : (fn(self : &Self) -> i32)({
+    k := self.*.n;
+    _calls = (_calls + i32(1));
+    k + k
+  })
+);
+
+test("a method, an associated function and a function value in a literal run", {
+  before := _calls;
+  c := _Counter(n : i32(2));
+  a := P(x : c.twice(), y : i32(1)).y;
+  b := P(x : _Counter.bump(), y : i32(2)).y;
+  g := _call;
+  d := P(x : g(), y : i32(3)).y;
+  e := (_OneCase.Only(x : _call(), y : i32(4)).y + i32(0));
+  after := _calls;
+  assert((a == i32(1)) && ((b == i32(2)) && ((d == i32(3)) && (e == i32(4)))), "the fields");
+  assert((after - before) == i32(4), "each call ran");
+});
+
+// Four forms as an array length of a function body, where nothing runs, and
+// beside each a twin whose field expression has a call that must run.
+_make_sized :: (fn(comptime(n) : usize) -> comptime(_Sized))(_Sized(n : usize(1), m : n));
+_sized_at_run_time :: (fn(m : usize) -> _Sized)({
+  _calls = (_calls + i32(1));
+  _Sized(n : usize(1), m : m)
+});
+_Pair :: (fn(comptime(U) : Type) -> comptime(Type))(struct(n : U, m : usize));
+
+_the_four_lengths :: (fn(k : usize) -> usize)({
+  a := [u8 ; _Sized(n : usize(1), m : usize(2)).m].fill(u8(0));
+  b := [u8 ; (usize(1), usize(3)).1].fill(u8(0));
+  c := [u8 ; _make_sized(usize(4)).m].fill(u8(0));
+  d := [u8 ; _Pair(usize)(n : usize(1), m : usize(5)).m].fill(u8(0));
+  a.len() + (b.len() + (c.len() + (d.len() + k)))
+});
+
+_the_four_twins :: (fn() -> usize)({
+  a := _Sized(n : usize(_call()), m : usize(2)).m;
+  b := (usize(_call()), usize(3)).1;
+  c := _sized_at_run_time(usize(4)).m;
+  d := _Pair(usize)(n : usize(_call()), m : usize(5)).m;
+  a + (b + (c + d))
+});
+
+test("a struct literal, a tuple, a call and a generic struct as array lengths", {
+  assert(_the_four_lengths(usize(1)) == usize(15), "the lengths");
+});
+
+test("beside each, a field expression with a call runs it", {
+  before := _calls;
+  sum := _the_four_twins();
+  after := _calls;
+  assert(sum == usize(14), "the fields");
+  assert((after - before) == i32(4), "each call ran");
+});

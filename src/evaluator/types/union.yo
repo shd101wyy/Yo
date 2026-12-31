@@ -5,7 +5,6 @@
 //! Trait markers are auto-derived by `auto_derive_traits_for_union_type`
 //! (utils.yo). Still deferred: defined-in-module-path propagation
 //! (orphan rule checks).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
 {
@@ -27,6 +26,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
 { AnyError } :: import("std/error");
+{ reject_impl_in_a_field } :: import("./function.yo");
 {
   TypeField,
   evaluate_type_field
@@ -36,6 +36,7 @@ import("std/fmt");
 { type_needs_drop } :: import("../../types/utils.yo");
 { ArrayList } :: import("std/collections/array-list");
 { auto_derive_traits_for_union_type } :: import("./utils.yo");
+{ fn_type_has_no_run_time_form } :: import("../trait-checking.yo");
 evaluate_union_type :: (
   fn(
     expr : &AstExpr,
@@ -76,7 +77,7 @@ evaluate_union_type :: (
   );
   ctx.self_type = Option(TypeValue).Some(prelim_ty);
   // Collect fields.
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   field_labels := ArrayList(String).new();
   field_types := ArrayList(TypeValue).new();
   fields := ArrayList(TypeField).new();
@@ -96,7 +97,7 @@ evaluate_union_type :: (
       dup_idx = (dup_idx + usize(1));
     });
     if(has_dup, {
-      arg_args := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      arg_args := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       err_tok := if(
         ast_expr_is_fn_call(&arg),
         match(arg_args.get(usize(0)).cloned(), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&arg)),
@@ -115,6 +116,10 @@ evaluate_union_type :: (
         )
       );
     });
+    // `union(v : Impl(Num))` (E0631), as a struct's field.
+    if(!field.is_comptime, {
+      try(reject_impl_in_a_field(&field.label, &field.ty, &arg, "union", &env_mut, ctx));
+    });
     // Union type cannot have default values for fields.
     if(field.default_value.is_some(), {
       return(
@@ -131,7 +136,7 @@ evaluate_union_type :: (
       );
     });
     // Union fields must be runtime types.
-    if(type_is_comptime_only(&field.ty) || !type_implements_runtime(&field.ty), {
+    if(type_is_comptime_only(&field.ty) || !type_implements_runtime(&field.ty) || fn_type_has_no_run_time_form(&field.ty), {
       return(
         .Err(
           dyn(
@@ -184,7 +189,7 @@ evaluate_union_type :: (
   out_info.set_value(Option(EvalValue).Some(union_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // Annotate callee (expr.func) with the same info.
-  callee_expr := match(expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  callee_expr := match(expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(..)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });

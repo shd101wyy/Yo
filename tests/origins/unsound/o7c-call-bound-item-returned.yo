@@ -1,0 +1,19 @@
+// expect: E0923
+// A callee returns the item over the bound's origin, which another argument solves (issues/fixed/2026-12-23-a-calls-bound-does-not-compare-the-origins-of-an-associated-type.md).
+{ println } :: import("std/fmt");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p)));
+impl(generic(p : Origin), W(p), Iterator(Item : &(i32, p), next : (fn(self : &mut Self) -> Option(&(i32, p)))(.Some(self.xs))));
+pick :: (fn(generic(C : Type, q : Origin), c : &mut C, d : &(i32, q), where(C <: Iterator(Item := &(i32, q)))) -> Option(&(i32, q)))(c.next());
+main :: (fn() -> unit)({
+  d := i32(9);
+  (mut(slot) : Option(&(i32, d))) = .None;
+  {
+    b := Box.new(i32(5));
+    mut(w) := W(b)(xs : &b.*);
+    slot = pick(&mut w, &d);
+  };
+  match(slot, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

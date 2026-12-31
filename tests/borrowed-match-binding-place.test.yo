@@ -8,7 +8,6 @@
 //! written after the match, and the scrutinee, read by value, must show the
 //! write. A binding that copied its part would carry the write away in the
 //! copy.
-pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -25,49 +24,49 @@ _a_of :: (fn(h : &_H) -> i32)(match(h.v, .Some(q) => q.a, .None => i32(-1)));
 test("an Option(&T) built from a borrowed match's binding points into the scrutinee", {
   h := _H(v : .Some(_P(a : i32(7), b : i64(8), c : i64(9))));
   r := _peek(&h);
-  pa := match(&r, .Some(p) => addr_of(p.a), .None => panic("the payload"));
+  pa := match(&r, .Some(p) => unsafe(addr_of(p.a)), .None => panic("the payload"));
   assert(match(&r, .Some(p) => (p.a == i32(7)), .None => false), "the reference reads the payload");
-  pa.* = i32(70);
+  unsafe(pa.* = i32(70));
   assert(_a_of(&h) == i32(70), "the reference is the scrutinee's payload, not a copy of it");
 });
 test("a variant arm's bindings point into the scrutinee (the switch lowering)", {
   e := _Two.Two(x : i32(1), y : i32(2));
-  py := match(&e, .Two(x, y) => addr_of(y.*), _ => panic("the variant"));
-  py.* = i32(20);
+  py := match(&e, .Two(x, y) => unsafe(addr_of(y.*)), _ => panic("the variant"));
+  unsafe(py.* = i32(20));
   assert(match(&e, .Two(x, y) => ((x.* == i32(1)) && (y.* == i32(20))), _ => false), "a Copy payload's binding is the payload");
   named := _Two.Named(s : String.from("n"), k : i32(3));
-  pk := match(&named, .Named(s, k) => addr_of(k.*), _ => panic("the variant"));
-  pk.* = i32(30);
+  pk := match(&named, .Named(s, k) => unsafe(addr_of(k.*)), _ => panic("the variant"));
+  unsafe(pk.* = i32(30));
   assert(match(&named, .Named(s, k) => ((s.* == String.from("n")) && (k.* == i32(30))), _ => false), "a binding beside a String one");
 });
 test("a guarded, nested, or-pattern and named binding points into the scrutinee (the general lowering)", {
   e := _Two.Two(x : i32(1), y : i32(2));
-  pg := match(&e, (.Two(x, y) && (x.* > i32(0))) => addr_of(y.*), _ => panic("the guard"));
-  pg.* = i32(21);
+  pg := match(&e, (.Two(x, y) && (x.* > i32(0))) => unsafe(addr_of(y.*)), _ => panic("the guard"));
+  unsafe(pg.* = i32(21));
   assert(match(&e, .Two(_, y) => (y.* == i32(21)), _ => false), "a guarded arm's binding");
-  po := match(&e, (.One(n) | .Two(n, _)) => addr_of(n.*), _ => panic("the or-pattern"));
-  po.* = i32(11);
+  po := match(&e, (.One(n) | .Two(n, _)) => unsafe(addr_of(n.*)), _ => panic("the or-pattern"));
+  unsafe(po.* = i32(11));
   assert(match(&e, .Two(x, _) => (x.* == i32(11)), _ => false), "an or-pattern's binding");
   h := _H(v : .Some(_P(a : i32(1), b : i64(2), c : i64(3))));
-  pn := match(&h.v, .Some(_P(a : aa, b : _, c : _)) => addr_of(aa.*), .None => panic("the struct pattern"));
-  pn.* = i32(12);
+  pn := match(&h.v, .Some(_P(a : aa, b : _, c : _)) => unsafe(addr_of(aa.*)), .None => panic("the struct pattern"));
+  unsafe(pn.* = i32(12));
   assert(_a_of(&h) == i32(12), "a nested struct pattern's binding");
-  pw := match(&h.v, (w := .Some(_)) => addr_of(w.*), .None => panic("the named pattern"));
-  pw.* = .None;
+  pw := match(&h.v, (w := .Some(_)) => unsafe(addr_of(w.*)), .None => panic("the named pattern"));
+  unsafe(pw.* = .None);
   assert(_a_of(&h) == i32(-1), "a named pattern's binding is the whole place");
 });
 test("a reference binding matched bare binds into its referent", {
   o := Option(_P).Some(_P(a : i32(4), b : i64(5), c : i64(6)));
   r := &o;
-  pa := match(r, .Some(s) => addr_of(s.a), .None => panic("the payload"));
-  pa.* = i32(40);
+  pa := match(r, .Some(s) => unsafe(addr_of(s.a)), .None => panic("the payload"));
+  unsafe(pa.* = i32(40));
   assert(match(o, .Some(q) => (q.a == i32(40)), .None => false), "the binding is the referent's payload");
 });
 test("a borrowed element's binding points into the collection", {
   mut(xs) := ArrayList(Option(_P)).new();
   xs.push(.Some(_P(a : i32(1), b : i64(1), c : i64(1))));
-  pa := match(&xs(usize(0)), .Some(s) => addr_of(s.a), .None => panic("the element"));
-  pa.* = i32(10);
+  pa := match(&xs(usize(0)), .Some(s) => unsafe(addr_of(s.a)), .None => panic("the element"));
+  unsafe(pa.* = i32(10));
   assert(match(&xs(usize(0)), .Some(s) => (s.a == i32(10)), .None => false), "the element's payload");
 });
 _mk :: (fn(n : i32) -> Option(_P))(.Some(_P(a : n, b : i64(0), c : i64(0))));
@@ -107,38 +106,47 @@ test("a binding lives across an await in an io.async arm", {
   io.await(task);
   assert(result.*.with(cur => cur.*) == i32(14), "the bindings read the scrutinee after the await");
 });
-// An implicit capture of a `&` match's binding captures the part BY VALUE,
-// under the copy rules: a `Copy` part is copied (above), and a move-only
-// part — a `String`, a struct with `Drop` — is E0901, never a bitwise copy
-// that both the closure and the scrutinee would drop. A reference capture is
-// spelled with the explicit capture list, `{ x : &s.* }`.
+// An implicit capture of a `&` match's binding is the entry `{ name }`: it
+// copies the reference to the part (VERDICTS-44 R-CAP-1), whatever the part's
+// type is, so the closure holds the scrutinee and drops nothing.
 _MoTok :: struct(v : i32);
 impl(_MoTok, Drop(drop : (fn(self : &mut Self) -> unit)(())));
-test("an implicit capture of a move-only part is E0901", {
+test("an implicit capture of a part copies the reference to it", {
+  o := Option(String).Some(String.from("move-only"));
+  n := match(
+    &o,
+    .Some(s) => {
+      (f : Impl(Fn() -> usize)) = (() => s.len());
+      f() + f()
+    },
+    .None => usize(0)
+  );
+  assert(n == usize(18), "a String");
+  t := Option(_MoTok).Some(_MoTok(v : i32(3)));
+  m := match(
+    &t,
+    .Some(t) => {
+      (f : Impl(Fn() -> i32)) = (() => (t.v + i32(1)));
+      f()
+    },
+    .None => i32(0)
+  );
+  assert(m == i32(4), "a part with a `Drop`");
+  mut(w) := Option(i32).Some(i32(1));
   comptime_expect_error({
-    o := Option(String).Some(String.from("m"));
-    _n := match(
-      &o,
-      .Some(s) => {
-        (f : Impl(Fn() -> usize)) = (() => s.len());
-        f()
+    match(
+      &w,
+      .Some(x) => {
+        (f : Impl(Fn() -> i32)) = (() => x.*);
+        w = .None;
+        _ := f();
       },
-      .None => usize(0)
+      .None => ()
     );
-  }, "the closure captures `s`, whose type `String` is move-only");
-  comptime_expect_error({
-    o := Option(_MoTok).Some(_MoTok(v : i32(3)));
-    _n := match(
-      &o,
-      .Some(t) => {
-        (f : Impl(Fn() -> i32)) = (() => (t.v + i32(1)));
-        f()
-      },
-      .None => i32(0)
-    );
-  }, "the closure captures `t`, whose type `_MoTok` is move-only");
+  }, "still live");
+  assert(w.is_some(), "nothing wrote w");
 });
-test("a reference capture of a binding is the explicit capture list, a copy the explicit clone", {
+test("a capture list reborrows a binding, and a copy is the explicit clone", {
   o := Option(String).Some(String.from("hello"));
   n := match(
     &o,
@@ -212,11 +220,11 @@ test("a mut binding of a borrowed match is a copy of its part", {
     &e,
     .Two(mut(x), y) => {
       assert(x == i32(1), "the copy reads its part");
-      addr_of(y.*)
+      unsafe(addr_of(y.*))
     },
     _ => panic("the variant")
   );
-  py.* = i32(20);
+  unsafe(py.* = i32(20));
   assert(match(&e, .Two(x, y) => ((x.* == i32(1)) && (y.* == i32(20))), _ => false), "the pointer binding writes through");
   pg := match(
     &e,
@@ -224,11 +232,11 @@ test("a mut binding of a borrowed match is a copy of its part", {
       assert(x == i32(1), "the copy, under a guard");
       x = i32(10);
       assert(x == i32(10), "the copy is reassigned");
-      addr_of(y.*)
+      unsafe(addr_of(y.*))
     },
     _ => panic("the guard")
   );
-  pg.* = i32(21);
+  unsafe(pg.* = i32(21));
   po := match(&e, (.One(mut(n)) | .Two(mut(n), _)) => n, _ => i32(0));
   assert(po == i32(1), "an or-pattern's copy");
   assert(match(&e, .Two(x, y) => ((x.* == i32(1)) && (y.* == i32(21))), _ => false), "under the general lowering");

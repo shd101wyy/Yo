@@ -38,6 +38,8 @@
   _take_load_error
 } :: import("../../src/module-manager.yo");
 { module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
+{ set_generic_bounds_check } :: import("../../src/evaluator/utils.yo");
+{ is_std_module_key, module_fs_path } :: import("../../src/utils.yo");
 {
   set_verify_target_paths,
   take_verify_tasks
@@ -53,7 +55,7 @@ FIXTURE_DIR :: "./tests/spec/fixtures/valid";
 KNOWN_FILE :: "./tests/spec/verify-fixtures-known.tsv";
 /// How many fixtures the directory holds: a file that goes missing fails the
 /// sweep. Adding a fixture raises it.
-FIXTURE_COUNT :: usize(130);
+FIXTURE_COUNT :: usize(133);
 /// The wall-clock backstop of a query, in milliseconds (the escalated rung
 /// gets four times this).
 WALL_CLOCK_MS :: u64(300000);
@@ -126,13 +128,11 @@ _row_of :: (fn(fn_id : &String) -> Option(usize))({
 /// none is a verification target, and evaluating them again beside the cached
 /// prelude declares `std/string`'s types twice
 /// (issues/2026-12-19-two-module-loads-in-one-process-after-clear-module-cache-redeclare-std-string.md).
-_drop_state :: (fn(std_path : &String) -> unit)({
-  std_prefix := `${std_path.replace(String.from("file://"), "")}/`;
+_drop_state :: (fn() -> unit)({
   keys := module_cache_keys();
   for(&keys, key => {
-    file := key.replace(String.from("file://"), "");
-    if(!file.starts_with(std_prefix.clone()), {
-      _ := mm_invalidate_document(&file);
+    if(!is_std_module_key(key), {
+      _ := mm_invalidate_document(&module_fs_path(key));
     });
   });
   _ := take_verify_tasks();
@@ -145,7 +145,10 @@ _verify_file :: (fn(path : &String, io : Io) -> Option(ArrayList(VerifyFnReport)
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
   targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
-  _drop_state(&std_path);
+  _drop_state();
+  // The CLI turns E0634 on, and a fixture that `yo check` refuses is no valid one
+  // (issues/fixed/2026-12-29-a-fixture-that-yo-check-refuses-passes-the-sweeps.md).
+  set_generic_bounds_check(true);
   set_verify_target_paths(&targets);
   mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
   outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");

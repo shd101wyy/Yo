@@ -1,0 +1,218 @@
+//! evaluator/literal-read — what a read of a part of a literal may skip.
+//!
+//! A field of a literal (`P(x : f(), y : i32(1)).y`), or the variant of one
+//! (`match(Option(i32).Some(f()), .Some(_) => i32(1), …)`), is read without
+//! building the literal exactly when no part's expression has an effect
+//! (`literal_part_has_effect`) and no part of the value owns something
+//! (`value_owns_something`): `object_must_be_built`
+//! (issues/fixed/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md).
+{ String } :: import("std/string");
+{
+  AstExpr,
+  ast_expr_id,
+  ast_expr_token,
+  ast_expr_is_atom,
+  ast_expr_is_atom_of,
+  ast_expr_is_fn_call_of,
+  ast_expr_is_size_of_call,
+  ast_expr_is_align_of_call,
+  ast_expr_is_type_of_call,
+  ast_expr_to_string,
+  BF_DOT,
+  BK_COLON,
+  BK_TUPLE
+} :: import("../expr.yo");
+{ expr_info_table_get, lookup_method_callee_type } :: import("../expr-info.yo");
+{ Environment, get_variables_from_env, variable_value_type } :: import("../env.yo");
+{ EvalContext } :: import("./context.yo");
+{ resolve_enum_shell } :: import("../types/creators.yo");
+{ TypeValue } :: import("../types/definitions.yo");
+{ value_contains_unknown } :: import("../value.yo");
+{ type_contains_rc_cell_or_move_only } :: import("../types/utils.yo");
+{ TokenKind } :: import("../token.yo");
+/// Whether dropping a value of `ty` releases something: a cell, a `Drop`. A
+/// plain struct without `Copy` owns nothing.
+value_owns_something :: (fn(ty : &TypeValue, ensures(r == type_contains_rc_cell_or_move_only(ty))) -> (r : bool))(
+  type_contains_rc_cell_or_move_only(ty)
+);
+_is_operator :: (fn(func : &AstExpr, ensures(!r || ast_expr_is_atom(func))) -> (r : bool))(
+  ast_expr_is_atom(func) && (ast_expr_token(func).*.kind == TokenKind.Operator)
+);
+/// Whether `e` names a binding that is not a compile-time one. A name that
+/// `env` does not bind is none.
+_reads_a_run_time_name :: (fn(e : &AstExpr, env : &Environment, ensures(!r || !ast_expr_is_atom(e) || !get_variables_from_env(env, &ast_expr_token(e).*.value.*).is_empty())) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+      .Some(v) => !v.*.is_compile_time_only(),
+      .None => false
+    ),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      (first : usize) = if(ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2))), usize(1), usize(0));
+      (last : usize) = if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), usize(1), args.len());
+      (found : bool) = false;
+      (i : usize) = first;
+      while(!found && (i < last) && (i < args.len()), i = (i + usize(1)), {
+        match(
+          args.get(i).cloned(),
+          .Some(a) => {
+            found = recur(&a, env);
+          },
+          .None => ()
+        );
+      });
+      found
+    }
+  )
+);
+/// The type a callee is: a named binding's, else what was recorded for the
+/// expression.
+_callee_type :: (fn(func : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+  named := match(
+    func,
+    Rc(.Atom(_, tok)) => match(get_variables_from_env(env, &tok.*.*.value.*).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None),
+    Rc(.FnCall(..)) => Option(TypeValue).None
+  );
+  match(
+    named,
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(func)), .Some(i) => Option(TypeValue).Some(i.ty()), .None => Option(TypeValue).None)
+  )
+});
+/// The type `func` names (`P`, `u8`, `Gen(i32)`, `m.P`, `Self`).
+_type_named :: (fn(func : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+  bound := match(
+    func,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+      .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.FnCall(..)) => Option(TypeValue).None
+  );
+  match(
+    bound,
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(func)),
+      .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    )
+  )
+});
+/// Whether `func` is `E.V`, a variant of an enum type: `T.f` of an associated
+/// function runs it.
+_names_a_variant :: (fn(func : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(func))) -> (r : bool))(
+  match(
+    func,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => match(
+      parts.get(usize(0)).cloned(),
+      .Some(object) => match(
+        _type_named(&object, env, ctx),
+        .Some(t) => match(
+          resolve_enum_shell(&t),
+          Rc(.EnumT({ variant_names })) => {
+            member := match(parts.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new());
+            (found : bool) = false;
+            (i : usize) = usize(0);
+            while(!found && (i < variant_names.len()), i = (i + usize(1)), {
+              found = match(variant_names.get(i), .Some(name) => (name == member), .None => false);
+            });
+            found
+          },
+          _ => false
+        ),
+        .None => false
+      ),
+      .None => false
+    ),
+    Rc(.Atom(..)) => false
+  )
+);
+/// Whether a call of `func` builds a value and runs nothing.
+_constructs :: (fn(func : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)(
+  cond(
+    ast_expr_is_atom_of(func, BK_TUPLE) => true,
+    // `.Some(x)`
+    ast_expr_is_fn_call_of(func, BF_DOT, Option(usize).Some(usize(1))) => true,
+    _type_named(func, env, ctx).is_some() => true,
+    ast_expr_is_fn_call_of(func, BF_DOT, Option(usize).Some(usize(2))) => _names_a_variant(func, env, ctx),
+    true => false
+  )
+);
+_is_compile_time_function :: (fn(e : &AstExpr, func : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
+  called := match(
+    lookup_method_callee_type(ast_expr_id(e)),
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => _callee_type(func, env, ctx)
+  );
+  match(&called, .Some(Rc(.Func({ meta }))) => meta.*.*.result_is_comptime_only, _ => false)
+});
+/// Whether evaluating `e`, a part of a literal, has an effect. Effect-free are
+/// a literal, a name, a field read, a constructor, a tuple or a variant, a call
+/// of a compile-time function or of `size_of`, `align_of` or `type_of`, and an
+/// operator over compile-time values, each of effect-free parts. Every other
+/// expression has one.
+literal_part_has_effect :: (
+  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool)
+)(
+  match(
+    e,
+    Rc(.Atom(..)) => false,
+    Rc(.FnCall(_, func, Rc(args), is_infix, _)) => {
+      (first : usize) = usize(0);
+      (last : usize) = args.len();
+      (other : bool) = false;
+      cond(
+        // A field name and a label are no parts: `x.n` reads `x`, `n : x` reads `x`.
+        ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => {
+          last = usize(1);
+        },
+        ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2))) => {
+          first = usize(1);
+        },
+        (ast_expr_is_size_of_call(e, Option(usize).None) || (ast_expr_is_align_of_call(e, Option(usize).None) || ast_expr_is_type_of_call(e, Option(usize).None))) => {
+          last = usize(0);
+        },
+        (is_infix.* || _is_operator(&func.*)) => {
+          // Over a run-time value an operator does something: `k + i32(1)`
+          // checks the overflow.
+          other = _reads_a_run_time_name(e, env);
+        },
+        true => {
+          other = !(_constructs(&func.*, env, ctx) || _is_compile_time_function(e, &func.*, env, ctx));
+        }
+      );
+      (i : usize) = first;
+      while(!other && (i < last) && (i < args.len()), i = (i + usize(1)), {
+        match(
+          args.get(i).cloned(),
+          .Some(a) => {
+            other = recur(&a, env, ctx);
+          },
+          .None => ()
+        );
+      });
+      other
+    }
+  )
+);
+/// Whether `object`, a value built where it is read, has to be built: a part's
+/// expression has an effect, or a part of the value owns something. A
+/// compile-time evaluation builds nothing and drops nothing.
+object_must_be_built :: (fn(object : &AstExpr, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(object))) -> (r : bool))({
+  if(ast_expr_is_atom(object), {
+    return(false);
+  });
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(object)), .Some(i) => i, .None => return(false));
+  // A constructor records the arguments it builds from; a call of a
+  // compile-time function builds nothing at run time.
+  builds := (ast_expr_is_fn_call_of(object, BK_TUPLE, Option(usize).None) || match(&info.runtime_arg_exprs_in_order(), .Some(ra) => (ra.len() > usize(0)), .None => false));
+  if(!builds, return(false));
+  compile_time := ((ctx.ctfe_depth > usize(0)) || (ctx.force_compile_time_bindings || ctx.is_evaluating_function_body_or_async_block.is_none()));
+  // In a compile-time evaluation a known value came from nothing that runs.
+  known := match(info.value(), .Some(v) => !value_contains_unknown(&v), .None => false);
+  (!(compile_time && known) && literal_part_has_effect(object, &info.env(), ctx)) || (!compile_time && value_owns_something(&info.ty()))
+});
+export(literal_part_has_effect, value_owns_something, object_must_be_built);

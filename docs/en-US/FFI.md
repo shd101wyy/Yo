@@ -1,9 +1,9 @@
 # FFI: `c_include` and `extern`
 
-Yo reaches C through two declaration forms. Both are privileged — the file
-needs `pragma(Pragma.AllowUnsafe);` — and every call of an `extern "c"`
-function is wrapped in `unsafe(...)` at the call site (see
-[MEMORY_SAFETY.md](MEMORY_SAFETY.md)).
+Yo reaches C through two declaration forms. Any file may write one, and every
+call of an `extern "c"` or `c_include` function is wrapped in `unsafe(...)` at
+the call site (see [MEMORY_SAFETY.md](MEMORY_SAFETY.md)), and so is such a
+function used as a value (below).
 
 - `c_include("<header.h>", name : Type, ...)` declares symbols that a C header
   provides. Codegen `#include`s the header wherever one of them is used.
@@ -18,8 +18,6 @@ not enter scope by themselves; you bind the module, or destructure it, exactly
 as you would an import:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 // Bind the module and qualify each use.
 c :: c_include(
   "<stdio.h>",
@@ -73,6 +71,29 @@ c_include("<stdlib.h>", abs : (fn(x : int) -> int));
 Resolve it by qualifying (`libc :: c_include(...)`, then `libc.abs`) or by
 renaming (`{ abs : c_abs } :: c_include(...)`).
 
+## A C function as a value
+
+A call through a function value (a parameter, a field, an element, a variable)
+needs no `unsafe(...)`, whichever function the value holds. So making the value
+from a C function is the raw operation, and it is error E1001 outside
+`unsafe(...)`:
+
+```yo
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
+
+// SAFETY: toupper is defined for EOF and 0..=255, and 97 is one of them.
+upper := apply(unsafe(C.toupper), i32(97));
+```
+
+The code that writes `unsafe(C.toupper)` answers for every argument the function
+is called with. Where it cannot, pass a Yo function that checks its argument and
+makes the call. A function value whose signature takes a raw pointer needs
+`unsafe(...)` at the call too, like any function that takes one.
+
+`upper :: C.toupper` makes no value: it is another name of the C function, so a
+call `upper(c)` is a C call, and `type_of(C.toupper)` only reads the type.
+
 ## Definition order
 
 A declaration statement is a lazy top-level definition like any `::` binding
@@ -112,10 +133,61 @@ When you only need to hand the C function a buffer you allocated yourself
 (an `ArrayList(u64)` sized to the struct, say), spell the parameter `*void`
 and cast the buffer pointer with `(*void)(ptr)`: C converts `void *` to any
 object pointer implicitly. Do not spell it as a pointer to the buffer's
-element type. Yo emits no prototype for a `c_include` function — the header's
-is the only one — so a parameter type that disagrees with the header is an
-incompatible pointer type at the call, and the C compile step rejects it
-with `-Werror=incompatible-pointer-types` on every platform.
+element type: a pointer to another type than the header's is refused (next
+section).
+
+## The header checks the declaration
+
+Yo emits no prototype for a `c_include` member: the header's is the only one.
+The C compiler checks every declaration a program uses against it, and a
+declaration that does not agree is error E0638 at its own line:
+
+```yo ignore
+{ abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
+//                                         ^^^ error[E0638]: the function `abs` is not declared as <stdlib.h> declares it
+//                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
+```
+
+The rule is that **a value keeps its value** where it moves, not that the types
+are the same:
+
+| Declared member | What is checked |
+| --- | --- |
+| A function | Its number of parameters (the fixed ones of a variadic), each argument on its way into C, the result on its way out |
+| A global or a constant (`EOF : int`) | Its value on the way out of C |
+| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field by its element type and its size |
+
+- A wider result passes: `i64` or `f64` for a C `int`. So does `-> unit` for any
+  result, and `bool` for an `int`, which reads C's truth value.
+- A narrower result (`i32` for `size_t`), a changed signedness (`usize` for
+  `ssize_t`) and a floating type for an integer parameter are refused.
+- Pointers must point to compatible types; `const` and the other qualifiers of
+  the pointee are ignored, so `*char` passes for `const char *`. A function
+  pointer must match in full, and a C callback that takes a `const` pointer
+  (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
+  whose callback takes `void *`.
+- A bit-field of an adopted struct is read (`f.high`), written (`f.high = v`),
+  and lent with `&f.high` to a call that keeps no reference, which gets a copy.
+  It has no address, so `&mut f.high` and a `&f.high` that is kept are error
+  E0968: change a variable of your own and write it back. gcc refuses to compile
+  a struct with a bit-field that is narrower than its Yo type (E0638); clang
+  accepts it.
+- A parameter that the header needs as a constant, such as the immediate operand
+  of an intrinsic, is written `comptime(name) : T`:
+
+  ```yo
+  { _mm_shuffle_epi32 } :: c_include(
+    "<emmintrin.h>",
+    __m128i : Type,
+    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+  );
+  ```
+
+The check runs where the C compiler does, in `yo compile`, `yo build` and
+`yo test`; `yo check` never opens the header. An unused declaration is not
+checked. An opaque `Name : Type` and a `c_type` spelling hold no value to check.
+`extern("c", ...)` has no header, so nothing checks it: its types are its
+author's responsibility.
 
 ## String literals and C strings
 
@@ -160,7 +232,7 @@ swap(addr_of(x), addr_of(y)); // Pass pointers to x and y
 
 For day-to-day in-place mutation, prefer the `name : &mut T` parameter form (see [Type Methods](./FUNCTIONS.md#type-methods)) — it lowers to the same `T*` ABI but stays safe and the caller lends the places with `&mut` (`swap(&mut x, &mut y)`) instead of taking raw addresses. Raw `*(T)` is reserved for FFI and the low-level cases this section covers.
 
-`addr_of(x)` where `x` is a `&T` parameter, or a place inside one (`addr_of(x.field)`), is error E0921: a `&T` parameter is passed as a copy of the caller's value, so its address is the callee's copy and dangles when the call returns. Code that needs the caller's address takes `x : *T` and the caller passes `addr_of(place)`, or takes `x : &mut T`, which is passed as a pointer. A projection's `&T` parameter (a function returning `&T` or `&mut T`) is passed as a pointer and keeps `addr_of`; that is how the prelude's `Array` `Index` impl reaches the element. So is a `&T` whose `T` holds an `UnsafeCell` in its own storage (a `Cell`, a user cell): its address is the caller's, which is how `UnsafeCell.get` and `Cell.set` reach the caller's cell.
+`addr_of(x)` where `x` is a `&T` parameter, or a place inside one (`addr_of(x.field)`), is error E0921: a `&T` parameter is passed as a copy of the caller's value, so its address is the callee's copy and dangles when the call returns. Code that needs the caller's address takes `x : *T` and the caller passes `addr_of(place)`, or takes `x : &mut T`, which is passed as a pointer. A capture of the parameter refers to the same copy, so `addr_of` of it in a closure, an `io.async` body or a generator (`x`, `{ y : x }`, `{ y : &x.f }`) is E0921 too. A function whose result may hold the reference (`&T`, `&mut T`, `Option(&T)`, or an `Impl(...)`: a closure, a future, an iterator) receives its `&T` parameters as pointers and keeps `addr_of`, in the bodies it returns as well; that is how the prelude's `Array` `Index` impl reaches the element. So is a `&T` whose `T` holds an `UnsafeCell` in its own storage (a `Cell`, a user cell): its address is the caller's, which is how `UnsafeCell.get` and `Cell.set` reach the caller's cell.
 
 ### Pointer Operations
 
@@ -186,12 +258,11 @@ float_ptr := (*f32)(ptr); // Cast pointer to *(f32)
 Pointer arithmetic uses methods — `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` — which require `unsafe(...)`. Pointer comparison uses the ordinary operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) via the `Eq`/`Ord` impls on `*(T)` and stays safe — comparing addresses can't violate memory safety. Note that `*(T) ==` compares ADDRESSES (identity), while a handle such as `Rc(T)` compares VALUES via its own `Eq` impl.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // raw pointers need the unsafe-capable pragma
 { assert } :: import("std/assert");
 
 test("Pointer arithmetic", {
   x := 12;
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
 
   // Addition and subtraction (require unsafe — could produce
   // out-of-bounds addresses):
@@ -218,6 +289,11 @@ Arithmetic (methods, require `unsafe(...)`):
 - `p.add(n)` : Advance by `n` elements
 - `p.sub(n)` : Go back by `n` elements
 - `p.offset_from(q)` : Signed element distance (`isize`)
+
+An element is `size_of(T)` bytes, on every target:
+
+- On a pointee whose size is 0, `*unit` for one, `add` and `sub` give the pointer back (the count is still evaluated), and `offset_from` panics, because no count of elements separates two addresses.
+- `*void`, a pointer to an opaque extern type (`FILE : Type` in a `c_include`) and a pointer to an unsized type (`*[T]`, `*str`) have no size to count in: all three methods are a compile-time error (E0639). Cast first: `(*u8)(p).add(n)` counts in bytes.
 
 Comparison (ordinary operators via `Eq`/`Ord` on `*(T)`, safe):
 
@@ -265,8 +341,6 @@ match(
 `Option(T)` where `T` is a raw pointer OR a counted or boxed handle (`Rc`, `Arc`, `Box`) lowers to the bare pointer, with `NULL` as `.None`. The same niche applies to any two-variant enum with one fieldless variant and one single-field handle payload. There is no tag word and no extra padding: `size_of` is the pointer's own, and a `match` on such a value compiles to a NULL test.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // only so size_of may name a pointer type
-
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) — the pointer itself
 sz_box :: size_of(Box(i32)); // == size_of(*u8)   — the handle itself
 Tree :: enum(Empty, Node(child : Rc(Self)));
@@ -275,7 +349,7 @@ sz_tree :: size_of(Tree); // == size_of(*u8)   — NULL is Empty
 
 ### Memory Safety
 
-For the user-facing guide, see [MEMORY_SAFETY.md](MEMORY_SAFETY.md) — covers the safe-by-default contract, `&mut T` parameters, the `pragma(Pragma.AllowUnsafe);` opt-in, `unsafe(...)` per-op wraps, `// SAFETY:` comment convention, `yo unsafe-report`, the `unwrap` ban, and the integer arithmetic rules (overflow, division by zero and out-of-range shifts abort).
+For the user-facing guide, see [MEMORY_SAFETY.md](MEMORY_SAFETY.md) — covers the safe-by-default contract, `&mut T` parameters, `unsafe(...)` around every raw operation, `// SAFETY:` comment convention, `yo unsafe-report`, the preconditions of `unwrap` and `expect`, and the integer arithmetic rules (overflow, division by zero and out-of-range shifts abort).
 
 Ownership, moves and copies, `&T`/`&mut T` references and their origins, and the borrow rules the compiler checks are explained in [OWNERSHIP_AND_BORROWING.md](OWNERSHIP_AND_BORROWING.md).
 
@@ -283,7 +357,7 @@ Yo's safety model is layered ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)):
 
 - **`Rc(T)`** is a reference-counted cell, automatically freed at its last handle (a cycle leaks unless a `Weak` breaks it). Memory-safe by construction.
 - **`Arc(T)`** provides atomic-RC ownership for thread-shared cases; a `Send` value is transferred to another thread by moving it.
-- **`*(T)` raw pointers** are available only in a file that declares `pragma(Pragma.AllowUnsafe);`. Inside such a file the `unsafe(...)` wrap is the per-operation AUDIT MARKER that `yo unsafe-report` keys on — and the convention `std/`, `src/` and `tests/` follow — not a second compiler gate: a bare `p.*` in a pragma'd file compiles. In a file WITHOUT the pragma the whole raw-pointer surface is rejected, including the `*(T)` type itself.
+- **`*(T)` raw pointers** may be named and held in any file. Every operation that acts on one goes inside `unsafe(...)`; outside it the operation is E1001.
 
 `unsafe(...)` is a regular builtin call that takes exactly one expression. It is purely a compile-time marker — at codegen time it lowers to its inner expression, no runtime cost.
 
@@ -306,31 +380,26 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 // stay safe — they don't dereference, so they're not gated.
 ```
 
-**What requires `unsafe(...)`**: pointer dereference (`.*`), pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), and `consume(p.* = v)`.
+**What requires `unsafe(...)`**: pointer dereference (`.*`), `consume(p.* = v)`, pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), `addr_of(x)`, a C call, a C function made a function value, `asm(...)`, a union member read, and a call that passes a raw pointer to a function whose signature takes one.
 
-**What needs no additional `unsafe(...)` wrap** (inside a file that already declares `pragma(Pragma.AllowUnsafe);`): taking an address (`addr_of(x)`), passing/storing/returning pointers, pointer comparison (`<`, `==`, etc.), pointer-type casts (`(*u8)(p)`), and `asm(...)` (already implicitly unsafe). None of these are available in SAFE code — without the pragma, `&(x)` is rejected at the construction site and a `*(T)` type in any signature is rejected outright.
+**What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
 
-The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen. A file must declare `pragma(Pragma.AllowUnsafe);` at the top before it can use `unsafe(...)` or perform raw pointer operations. `std/`, `src/`, and `tests/` files declare this pragma explicitly; user code (`main.yo`, the rest of your project) defaults to safe mode and gets a compile error if it tries to use `unsafe(...)`.
+The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002).
 
-For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block, `extern(...)` declaration, and pragma-declaring file, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
+For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block and `extern(...)` declaration, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
 
 ```yo ignore
-// File without pragma — `unsafe(...)` is rejected:
 main :: (fn() -> unit)({
   x := i32(42);
-  v := unsafe(x); // error: 'unsafe(...)' is not available in safe code.
-  //        To use raw pointer operations, declare at the top:
-  //            pragma(Pragma.AllowUnsafe);
+  p := addr_of(x); // error[E1001]: taking an address is a raw operation
+  v := unsafe(x); // error[E1002]: this `unsafe(...)` wraps no raw operation
 });
 ```
 
 ```yo
-// Opt in by adding the pragma at the top of the file:
-pragma(Pragma.AllowUnsafe);
-
 main :: (fn() -> unit)({
   x := i32(42);
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
   v := unsafe(p.*); // OK
 });
 ```

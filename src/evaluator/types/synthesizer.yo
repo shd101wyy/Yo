@@ -13,13 +13,13 @@
 //!     are recorded in the id-keyed registry in expr-info.yo.
 //!   - Struct comparisons use `id` only (no function-value comparison).
 //!   - FnTrait synthesis uses parallel arrays directly.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
   Environment,
   Variable,
   value_cell_of,
+  find_variable_in_env,
   get_variables_from_env,
   add_variable_to_env,
   update_existing_variable,
@@ -31,17 +31,18 @@ pragma(Pragma.AllowUnsafe);
   variable_value_type
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ eprintln } :: import("std/fmt");
+{ Display, eprintln } :: import("std/fmt");
 { type_key } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { in_def_time_trial } :: import("../context.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
+{ instance_field_types, instance_payload_types, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ lookup_struct_ctor_fid, some_resolution } :: import("../../expr-info.yo");
-{ type_value_tag, t_usize, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple } :: import("../../types/creators.yo");
+{ some_resolution } :: import("../../expr-info.yo");
+{ type_value_tag, t_usize, lookup_struct_ctor_fid, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple } :: import("../../types/creators.yo");
 {
   is_some_type,
   is_function_type,
+  is_never_type,
   is_pointer_type,
   is_comptime_int_type,
   is_comptime_float_type,
@@ -54,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 /// Runtime numeric (Int/Float of any width) — the lowering targets of
 /// comptime_int / comptime_float at a consuming boundary.
 _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
-  match(t, Rc(.Int(_, _)) => true, Rc(.Usize) => true, Rc(.Isize) => true, Rc(.Float(_)) => true, _ => false)
+  match(t, Rc(.Int(..)) => true, Rc(.Usize) => true, Rc(.Isize) => true, Rc(.Float(_)) => true, _ => false)
 );
 { TypeTag } :: import("../../types/tags.yo");
 {
@@ -78,13 +79,14 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { EvalValue, EvalValueNode, lookup_enum_cfid, lookup_type_ctor_value, value_to_string } :: import("../../value.yo");
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
-{ AnyError } :: import("std/error");
-{ debug_knob } :: import("../../utils.yo");
+{ Error, AnyError } :: import("std/error");
+{ debug_knob, module_text, trace_bind, trace_dispatch, trace_warm } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Public data types
 // ---------------------------------------------------------------------------
-/// Options controlling type synthesis behavior.
+/// Options controlling type synthesis behavior. A caller that passes none
+/// reads only whether the types unify (`_Refusal`).
 SynthesizeOptions :: struct(
   /// Optional source token for variable bindings created during synthesis.
   token : Option(Token),
@@ -102,10 +104,13 @@ SynthesizeResult :: struct(
 // ---------------------------------------------------------------------------
 // Checked-pair anti-circularity state
 // ---------------------------------------------------------------------------
-/// A pair of type IDs used to detect circular synthesis.
+/// A pair of types whose synthesis has begun, to detect a circular one.
 TypePair :: struct(
-  expected_id : String,
-  given_id : String
+  expected : TypeValue,
+  given : TypeValue,
+  /// What `_text_without_id` says of each.
+  expected_text : String,
+  given_text : String
 );
 derive(TypePair, Clone);
 // ---------------------------------------------------------------------------
@@ -186,20 +191,74 @@ synthesis_type_id :: (fn(ty : &TypeValue) -> String)(
     _ => type_to_string_key(ty)
   )
 );
-/// Check if a `TypePair` is already in the checked-pairs list. Reads each
-/// pair in place: the list grows with every synthesis step, and a copied
-/// pair is two string copies per element per question.
-_has_type_pair :: (fn(pairs : &ArrayList(TypePair), exp_id : &String, giv_id : &String) -> bool)({
-  n := pairs.len();
+/// Is `ty` a type without parts, in whose place nothing can be bound?
+_has_no_parts :: (fn(ty : &TypeValue, ensures(!r || !is_some_type(ty))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.Unit) => true,
+    Rc(.BoolT) => true,
+    Rc(.Void) => true,
+    Rc(.Str) => true,
+    Rc(.Int(..)) => true,
+    Rc(.Float(_)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.CChar) => true,
+    Rc(.CInt) => true,
+    Rc(.ComptimeInt) => true,
+    Rc(.ComptimeFloat) => true,
+    Rc(.ComptimeString) => true,
+    _ => false
+  )
+);
+/// Do `a` and `b` have one part each, at the same place: two pointers, two slices, two
+/// references of one mode? Such a pair needs no place in the checked list, for its
+/// parts have one.
+_have_one_part :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || !is_some_type(a))) -> (r : bool))(
+  match(
+    a,
+    Rc(.Pointer(_)) => match(b, Rc(.Pointer(_)) => true, _ => false),
+    Rc(.SliceT(_)) => match(b, Rc(.SliceT(_)) => true, _ => false),
+    Rc(.Reference(_, am, _)) => match(b, Rc(.Reference(_, bm, _)) => (am.* == bm.*), _ => false),
+    _ => false
+  )
+);
+/// `synthesis_type_id` of a type that has no id of its own; empty for another.
+_text_without_id :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || text.is_empty())) -> (text : String))(
+  match(ty, Rc(.Struct(..)) => String.new(), Rc(.EnumT(..)) => String.new(), Rc(.TraitT(..)) => String.new(), Rc(.SomeT(..)) => String.new(), _ => type_to_string_key(ty))
+);
+/// Is `id` the `synthesis_type_id` of `ty`, whose `_text_without_id` is `text`?
+_synthesis_id_is :: (fn(ty : &TypeValue, text : &String, id : &String, ensures(!is || is_some_type(ty) || !_has_no_parts(ty) || (text.* == id.*))) -> (is : bool))(
+  match(
+    ty,
+    Rc(.Struct({ id : own })) => (own.* == id.*),
+    Rc(.EnumT(own, _, _, _, _, _, _, _, _, _)) => (own.* == id.*),
+    Rc(.TraitT(_, _, own, _, _, _)) => (own.* == id.*),
+    Rc(.SomeT(own, _, _, _, _, _, _)) => (own.* == id.*),
+    _ => (text.* == id.*)
+  )
+);
+/// Have `a` and `b` one `synthesis_type_id`? It copies no id.
+_same_synthesis_id :: (fn(a : &TypeValue, a_text : &String, b : &TypeValue, b_text : &String, ensures(!same || !_has_no_parts(a) || !is_some_type(b) || !a_text.is_empty())) -> (same : bool))(
+  match(
+    a,
+    Rc(.Struct({ id })) => _synthesis_id_is(b, b_text, id),
+    Rc(.EnumT(id, _, _, _, _, _, _, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    Rc(.TraitT(_, _, id, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    Rc(.SomeT(id, _, _, _, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    _ => _synthesis_id_is(b, b_text, a_text)
+  )
+);
+/// Is `pair` already in the checked-pairs list? Reads each pair in place: the list
+/// grows with every synthesis step.
+_has_type_pair :: (fn(pairs : &ArrayList(TypePair), pair : &TypePair, ensures(!found || !pairs.is_empty())) -> (found : bool))({
   (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < n) && !found, {
-    if((pairs(i).expected_id == exp_id.*) && (pairs(i).given_id == giv_id.*), {
-      found = true;
+  while(i < pairs.len(), i = (i + usize(1)), {
+    if(_same_synthesis_id(&pair.expected, &pair.expected_text, &pairs(i).expected, &pairs(i).expected_text) && _same_synthesis_id(&pair.given, &pair.given_text, &pairs(i).given, &pairs(i).given_text), {
+      return(true);
     });
-    i = (i + usize(1));
   });
-  found
+  false
 });
 /// Record on a type binder's binding which SomeT it resolves (see
 /// `VariableRare.bound_some_id`). A self-marker (`T := SomeT(T)`) carries its
@@ -241,10 +300,9 @@ _bind_some_type :: (
     Rc(.TypeVal(bt_payload)) => type_of_type(&bt_payload.*),
     _ => Rc.clone(ty)
   );
-  vars := get_variables_from_env(env, name);
-  n := vars.len();
-  cond(
-    (n == usize(0)) => {
+  match(
+    find_variable_in_env(env, name),
+    .None => {
       // No existing binding — add one
       _record_bound_some_id(
         add_variable_to_env(
@@ -268,7 +326,7 @@ _bind_some_type :: (
       );
       ()
     },
-    true => {
+    .Some(old_var) => {
       // Update the last binding — but ONLY when it lives in the CURRENT top
       // frame (the call's own placeholder frame). An in-place update of an
       // OUTER frame's binding is a DURABLE write-through in the mutable
@@ -280,14 +338,6 @@ _bind_some_type :: (
       // SHADOWING: for an outer-frame match, ADD a call-local binding in the
       // top frame instead — it pops with the frame, and every read inside the
       // call sees it (innermost-wins).
-      last_idx := (n - usize(1));
-      old_var := match(
-        vars.get(last_idx).cloned(),
-        .Some(v) => v,
-        .None => {
-          return(());
-        }
-      );
       // IDENTITY gate (sharper than the frame check): a placeholder slot
       // self-binds `TypeVal(<the signature SomeT>)`. When the found binding
       // still holds a SomeT whose id differs from the SomeT being resolved,
@@ -322,7 +372,7 @@ _bind_some_type :: (
       if(identity_mismatch && val_is_self_marker, {
         return(());
       });
-      bind_probe_name := match(debug_knob(`YO_DEBUG_BIND`), .Some(bpn) => bpn, .None => String.from(""));
+      bind_probe_name := if(trace_bind(), debug_knob(`YO_DEBUG_BIND`).unwrap_or(String.new()), String.new());
       if((bind_probe_name.len() > usize(0)) && (name.* == bind_probe_name) && !val_is_self_marker, {
         wrote_lvl := if(identity_mismatch || ((env.frames_len() > usize(0)) && (old_var.*.frame_level != (env.frames_len() - usize(1)))), env.frames_len() - usize(1), old_var.*.frame_level);
         wrote_fid := match(env.frame_at(wrote_lvl), .Some(wf) => wf.id(), .None => usize(0));
@@ -386,31 +436,18 @@ _bind_some_type :: (
 /// Prevents infinite types like T = Option(T).
 /// `visited` is a list of type IDs already being checked (prevents cycles).
 _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &TypeValue, visited : &mut ArrayList(String)) -> Result(bool, AnyError))({
-  ty_id := synthesis_type_id(ty);
-  // Prevent infinite recursion on cyclic types
-  (found_visited : bool) = false;
-  {
-    vi := usize(0);
-    n := visited.len();
-    while((vi < n) && !found_visited, {
-      v := match(
-        visited.get(vi).cloned(),
-        .Some(s) => s,
-        .None => {
-          vi = n;
-          break;
-        }
-      );
-      if(v == ty_id, {
-        found_visited = true;
+  // A cycle goes through a struct, an enum or a trait: only those are remembered.
+  nominal := match(ty, Rc(.Struct({ id })) => Option(String).Some(id.clone()), Rc(.EnumT({ id })) => Option(String).Some(id.clone()), Rc(.TraitT({ id })) => Option(String).Some(id.clone()), _ => Option(String).None);
+  match(
+    nominal,
+    .Some(id) => {
+      if(visited.contains(&id), {
+        return(.Ok(false));
       });
-      vi = (vi + usize(1));
-    });
-  };
-  if(found_visited, {
-    return(.Ok(false));
-  });
-  visited.push(ty_id);
+      visited.push(id);
+    },
+    .None => ()
+  );
   match(
     ty,
     Rc(.SomeT(sid, _, _, _, _, _, _)) => .Ok(some_type_id.* == sid.*),
@@ -690,6 +727,53 @@ _flow_coercion_without_binders :: (fn(expected_ty : &TypeValue, given_ty : &Type
 _anchor :: (fn(tok : &Option(Token), fallback_name : &String, module_path : &String) -> Token)(
   match(tok, .Some(t) => Rc.clone(t.*), .None => synthetic_token(fallback_name, module_path))
 );
+/// The refusal a caller without options gets: it asks only whether two types
+/// unify and drops the error. Most trials end here (every candidate impl whose
+/// pattern is not the receiver's), and a diagnostic is classified, quotes its
+/// source line and prints both types.
+_Refusal :: struct();
+impl(_Refusal, Display(fmt : ((self, f) -> f.write(&`the types do not unify`))), Error());
+_text_is_unread :: (fn(opts : &Option(SynthesizeOptions), ensures(!r || opts.is_none())) -> (r : bool))(
+  opts.is_none() && !trace_dispatch()
+);
+/// "Cannot unify incompatible `what` types".
+_incompatible :: (
+  fn(
+    what : &str,
+    expected_ty : &TypeValue,
+    given_ty : &TypeValue,
+    env : &Environment,
+    opts : &Option(SynthesizeOptions),
+    ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))
+  ) -> (e : AnyError)
+)({
+  if(_text_is_unread(opts), {
+    return(dyn(Box.new(_Refusal())));
+  });
+  name := String.from(what);
+  kind := if(what == "type", `types`, `${name} types`);
+  err := format_error_message(
+    _anchor(&opts_token(opts, env), &name, &env.module_path().*),
+    `Cannot unify incompatible ${kind}: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
+  );
+  dyn(Box.new(mark_generic_independent(&err, expected_ty, given_ty)))
+});
+/// The type variable `name` occurs in the type it would be bound to.
+_infinite_type :: (
+  fn(name : &String, ty : &TypeValue, env : &Environment, opts : &Option(SynthesizeOptions), ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))) -> (e : AnyError)
+)({
+  if(_text_is_unread(opts), {
+    return(dyn(Box.new(_Refusal())));
+  });
+  dyn(
+    Box.new(
+      format_error_message(
+        _anchor(&opts_token(opts, env), name, &env.module_path().*),
+        `Cannot unify type variable "${name}" with type "${type_to_string(ty)}" because it would create an infinite type.`
+      )
+    )
+  )
+});
 /// Synthesize the effect lists of two FutureTraitT types, or the implicit
 /// parameter lists of two function types: each expected entry is matched
 /// against the first not-yet-matched given entry of the same type identity
@@ -867,15 +951,20 @@ _synthesize_types_impl :: (
     opts : &Option(SynthesizeOptions)
   ) -> Result(SynthesizeResult, AnyError)
 )({
-  exp_id := synthesis_type_id(expected_ty);
   (ee : Environment) = Rc.clone(expected_env);
   (ge : Environment) = Rc.clone(given_env);
-  giv_id := synthesis_type_id(given_ty);
-  // Anti-circularity check
-  if(_has_type_pair(checked, &exp_id, &giv_id), {
+  // `i32` against `i32`: nothing to bind, and nothing to compare below.
+  if(_has_no_parts(expected_ty) && _has_no_parts(given_ty) && (type_value_tag(expected_ty) == type_value_tag(given_ty)), {
     return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
-  checked.push(TypePair(expected_id : exp_id, given_id : giv_id));
+  // Anti-circularity check
+  if(!_have_one_part(expected_ty, given_ty), {
+    pair := TypePair(expected : Rc.clone(expected_ty), given : Rc.clone(given_ty), expected_text : _text_without_id(expected_ty), given_text : _text_without_id(given_ty));
+    if(_has_type_pair(checked, &pair), {
+      return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
+    });
+    checked.push(pair);
+  });
   tok := opts_token(opts, &ee);
   // Case: both are SomeTypes
   if(is_some_type(expected_ty) && is_some_type(given_ty), {
@@ -1025,16 +1114,7 @@ _synthesize_types_impl :: (
         visited := ArrayList(String).new();
         if(try(_occurs_check(&exp_id2, &exp_name, given_ty, &mut visited)), {
           return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    _anchor(&tok, &exp_name, &ee.module_path().*),
-                    `Cannot unify type variable "${exp_name}" with type "${type_to_string(given_ty)}" because it would create an infinite type.`
-                  )
-                )
-              )
-            )
+            .Err(_infinite_type(&exp_name, given_ty, &ee, opts))
           )
         });
       };
@@ -1104,16 +1184,7 @@ _synthesize_types_impl :: (
         visited := ArrayList(String).new();
         if(try(_occurs_check(&giv_id2, &giv_name, expected_ty, &mut visited)), {
           return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    _anchor(&tok, &giv_name, &ge.module_path().*),
-                    `Cannot unify type variable "${giv_name}" with type "${type_to_string(expected_ty)}" because it would create an infinite type.`
-                  )
-                )
-              )
-            )
+            .Err(_infinite_type(&giv_name, expected_ty, &ge, opts))
           )
         });
       };
@@ -1128,20 +1199,7 @@ _synthesize_types_impl :: (
     giv_fields := match(given_ty, Rc(.Tuple(_, fts)) => Rc.clone(fts), _ => no_types());
     if(exp_fields.len() != giv_fields.len(), {
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("tuple"), &ee.module_path().*),
-                  `Cannot unify incompatible tuple types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("tuple", expected_ty, given_ty, &ee, opts))
       );
     }, {
       n := exp_fields.len();
@@ -1251,30 +1309,17 @@ _synthesize_types_impl :: (
       });
     });
     if((exp_id3 != giv_id3) && !same_constructor3 && !same_shape3, {
-      if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+      if(trace_warm(), {
         eprintln(
-          `[unify-struct] exp_id=${exp_id3.clone()} giv_id=${giv_id3.clone()} exp_cfid=${exp_eff_cfid.clone()} giv_cfid=${giv_eff_cfid.clone()} exp_key=${type_key(expected_ty)} giv_key=${type_key(given_ty)} mod=${ee.module_path().*}`
+          `[unify-struct] exp_id=${exp_id3.clone()} giv_id=${giv_id3.clone()} exp_cfid=${exp_eff_cfid.clone()} giv_cfid=${giv_eff_cfid.clone()} exp_key=${type_key(expected_ty)} giv_key=${type_key(given_ty)} mod=${module_text(&ee.module_path().*)}`
         );
       });
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("struct"), &ee.module_path().*),
-                  `Cannot unify incompatible struct types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("struct", expected_ty, given_ty, &ee, opts))
       );
     }, {
-      exp_ft := match(expected_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
-      giv_ft := match(given_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
+      exp_ft := instance_field_types(expected_ty);
+      giv_ft := instance_field_types(given_ty);
       n := exp_ft.len();
       (i : usize) = usize(0);
       while(i < n, {
@@ -1359,43 +1404,15 @@ _synthesize_types_impl :: (
     });
     if((exp_enum_id != giv_enum_id) && !same_enum_ctor && !same_variants, {
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("enum"), &ee.module_path().*),
-                  `Cannot unify incompatible enum types: "${type_to_string(&exp_en_ty)}" and "${type_to_string(&giv_en_ty)}"`
-                ),
-                &exp_en_ty,
-                &giv_en_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("enum", &exp_en_ty, &giv_en_ty, &ee, opts))
       );
     }, {
       exp_vf := match(&exp_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
-      giv_vf := match(&giv_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       n_v := exp_vf.len();
       (vi : usize) = usize(0);
       while(vi < n_v, {
-        exp_variant := match(
-          exp_vf.get(vi),
-          .Some(f) => f,
-          .None => {
-            vi = n_v;
-            break;
-          }
-        );
-        giv_variant := match(
-          giv_vf.get(vi),
-          .Some(f) => f,
-          .None => {
-            vi = n_v;
-            break;
-          }
-        );
+        exp_variant := instance_payload_types(&exp_en_ty, vi);
+        giv_variant := instance_payload_types(&giv_en_ty, vi);
         n_f := exp_variant.len();
         (fi : usize) = usize(0);
         while(fi < n_f, {
@@ -1474,8 +1491,8 @@ _synthesize_types_impl :: (
     exp_mod_id := match(expected_ty, Rc(.Struct({ id : m_id })) => m_id.clone(), _ => ``);
     giv_mod_id := match(given_ty, Rc(.Struct({ id : g_id })) => g_id.clone(), _ => ``);
     if(exp_mod_id == giv_mod_id, {
-      exp_ft := match(expected_ty, Rc(.Struct({ field_types : e_fts })) => Rc.clone(e_fts), _ => no_types());
-      giv_ft := match(given_ty, Rc(.Struct({ field_types : g_fts })) => Rc.clone(g_fts), _ => no_types());
+      exp_ft := instance_field_types(expected_ty);
+      giv_ft := instance_field_types(given_ty);
       n := exp_ft.len();
       (i : usize) = usize(0);
       while(i < n, {
@@ -1591,7 +1608,7 @@ _synthesize_types_impl :: (
   // A and B. There was no Dyn case: the pair fell through every arm, and a
   // result-only `B` reached codegen unresolved
   // (issues/fixed/fn-trait-pairs-are-never-synthesized.md).
-  if(match(expected_ty, Rc(.DynT(_, _, _, _)) => true, _ => false) && match(given_ty, Rc(.DynT(_, _, _, _)) => true, _ => false), {
+  if(match(expected_ty, Rc(.DynT(..)) => true, _ => false) && match(given_ty, Rc(.DynT(..)) => true, _ => false), {
     exp_dts := match(expected_ty, Rc(.DynT(rts, _, _, _)) => Rc.clone(rts), _ => no_types());
     giv_dts := match(given_ty, Rc(.DynT(rts, _, _, _)) => Rc.clone(rts), _ => no_types());
     (di : usize) = usize(0);
@@ -1606,7 +1623,7 @@ _synthesize_types_impl :: (
         same_kind := match(
           &et,
           Rc(.FnTraitT(eb, _, _, _, _, _)) => match(&gt, Rc(.FnTraitT(gb, _, _, _, _, _)) => (eb.* == gb.*), _ => false),
-          Rc(.FutureTraitT(_, _, _)) => is_future_trait_type(&gt),
+          Rc(.FutureTraitT(..)) => is_future_trait_type(&gt),
           Rc(.TraitT(_, _, eid, _, _, _)) => match(&gt, Rc(.TraitT(_, _, gid, _, _, _)) => (eid.* == gid.*), _ => false),
           _ => false
         );
@@ -1884,7 +1901,10 @@ _synthesize_types_impl :: (
       (is_comptime_int_type(given_ty) || is_comptime_float_type(given_ty))
       && _is_runtime_numeric(expected_ty)
     );
-    if(ct_rt_pair || rt_ct_pair, {
+    // `never` has no value and names no variable: a call of that result at a
+    // slot of any type has nothing to unify.
+    no_value := (is_never_type(expected_ty) || is_never_type(given_ty));
+    if(ct_rt_pair || rt_ct_pair || no_value, {
       return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
     });
     if(_flow_coercion_without_binders(expected_ty, given_ty, opts), {
@@ -1914,20 +1934,7 @@ _synthesize_types_impl :: (
         .None => ()
       );
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("type"), &ee.module_path().*),
-                  `Cannot unify incompatible types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("type", expected_ty, given_ty, &ee, opts))
       );
     });
   };

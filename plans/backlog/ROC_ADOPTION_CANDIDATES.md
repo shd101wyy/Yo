@@ -2,7 +2,7 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** RO28 landed in v0.2.92 (a `_` variant name or payload label is E0409, #2631). Fourteen candidates are open: RO1, RO2, RO3, RO6, RO10, RO13, RO14, RO16, RO17, RO19, RO22, RO23, RO26 and RO29. F2, F3 and F5 are measurements on v0.2.89.
 
-> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. The language is never frozen (`AGENTS.never-freeze`): a change that had to land "before the freeze or in 0.4" lands in any release, under the roadmap's rule for a breaking change.
 
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Roc). Intended path: `plans/backlog/ROC_ADOPTION_CANDIDATES.md`.
 
@@ -11,7 +11,7 @@ The Roc member of the candidate catalogues
 [`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
-a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).
+a verdict and a slot, and the catalogue is pull-only (`plans/README.md`).
 It does not repeat today's gap audit ([`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §8, N1 to N16); where a Roc idea is one of
 those, the row says "rider on N*x*". *Judgment* marks an assessment.
 
@@ -169,8 +169,8 @@ decision. None is.
 
 ## 4. The ideas, one row each
 
-Slots: "0.3.x" is v0.3.1 or later in the 0.3 series; the 0.3 surface freezes at
-v0.2.94, and no row asks for surface before it. A1 to A4 are the stages of
+Slots: "0.3.x" is v0.3.1 or later in the 0.3 series; the language is
+never frozen (`AGENTS.never-freeze`), so a slot is an order of work. A1 to A4 are the stages of
 `AGENT_ONLY_POSITION.md` §7.
 
 ### 4.1 Platform and application
@@ -192,7 +192,7 @@ v0.2.94, and no row asks for surface before it. A1 to A4 are the stages of
 | --- | --- | --- | --- | --- | --- | --- |
 | RO9 | **Error sets are structural tag unions.** Each `?` adds its errors to the function's set, and the annotation may be left to inference | A declared enum per layer and one `impl` statement listing its `From`s; E0935 prints the missing line (**measured**, `p7`) | Mixed. For: exact sets, no wrapper types. Against: it needs anonymous sum types and computed signatures, and a contract names variants, so the type has to be written anyway. Roc's own reference lists the friction: a `Try` already held cannot widen, and only closed unions cross the host boundary | L (the type system) | **Reject**, as `EFFECT_TS_ADOPTION_CANDIDATES.md` §5 and `ZIG_ADOPTION_CANDIDATES.md` §4 did. Roc adds no new argument | — |
 | RO10 | **Exact error sets**, as a fact without the type: a caller knows which errors can reach it, and a `match` carries no impossible arm | `Result(T, IoError)` names the enum, not the variants a function can return. `yo effects` reports `fallible` and nothing finer | Medium to high. A model writes arms for variants that cannot occur, or `_ =>`, which hides the one that can. `yo diff` (FL-3) could say "can now fail with `.Timeout`" | M: a walk over bodies for the variants built and passed on, as SG-1 walks for ambient kinds. A may-analysis; a `Dyn` or FFI callee answers "any" | **Investigate**, after SG-1 | later (0.4) |
-| RO11 | `x ? f`, `x ? Tag`, `x ?? default` | `try(x.map_err(e => …))` (**measured**), `unwrap_or` | — | A second spelling of each; the operator set is closed (`OPERATOR_SET_AND_PRECEDENCE.closed-set`) | **Reject**; already matched | — |
+| RO11 | `x ? f`, `x ? Tag`, `x ?? default` | `try(x.map_err(e => …))` (**measured**), `unwrap_or` | — | A second spelling of each; the operator set is closed (`OPERATOR_SET_AND_PRECEDENCE.closed-set`) | **Reject**; already matched. *`x ?? default` alone was reopened on 2026-12-24: [`COALESCING_OPERATOR`](COALESCING_OPERATOR.md)* | — |
 | RO12 | **Effectful functions are named `f!` and typed `=>`**, enforced by the compiler | The `io` argument at the call | Low. The call already shows an event-loop effect; a suffix would also have to mark `println` | Function colouring; `!` is the prefix operator | **Reject** | — |
 | RO13 | **Purity inference.** One inferred bit: pure or effectful. Pure code may run at compile time, be memoized, be reordered | No purity fact. A function with no `Io` may print, read the clock or the environment, draw a random number and write a module variable. The parts exist: mutation summaries (`src/evaluator/effects/mutation-summary.yo`), the ambient table, SG-1's planned report over bodies, `logic(...)` for spec-only functions | High. "Pure" is the strongest fact a reviewing model can be handed, and three planned items need it (§5.3) | S on SG-1: one more verdict from the same walk. Report only: no marker in a signature | **Adopt**, as a rider on SG-1 | 0.3.x (A2) |
 | RO14 | **A literal checked by its own parser at compile time.** `Regex.compile("…")` on a constant runs under `roc check`; a type's `from_quote` accepts or refuses a string literal | A hand-written comptime checker works (**measured**, `p4`; `method("PATCH")` is E0002). std's parsers cannot run at compile time: a plain function is not evaluated there (`p11`, `p12`: E1101, `<unknown: bool>`), and `Regex.new("a+b").is_ok()` in a `::` binding is "Expected compile-time value" (`p9`). C4 would widen promotion; CTFE refuses allocation | High. A literal that cannot fail still returns a `Result`, and after VERDICTS-112 an `unwrap` on it owes a `requires` nobody can prove | The diagnostic fix is S. The std part needs C4 and allocation in CTFE: L. Risk: two parsers per type if written by hand | **Adopt** the diagnostic fix; **investigate** the rest with C4 (§5.4) | fix 0.3.x; rest 0.4 |

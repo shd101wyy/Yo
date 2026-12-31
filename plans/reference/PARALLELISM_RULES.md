@@ -9,7 +9,7 @@ with its reason.
 
 These rules are what makes the user-facing guarantee in `docs/en-US/THREAD_SAFETY.md` true:
 
-> For every program that compiles without `pragma(Pragma.AllowUnsafe)` and uses only primitives
+> For every program that compiles without `unsafe(...)` and uses only primitives
 > from `std/`, every shared cross-thread mutable access is mediated by a synchronization
 > primitive. The program is data-race-free under the C11 memory model.
 
@@ -58,7 +58,7 @@ thread of the process. In a file without the pragma:
   a walk over the evaluated closure body and its statically resolved callees (memoized by
   function id and body; a verdict taken under a recursive call to a function still being walked
   is held until that walk finishes, `issues/fixed/d1-reach-memo-caches-a-verdict-taken-inside-a-call-cycle.md`);
-  a body defined in a pragma'd file is the audited base for the globals it names, not for the
+  a body defined in std is the audited base for the globals it names, not for the
   calls it makes: its atoms are not judged, but its callees are walked like any other body's,
   because a generic std body calls the user's trait impls on the user's behalf (`xs.contains(&k)`
   runs `K`'s `Eq`, `println(&a)` its `Display`; a std body with no evaluated body to walk, a
@@ -75,7 +75,11 @@ thread of the process. In a file without the pragma:
   evaluated for the instantiation (a generic one, specialized by codegen) is not walked: std's
   destructors free storage and run their elements' drops, which the type-argument step
   accounts for; a user generic `Drop` impl has the same unevaluated body and cannot be judged, so
-  a value of such a type may not die on another thread
+  a value of such a type may die on another thread only when its author wrote the type's own
+  `Send` claim, `unsafe(impl(generic(T : Type), where(T <: Send), X(T), Send()))` (decided
+  2026-12-23): the claim answers for that one `drop` body and for nothing the walk can see, not a
+  type argument's `Drop`, a field's, or a `drop` that is not generic. A type that is `Send` by
+  structure alone, or that only holds a claimed one, claims nothing
   (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`).
   A `cond` arm's condition and a `match` arm's guard are walked as well as the arm's body
   (`issues/fixed/2026-12-01-the-d1-thread-reach-walk-skips-cond-conditions-and-match-guards.md`). `check`,
@@ -255,10 +259,9 @@ gate.
 Naming or importing an extern (its type flows through `std`'s wrappers) stays legal. CALLING a
 runtime extern — any `extern` whose language is not `"c"`, i.e. the `__yo_*` entry points
 `std/sys/externs.yo` exports — BY NAME (the callee is a bare identifier, as a destructured import
-binds it, or a field of a module value) from a file without `pragma(Pragma.AllowUnsafe)` is an error. Declaring one already
-requires the pragma; this closes the re-export route
-(`issues/fixed/safe-code-reaches-pragmad-runtime-externs-through-std-sys-externs.md`). An
-extern `"c"` call already needs `unsafe(...)`, which needs the pragma.
+binds it, or a field of a module value) outside `unsafe(...)` is an error (E1001), as an
+extern `"c"` call is; this closes the re-export route
+(`issues/fixed/safe-code-reaches-pragmad-runtime-externs-through-std-sys-externs.md`).
 
 A dot-access callee stays legal: `io.await`, `io.async`, `io.spawn` are extern-bound FIELDS of
 the `Io` value, std's sanctioned async surface. Rejected: "every extern call" — it rejects every
@@ -286,6 +289,13 @@ token (a wake the same thread posted earlier) may consume the release at its sec
 exit, so a visit registered after the store can land on the freed `_Thread_local` loop
 (amended 2026-10-09,
 `issues/fixed/a-foreign-waker-release-registers-its-visit-after-publishing-the-release.md`).
+
+The thread the program body runs on is the exception: `main` ends without waiting for a detached
+thread that still holds a waker. Its loop therefore has static storage, not thread-local, and the
+thread-exit release closes the loop under its lock before the last drain of the inbox. A post that
+finds the loop closed links nothing (amended 2026-12-28,
+`issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md`;
+test: `tests/async/wake-after-main.test.yo`).
 
 ## D8 — Closures may not capture second-class bindings
 

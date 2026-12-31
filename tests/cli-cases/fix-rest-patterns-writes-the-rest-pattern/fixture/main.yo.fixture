@@ -1,0 +1,83 @@
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+// .Two(_, _) in a comment stays as written.
+Shape :: enum(Empty, One(a : String), Two(a : String, b : String), Three(a : String, b : String, c : String));
+derive(Shape, Clone);
+Holder :: struct(shape : Shape, n : i32);
+// The forms the fix rewrites.
+plain :: (fn(s : &Shape) -> i32)(match(s, .Empty => i32(0), .One(_) => i32(1), .Two(_, _) => i32(2), .Three(_,_,_) => i32(3)));
+over_lines :: (fn(s : &Shape) -> bool)(
+  match(
+    s,
+    .Three(
+      _,
+      _,
+      _
+    ) => true,
+    _ => false
+  )
+);
+or_pattern :: (fn(s : &Shape) -> bool)(match(s, (.Two(_, _) | .Three(_, _, _)) => true, _ => false));
+nested :: (fn(o : &Option(Shape)) -> i32)(match(o, .Some(.Two(_, _)) => i32(2), .Some(_) => i32(1), .None => i32(0)));
+guarded :: (fn(s : &Shape, t : &Shape, flag : bool) -> i32)(
+  match(
+    s,
+    (.Two(_, _) && flag) => i32(2),
+    (.Three(_, _, _) && (match(t, .Two(_, _) => true, _ => false))) => i32(3),
+    _ => match(t, .Three(_, _, _) => i32(30), _ => i32(0))
+  )
+);
+whole :: (fn(s : &Shape) -> i32)(match(s, (w := .Two(_, _)) => plain(w), _ => i32(0)));
+in_a_tuple :: (fn(p : &Tuple(Shape, Shape)) -> bool)(match(p, (.Two(_, _), .Three(_, _, _)) => true, _ => false));
+in_a_struct :: (fn(h : &Holder) -> bool)(match(h, Holder(shape : .Two(_, _)) => true, _ => false));
+in_a_box :: (fn(b : &Box(Shape)) -> bool)(match(b, Box(.Two(_, _)) => true, _ => false));
+in_a_template :: (fn(s : &Shape) -> String)(`two: ${match(s, .Two(_, _) => i32(1), _ => i32(0))}`);
+// The forms the fix leaves alone.
+one_field :: (fn(s : &Shape) -> bool)(match(s, .One(_) => true, _ => false));
+a_binding :: (fn(s : &Shape) -> usize)(match(s, .Three(x, _, _) => x.len(), .Two(_, y) => y.len(), _ => usize(0)));
+labeled :: (fn(s : &Shape) -> bool)(match(s, .Two(a : _, b : _) => true, .Three({ a : _ }) => true, _ => false));
+a_tuple :: (fn(p : &Tuple(i32, i32)) -> bool)(match(p, (_, _) => true));
+a_struct :: (fn(h : &Holder) -> bool)(match(h, Holder(shape : _, n : _) => true));
+a_box :: (fn(b : &Box(Shape)) -> bool)(match(b, Box(_) => true));
+a_string :: (fn() -> &(str, static))(".Two(_, _)");
+with_a_comment :: (fn(s : &Shape) -> bool)(
+  match(
+    s,
+    .Three(_, /* the second */ _, _) => true,
+    .Two(
+      _, // the first
+      _
+    ) => true,
+    _ => false
+  )
+);
+main :: (fn() -> unit)({
+  s := Shape.Two(a : String.from("a"), b : String.from("b"));
+  t := Shape.Three(a : String.from("a"), b : String.from("b"), c : String.from("c"));
+  o := Option(Shape).Some(s.clone());
+  p := (s.clone(), t.clone());
+  h := Holder(shape : s.clone(), n : i32(1));
+  b := Box.new(s.clone());
+  q := (i32(1), i32(2));
+  println(plain(&s));
+  println(over_lines(&t));
+  println(or_pattern(&s));
+  println(nested(&o));
+  println(guarded(&s, &t, true));
+  println(whole(&s));
+  println(in_a_tuple(&p));
+  println(in_a_struct(&h));
+  println(in_a_box(&b));
+  println(in_a_template(&s));
+  println(one_field(&s));
+  println(a_binding(&t));
+  println(labeled(&s));
+  println(a_tuple(&q));
+  println(a_struct(&h));
+  println(a_box(&b));
+  println(a_string());
+  println(with_a_comment(&t));
+  // A consuming match: the payload it ignores is dropped as the arm is entered.
+  println(match(t, .Three(_, _, _) => i32(3), _ => i32(0)));
+});
+export(main);

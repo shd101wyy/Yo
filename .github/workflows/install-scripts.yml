@@ -70,6 +70,17 @@ jobs:
           sh scripts/install.sh --prefix "$HOME/.yo-test" \
             ${{ github.event.inputs.version && format('--version={0}', github.event.inputs.version) || '' }}
 
+      # The other way to install: the published C, compiled here. It once linked without OpenSSL and no run noticed.
+      # -O0 because the link is what can break; -O2 of this file takes an hour on some C compilers. The installer's own
+      # verification then runs the compiler it built.
+      - name: Install Yo from source (install.sh --from-source)
+        if: matrix.target == 'linux-x64' || matrix.target == 'macos-arm64'
+        shell: bash
+        run: |
+          sh scripts/install.sh --prefix "$HOME/.yo-source" --c-compiler clang --c-flags -O0 \
+            ${{ github.event.inputs.version && format('--version={0}', github.event.inputs.version) || '' }}
+          "$HOME/.yo-source/bin/yo" --version
+
       # The installer verifies itself by compiling a hello world, but it does so
       # through the REAL binary path. Users invoke the symlink, which only works
       # if the compiler resolves its own path through the link and then finds
@@ -92,6 +103,19 @@ jobs:
           out="$(./hello)"
           echo "program printed: $out"
           [ "$out" = "installed ok" ] || { echo "unexpected output"; exit 1; }
+
+      # v0.2.95 is the first release that ships the slice.
+      - name: The installed std has the slice of Lean core its compiler opens
+        shell: bash
+        run: |
+          v=$("$HOME/.yo-test/bin/yo" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          if [ "$(printf '%s\n' "$v" 0.2.95 | sort -V | head -1)" != 0.2.95 ]; then
+            echo "v$v ships no slice"; exit 0
+          fi
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/slice.yo" \
+            "https://raw.githubusercontent.com/${{ github.repository }}/v$v/src/verifier/lean/slice.yo"
+          std=$(dirname "$(find "$HOME/.yo-test/lib/yo" -path '*/std/prelude.yo' | head -1)")
+          bash scripts/lean-slice/check-bundle.sh "$std" "$RUNNER_TEMP/slice.yo"
 
       - name: Uninstall leaves nothing behind
         shell: bash
@@ -211,6 +235,20 @@ jobs:
           $out = (& .\hello.exe | Out-String).Trim()
           Write-Host "program printed: $out"
           if ($out -ne 'installed ok') { throw "unexpected output: $out" }
+
+      - name: The installed std has the slice of Lean core its compiler opens
+        shell: bash
+        run: |
+          v=$(cygpath -u "$RUNNER_TEMP")/yo-test
+          std=$(dirname "$(find "$v" -path '*/std/prelude.yo' | head -1)")
+          version=$(echo "$std" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1)
+          [ -n "$version" ] || { echo "::error::no version in $std"; exit 1; }
+          if [ "$(printf '%s\n' "$version" 0.2.95 | sort -V | head -1)" != 0.2.95 ]; then
+            echo "v$version ships no slice"; exit 0
+          fi
+          curl -fsSL --retry 3 -o slice.yo \
+            "https://raw.githubusercontent.com/${{ github.repository }}/v$version/src/verifier/lean/slice.yo"
+          bash scripts/lean-slice/check-bundle.sh "$std" slice.yo
 
       # The compile check above links the async I/O runtime into hello.exe and
       # never runs it: that `main` takes no `io`, so no event loop, no timer,

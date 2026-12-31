@@ -60,8 +60,10 @@ test("Test two-hop forwarded closure param with dyn-capturing detector", {
     // The detector's dyn closure captures the SAME forwarded closure param —
     // the shape suspension-analysis uses (get_info captured by the detect
     // callback while ALSO being forwarded onward).
+    // A `Dyn` payload may not borrow, so the list copies the closure that
+    // `get_info` refers to: the bare name captures the reference.
     det := Detector(
-      detect : dyn(Box.new((k : i32) => (get_info(k) + match(extras.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)))))
+      detect : dyn(Box.new({ get_info : get_info.*, extras }(k : i32) => (get_info(k) + match(extras.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)))))
     );
     walk2(depth, get_info, &det, &mut out);
     out
@@ -223,10 +225,12 @@ test("a closure parameter passed by pointer is called through the caller's closu
   (g : Impl(Fn() -> i32)) = ({ y }() => (y + i32(1)));
   mut(seen) := i32(0);
   r := _cpf_call_then_pick(&g, &y, &mut seen);
-  assert(seen == i32(42), "the call reads the closure's capture record, not the pointer's slot");
+  // The elided result may point into any of the three parameters, `seen` among
+  // them: it is read before `seen` is.
   assert(r.* == i32(41), "the result is the caller's place");
+  assert(seen == i32(42), "the call reads the closure's capture record, not the pointer's slot");
   mut(seen2) := i32(0);
   r2 := _cpf_copy_then_pick(&g, &y, &mut seen2);
-  assert(seen2 == i32(42), "`f.*` copies the caller's closure");
   assert(r2.* == i32(41), "the result is the caller's place");
+  assert(seen2 == i32(42), "`f.*` copies the caller's closure");
 });

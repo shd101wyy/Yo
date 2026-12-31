@@ -1,0 +1,17 @@
+// expect: accept
+// The closure reaches `s` through the closure that captures it. A function that returns a future takes `s` by
+// pointer, so the future points to the caller's `s`. Before, C passed `s` by value and this was E0909.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+S :: struct(a : i64);
+_make :: (fn(s : &S, io : Io) -> Impl(Future(i64)))({
+  (g : Impl(Fn(e : Io) -> i64)) = ({ s }(_e : Io) => s.a);
+  (f : Impl(Fn(e : Io) -> i64)) = ({ g }(e : Io) => g(e));
+  io.async(f)
+});
+main :: (fn(io : Io) -> unit)({
+  s := S(a : i64(7));
+  n := _make(&s, io);
+  println(io.await(n));
+});
+export(main);

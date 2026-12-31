@@ -8,8 +8,9 @@
 //! structure. All nested value emission is `recur` (no mutual recursion
 //! across helpers).
 { String } :: import("std/string");
+{ c_string_literal } :: import("../shared/c-text.yo");
 { ArrayList } :: import("std/collections/array-list");
-{ EvalValue, EvalValueNode, ValueCell } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep } :: import("../../value.yo");
 { TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_types, no_labels, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_unit_type, is_str_type, is_primitive_type, is_some_type, is_comptime_int_type, is_reference_enum_type, is_array_type, is_cell_primitive_type } :: import("../../types/guards.yo");
 { type_is_sized } :: import("../../types/utils.yo");
@@ -27,6 +28,7 @@
   can_optimize_as_simple_enum
 } :: import("../utils/index.yo");
 { fn_value_c_name } :: import("../functions/declarations.yo");
+{ constant_object_id, constant_root_type } :: import("../../constant-object.yo");
 /// C integer-literal suffix for an integer type (ValueTag suffix logic, driven
 /// by the threaded type).
 _int_suffix :: (fn(ty : &TypeValue) -> &(str, static))(
@@ -78,45 +80,6 @@ _strip_str_delims :: (fn(raw : &String) -> String)({
     });
     String.from_bytes(inner)
   }, raw.clone())
-});
-/// Produce a C string literal `"..."` from raw bytes, escaping C-special
-/// characters. Control bytes have NO valid `\uXXXX` spelling in C ("universal character
-/// name refers to a control character"), so besides the named escapes they
-/// become unambiguous 3-digit octal. A NUL byte pushed verbatim (the old
-/// behavior) poisons the emitted C — see
-/// issues/fixed/c-string-literal-control-chars-emitted-as-unicode-escapes.md
-/// Every `?` is `\?`: the driver compiles with `-std=c11`, under which the C
-/// compiler replaces the nine trigraphs (`??=`, `??/`, …) inside a string
-/// literal, so `"??="` was `"#"` and `"??/"` escaped the closing quote
-/// (issues/fixed/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md).
-_c_string_literal :: (fn(raw : &String) -> String)({
-  mut(out) := String.from("\"");
-  // BYTE count (see _strip_str_delims note): this loop reads raw BYTES.
-  n := raw.len();
-  (mut(i) : usize) = usize(0);
-  while(i < n, {
-    b := raw.byte_at(i);
-    cond(
-      (b == u8(34)) => out.push_str("\\\""),
-      (b == u8(92)) => out.push_str("\\\\"),
-      (b == u8(63)) => out.push_str("\\?"),
-      (b == u8(10)) => out.push_str("\\n"),
-      (b == u8(9)) => out.push_str("\\t"),
-      (b == u8(13)) => out.push_str("\\r"),
-      (b == u8(8)) => out.push_str("\\b"),
-      (b == u8(12)) => out.push_str("\\f"),
-      (b < u8(32)) => {
-        out.push_byte(u8(92));
-        out.push_byte(u8(48) + (b / u8(64)));
-        out.push_byte(u8(48) + ((b / u8(8)) % u8(8)));
-        out.push_byte(u8(48) + (b % u8(8)));
-      },
-      true => out.push_byte(b)
-    );
-    i = (i + usize(1));
-  });
-  out.push_str("\"");
-  out
 });
 /// Find a variant's index in an EnumT by name (or `.None`).
 _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize))(
@@ -190,7 +153,7 @@ _is_io_builtin_fn_type :: (fn(t : &TypeValue) -> bool)(
 comptime_value_allocates_rc_object :: (fn(value : &EvalValue, ty : &TypeValue) -> bool)(
   match(
     value,
-    Rc(.EnumVal(_, _)) => cond(
+    Rc(.EnumVal(..)) => cond(
       !is_reference_enum_type(ty) => false,
       can_optimize_as_nullable_pointer(ty).is_some() => false,
       can_optimize_as_simple_enum(ty) => false,
@@ -210,12 +173,13 @@ comptime_value_allocates_rc_object :: (fn(value : &EvalValue, ty : &TypeValue) -
 );
 /// Generate the C literal/initializer for a compile-time value of type `ty`.
 /// Self-recursion via recur.
-// `(&S<path>)` for a static `S` holding the compile-time `value` of type `ty`
-// (`path` selects an element or field inside it; empty for the whole value).
+// `(&S<path>)` for the static `S` of the constant `object`, which holds the
+// compile-time `value` of type `ty` (`path` selects a place inside it; empty
+// for the whole value). `object` is empty for a value that no constant names.
 // A value that allocates reference-counted objects cannot be a static
 // initializer, and neither can one with an unrenderable part: both keep the
 // placeholder.
-_static_address :: (fn(value : &EvalValue, ty : &TypeValue, path : &String, context : &mut CodeGenContext) -> String)(
+_static_address :: (fn(object : &String, value : &EvalValue, ty : &TypeValue, path : &String, context : &mut CodeGenContext) -> String)(
   cond(
     comptime_value_allocates_rc_object(value, ty) => String.from("/* skip generating value */"),
     true => {
@@ -224,29 +188,44 @@ _static_address :: (fn(value : &EvalValue, ty : &TypeValue, path : &String, cont
         init.contains("/* skip generating") => init,
         true => {
           c_type := get_type_string(ty, context);
-          `(&${context.comptime_pointer_static(&c_type, &init)}${path})`
+          `(&${context.comptime_pointer_static(object, &c_type, &init)}${path})`
         }
       )
     }
   )
 );
-/// The address of a static object that holds the compile-time `value` of
-/// type `ty`, or `.None` when the value has no static initializer.
-comptime_value_static_address :: (
+/// The C path of one step into an aggregate.
+_step_path :: (fn(step : &ConstantStep, ensures(path.is_empty() || path.starts_with("."))) -> (path : String))(
+  match(
+    &step.aggregate,
+    // A newtype is its one field in C.
+    Rc(.Struct({ field_labels, is_newtype })) => if(is_newtype.*, String.new(), match(field_labels.get(step.index), .Some(label) => `.${c_field_name(&step.aggregate, &label)}`, .None => String.new())),
+    Rc(.Tuple(..)) => `._${step.index}`,
+    _ => `.data[${step.index}]`
+  )
+);
+/// The address of the place `place` of a constant, of type `ty`: an address
+/// into the one static that is the constant's object.
+constant_place_address :: (
   fn(
-    value : &EvalValue,
+    place : &ConstantPlace,
     ty : &TypeValue,
     context : &mut CodeGenContext,
-    ensures(match(&r, .Some(a) => a.starts_with("(&"), .None => true))
-  ) -> (r : Option(String))
+    ensures(r.starts_with("(&") || r.contains("/* skip generating"))
+  ) -> (r : String)
 )({
-  addr := _static_address(value, ty, String.new(), context);
-  if(addr.starts_with("(&"), .Some(addr), .None)
+  root := match(place.root.get(usize(0)), .Some(v) => v, .None => return(String.from("/* skip generating value */")));
+  mut(path) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < place.steps.len(), i = (i + usize(1)), {
+    path.push_str(_step_path(&place.steps(i)).as_str());
+  });
+  _static_address(&constant_object_id(place, ty), &root, &constant_root_type(place, ty), &path, context)
 });
 /// The C code of `value` as a part (a payload, a field, an element) of a
 /// compile-time aggregate, in a slot of type `ty`. A slot that holds a
-/// reference (`.Some(&C)` with `C :: i32(7)`) takes the address of a static
-/// object with the value it refers to. A reference to an unsized pointee
+/// reference (`.Some(&C)` with `C :: i32(7)`) takes the address of the
+/// constant's object. A reference to an unsized pointee
 /// (`&str`) is the fat pair, which the value renders itself.
 _component_code :: (
   fn(
@@ -257,7 +236,11 @@ _component_code :: (
   ) -> (r : String)
 )(
   cond(
-    (t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty))) => _static_address(value, &t_slot_pointee(ty), String.new(), context),
+    (t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty))) => match(
+      value,
+      Rc(.LentVal(_, place)) => constant_place_address(&place.*.*, &t_slot_pointee(ty), context),
+      _ => _static_address(String.new(), value, &t_slot_pointee(ty), String.new(), context)
+    ),
     true => generate_comptime_value(value, ty, context)
   )
 );
@@ -373,14 +356,14 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       cond(
         (is_str_type(ty) || _is_comptime_string(ty)) => {
           lit := String.from("(__yo_str){ .ptr = (const uint8_t*)");
-          lit.push_str(_c_string_literal(raw.clone()).as_str());
+          lit.push_str(c_string_literal(raw.clone()).as_str());
           lit.push_str(", .len = ");
           // __yo_str .len is BYTES.
           lit.push_str(raw.len().to_string().as_str());
           lit.push_str(" }");
           lit
         },
-        true => _c_string_literal(&raw)
+        true => c_string_literal(&raw)
       )
     },
     // --- enum (nullable-pointer / simple / tagged-union) ---
@@ -396,7 +379,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         (ptr_opt.is_some() && (fields.len() == usize(0))) => String.from("NULL"),
         (ptr_opt.is_some() && (fields.len() == usize(1))) => match(
           ptr_opt,
-          .Some(pt) => _component_code(match(fields.get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal)), &pt, context),
+          .Some(pt) => _component_code(match(fields.get_slot(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal)), &pt, context),
           .None => String.from("NULL")
         ),
         can_optimize_as_simple_enum(ty) => get_enum_variant_c_name(ty, variant.clone(), context),
@@ -423,7 +406,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 while(fi < nf, {
                   fty := match(vftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
                   if(!is_unit_type(&fty), {
-                    fcode := match(fields.get(fi), .Some(fv) => _component_code(&fv, &fty, context), .None => String.from(""));
+                    fcode := match(fields.get_slot(fi), .Some(fv) => _component_code(&fv, &fty, context), .None => String.from(""));
                     if(any_field, {
                       inits.push_str(", ");
                       positional.push_str(", ");
@@ -494,7 +477,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
             out.push_str("._");
             out.push_str(i.to_string().as_str());
             out.push_str(" = ");
-            match(fields.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
+            match(fields.get_slot(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
           });
           i = (i + usize(1));
         });
@@ -522,7 +505,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           if(i > usize(0), {
             out.push_str(", ");
           });
-          match(elements.get(i), .Some(ev) => out.push_str(_component_code(&ev, &element.*, context).as_str()), .None => ());
+          match(elements.get_slot(i), .Some(ev) => out.push_str(_component_code(&ev, &element.*, context).as_str()), .None => ());
           i = (i + usize(1));
         });
         out.push_str(" } }");
@@ -549,13 +532,17 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         cond(
           (is_newtype.* && (field_types.len() == usize(1)) && (field_values.len() == usize(1))) => {
             uty := match(field_types.get(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            uval := match(field_values.get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
-            out := String.from("((");
-            out.push_str(c_name.as_str());
-            out.push_str(")(");
-            out.push_str(_component_code(&uval, &uty, context).as_str());
-            out.push_str("))");
-            out
+            uval := match(field_values.get_slot(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+            if(is_unit_type(&uty), {
+              `((${c_name}){})`
+            }, {
+              out := String.from("((");
+              out.push_str(c_name.as_str());
+              out.push_str(")(");
+              out.push_str(_component_code(&uval, &uty, context).as_str());
+              out.push_str("))");
+              out
+            })
           },
           is_reference_semantics.* => {
             out := String.from("__yo_new_");
@@ -585,7 +572,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                   out.push_str(", ");
                 });
                 any_arg = true;
-                match(field_values.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
+                match(field_values.get_slot(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -615,7 +602,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 out.push_str(".");
                 out.push_str(c_field_name(ty, &flabel).as_str());
                 out.push_str(" = ");
-                match(field_values.get(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
+                match(field_values.get_slot(i), .Some(fv) => out.push_str(_component_code(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -642,11 +629,11 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // pair over an unsized pointee), so `align_of(T)` at `T := &(X,
       // static)` (`ArrayList`'s growth path) lowers to `_Alignof(X const *)`
       // (issues/fixed/2026-11-24-an-arraylist-of-a-static-reference-emits-alignof-with-no-c-type-name.md).
-      match(t, Rc(.Reference(_, _, _)) => true, _ => false) => get_type_string(&t.*, context),
+      match(t, Rc(.Reference(..)) => true, _ => false) => get_type_string(&t.*, context),
       // Nor is an extern opaque type (`atomic_int`, `FILE`): its C name is its
       // C spelling, so `sizeof(atomic_int)` lowers to `sizeof(atomic_int)`
       // (issues/fixed/2026-10-28-sizeof-of-an-extern-opaque-type-has-no-c-type-name.md).
-      match(t, Rc(.ExternOpaqueT(_, _)) => true, _ => false) => get_type_string(&t.*, context),
+      match(t, Rc(.ExternOpaqueT(..)) => true, _ => false) => get_type_string(&t.*, context),
       true => match(
         context.get_type_c_name(type_key(&t.*)),
         .Some(cn) => cn,
@@ -667,7 +654,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       .Some(cn) => cn,
       .None => {
         c := String.from("/* Error: no C function name for func value ");
-        c.push_str(__fvd1.*.*.func_id.as_str());
+        c.push_str(__fvd1.*.*.func_id.text().as_str());
         c.push_str(" */");
         c
       }
@@ -691,7 +678,14 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
     // type of the aggregate it points into, and the WHOLE aggregate becomes
     // the static, so pointer arithmetic across an array stays inside it
     // (issues/fixed/address-of-an-element-of-a-compile-time-constant-emits-a-placeholder.md).
-    Rc(.PtrVal(cell, index, aggregate)) => match(
+    //
+    // A place of a `::` constant is the address of that constant's object.
+    Rc(.PtrVal(_, _, _, .Some(place))) => match(
+      ty,
+      Rc(.Pointer(pointee)) => constant_place_address(&place.*.*, &pointee.*, context),
+      _ => String.from("/* skip generating value */")
+    ),
+    Rc(.PtrVal(cell, index, aggregate, .None)) => match(
       ty,
       Rc(.Pointer(pointee)) => match(
         cell.get(usize(0)),
@@ -701,7 +695,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           // cannot be told apart from its siblings: keep the placeholder.
           .None => cond(
             (match(Rc.clone(target), Rc(.ArrayVal(_)) => true, Rc(.ComptimeListVal(_)) => true, _ => false) && !is_array_type(&pointee.*)) => String.from("/* skip generating value */"),
-            true => _static_address(&target, &pointee.*, String.new(), context)
+            true => _static_address(String.new(), &target, &pointee.*, String.new(), context)
           ),
           .Some(agg_ty) => {
             parts := match(target, Rc(.ArrayVal(elems)) => Option(ValueCell).Some(Rc.clone(elems)), Rc(.ComptimeListVal(elems)) => .Some(Rc.clone(elems)), _ => .None);
@@ -712,12 +706,12 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 agg_ty,
                 Rc(.Struct({ field_labels : labels })) => match(
                   labels.get(index.*),
-                  .Some(label) => _static_address(Rc.new(EvalValueNode.StructVal(String.new(), Rc.clone(labels), Rc.clone(elems))), &agg_ty.*, `.${c_field_name(&agg_ty.*, &label)}`, context),
+                  .Some(label) => _static_address(String.new(), Rc.new(EvalValueNode.StructVal(String.new(), Rc.clone(labels), Rc.clone(elems))), &agg_ty.*, `.${c_field_name(&agg_ty.*, &label)}`, context),
                   .None => String.from("/* skip generating value */")
                 ),
-                Rc(.Tuple(_, _)) => _static_address(Rc.new(EvalValueNode.TupleVal(Rc.clone(elems))), &agg_ty.*, `._${index}`, context),
+                Rc(.Tuple(..)) => _static_address(String.new(), Rc.new(EvalValueNode.TupleVal(Rc.clone(elems))), &agg_ty.*, `._${index}`, context),
                 _ => cond(
-                  is_array_type(&agg_ty.*) => _static_address(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elems))), &agg_ty.*, `.data[${index}]`, context),
+                  is_array_type(&agg_ty.*) => _static_address(String.new(), Rc.new(EvalValueNode.ArrayVal(Rc.clone(elems))), &agg_ty.*, `.data[${index}]`, context),
                   true => String.from("/* skip generating value */")
                 )
               )
@@ -728,7 +722,10 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       ),
       _ => String.from("/* skip generating value */")
     ),
+    // A slot's lend is `_component_code`'s; where the slot is not a
+    // reference it is the value it refers to.
+    Rc(.LentVal(target, _)) => recur(&target.*, ty, context),
     _ => if(_is_io_builtin_fn_type(ty), String.from("NULL"), String.from("/* skip generating value */"))
   )
 );
-export(generate_comptime_value, comptime_value_static_address, comptime_value_allocates_rc_object, _c_string_literal, _strip_str_delims);
+export(generate_comptime_value, constant_place_address, comptime_value_allocates_rc_object, _strip_str_delims);

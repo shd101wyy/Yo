@@ -1,0 +1,2817 @@
+//! Calls (the `calls` lane): a call, a method call, an operator that is a
+//! trait method's call, defaults, a two-phase `&mut` operand, an index
+//! through `Index` or `IndexMut`, a closure call, a `dyn` call, a call
+//! through a function value (LOAN_FACTS_PASS §4.1, §4.6).
+//!
+//! **What a call lowers to.** The callee's own steps when it is a value
+//! (a closure, a function value, a `Dyn`), then the operands left to right,
+//! then one `call`. The operands are `ExprInfo.runtime_arg_exprs_in_order`:
+//! the receiver of a method first, an omitted default in its place, no
+//! compile-time argument. Every operand is settled at its own position
+//! (`lower_operand_before`).
+//!
+//! **An operand meets its slot.** At a by-value slot the argument is read.
+//! At a slot `&P` or `&mut P` an argument that names a `P` is lent,
+//! `t = ref(mode, place)`, and an argument that is a reference already is
+//! passed: a temporary is moved, a `&` copied, a named `&mut` reborrowed
+//! (`ref(&mut, r.*)`) unless the evaluator recorded that this argument
+//! consumes it. Each `&mut` made for an operand is two-phase (decision 28):
+//! it names the `call` that activates it.
+//!
+//! **What the callee is**, asked in this order (`lower_call`): an index
+//! through a recorded method; `clone_into` or a method slot of a `Dyn`; the
+//! method the evaluator recorded for the node; a function the callee's node
+//! evaluated to; `recur`; a closure; an `extern`; a function value. A counted
+//! cell's constructor comes under its own reach and is a call of the run time.
+//!
+//! **A result that is a reference** is stored in a temporary `t`. Where the
+//! node is typed as the place, the call names `t.*`; where it is typed as
+//! the reference, `t` is its value. A slot for the reference itself
+//! (`Lower.wants_reference`) takes the call's result with no temporary.
+//!
+//! **The boundary with `builtins`** (this file imports `builtins.yo`, never
+//! the reverse):
+//!
+//! 1. `builtins` owns every node whose own head is a builtin, and what an
+//!    operator becomes (a `check` then a `prim`, a `cast`, a `len`, a call
+//!    of the run time). This file owns every node whose callee is a function
+//!    value, a function that only wraps one builtin included: it finds the
+//!    wrapper (`_alias_of`), lowers the operands as the wrapper's parameters
+//!    take them, one per run-time parameter, and hands them over.
+//! 2. A wrapper whose declared result is a reference stays here
+//!    (`Array.index` over `__yo_array_index`): `builtins` checks the bound
+//!    and this file adds the `index` step.
+//! 3. A wrapper is what codegen elides
+//!    (`is_function_value_with_only_builtin_yo_inline_function_call`): its
+//!    parameters pass through in order and its head is one codegen emits
+//!    inline. A function with a run-time clause is an ordinary call, since
+//!    the clause is part of its body.
+{ FuncId } :: import("../../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{
+  AstExpr,
+  ast_expr_id,
+  ast_expr_is_address_of_call,
+  ast_expr_is_atom,
+  ast_expr_is_fn_call,
+  ast_expr_is_fn_call_of,
+  ast_expr_token,
+  ast_rewritten_node,
+  BF_ADDRESS_OF,
+  BF_DOT,
+  BF_RECUR,
+  BF_UNSAFE,
+  BF_YO_ARRAY_INDEX,
+  BF_YO_AS,
+  BF_YO_OP_BIT_COMPLEMENT,
+  BF_YO_OP_NEG,
+  BF_YO_OP_NOT,
+  BK_BEGIN,
+  BK_BORROW_MUT,
+  BK_COND,
+  BK_IF,
+  BK_IMPLEMENTS,
+  BK_MATCH,
+  BK_COLON,
+  BK_YO_ATOMIC_CELL
+} :: import("../../expr.yo");
+{
+  ExprInfo,
+  expr_info_index_method_type,
+  expr_info_index_method_value,
+  expr_info_index_trait_ptr_type,
+  is_dyn_clone_into_witness,
+  is_fnonce_post_call_release,
+  lookup_method_callee_type,
+  lookup_method_callee_value,
+  scope_variables
+} :: import("../../expr-info.yo");
+{ closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
+{ EvalValue, EvalValueNode, c_function_known_as, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee, t_value_slot } :: import("../../types/definitions.yo");
+{ t_unit, t_with_resolution } :: import("../../types/creators.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{
+  closure_fn_trait_of,
+  dyn_dispatch_receiver_type,
+  dyn_type_has_vtable_slot,
+  dyn_type_lists_clone,
+  kept_some_types,
+  may_be_a_bit_field,
+  none_is_open,
+  type_carries_origin,
+  type_is_sized,
+  type_is_typed_fnmut_closure,
+  type_requires_explicit_copy,
+  type_spells_checked_static,
+  static_origin_marks_differ,
+  static_origin_marks_text,
+  spelled_origin_names,
+  capture_struct_is_fnmut,
+  is_gen_struct_type
+} :: import("../../types/utils.yo");
+{ trait_member_type_under_bindings } :: import("../../types/substitution.yo");
+{ type_key } :: import("../../types/type-key.yo");
+// The one list of the builtins codegen emits inline: what makes a wrapper.
+{ is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
+{ call_default_arg, open_instance_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
+{ bound_member_sig, default_member_trait, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
+{ get_c_includes_for_extern } :: import("../exprs/c-include.yo");
+{ type_implements_future } :: import("../trait-checking.yo");
+{ get_func_param_comptime } :: import("../types/function.yo");
+{ impl_member_trait } :: import("../values/impl.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
+{ place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
+{ literal_function } :: import("./aggregates.yo");
+{ apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
+{ place_drop } :: import("./drops.yo");
+{ YirKind, yir_kind_of_head } :: import("./kinds.yo");
+{ noted_result } :: import("./results.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value } :: import("./walk.yo");
+{ field_index, static_lend } :: import("./places.yo");
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+/// `a` and `b` are one type, origins aside.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || (type_key(a) != type_key(b)))) -> (same : bool))(
+  type_key(&step_base(a)) == type_key(&step_base(b))
+);
+/// `slot` as this call instantiates it: itself when no type variable is
+/// open in it, and otherwise the type `seen` of the node that meets it, in
+/// the slot's own mode.
+_closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borrow(&closed) || !t_slot_is_borrow(slot) || none_is_open(kept_some_types(slot)))) -> (closed : TypeValue))(
+  cond(
+    none_is_open(kept_some_types(slot)) => Rc.clone(slot),
+    t_slot_is_borrow(slot) => t_slot_with_pointee(slot, &t_slot_pointee(seen)),
+    true => Rc.clone(seen)
+  )
+);
+/// The type an opaque `Impl(...)` hides, where it is known: `.None` for a
+/// type that is no `Impl(...)`, and `.Some(.None)` for one whose resolution
+/// ends unresolved. `ty` is read as it is written: `step_base` follows the
+/// resolution, and what it gives is no `Impl(...)` any more.
+_hidden_type :: (fn(ty : &TypeValue, ensures(hidden.is_none() || !is_function_type(ty))) -> (hidden : Option(Option(TypeValue))))(
+  match(
+    &t_refine_inner(&t_slot_pointee(ty)),
+    Rc(.SomeT({ name : name, resolution : resolution })) => cond(
+      (name.* != "Impl") => .None,
+      true => match(
+        resolution,
+        .Some(next) => match(recur(next), .Some(deeper) => .Some(deeper), .None => .Some(Option(TypeValue).Some(Rc.clone(next)))),
+        .None => .Some(Option(TypeValue).None)
+      )
+    ),
+    _ => .None
+  )
+);
+/// Whether `ty` is an `Impl(...)` whose hidden type is not known.
+_is_unresolved_impl :: (fn(ty : &TypeValue, ensures(!open || !is_function_type(ty))) -> (open : bool))(
+  match(_hidden_type(ty), .Some(hidden) => hidden.is_none(), .None => false)
+);
+/// Whether `ty` is an `Impl(...)` whose hidden type is known.
+_is_resolved_impl :: (fn(ty : &TypeValue, ensures(!known || !is_function_type(ty))) -> (known : bool))(
+  match(_hidden_type(ty), .Some(hidden) => hidden.is_some(), .None => false)
+);
+/// Whether a call whose callee gives `declared` has the type `seen` of its
+/// own node: both are an `Impl(...)`, and the node's hidden type is known
+/// and not another than the callee's. An instance made for a compile-time
+/// parameter registers its result under an identity of its own, and every
+/// local the call's value reaches has the call's. Two that hide different
+/// types stay as they are for the validator to refuse. A function's call of
+/// itself was typed before its body resolved the result: its node's type is
+/// the unresolved one, and the callee's stands.
+_same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same || !is_function_type(declared))) -> (same : bool))(
+  match(
+    _hidden_type(declared),
+    .Some(ours) => match(
+      _hidden_type(seen),
+      .Some(.Some(b)) => match(ours, .Some(a) => _same_type(&a, &b), .None => true),
+      _ => false
+    ),
+    .None => false
+  )
+);
+/// The function type or the closure trait `declared` with the hidden type of its
+/// `Impl(...)` result given as `hidden`; itself when its result is no `Impl(...)`.
+_with_hidden :: (fn(declared : &TypeValue, hidden : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))(
+  match(
+    declared,
+    Rc(.FnTraitT(base, labels, slots, result, foralls, wheres)) => cond(
+      (_hidden_type(result).is_some() && !t_slot_is_borrow(result)) => Rc.new(TypeValueNode.FnTraitT(base.clone(), Rc.clone(labels), Rc.clone(slots), t_slot_with_pointee(result, &t_with_resolution(&t_slot_pointee(result), hidden)), Rc.clone(foralls), Rc.clone(wheres))),
+      true => Rc.clone(declared.*)
+    ),
+    Rc(.Func(foralls, slots, implicits, wheres, result, meta, variadic)) => cond(
+      (_hidden_type(result).is_some() && !t_slot_is_borrow(result)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(slots), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(result, &t_with_resolution(&t_slot_pointee(result), hidden)), Rc.clone(meta), Rc.clone(variadic))),
+      true => Rc.clone(declared.*)
+    ),
+    _ => Rc.clone(declared.*)
+  )
+);
+/// The signature `written`, as a trait or a definition writes the callee, with what
+/// its `Impl(...)` result hides where `sig`, the call's own signature, says it: a
+/// trait's member that returns `Impl(Iterator(...))` gives the frame of the impl's
+/// generator, and a function the closure of the one that it was given.
+_opened_at :: (fn(written : &TypeValue, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(written))) -> (opened : TypeValue))(
+  match(
+    (sig_result(written), sig_result(sig)),
+    (.Some(ours), .Some(theirs)) => if(
+      _is_unresolved_impl(&ours),
+      match(_known_type(&theirs), .Some(hidden) => _with_hidden(written, &hidden), .None => Rc.clone(written.*)),
+      Rc.clone(written.*)
+    ),
+    _ => Rc.clone(written.*)
+  )
+);
+/// The run-time signature `sig` of the function `value` called at `node`,
+/// with what its `Impl(...)` result hides. In the function whose body is
+/// lowered (`is_own`) that is what `_0` hides. For an instance of a generic
+/// function the registered type can name what the DEFINITION's body gave
+/// (calls/function.yo registers it before it reads the instance's body), so
+/// the instance's body is asked, as the emitter asks it for the prototype.
+/// Where that body was evaluated for another module and this table has no
+/// record of it, the call's own node answers: the evaluator typed it by that
+/// body. So it does where the instance is still open, its body being the one
+/// that holds this call (a generator that calls its own function). A future
+/// keeps the type registered for it.
+_with_body_result :: (
+  fn(lx : &Lower, node : &AstExpr, value : &EvalValue, is_own : bool, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(sig))) -> (opened : TypeValue)
+)({
+  result := match(sig_result(sig), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
+  if(_hidden_type(&result).is_none() || type_implements_future(&t_slot_pointee(&result)), {
+    return(Rc.clone(sig.*));
+  });
+  if(is_own, {
+    return(_own_sig(lx, sig));
+  });
+  fid := _func_id_of(value);
+  if(open_instance_base_of(&fid).is_none(), {
+    return(Rc.clone(sig.*));
+  });
+  of_body := match(value, Rc(.FuncVal(data, _)) => match(lx.info_opt(&data.*.*.body), .Some(info) => _known_type(&info.ty()), .None => .None), _ => Option(TypeValue).None);
+  // A body that ends in `return(value)` is typed `unit` or `never`.
+  returns := match(&of_body, .Some(t) => (is_unit_type(t) || is_never_type(t)), .None => false);
+  of_node := match(lx.info_opt(node), .Some(info) => match(_hidden_type(&info.ty()), .Some(hidden) => hidden, .None => .None), .None => Option(TypeValue).None);
+  match(
+    if(of_body.is_some() && !returns, of_body, of_node),
+    .Some(hidden) => _with_hidden(sig, &hidden),
+    .None => Rc.clone(sig.*)
+  )
+});
+/// The type a value of type `ty` has once an `Impl(...)` is opened: what it
+/// hides, or `ty` itself. `.None` for an `Impl(...)` not resolved.
+_known_type :: (fn(ty : &TypeValue, ensures(known.is_some() || !is_function_type(ty))) -> (known : Option(TypeValue)))(
+  match(_hidden_type(ty), .Some(hidden) => hidden, .None => Option(TypeValue).Some(step_base(ty)))
+);
+/// The signature `declared` of the function whose body is lowered, at a call
+/// of itself: its `Impl(...)` result hides what the body's own, `_0`, does.
+_own_sig :: (fn(lx : &Lower, declared : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))(
+  match(
+    place_type(&lx.b.body, lx.result_place()),
+    .Ok(own) => match(_hidden_type(&own), .Some(.Some(hidden)) => _with_hidden(declared, &hidden), _ => Rc.clone(declared.*)),
+    .Err(_) => Rc.clone(declared.*)
+  )
+);
+/// A callee's signature at one call: `ty` over the run-time parameters
+/// alone, its slots and its result slot.
+_Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
+derive(_Sig, Clone);
+/// `declared` over its run-time parameters alone. `flags` says which of its
+/// parameters are compile-time ones: the evaluator's side table for the
+/// function that declares them (`get_func_param_comptime`). A
+/// specialization's registered type has none left and its flags are empty.
+_runtime_sig :: (fn(declared : &TypeValue, flags : &ArrayList(bool), ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))({
+  all := sig_params(declared);
+  mut(slots) := ArrayList(TypeValue).with_capacity(all.len());
+  mut(kept_labels) := ArrayList(String).new();
+  match(
+    declared,
+    Rc(.Func(foralls, _, implicits, wheres, result, m, variadic)) => {
+      (mut(i) : usize) = usize(0);
+      while(i < all.len(), i = (i + usize(1)), {
+        if((i >= flags.len()) || !flags(i), {
+          slots.push(Rc.clone(&all(i)));
+          match(m.*.*.param_labels.get(i), .Some(l) => kept_labels.push(l), .None => ());
+        });
+      });
+      if(slots.len() == all.len(), {
+        return(Rc.clone(declared));
+      });
+      mut(meta) := m.*.*.clone();
+      meta.param_labels = shared_list(kept_labels);
+      Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.new(meta), Rc.clone(variadic)))
+    },
+    _ => Rc.clone(declared)
+  )
+});
+/// The signature `declared` (a `Func` or a closure trait over run-time
+/// parameters alone) at the call `node` of the arguments `args`. Its types
+/// are the ones values are stored with (`stored_type`): a method called on
+/// an untyped table is specialized with the table's untyped type.
+_sig_at :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    declared : &TypeValue,
+    args : &ArrayList(AstExpr),
+    ensures(match(&r, .Ok(sig) => (sig.slots.len() <= args.len()), .Err(_) => true))
+  ) -> (r : Result(_Sig, Stop))
+)({
+  all := sig_params(declared);
+  if((all.len() > args.len()) || ((all.len() < args.len()) && !sig_is_variadic(declared)), {
+    return(.Err(lx.fault("call-arity", `the callee takes ${all.len().to_string()} run-time parameters and the call has ${args.len().to_string()} operands`, node)));
+  });
+  mut(slots) := ArrayList(TypeValue).with_capacity(all.len());
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    seen := try(lx.type_of(&args(i)));
+    slots.push(stored_type(&_closed_slot(&all(i), &seen), true));
+  });
+  node_ty := try(lx.type_of(node));
+  declared_result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `the callee's type is not a function type`, node))));
+  // The one spot where the type of a call that returns a future is chosen:
+  // the node's own type until the `ir-records` lane's record of an opaque
+  // result (`opaque_result_of(func_id)`) is in the tree.
+  if(type_implements_future(&declared_result), {
+    lx.note("call: a future's type is the node's, not the callee's opaque result");
+  });
+  future_open := (type_implements_future(&t_slot_pointee(&declared_result)) && _is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty));
+  open_result := cond(
+    (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
+    (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
+    // `-> T` stays a by-value slot, as the definition has it: how a `&`
+    // parameter is passed is read off the result's slot (`fn_abi_param_is_ptr`).
+    (match(&declared_result, Rc(.ValueSlot(_)) => true, _ => false) && !none_is_open(kept_some_types(&declared_result))) => t_value_slot(&node_ty),
+    true => _closed_slot(&declared_result, &node_ty)
+  );
+  result := stored_type(&open_result, true);
+  ty := match(
+    declared,
+    Rc(.Func({ meta : m, variadic_types : variadic })) => {
+      mut(meta) := m.*.*.clone();
+      meta.forall_labels = no_labels();
+      Rc.new(TypeValueNode.Func(no_types(), shared_list(slots.clone()), no_types(), no_types(), Rc.clone(result), Rc.new(meta), Rc.clone(variadic)))
+    },
+    Rc(.FnTraitT({ base_name : base, call_param_labels : labels })) => Rc.new(TypeValueNode.FnTraitT(base.clone(), Rc.clone(labels), shared_list(slots.clone()), Rc.clone(result), no_labels(), no_types())),
+    _ => return(.Err(lx.fault("call-sig", `the callee's type is not a function type`, node)))
+  );
+  .Ok(_Sig(ty : ty, slots : slots, result : result))
+});
+// ---------------------------------------------------------------------------
+// Operands
+// ---------------------------------------------------------------------------
+/// The two-phase borrows made for one call: the label its `call` statement
+/// will bind and the `ref` statements that name it.
+_Lends :: struct(activation : Option(Label), refs : ArrayList(StmtId), result_keeps : bool);
+_no_lends :: (fn(result_keeps : bool, ensures(lends.activation.is_none() && (lends.refs.len() == usize(0)))) -> (lends : _Lends))(
+  _Lends(activation : Option(Label).None, refs : ArrayList(StmtId).new(), result_keeps : result_keeps)
+);
+/// A reference lent to a call of the signature `sig` may outlive the call: the
+/// result is one or holds one, or an argument lends `&mut` a value that does.
+_keeps_a_reference :: (fn(sig : &_Sig, ensures(keeps || !t_slot_is_borrow(&step_base(&sig.result)))) -> (keeps : bool))({
+  result := step_base(&sig.result);
+  if(t_slot_is_borrow(&result) || type_carries_origin(&result), {
+    return(true);
+  });
+  for(&sig.slots, slot => {
+    base := step_base(slot);
+    if(t_slot_is_mut_ref(&base) && type_carries_origin(&t_slot_pointee(&base)), {
+      return(true);
+    });
+  });
+  false
+});
+/// `node` is written `x.f` and names a field that may be a bit-field.
+_names_a_bit_field :: (fn(lx : &Lower, node : &AstExpr, ensures(!names || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))) -> (names : bool))({
+  if(!ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
+    return(false);
+  });
+  object := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => Rc.clone(&args(usize(0))), Rc(.Atom(..)) => return(false));
+  match(
+    (lx.info_opt(&object), lx.info_opt(node)),
+    (.Some(of), .Some(field)) => {
+      ty := step_base(&of.ty());
+      may_be_a_bit_field(&if(t_slot_is_borrow(&ty), t_slot_pointee(&ty), ty), &step_base(&field.ty()))
+    },
+    _ => false
+  )
+});
+/// The place `place`, of type `ty`, is such a field.
+_is_a_bit_field :: (fn(lx : &Lower, place : PlaceId, ty : &TypeValue, requires(usize(place) < lx.b.body.places.len()), ensures(!is_one || (lx.b.body.places(usize(place)).step_count > u32(0)))) -> (is_one : bool))({
+  row := lx.b.body.places(usize(place));
+  if(row.step_count == u32(0), {
+    return(false);
+  });
+  last := ((row.first_step + row.step_count) - u32(1));
+  if(!match(lx.b.body.steps(usize(last)), .Field(_) => true, _ => false), {
+    return(false);
+  });
+  (mut(owner) : TypeValue) = Rc.clone(lx.b.body.locals.index(usize(row.local)).ty);
+  for(row.first_step .. last, s => {
+    owner = match(step_type(&lx.b.body, &owner, lx.b.body.steps(usize(s))), .Ok(next) => next, .Err(_) => return(false));
+  });
+  may_be_a_bit_field(&step_base(&owner), &step_base(ty))
+});
+/// The place a `&` of `place` is taken of. A name that a header declares may
+/// stand for a macro that is a value, which has no address in C (`M_PI`): what
+/// is lent is a copy. A program can write no `&` of such a name itself. An
+/// integer of a header's struct may be a bit-field: a copy is lent too, but
+/// not where the call's result may keep the reference.
+_addressed :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    ty : &TypeValue,
+    node : &AstExpr,
+    result_keeps : bool,
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
+    ensures(usize(at) < lx.b.body.places.len())
+  ) -> (at : PlaceId)
+)({
+  row := lx.b.body.places(usize(place));
+  of_header := ((row.step_count == u32(0)) && match(c_object_of(&lx.b.body, row.local), .Some(.CHeader(..)) => true, _ => false));
+  if(!of_header && (result_keeps || !_is_a_bit_field(lx, place, ty)), {
+    return(place);
+  });
+  copy := lx.temp(ty, &ast_expr_token(node));
+  at := lx.b.place_of(copy);
+  _s := lx.assign(at, Rvalue.Use(operand : Operand.Copy(place : place)), lx.node_prov(node));
+  at
+});
+/// Lend `place` for the operand at `node`: `t = ref(mode, place)`, two-phase
+/// when the mode is `&mut`. The operand is `t`.
+_lend :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    is_mut : bool,
+    node : &AstExpr,
+    lends : &mut _Lends,
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  ty := match(place_type(&lx.b.body, place), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the lent place does not fit the type it is applied to`, node))));
+  lent := if(is_mut, place, _addressed(lx, place, &ty, node, lends.result_keeps));
+  t := lx.temp(&t_reference(&ty, is_mut), &ast_expr_token(node));
+  at := lx.b.place_of(t);
+  p := lx.node_prov(node);
+  if(!is_mut, {
+    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : lent, activation : .None), p);
+    return(.Ok(Operand.Copy(place : at)));
+  });
+  label := match(
+    &lends.activation,
+    .Some(l) => l.*,
+    .None => lx.b.new_label()
+  );
+  lends.activation = Option(Label).Some(label);
+  s := lx.assign(at, Rvalue.Ref(is_mut : true, place : place, activation : .Some(label)), p);
+  if(s != NO_STMT, {
+    lends.refs.push(s);
+  });
+  .Ok(Operand.Move(place : at))
+});
+/// Whether the evaluator recorded that `arg`, a name, is where its variable
+/// is moved.
+_consumed_here :: (fn(lx : &Lower, arg : &AstExpr, ensures(!here || ast_expr_is_atom(arg))) -> (here : bool))(
+  cond(
+    !ast_expr_is_atom(arg) => false,
+    true => match(
+      lx.info_opt(arg),
+      .Some(info) => match(
+        info.source_variable(),
+        .Some(v) => match(
+          v.*.consumed_at_token(),
+          .Some(at) => {
+            own := ast_expr_token(arg);
+            (at.*.row == own.*.row) && (at.*.column == own.*.column) && (at.*.module_path.* == own.*.module_path.*)
+          },
+          .None => false
+        ),
+        .None => false
+      ),
+      .None => false
+    )
+  )
+);
+/// The operand of `args(i)` at a slot `&P` or `&mut P`.
+_lower_ref_arg :: (
+  fn(
+    lx : &mut Lower,
+    args : &ArrayList(AstExpr),
+    i : usize,
+    slot : &TypeValue,
+    lends : &mut _Lends,
+    requires((lx.scopes.len() > usize(0)) && (i < args.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  arg := Rc.clone(&args(i));
+  info := try(lx.info(&arg));
+  arg_ty := step_base(&run_time_type(&info));
+  pointee := t_slot_pointee(slot);
+  is_mut := t_slot_is_mut_ref(slot);
+  if(!is_mut, {
+    match(try(static_lend(lx, &arg, &pointee)), .Some(object) => return(.Ok(object)), .None => ());
+  });
+  // The argument is a reference already, unless the slot lends a reference.
+  if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {
+    if(!is_mut, {
+      inner := match(&arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
+      written := ast_expr_is_fn_call_of(&arg, BF_ADDRESS_OF, Option(usize).Some(usize(1)));
+      match(
+        inner,
+        .Some(field) => if(written && !lends.result_keeps && _names_a_bit_field(lx, &field), {
+          place := try(lower_place(lx, &field));
+          return(_lend(lx, place, false, &arg, lends));
+        }),
+        .None => ()
+      );
+      return(lower_operand_before(lx, &arg, args, i + usize(1)));
+    });
+    // `&mut p` written: the borrow is the operand's, two-phase.
+    if(ast_expr_is_fn_call_of(&arg, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
+      operand := match(&arg, Rc(.FnCall(_, _, Rc(inner), _, _)) => Rc.clone(&inner(usize(0))), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, &arg))));
+      place := try(lower_place(lx, &operand));
+      return(_lend(lx, place, true, &arg, lends));
+    });
+    place := try(lower_place(lx, &arg));
+    pl := lx.b.body.places(usize(place));
+    is_temp := ((pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp));
+    if(is_temp || _consumed_here(lx, &arg), {
+      return(.Ok(Operand.Move(place : place)));
+    });
+    referent := lx.b.project(place, Step.DerefRef(is_mut : true));
+    return(_lend(lx, referent, true, &arg, lends));
+  });
+  // `"text"` at a `&str` slot is the reference itself. A string read out of a
+  // constant (`PAIR.0`) is typed as the `str` it refers to.
+  is_text := (is_comptime_string_type(&arg_ty) || (is_unsized_str_type(&arg_ty) && match(info.value(), .Some(v) => is_str_lit(&v), .None => false)));
+  if(is_text && !is_mut && !t_slot_is_borrow(&pointee), {
+    return(_text_at(lx, &arg, slot));
+  });
+  // Any other untyped constant is one of the slot's type, in a temporary.
+  if(is_text || is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
+    number := if(is_text, try(_text_at(lx, &arg, &pointee)), try(_untyped_at(lx, &arg, &pointee)));
+    t := lx.temp(&pointee, &ast_expr_token(&arg));
+    at := lx.b.place_of(t);
+    p := lx.node_prov(&arg);
+    _s := lx.assign(at, Rvalue.Use(operand : number), p);
+    return(_lend(lx, at, is_mut, &arg, lends));
+  });
+  // A branch or a block typed as an unsized place (`if(b, "+", "")` at a
+  // `&str` slot is a `str`): no temporary holds one, so what the arms leave
+  // is the reference itself, which is handed over.
+  branches := (ast_expr_is_fn_call_of(&arg, BK_COND, .None) || ast_expr_is_fn_call_of(&arg, BK_MATCH, .None) || ast_expr_is_fn_call_of(&arg, BK_IF, .None) || ast_expr_is_fn_call_of(&arg, BK_BEGIN, .None));
+  if(branches && !type_is_sized(&arg_ty), {
+    t := lx.temp(slot, &ast_expr_token(&arg));
+    at := lx.b.place_of(t);
+    try(lower_into(lx, at, &arg));
+    return(.Ok(cond(!lx.reachable => lx.unit_const(&arg), is_mut => Operand.Move(place : at), true => Operand.Copy(place : at))));
+  });
+  place := try(lower_place(lx, &arg));
+  _lend(lx, place, is_mut, &arg, lends)
+});
+/// The compile-time string `node` at a slot of the reference type `ty`: the
+/// object a literal's text is (`lower_value` names it), and otherwise a
+/// constant of that type.
+_text_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
+  operand := try(lower_value(lx, node));
+  match(
+    operand,
+    .Const(id) => {
+      lx.b.body.consts(usize(id)).ty = Rc.clone(ty.*);
+    },
+    _ => ()
+  );
+  .Ok(operand)
+});
+/// The compile-time number `node` as a constant of type `ty`.
+_untyped_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Operand, Stop))({
+  info := try(lx.info(node));
+  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped constant has no known value`, node))));
+  .Ok(Operand.Const(id : lx.b.add_const(ast_expr_id(node), ty, text)))
+});
+/// The operands of the arguments `args`, in order, each as its slot takes
+/// it. An argument past the slots is one of a C variadic: it is read.
+_lower_args :: (
+  fn(
+    lx : &mut Lower,
+    args : &ArrayList(AstExpr),
+    slots : &ArrayList(TypeValue),
+    lends : &mut _Lends,
+    requires((lx.scopes.len() > usize(0)) && (slots.len() <= args.len())),
+    ensures(match(&r, .Ok(operands) => (operands.len() == args.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(Operand), Stop))
+)({
+  mut(operands) := ArrayList(Operand).with_capacity(args.len());
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(i >= slots.len(), {
+      operand := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
+      operands.push(operand);
+      continue;
+    });
+    slot := step_base(&slots(i));
+    arg_ty := try(lx.type_of(&args(i)));
+    operand := cond(
+      t_slot_is_borrow(&slot) => try(_lower_ref_arg(lx, args, i, &slot, lends)),
+      (is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty)) => try(_untyped_at(lx, &args(i), &slot)),
+      true => {
+        // A future's value at a slot that holds a cell is started here.
+        value := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
+        cond(
+          lx.reachable => try(lx.start_future(value, &arg_ty, &slot, &args(i))),
+          true => value
+        )
+      }
+    );
+    operands.push(operand);
+  });
+  .Ok(operands)
+});
+// ---------------------------------------------------------------------------
+// The call statement
+// ---------------------------------------------------------------------------
+/// The operands of a call did not come back: no `call` will activate the
+/// borrows made for it, so each is an ordinary one.
+_drop_activations :: (fn(lx : &mut Lower, lends : &_Lends, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < lends.refs.len(), i = (i + usize(1)), {
+    s := usize(lends.refs(i));
+    plain := match(
+      &lx.b.body.stmts(s),
+      .Assign(dest, rv) => match(rv, .Ref(is_mut, place, _) => Option(Stmt).Some(Stmt.Assign(dest : dest.*, rv : Rvalue.Ref(is_mut : is_mut.*, place : place.*, activation : .None))), _ => Option(Stmt).None),
+      _ => Option(Stmt).None
+    );
+    match(
+      plain,
+      .Some(stmt) => {
+        lx.b.body.stmts(s) = stmt;
+      },
+      .None => ()
+    );
+  });
+});
+/// Emit the call of `callee` with `operands` for `node` and give its result
+/// as `want` asks. `result` is the callee's result slot.
+_emit_call :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    callee : Callee,
+    operands : &ArrayList(Operand),
+    result : &TypeValue,
+    lends : &_Lends,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  if(!lx.reachable, {
+    _drop_activations(lx, lends);
+    return(.Ok(Lowered.Never));
+  });
+  rv := Rvalue.Call(callee : callee, args : lx.b.operand_list(operands));
+  match(
+    lends.activation,
+    .Some(label) => {
+      lx.b.bind(label);
+    },
+    .None => ()
+  );
+  node_ty := try(lx.type_of(node));
+  slot := step_base(result);
+  p := lx.node_prov(node);
+  if(is_never_type(&slot) || is_never_type(&node_ty), {
+    _s := lx.eval(rv, p.clone());
+    _d := lx.diverge(p);
+    return(.Ok(Lowered.Never));
+  });
+  // The step from the result to the place the node is typed as, if any.
+  through := match(
+    &slot,
+    Rc(.Reference(pointee, is_mut, _)) => cond(
+      (!t_slot_is_borrow(&step_base(&node_ty)) || _same_type(&node_ty, pointee)) => Option(Step).Some(Step.DerefRef(is_mut : is_mut.*)),
+      true => Option(Step).None
+    ),
+    Rc(.Pointer(pointee)) => cond(
+      _same_type(&node_ty, pointee) => Option(Step).Some(Step.DerefRaw),
+      true => Option(Step).None
+    ),
+    _ => Option(Step).None
+  );
+  match(
+    through,
+    // The node of a function's call of itself is typed by the `Impl(...)`
+    // its body had not resolved yet: a temporary has the callee's result.
+    .None => match(
+      want,
+      .Into(_) => lx.deliver_rvalue(node, rv, want),
+      _ => cond(
+        (_is_unresolved_impl(&node_ty) && _is_resolved_impl(result)) => {
+          t := lx._temp_of(node, &t_slot_pointee(result));
+          at := lx.b.place_of(t);
+          _s := lx.assign(at, rv, p);
+          .Ok(Lowered.At(place : at))
+        },
+        true => lx.deliver_rvalue(node, rv, want)
+      )
+    ),
+    .Some(step) => {
+      // The reference itself is wanted: no temporary between.
+      into := match(want, .Into(dest) => Option(PlaceId).Some(dest), _ => Option(PlaceId).None);
+      match(
+        into,
+        .Some(dest) => if(t_slot_is_borrow(&slot) && lx.wants_reference(node, dest), {
+          _d := lx.assign(dest, rv, p);
+          return(.Ok(Lowered.Done));
+        }),
+        .None => ()
+      );
+      t := lx.temp(&slot, &ast_expr_token(node));
+      at := lx.b.place_of(t);
+      _s := lx.assign(at, rv, p);
+      .Ok(Lowered.At(place : lx.b.project(at, step)))
+    }
+  )
+});
+/// What the evaluator scheduled right after the call `node`: the release of
+/// an `FnOnce` callee whose captures the call took (decision 37). The other
+/// drops a call's node carries belong to the block or the region it shares
+/// the node with, which places them.
+_release_callee :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  drops := match(lx.info_opt(node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => return(.Ok(()))), .None => return(.Ok(())));
+  (mut(i) : usize) = usize(0);
+  while(i < drops.len(), i = (i + usize(1)), {
+    release := Rc.clone(&drops(i));
+    if(is_fnonce_post_call_release(ast_expr_id(&release)), {
+      match(
+        &release,
+        // `__yo_drop(f)`, or `f._free_consumed()` for a `Box(Dyn(FnOnce(…)))`.
+        Rc(.FnCall(_, func, _, _, _)) => if(ast_expr_is_atom(func), {
+          _placed := try(place_drop(lx, &release, DropWhy.Consume, Reason.DropStmt, node));
+        }, {
+          try(lower_effect(lx, &release));
+        }),
+        Rc(.Atom(..)) => return(.Err(lx.fault("drop-target", `the release of a called closure is not a call`, node)))
+      );
+    });
+  });
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// A function of the program
+// ---------------------------------------------------------------------------
+/// The value the innermost capture of `value` named `name` holds: a
+/// specialization captures what its binders are bound to.
+_captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || is_func_val(value))) -> (found : Option(EvalValue)))(
+  match(
+    value,
+    Rc(.FuncVal(data, caps)) => fv_last_capture_named(data.as_ref(), caps, name),
+    _ => .None
+  )
+);
+/// The value `name` has where `node` stands: what binds a binder of the
+/// body's own function, for `recur`.
+_in_scope :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(found.is_none() || (name.len() > usize(0)))) -> (found : Option(EvalValue)))(
+  match(
+    lx.info_opt(node),
+    .Some(info) => match(scope_variables(ast_expr_id(node), &info.env(), name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None),
+    .None => .None
+  )
+);
+/// The type variables the slots of the function type `sig` name. Two walks
+/// find them: `get_all_some_types` reads the fields of a struct and not its
+/// type arguments, `open_variables` the arguments and not the fields, and
+/// `MemoryPool(T)` has no field of type `T`.
+_variables_of :: (fn(sig : &TypeValue, ensures(vars.is_empty() || is_function_type(sig))) -> (vars : ArrayList(TypeValue)))({
+  if(!is_function_type(sig), {
+    return(ArrayList(TypeValue).new());
+  });
+  mut(vars) := kept_some_types(sig);
+  mut(slots) := sig_params(sig);
+  slots.push(fn_result_slot(sig));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    // A type `relate` cannot read has no more variables here; its own pass
+    // says so.
+    match(
+      open_variables(&slots(s)),
+      .Ok(open) => {
+        (mut(v) : usize) = usize(0);
+        while(v < open.len(), v = (v + usize(1)), {
+          vars.push(Rc.clone(&open(v)));
+        });
+      },
+      .Err(_) => ()
+    );
+  });
+  vars
+});
+/// Whether a slot of the function type `sig` spells the type variable `name`,
+/// a struct or an enum being read through its type arguments.
+_is_spelled :: (fn(sig : &TypeValue, name : &String, ensures(!spelled || is_function_type(sig))) -> (spelled : bool))({
+  if(!is_function_type(sig), {
+    return(false);
+  });
+  mut(slots) := sig_params(sig);
+  slots.push(fn_result_slot(sig));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    open := match(open_variables(&slots(s)), .Ok(vs) => vs, .Err(_) => return(true));
+    (mut(v) : usize) = usize(0);
+    while(v < open.len(), v = (v + usize(1)), {
+      if(match(&open(v), Rc(.SomeT({ name : n })) => (n.* == name.*), _ => false), {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// The binders of a definition that `def_sig` names, in the order of
+/// `FnRef.type_args`: the ones of the impl it is in, which are type
+/// variables of the signature and no `forall` label of it, then its own.
+_binders_of :: (fn(def_sig : &TypeValue, ensures((names.len() == usize(0)) || is_function_type(def_sig))) -> (names : ArrayList(String)))({
+  mut(names) := ArrayList(String).new();
+  own := match(def_sig, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(names));
+  somes := _variables_of(def_sig);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    match(
+      &somes(i),
+      // `Impl(…)` is an argument's own type, bound by no name.
+      Rc(.SomeT({ name : name })) => if((name.* != "Impl") && !none_is_open(kept_some_types(&somes(i))) && !_has_label(&own, name) && !names.contains(name), {
+        names.push(name.clone());
+      }),
+      _ => ()
+    );
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < own.len(), k = (k + usize(1)), {
+    match(own.get(k), .Some(name) => names.push(name), .None => ());
+  });
+  names
+});
+_has_label :: (fn(labels : &SharedList(String), name : &String, ensures(!has || (labels.len() > usize(0)))) -> (has : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(labels.get(i), .Some(l) => (l == name.*), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// The type variable `name` of `sig`, if it has one.
+_open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || is_function_type(sig))) -> (ty : Option(TypeValue)))({
+  somes := _variables_of(sig);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    if(match(&somes(i), Rc(.SomeT({ name : n })) => (n.* == name.*), _ => false), {
+      return(.Some(Rc.clone(&somes(i))));
+    });
+  });
+  .None
+});
+/// The type the call `node` gives the compile-time parameter `label`, the
+/// parameter `at` of its callee: the argument written for it, or the default
+/// that the call was evaluated with (`(comptime(T) : Type) ?= Self`).
+_written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, ensures(ty.is_none() || ast_expr_is_fn_call(node))) -> (ty : Option(TypeValue)))({
+  // `S.f` named and not called writes no argument.
+  if(ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
+    return(.None);
+  });
+  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.None));
+  // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does, and
+  // `json.decode(T, s)` has none: `json` is a module. Nor has a field that
+  // holds a function.
+  has_receiver := match(
+    _member_of(&callee),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => (!_has_field(&step_base(&t_slot_pointee(&step_base(&info.ty()))), &member.label) && match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true)), .None => true),
+    .None => false
+  );
+  (mut(found) : Option(AstExpr)) = Option(AstExpr).None;
+  (mut(i) : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    match(
+      &written(i),
+      Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&written(i), BK_COLON, Option(usize).Some(usize(2))) && ast_expr_is_atom(&pair(usize(0))) && (ast_expr_token(&pair(usize(0))).*.value.* == label.*), {
+        found = Option(AstExpr).Some(Rc.clone(&pair(usize(1))));
+      }),
+      Rc(.Atom(..)) => ()
+    );
+  });
+  skipped := if(has_receiver, usize(1), usize(0));
+  arg := match(found, .Some(a) => a, .None => if((at >= skipped) && ((at - skipped) < written.len()), Rc.clone(&written(at - skipped)), match(call_default_arg(ast_expr_id(node), at), .Some(a) => a, .None => return(.None))));
+  match(
+    lx.info_opt(&arg),
+    .Some(info) => match(info.value(), .Some(v) => match(&v, Rc(.TypeVal(t)) => .Some(Rc.clone(t)), _ => .None), .None => .None),
+    .None => .None
+  )
+});
+/// Whether `name` is a compile-time parameter of a function whose parameters
+/// are named `labels` and flagged `flags`.
+_is_comptime_label :: (fn(labels : &SharedList(String), flags : &ArrayList(bool), name : &String, ensures(!found || (flags.len() > usize(0)))) -> (found : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < flags.len(), i = (i + usize(1)), {
+    if(flags(i) && match(labels.get(i), .Some(l) => (l == name.*), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// Whether `name` is an associated type of a trait that bounds a type
+/// variable of `sig`, and no binder of its own.
+_is_associated :: (fn(sig : &TypeValue, name : &String, ensures(!found || is_function_type(sig))) -> (found : bool))({
+  somes := _variables_of(sig);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    bounds := match(&somes(i), Rc(.SomeT({ bounds : b })) => b.required(), _ => ArrayList(TypeValue).new());
+    (mut(k) : usize) = usize(0);
+    while(k < bounds.len(), k = (k + usize(1)), {
+      labels := match(&bounds(k), Rc(.TraitT({ body : body })) => body.field_labels(), _ => ArrayList(String).new());
+      if(labels.contains(name), {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// Enter the origin parameters of the impl the callee is in
+/// (`impl(generic(p : Origin), S(p), …)`), which `declared` spells and is no
+/// binder of: the callee's body sees each as a compile-time binding of origin
+/// kind. A name with no such binding gets no entry, and a pass that needs it
+/// says so.
+_push_impl_origins :: (
+  fn(
+    lx : &Lower,
+    node : &AstExpr,
+    callee : &Option(EvalValue),
+    declared : &TypeValue,
+    labels : &SharedList(String),
+    entries : &mut ArrayList(TypeArg),
+    ensures(entries.len() >= old(entries.len()))
+  ) -> unit
+)({
+  own := match(declared, Rc(.Func({ meta : m })) => match(&m.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
+  params := fn_param_slots(declared);
+  mut(slots) := params.*.items.clone();
+  slots.push(fn_result_slot(declared));
+  mut(asked) := ArrayList(String).new();
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    names := spelled_origin_names(&slots(s));
+    (mut(n) : usize) = usize(0);
+    while(n < names.len(), n = (n + usize(1)), {
+      name := names(n).clone();
+      if(!asked.contains(&name) && !_has_label(&own, &name) && !_has_label(labels, &name), {
+        bound := match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name));
+        match(
+          &bound,
+          .Some(Rc(.TypeVal(origin))) => if(match(origin, Rc(.OriginSet(..)) => true, _ => false), {
+            entries.push(TypeArg(name : name.clone(), ty : Rc.clone(origin)));
+          }),
+          _ => ()
+        );
+        asked.push(name);
+      });
+    });
+  });
+});
+/// What the definition's binders are bound to at the call `node`: an entry
+/// for each binder of a type (`_binders_of`) and for each compile-time type
+/// parameter (`declared` with `flags`). `callee` is the function called,
+/// `.None` for the body's own (`recur`) or one nothing resolved. A binder of
+/// a value (`generic(N : usize)`) has no type and no entry.
+///
+/// The result of a function that names a compile-time parameter (`-> Box(N)`) is a
+/// variable of its own in the definition's type, which was made before `N` had a
+/// value. No call binds it: its type is the one that `seen`, the call's signature,
+/// has there.
+///
+/// A binder with no binding is a fault. It is left as the type variable it
+/// is, which leaves the body open, only where `resolved` is false: the
+/// callee was not specialized, as in the trial of a generic body.
+_type_args_of :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    callee : &Option(EvalValue),
+    at_call : &Option(_Sig),
+    seen : &Option(TypeValue),
+    declared : &TypeValue,
+    flags : &ArrayList(bool),
+    resolved : bool,
+    ensures(match(&r, .Ok(_) => true, .Err(stop) => match(stop, .Fault(..) => true, .Unlowered(_) => false)))
+  ) -> (r : Result(ArrayList(TypeArg), Stop))
+)({
+  mut(entries) := ArrayList(TypeArg).new();
+  labels := match(declared, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  // The impl's own binders come first.
+  _push_impl_origins(lx, node, callee, declared, &labels, &mut entries);
+  binders := _binders_of(declared);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    // A compile-time parameter is entered below.
+    if(_is_comptime_label(&labels, flags, &name), {
+      continue;
+    });
+    read := match(at_call, .Some(sig) => _read_at(declared, sig, &name), .None => Option(TypeValue).None);
+    is_read := read.is_some();
+    bound := cond(
+      is_read => read.map(t => Rc.new(EvalValueNode.TypeVal(t))),
+      true => match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name))
+    );
+    // An associated type (`Output` of `_Self.Output`) that nothing binds is
+    // no binder: it follows from what its variable is bound to.
+    if(bound.is_none() && _is_associated(declared, &name), {
+      continue;
+    });
+    // A value (`N : usize`) is no type and holds no origin. It is `unit` in the
+    // type arguments an instance records (`_instance_type_args`), so it is here.
+    is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
+    if(is_value, {
+      entries.push(TypeArg(name : name, ty : t_unit()));
+    }, {
+      known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(if(resolved && !is_read, _as_the_instance_has(declared, callee, &name, t), Rc.clone(t))), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      open := cond(
+        known.is_some() => Option(TypeValue).None,
+        // The default of a trait's member, in an impl generic over an origin
+        // alone, captures no `Self`: the instance's own type says it.
+        resolved => _read_off_instance(declared, callee, &name),
+        true => _open_type(declared, &name)
+      );
+      // The member of an impl over `T` that is an extern with a `T` of its own
+      // (`JoinHandle(T).await`) has the impl's `T` in its type already: no
+      // type of the signature names the binder, and it is entered as `unit`,
+      // as a binder of a value is.
+      if(known.is_none() && open.is_none() && !resolved && callee.is_none(), {
+        entries.push(TypeArg(name : name, ty : t_unit()));
+        continue;
+      });
+      ty := match(
+        known,
+        .Some(t) => t,
+        .None => match(open, .Some(t) => t, .None => match(_seen_at(declared, flags, seen, &name), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))))
+      );
+      entries.push(TypeArg(name : name, ty : stored_type(&ty, true)));
+    });
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < flags.len(), k = (k + usize(1)), {
+    is_type_param := (flags(k) && match(fn_param_slots(declared).get(k), .Some(slot) => is_type_hierarchy_type(&t_slot_pointee(&slot)), .None => false));
+    if(is_type_param, {
+      label := match(labels.get(k), .Some(l) => l, .None => return(.Err(lx.fault("type-argument", `a compile-time parameter of \`${_callee_name(node)}\` has no name`, node))));
+      // One with no argument has its default, which the instance captures.
+      given := match(callee, .Some(value) => match(_captured(value, &label), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => match(given, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node)))));
+      entries.push(TypeArg(name : label, ty : stored_type(&ty, true)));
+    });
+  });
+  .Ok(entries)
+});
+/// `bound`, what the callee's captures bind `name` to, with `static` where the
+/// instance's own type has it. An impl's method is found by types compared
+/// without their origins, so the binding it captured may be another receiver's
+/// (`V(static)` for `V(n)`); the instance is one per `static`
+/// (`_static_instance_key`, `calls/helper.yo`).
+_as_the_instance_has :: (fn(declared : &TypeValue, callee : &Option(EvalValue), name : &String, bound : &TypeValue, ensures(is_function_type(declared) || Rc.ptr_eq(&ty, bound))) -> (ty : TypeValue))({
+  if(static_origin_marks_text(bound).is_empty(), {
+    return(Rc.clone(bound));
+  });
+  match(
+    _read_off_instance(declared, callee, name),
+    .Some(own) => if(static_origin_marks_differ(&own, bound), own, Rc.clone(bound)),
+    .None => Rc.clone(bound)
+  )
+});
+/// The type the variable `name` of the definition's type `declared` has in the
+/// instance `callee`, read off the instance's own type.
+_read_off_instance :: (fn(declared : &TypeValue, callee : &Option(EvalValue), name : &String, ensures(read.is_none() || callee.is_some())) -> (read : Option(TypeValue)))({
+  own := match(callee, .Some(value) => get_func_type(&_func_id_of(value)), .None => return(.None));
+  if(!is_function_type(&own), {
+    return(.None);
+  });
+  _read_at(declared, &_Sig(ty : Rc.clone(&own), slots : sig_params(&own), result : fn_result_slot(&own)), name)
+});
+/// The id of the function `value`, empty for any other value.
+_func_id_of :: (fn(value : &EvalValue, ensures(id.is_empty() || is_func_val(value))) -> (id : FuncId))(
+  match(value, Rc(.FuncVal(data, _)) => data.*.*.func_id.clone(), _ => FuncId.empty())
+);
+/// The name the dump prints for the callee of `node`: a member's label, or
+/// the head.
+_callee_name :: (fn(node : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(..)) => return(head_of(node)));
+  match(_member_of(&callee), .Some(member) => member.label.clone(), .None => head_of(node))
+});
+/// The name of the method an index `xs(i)` calls, which no node spells: the
+/// one that takes its receiver `&mut` is `index_mut`.
+_index_name :: (fn(method : &EvalValue, ensures(name.len() > usize(0))) -> (name : String))(
+  match(
+    fn_param_slots(&get_func_type(&_func_id_of(method))).get(usize(0)),
+    .Some(self_slot) => if(t_slot_is_mut_ref(&self_slot), String.from("index_mut"), String.from("index")),
+    .None => String.from("index")
+  )
+);
+/// A callee `recv.label`.
+_Member :: struct(recv : AstExpr, label : String);
+_member_of :: (fn(callee : &AstExpr, ensures(member.is_none() || !ast_expr_is_atom(callee))) -> (member : Option(_Member)))(
+  match(
+    callee,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
+      (ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) && ast_expr_is_atom(&parts(usize(1)))) => Option(_Member).Some(
+        _Member(recv : ast_rewritten_node(&parts(usize(0))), label : ast_expr_token(&parts(usize(1))).*.value.*.clone())
+      ),
+      true => Option(_Member).None
+    ),
+    Rc(.Atom(..)) => Option(_Member).None
+  )
+);
+/// The type a member is taken of, as written: `T` in `(T <: Trait).member`,
+/// and otherwise `recv` itself.
+_of_witness :: (fn(recv : &AstExpr, ensures(!ast_expr_is_atom(recv) || ast_expr_is_atom(&written))) -> (written : AstExpr))(
+  match(
+    recv,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(recv, BK_IMPLEMENTS, Option(usize).Some(usize(2))) => Rc.clone(&args(usize(0))),
+      true => Rc.clone(recv)
+    ),
+    Rc(.Atom(..)) => Rc.clone(recv)
+  )
+);
+/// `e` without its `unsafe(…)`.
+_without_unsafe :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is_atom(&inner))) -> (inner : AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => Rc.clone(&args(usize(0))),
+      true => Rc.clone(e)
+    ),
+    Rc(.Atom(..)) => Rc.clone(e)
+  )
+);
+/// The builtin's call in the body of `value` when `value` only wraps one
+/// (the module's head, point 3): the same test as codegen's
+/// `is_function_value_with_only_builtin_yo_inline_function_call`.
+_alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(value))) -> (alias : Option(AstExpr)))({
+  data := match(value, Rc(.FuncVal(d, _)) => Rc.clone(d), _ => return(.None));
+  outer := _without_unsafe(&data.*.body);
+  call := match(
+    &outer,
+    Rc(.FnCall(_, _, Rc(body_args), _, _)) => cond(
+      ast_expr_is_fn_call_of(&outer, BK_BEGIN, Option(usize).Some(usize(1))) => _without_unsafe(&body_args(usize(0))),
+      true => Rc.clone(outer)
+    ),
+    Rc(.Atom(..)) => return(.None)
+  );
+  (head, args) := match(
+    &call,
+    Rc(.FnCall(_, func, Rc(call_args), _, _)) => match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.*.clone(), call_args.clone()), Rc(.FnCall(..)) => return(.None)),
+    Rc(.Atom(..)) => return(.None)
+  );
+  // A cast needs its two types, which only the body's own node has.
+  if((head == BF_YO_AS) || !is_builtin_yo_inline_function(&head), {
+    return(.None);
+  });
+  (mut(next) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    plain := _without_unsafe(&args(i));
+    name := match(
+      &plain,
+      Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(),
+      Rc(.FnCall(_, _, Rc(addressed), _, _)) => cond(
+        (ast_expr_is_address_of_call(&plain, .None) && (addressed.len() == usize(1))) => match(&ast_rewritten_node(&addressed(usize(0))), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => return(.None)),
+        true => return(.None)
+      )
+    );
+    (mut(is_param) : bool) = false;
+    (mut(k) : usize) = usize(0);
+    while(k < data.*.params.len(), k = (k + usize(1)), {
+      is_param = (is_param || (data.*.params(k) == name));
+    });
+    // A name that is no parameter is a type argument.
+    if(is_param, {
+      if((next >= data.*.params.len()) || (data.*.params(next) != name), {
+        return(.None);
+      });
+      next = (next + usize(1));
+    });
+  });
+  cond((next == data.*.params.len()) => .Some(call), true => .None)
+});
+/// The builtin that the prefix operator `op` runs on an operand of type
+/// `operand`: the operand's own method under the name the prelude's wrapper
+/// calls (`self.(!)()`, `self.(~)()`, `self.neg()`), when it only wraps that
+/// builtin. Codegen's test is the same (`_operand_type_runs_builtin`). A user
+/// type's method is no such wrapper, and a primitive type has one of each (a
+/// second impl is E0612).
+_prefix_builtin :: (fn(op : &String, operand : &TypeValue, ensures(match(&builtin, .Some(h) => is_builtin_yo_inline_function(h), .None => true))) -> (builtin : Option(String)))({
+  (member, head) := cond(
+    (op.* == "!") => (op.clone(), String.from(BF_YO_OP_NOT)),
+    (op.* == "~") => (op.clone(), String.from(BF_YO_OP_BIT_COMPLEMENT)),
+    (op.* == "-") => (String.from("neg"), String.from(BF_YO_OP_NEG)),
+    true => return(.None)
+  );
+  entries := get_type_trait_methods_by_name(&type_id_or_empty(operand), &member);
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    match(
+      entries(i).value.as_ref(),
+      .Some(method) => match(_alias_of(method), .Some(call) => if(head_of(&call) == head, return(.Some(head))), .None => ()),
+      .None => ()
+    );
+  });
+  .None
+});
+/// The call `node` of a function that only wraps the builtin `head`, whose
+/// `head_args` arguments its body writes: the operands as the wrapper takes
+/// them, then what `builtins` makes of them (`apply_builtin`). `slots` are
+/// the wrapper's.
+///
+/// An operator reads its operands, so where its parameter is a `&T` over a
+/// `Copy` type the argument's value is handed over and nothing is lent.
+/// `SizeOfVal` and `AlignOfVal` measure what a reference refers to and take
+/// the reference.
+_lower_alias :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    head : &String,
+    head_args : usize,
+    slots : &ArrayList(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires((lx.scopes.len() > usize(0)) && (slots.len() <= args.len())),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  kind := match(yir_kind_of_head(head, head_args, false), .Ok(k) => k, .Err(_) => return(.Err(lx.unlowered(node))));
+  is_operator := match(kind, .Prim(op, _) => ((op != PrimOp.SizeOfVal) && (op != PrimOp.AlignOfVal)), _ => false);
+  mut(taken) := ArrayList(TypeValue).with_capacity(slots.len());
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    slot := step_base(&slots(i));
+    pointee := t_slot_pointee(&slot);
+    arg_ty := try(lx.type_of(&args(i)));
+    by_value := (is_operator && t_slot_is_borrow(&slot) && !t_slot_is_mut_ref(&slot) && !t_slot_is_borrow(&step_base(&arg_ty)) && type_is_sized(&pointee) && !type_requires_explicit_copy(&pointee));
+    taken.push(if(by_value, pointee, slot));
+  });
+  mut(lends) := _no_lends(true);
+  operands := try(_lower_args(lx, args, &taken, &mut lends));
+  // No `call` activates a borrow here: the builtin's statement uses it.
+  _drop_activations(lx, &lends);
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  apply_builtin(lx, node, kind, &operands, want)
+});
+/// `a(i)` on an array, through the `index` or `index_mut` that wraps
+/// `__yo_array_index`: the bound's check, then the element's place. Where
+/// the node is the reference and not the element, or its slot is one, the
+/// element is lent; `result` is the method's result slot.
+_lower_array_index :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    args : &ArrayList(AstExpr),
+    result : &TypeValue,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("call-arity", `an array's index takes the array and one index`, node)));
+  });
+  indexed := Rc.clone(&args(usize(0)));
+  indexed_ty := step_base(&try(lx.type_of(&indexed)));
+  (mut(base) : PlaceId) = try(lower_place(lx, &indexed));
+  if(t_slot_is_borrow(&indexed_ty), {
+    base = lx.b.project(base, Step.DerefRef(is_mut : t_slot_is_mut_ref(&indexed_ty)));
+  });
+  index := try(lower_operand_before(lx, &args(usize(1)), args, usize(2)));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  at := try(check_bounds(lx, node, base, index));
+  element := lx.b.project(base, Step.Index(at : at));
+  node_ty := step_base(&try(lx.type_of(node)));
+  slot := step_base(result);
+  slot_wants := match(want, .Into(dest) => lx.wants_reference(node, dest), _ => false);
+  is_reference := (slot_wants || (t_slot_is_borrow(&node_ty) && !_same_type(&node_ty, &t_slot_pointee(&slot))));
+  cond(
+    is_reference => lx.deliver_rvalue(node, Rvalue.Ref(is_mut : t_slot_is_mut_ref(&slot), place : element, activation : .None), want),
+    true => .Ok(Lowered.At(place : element))
+  )
+});
+/// A callee's signature as its caller may rely on it, over the run-time
+/// parameters, with the types its binders are bound to at the call.
+_Written :: struct(sig : TypeValue, type_args : ArrayList(TypeArg));
+/// The type of the member `label` of the trait `of`, as the trait writes it.
+_trait_member :: (fn(of : &TypeValue, label : &String, ensures(match(&ty, .Some(t) => is_function_type(t), .None => true))) -> (ty : Option(TypeValue)))({
+  body := match(of, Rc(.TraitT({ body : b })) => b.clone(), _ => return(.None));
+  labels := body.field_labels();
+  types := body.field_types();
+  (mut(i) : usize) = usize(0);
+  while((i < labels.len()) && (i < types.len()), i = (i + usize(1)), {
+    if((labels(i) == label.*) && is_function_type(&types(i)), {
+      ty := trait_member_type_under_bindings(of, &types(i));
+      return(if(is_function_type(&ty), Option(TypeValue).Some(ty), Option(TypeValue).None));
+    });
+  });
+  .None
+});
+/// Whether a binder of `sig`'s own (`own`) has the name of another variable of
+/// it: a trait's member may name a parameter of its own as the caller names
+/// one of its own, and a bound puts both in one signature.
+_own_binder_is_shadowed :: (fn(sig : &TypeValue, own : &SharedList(String), ensures(!clash || (own.len() > usize(0)))) -> (clash : bool))({
+  if(own.len() == usize(0), {
+    return(false);
+  });
+  vars := _variables_of(sig);
+  (mut(i) : usize) = usize(0);
+  while(i < vars.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < i, k = (k + usize(1)), {
+      clash := match(
+        &vars(i),
+        Rc(.SomeT({ id : a, name : an })) => match(&vars(k), Rc(.SomeT({ id : b, name : bn })) => ((an.* == bn.*) && (a.* != b.*) && _has_label(own, an)), _ => false),
+        _ => false
+      );
+      if(clash, {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// Whether each origin `written` spells is a parameter of its own or has an
+/// entry.
+_origins_are_bound :: (fn(written : &TypeValue, labels : &SharedList(String), entries : &ArrayList(TypeArg), ensures(all || is_function_type(written))) -> (all : bool))({
+  own := match(written, Rc(.Func({ meta : m })) => match(&m.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => return(true));
+  mut(slots) := sig_params(written);
+  slots.push(fn_result_slot(written));
+  (mut(s) : usize) = usize(0);
+  while(s < slots.len(), s = (s + usize(1)), {
+    names := spelled_origin_names(&slots(s));
+    (mut(n) : usize) = usize(0);
+    while(n < names.len(), n = (n + usize(1)), {
+      (mut(known) : bool) = (_has_label(&own, &names(n)) || _has_label(labels, &names(n)));
+      (mut(k) : usize) = usize(0);
+      while((k < entries.len()) && !known, k = (k + usize(1)), {
+        known = (entries(k).name == names(n));
+      });
+      if(!known, {
+        return(false);
+      });
+    });
+  });
+  true
+});
+/// Whether the slot `inst` of an impl's member is a reference where the
+/// trait's slot `written` is one, and none where the trait writes `Self`.
+_is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t_slot_is_borrow(written) || t_slot_is_borrow(inst))) -> (same : bool))(
+  cond(
+    t_slot_is_borrow(written) => (t_slot_is_borrow(inst) && (t_slot_is_mut_ref(written) == t_slot_is_mut_ref(inst))),
+    match(&step_base(written), Rc(.SomeT({ name : n })) => (n.* == "Self"), _ => false) => !t_slot_is_borrow(inst),
+    true => true
+  )
+);
+/// Whether `ty` is the type variable `name` of `written` itself.
+_is_the_variable :: (fn(ty : &TypeValue, written : &TypeValue, name : &String, ensures(!same || is_function_type(written))) -> (same : bool))(
+  match(
+    (step_base(ty), _open_type(written, name)),
+    (Rc(.SomeT({ id : a })), .Some(Rc(.SomeT({ id : b })))) => (a == b),
+    _ => false
+  )
+);
+/// Whether a slot of `written`, a member of the trait `of` as a bound writes it,
+/// spells an associated type of the trait (`next(self : &mut Self) ->
+/// Option(Self.Item)`). Its name is the trait's and not one of the caller's: a
+/// default member, or an impl that forwards to another one, has an associated type
+/// of that name in its own scope, which is another type.
+_names_associated :: (fn(written : &TypeValue, of : &Option(TypeValue), ensures(!named || of.is_some())) -> (named : bool))({
+  labels := match(of, .Some(Rc(.TraitT({ body }))) => body.assoc_type_names(), _ => return(false));
+  labels.iter().any({ written }(name) => _is_spelled(written, name))
+});
+/// The signature the caller at `node` reads the method `value` by, when the
+/// method is a trait's: the member as the bound writes it where the receiver
+/// is typed by a type parameter (`v.nxt()` with `where(S <: Src(T))` is `->
+/// Option(T)`), and as the trait writes it otherwise (`Clone.clone` is `->
+/// Self`, whatever the impl spells). An impl's own signature says less: its
+/// elided result holds all that its parameters hold. `sig` is the call's
+/// instantiated signature and `label` the member's name.
+///
+/// `.None` keeps the impl's signature: the method is no trait's, the impl
+/// takes a parameter another way than the trait writes it, a name the member
+/// uses has no binding here, it uses an associated type of the trait
+/// (`_names_associated`), or the trait's member names a binder of the impl
+/// besides `Self`. `impl(generic(p : Origin), Keep(p), Sink(&(i64, p))(…))`
+/// ties what `take(self : &mut Self, arg : &(i64, p))` stores to the receiver,
+/// and `Self` bound to `Keep(p)`'s type at the call would be a variable of
+/// its own: the impl's `self : &mut Keep(p)` says both.
+_trait_signature :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    value : &EvalValue,
+    def : &FuncId,
+    sig : &TypeValue,
+    label : &String,
+    ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))
+  ) -> (found : Option(_Written))
+)({
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => ast_rewritten_node(func), Rc(.Atom(..)) => return(.None));
+  at_bound := match(
+    &callee,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
+      _member_of(&callee).is_some() => bound_member_sig(&ast_expr_token(&parts(usize(1)))),
+      true => Option(TypeValue).None
+    ),
+    Rc(.Atom(..)) => Option(TypeValue).None
+  );
+  match(_hidden_member(lx, &callee, sig, &impl_member_trait(def), &Option(TypeValue).None), .Some(read) => return(.Some(read)), .None => ());
+  through_bound := at_bound.is_some();
+  written := match(at_bound, .Some(t) => t, .None => match(impl_member_trait(def), .Some(of) => match(_trait_member(&of, label), .Some(t) => t, .None => return(.None)), .None => return(.None)));
+  flags := get_func_param_comptime(def);
+  // A compile-time parameter is bound by what the call writes for the
+  // impl's own: the impl's signature is read.
+  own := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  if(flags.contains(&true) || _own_binder_is_shadowed(&written, &own), {
+    return(.None);
+  });
+  slots := sig_params(&written);
+  insts := sig_params(sig);
+  if((slots.len() != insts.len()) || (slots.len() == usize(0)), {
+    return(.None);
+  });
+  // `Self` is what the receiver's slot holds. A member with no receiver
+  // says it nowhere.
+  if(match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => (n.* != "Self"), _ => true), {
+    return(.None);
+  });
+  // An impl on a `Copy` type may take by value what the trait writes `&Self`:
+  // its own signature is what the operands meet.
+  (mut(p) : usize) = usize(0);
+  while(p < slots.len(), p = (p + usize(1)), {
+    if(!_is_taken_as(&slots(p), &insts(p)), {
+      return(.None);
+    });
+  });
+  // An impl may return less than the trait's member may: `-> &(str, static)`
+  // for `-> &(str, self)`. What it returns has the type its own signature says,
+  // so that signature is read, through a bound too: a body is judged per instance,
+  // and the evaluator typed the call by the impl.
+  if(kept_some_types(&fn_result_slot(&written)).is_empty() && _writes_static_result(&get_func_type(def)) && !_writes_static_result(&written), {
+    return(.None);
+  });
+  if(through_bound && _names_associated(&written, &impl_member_trait(def)), {
+    return(.None);
+  });
+  self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
+  labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  impl_own := match(&get_func_type(def), Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
+  mut(entries) := ArrayList(TypeArg).new();
+  _push_impl_origins(lx, node, &scope, &written, &labels, &mut entries);
+  // A default of the trait has the trait's own type, and no origin of the impl
+  // is in it.
+  is_default := (!through_bound && _is_spelled(&get_func_type(def), &String.from("Self")));
+  if(!_origins_are_bound(&written, &labels, &entries) || (!through_bound && !is_default && !entries.is_empty()), {
+    return(.None);
+  });
+  binders := _binders_of(&written);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    // The member's own binders are the impl member's, one for one.
+    (mut(mine) : Option(usize)) = Option(usize).None;
+    (mut(k) : usize) = usize(0);
+    while(k < own.len(), k = (k + usize(1)), {
+      if(match(own.get(k), .Some(l) => (l == name), .None => false), {
+        mine = Option(usize).Some(k);
+      });
+    });
+    if(!through_bound && mine.is_none() && (name != "Self") && _is_spelled(&written, &name), {
+      return(.None);
+    });
+    bound := match(
+      mine,
+      .Some(at) => match(impl_own.get(at), .Some(theirs) => _captured(value, &theirs), .None => Option(EvalValue).None),
+      .None => match(&scope, .Some(v) => _captured(v, &name), .None => _in_scope(lx, node, &name))
+    );
+    known := cond(
+      (name == "Self") => Option(TypeValue).Some(Rc.clone(self_ty)),
+      // A default member's scope has the variable of the trait's associated type
+      // under its own name.
+      true => match(&bound, .Some(Rc(.TypeVal(t))) => if(_is_the_variable(t, &written, &name), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(t))), _ => Option(TypeValue).None)
+    );
+    match(
+      known,
+      .Some(ty) => entries.push(TypeArg(name : name, ty : stored_type(&ty, true))),
+      // A variable that only a struct's fields have is its declaration's.
+      .None => if(_is_spelled(&written, &name), {
+        return(.None);
+      })
+    );
+  });
+  .Some(_Written(sig : _opened_at(&written, sig), type_args : entries))
+});
+/// The declared result of the definition's type `ty` spells `static`.
+_writes_static_result :: (fn(ty : &TypeValue, ensures(!writes || is_function_type(ty))) -> (writes : bool))(
+  is_function_type(ty) && (fn_result_spells_static(ty) || type_spells_checked_static(&fn_result_slot(ty)))
+);
+/// Enter the function `value`, used at `node` with the instantiated
+/// signature `sig`, in the body's table: its definition and the
+/// definition's signature, what its binders are bound to, its instance.
+/// `declared` is its own type, for a definition that registered none. A
+/// method of a trait is entered with the trait's signature
+/// (`_trait_signature`); `def` stays the impl's. With it goes what its body
+/// gave an opaque result (`noted_result`).
+_enter_function :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    value : &EvalValue,
+    declared : &TypeValue,
+    sig : &TypeValue,
+    name : String,
+    ensures(match(&r, .Ok(f) => (usize(f.*) < lx.b.body.fns.len()), .Err(_) => true))
+  ) -> (r : Result(FnRefId, Stop))
+)({
+  fid := _func_id_of(value);
+  // An instance that calls itself is still open: it is one of its definition's
+  // all the same.
+  base := open_instance_base_of(&fid);
+  def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
+  match(
+    _trait_signature(lx, node, value, &def, sig, &name),
+    .Some(w) => {
+      of := impl_member_trait(&def);
+      f := lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(FuncId).Some(fid.clone()));
+      match(of, .Some(t) => lx.b.set_fn_trait(f, t), .None => ());
+      _say_what_it_holds(lx, f, noted_result(&w.sig, &fid, sig, &w.type_args, false));
+      return(.Ok(f));
+    },
+    .None => ()
+  );
+  def_registered := get_func_type(&def);
+  def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
+  def_flags := _flags_at(&def, &def_ty);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &Option(TypeValue).Some(Rc.clone(sig)), &def_ty, &def_flags, base.is_some()));
+  def_sig := _runtime_sig(&def_ty, &def_flags);
+  of := default_member_trait(&def);
+  f := lx.b.add_fn(name, def, &def_sig, sig, &type_args, Option(FuncId).Some(fid.clone()));
+  match(of, .Some(t) => lx.b.set_fn_trait(f, t), .None => ());
+  _say_what_it_holds(lx, f, noted_result(&def_sig, &fid, sig, &type_args, true));
+  .Ok(f)
+});
+/// Enter what the opaque result of `f` holds, when its body was judged.
+_say_what_it_holds :: (fn(lx : &mut Lower, f : FnRefId, holds : Option(ArrayList(String)), requires(usize(f) < lx.b.body.fns.len()), ensures(lx.b.body.fns.len() == old(lx.b.body.fns.len()))) -> unit)(
+  match(holds, .Some(names) => lx.b.set_fn_result_holds(f, names), .None => ())
+);
+/// The function trait that `slot`, a parameter of a definition, is a function
+/// of: the one that its variable or its `Impl(...)` is bounded by. `.None` for
+/// another slot, and for a trait that spells an origin: that name is the
+/// callee's, and a body around the call has none for it.
+_trait_of_slot :: (
+  fn(
+    slot : &TypeValue,
+    ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
+  ) -> (found : Option(TypeValue))
+)({
+  // A by-value slot of a binder is a `ValueSlot` around it.
+  held := if(t_slot_is_borrow(slot), Rc.clone(slot.*), t_slot_pointee(slot));
+  bounds := match(&held, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
+  (mut(only) : Option(TypeValue)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < bounds.len(), i = (i + usize(1)), {
+    match(
+      &bounds(i),
+      Rc(.FnTraitT({ base_name : _ })) => {
+        if(only.is_some() || !spelled_origin_names(&bounds(i)).is_empty(), {
+          return(.None);
+        });
+        only = .Some(Rc.clone(bounds(i)));
+      },
+      _ => ()
+    );
+  });
+  only
+});
+/// Tell the body of each closure literal written as an argument of the call of
+/// `f` which slot it fills. The callee's definition says what the literal is
+/// called with and what its result holds, and a program writes neither in a
+/// literal; one that is bound to a name first is judged by its own type. A
+/// literal's record is a temporary of its own, which nothing else calls.
+_fill_slots :: (
+  fn(lx : &mut Lower, args : &ArrayList(AstExpr), operands : &ArrayList(Operand), f : FnRefId, requires((args.len() == operands.len()) && (usize(f) < lx.b.body.fns.len())), ensures(lx.literals.len() == old(lx.literals.len()))) -> Result(unit, Stop)
+)({
+  callee := lx.b.body.fns(usize(f)).clone();
+  slots := sig_params(&callee.def_sig);
+  mut(bound) := ArrayList(TypeArg).new();
+  (mut(a) : usize) = usize(0);
+  while(a < usize(callee.type_arg_count), a = (a + usize(1)), {
+    bound.push(lx.b.body.type_args(usize(callee.first_type_arg) + a).clone());
+  });
+  (mut(i) : usize) = usize(0);
+  while((i < args.len()) && (i < slots.len()), i = (i + usize(1)), {
+    if(!ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), {
+      continue;
+    });
+    slot := match(_trait_of_slot(&slots(i)), .Some(t) => t, .None => continue);
+    info := try(lx.info(&args(i)));
+    root := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => Rc.clone(data.*.body), _ => continue);
+    held := match(&operands(i), .Move(at) => usize(at.*), .Copy(at) => usize(at.*), _ => continue);
+    if(lx.literal_fills(&root, &slot, &bound), {
+      lx.b.judge_by_slot(lx.b.body.places(held).local);
+    });
+  });
+  .Ok(())
+});
+/// The function `value` as an entry of the body's table where `node` names
+/// it and does not call it: the operand `fn` (the `roots` family's). `node`
+/// is any node whose known value is the function. A compile-time type
+/// parameter has no binding here, since no call writes one: a fault. A
+/// closure's body is no such function: it needs its captures.
+function_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, value : &EvalValue, ensures(match(&r, .Ok(f) => (usize(f.*) < lx.b.body.fns.len()), .Err(_) => true))) -> (r : Result(FnRefId, Stop))
+)({
+  fid := _func_id_of(value);
+  if(fid.is_empty() || is_closure_fn(&fid), {
+    return(.Err(lx.unlowered(node)));
+  });
+  registered := get_func_type(&fid);
+  node_ty := step_base(&try(lx.type_of(node)));
+  declared := cond(
+    is_function_type(&registered) => registered,
+    is_function_type(&node_ty) => Rc.clone(node_ty),
+    true => return(.Err(lx.fault("call-sig", `a function used as a value has no recorded function type`, node)))
+  );
+  run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
+  // A type variable left open is closed by the type the node has.
+  sig := if(!none_is_open(kept_some_types(&run_time)) && is_function_type(&node_ty), node_ty, run_time);
+  name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
+  _enter_function(lx, node, value, &declared, &sig, name)
+});
+/// The function a known value of the function type `ty` is, as an entry of
+/// the body's table: a part of a constant, which no node of the body names
+/// (`static-data.yo`). Its name in the dump is the position of its body.
+/// `.None` for a closure, whose body needs its captures.
+function_row :: (
+  fn(lx : &mut Lower, value : &EvalValue, ty : &TypeValue, ensures(match(&r, .Ok(.Some(f)) => (usize(f.*) < lx.b.body.fns.len()), _ => true))) -> (r : Result(Option(FnRefId), Stop))
+)({
+  fid := _func_id_of(value);
+  if(fid.is_empty() || is_closure_fn(&fid), {
+    return(.Ok(.None));
+  });
+  registered := get_func_type(&fid);
+  declared := if(is_function_type(&registered), registered, Rc.clone(ty.*));
+  run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
+  // A type variable left open is closed by the type the part has.
+  sig := if(none_is_open(kept_some_types(&run_time)), run_time, Rc.clone(ty.*));
+  name := match(value, Rc(.FuncVal(data, _)) => token_position(&ast_expr_token(&data.*.*.body)), _ => String.new());
+  at := Rc.clone(lx.spec.root);
+  .Ok(.Some(try(_enter_function(lx, &at, value, &declared, &sig, name))))
+});
+/// The run-time signature `sig` of the instance `value`, with each slot the
+/// definition writes `&T` for a binder `T` bound to an unsized type over that
+/// type. An instance made for a string literal or a `&str` at such a slot has
+/// `T := str` and is called with the `&str` itself, while the type registered
+/// for it is over the argument's own type and one `&` deeper.
+_over_unsized_binders :: (fn(value : &EvalValue, sig : &TypeValue, ensures(is_function_type(&fixed) || !is_function_type(sig))) -> (fixed : TypeValue))({
+  base := match(specialized_base_of(&_func_id_of(value)), .Some(b) => b, .None => return(Rc.clone(sig.*)));
+  written := sig_params(&_runtime_sig(&get_func_type(&base), &get_func_param_comptime(&base)));
+  mut(slots) := sig_params(sig);
+  if(written.len() != slots.len(), {
+    return(Rc.clone(sig.*));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    name := match(&t_slot_pointee(&written(i)), Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+    if(t_slot_is_borrow(&written(i)) && (name.len() > usize(0)), {
+      match(
+        _captured(value, &name),
+        .Some(Rc(.TypeVal(bound))) => if(!type_is_sized(&bound), {
+          slots(i) = t_slot_with_pointee(&slots(i), &bound);
+        }),
+        _ => ()
+      );
+    });
+  });
+  match(
+    sig,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))),
+    _ => Rc.clone(sig.*)
+  )
+});
+/// Which parameters of `declared`, the type of the function `fid`, are
+/// compile-time ones. An instance of a generic function that is called in its
+/// own body is registered with the definition's type until that body is
+/// evaluated, and the flags are the definition's.
+_flags_at :: (fn(fid : &FuncId, declared : &TypeValue, ensures(is_function_type(declared) || (flags.len() == get_func_param_comptime(fid).len()))) -> (flags : ArrayList(bool)))({
+  own := get_func_param_comptime(fid);
+  if(!own.is_empty(), {
+    return(own);
+  });
+  base := match(open_instance_base_of(fid), .Some(b) => b, .None => return(own));
+  theirs := get_func_param_comptime(&base);
+  if(is_function_type(declared) && (sig_params(declared).len() == theirs.len()), theirs, own)
+});
+/// The call `node` of the function `value` with the run-time arguments
+/// `args`. `recorded` is the callee's type where the evaluator recorded one
+/// for the node; the function's own registered type is preferred. `name` is
+/// what the dump calls the function.
+_call_function :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    name : String,
+    value : &EvalValue,
+    recorded : Option(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  fid := _func_id_of(value);
+  registered := get_func_type(&fid);
+  declared := cond(
+    is_function_type(&registered) => registered,
+    true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
+  );
+  run_time := _over_unsized_binders(value, &_runtime_sig(&declared, &_flags_at(&fid, &declared)));
+  is_own := match(lx.spec.instance_fn.as_ref(), .Some(id) => (id.* == fid), .None => false);
+  sig := try(_sig_at(lx, node, &_with_body_result(lx, node, value, is_own, &run_time), args));
+  match(
+    _alias_of(value),
+    .Some(call) => {
+      (head, head_args) := match(&call, Rc(.FnCall(_, func, Rc(call_args), _, _)) => (ast_expr_token(func).*.value.*.clone(), call_args.len()), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `a wrapped builtin is not a call`, node))));
+      return(
+        cond(
+          (head == BF_YO_ARRAY_INDEX) => _lower_array_index(lx, node, args, &sig.result, want),
+          true => _lower_alias(lx, node, &head, head_args, &sig.slots, args, want)
+        )
+      );
+    },
+    .None => ()
+  );
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  lowered := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  at_call := _at_futures(lx, &run_time, sig, &lowered);
+  operands := _futures_moved(lowered, &at_call.slots);
+  f := try(_enter_function(lx, node, value, &declared, &at_call.ty, name));
+  try(_fill_slots(lx, args, &operands, f));
+  _emit_call(lx, node, Callee.Direct(f : f), &operands, &at_call.result, &lends, want)
+});
+/// The call `node`, `recur(...)`, of the function whose body is lowered.
+/// `recorded` is the type the evaluator recorded for the call. A closure's
+/// own call is a closure call (`_call_own_closure`).
+_call_self :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    recorded : Option(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  instance := lx.spec.instance_fn.clone().unwrap_or(FuncId.empty());
+  if(is_closure_fn(&instance), {
+    return(_call_own_closure(lx, node, &instance, recorded, args, want));
+  });
+  if(instance.is_empty(), {
+    return(.Err(lx.unlowered_as(node, "recur of a literal")));
+  });
+  def := match(open_instance_base_of(&instance), .Some(base) => base, .None => instance.clone());
+  registered := get_func_type(&def);
+  def_ty := cond(
+    is_function_type(&registered) => registered,
+    true => match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty))
+  );
+  flags := _flags_at(&def, &def_ty);
+  own_ty := match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty));
+  at_call := _runtime_sig(&own_ty, &_flags_at(&def, &own_ty));
+  declared_sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
+  mut(lends) := _no_lends(_keeps_a_reference(&declared_sig));
+  lowered := try(_lower_args(lx, args, &declared_sig.slots, &mut lends));
+  sig := _at_futures(lx, &at_call, declared_sig, &lowered);
+  operands := _futures_moved(lowered, &sig.slots);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &Option(TypeValue).Some(Rc.clone(sig.ty)), &def_ty, &flags, instance != def));
+  f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(FuncId).Some(instance));
+  try(_fill_slots(lx, args, &operands, f));
+  _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
+});
+/// The call `node`, `recur(...)`, in the body of the closure literal
+/// `instance`: a call of the closure whose record the body is lent, lent
+/// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
+/// of an `FnOnce` owns its record and may have moved out of it: such a call
+/// is counted `unlowered: recur of a literal`; the evaluator refuses it where
+/// the literal has a capture list (E0913). The body of a future calls itself
+/// so too: one that never suspends is such a closure, and `recur` is refused in
+/// one that does (`reject_recur_of_suspending_body`). A generator's body is no
+/// function (`reject_recur_in_gen_body`).
+_call_own_closure :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    instance : &FuncId,
+    recorded : Option(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  if((lx.b.body.kind != BodyKind.Closure) && (lx.b.body.kind != BodyKind.Async), {
+    return(.Err(lx.unlowered_as(node, "recur of a generator")));
+  });
+  captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal"))));
+  record := Rc.clone(lx.b.body.locals(usize(captures)).ty);
+  owned := (
+    is_fnonce_closure_fn(instance) || match(&record, Rc(.Struct({ id : id })) => is_fnonce_capture_struct(id), _ => false)
+  );
+  if(owned, {
+    return(.Err(lx.unlowered_as(node, "recur of a literal")));
+  });
+  at_call := _runtime_sig(&match(recorded, .Some(t) => t, .None => Rc.clone(lx.spec.fn_ty)), &get_func_param_comptime(instance));
+  sig := try(_sig_at(lx, node, &at_call, args));
+  is_mut := capture_struct_is_fnmut(&record);
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  place := lx.b.place_of(captures);
+  recv := try(_lend(lx, place, is_mut, node, &mut lends));
+  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  _emit_call(lx, node, Callee.Closure(trait_ : if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), recv : recv, sig : Rc.clone(sig.ty), def_sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want)
+});
+/// Where the code of the function of type `declared` is: an extern's
+/// declaration says it, and any other function is the program's. A name that
+/// headers declare may be a macro or an inline function, so it is never given
+/// as a linker's symbol.
+_linkage_of :: (fn(lx : &mut Lower, declared : &TypeValue, ensures(!linkage_is_extern(&linkage) || is_function_type(declared))) -> (linkage : Linkage))({
+  (language, name) := match(
+    declared,
+    Rc(.Func({ meta : m })) => match(&m.*.*.is_extern, .Some(l) => match(&m.*.*.extern_name, .Some(n) => (l.clone(), n.clone()), .None => return(.Yo)), .None => return(.Yo)),
+    _ => return(.Yo)
+  );
+  if(language != "c", {
+    return(.Runtime(symbol : name));
+  });
+  headers := get_c_includes_for_extern(&name);
+  if(headers.is_empty(), Linkage.CSymbol(symbol : name), lx.b.c_header(name, &headers))
+});
+/// Whether a value of type `of` has a field `label`.
+_has_field :: (fn(of : &TypeValue, label : &String, ensures(!has || !is_function_type(of))) -> (has : bool))(
+  match(
+    of,
+    Rc(.Struct({ field_labels : labels })) => _has_label(labels, label),
+    Rc(.Union(_, labels, _)) => _has_label(labels, label),
+    Rc(.Tuple(labels, _)) => _has_label(labels, label),
+    _ => false
+  )
+);
+/// Whether `node` names an extern function itself: a compile-time binding, a
+/// member of a module value or a member of an impl (`io.spawn_scoped`, which
+/// is no field of `Io`). A variable or a field that holds one has the
+/// extern's type too, and may hold another by the time it is read.
+_names_extern :: (fn(lx : &Lower, node : &AstExpr, declared : &TypeValue, ensures(!names || is_function_type(declared))) -> (names : bool))({
+  if(match(declared, Rc(.Func({ meta : m })) => (m.*.*.is_extern.is_none() || m.*.*.extern_name.is_none()), _ => true), {
+    return(false);
+  });
+  match(
+    _member_of(node),
+    .Some(member) => match(
+      lx.info_opt(&member.recv),
+      .Some(info) => {
+        of := step_base(&t_slot_pointee(&step_base(&info.ty())));
+        is_module_type(&of) || !_has_field(&of, &member.label)
+      },
+      .None => false
+    ),
+    .None => match(lx.info_opt(node).and_then(info => info.source_variable()), .Some(v) => (!lx.has_local(&v) && v.*.is_compile_time_only()), .None => false)
+  )
+});
+/// The type of what `info`'s node holds. A `comptime(f)` parameter given a C
+/// function has the type it is declared with, and its value's type says which
+/// function it is.
+_held_type :: (fn(info : &ExprInfo, ensures(!is_function_type(&info.ty()) || is_function_type(&ty))) -> (ty : TypeValue))(
+  match(
+    info.value(),
+    .Some(value) => match(c_function_known_as(&value), .Some(of) => of, .None => info.ty()),
+    .None => info.ty()
+  )
+);
+/// The extern function that `node` names as a value (`apply(C.abs, n)`), as an
+/// entry of the body's table: the operand `fn`, which is the address of the
+/// symbol. `.None` for any other node, and for a builtin that codegen spells
+/// inline, which has no address.
+extern_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Some(f) => (usize(f.*) < lx.b.body.fns.len()), .None => true))) -> (r : Option(FnRefId))
+)({
+  declared := match(lx.info_opt(node), .Some(info) => step_base(&_held_type(&info)), .None => return(.None));
+  if(!_names_extern(lx, node, &declared), {
+    return(.None);
+  });
+  extern_row(lx, &declared, match(_member_of(node), .Some(member) => .Some(member.label.clone()), .None => .Some(head_of(node))))
+});
+/// The entry of the body's table for the extern function of type `declared`,
+/// which says which one it is: the compile-time value of a C function is no
+/// more than a value of its type. `label` is the name the program gives it,
+/// its symbol when `.None`. `.None` for a type that names no extern, and for a
+/// builtin that codegen spells inline, which has no address.
+extern_row :: (
+  fn(lx : &mut Lower, declared : &TypeValue, label : Option(String), ensures(match(&r, .Some(f) => (usize(f.*) < lx.b.body.fns.len()), .None => true))) -> (r : Option(FnRefId))
+)({
+  symbol := match(declared, Rc(.Func({ meta : m })) => match(&m.*.*.extern_name, .Some(n) => if(m.*.*.is_extern.is_some(), n.clone(), return(.None)), .None => return(.None)), _ => return(.None));
+  if(is_builtin_yo_inline_function(&symbol), {
+    return(.None);
+  });
+  name := match(label, .Some(n) => n, .None => symbol.clone());
+  f := lx.b.add_fn(name, FuncId.new(symbol), declared, declared, &ArrayList(TypeArg).new(), Option(FuncId).None);
+  linkage := _linkage_of(lx, declared);
+  lx.b.set_fn_linkage(f, linkage);
+  .Some(f)
+});
+/// Whether the run time's function `symbol` is a method of `Io` whose receiver
+/// is its second parameter: the future it starts or waits for is the first.
+_takes_io_second :: (fn(symbol : &String, ensures(!takes || symbol.starts_with("__yo_io_"))) -> (takes : bool))(
+  (symbol.* == "__yo_io_await") || (symbol.* == "__yo_io_spawn") || (symbol.* == "__yo_io_spawn_scoped")
+);
+/// Whether the futures `a` and `b` hide one capture record, whatever each says
+/// of its fields.
+_same_record :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || (_is_resolved_impl(a) && _is_resolved_impl(b)))) -> (same : bool))(
+  match(
+    _hidden_type(a),
+    .Some(.Some(Rc(.Struct({ id : x })))) => match(_hidden_type(b), .Some(.Some(Rc(.Struct({ id : y })))) => ((x.len() > usize(0)) && (x == y)), _ => false),
+    _ => false
+  )
+);
+/// `sig` over the parameter slots `slots`.
+_with_slots :: (fn(sig : &_Sig, slots : ArrayList(TypeValue), ensures((r.slots.len() == old(slots.len())) || !is_function_type(&sig.ty))) -> (r : _Sig))(
+  match(
+    &sig.ty,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => _Sig(ty : Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots.clone()), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))), slots : slots, result : Rc.clone(sig.result)),
+    _ => sig.clone()
+  )
+);
+/// `sig` with the type of the operand at each slot the declaration leaves open
+/// (`fut : Impl(Future(T))`). The evaluator's type of the argument is another
+/// one where a future borrows what it captures: its record holds addresses
+/// there and references here.
+_at_operands :: (
+  fn(lx : &Lower, declared : &TypeValue, sig : _Sig, operands : &ArrayList(Operand), ensures(r.slots.len() == old(sig.slots.len()))) -> (r : _Sig)
+)({
+  written := sig_params(declared);
+  mut(slots) := sig.slots.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < slots.len()) && (i < written.len()) && (i < operands.len()), i = (i + usize(1)), {
+    if(!none_is_open(kept_some_types(&written(i))) && !t_slot_is_borrow(&written(i)), {
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(t) => {
+          slots(i) = t;
+        },
+        .Err(_) => ()
+      );
+    });
+  });
+  _with_slots(&sig, slots)
+});
+/// `sig` with the type of the operand at each slot of a program's function
+/// that takes a future by value, where the two differ in what the evaluator
+/// says of one capture record (`_at_operands`): the slot is open, or it hides
+/// the record the operand does. Any other difference is the validator's to
+/// refuse.
+_at_futures :: (
+  fn(lx : &Lower, declared : &TypeValue, sig : _Sig, operands : &ArrayList(Operand), ensures(r.slots.len() == old(sig.slots.len()))) -> (r : _Sig)
+)({
+  written := sig_params(declared);
+  mut(slots) := sig.slots.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < slots.len()) && (i < written.len()) && (i < operands.len()), i = (i + usize(1)), {
+    if(!t_slot_is_borrow(&slots(i)) && _hidden_type(&slots(i)).is_some() && type_implements_future(&slots(i)), {
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(t) => if((!none_is_open(kept_some_types(&written(i))) && _is_resolved_impl(&t)) || _same_record(&slots(i), &t), {
+          slots(i) = t;
+        }),
+        .Err(_) => ()
+      );
+    });
+  });
+  _with_slots(&sig, slots)
+});
+/// `operands` with every future among them moved: a call that takes a future
+/// ends it, whatever its record's type says about copies.
+_futures_moved :: (
+  fn(operands : ArrayList(Operand), slots : &ArrayList(TypeValue), ensures(moved.len() == old(operands.len()))) -> (moved : ArrayList(Operand))
+)({
+  mut(moved) := operands.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < moved.len()) && (i < slots.len()), i = (i + usize(1)), {
+    if(!t_slot_is_borrow(&slots(i)) && type_implements_future(&slots(i)), {
+      match(
+        operands(i),
+        .Copy(place) => {
+          moved(i) = Operand.Move(place : place);
+        },
+        _ => ()
+      );
+    });
+  });
+  moved
+});
+/// The type the variable `name` of `declared` has at a call whose signature is
+/// `sig`: read off the slot or the result that names it. `.None` where neither
+/// says it.
+_read_at :: (fn(declared : &TypeValue, sig : &_Sig, name : &String, ensures(read.is_none() || is_function_type(declared))) -> (read : Option(TypeValue)))({
+  if(!is_function_type(declared), {
+    return(.None);
+  });
+  mut(open) := ArrayList(TypeBinding).new();
+  vars := _variables_of(declared);
+  (mut(i) : usize) = usize(0);
+  while(i < vars.len(), i = (i + usize(1)), {
+    match(
+      &vars(i),
+      Rc(.SomeT({ id : id, name : n })) => if((n.* == name.*) && (id.len() > usize(0)), {
+        open.push(TypeBinding(id : id.clone(), ty : .None, as_ : id.clone(), whole : false));
+      }),
+      _ => ()
+    );
+  });
+  mut(written) := sig_params(declared);
+  written.push(fn_result_slot(declared));
+  mut(insts) := sig.slots.clone();
+  insts.push(Rc.clone(sig.result));
+  if(open.is_empty() || (written.len() != insts.len()), {
+    return(.None);
+  });
+  bound := match(bind_from_instance(open, &written, &insts), .Ok(b) => b, .Err(_) => return(.None));
+  (mut(k) : usize) = usize(0);
+  while(k < bound.len(), k = (k + usize(1)), {
+    if(bound(k).ty.is_some(), {
+      return(bound(k).ty.clone());
+    });
+  });
+  .None
+});
+/// The type the variable `name` of `declared`, a definition's type with the
+/// compile-time parameters `flags`, has in `seen`, the signature of a call over the
+/// run-time parameters alone.
+_seen_at :: (fn(declared : &TypeValue, flags : &ArrayList(bool), seen : &Option(TypeValue), name : &String, ensures(read.is_none() || seen.is_some())) -> (read : Option(TypeValue)))(
+  match(
+    seen,
+    .Some(sig) => _read_at(&_runtime_sig(declared, flags), &_Sig(ty : Rc.clone(sig), slots : sig_params(sig), result : fn_result_slot(sig)), name),
+    .None => .None
+  )
+);
+/// The type of the member `label` of the one trait of `bounds` that has it, as
+/// that trait writes it: `next : (fn(self : &mut Self) -> Option(Item))`, with
+/// `Item` the trait's own variable also where the bound says what it is.
+_written_by_bound :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensures(match(&ty, .Some(t) => is_function_type(t), .None => true))) -> (ty : Option(TypeValue)))({
+  (mut(found) : Option(TypeValue)) = .None;
+  (mut(b) : usize) = usize(0);
+  while(b < bounds.len(), b = (b + usize(1)), {
+    match(
+      &bounds(b),
+      Rc(.TraitT({ body })) => {
+        labels := body.field_labels();
+        types := body.field_types();
+        (mut(i) : usize) = usize(0);
+        while((i < labels.len()) && (i < types.len()), i = (i + usize(1)), {
+          if((labels(i) == label.*) && is_function_type(&types(i)), {
+            if(found.is_some(), {
+              return(.None);
+            });
+            found = .Some(Rc.clone(&types(i)));
+          });
+        });
+      },
+      _ => ()
+    );
+  });
+  found
+});
+/// The signature of a call whose receiver hides its type, `seen` being the
+/// call's own: `it.next()` with `it : Impl(Iterator(Item := &i32))`, with a
+/// generator in `it`, or with `it` of a type parameter `I`. It is the member as
+/// the trait of the `Impl(...)` writes it, as `of` does, the trait of the member
+/// that the call was resolved to, or as the bound of `I` does
+/// (`at_bound`). In `seen`, and in the impl that the `Impl(...)` hides,
+/// the item's `&` is elided or has an origin that nothing here names; elided, it
+/// would be a borrow of the receiver. An item holds what the iterator holds,
+/// never the borrow that `next` is called with.
+///
+/// `.None` for a receiver that hides nothing, and for a member that has a
+/// binder of its own, spells an origin, or takes a parameter beside the
+/// receiver: a coroutine may yield what `resume` was given.
+_hidden_member :: (
+  fn(lx : &Lower, callee : &AstExpr, seen : &TypeValue, of : &Option(TypeValue), at_bound : &Option(TypeValue), ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))) -> (found : Option(_Written))
+)({
+  member := match(_member_of(callee), .Some(m) => m, .None => return(.None));
+  recv_ty := match(lx.info_opt(&member.recv), .Some(info) => t_refine_inner(&t_slot_pointee(&run_time_type(&info))), .None => return(.None));
+  is_opaque := _hidden_type(&recv_ty).is_some();
+  mut(traits) := ArrayList(TypeValue).new();
+  cond(
+    is_opaque => {
+      traits = match(&recv_ty, Rc(.SomeT({ bounds })) => bounds.required(), _ => ArrayList(TypeValue).new());
+    },
+    is_gen_struct_type(&step_base(&recv_ty)) => match(of, .Some(t) => traits.push(Rc.clone(t)), .None => ()),
+    true => ()
+  );
+  // `at_bound` is read for a type parameter alone: what is recorded for an
+  // `Impl(Iterator(Item := &i32))` is `Option(&i32)`, with the item filled in.
+  written := match(_written_by_bound(&traits, &member.label), .Some(t) => t, .None => match(at_bound, .Some(t) => Rc.clone(t), .None => return(.None)));
+  slots := sig_params(&written);
+  insts := sig_params(seen);
+  own := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  if((slots.len() != usize(1)) || (insts.len() != usize(1)) || (own.len() > usize(0)) || !_origins_are_bound(&written, &labels, &ArrayList(TypeArg).new()), {
+    return(.None);
+  });
+  if(!_is_taken_as(&slots(usize(0)), &insts(usize(0))), {
+    return(.None);
+  });
+  self_name := match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => n.clone(), _ => return(.None));
+  at_call := _Sig(ty : Rc.clone(seen.*), slots : insts, result : fn_result_slot(seen));
+  mut(entries) := ArrayList(TypeArg).new();
+  binders := _binders_of(&written);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    // `Self` is the `Impl(...)` itself, which is opaque to the pass: the type
+    // it hides has other positions.
+    known := if(name == self_name, Option(TypeValue).Some(Rc.clone(recv_ty)), _read_at(&written, &at_call, &name));
+    match(
+      known,
+      .Some(ty) => entries.push(TypeArg(name : name, ty : stored_type(&ty, true))),
+      .None => if(_is_spelled(&written, &name), {
+        return(.None);
+      })
+    );
+  });
+  .Some(_Written(sig : written, type_args : entries))
+});
+/// The `def` of a member that nothing resolved to a function: `<type id>.<name>`
+/// of the type whose member it is (`FnRef`), or `name` for a type without an id.
+_member_def :: (fn(lx : &Lower, member : &Option(_Member), name : String, ensures(def.len() >= old(name.len()))) -> (def : String))({
+  info := match(member, .Some(m) => lx.info_opt(&_of_witness(&m.recv)), .None => return(name));
+  of := match(
+    info,
+    .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => step_base(&t_slot_pointee(&run_time_type(&i)))),
+    .None => return(name)
+  );
+  id := type_id_or_empty(&of);
+  if(id.is_empty(), name, `${id}.${name}`)
+});
+/// A direct call of a function that is no function value here: an `extern`
+/// (`instance` is `.None` and `def` its symbol) or one nothing resolved, which
+/// `written` says how to read where the caller knows it (`_hidden_member`).
+_call_named :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    declared : &TypeValue,
+    def : String,
+    instance : Option(FuncId),
+    written : &Option(_Written),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  sig := try(_sig_at(lx, node, declared, args));
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  // The receiver of `io.spawn(f)` runs before `f`, as every receiver does, and
+  // the evaluator records it after the future (`io_call_operands`, codegen).
+  receiver_second := (_takes_io_second(&def) && (args.len() >= usize(2)) && (sig.slots.len() >= usize(2)));
+  operands := cond(
+    receiver_second => {
+      mut(ordered) := args.clone();
+      mut(slots) := sig.slots.clone();
+      ordered.swap(usize(0), usize(1));
+      slots.swap(usize(0), usize(1));
+      mut(lowered) := try(_lower_args(lx, &ordered, &slots, &mut lends));
+      lowered.swap(usize(0), usize(1));
+      lowered
+    },
+    true => try(_lower_args(lx, args, &sig.slots, &mut lends))
+  );
+  at_call := _at_operands(lx, declared, sig, &operands);
+  f := match(
+    written,
+    .Some(w) => lx.b.add_fn(_callee_name(node), FuncId.new(def), &w.sig, &at_call.ty, &w.type_args, instance),
+    .None => {
+      type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), &Option(TypeValue).None, declared, &ArrayList(bool).new(), false));
+      lx.b.add_fn(_callee_name(node), FuncId.new(def), declared, &at_call.ty, &type_args, instance)
+    }
+  );
+  linkage := _linkage_of(lx, declared);
+  lx.b.set_fn_linkage(f, linkage);
+  _emit_call(lx, node, Callee.Direct(f : f), &_futures_moved(operands, &at_call.slots), &at_call.result, &lends, want)
+});
+// ---------------------------------------------------------------------------
+// A call through a `Dyn`
+// ---------------------------------------------------------------------------
+/// A trait member of a `Dyn`: its trait's id and its type under the bound's
+/// associated types.
+_Slot :: struct(trait_id : String, ty : TypeValue);
+_slot_of :: (fn(dyn_ty : &TypeValue, label : &String, ensures(slot.is_none() || is_dyn_type(dyn_ty))) -> (slot : Option(_Slot)))({
+  traits := match(dyn_ty, Rc(.DynT({ required_trait_types : list })) => Rc.clone(list), _ => return(.None));
+  (mut(i) : usize) = usize(0);
+  while(i < traits.len(), i = (i + usize(1)), {
+    trait_ty := match(traits.get(i), .Some(t) => t, .None => return(.None));
+    match(
+      &trait_ty,
+      Rc(.TraitT({ body : body, id : trait_id })) => {
+        labels := body.field_labels();
+        types := body.field_types();
+        (mut(k) : usize) = usize(0);
+        while((k < labels.len()) && (k < types.len()), k = (k + usize(1)), {
+          if(labels(k) == label.*, {
+            return(.Some(_Slot(trait_id : trait_id.clone(), ty : trait_member_type_under_bindings(&trait_ty, &types(k)))));
+          });
+        });
+      },
+      _ => ()
+    );
+  });
+  .None
+});
+/// The place of the `Dyn` the node `recv` names, through the reference it is
+/// typed as and out of the `Box` that owns it.
+_dyn_place :: (
+  fn(lx : &mut Lower, recv : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+)({
+  ty := step_base(&try(lx.type_of(recv)));
+  (mut(place) : PlaceId) = try(lower_place(lx, recv));
+  if(t_slot_is_borrow(&ty), {
+    place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&ty)));
+  });
+  if(unique_box_payload_type(&step_base(&t_slot_pointee(&ty))).is_some(), {
+    place = lx.b.project(place, Step.DerefOwn(handle : OwnKind.Box));
+  });
+  .Ok(place)
+});
+/// The call `node` of the member `label` of trait `trait_id` through the
+/// `Dyn` that `args(0)` names, with the rest of `args`. `member` is the
+/// member's type, the receiver's slot first.
+_call_dyn :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    trait_id : String,
+    label : String,
+    member : &TypeValue,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires((lx.scopes.len() > usize(0)) && (args.len() > usize(0))),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  sig := try(_sig_at(lx, node, member, args));
+  if((sig.slots.len() == usize(0)) || !t_slot_is_borrow(&step_base(&sig.slots(usize(0)))), {
+    return(.Err(lx.fault("dyn-receiver", `the member \`${label}\` of a Dyn takes no receiver by reference`, node)));
+  });
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  recv := Rc.clone(&args(usize(0)));
+  place := try(_dyn_place(lx, &recv));
+  recv_operand := try(_lend(lx, place, t_slot_is_mut_ref(&step_base(&sig.slots(usize(0)))), &recv, &mut lends));
+  rest := _tail(args);
+  operands := try(_lower_args(lx, &rest, &_tail(&sig.slots), &mut lends));
+  id := lx.b.add_member(trait_id, label, &sig.ty);
+  _emit_call(lx, node, Callee.Dyn(member : id, recv : recv_operand), &operands, &sig.result, &lends, want)
+});
+/// `items` without its first.
+_tail :: (fn(generic(T : Type), items : &ArrayList(T), where(T <: Clone)) -> ArrayList(T))(items.iter().skip(usize(1)).map(item => item.clone()).collect(ArrayList(T)));
+/// A signature `fn(receiver, …) -> result` for a member whose declaration
+/// names the erased `Self`; `labels` name the slots, or nothing does.
+_member_sig :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue, ensures(is_function_type(&sig))) -> (sig : TypeValue))(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+/// `recv.label(…)` where `recv` is a `Dyn` and `label` a slot of its vtable:
+/// `.None` when it is not, and the call is an ordinary one. `args` are the
+/// node's run-time arguments, of which the first is the receiver's.
+_try_dyn_member :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    member : &_Member,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Option(Lowered), Stop)
+)({
+  recv_ty := match(lx.info_opt(&member.recv), .Some(info) => info.ty(), .None => return(.Ok(.None)));
+  dyn_ty := match(dyn_dispatch_receiver_type(&recv_ty), .Some(t) => t, .None => return(.Ok(.None)));
+  mut(nodes) := _tail(args);
+  nodes.insert(usize(0), Rc.clone(member.recv));
+  // `clone` returns the erased `Self`: a new `Dyn` of the receiver's type.
+  if((member.label == "clone") && dyn_type_lists_clone(&dyn_ty), {
+    node_ty := try(lx.type_of(node));
+    mut(slots) := ArrayList(TypeValue).new();
+    slots.push(t_reference(&dyn_ty, false));
+    got := try(_call_dyn(lx, node, String.from("Clone"), String.from("clone"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &nodes, want));
+    return(.Ok(.Some(got)));
+  });
+  if(!dyn_type_has_vtable_slot(&dyn_ty, &member.label), {
+    return(.Ok(.None));
+  });
+  slot := match(_slot_of(&dyn_ty, &member.label), .Some(s) => s, .None => return(.Ok(.None)));
+  got := try(_call_dyn(lx, node, slot.trait_id.clone(), member.label.clone(), &slot.ty, &nodes, want));
+  .Ok(.Some(got))
+});
+// ---------------------------------------------------------------------------
+// A closure, a function value
+// ---------------------------------------------------------------------------
+/// The closure trait a callee is called through: its name (`Fn`, `FnMut`,
+/// `FnOnce`) and its call signature. `.None` for a callee that is no
+/// closure. A parameter is judged by its slot, whose trait can be weaker
+/// than the argument's (`closure_param_slot_trait`).
+_closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(sig.is_none() || !is_function_type(ty))) -> (sig : Option(TypeValue)))({
+  if(is_function_type(ty), {
+    return(.None);
+  });
+  slot_name := match(
+    lx.info_opt(callee),
+    .Some(info) => match(info.source_variable(), .Some(v) => closure_param_slot_trait(v.*.id()), .None => Option(String).None),
+    .None => Option(String).None
+  );
+  declared := match(
+    closure_fn_trait_of(ty),
+    .Some(t) => t,
+    .None => match(
+      ty,
+      // A bare capture record: the closure that made it has the signature.
+      Rc(.Struct({ id : record })) => match(
+        find_closure_fid_by_capture_struct_id(record),
+        .Some(fid) => {
+          fn_ty := get_func_type(&fid);
+          base := cond(is_fnonce_closure_fn(&fid) => String.from("FnOnce"), type_is_typed_fnmut_closure(ty) => String.from("FnMut"), true => String.from("Fn"));
+          match(
+            &fn_ty,
+            Rc(.Func({ param_types : slots, result : result, meta : m })) => Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(m.*.*.param_labels), Rc.clone(slots), Rc.clone(result), no_labels(), no_types())),
+            _ => return(.None)
+          )
+        },
+        .None => return(.None)
+      ),
+      _ => return(.None)
+    )
+  );
+  match(
+    slot_name,
+    .Some(name) => match(
+      &declared,
+      Rc(.FnTraitT({ call_param_labels : labels, call_param_types : slots, call_result : result })) => .Some(Rc.new(TypeValueNode.FnTraitT(name, Rc.clone(labels), Rc.clone(slots), Rc.clone(result), no_labels(), no_types()))),
+      _ => .Some(Rc.clone(declared))
+    ),
+    .None => .Some(declared)
+  )
+});
+/// The slot of the parameter `l` is, as the definition of the body writes
+/// it: an instance's own slot has the types of the call that made it. `.None`
+/// for any other local.
+_written_slot :: (fn(lx : &Lower, l : LocalId, requires(usize(l) < lx.b.body.locals.len()), ensures(slot.is_none() || lx.spec.def_fn_ty.is_some())) -> (slot : Option(TypeValue)))({
+  local := lx.b.body.locals(usize(l)).clone();
+  if(local.kind != LocalKind.Param, {
+    return(.None);
+  });
+  (labels, slots) := match(
+    &lx.spec.def_fn_ty,
+    .Some(definition) => match(definition, Rc(.Func({ meta : m })) => (Rc.clone(m.*.*.param_labels), fn_param_slots(definition)), _ => return(.None)),
+    .None => return(.None)
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(&local.name, .Some(name) => match(labels.get(i), .Some(l) => (l == name.*), .None => false), .None => false), {
+      return(slots.get(i));
+    });
+  });
+  .None
+});
+/// The type of the place `at` as the definition of the body writes it, when it
+/// is a parameter or a part of one: the parameter's slot with the steps of the
+/// place applied.
+_written_place :: (fn(lx : &Lower, at : PlaceId, requires(usize(at) < lx.b.body.places.len()), ensures(ty.is_none() || lx.spec.def_fn_ty.is_some())) -> (ty : Option(TypeValue)))({
+  place := lx.b.body.places(usize(at));
+  (mut(written) : TypeValue) = match(_written_slot(lx, place.local), .Some(slot) => slot, .None => return(.None));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    match(
+      step_type(&lx.b.body, &written, lx.b.body.steps(usize(place.first_step + i))),
+      .Ok(next) => {
+        written = next;
+      },
+      .Err(_) => return(.None)
+    );
+  });
+  .Some(written)
+});
+/// The closure trait `sig` as the definition of the body writes it: what bounds
+/// the place `at`, a parameter or a part of one (`self._f` in `IterMap(I, B,
+/// F).next`), and `sig` itself for any other closure. An instance's own slot has
+/// the types of the call that made it and no longer says that a result is at
+/// a parameter's `T`: where two of its type arguments have one origin's name, an
+/// item of the one is not told from an item of the other.
+_definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  slot := match(_written_place(lx, at), .Some(found) => found, .None => return(Rc.clone(sig.*)));
+  declared := closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot))));
+  base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
+  match(
+    &declared,
+    .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
+      written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
+      if(sig_params(&written).len() == sig_params(sig).len(), {
+        return(_opened_at(&written, sig));
+      });
+    },
+    _ => ()
+  );
+  Rc.clone(sig.*)
+});
+/// The type `sig` of the function value `target` as the definition of the
+/// body writes it, when the value is a parameter or is read out of one
+/// (`(o.get)(t)` with `o : &Ops(T)`): the parameter's slot with the steps of
+/// the place applied, a function type or the closure trait that the slot
+/// names or bounds its variable by (`f : Impl(Fn(x : &T) -> T)` given a
+/// function). A value read into a temporary, before the arguments run, is the
+/// place the last statement read. Any other value has the type `sig`.
+_definition_fn_sig :: (fn(lx : &Lower, target : Operand, sig : &TypeValue, ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  held := match(target, .Copy(p) => p, .Move(p) => p, _ => return(Rc.clone(sig.*)));
+  in_temp := (lx.b.body.locals(usize(lx.b.body.places(usize(held)).local)).kind == LocalKind.Temp);
+  last := lx.b.body.stmts.last().cloned();
+  read := match(
+    &last,
+    .Some(.Assign(.Some(dest), .Use(from))) => match(from.*, .Copy(p) => if(in_temp && (dest.* == held), p, held), .Move(p) => if(in_temp && (dest.* == held), p, held), _ => held),
+    _ => held
+  );
+  (mut(written) : TypeValue) = match(_written_place(lx, read), .Some(ty) => step_base(&ty), .None => return(Rc.clone(sig.*)));
+  if(!is_function_type(&written), {
+    written = match(closure_fn_trait_of(&written), .Some(declared) => declared, .None => return(Rc.clone(sig.*)));
+  });
+  if(sig_params(&written).len() == sig_params(sig).len(), _opened_at(&written, sig), Rc.clone(sig.*))
+});
+/// The call `node` of the closure the node `callee` names, through the trait
+/// `declared`: the receiver is lent `&` for `Fn` and `&mut` for `FnMut`, and
+/// moved for `FnOnce`. An `FnOnce` the evaluator releases after the call
+/// (`_release_callee`) is lent `&mut`: its body takes the captures and the
+/// release frees what is left. A closure behind a `Dyn` is always lent.
+_call_closure :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    callee : &AstExpr,
+    declared : &TypeValue,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  name := match(declared, Rc(.FnTraitT({ base_name : base })) => base.clone(), _ => return(.Err(lx.fault("call-sig", `a closure's type names no closure trait`, node))));
+  callee_ty := step_base(&t_slot_pointee(&step_base(&try(lx.type_of(callee)))));
+  boxed := unique_box_payload_type(&callee_ty);
+  dyn_ty := match(&boxed, .Some(payload) => step_base(payload), .None => Rc.clone(callee_ty));
+  if(is_dyn_type(&dyn_ty), {
+    mut(slots) := ArrayList(TypeValue).new();
+    slots.push(t_reference(&dyn_ty, name != "Fn"));
+    params := sig_params(declared);
+    // A result may name a parameter (`Fn(x : &str) -> &(str, x)`).
+    mut(labels) := match(declared, Rc(.FnTraitT({ call_param_labels })) => call_param_labels.*.*.items.clone(), _ => ArrayList(String).new());
+    labels.insert(usize(0), String.from("self"));
+    (mut(i) : usize) = usize(0);
+    while(i < params.len(), i = (i + usize(1)), {
+      slots.push(Rc.clone(&params(i)));
+    });
+    result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `a closure's trait has no result`, node))));
+    member := _member_sig(labels, slots, &result);
+    mut(nodes) := args.clone();
+    nodes.insert(usize(0), Rc.clone(callee));
+    got := try(_call_dyn(lx, node, name, String.from("call"), &member, &nodes, want));
+    try(_release_callee(lx, node));
+    return(.Ok(got));
+  });
+  sig := try(_sig_at(lx, node, declared, args));
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  released := _is_released(lx, node);
+  moved := ((name == "FnOnce") && !released);
+  (trait_, recv, written) := cond(
+    // The call consumes the closure even where its type is `Copy` (one that
+    // captures nothing): the evaluator marks it moved, and so does the row.
+    moved => {
+      taken := try(lower_operand_before(lx, callee, args, usize(0)));
+      written := match(&taken, .Copy(place) => _definition_closure_sig(lx, place.*, &sig.ty), .Move(place) => _definition_closure_sig(lx, place.*, &sig.ty), _ => Rc.clone(sig.ty));
+      // Out of a field or an element a copy is taken: the holder keeps the value.
+      recv := match(
+        taken,
+        .Copy(place) => if(lx.b.body.places(usize(place)).step_count == u32(0), Operand.Move(place : place), {
+          t := lx.temp(&step_base(&try(lx.type_of(callee))), &ast_expr_token(callee));
+          at := lx.b.place_of(t);
+          prov := lx.node_prov(callee);
+          _s := lx.assign(at, Rvalue.Use(operand : taken), prov);
+          Operand.Move(place : at)
+        }),
+        other => other
+      );
+      (ClosureTrait.FnOnce, recv, written)
+    },
+    true => {
+      is_mut := (name != "Fn");
+      ty := step_base(&try(lx.type_of(callee)));
+      (mut(place) : PlaceId) = try(lower_place(lx, callee));
+      if(t_slot_is_borrow(&ty), {
+        place = lx.b.project(place, Step.DerefRef(is_mut : t_slot_is_mut_ref(&ty)));
+      });
+      written := _definition_closure_sig(lx, place, &sig.ty);
+      operand := try(_lend(lx, place, is_mut, callee, &mut lends));
+      (if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), operand, written)
+    }
+  );
+  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty), def_sig : written), &operands, &sig.result, &lends, want));
+  try(_release_callee(lx, node));
+  .Ok(got)
+});
+/// Whether the evaluator scheduled a release of the callee after `node`.
+_is_released :: (fn(lx : &Lower, node : &AstExpr, requires(!ast_expr_is_atom(node)), ensures(!released || ast_expr_is_fn_call(node))) -> (released : bool))(
+  match(
+    lx.info_opt(node),
+    .Some(info) => match(
+      info.deferred_drop_expressions(),
+      .Some(drops) => {
+        (mut(any) : bool) = false;
+        (mut(i) : usize) = usize(0);
+        while(i < drops.len(), i = (i + usize(1)), {
+          any = (any || is_fnonce_post_call_release(ast_expr_id(&drops(i))));
+        });
+        any
+      },
+      .None => false
+    ),
+    .None => false
+  )
+);
+/// The call `node` through the function value the node `callee` gives. The
+/// value is read before the arguments run.
+_call_indirect :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    callee : &AstExpr,
+    declared : &TypeValue,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  sig := try(_sig_at(lx, node, declared, args));
+  target := try(lower_operand_before(lx, callee, args, usize(0)));
+  own := match(operand_type(&lx.b.body, target), .Ok(t) => step_base(&t), .Err(_) => step_base(declared));
+  // Read before the arguments add their statements.
+  def_sig := _definition_fn_sig(lx, target, &own);
+  mut(lends) := _no_lends(_keeps_a_reference(&sig));
+  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  _emit_call(lx, node, Callee.Indirect(target : target, def_sig : def_sig), &operands, &sig.result, &lends, want)
+});
+/// `__yo_cell(V)(value, alloc)` and `__yo_atomic_cell(V)(value, alloc)`: the
+/// run-time call that allocates a counted cell from its payload and its
+/// allocator, which are the two arguments the evaluator recorded.
+_call_cell :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  cell_ty := try(lx.type_of(node));
+  (is_atomic, payload) := match(
+    &step_base(&cell_ty),
+    Rc(.Struct({ constructor_func_id : builtin, field_types : fields })) => match(fields.get(usize(0)), .Some(t) => (builtin.* == BK_YO_ATOMIC_CELL, t), .None => return(.Err(lx.fault("cell", `a cell type has no payload`, node)))),
+    _ => return(.Err(lx.fault("cell", `a cell's constructor gives no cell`, node)))
+  );
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("call-arity", `a cell's constructor takes its payload and its allocator`, node)));
+  });
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(payload);
+  slots.push(try(lx.type_of(&args(usize(1)))));
+  mut(lends) := _no_lends(true);
+  operands := try(_lower_args(lx, args, &slots, &mut lends));
+  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(ArrayList(String).new(), slots, &cell_ty));
+  _emit_call(lx, node, callee, &operands, &cell_ty, &lends, want)
+});
+// ---------------------------------------------------------------------------
+// The entry
+// ---------------------------------------------------------------------------
+/// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
+/// `Reach.Head(YirKind.OrdinaryCall)` (a head the table classes as a call:
+/// `recur`, `assert`, an infix `&` or `*`) or `Reach.ValueCallee` (a head the
+/// table does not have, or a callee that is itself a call, whose callee
+/// evaluated to a value that is called or indexed), which the records tell
+/// apart, or with `Reach.TypeCallee` for a counted cell's constructor.
+lower_call :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    reach : Reach,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
+  info := try(lx.info(node));
+  // `xs(i)` through `Index` or `IndexMut`: the method's call, with the
+  // indexed place as its receiver.
+  match(
+    expr_info_index_method_value(&info),
+    .Some(method) => {
+      mut(nodes) := ArrayList(AstExpr).new();
+      nodes.push(Rc.clone(callee));
+      match(written.get(usize(0)).cloned(), .Some(at) => nodes.push(at), .None => return(.Err(lx.fault("shape", `an index has no argument`, node))));
+      return(_call_function(lx, node, _index_name(&method), &method, expr_info_index_method_type(&info), &nodes, want));
+    },
+    .None => ()
+  );
+  // An array's element is built in: the evaluator records the pointer type
+  // of an index and no method.
+  if(expr_info_index_trait_ptr_type(&info).is_some(), {
+    mut(nodes) := ArrayList(AstExpr).new();
+    nodes.push(Rc.clone(callee));
+    match(written.get(usize(0)).cloned(), .Some(at) => nodes.push(at), .None => return(.Err(lx.fault("shape", `an index has no argument`, node))));
+    return(_lower_array_index(lx, node, &nodes, &t_reference(&step_base(&run_time_type(&info)), false), want));
+  });
+  // `!`, `~` and `-` on a primitive operand run the builtin: the evaluator
+  // records the prelude's wrapper for them (`not`, `bit_not`, `neg`), or, in
+  // a specialized body, no arguments and the operator's compile-time twin.
+  one := Option(usize).Some(usize(1));
+  if(ast_expr_is_fn_call_of(node, "!", one) || ast_expr_is_fn_call_of(node, "~", one) || ast_expr_is_fn_call_of(node, "-", one), {
+    operand_ty := step_base(&try(lx.type_of(&written(usize(0)))));
+    match(
+      _prefix_builtin(&head_of(node), &operand_ty),
+      .Some(builtin) => {
+        mut(slots) := ArrayList(TypeValue).new();
+        slots.push(operand_ty);
+        return(_lower_alias(lx, node, &builtin, usize(1), &slots, &written, want));
+      },
+      .None => ()
+    );
+  });
+  // An operator in a specialized body may have no recorded arguments: they
+  // are the written ones, as codegen takes them (`_generate_inline_call`).
+  args := match(
+    info.runtime_arg_exprs_in_order(),
+    .Some(list) => list,
+    .None => cond(
+      ast_expr_is_atom(&callee) => written.clone(),
+      true => return(.Err(lx.fault("call-args", `the evaluator recorded no run-time arguments for the call`, node)))
+    )
+  );
+  if(reach == Reach.TypeCallee, {
+    return(_call_cell(lx, node, &args, want));
+  });
+  // `(T <: CloneInto).clone_into(src, dst)` at a `Dyn` that lists `Clone`.
+  if(is_dyn_clone_into_witness(ast_expr_id(&callee)) && (args.len() == usize(2)), {
+    src_ty := step_base(&t_slot_pointee(&step_base(&try(lx.type_of(&args(usize(0)))))));
+    dst_ty := try(lx.type_of(&args(usize(1))));
+    node_ty := try(lx.type_of(node));
+    mut(slots) := ArrayList(TypeValue).new();
+    slots.push(t_reference(&src_ty, false));
+    slots.push(dst_ty);
+    return(_call_dyn(lx, node, String.from("Clone"), String.from("clone_into"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &args, want));
+  });
+  member := _member_of(&callee);
+  match(
+    &member,
+    .Some(m) => {
+      through_dyn := try(_try_dyn_member(lx, node, m, &args, want));
+      match(through_dyn, .Some(got) => return(.Ok(got)), .None => ());
+    },
+    .None => ()
+  );
+  recorded_ty := lookup_method_callee_type(ast_expr_id(node));
+  // The method the evaluator resolved.
+  match(
+    lookup_method_callee_value(ast_expr_id(node)),
+    .Some(value) => if(is_func_val(&value) && !is_closure_fn(&_func_id_of(&value)), {
+      return(_call_function(lx, node, _callee_name(node), &value, recorded_ty, &args, want));
+    }),
+    .None => ()
+  );
+  // The body's own function.
+  if(ast_expr_is_atom(&callee) && (ast_expr_token(&callee).*.value.* == BF_RECUR), {
+    return(_call_self(lx, node, recorded_ty, &args, want));
+  });
+  recorded := lx.info_opt(&callee);
+  if(recorded.is_none(), {
+    // A method with no resolved function: a call in a generic body, which
+    // is evaluated again at each instantiation.
+    match(
+      recorded_ty,
+      .Some(t) => {
+        lx.note("call: a method with no resolved function");
+        at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => if(member.is_some(), bound_member_sig(&ast_expr_token(&parts(usize(1)))), Option(TypeValue).None), Rc(.Atom(..)) => Option(TypeValue).None);
+        by_trait := _hidden_member(lx, &callee, &t, &Option(TypeValue).None, &at_bound);
+        return(_call_named(lx, node, &t, _member_def(lx, &member, _callee_name(node)), Option(FuncId).None, &by_trait, &args, want));
+      },
+      .None => ()
+    );
+  });
+  callee_info := match(recorded, .Some(ci) => ci, .None => return(.Err(lx.fault("no-callee", `nothing records what \`${_callee_name(node)}\` calls`, node))));
+  // A function the callee evaluated to. A callee that is a call or a block
+  // still runs, before the arguments.
+  match(
+    callee_info.value(),
+    .Some(value) => if(is_func_val(&value) && !is_closure_fn(&_func_id_of(&value)), {
+      if(!ast_expr_is_atom(&callee) && member.is_none(), {
+        try(lower_effect(lx, &callee));
+      });
+      return(_call_function(lx, node, _callee_name(node), &value, Option(TypeValue).Some(callee_info.ty()), &args, want));
+    }),
+    .None => ()
+  );
+  callee_ty := step_base(&t_slot_pointee(&step_base(&_held_type(&callee_info))));
+  match(
+    _closure_sig_of(lx, &callee, &callee_ty),
+    .Some(sig) => return(_call_closure(lx, node, &callee, &sig, &args, want)),
+    .None => ()
+  );
+  symbol := match(&callee_ty, Rc(.Func({ meta : m })) => m.*.*.extern_name.clone(), _ => return(.Err(lx.fault("no-callee", `the callee \`${_callee_name(node)}\` is neither a function nor a closure`, node))));
+  match(
+    symbol,
+    .Some(name) => cond(
+      // `unsafe.cast` is `__yo_as` by another name, and a cast is read off
+      // its own node.
+      (name == BF_YO_AS) => lower_builtin(lx, node, Reach.Head(kind : YirKind.As), want),
+      // An `extern` name that is a builtin codegen emits inline.
+      is_builtin_yo_inline_function(&name) => {
+        sig := try(_sig_at(lx, node, &callee_ty, &args));
+        _lower_alias(lx, node, &name, args.len(), &sig.slots, &args, want)
+      },
+      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(FuncId).None, &Option(_Written).None, &args, want),
+      // `f` that holds a C function: what it holds now is called.
+      true => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
+    ),
+    .None => {
+      // `T.(==)(a, b)`: a member that is no field and that nothing resolved.
+      // It is met in the trial of a generic body, whose instances resolve it.
+      match(
+        &member,
+        .Some(m) => {
+          recv := lx.info_opt(&_of_witness(&m.recv));
+          recv_ty := match(&recv, .Some(i) => step_base(&t_slot_pointee(&step_base(&i.ty()))), .None => t_unit());
+          if(field_index(&recv_ty, &m.label).is_none(), {
+            // The operands are lowered for what their types say: the state
+            // argument of `T.alloc(p, …)` is a `*T`, which makes the body one
+            // of an abstract trial.
+            _operands := try(lower_operands(lx, &args));
+            of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !none_is_open(kept_some_types(&t)), _ => false), .None => false);
+            return(.Err(if(of_variable && body_is_closed(&lx.b.body), lx.unlowered_as(node, "a member of a type variable"), lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node))));
+          });
+        },
+        .None => ()
+      );
+      _call_indirect(lx, node, &callee, &callee_ty, &args, want)
+    }
+  )
+});
+export(function_ref, function_row, extern_ref, extern_row, lower_call);

@@ -1,0 +1,19 @@
+// expect: E0901
+// In an `io.async` body, before an await.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+pick :: (fn(s : &String) -> Option(&String))(.Some(s));
+run :: (fn(io : Io) -> Impl(Future(Option(usize))))(
+  io.async((io : Io) => {
+    y := String.from("a heap string, long enough");
+    c := try(pick(&y)).*;
+    io.await(yield_now(io));
+    .Some(c.len() + y.len())
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  n := io.await(run(io));
+  println(n.unwrap_or(usize(0)));
+});
+export(main);
