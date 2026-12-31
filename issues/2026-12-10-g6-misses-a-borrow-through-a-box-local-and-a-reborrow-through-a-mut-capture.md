@@ -2,6 +2,8 @@
 
 **Severity:** S2 — two `gen` bodies GENERATORS G6 rejects pass `yo check`; both run clean (the plan's findings c and d), so the gap is a rule the checker does not yet enforce, not a dangling reference.
 
+**2026-12-31, yo-b1d:** half repaired. `tests/generators/corpus/gen-box-source-borrowed.yo` is now E0942; `yo check` still accepts `gen-walk-mut-capture-twice.yo`.
+
 ## Symptom
 
 Both rows of `tests/generators/corpus/` expect `LIVE_ACROSS_YIELD` (E0942)

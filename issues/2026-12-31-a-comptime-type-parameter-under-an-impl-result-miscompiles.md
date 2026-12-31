@@ -2,6 +2,8 @@
 
 **Severity:** S2: a program `yo check` accepts does not compile.
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The first program is E1301, the second invalid C (LLVM: E1510); with `(v : i32) =` the first prints 5.
+
 ## Reproducer
 
 An internal compiler error:
