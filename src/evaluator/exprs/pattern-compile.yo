@@ -2139,6 +2139,23 @@ compile_pattern :: (
   // Everything else is a compile-time constant compared with `==`.
   .Ok(try(_compile_const_expr(e, norm_position_type(position_ty), value_opt, pc, env, ctx)))
 });
+/// Is a known string the string of a pattern? `==` on two `str` is a function
+/// that the evaluator does not run, so its test has no value. Both are kept as
+/// quoted literals with their escapes decoded; `.None` for anything else.
+_same_known_string :: (fn(pattern_value : &EvalValue, value_opt : &Option(EvalValue)) -> Option(bool))(
+  match(
+    pattern_value,
+    Rc(.StrLit(a)) => match(
+      value_opt,
+      .Some(Rc(.StrLit(b))) => cond(
+        (a.starts_with("\"") && b.starts_with("\"")) => Option(bool).Some(a.* == b.*),
+        true => Option(bool).None
+      ),
+      _ => Option(bool).None
+    ),
+    _ => Option(bool).None
+  )
+);
 /// Does the pattern match the known value? `.None` = cannot be decided at
 /// compile time (unknown value, or a comparison that did not fold).
 match_value :: (fn(p : &Pattern, value_opt : &Option(EvalValue), ctx : &EvalContext) -> Option(bool))(
@@ -2146,12 +2163,12 @@ match_value :: (fn(p : &Pattern, value_opt : &Option(EvalValue), ctx : &EvalCont
     p,
     .Wildcard => Option(bool).Some(true),
     .Bind(..) => Option(bool).Some(true),
-    .Const(_, _, _, _, test_) => match(
+    .Const(value, _, _, _, test_) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&test_.*)),
       .Some(ti) => match(
         ti.value(),
-        .Some(v) => match(v, Rc(.BoolVal(b)) => Option(bool).Some(b), _ => Option(bool).None),
-        .None => Option(bool).None
+        .Some(Rc(.BoolVal(b))) => Option(bool).Some(b),
+        _ => _same_known_string(&value.*, value_opt)
       ),
       .None => Option(bool).None
     ),
