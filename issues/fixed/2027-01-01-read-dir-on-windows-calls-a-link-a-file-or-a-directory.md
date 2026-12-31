@@ -1,6 +1,6 @@
 # `read_dir` on Windows calls a link a file or a directory, so `remove_dir_all` empties what a junction names
 
-**Severity:** S1 (data loss: files outside the tree are deleted; read from the code on 2027-01-01, not run yet)
+**Severity:** S1 (data loss: files outside the tree are deleted; read from the code on 2027-01-01)
 
 ## What happens
 
@@ -25,4 +25,5 @@ them). So on Windows:
 
 `yo build` also looks for its own links in `yo-out/deps` with `read_dir`, and never found one on Windows.
 
-Tests: `tests/fs/fs-convenience.test.yo`, with junctions, and with symbolic links where Windows lets the user make them.
+Tests: `tests/fs/fs-convenience.test.yo`, with junctions, and with symbolic links where Windows lets the user make them. They pass on
+Windows x64 and arm64, through C and through LLVM (run 53028760631), and so does the test of `compute_content_hash` above.
