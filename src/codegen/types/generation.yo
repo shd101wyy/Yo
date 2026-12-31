@@ -371,7 +371,10 @@ generate_union_declaration :: (fn(union_type : &TypeValue, c_name : &String, con
       match(
         &shape,
         .Overlay(names, members) => {
-          context.emitter.emit_declaration_string_line(`typedef union { // ${name} : ${type_to_string(union_type)}`);
+          // Tagged, as the forward declaration of its name is
+          // (`generate_type_declarations`): a pointer to it may be written above.
+          _prewarm_member_types(&shape, context);
+          context.emitter.emit_declaration_string_line(`typedef union ${c_name}_union { // ${name} : ${type_to_string(union_type)}`);
           _emit_members(names, members, "  ", c_name, false, context);
           context.emitter.emit_declaration_string_line(`} ${c_name};`);
           context.emitter.emit_declaration_line("");
@@ -1495,7 +1498,7 @@ _walk_by_value_dep :: (fn(deps_set : &mut HashSet(String), ft : &TypeValue, self
     (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_newtype_type(ft))) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
-    is_tuple_type(ft) => {
+    (is_tuple_type(ft) || is_union_type(ft)) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
     // A closure-valued field types as the closure's Func type but is EMITTED
@@ -1894,7 +1897,7 @@ _deferred_decl_cnames :: (
         (is_enum_type(&ty) && (!can_optimize_as_simple_enum(&ty) && !can_optimize_as_nullable_pointer(&ty).is_some())) => {
           out.insert(entry.c_name.clone());
         },
-        is_tuple_type(&ty) => {
+        (is_tuple_type(&ty) || is_union_type(&ty)) => {
           out.insert(entry.c_name.clone());
         },
         true => ()
@@ -1916,7 +1919,7 @@ _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= co
 });
 /// Emit all C type declarations: runtime preamble, forward declarations, then the
 /// types in dependency (topological) order, then nullable-pointer enums and the
-/// dyn/union/future pass. (src 90-968).
+/// dyn/future pass. (src 90-968).
 ///
 /// DEFERRED (documented): Gap-6 SomeType.resolvedConcreteType field-type
 /// resolution in the dependency analysis is skipped (the corpus is monomorphized
@@ -1988,6 +1991,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
               l.push_str("; // Forward declaration");
               context.emitter.emit_declaration_string_line(&l);
             },
+            is_union_type(&ty) => context.emitter.emit_declaration_string_line(`typedef union ${cn}_union ${cn}; // Forward declaration`),
             true => ()
           )
         );
@@ -2078,6 +2082,11 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           entries.push(_TypeWalkEntry(type_id : tid.clone(), ty : ty, c_name : entry.c_name.clone(), kind : String.from("tuple")));
           cname_to_typeid.insert(entry.c_name.clone(), tid.clone());
         },
+        is_union_type(&ty) => {
+          index_of.insert(tid.clone(), entries.len());
+          entries.push(_TypeWalkEntry(type_id : tid.clone(), ty : ty, c_name : entry.c_name.clone(), kind : String.from("union")));
+          cname_to_typeid.insert(entry.c_name.clone(), tid.clone());
+        },
         true => ()
       )
     );
@@ -2143,25 +2152,22 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             },
             _ => ()
           ),
-          (e.kind == "tuple") => match(
-            &e.ty,
-            Rc(.Tuple(_, field_types)) => {
-              nft := field_types.len();
-              (ti : usize) = usize(0);
-              while(ti < nft, {
-                match(
-                  field_types.get(ti),
-                  .Some(ft) => {
-                    match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
-                    _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
-                  },
-                  .None => ()
-                );
-                ti = (ti + usize(1));
-              });
-            },
-            _ => ()
-          ),
+          ((e.kind == "tuple") || (e.kind == "union")) => {
+            field_types := match(&e.ty, Rc(.Tuple(_, held)) => Rc.clone(held), Rc(.Union(_, _, held)) => Rc.clone(held), _ => no_types());
+            nft := field_types.len();
+            (ti : usize) = usize(0);
+            while(ti < nft, {
+              match(
+                field_types.get(ti),
+                .Some(ft) => {
+                  match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
+                  _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
+                },
+                .None => ()
+              );
+              ti = (ti + usize(1));
+            });
+          },
           true => ()
         );
         in_degree.push(dset.len());
@@ -2215,6 +2221,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
         (e.kind == "struct") => generate_struct_declaration(&e.ty, e.c_name.clone(), context),
         (e.kind == "enum") => generate_enum_declaration(&e.ty, e.c_name.clone(), context),
         (e.kind == "tuple") => generate_tuple_declaration(&e.ty, e.c_name.clone(), context),
+        (e.kind == "union") => generate_union_declaration(&e.ty, e.c_name.clone(), context),
         true => ()
       )
     );
@@ -2265,7 +2272,8 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     });
     nkeys = _unseen_type_ids(context, &mut pass4_seen);
   });
-  // Fifth pass: dyn / union / future-trait declarations.
+  // Fifth pass: dyn / future-trait declarations, and a union registered since the
+  // sorted pass.
   pass5_futures := HashSet(String).new();
   pass5_seen := HashSet(String).new();
   okeys := _unseen_type_ids(context, &mut pass5_seen);
@@ -2284,7 +2292,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
               !skip,
               cond(
                 is_dyn_type(&ty) => generate_dyn_declaration(&ty, entry.c_name.clone(), context),
-                (is_union_type(&ty) && !od_done) => generate_union_declaration(&ty, entry.c_name.clone(), context),
+                (is_union_type(&ty) && !od_done && !array_available.contains(entry.c_name.clone())) => generate_union_declaration(&ty, entry.c_name.clone(), context),
                 (is_future_trait_type(&ty) && !od_done) => {
                   pass5_futures.insert(entry.c_name.clone());
                   generate_future_trait_declaration(&ty, entry.c_name.clone(), context);

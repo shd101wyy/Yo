@@ -47,6 +47,7 @@
   note_ctor_over_variables,
   value_to_string
 } :: import("../../value.yo");
+{ is_fn_ctfe_clone } :: import("../../function-value.yo");
 { stable_module_id, debug_knob } :: import("../../utils.yo");
 {
   EvalContext,
@@ -68,7 +69,7 @@
 { enter_callee_body, leave_callee_body } :: import("../context.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
 { format_error_message, format_error_message_with_help, with_code, note_diagnostic_of_token, YoError } :: import("../../error.yo");
-{ E_RECURSIVE_ORIGIN_CHANGED, E_SPECIALIZATION_DEPTH, Diagnostic } :: import("../../diagnostics.yo");
+{ E_COMPTIME_ARGUMENT, E_RECURSIVE_ORIGIN_CHANGED, E_SPECIALIZATION_DEPTH, Diagnostic } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { _elide_nested_text } :: import("./helper.yo");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
@@ -2295,6 +2296,27 @@ evaluate_comptime_fn_call :: (
       )
     }
   );
+  // The compile-time version of a run-time function (`comptime_fn`) that did
+  // not come to a value: its body calls what cannot run while compiling. Every
+  // use of the result would name a constant that nothing declares.
+  if(ctfe_live && is_unknown_val(&body_value) && !ctx.is_analyzing_ctfe_capability && !in_def_time_trial() && match(function_value, Rc(.FuncVal(cl_fvd, _)) => is_fn_ctfe_clone(&cl_fvd.*.*.func_id), _ => false), {
+    _cfc_drop_at(the_entry_idx, temp_cache_index);
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                match(function_callee_expr, .Some(e) => ast_expr_token(&e.*), .None => ast_expr_token(&body_expr)),
+                `This call of a \`comptime_fn\` function has no value at compile time: its body calls a function that cannot run while compiling.`
+              ),
+              E_COMPTIME_ARGUMENT
+            )
+          )
+        )
+      )
+    );
+  });
   // A constant result is held at the declared result type, and an integer must
   // fit it (E1102): `comptime(u8)` returned 44 for 300.
   at_result_type := comptime_value_at_type(&body_value, &body_info.ty(), &return_type, ast_expr_token(&evaled_body));

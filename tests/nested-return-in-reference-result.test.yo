@@ -1,0 +1,53 @@
+//! A `return` inside a function literal belongs to that literal: the body of a
+//! function with a reference result keeps its own results
+//! (issues/fixed/2026-11-30-a-return-in-a-function-literal-inside-a-reference-result-body-is-rewritten-as-the-results.md).
+{ assert } :: import("std/assert");
+Holder :: struct(v : i32, w : i32);
+_get :: (fn(h : &Holder) -> &i32)({
+  f := (fn(y : i32) -> i32)({
+    if(y > i32(0), {
+      return(y);
+    });
+    i32(0)
+  });
+  if(f(i32(1)) == i32(0), {
+    return(&h.w);
+  });
+  &h.v
+});
+_get_mut :: (fn(h : &mut Holder, second : bool) -> &mut i32)({
+  (pick : Impl(Fn(b : bool) -> i32)) = (
+    b => {
+      if(b, {
+        return(i32(1));
+      });
+      i32(0)
+    }
+  );
+  if(pick(second) == i32(1), {
+    return(&mut h.w);
+  });
+  &mut h.v
+});
+_count :: (fn(n : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(true, {
+    f := (fn(y : i32) -> i32)({
+      return(y + i32(1));
+    });
+    i = f(i);
+    if(i >= n, {
+      break;
+    });
+  });
+  i
+});
+test("a return of a literal in the body of a reference result", {
+  h := Holder(v : i32(7), w : i32(8));
+  assert(_get(&h).* == i32(7), "a shared result");
+  mut(m) := Holder(v : i32(1), w : i32(2));
+  _get_mut(&mut m, true).* = i32(20);
+  _get_mut(&mut m, false).* = i32(10);
+  assert((m.v == i32(10)) && (m.w == i32(20)), "an exclusive result");
+});
+test("a return of a literal in a loop", assert(_count(i32(3)) == i32(3), "three rounds"));

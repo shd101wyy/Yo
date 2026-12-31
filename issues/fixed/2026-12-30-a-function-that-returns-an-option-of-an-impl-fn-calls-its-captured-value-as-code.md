@@ -30,7 +30,7 @@ READ of size 8
 
 ## Root cause
 
-The one of `issues/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md`: a type argument `Impl(Fn(...))` is stored as `void *`, and the closure is a struct of its captured values. There the C compiler refuses the assignment. Here nothing does: the caller's function has no closure of its own, so it reads the payload as a `void *` and calls it. From the C of `main`:
+The one of `issues/fixed/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md`: a type argument `Impl(Fn(...))` is stored as `void *`, and the closure is a struct of its captured values. There the C compiler refuses the assignment. Here nothing does: the caller's function has no closure of its own, so it reads the payload as a `void *` and calls it. From the C of `main`:
 
 ```c
 void* __yo_v_f = __yo_v_q.data.__yo_v_Some.__yo_v_value;
