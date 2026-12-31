@@ -9,8 +9,8 @@
 # not, the program is compiled with --sanitize address and
 # RUN: the use-after-free (or ICE) the missing rejection would ship is printed
 # beside the missing rejection, so a regression is never silent. A positive
-# control is compiled and run under ASan too and must exit 0; one without a `main`
-# is checked alone.
+# control is compiled and run under ASan too and must exit 0; one without a `main`,
+# or with a header `// not run: issues/<file>`, is checked alone.
 #
 # Each check has a process of its own: that is the gate. QUICK=1 is a quick
 # look while working, about a tenth of the work, and decides nothing: a
@@ -83,7 +83,8 @@ done < <(for dir in $DIRS; do printf '%s\n' "$dir"/*.yo; done | LC_ALL=C sort)
 [ "$shard_n" -eq 1 ] || echo "origins unsound (G-B): shard $shard_i/$shard_n, ${#programs[@]} of $idx programs"
 
 expect_of() { sed -n 's/^\/\/ expect: //p' "$1" | head -1; }
-has_main() { grep -q '^main ::' "$1"; }
+# A program that the C compiler refuses for an open issue says so: `// not run: issues/<file>`.
+runs() { grep -q '^main ::' "$1" && ! grep -q '^// not run: issues/' "$1"; }
 
 # The verdict of a check's log: `accept`, or the first error's code (`none`
 # for an error without one).
@@ -109,7 +110,7 @@ alone() { # <program>
       problem "$id: positive control rejected: $(grep -m1 '^error' "$log")"
       return
     fi
-    has_main "$prog" || { echo "pass $id"; return; }
+    runs "$prog" || { echo "pass $id"; return; }
     # A positive control: compile and run clean under ASan.
     run=$(asan_run "$prog" "$OUT/$id.asan.log")
     if [ "$run" != RUN-OK ]; then
@@ -158,7 +159,7 @@ run_group() { # <list> [<ok>]
 }
 
 export YO ROOT OUT
-export -f problem asan_run expect_of has_main verdict_of alone runs_clean run_group
+export -f problem asan_run expect_of runs verdict_of alone runs_clean run_group
 each() { xargs -r -P "$JOBS" -I{} bash -c "$1 \"\$1\"" _ {}; }
 
 printf '%s\n' "${programs[@]}" > "$OUT/all"
@@ -170,7 +171,7 @@ if [ "$GROUP" -gt 1 ]; then
   while IFS=$'\t' read -r prog log; do
     expect=$(expect_of "$prog")
     [ "$(verdict_of "$log")" = "$expect" ] || continue
-    if [ "$expect" = accept ] && has_main "$prog"; then echo "$prog" >> "$OUT/controls"; else echo "$prog" >> "$OUT/settled"; fi
+    if [ "$expect" = accept ] && runs "$prog"; then echo "$prog" >> "$OUT/controls"; else echo "$prog" >> "$OUT/settled"; fi
   done < "$OUT/runs.tsv"
   # A program that names the heap has to be the root module: it runs alone.
   xargs -r grep -L 'global_allocator' < "$OUT/controls" > "$OUT/shared"
