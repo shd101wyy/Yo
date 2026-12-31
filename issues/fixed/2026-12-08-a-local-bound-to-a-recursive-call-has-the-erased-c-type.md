@@ -2,6 +2,8 @@
 
 **Severity:** S2 — boxing a recursive call's future after binding it to a local (`f := fib(...); io.await(BoxFuture.new(f))`) passes `check` and fails in the C compiler.
 
+**Status:** fixed in v0.2.98 by the new printer; the old one went in v0.2.99. Test: `tests/c-of-lowered-bodies.test.yo`.
+
 **Found by:** ALLOCATION_FREE_ASYNC AFA-7, writing the test for E0936 through a local (`issues/fixed/2026-12-08-a-recursive-await-through-a-local-passes-check-and-emits-c-that-does-not-compile.md`).
 
 ## Reproducer
@@ -128,3 +130,6 @@ export(main);
 `yo check` accepts it, as it should: the future captured a plain reference. It is the control that
 `tests/origins/unsound/future-drop-reads-of-the-function-itself.yo` lacks, since a control there has to
 compile and run. Add it as `future-drop-reads-of-the-function-itself-pos.yo` with the fix of this issue.
+
+Added with the closing of this issue. The calls of the closure and the methods of an iterator in the own body are
+`issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md`, which stays open.

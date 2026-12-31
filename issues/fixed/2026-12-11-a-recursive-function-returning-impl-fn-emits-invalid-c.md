@@ -96,7 +96,7 @@ resolves the `Impl` to the closure instance struct, so the emitted C function
 returns `__yo_t_…_struct`, and the assignment from `void *` is a hard type
 error in C.
 
-`issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`
+`issues/fixed/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`
 traces the same shape for futures and recommends: "Declare a local initialized
 by a direct call with the callee's emitted future type
 (`awaited_future_c_type_override`), as the await and spawn paths do; or resolve
@@ -158,7 +158,7 @@ Impl(Fn(...)) returns its own call's closure": a named recursive call and a
 unresolved SomeT inside the body):
 
 - a local bound to the recursive call (`g := mk(n - 1); g`) is declared
-  `void*`: `issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`;
+  `void*`: `issues/fixed/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`;
 - calling the recursive call's closure inside the body (`mk(n - 1)(x)`) and a
   method on it: `issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md`;
 - a hidden type that contains itself (SICP's `repeated` written as

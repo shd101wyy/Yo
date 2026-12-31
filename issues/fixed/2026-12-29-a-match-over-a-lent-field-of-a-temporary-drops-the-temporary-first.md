@@ -2,7 +2,7 @@
 
 **Severity:** S2 (a `Drop` with an effect runs too early; no freed memory is read, since the arm reads a copy of the field)
 
-**Status:** open. Only the C emitter that walks the tree does it. `YO_EMIT_VIA=yir` has the right order.
+**Status:** fixed (v0.2.99): the C emitter that walked the tree did it, and it is deleted. Test: `tests/match-names-in-lowered-bodies.test.yo`.
 
 ```yo
 { println } :: import("std/fmt");
@@ -20,9 +20,8 @@ export(main);
 lent value lives to the end of the `match` or the statement.
 
 A field with a type that is not `Copy` does not get this far: it is refused
-(`2026-10-31-a-borrowed-match-scrutinee-of-a-call-results-move-only-field-is-a-false-e0901.md`), so nothing is read after it was freed.
+(`issues/2026-10-31-a-borrowed-match-scrutinee-of-a-call-results-move-only-field-is-a-false-e0901.md`), so nothing is read after it was freed.
 
 ## Repair
 
-The old emitter is deleted in v0.2.99 (`plans/ROADMAP.md`). The lowered body is what the borrow checkers judge, and it is right.
-When the C is printed from it by default, add the program as a test and close this.
+The C is printed from the lowered body, which is what the borrow checkers judge and has the right order.

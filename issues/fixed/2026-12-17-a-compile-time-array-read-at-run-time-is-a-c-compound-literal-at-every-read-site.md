@@ -2,8 +2,9 @@
 
 **Severity:** S3 — a performance observation: at `-O0` (the default `Optimize.Debug`) each read rebuilds the table; the generated C holds one copy of the table per read site.
 
+**Status:** fixed in v0.2.98 by the new printer; the old one went in v0.2.99. Test: `tests/cli-cases/a-compile-time-table-is-one-constant`.
+
 - Filed: 2026-12-17 from the Mojo study (`plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §8, F8; MJ22 `global_constant`). Reproduced on `yo 0.2.89` (a stage 1 of `92858b5c8`) with this tree's `std`, by reading the emitted C; run time was not re-measured (the study measured `-O0`: clang copies the table with `memcpy` per iteration and gcc writes 16 stores; at `-O2` both read constant data).
-- Status: open.
 
 ## Reproducer
 

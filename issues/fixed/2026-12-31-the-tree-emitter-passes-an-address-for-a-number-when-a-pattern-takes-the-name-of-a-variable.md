@@ -3,7 +3,8 @@
 **Severity:** S1 (silent miscompile), in the tree emitter alone: the default until v0.2.97, and `YO_EMIT_VIA=tree` or a function that is left since v0.2.98.
 
 **Found:** 2026-12-31, when the accepted programs of `tests/origins/unsound` were run with both printers (gate G-b, item 4,
-`pattern-binding-in-a-generic-body-pos.yo`). **Status:** open. The C printed from the lowered body is right, and v0.2.99 deletes the tree emitter.
+`pattern-binding-in-a-generic-body-pos.yo`). **Status:** fixed (v0.2.99): the tree emitter is deleted. The C printed from the lowered body is right. Test:
+`tests/match-names-in-lowered-bodies.test.yo`.
 
 ## Reproducer
 

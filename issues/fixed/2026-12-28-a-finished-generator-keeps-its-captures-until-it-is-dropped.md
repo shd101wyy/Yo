@@ -28,7 +28,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`YO_EMIT_VIA=tree`, the default, prints `finished`, then `drop cap`. The design says the other order: "Every exit (the
+`YO_EMIT_VIA=tree`, the default until v0.2.98, printed `finished`, then `drop cap`. The design says the other order: "Every exit (the
 body's end, `return`, a failed `try`) drops what is still owned before it sets the finished state; a finished generator
 drops nothing" (GENERATORS G9, and COROUTINES C9 for a completed coroutine).
 
@@ -39,10 +39,8 @@ The evaluator schedules the drop of an owned capture at the body's end, as it do
 to the dispose"), and the generator's `<G>_drop` runs `_emit_frame_capture_drops` in every state, the finished one
 too.
 
-## What is right
+## Fixed
 
-The lowered body has the drops where the evaluator scheduled them, before its `return`, so a step printed under
-`YO_EMIT_VIA=yir` follows G9 (`tests/cli-cases/emit-via-yir-prints-steps`). The tree emitter is wrong until it is
-deleted, or until the skip is taken out for a `gen` and a `coro`: the drops then set the captures' move flags, which
-`<G>_drop` reads already. An `io.async` body has the same skip. Whether a task drops its captures when it completes or
-when its block is released is decided with piece F4.
+In v0.2.99, with the deletion of the printer that walked the evaluated tree. The lowered body has the drops where the
+evaluator scheduled them, before its `return`, so every step follows G9
+(`tests/cli-cases/emit-via-yir-prints-steps`). It was right from v0.2.98 for what the new printer wrote.

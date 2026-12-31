@@ -2,6 +2,8 @@
 
 **Severity:** S2
 
+**Status:** fixed in v0.2.98 by the new printer; the old one went in v0.2.99. Test: `tests/c-of-lowered-bodies.test.yo`.
+
 The `ensures` binds `ps` to a borrow of the payload, and the body has an owned local `ps`. At a `return` (or a `try`) after
 that local is declared, the call `_small(ps)` in the clause is emitted for a parameter that is passed by value. `yo check`
 accepts the program and the C compiler refuses it. v0.2.95 and v0.2.96 do the same.
