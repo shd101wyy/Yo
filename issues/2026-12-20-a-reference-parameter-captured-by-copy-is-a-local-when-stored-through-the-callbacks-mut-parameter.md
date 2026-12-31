@@ -42,3 +42,15 @@ error: Cannot capture the borrow 'v' in a closure implicitly: 'v' is a local bor
 ## Root cause
 
 Traced by behaviour only. `{ v }` copies the reference, so the capture's value carries `v`'s origin `r`; the store check through the closure's `&mut` parameter instead roots the stored value at the capture binding `v` itself, a local of the closure's frame, and so reports E0912 (the return rule for a store through a parameter's pointee). The implicit-capture message (`src/evaluator/values/anonymous-function.yo`, "Cannot capture the borrow") carries no E-code and describes every reference binding as `v := &place`, a parameter included.
+
+## The same loss as E0923 (2026-12-31)
+
+A closure or an `io.async` block that captures a `v : &(i32, p)` beside `dst : &mut Option(&(i32, p))` and stores `v`
+into `dst.*` is refused with E0923, "a value holding origin `v`": the capture keeps the parameter's name as its origin
+and not `p`. The same store in the function's own body is accepted.
+
+```yo ignore
+(mut(g) : Impl(FnMut() -> unit)) = ({ dst, v }() => {
+  dst.* = .Some(v);
+});
+```

@@ -48,3 +48,9 @@ A struct's shell is expanded by `resolve_struct_shell`; step 4b reads `field_typ
 
 No test in `tests/` yet: the type of `tests/generic-instantiation-compat.test.yo`, "a generic constructor
 that names itself by its call", is the one to extend with the markers.
+
+## Its impls are not found either (added 2026-12-31)
+
+`impl(generic(T : Type), Lc(T), Tagged(tag : …))` with `Lc : struct(v : T, next : Option(Box(Lc(T))))`: `c.next`'s payload is still the
+placeholder of the recursion, `Box(recur_yo_id_…)`. `n.*.tag()` on it is E0610 and `_tag_of(&c.next)` with `where(T <: Tagged)` is
+E0602, while `Self` in the place of `Lc(T)` is right.
