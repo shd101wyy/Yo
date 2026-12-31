@@ -84,7 +84,7 @@ before the fix.
 
 A generic type's function taken as a value (`_Cell(i32).make`,
 `ArrayList(i32).new`) is not emitted with or without `dyn`:
-`issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md`.
+`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`.
 A generic function is not a first-class value: `dyn(identity)` for
 `identity :: (fn(generic(T : Type), x : T) -> T)` is rejected at `check`
 (E0601), as the same function is in a `fn(x : i32) -> i32` or an

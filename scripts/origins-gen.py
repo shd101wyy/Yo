@@ -25,9 +25,10 @@ Families (dimensions in FAMILIES below):
   args   value position of a loan x a `&mut` / moved argument x callee form              (audit §6 axes 1, 2)
   valpos a holder over a local of the position that yields it                            (audit §6 axis 3)
   join   every-arm assignment, loop back edge                                            (audit §6 axis 4)
+  given  slot that takes a function x how the closure is written x what it does with the `&T` it is lent
 
-Not generated yet (audit §6): the callee forms UFCS, `Dyn(Fn)`, `Dyn(Trait)`, a generic bound and an effect
-operation; the value positions guard and loop condition; the early-exit join.
+Not generated yet (audit §6): the callee forms UFCS, `Dyn(Trait)` and an effect operation; the value positions
+guard and loop condition; the early-exit join.
 
 Reproduce a run with YO_GEN_SEED=<n> (printed first), or one program with --sig <signature> (a finding's
 `// signature:` header). A signature is a function of the program alone, so a finding replays on any tree.
@@ -834,11 +835,124 @@ def gen_join(d):
     return b.render()
 
 
+# --- family: given ----------------------------------------------------------------------------------------------
+# A callee lends its function a place that ends: a local of its own, or a field that the caller replaces after the
+# call. What the function gives back must not hold that place, however the slot takes the function.
+GIVEN_SLOTS = {  # slot -> (Yo binders and parameter, Rust binders, Rust parameter, the function trait, how an argument is lent)
+    "once": ("generic(R : Type), f : Impl(FnOnce(v : &String) -> R)", "<R>", "f: impl FnOnce(&String) -> R", "FnOnce", ""),
+    "fn": ("generic(R : Type), f : Impl(Fn(v : &String) -> R)", "<R>", "f: impl Fn(&String) -> R", "Fn", ""),
+    "fnmut_lent": ("generic(R : Type), f : &mut Impl(FnMut(v : &String) -> R)", "<R>", "f: &mut impl FnMut(&String) -> R", "FnMut", "&mut "),
+    "fn_lent": ("generic(R : Type), f : &Impl(Fn(v : &String) -> R)", "<R>", "f: &impl Fn(&String) -> R", "Fn", "&"),
+    "bound": ("generic(R : Type, F : Type), f : F, where(F <: (Fn(v : &String) -> R))", "<R, F: Fn(&String) -> R>", "f: F", "Fn", ""),
+    "bound_lent": ("generic(R : Type, F : Type), f : &mut F, where(F <: (FnMut(v : &String) -> R))", "<R, F: FnMut(&String) -> R>", "f: &mut F", "FnMut", "&mut "),
+    "dyn_lent": ("generic(R : Type), f : &mut Dyn(FnMut(v : &String) -> R)", "<R>", "f: &mut dyn FnMut(&String) -> R", "FnMut", "&mut "),
+}
+GIVEN_RESULTS = {  # result -> (Yo body, its type, Yo reads, Rust body, Rust reads)
+    "clone": ("v.*.clone()", "String", "println(&r);", "v.clone()", 'println!("{}", r);'),
+    "len": ("v.*.len()", "usize", "println(&r);", "v.len()", 'println!("{}", r);'),
+    "opt": ("Option(&String).Some(v)", "Option(&String)", "match(r, .Some(s) => println(s), .None => ());", "Some(v)", 'if let Some(s) = r { println!("{}", s); }'),
+    "text": ("Option(&str).Some(v.as_str())", "Option(&str)", "match(r, .Some(s) => println(s), .None => ());", "Some(v.as_str())", 'if let Some(s) = r { println!("{}", s); }'),
+    "tuple": ("(&v.*, i32(1))", "Tuple(&String, i32)", "println(r.0);", "(v, 1)", 'println!("{}", r.0);'),
+    "g1": ("G1(&String)(at : v)", "G1(&String)", "println(r.at);", "G1 { at: v }", 'println!("{}", r.at);'),
+    "list": ("{ mut(l) := ArrayList(&String).new(); l.push(v); l }", "ArrayList(&String)", "println(r(usize(0)));", "vec![v]", 'println!("{}", r[0]);'),
+    "deep": ("Option(Option(&String)).Some(Option(&String).Some(v))", "Option(Option(&String))", "match(r, .Some(o) => match(o, .Some(s) => println(s), .None => ()), .None => ());", "Some(Some(v))", 'if let Some(Some(s)) = r { println!("{}", s); }'),
+    "outer": ("Option(&String).Some(k)", "Option(&String)", "match(r, .Some(s) => println(s), .None => ());", "Some(k)", 'if let Some(s) = r { println!("{}", s); }'),
+    "stash": ("{ h.* = .Some(v); }", "unit", "match(kept, .Some(s) => println(s), .None => ());", "{ kept = Some(v); }", 'if let Some(s) = kept { println!("{}", s); }'),
+}
+GIVEN_DIMS = {
+    "slot": list(GIVEN_SLOTS),
+    "written": ["literal", "borrowed", "named", "field", "returned"],
+    "callee": ["function", "method", "two_calls", "cell"],
+    "result": list(GIVEN_RESULTS),
+}
+
+
+def given_valid(d):
+    if d["written"] == "borrowed" and not GIVEN_SLOTS[d["slot"]][4]:
+        return False
+    if d["slot"] == "dyn_lent" and d["written"] != "named":
+        return False  # a literal becomes a `Dyn` by `dyn(Box.new(...))`
+    if d["callee"] == "cell" and d["slot"] != "fnmut_lent":
+        return False  # `RefCell.with`, whose slot this is: a `&` of the cell admits the write that drops the value
+    if d["written"] == "returned" and d["result"] in ("outer", "stash"):
+        return False  # what the maker's closure would capture ends with the maker
+    return d["result"] != "stash" or GIVEN_SLOTS[d["slot"]][3] != "Fn"  # an `Fn` writes no capture
+
+
+def gen_given(d):
+    par_y, bind_r, par_r, trait, lent = GIVEN_SLOTS[d["slot"]]
+    body_y, ty, read_y, body_r, read_r = GIVEN_RESULTS[d["result"]]
+    b = Builder()
+    if d["result"] == "g1":
+        b.pre("G1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(at : T));", "struct G1<T> { at: T }")
+    if d["callee"] == "cell":
+        b.pre('{ RefCell } :: import("std/sync/refcell");', "use std::cell::RefCell;")
+        b.pre("", "fn with<R>(c: &RefCell<String>, f: &mut impl FnMut(&String) -> R) -> R { f(&c.borrow()) }")
+        b.emit(f'c := RefCell(String).new(String.from("{LONG1}"));', f'let c = RefCell::new(String::from("{LONG1}"));')
+    elif d["callee"] != "method":
+        b.pre(
+            f'run :: (fn({par_y}) -> R)({{\n  l := String.from("{LONG1}");\n  f(&l)\n}});',
+            f'fn run{bind_r}({par_r}) -> R {{ let l = String::from("{LONG1}"); f(&l) }}',
+        )
+    else:
+        binders, rest = par_y.split("), ", 1)
+        b.pre("Own :: struct(s : String);", "struct Own { s: String }")
+        b.pre(
+            f"impl(Own, run : (fn({binders}), self : &Self, {rest}) -> R)(f(&self.s)));",
+            f"impl Own {{ fn run{bind_r}(&self, {par_r}) -> R {{ f(&self.s) }} }}",
+        )
+        b.emit(f'mut(o) := Own(s : String.from("{LONG1}"));', f'let mut o = Own {{ s: String::from("{LONG1}") }};')
+    if d["callee"] == "two_calls":
+        b.pre(f"over :: (fn({par_y}) -> R)(run(f));", f"fn over{bind_r}({par_r}) -> R {{ run(f) }}")
+    caps = ""
+    if d["result"] == "outer":
+        b.emit(f'k0 := String.from("{LONG2}");', f'let k0 = String::from("{LONG2}"); let k = &k0;')
+        caps = "{ k : &k0 }"
+    if d["result"] == "stash":
+        b.emit("(mut(kept) : Option(&String)) = .None;", "let mut kept: Option<&String> = None;")
+        caps = "{ h : &mut kept }"
+    lit_y = f"({caps}(v) => {body_y})" if caps else f"(v => {body_y})"
+    lit_r = f"|v: &String| {body_r}"
+    arg = lit_y if d["written"] == "literal" else f"{lent}{lit_y}"
+    arg_r = f"{lent}{lit_r}"
+    if d["written"] == "named":
+        if d["slot"] == "dyn_lent":
+            b.emit(f"(mut(g) : Box(Dyn(FnMut(v : &String) -> {ty}))) = dyn(Box.new({lit_y}));", f"let mut g = {lit_r};")
+            arg = "&mut g.*"
+        else:
+            b.emit(f"(mut(g) : Impl({trait}(v : &String) -> {ty})) = {lit_y};", f"let mut g = {lit_r};")
+            arg = f"{lent}g"
+        arg_r = f"{lent}g"
+    elif d["written"] == "field":
+        b.pre("Keeps :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));", "struct Keeps<F> { f: F }")
+        b.pre("keep :: (fn(generic(F : Type), f : F) -> Keeps(F))(Keeps(F)(f : f));", "")
+        b.emit(f"(g : Impl({trait}(v : &String) -> {ty})) = {lit_y};", "")
+        b.emit("mut(h) := keep(g);", f"let mut h = Keeps {{ f: {lit_r} }};")
+        arg, arg_r = f"{lent}h.f", f"{lent}h.f"
+    elif d["written"] == "returned":
+        of_r = {"String": "String", "usize": "usize"}.get(ty) or ty.replace("Tuple(&String, i32)", "(&String, i32)").replace("ArrayList(", "Vec(").replace("(&String)", "<&String>").replace("(&str)", "<&str>").replace("Option(", "Option<").replace(">)", ">>")
+        b.pre(f"make :: (fn() -> Impl({trait}(v : &String) -> {ty}))({lit_y});", f"fn make() -> impl {trait}(&String) -> {of_r} {{ {lit_r} }}")
+        b.emit("mut(g) := make();", "let mut g = make();")
+        arg, arg_r = f"{lent}g", f"{lent}g"
+    if arg.startswith("(") and arg.endswith(")"):
+        arg = arg[1:-1]
+    call = {"function": "run", "method": "o.run", "two_calls": "over", "cell": "c.with"}[d["callee"]]
+    call_r = f"with(&c, {arg_r})" if d["callee"] == "cell" else f"{call}({arg_r})"
+    b.emit(f"{'' if d['result'] == 'stash' else 'r := '}{call}({arg});", f"let r = {call_r};")
+    if d["callee"] == "cell":
+        b.emit(f'consume(c.replace(String.from("{LONG2}")));', f'c.replace(String::from("{LONG2}"));')
+    if d["callee"] == "method":
+        b.emit(f'o = Own(s : String.from("{LONG2}"));', f'o = Own {{ s: String::from("{LONG2}") }};')
+    b.emit(read_y, read_r)
+    return b.render()
+
+
 FAMILIES = {
     "slot": (SLOT_DIMS, slot_valid, gen_slot),
     "args": (ARGS_DIMS, args_valid, gen_args),
     "valpos": (VALPOS_DIMS, valpos_valid, gen_valpos),
     "join": (JOIN_DIMS, join_valid, gen_join),
+    "given": (GIVEN_DIMS, given_valid, gen_given),
 }
 BASE = {fam: {k: v[0] for k, v in dims.items()} for fam, (dims, _, _) in FAMILIES.items()}
 BASE["slot"].update(event="none", create="ctor", sink="same", holder="ref", target="int", readpos="after")
@@ -979,7 +1093,9 @@ def rustc_verdict(path):
     if rc == 0:
         return ("OK",)
     codes = set(re.findall(r"error\[(E\d+)\]", out))
-    if codes & BORROW_CODES_RS or "lifetime may not live long enough" in out:
+    # two types that are written alike and differ in a lifetime: E0308, "expected `Option<&String>`, found `Option<&String>`"
+    alike = "E0308" in codes and re.search(r"expected \w+ `([^`]+)`\s+found \w+ `\1`", out)
+    if codes & BORROW_CODES_RS or "lifetime may not live long enough" in out or alike:
         return ("ERR", sorted(codes & BORROW_CODES_RS)[0] if codes & BORROW_CODES_RS else "lifetime")
     return ("TEMPLATE", sorted(codes)[0] if codes else "-", out.strip().split("\n")[0][:120])
 
@@ -1194,7 +1310,7 @@ def main():
     elif a.exhaustive:
         items = [(f, d) for f in fams for d in pool[f]]
     else:
-        weights = {"slot": 0.55, "args": 0.15, "valpos": 0.15, "join": 0.15}
+        weights = {"slot": 0.45, "args": 0.15, "valpos": 0.15, "join": 0.1, "given": 0.15}
         total = sum(weights[f] for f in fams)
         for f in fams:
             n = max(1, round(a.count * weights[f] / total))

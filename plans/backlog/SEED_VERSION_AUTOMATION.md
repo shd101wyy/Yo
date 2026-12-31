@@ -165,18 +165,6 @@ seed compiles (`src/`, `std/`, `build.yo`) writes several conditions as `require
 `requires(a && b)` by hand where the two conditions are separate facts (each failed check then names its own), and
 end the lists still accepted in `ensures`, `invariant` and the `where` of a trait and a derive.
 
-## Seed-gated follow-up (2026-12-29): a static binary's image of std (v0.2.98)
-
-`yo __std-image` needs two tables that codegen writes into the compiler: its module variables and the padding of their
-types (`g_module_variable_table`, `g_module_padding_table`). CI's musl leg (`build-linux-musl-static` in `test.yml`)
-tests a compiler that the seed emitted, so until `SEED_VERSION` emits both, the step "Assert the static binary writes an
-image of std and uses it" prints a notice and passes. The release itself is not gated on it: `release.yml` ships a
-bundle without an image and says so in the job's summary and in the smoke tests.
-
-**Once `SEED_VERSION` is v0.2.98 or later** the step fails when no image is written or used, without an edit. Then
-delete its `an older one built it` branch, so that a compiler that loses a table fails too. Failure mode if forgotten:
-SILENT (a notice in a green job).
-
 ## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
 
 `src/evaluator/exprs/pattern-compile.yo` compiles a structural pattern at a unique `Box(T)` position against `T`.

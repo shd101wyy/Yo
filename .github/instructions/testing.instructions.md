@@ -672,7 +672,7 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   F2 (#2136). Re-run `origins-corpus.sh today`, `origins-unsound.sh` and `model-corpus` over every program
   after the last develop merge.
 - G-D, the generator: `YO=<binary> python3 -I scripts/origins-gen.py` renders borrow programs (families
-  `slot`, `args`, `valpos`, `join`) plus rustc twins and minimizes each use-after-free or rustc
+  `slot`, `args`, `valpos`, `join`, `given`) plus rustc twins and minimizes each use-after-free or rustc
   disagreement into `tests/origins/gen-findings/`. `YO_GEN_SEED=<n>` replays, `--sig <signature>` runs
   one program, `--verify-known` reports which `tests/origins/gen-known.tsv` rows still reproduce (delete
   the row in the PR that fixes it). Needs clang (nix shell), optionally `rustc`. Nightly in
@@ -829,6 +829,7 @@ bash scripts/check-std-image.sh <stage 2>
 - A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable. It fails too for a `key` or a `mode` whose type needs more than a word and that `_SAID_BY_THE_KEY` (`src/std-image.yo`) does not name, and for a `key` that comes from a variable evaluation does not read.
 - A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
 - `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
+- A new option of `yo compile`, `check`, `test` or `build` gets a line in `scripts/check-std-image-flags.sh` (part of `check-std-image.sh`, and of CI's musl job): the image is used with it, or the line says why not. A `key` in the census that evaluation does not read changes no output, but every command with that option evaluates std again: `-g` was one, and `yo build` passes it.
 - `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.
 
 ## What CI runs where

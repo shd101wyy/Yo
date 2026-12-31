@@ -60,8 +60,8 @@
 { debug_knob, private_member_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, warning_diagnostic_of_token } :: import("../../error.yo");
-{ suggest_name, E_FIELD_NOT_FOUND, E_INVALID_PATTERN, E_VARIANT_PATTERN_SHAPE, Span, Repair, emit_warning } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, warning_diagnostic_of_token, YoError } :: import("../../error.yo");
+{ suggest_name, E_FIELD_NOT_FOUND, E_INVALID_PATTERN, E_VARIANT_PATTERN_SHAPE, E_MEMBER_BEHIND_DEREF, Span, Repair, emit_warning } :: import("../../diagnostics.yo");
 /// The `did you mean` help for a label among `labels`.
 _did_you_mean :: (fn(lbl : &String, labels : &ArrayList(String)) -> Option(String))(
   match(suggest_name(lbl, labels), .Some(near) => Option(String).Some(`did you mean "${near}"?`), .None => Option(String).None)
@@ -1820,6 +1820,26 @@ _cell_ctor_name :: (fn(t : &TypeValue) -> String)({
   full := type_to_string(t);
   match(full.find(String.from("(")), .Some(i) => full.substring(usize(0), i), .None => full)
 });
+/// E0623 for a `match` or a pattern that would look inside a raw pointer:
+/// `.*` is the only dereference, so none is written for the reader.
+raw_pointer_match_error :: (
+  fn(
+    tok : &Token,
+    what : &String,
+    ty : &TypeValue,
+    // One diagnostic.
+    ensures(r.diagnostics.len() == usize(1))
+  ) -> (r : YoError)
+)(
+  with_code(
+    &format_error_message_with_help(
+      tok,
+      &`${what} has type \`${type_to_string(ty)}\`, a raw pointer, and neither \`match\` nor a pattern reads through one.`,
+      &Option(String).Some(`match the place it points at, inside \`unsafe(...)\`: \`match(p.*, …)\`, or \`match(&p.*, …)\` when the value is not \`Copy\``)
+    ),
+    E_MEMBER_BEHIND_DEREF
+  )
+);
 /// Compile the pattern AST `e` against the type of its position.
 /// `value_opt` is the compile-time value at this position when the scrutinee
 /// is known (bindings then carry it, and constant tests fold).
@@ -1956,6 +1976,10 @@ compile_pattern :: (
       return(.Ok(Pattern.Bind(name : nm, token : ast_expr_token(e), atom : Rc.clone(e.*))));
     });
   });
+  // Everything below looks inside the value at this position.
+  if(is_pointer_type(position_ty), {
+    return(.Err(dyn(Box.new(raw_pointer_match_error(ast_expr_token(e), &String.from("The position of this pattern"), position_ty)))));
+  });
   // `Rc(p)` / `Arc(p)` — a WRAPPER pattern (plans/reference/VALUES_AND_OWNERSHIP.md
   // decision 31): the callee names the type constructor of the cell at this
   // position, `p` matches its payload, and the access path dereferences the
@@ -1964,8 +1988,7 @@ compile_pattern :: (
   match(
     _wrapper_pattern_ctor(e, env),
     .Some(ctor) => {
-      // One pointer level is looked through first, as at every position.
-      cell_ty := match(position_ty, Rc(.Pointer(p)) => Rc.clone(p), _ => Rc.clone(position_ty));
+      cell_ty := Rc.clone(position_ty);
       if(!_wrapper_position_matches(&cell_ty, &ctor), {
         article := if(ctor.name == "Box", String.from("a"), String.from("an"));
         return(
@@ -2449,4 +2472,4 @@ arm_is_classic :: (fn(pattern_ast : &AstExpr, p : &Pattern, has_guard : bool, pr
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_name_is_constant, reject_private_destructure, reject_constant_field);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, raw_pointer_match_error, match_value, arm_is_classic, pattern_name_is_constant, reject_private_destructure, reject_constant_field);

@@ -2797,27 +2797,21 @@ jobs:
       # The release stores std evaluated once beside the shipped binary
       # (src/std-image.yo), and only warns when that fails, since its tag is out
       # by then. So the failure has to show here: this libc copies the padding of
-      # a value with what lay on the stack, which a writer must not store. The
-      # binary of this job is emitted by the seed; while the seed does not emit
-      # the tables that a writer needs, the step says so and passes
-      # (plans/backlog/SEED_VERSION_AUTOMATION.md, "a static binary's image").
+      # a value with what lay on the stack, which a writer must not store.
       - name: Assert the static binary writes an image of std and uses it
         run: |
           docker run --rm -e YO_MAIN_STACK_MB=4096 \
             -v "$PWD:/w" -w /w alpine:3.20 sh -euc '
               mkdir -p /tmp/image && cd /tmp/image
               printf "main :: (fn() -> unit)(());\nexport(main);\n" > main.yo
-              if ! /w/yo-musl __std-image std.img check main.yo --std-path /w/std > write.log 2>&1; then
+              if ! /w/yo-musl __std-image std.img compile main.yo --skip-c-compiler --emit-c-to main.c --std-path /w/std > write.log 2>&1; then
                 cat write.log
-                if grep -q "an older one built it" write.log; then
-                  echo "::notice::the seed emits no tables for an image of std yet: nothing was checked"
-                  exit 0
-                fi
                 echo "::error::the static binary writes no image of std: the release would ship without one"
                 exit 1
               fi
               YO_IMAGE=std.img YO_IMAGE_VERBOSE=1 /w/yo-musl check main.yo --std-path /w/std > use.log 2>&1 || { cat use.log; exit 1; }
               grep -qx "image: used" use.log || { cat use.log; echo "::error::the static binary does not use its image of std"; exit 1; }
+              sh /w/scripts/check-std-image-flags.sh /w/yo-musl std.img /w/std
               ls -l std.img
             '
 
@@ -3114,7 +3108,8 @@ jobs:
         run: |
           /tmp/yo-stage2 init ./tmp/hello-world --name hello-world
           cd tmp/hello-world
-          sed -i 's|exe :: build.executable(.{ name: "hello-world", root: "./src/main.yo" });|exe :: build.executable(.{ name: "hello-world", root: "./src/main.yo", target: build.CompilationTarget.Wasm32_Unknown_Emscripten });|' build.yo
+          sed -i 's|\(exe :: build.executable(.{ .*root : "./src/main.yo"\) });|\1, target : build.CompilationTarget.Wasm32_Unknown_Emscripten });|' build.yo
+          grep -q Wasm32_Unknown_Emscripten build.yo # else the smoke builds for the host
           # List what emcc actually produced on failure. `build run` executes
           # node on the .js shim emcc emits beside the .html, so "Cannot find
           # module ...hello-world.js" says nothing about WHY it is missing —
