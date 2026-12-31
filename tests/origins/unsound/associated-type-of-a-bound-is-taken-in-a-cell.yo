@@ -1,0 +1,29 @@
+// expect: E0911
+// The same through a `&Self` and a cell
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Bag :: trait(Item : Type, put : (fn(self : &Self, v : Self.Item) -> unit));
+C :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Cell(Option(T))));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  C(T),
+  Bag(
+    Item : T,
+    put : (fn(self : &Self, v : T) -> unit)({
+      self.c.set(.Some(v));
+    })
+  )
+);
+go :: (fn(generic(S : Type, T : Type), s : &S, v : T, where(S <: Bag(Item := T))) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  k := C(&str)(c : Cell(Option(&str)).new(.None));
+  {
+    b := String.from("hello heap string");
+    r := b.as_str();
+    go(&k, r);
+  };
+  match(k.c.get(), .Some(s) => println(s), _ => ());
+});
+export(main);

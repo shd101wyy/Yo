@@ -41,6 +41,7 @@ json :: import("std/encoding/json");
   Span,
   Diagnostic,
   render_diagnostics_human,
+  with_std_directory,
   render_diagnostics_short,
   render_diagnostics_json,
   render_diagnostics_sarif,
@@ -53,6 +54,7 @@ json :: import("std/encoding/json");
   suggest_name,
   E_DEP_FETCH_FAILED
 } :: import("../../src/diagnostics.yo");
+{ set_std_module_root } :: import("../../src/utils.yo");
 // Build a dummy token for testing.
 make_token :: (fn(module_path : &String, input : &String, row : usize, column : usize, value : &String) -> Token)(
   Rc.new(
@@ -235,6 +237,25 @@ test("a coded diagnostic renders error[E0308] in both renderers", {
   assert(h == `error[E0308]: mismatched types\n  --> a.yo:1:1\n  |\n1 | x\n  | ^\nhelp: run \`yo explain E0308\` for more information`, `coded human, got:\n${h}`);
   sh := render_diagnostics_short(&diags);
   assert(sh == `a.yo:1:1: error[E0308]: mismatched types`, `coded short, got:\n${sh}`);
+});
+test("an anchor in std names the module until the text is printed", {
+  mut(diags) := ArrayList(Diagnostic).new();
+  diags.push(
+    Diagnostic(
+      code : Option(String).None,
+      severity : Severity.Error,
+      message : String.from("no std:/x here"),
+      span : Span(path : String.from("std:/prelude.yo"), row : usize(6), col : usize(2), len : usize(1)),
+      source_line : String.from("y := 1;")
+    )
+  );
+  human := render_diagnostics_human(&diags);
+  short := render_diagnostics_short(&diags);
+  assert(human.contains("--> std:/prelude.yo:7:3"), `the module's name, got:\n${human}`);
+  set_std_module_root(String.from("/toolchain/std"));
+  shown := with_std_directory(&human);
+  assert(shown.contains("--> /toolchain/std/prelude.yo:7:3") && shown.contains("no std:/x here"), `the anchor alone gets the directory, got:\n${shown}`);
+  assert(with_std_directory(&short) == "/toolchain/std/prelude.yo:7:3: error: no std:/x here", `the short format too, got:\n${short}`);
 });
 // ─── YoError.to_string — the bare-tail Stage-0 shape ─────────────────────────
 // This pins the TRAIT-DISPATCH tail (impl(YoError, Display) to_string =

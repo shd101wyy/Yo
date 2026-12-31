@@ -1,0 +1,96 @@
+// What a reference made through another one lends (PROOF_KERNEL section 11.3,
+// "Raw pointers", rule 3): `&mut p.*` lends what `p` points at, and never `p`
+// itself. The marks are those of straight.yo; `main` runs one of the marked
+// programs, by its number, and each stops at the check that is marked.
+{ ArrayList } :: import("std/collections/array-list");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Slot :: struct(at : u32, held : ?*u32);
+// Writes through a raw pointer, so the caller forgets all that it lent.
+stamp :: (fn(to : *u32, ensures(done)) -> (done : bool))({
+  unsafe(consume(to.* = u32(9)));
+  true
+});
+store :: (fn(s : &mut Slot, v : u32, ensures(done)) -> (done : bool))({
+  match(s.held, .Some(p) => unsafe(consume(p.* = v)), .None => ());
+  true
+});
+// `s` names the same slot after the call, whatever the call wrote.
+written_after :: (fn(s : &mut Slot, ensures(s.at == u32(7))) -> unit)({
+  _done := unsafe(store(&mut s.*, u32(1)));
+  s.at = u32(7);
+});
+// The view is lent again for each element, and `push` writes through a raw
+// pointer in each turn.
+copied :: (fn(xs : &[u8], ensures(r)) -> (r : bool))({
+  n := xs.len();
+  mut(out) := ArrayList(u8).new();
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    out.push(xs(i));
+  });
+  i == n
+});
+// What `s` points at was written by the callee.
+pointee_wrong :: (
+  fn(
+    s : &mut Slot,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := s.at;
+  _done := unsafe(store(&mut s.*, u32(2)));
+  s.at == before
+});
+// The local that `p` names is lent, though the second reference is made through
+// `p`.
+named_local_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(x) := u32(1);
+  p := &mut x;
+  q := &mut p.*;
+  _done := unsafe(stamp(addr_of(q.*)));
+  x == u32(1)
+});
+// `p` itself is lent as well, and names another place afterwards.
+turn_to :: (fn(generic(o : Origin), p : &mut&mut(u32, o), to : &mut(u32, o), ensures(done)) -> (done : bool))({
+  p.* = to;
+  true
+});
+turned_wrong :: (
+  fn(
+    a : &mut u32,
+    b : &mut u32,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(p) := &mut a.*;
+  q := &mut p.*;
+  q.* = u32(1);
+  _done := turn_to(&mut p, &mut b.*);
+  p.* == u32(1)
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).map(w => w.clone()).unwrap_or(``);
+  mut(n) := u32(1);
+  mut(m) := u32(5);
+  cond(
+    (which == "0") => {
+      mut(s) := Slot(at : u32(1), held : .None);
+      s.held = .Some(unsafe(addr_of(s.at)));
+      println(`${unsafe(pointee_wrong(&mut s))}`);
+    },
+    (which == "1") => println(`${named_local_wrong()}`),
+    (which == "2") => println(`${turned_wrong(&mut n, &mut m)}`),
+    true => {
+      mut(s) := Slot(at : u32(1), held : .None);
+      unsafe(written_after(&mut s));
+      xs := ArrayList(u8).from([u8(1), u8(2)]);
+      println(`${copied(&xs.*)} ${s.at}`);
+    }
+  );
+});
+export(main);

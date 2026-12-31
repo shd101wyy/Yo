@@ -32,6 +32,12 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
 
+发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
+标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
+几分之一秒，而不是大约十秒。只有编译器、目标平台和 `std/` 都与生成它时相同才会使用
+它；其他情况下，或者该文件不存在时，编译器自行求值标准库，结果相同。
+`YO_IMAGE_VERBOSE=1` 会打印是否使用了它，`YO_IMAGE=off` 则不使用它。
+
 本页其余部分用于手动配置 C 工具链或排查安装失败。
 
 ## C 工具链
@@ -172,6 +178,9 @@ $ scoop install vcpkg
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+编译器链接 OpenSSL，因此需要它的开发文件（Debian 与 Ubuntu：`libssl-dev`；Fedora：`openssl-devel`；macOS：
+`brew install openssl@3`）。在 Linux 上，脚本在安装其他依赖时一并安装它；它通过 `pkg-config` 查找其位置，也知道 Homebrew 的安装位置。
 
 这样构建的安装没有 `vendor/` 目录，因此声明了 `Mimalloc` 的根模块在那里无法构建
 （[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#堆)）。

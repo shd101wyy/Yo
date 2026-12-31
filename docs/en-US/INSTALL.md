@@ -34,6 +34,14 @@ its options:
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
 
+The largest file of a release is `std.img`, about 230 MB (32 MB of the download):
+the standard library as the compiler holds it after evaluating it. A run that finds
+it beside `std/` starts from there, so a small program is checked in a fraction of
+a second instead of about ten. It is used only for the compiler, the target and
+the `std/` it was made from; in every other case, and when it is missing, the
+compiler evaluates the standard library itself, with the same result.
+`YO_IMAGE_VERBOSE=1` prints whether it was used, and `YO_IMAGE=off` leaves it out.
+
 The rest of this page is for setting the C toolchain up by hand, or for
 diagnosing a failed install.
 
@@ -192,6 +200,10 @@ toolchain and imply `--from-source`:
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+The compiler links OpenSSL, so its development files must be there (Debian and Ubuntu: `libssl-dev`; Fedora:
+`openssl-devel`; macOS: `brew install openssl@3`). On Linux the script installs them with the other
+dependencies; it asks `pkg-config` where they are, and knows Homebrew's place for them.
 
 An install built this way has no `vendor/` directory, so a root that declares
 `Mimalloc` does not build there ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#the-heap)).

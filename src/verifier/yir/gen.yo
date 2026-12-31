@@ -30,7 +30,7 @@
 //! - Through a `&mut` that a callee returned, or one joined from two paths:
 //!   the same, because a callee may have made it of a raw pointer.
 //! - Never a local that owns no memory and whose address no statement let out
-//!   (`_note_lends`).
+//!   (`lends.yo`).
 //! - What an `UnsafeCell`, a union, a raw pointer or a `mut` global holds is
 //!   not kept at all: each read is a new symbol.
 //!
@@ -40,7 +40,8 @@
 //! them, is a fact of a call that returned, because a false one ended the
 //! process. Its checks are its own obligations and not the caller's, but for
 //! its `requires`, which the call gives as an obligation too. Any other
-//! callee may write what its arguments reach, and its result is unknown. The
+//! callee may write what its arguments reach, and its result is unknown but
+//! for what its running clauses say (`_open_contract`, `_close_contract`). The
 //! borrow checker enforces that for safe code. Nothing enforces it for
 //! `unsafe(...)`, so a callee that may write through a raw pointer, itself or
 //! in what it calls (`_may_write_raw`), is a write through a raw pointer.
@@ -58,6 +59,7 @@
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
 { needed } :: import("./needed.yo");
+{ Lends, no_lends } :: import("./lends.yo");
 { step_base, place_type, operand_type, has_drop_glue, rvalue_type } :: import("../../yir/place-type.yo");
 {
   AggregateKind,
@@ -74,7 +76,6 @@
   LocalKind,
   NO_STMT,
   Operand,
-  OperandList,
   OwnKind,
   Place,
   PlaceId,
@@ -114,6 +115,7 @@
   variant_payloads
 } :: import("./value.yo");
 { Claim, Moving, Side, claim_term, claims_of } :: import("./guess.yo");
+{ ClauseRange, Contract, Held, contract_of } :: import("./contract.yo");
 // ---------------------------------------------------------------------------
 // The result
 // ---------------------------------------------------------------------------
@@ -242,7 +244,8 @@ Variables :: struct(
   declared : ArrayList(VcDecl),
   /// For a variable of a symbol the walk lost the value of, why.
   whys : HashMap(String, String),
-  /// For a variable that is an enum's variant, that the enum has that one.
+  /// For a variable that is an enum's variant, that the enum has that one; for
+  /// an alignment, that it is not 0.
   ranges : HashMap(String, VcTerm)
 );
 derive(Variables, Clone);
@@ -376,21 +379,23 @@ Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), am
 _MAX_FRAMES :: usize(6);
 _MAX_CALLEE :: usize(150);
 _MAX_FOLLOWED :: usize(6000);
-/// A walk of one body. `types`, `lent_mut`, `lent` and `outside` have an entry for each
+/// A walk of one body. `types` and `lends` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
 /// one.
 Walk :: struct(
   symbols : Symbols,
   types : ArrayList(TypeValue),
-  lent_mut : ArrayList(bool),
-  lent : ArrayList(bool),
-  outside : ArrayList(bool),
+  lends : Lends,
   raw : bool,
   base : usize,
   frames : ArrayList(FuncId),
   call : Option(_Call),
   followed : usize,
+  /// The statements of contracts run at calls that are not walked. They have
+  /// the limit of `followed` for themselves: a contract that is read must not
+  /// keep the walk from a later callee.
+  read : usize,
   /// The statement of the outermost frame that is walked now.
   now_at : StmtId,
   /// Of the bodies asked about, whether a call of it may write through a raw
@@ -417,6 +422,9 @@ Walk :: struct(
   turns : HashMap(String, _TurnChange),
   /// The callees with a contract whose bodies were walked, one entry a walk.
   contracted : ArrayList(String),
+  /// What a call may use of a body that it does not walk, by its place in
+  /// `Bodies`.
+  contracts : HashMap(usize, Option(Rc(Contract))),
   /// As in `BodyObligations`.
   work : usize,
   guesses : ArrayList(Guess),
@@ -425,6 +433,10 @@ Walk :: struct(
   epochs : ArrayList(usize),
   out : ArrayList(CheckObligation)
 );
+/// A callee that is not walked and whose contract is: its frame is open.
+/// `at`: its place in `Bodies`. `base`: its first local. `caller`: the
+/// caller's.
+_Opened :: struct(at : usize, contract : Rc(Contract), base : usize, caller : usize);
 /// The call that opened the outermost callee frame: its statement and what
 /// it calls.
 _Call :: struct(stmt : StmtId, at : String, name : String);
@@ -471,14 +483,13 @@ impl(
     Self(
       symbols : symbols,
       types : ArrayList(TypeValue).new(),
-      lent_mut : ArrayList(bool).new(),
-      lent : ArrayList(bool).new(),
-      outside : ArrayList(bool).new(),
+      lends : no_lends(),
       raw : false,
       base : usize(0),
       frames : ArrayList(FuncId).new(),
       call : .None,
       followed : usize(0),
+      read : usize(0),
       now_at : u32(0),
       writers : HashMap(usize, bool).new(),
       owners : HashMap(String, bool).new(),
@@ -493,6 +504,7 @@ impl(
       turned : usize(0),
       turns : HashMap(String, _TurnChange).new(),
       contracted : ArrayList(String).new(),
+      contracts : HashMap(usize, Option(Rc(Contract))).new(),
       work : usize(0),
       guesses : ArrayList(Guess).new(),
       open : ArrayList(_Open).new(),
@@ -757,7 +769,7 @@ impl(
   _forget : (fn(self : &mut Self, st : &mut State, raw : bool, ensures(st.pointed.len() == usize(0))) -> unit)({
     (mut(i) : usize) = usize(0);
     while(i < st.vals.len(), i = (i + usize(1)), {
-      if((self.lent_mut(i) || (raw && self.lent(i))) && !_is_unset(&st.vals(i)), {
+      if((self.lends.by_mut(i) || (raw && self.lends.any(i))) && !_is_unset(&st.vals(i)), {
         ty := Rc.clone(self.types(i));
         st.vals(i) = self.unknown(&ty, "memory");
       });
@@ -892,7 +904,7 @@ impl(
   /// Store `v` at `at`.
   write_loc : (fn(self : &mut Self, body : &Body, st : &mut State, at : &_Resolved, v : &Val, ensures(st.facts.len() >= old(st.facts.len()))) -> unit)({
     // Where raw pointers are made, any lent place may have a second name.
-    aliased := (self.raw && match(at.loc.root, .Local(i) => self.lent(i), .Ref(_) => true));
+    aliased := (self.raw && match(at.loc.root, .Local(i) => self.lends.any(i), .Ref(_) => true));
     if(at.raw || aliased, {
       self.forget_raw(st);
     });
@@ -924,8 +936,8 @@ impl(
       .Ref(sym) => self._forget_others(st, .Some(sym)),
       .Local(i) => cond(
         // A parameter may name a global, or what a capture record holds.
-        (goes_through_owned(&at.loc) || self.outside(i)) => self._forget_others(st, .None),
-        (self.lent(i) && !_is_unset(&st.vals(i))) => self._forget_made(st),
+        (goes_through_owned(&at.loc) || self.lends.outside(i)) => self._forget_others(st, .None),
+        (self.lends.any(i) && !_is_unset(&st.vals(i))) => self._forget_made(st),
         true => ()
       )
     );
@@ -1322,7 +1334,7 @@ impl(
       ty := Rc.clone(self.types(i));
       // A lent local that some path has set is not one without a value:
       // `write_loc` asks.
-      if(self.lent(i), {
+      if(self.lends.any(i), {
         for(
           &mut vals,
           v => if(_is_unset(&v.*), {
@@ -1364,135 +1376,6 @@ impl(
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
-/// Nothing but drops comes between the drop at statement `s` of a value in
-/// `local` and the end of the local's storage, so nothing is read there again.
-_is_last_drop :: (fn(body : &Body, s : usize, local : LocalId, requires(s < body.stmts.len()), ensures(!last || (body.stmts.len() > usize(0)))) -> (last : bool))({
-  for(
-    (s + usize(1)) .. body.stmts.len(),
-    next => match(
-      &body.stmts(next),
-      .StorageDead(l) => if(l.* == local, {
-        return(true);
-      }),
-      .Return => {
-        return(true);
-      },
-      .Drop(place, _, _) => if(body.places(usize(place.*)).local == local, {
-        return(false);
-      }),
-      _ => {
-        return(false);
-      }
-    )
-  );
-  false
-});
-/// The local of `place` is where somebody else may have the address of: by a
-/// `&mut` or a raw pointer (`is_mut`), or by a `&`.
-_lend_local :: (fn(w : &mut Walk, first : usize, body : &Body, place : PlaceId, is_mut : bool, requires(usize(place) < body.places.len()), ensures(w.lent(first + usize(body.places(usize(place)).local)))) -> unit)({
-  l := (first + usize(body.places(usize(place)).local));
-  w.lent(l) = true;
-  if(is_mut, {
-    w.lent_mut(l) = true;
-  });
-});
-/// `_lend_local` for the place that `operand` reads.
-_lend_operand :: (fn(w : &mut Walk, first : usize, body : &Body, operand : Operand, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
-  match(
-    operand,
-    .Copy(place) => _lend_local(w, first, body, place, true),
-    .Move(place) => _lend_local(w, first, body, place, true),
-    .Const(_) => (),
-    .Func(_) => (),
-    .Static(_) => ()
-  )
-);
-/// `_lend_operand` for each of `operands`.
-_lend_operands :: (fn(w : &mut Walk, first : usize, body : &Body, operands : OperandList, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
-  for(usize(0) .. usize(operands.count), i => _lend_operand(w, first, body, body.operands(usize(operands.first) + i)))
-);
-/// A run-time function gets the values of its arguments and no address of
-/// where they lie. One that is handed a frame or a variable list does not count.
-_runtime_takes_values :: (fn(f : RuntimeFn, ensures(!takes || (f != RuntimeFn.VaStart))) -> (takes : bool))(
-  match(
-    f,
-    (.RcIncr | .RcDecr | .RcIncrAtomic | .RcDecrAtomic | .RcForgetPayload | .CellNew | .AtomicCellNew | .Panic | .MsSleep | .Errno | .GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy) => true,
-    (.GenNext | .GenDrop | .CoroResume | .FutureStart | .VaStart) => false
-  )
-);
-/// What `rv` lets out of the places it reads. A value that is copied or moved
-/// takes no address along. A raw pointer is made by `AddrOf`, or of a
-/// reference that a `Ref` made.
-_lend_by_rvalue :: (fn(w : &mut Walk, first : usize, body : &Body, rv : &Rvalue, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
-  match(
-    rv,
-    .Ref(is_mut, place, _) => _lend_local(w, first, body, place.*, is_mut.*),
-    .AddrOf(place) => _lend_local(w, first, body, place.*, true),
-    .Call(callee, args) => match(
-      callee,
-      // The arguments are values, and so is a function that is called.
-      .Direct(_) => (),
-      .Indirect(_, _) => (),
-      // A receiver is a reference, or the closure itself, whose code then has
-      // the captures where the caller put them.
-      .Dyn(_, recv) => _lend_operand(w, first, body, recv.*),
-      .Closure(_, recv, _, _) => _lend_operand(w, first, body, recv.*),
-      .Runtime(f, _) => if(!_runtime_takes_values(f.*), _lend_operands(w, first, body, args.*))
-    ),
-    .Use(_) => (),
-    .Aggregate(_, _, _) => (),
-    .Discriminant(_) => (),
-    .Len(_) => (),
-    .Prim(_, _, _) => (),
-    .Cast(_, _, _) => (),
-    // What it does with its operands stays in the tree.
-    .Opaque(_, _, operands) => _lend_operands(w, first, body, operands.*)
-  )
-);
-/// Which locals of a frame somebody else may have the address of (`lent`), and
-/// which not only by a `&` (`lent_mut`). No statement has a rule of its own
-/// elsewhere, and there is no arm for "the rest": a new kind of statement does
-/// not compile until it is decided here.
-_note_lends :: (fn(w : &mut Walk, body : &Body, ensures(w.lent.len() == (old(w.lent.len()) + body.locals.len()))) -> unit)({
-  first := w.lent.len();
-  for(body.locals.indices(), l => {
-    // Any function can take the address of a global, and a capture record lies
-    // where the closure was made.
-    outside := match(
-      body.locals(l).kind,
-      (.Param | .Named | .Temp | .Hidden | .Old | .Result) => false,
-      (.Captures | .Global | .GlobalMut | .Frame) => true
-    );
-    w.lent.push(outside);
-    w.outside.push(outside);
-    w.lent_mut.push(outside);
-  });
-  for(body.stmts.indices(), s => {
-    match(
-      &body.stmts(s),
-      .Assign(_, rv) => _lend_by_rvalue(w, first, body, rv),
-      .Read(_) => (),
-      // The destructor is handed a `&mut` that no statement makes.
-      .Drop(place, _, _) => if(_is_call_or_glue(body, s) && !_is_last_drop(body, s, body.places(usize(place.*)).local), _lend_local(w, first, body, place.*, true)),
-      .StorageDead(_) => (),
-      .Check(_, _, _) => (),
-      // The locals lie in a frame that others hold.
-      .Suspend(..) => for(first .. w.lent.len(), l => {
-        w.lent(l) = true;
-        w.lent_mut(l) = true;
-      }),
-      // An operand may be in memory, and then the code has its address.
-      .Asm(_, ins, outs, _) => {
-        _lend_operands(w, first, body, ins.*);
-        for(usize(0) .. usize(outs.count), i => _lend_local(w, first, body, body.place_lists(usize(outs.first) + i), true));
-      },
-      .Branch(_, _) => (),
-      .Jump(_) => (),
-      .Return => (),
-      .Diverge => ()
-    );
-  });
-});
 /// The body takes an address or makes a raw pointer of a reference.
 makes_raw_pointer :: (fn(body : &Body, ensures(!makes || (body.stmts.len() > usize(0)))) -> (makes : bool))({
   (mut(s) : usize) = usize(0);
@@ -1648,7 +1531,7 @@ _loop_at :: (fn(body : &Body, s : usize, target : StmtId, ensures(match(at, .Som
 _invariant_of :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(match(loop, .Some(r) => (usize(r) < body.regions.len()), .None => true))) -> (loop : Option(RegionId)))(
   match(
     &body.stmts(s),
-    .Check(kind, _, fail) => match(fail.id, .Some(c) => if(kind.* == CheckKind.Invariant, body.signature.clauses(usize(c)).region, Option(RegionId).None), .None => Option(RegionId).None),
+    .Check(kind, _, fail) => match(fail.*.*.id, .Some(c) => if(kind.* == CheckKind.Invariant, body.signature.clauses(usize(c)).region, Option(RegionId).None), .None => Option(RegionId).None),
     _ => .None
   )
 );
@@ -1776,7 +1659,23 @@ impl(
     if(literal, {
       match(_constant_val(&c.text, &c.ty, u32(0)), .Some(v) => return(v), .None => ());
     });
-    self.unknown(&c.ty, "constant")
+    v := self.unknown(&c.ty, "constant");
+    // C's: an alignment is a positive power of two. Of a size nothing is said.
+    if(
+      match(&c.kind, .AlignOf(_) => true, _ => false),
+      match(
+        self.term_of(&v),
+        .Some(t) => match(
+          &t,
+          Rc(.Var(name, _)) => {
+            _new := self.vars.ranges.insert(name.clone(), app2(VcOp.BvUle, &bv_term(u64(1), pointer_bits()), &t));
+          },
+          _ => ()
+        ),
+        .None => ()
+      )
+    );
+    v
   }),
   /// Forget what a callee that is handed `v` may have written: the place of
   /// each `&mut` in it, or everything a `&mut` it holds may name.
@@ -1901,7 +1800,11 @@ impl(
           return(.Some(self.unknown(&ty, "callee")));
         });
         _lose(st, match(callee, .Direct(f) => `callee ${body.fns(usize(f.*)).name}: ${self.declined}`, _ => `callee: ${self.declined}`));
-        match(callee, .Direct(f) => self._owe(bodies, body, f.*), _ => ());
+        opened := match(callee, .Direct(f) => self._open_contract(bodies, body, st, f.*, &vals), _ => Option(_Opened).None);
+        if(st.ended, {
+          return(.Some(self.unknown(&ty, "callee")));
+        });
+        if(opened.is_none(), match(callee, .Direct(f) => self._owe(bodies, body, f.*), _ => ()));
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
@@ -1912,7 +1815,7 @@ impl(
         if(self.raw || self._may_write_raw(bodies, body, callee), {
           self.forget_raw(st);
         });
-        .Some(self.unknown(&ty, "callee"))
+        .Some(match(&opened, .Some(o) => self._close_contract(bodies, st, o, &ty), .None => self.unknown(&ty, "callee")))
       },
       .Discriminant(place) => {
         v := try(self.read_place(body, st, place.*));
@@ -2147,7 +2050,7 @@ impl(
     asked := self.out.len();
     self.frames.push(id.clone());
     self.base = locals;
-    _note_lends(self, callee);
+    self.lends.open(callee);
     self.raw = raw;
     mut(entry) := st.clone();
     name := body.fns(usize(f)).name.clone();
@@ -2190,13 +2093,239 @@ impl(
       });
     });
     self.types.truncate(locals);
-    self.lent.truncate(locals);
-    self.outside.truncate(locals);
-    self.lent_mut.truncate(locals);
+    self.lends.close(locals);
     self.base = caller_base;
     _done := self.frames.pop();
     if(self.frames.is_empty(), {
       self.call = .None;
+    });
+    result
+  }),
+  // -------------------------------------------------------------------------
+  // Contracts
+  // -------------------------------------------------------------------------
+  /// Whether the statements `from` to `end` of `body` write nothing but whole
+  /// locals of their own, and run no code that may write anything else.
+  _only_reads : (fn(self : &mut Self, bodies : &Bodies, body : &Body, from : usize, end : usize, requires((from <= end) && (end <= body.stmts.len())), ensures(only || (from < end))) -> (only : bool))({
+    mut(only) := true;
+    for(from .. end, s => {
+      only = (
+        only && match(
+          &body.stmts(s),
+          .Assign(dest, rv) => (
+            match(
+              dest,
+              .Some(d) => {
+                pl := body.places(usize(d.*));
+                (pl.step_count == u32(0)) && match(body.locals(usize(pl.local)).kind, (.Temp | .Hidden | .Old | .Named) => true, _ => false)
+              },
+              .None => true
+            ) &&
+              match(
+                rv,
+                .Ref(is_mut, _, _) => !is_mut.*,
+                .AddrOf(_) => false,
+                .Opaque(..) => false,
+                .Call(callee, args) => {
+                  mut(operands) := ArrayList(Operand).new();
+                  call_operands(body, callee, args.*, &mut operands);
+                  mut(quiet) := (!_gives_memory(body, &operands, &mut self.owners) && !self._may_write_raw(bodies, body, callee));
+                  for(&operands, o => {
+                    quiet = (quiet && match(operand_type(body, o.*), .Ok(t) => !_reaches(reach_of(&t)), .Err(_) => false));
+                  });
+                  quiet
+                },
+                _ => true
+              )
+          ),
+          .Drop(..) => !_is_call_or_glue(body, s),
+          (.Read(_) | .StorageDead(_) | .Check(..) | .Branch(..) | .Jump(_) | .Diverge) => true,
+          _ => false
+        )
+      );
+    });
+    only
+  }),
+  /// The contract of the body at `at` for a call that does not walk it, when
+  /// evaluating it writes nothing.
+  _contract_at : (fn(self : &mut Self, bodies : &Bodies, at : usize, requires(at < bodies.all.len()), ensures(match(&c, .Some(k) => (k.*.*.held.len() == bodies.all(at).locals.len()), .None => true))) -> (c : Option(Rc(Contract))))({
+    match(
+      self.contracts.get(&at).cloned(),
+      .Some(known) => {
+        return(known);
+      },
+      .None => ()
+    );
+    body := bodies.all.index(at);
+    usable := (body.complete && body.closed && body.rejections.is_empty() && (body.kind == BodyKind.Function) && body.signature.captures.is_none());
+    mut(found) := if(usable, contract_of(body), Option(Contract).None);
+    if(match(
+      &found,
+      .Some(c) => {
+        mut(only) := self._only_reads(bodies, body, usize(0), c.entry);
+        for(&c.all, r => {
+          only = (only && self._only_reads(bodies, body, r.from, r.check));
+        });
+        !only
+      },
+      .None => false
+    ), {
+      found = .None;
+    });
+    c := match(found, .Some(k) => Option(Rc(Contract)).Some(Rc.new(k)), .None => .None);
+    _old := self.contracts.insert(at, c.clone());
+    c
+  }),
+  /// Run the statements `from` to `end` of a callee whose frame is open, all of
+  /// which only read, from `st`; `.None` when no path comes to `end`.
+  _run_range : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, from : usize, end : usize, requires((from <= end) && (end < body.stmts.len())), ensures(after.is_some() || (from < end))) -> (after : Option(State)))({
+    mut(waiting) := ArrayList(ArrayList(State)).with_capacity(body.stmts.len());
+    for(body.stmts.indices(), _s => waiting.push(ArrayList(State).new()));
+    mut(returned) := ArrayList(State).new();
+    mut(back) := ArrayList(_Back).new();
+    waiting(from).push(st.clone());
+    for(from .. end, s => {
+      if(!waiting(s).is_empty(), {
+        self.work = (self.work + usize(1));
+        now := self.join(body, &waiting(s));
+        self.statement(bodies, body, s, now, &mut waiting, &mut returned, &mut back);
+      });
+    });
+    if(waiting(end).is_empty(), {
+      return(.None);
+    });
+    .Some(self.join(body, &waiting(end)))
+  }),
+  /// Begin the call of the function `f` names with `args`, by its contract:
+  /// open a frame for it in `st`, ask for its `requires`, which are facts
+  /// from then on, and take its `old` snapshots. `.None`, with `st` as it was,
+  /// when it has no contract that a call can use.
+  ///
+  /// These are the first statements of the callee and they write nothing, so
+  /// the caller's places are what they were.
+  _open_contract : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(opened.is_some() || (self.frames.len() == old(self.frames.len())))) -> (opened : Option(_Opened)))({
+    at := try(_body_of(bodies, body, f));
+    id := try(body.fns(usize(f)).instance.clone());
+    callee := bodies.all.index(at);
+    if((self.frames.len() >= _MAX_FRAMES) || (callee.signature.params.len() != args.len()), {
+      return(.None);
+    });
+    contract := try(self._contract_at(bodies, at));
+    mut(cost) := contract.*.entry;
+    for(&contract.*.posts, r => {
+      cost = (cost + (r.check - r.from));
+    });
+    if((self.read + cost) > _MAX_FOLLOWED, {
+      return(.None);
+    });
+    self.read = (self.read + cost);
+    before := st.clone();
+    caller := self.base;
+    base := self.types.len();
+    asked := self.out.len();
+    if(self.frames.is_empty(), {
+      s := self.now_at;
+      self.call = .Some(_Call(stmt : s, at : token_position(&body.provenance(usize(s)).token), name : body.fns(usize(f)).name.clone()));
+    });
+    self.frames.push(id);
+    self.base = base;
+    self.lends.open(callee);
+    for(&callee.locals, l => {
+      self.types.push(Rc.clone(l.ty));
+      st.vals.push(match(l.kind, .Param => _sym(_UNSET), _ => self.first_val(l.kind, &l.ty)));
+    });
+    for(args.indices(), i => {
+      st.vals(base + usize(callee.signature.params(i))) = Rc.clone(args(i));
+    });
+    opened := _Opened(at : at, contract : contract, base : base, caller : caller);
+    entered := self._run_range(bodies, callee, st, usize(0), opened.contract.*.entry);
+    self.base = caller;
+    match(
+      entered,
+      .Some(e) => if(e.gave_up.is_some() && before.gave_up.is_none(), {
+        self._drop_frame(&opened);
+        self.out.truncate(asked);
+        st.* = before;
+        .None
+      }, {
+        st.* = e;
+        .Some(opened)
+      }),
+      .None => {
+        // One of its `requires` is false.
+        self._drop_frame(&opened);
+        st.* = before;
+        st.ended = true;
+        .None
+      }
+    )
+  }),
+  /// Take back what a frame added to the walk, but for its values.
+  _drop_frame : (fn(self : &mut Self, opened : &_Opened, ensures(self.base == opened.caller)) -> unit)({
+    self.types.truncate(opened.base);
+    self.lends.close(opened.base);
+    self.base = opened.caller;
+    _done := self.frames.pop();
+    if(self.frames.is_empty(), {
+      self.call = .None;
+    });
+  }),
+  /// End the call that `opened` began, in the state `st` after all that the
+  /// callee may have written is forgotten: its result, a value of type `ty`,
+  /// with each `ensures` that every return passed for a fact of `st`.
+  ///
+  /// At the check the caller's places had the values that `st` describes, and
+  /// the callee's clauses only read. Only a drop may run after it; then the
+  /// facts are about the moment before, and what the drop may have written is
+  /// forgotten once more.
+  _close_contract : (fn(self : &mut Self, bodies : &Bodies, st : &mut State, opened : &_Opened, ty : &TypeValue, ensures(self.frames.len() <= old(self.frames.len()))) -> (v : Val))({
+    callee := bodies.all.index(opened.at);
+    contract := &opened.contract.*;
+    mut(result) := self.unknown(ty, "callee");
+    self.base = opened.base;
+    for(&contract.posts, r => {
+      mut(now) := st.clone();
+      for(
+        contract.held.indices(),
+        l => match(
+          contract.held(l),
+          .Kept => (),
+          .Result => {
+            now.vals(opened.base + l) = Rc.clone(result);
+          },
+          .Unknown => {
+            now.vals(opened.base + l) = self.unknown(&callee.locals(l).ty, "callee");
+          }
+        )
+      );
+      // Its own temporaries have no value yet.
+      for(
+        r.from .. r.check,
+        s => match(
+          &callee.stmts(s),
+          .Assign(.Some(d), _) => {
+            now.vals(opened.base + usize(callee.places(usize(d.*)).local)) = _sym(_UNSET);
+          },
+          _ => ()
+        )
+      );
+      match(
+        self._run_range(bodies, callee, &now, r.from, r.check + usize(1)),
+        .Some(after) => if(after.gave_up.is_none(), {
+          st.facts = after.facts.clone();
+          st.lost = after.lost.clone();
+          st.through = after.through.clone();
+        }),
+        .None => ()
+      );
+    });
+    st.vals.truncate(opened.base);
+    self._drop_frame(opened);
+    if(contract.drops, {
+      self.forget_raw(st);
+      if(owns_memory(ty, &mut self.owners), {
+        result = self.unknown(ty, "callee");
+      });
     });
     result
   }),
@@ -2302,11 +2431,11 @@ impl(
             ty := Rc.clone(self.types(l));
             // One that is unset here is set again in every turn that reads it.
             // One that is lent and outlives the turn has a value from the last.
-            if(!_is_unset(&st.vals(l)) || (self.lent(l) && !_ends_in(body, r, body.places(usize(d.*)).local)), {
+            if(!_is_unset(&st.vals(l)) || (self.lends.any(l) && !_ends_in(body, r, body.places(usize(d.*)).local)), {
               st.vals(l) = self.unknown(&ty, "loop");
             });
-            writes = (writes || self.lent(l));
-            owned = (owned || self.outside(l) || _through_owned(body, d.*));
+            writes = (writes || self.lends.any(l));
+            owned = (owned || self.lends.outside(l) || _through_owned(body, d.*));
           },
           .None => ()
         ),
@@ -2580,6 +2709,7 @@ impl(
   _turn : (fn(self : &mut Self, bodies : &Bodies, body : &Body, first : usize, end : usize, head : &State, requires((first < body.stmts.len()) && (end <= body.stmts.len())), ensures(self.out.len() == old(self.out.len()))) -> (backs : ArrayList(State)))({
     asked := self.out.len();
     followed := self.followed;
+    read := self.read;
     declared := self.vars.declared.len();
     now_at := self.now_at;
     outer := replace(&mut self.dry, true);
@@ -2592,6 +2722,7 @@ impl(
     self.dry = outer;
     self.now_at = now_at;
     self.followed = followed;
+    self.read = read;
     self.out.truncate(asked);
     for(declared .. self.vars.declared.len(), k => {
       _was := self.names.remove(&self.vars.declared(k).name);
@@ -3170,7 +3301,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
     .None => ()
   );
   mut(w) := Walk.new();
-  _note_lends(&mut w, body);
+  w.lends.open(body);
   w.raw = makes_raw_pointer(body);
   mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), epoch : usize(0), made_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);

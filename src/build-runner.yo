@@ -10,7 +10,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { unchecked_clauses_report } :: import("./verifier/driver.yo");
-{ Proofs, no_proofs, proofs_summary, read_proofs_line, report_text } :: import("./verifier/prove.yo");
+{ Proofs, no_proofs, proofs_summary, read_proofs_line, report_text, was_erasing } :: import("./verifier/prove.yo");
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
@@ -34,8 +34,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { error_format, emit_rendered_text } :: import("./diagnostics.yo");
 { join_all } :: import("std/async");
 { starts_with_std, note_read, fits_a_copy, make_copies, compile_in_a_copy } :: import("./build-copies.yo");
-{ module_cache_keys } :: import("./evaluator/module-loader.yo");
-{ mm_load_yo_file, mm_reset, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
+{ mm_load_yo_file, mm_reset, mm_put_modules_to_sleep, mm_awake_modules, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
@@ -104,6 +103,8 @@ BuildOptions :: struct(
   /// `--report`: prove what can be proved of the package's checks and list
   /// them after the last step.
   report : bool,
+  /// `--proved-checks keep|erase`, in place of what the build file says.
+  erase_proved_checks : Option(bool),
   /// `--locked`: fail if fetching dependencies would change `yo.lock`.
   locked : bool,
   /// `--offline`: fail if fetching dependencies would need the network.
@@ -146,6 +147,8 @@ ExecutionContext :: struct(
   summary : bool,
   /// `--report`.
   report : bool,
+  /// `--proved-checks`.
+  erase_proved_checks : Option(bool),
   /// Everything after `--` on the `yo build` command line: the arguments a
   /// `run` step hands to the program it runs. `BuildRunStep.args` was always
   /// empty and there was no way to pass any (the plan's B9).
@@ -681,6 +684,7 @@ _evaluate_dependency_builds :: (
             sanitize : art.sanitize.clone(),
             emit_c_to : art.emit_c_to.clone(),
             emit_chunks : art.emit_chunks,
+            erase_proved_checks : art.erase_proved_checks,
             link_libraries : art.link_libraries.clone(),
             include_paths : art.include_paths.clone(),
             library_paths : art.library_paths.clone(),
@@ -1499,9 +1503,9 @@ _manifest_stamp_entries :: (
 /// artifacts import counts once.
 (mut(g_build_unchecked) : ArrayList(String)) = ArrayList(String).new();
 (mut(g_build_unchecked_seen) : HashSet(String)) = HashSet(String).new();
-/// What this build's compiles proved (`--report`), each check once.
+/// What this build's compiles proved (`--report`, `--proved-checks erase`), each check once.
 (mut(g_build_proofs) : Proofs) = no_proofs();
-(mut(g_build_proofs_seen) : HashSet(String)) = HashSet(String).new();
+(mut(g_build_proofs_seen) : HashMap(String, usize)) = HashMap(String, usize).new();
 /// Add the clause ids a compile wrote to its `--contracts-notice` file. The
 /// file stays beside the artifact, so a cached artifact's clauses count too;
 /// a compile that wrote none (it failed first) adds nothing.
@@ -1527,7 +1531,8 @@ _collect_contracts_notice :: (fn(path : &String) -> unit)({
 /// Print the build's one report when any clause is unchecked, after its last
 /// step or before a failed step ends it, then forget the ids (a `--watch`
 /// round starts over). With `report` the list of the package's checks, and
-/// one line that counts them.
+/// one line that counts them. A build that leaves out proved checks prints
+/// that line without the list.
 _report_build_unchecked_clauses :: (fn(report : bool) -> unit)({
   // Copied out: a mutable global lends no `&Self` either (E0916).
   mut(ids) := g_build_unchecked.clone();
@@ -1541,11 +1546,12 @@ _report_build_unchecked_clauses :: (fn(report : bool) -> unit)({
       if(!text.is_empty(), println(&text));
       eprintln(&proofs_summary(&proofs, ids.len()));
     },
+    was_erasing(&g_build_proofs.clone()) => eprintln(&proofs_summary(&g_build_proofs.clone(), ids.len())),
     (ids.len() > usize(0)) => eprintln(unchecked_clauses_report(&ids)),
     true => ()
   );
   g_build_proofs = no_proofs();
-  g_build_proofs_seen = HashSet(String).new();
+  g_build_proofs_seen = HashMap(String, usize).new();
   g_build_unchecked = ArrayList(String).new();
   g_build_unchecked_seen = HashSet(String).new();
 });
@@ -1947,6 +1953,12 @@ compile_artifact :: (
     });
     if(ctx.*.report && (artifact.package_name.len() == usize(0)), {
       cmd = cmd.arg("--report");
+    });
+    // As for `--report`, a dependency's artifact proves nothing here, so nothing of
+    // it could be left out.
+    if(ctx.*.erase_proved_checks.unwrap_or(artifact.erase_proved_checks) && (artifact.package_name.len() == usize(0)), {
+      cmd = cmd.arg("--proved-checks");
+      cmd = cmd.arg("erase");
     });
     // Forward the parent's `--std-path` override to the child compile.
     match(
@@ -3440,10 +3452,10 @@ run_build :: (
       .None => registry
     );
     project_name := match(manifest_opt, .Some(m) => m.name.clone(), .None => String.new());
-    e.await(note_read(&module_cache_keys(), e));
+    e.await(note_read(&mm_awake_modules(), e));
     // Once per build: the build files' evaluation leaves nothing behind. In a round of the watch
-    // the compiles start from it.
-    if(!starts_with_std(), mm_reset());
+    // the compiles start from it, and import what they need of it.
+    if(starts_with_std(), mm_put_modules_to_sleep(), mm_reset());
     // Resolve system libraries per-artifact via pkg-config
     //. Each artifact only gets flags for libraries
     // it explicitly linked; wasm targets skip host pkg-config/vcpkg (paths
@@ -3509,6 +3521,7 @@ run_build :: (
         dry_run : owned_options.dry_run,
         summary : owned_options.summary,
         report : owned_options.report,
+        erase_proved_checks : owned_options.erase_proved_checks,
         run_args : owned_options.run_args.clone(),
         jobs : owned_options.jobs
       )

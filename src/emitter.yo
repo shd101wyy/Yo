@@ -254,7 +254,7 @@ _emitter_set_byte :: (fn(bytes : &ArrayList(u8), i : usize, b : u8) -> unit)({
 });
 /// Quote a path for a `#line "…"` directive: escape `\` (a Windows path
 /// separator) and `"` per C's pp-string rules.
-_emitter_quote_c_filename :: (fn(p : &String) -> String)({
+quote_c_filename :: (fn(p : &String, ensures(quoted.len() >= p.len())) -> (quoted : String))({
   out := String.new();
   (i : usize) = usize(0);
   while(i < p.len(), {
@@ -280,7 +280,7 @@ _emitter_quote_c_filename :: (fn(p : &String) -> String)({
 /// directory (cli.yo), and the C holds none.
 line_directive :: (fn(path : &String, row : u32, ensures(line.starts_with("#line ") && line.ends_with("\""))) -> (line : String))({
   plain := if(path.starts_with("file://"), path.substring(usize(7), path.len()), path.clone());
-  `#line ${(usize(row) + usize(1)).to_string()} "${_emitter_quote_c_filename(&plain)}"`
+  `#line ${(usize(row) + usize(1)).to_string()} "${quote_c_filename(&plain)}"`
 });
 /// The restore-marker prefix: 8 placeholder zeros never occur in a real line
 /// number, so the patch passes (here and in chunk-assembly.yo) can recognize
@@ -374,12 +374,22 @@ impl(
           while(at < name_end, {
             (mut(digits_end) : usize) = at;
             while((digits_end < name_end) && (text.byte_at(digits_end) >= u8(48)) && (text.byte_at(digits_end) <= u8(57)), digits_end = (digits_end + usize(1)), {});
-            site_end := (at + usize(21));
-            m := self.number(_decimal(text, at + usize(1), site_end), _decimal(text, site_end, digits_end));
-            out.push_str(text.substring(from, at).as_str());
-            out.push_str(text.substring(at + usize(1), site_end).as_str());
-            out.push_str(m.to_string().as_str());
-            from = digits_end;
+            // `9`, two digits, twenty digits, the count: `generate_new_temp_variable_name`.
+            site_end := (at + usize(23));
+            if(digits_end > site_end, {
+              m := self.number(_decimal(text, at + usize(3), site_end), _decimal(text, site_end, digits_end));
+              // A temporary's name has the start of a module's path in front of
+              // `_temp_`: of the module that asked for the function first, so it
+              // stays out of the C.
+              role := (at - usize(6));
+              path := if(text.substring(role, at).as_str() == "_temp_", _decimal(text, at + usize(1), at + usize(3)), u64(0));
+              path_start := if((path > u64(0)) && (role >= (i + usize(path) + usize(1))), role - (usize(path) + usize(1)), role);
+              out.push_str(text.substring(from, path_start).as_str());
+              out.push_str(text.substring(role, at).as_str());
+              out.push_str(text.substring(at + usize(3), site_end).as_str());
+              out.push_str(m.to_string().as_str());
+              from = digits_end;
+            });
             at = minted_number_at(text, i, digits_end, name_end);
           });
           i = name_end;
@@ -780,7 +790,7 @@ impl(
       .Some(_) => {
         self._ensure_code_line_start();
         line := line_restore_marker();
-        line.push_str(_emitter_quote_c_filename(self.line_c_name.clone()).as_str());
+        line.push_str(quote_c_filename(self.line_c_name.clone()).as_str());
         line.push_str("\"");
         self.emit_string_line(&line);
         self.line_last_path = Option(String).None;
@@ -894,4 +904,4 @@ impl(
     result
   })
 );
-export(Emitter, line_restore_marker, line_directive);
+export(Emitter, line_restore_marker, line_directive, quote_c_filename);

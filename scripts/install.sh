@@ -156,22 +156,22 @@ immutable_distro_advice() {
     nixos)
       warn "NixOS detected: packages are managed declaratively, so this script"
       warn "will not install anything. Get a toolchain with, for example:"
-      warn "    nix-shell -p clang git pkg-config"
+      warn "    nix-shell -p clang git pkg-config openssl"
       warn "or add those to your configuration.nix / home-manager profile.";;
     steamos)
       warn "SteamOS detected: the root filesystem is read-only and pacman"
       warn "changes are reverted by system updates. Rather than"
       warn "'steamos-readonly disable', prefer a container:"
       warn "    distrobox create --name dev --image archlinux"
-      warn "    distrobox enter dev   # then install clang git pkgconf";;
+      warn "    distrobox enter dev   # then install clang git pkgconf openssl";;
     ostree)
       warn "An ostree-based system (Silverblue/Kinoite/Bazzite) was detected."
       warn "Install the toolchain with rpm-ostree (needs a reboot):"
-      warn "    rpm-ostree install clang git pkgconf-pkg-config"
+      warn "    rpm-ostree install clang git pkgconf-pkg-config openssl-devel"
       warn "or work inside a toolbox:  toolbox enter";;
     microos)
       warn "openSUSE MicroOS detected: use a transactional update (needs a reboot):"
-      warn "    transactional-update pkg install clang git pkg-config"
+      warn "    transactional-update pkg install clang git pkg-config libopenssl-devel"
       warn "or work inside a distrobox container.";;
   esac
 }
@@ -233,6 +233,8 @@ process_options() {
       -cc|--c-compiler) shift; CC_OVERRIDE="$1"; FROM_SOURCE="yes";;
       -cflags|--c-flags) shift; CFLAGS_OVERRIDE="$1"; FROM_SOURCE="yes";;
       --from-source)   FROM_SOURCE="yes";;
+      # For release.yml: print the libraries the given yo.c links, and nothing else.
+      --print-link-flags) shift; MODE="link-flags"; LINK_FLAGS_C="$1";;
       *)
         case "$1" in
           -p=*|--prefix=*)   PREFIX="${1#*=}";;
@@ -349,6 +351,7 @@ zypper_install() {
 MISSING_CC=""
 MISSING_GIT=""
 MISSING_PKGCONFIG=""
+MISSING_OPENSSL=""
 
 # The bundled toolchain counts: `yo compile` takes it.
 has_c_compiler() {
@@ -356,27 +359,30 @@ has_c_compiler() {
 }
 
 compute_missing_deps() {
-  MISSING_CC=""; MISSING_GIT=""; MISSING_PKGCONFIG=""
+  MISSING_CC=""; MISSING_GIT=""; MISSING_PKGCONFIG=""; MISSING_OPENSSL=""
   if ! has_c_compiler; then MISSING_CC="yes"; fi
   if ! has_cmd git; then MISSING_GIT="yes"; fi
   if [ "$OSNAME" = "linux" ]; then
     if ! has_cmd pkg-config && ! has_cmd pkgconf; then MISSING_PKGCONFIG="yes"; fi
   fi
+  # Only a source build links anything here; a bundle brings its own.
+  if [ -n "$FROM_SOURCE" ] && ! have_openssl_dev; then MISSING_OPENSSL="yes"; fi
 }
 
 any_missing() {
-  if [ -n "$MISSING_CC$MISSING_GIT$MISSING_PKGCONFIG" ]; then
+  if [ -n "$MISSING_CC$MISSING_GIT$MISSING_PKGCONFIG$MISSING_OPENSSL" ]; then
     return 0
   fi
   return 1
 }
 
 # Package names differ per distribution; select only the missing ones.
-_pkglist() {  # <cc-pkg> <git-pkg> <pkgconfig-pkg>
+_pkglist() {  # <cc-pkg> <git-pkg> <pkgconfig-pkg> <openssl-pkg>
   out=""
   if [ -n "$MISSING_CC" ]; then out="$out $1"; fi
   if [ -n "$MISSING_GIT" ]; then out="$out $2"; fi
   if [ -n "$MISSING_PKGCONFIG" ]; then out="$out $3"; fi
+  if [ -n "$MISSING_OPENSSL" ]; then out="$out $4"; fi
   echo "$out"
 }
 
@@ -400,31 +406,34 @@ install_dependencies() {
       warn "    xcode-select --install"
       warn "That provides both clang and git. Then re-run this installer."
     fi
+    if [ -n "$MISSING_OPENSSL" ]; then
+      warn "Building from source needs OpenSSL:  brew install openssl@3"
+    fi
     return 0
   fi
 
   if is_immutable_distro ; then
-    info "Missing:$(_pkglist 'a C compiler' 'git' 'pkg-config')"
+    info "Missing:$(_pkglist 'a C compiler' 'git' 'pkg-config' 'OpenSSL (development files)')"
     immutable_distro_advice
     return 0
   fi
 
   pkgs=""
   if has_cmd apt-get ; then
-    pkgs="$(_pkglist clang git pkg-config)"
+    pkgs="$(_pkglist clang git pkg-config libssl-dev)"
   elif has_cmd dnf ; then
-    pkgs="$(_pkglist clang git pkgconf-pkg-config)"
+    pkgs="$(_pkglist clang git pkgconf-pkg-config openssl-devel)"
   elif has_cmd zypper ; then
-    pkgs="$(_pkglist clang git pkg-config)"
+    pkgs="$(_pkglist clang git pkg-config libopenssl-devel)"
   elif has_cmd pacman ; then
-    pkgs="$(_pkglist clang git pkgconf)"
+    pkgs="$(_pkglist clang git pkgconf openssl)"
   elif has_cmd apk ; then
-    pkgs="$(_pkglist clang git pkgconf)"
+    pkgs="$(_pkglist clang git pkgconf openssl-dev)"
   elif has_cmd yum ; then
-    pkgs="$(_pkglist clang git pkgconfig)"
+    pkgs="$(_pkglist clang git pkgconfig openssl-devel)"
   else
     warn "No supported package manager found; skipping dependency installation."
-    warn "Missing:$(_pkglist 'a C compiler' 'git' 'pkg-config')"
+    warn "Missing:$(_pkglist 'a C compiler' 'git' 'pkg-config' 'OpenSSL (development files)')"
     return 0
   fi
 
@@ -733,17 +742,75 @@ pick_c_compiler() {
   stop "No C compiler found. Install clang or gcc, or pass --c-compiler <cc>."
 }
 
-install_from_source() {
-  # Per-target split (2026-08-21): releases publish one ~6 MiB
-  # yo-<v>-<target>.c.gz per platform instead of the ~30 MiB merged file.
-  # Older releases only have the merged yo-<v>.c.gz — probe, then fall back.
-  cfile="yo-$VERSION-$OSARCH.c.gz"
-  curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
-  if ! download_probe "$curl_url"; then
-    info "$VERSION predates the per-target yo.c split — using the merged file."
-    cfile="yo-$VERSION.c.gz"
-    curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
+# The published yo.c calls OpenSSL (std's TLS), so its link needs the two libraries. They are found as the compiler
+# finds them for a program of yours (_probe_openssl in src/cli.yo): pkg-config, also in Homebrew's keg, which is not on
+# pkg-config's default path. Without pkg-config: the keg itself, else the system's own paths.
+openssl_flags() {
+  if has_cmd pkg-config; then
+    for pc_dir in "${PKG_CONFIG_PATH:-}" /opt/homebrew/opt/openssl/lib/pkgconfig /usr/local/opt/openssl/lib/pkgconfig; do
+      found="$(PKG_CONFIG_PATH="$pc_dir" pkg-config --cflags --libs openssl 2>/dev/null)" || continue
+      echo "$found"
+      return 0
+    done
   fi
+  for keg in /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3; do
+    if [ -d "$keg/lib" ]; then
+      echo "-I$keg/include -L$keg/lib -lssl -lcrypto"
+      return 0
+    fi
+  done
+  echo "-lssl -lcrypto"
+}
+
+# The libraries one yo.c needs, read from the file itself: a release that predates std's TLS needs no OpenSSL.
+# release.yml links each release's C with this (--print-link-flags), so a new library fails the release, not the user.
+link_flags() {  # <yo.c>
+  if grep -q '^#include <openssl/' "$1"; then
+    echo "$(openssl_flags) -lpthread -lm"
+  else
+    echo "-lpthread -lm"
+  fi
+}
+
+# Whether a program that uses OpenSSL compiles and links here.
+have_openssl_dev() {
+  for probe_cc in "$CC_OVERRIDE" cc clang gcc; do
+    if [ -n "$probe_cc" ] && has_cmd "$probe_cc"; then
+      make_temp_dir
+      # shellcheck disable=SC2046  # the flags are word-split on purpose
+      printf '#include <openssl/ssl.h>\nint main(void) { return SSL_CTX_new(TLS_client_method()) == 0; }\n' \
+        | "$probe_cc" -x c - -o "$YO_TEMP_DIR/openssl-probe" $(openssl_flags) > /dev/null 2>&1
+      return $?
+    fi
+  done
+  has_cmd pkg-config && pkg-config --exists openssl 2>/dev/null
+}
+
+# The C for this host: one file per platform, named by its triple. On Linux it is the glibc one, which compiles under
+# musl too (scripts/release_asset_triple.sh).
+portable_c_triple() {
+  case "$OSNAME-$arch" in
+    linux-x64)   echo "x86_64-unknown-linux-gnu";;
+    linux-arm64) echo "aarch64-unknown-linux-gnu";;
+    *) host_triple;;
+  esac
+}
+
+install_from_source() {
+  # Releases publish one yo-<v>-<triple>.c.gz per platform; some older ones name it yo-<v>-<os>-<arch>.c.gz, and the
+  # oldest publish only the merged yo-<v>.c.gz. Probe in that order.
+  cfile=""
+  for name in "$(portable_c_triple)" "$OSARCH"; do
+    if [ -n "$name" ] && download_probe "$YO_DIST_BASE_URL/$VERSION/yo-$VERSION-$name.c.gz"; then
+      cfile="yo-$VERSION-$name.c.gz"
+      break
+    fi
+  done
+  if [ -z "$cfile" ]; then
+    info "$VERSION has no yo.c of its own for $OSARCH: using the merged file."
+    cfile="yo-$VERSION.c.gz"
+  fi
+  curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
   src_url="https://github.com/$YO_REPO/archive/refs/tags/$VERSION.tar.gz"
   target="$PREFIX/lib/yo/$VERSION"
   bindir="$PREFIX/bin"
@@ -778,12 +845,13 @@ install_from_source() {
 
   # -w: the emitted C is machine-generated and warns freely; warnings here are
   # noise, not signal, and would bury a real error.
-  info "Compiling yo.c (this takes a minute).."
-  # shellcheck disable=SC2086  # CFLAGS_OVERRIDE is intentionally word-split
+  info "Compiling yo.c (this takes a while).."
+  # shellcheck disable=SC2046,SC2086  # both sets of flags are intentionally word-split
   "$CC_BIN" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
-    "$YO_TEMP_DIR/yo.c" -o "$YO_TEMP_DIR/yo" $CFLAGS_OVERRIDE -lpthread -lm \
+    "$YO_TEMP_DIR/yo.c" -o "$YO_TEMP_DIR/yo" $CFLAGS_OVERRIDE $(link_flags "$YO_TEMP_DIR/yo.c") \
     || stop "Failed to compile yo.c with $CC_BIN.
-Make sure a C compiler is present and the source tarball extracted cleanly."
+The compiler links OpenSSL: its development files must be installed (libssl-dev, openssl-devel;
+macOS: brew install openssl@3)."
 
   info "Installing.."
   stage="$YO_TEMP_DIR/stage"
@@ -1026,5 +1094,6 @@ process_options "$@"
 case "$MODE" in
   help)      main_help;;
   uninstall) main_uninstall;;
+  link-flags) link_flags "$LINK_FLAGS_C";;
   *)         main_install;;
 esac

@@ -21,6 +21,7 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
     ```
 
     Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
+- **Read the warnings of the six bundle jobs.** A bundle whose image of std could not be written or is not used ships all the same, and every run of it evaluates std (`COMPILE_TIME.md` §5.4): that is a bug to file, not a reason to stop the release.
 - **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
   - Remove the release's row from the "Now" table, and its "piece by piece" list, and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
   - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
@@ -77,6 +78,10 @@ release does not change it. `.github/workflows/toolchain.yml` builds it and publ
 1. Run the workflow by hand on the commit that has the pins (`gh workflow run toolchain.yml --ref <branch>`, about three
    hours) and read its summary: the `archives` and `prove` jobs are green on both architectures.
    Compare each `manifest.tsv` with that of the last published archive: every file whose hash changed needs a reason.
+   **No file may hold a path of somebody's home directory.** A compiler writes the names of sources and objects into what it
+   makes, and an archive built on a person's machine then has the user's name inside. `assemble.py` refuses such a file in
+   an archive, on every host; Alpine's own `/home/buildozer/aports/` is let through. Anything else that was built outside CI
+   and goes out is searched by hand first: `strings -a <file> | grep -E '/(Users|home)/'`.
 2. Create the release from that run's artifact, as a pre-release so that it never becomes "latest":
    `gh run download <run> -n toolchain-archives -D out`, then
    `gh release create toolchain-<id> out/*.tar.xz --prerelease --target <commit> --title "C toolchain <id>"`.

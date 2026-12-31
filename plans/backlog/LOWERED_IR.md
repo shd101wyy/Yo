@@ -372,6 +372,7 @@ tree can be freed once the body is lowered (§8.5).
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
   write `check` from L3. `diverge` is a `panic` or a call of type `never`: no drop runs, the process ends.
+  Past the tests of the last arm of an exhaustive `match` it says that no run comes there.
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
@@ -1109,19 +1110,63 @@ Decided with the cut:
   it holds: the generator columns with gcc go from 408 to 351 instructions an item (hand-written, inlined) and from
   1,839 to 1,589 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
   generator cells are over 3 %: the hand-written tree walks W5 (63 to 99) and W8 (63 to 101), the hand-written W4
-  (45.5 to 48.5) and the generator W6 (21 to 26). W4 and W6 were not traced.
-- **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
-  follow gcc's inliner, whose limit is 70. The lowered `try_push` needs neither the zeroed payload of `.Ok(())` nor the
-  copy of its result, and without the two gcc counts 55 instead of 80. The loops call `push`, though, which holds
-  `try_push` and `_buf_resize` and stays at 81 to 89 (`u8`), so no cell but W6 falls. A shorter call for a failed check
-  made `try_push` small enough to go into `push`, and `push` then too large for the loops: gcc's coroutine cells went
-  up to 89 % over the tree emitter's, so it was taken out. Splitting the growth out of `try_push`, in a copy of std,
-  took the tree emitter's own W5 from 63 to 88. So there is no `always_inline` for gcc's sake and no change of std for
-  one inliner. At `-O3` (`release-fast`) the same C is far ahead: W5 33.4 and W8 36.3 against 59.1 for both.
+  (45.5 to 48.5) and the generator W6 (21 to 26). W4 was not traced.
+- **Cycles beside instructions** (amended 2026-12-30, for G-b). A division counts as one instruction, so the bar above
+  did not see W6 take 1.6 to 5 times the cycles. For the generator and the coroutine benchmarks, with clang and gcc
+  alike: no column's sum is more than 3 % over the tree emitter's in cycles, and no cell more than 15 %. A cell over
+  that is allowed only with its cause written here and a line in the release notes. A benchmark's setup is a cell of
+  its own: the figures leave it out, and it is a plain loop of `ArrayList.push`. A column with one cell is a cell, so
+  15 % is its limit. The setups of all columns together are one sum per compiler, with the limit of 3 %.
+  `scripts/bench-cycles.py` measures
+  it on binaries that `yo compile` built: the median of 7 or more runs of `cycles:u`, both programs in turn on one
+  core. A cell is over when all its paired differences point the same way. When they disagree it is measured again
+  with more pairs and more items, and one that still disagrees is undecided, which is no pass. A cell near the limit
+  is confirmed on the Mac mini.
+- **A step reads a capture once** (`Frame.kept`, v0.2.98). The generator W6 computes `i % k`, and `k` is a capture, 64
+  in the benchmark. `ArrayList.push(&frame.buf)` stays a call, so the C compiler takes every field of the frame as
+  changed after it: it no longer knew that `k` is 64 and divided twice an item, where the tree emitter's build has
+  `and $0x3f`. The frame pass lists the fields of the capture record that a step may keep: scalars that no statement
+  assigns or lends (by `&`, to a closure or by `addr_of`), read in a loop that suspends. A capture with drop glue is
+  no scalar, so the frame stays its one owner. A step of a `gen` or a `coro` reads each into a C local where it is
+  entered. It also stores it back before it suspends: the frame has the value already, but without the store the next
+  resume reads a field that the call may have changed, and W6 stays at 14.6 cycles. W6 went from 12.9 to 8.5 cycles
+  with clang (the tree emitter's: 8.1) and from 14.9 to 3.8 with gcc (3.9).
+- **Two arms that lie next to each other are `if` and `else`** (v0.2.98). A `branch` whose next statement begins an
+  arm, and whose other target follows that arm, needs no `goto`; where the other target begins the second arm, the
+  jump over it goes too. gcc takes a branch that ends in a `goto` for one that is seldom made, so it held the path
+  of `ArrayList.try_push` that grows the list for the likely one (66 %; 50 % in the tree emitter's C).
+- **Why gcc at `-O2` calls `ArrayList.try_push` in a loop** (traced 2026-12-30; an earlier text here blamed `push`,
+  which gcc does inline). Its limit for a function declared `inline` is 70 units, and twice that when it reckons that
+  the call gets 30 % faster (`--param inline-min-speedup`). The tree emitter's `try_push` is the larger one (98 units
+  against 69) and goes in by that rule. The lowered one is cheaper by itself, so inlining it saves less than 30 %.
+  `if` and `else` bring back the hand-written tree walks W5 (77.7 to 59.7 cycles; 56.5 for the tree emitter) and W8
+  (76.4 to 50.8; 58.5), and W5 as a generator takes 63.3 against 100.9. Plain loops of `push` are still over: the
+  setups of W4 (84.6 against 59.2), W5 (68.7 against 27.0) and of the coroutines (14.8 against 7.5). A shorter call
+  for a failed check is not the way: it took a coroutine cell from 23 to 65 cycles. No `always_inline` is written for
+  gcc's sake and std is not changed for one inliner.
+- **gcc's value of `-O3` for that parameter, 15, is not passed** (decided 2026-12-30). It brings every setup to the
+  tree emitter's figure or below. But a compiler built with it crashed in `check ./src`: more inlining met a fault of
+  gcc 11 to 15, whose points-to analysis lets it delete the increment of a cloned count
+  (`issues/fixed/2026-12-30-gcc-deletes-the-increment-of-a-cloned-count.md`). The setups are a listed exception to
+  the bar.
+- **The bar with gcc's points-to analysis off** (v0.2.97, for a gcc with a known fault in it; gcc 14.3, both programs
+  with the pragma). Without the analysis the tree emitter's C loses more than the lowered one. Over are two setups,
+  W5 (38.3 to 68.5) and the coroutines' (8.6 to 14.2). All setups together take 30 % fewer cycles, and every other
+  column takes between 33 % and 0.6 % fewer. One cell is undecided: the hand-written coroutine of 256 bytes (2.1 to
+  2.9, pairs from -113 % to +296 %).
+- **Cells of a few cycles with a gcc that keeps the analysis** (14.4 and later; measured with gcc 14.3 without the
+  pragma). As built, over are W1 hand-written (2.2 to 2.8, out of line 8.4 to 10.8), the generator W3 out of line
+  (11.2 to 13.2) and the hand-written coroutines of 256 and 4096 bytes (1.7 to 3.3, 2.0 to 2.7). With loops aligned
+  and jumps off 32-byte boundaries in both programs, W1 inlined alone is over (2.5 to 3.6), and the coroutine columns
+  stand at +0.8 % and -18.2 %. Three coroutine cells are undecided there (2.4 to 2.9, 1.7 to 2.0 and 1.6 to 2.2; their
+  pairs run from -115 % to +134 %). In W1 the loop has two blocks and two taken jumps an item, and the answer of
+  `__builtin_add_overflow` goes through a register.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
-**Step 4, the flip.** 4a: one PR makes `yir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
+**Step 4, the flip.** 4a: one PR makes the lowered form the default (gate G-b): `YO_EMIT_VIA=auto`, so that a
+function the printer leaves is written by the tree emitter and stops nobody's build, while CI runs `yir`. `yo compile`
+lowers every body for it (`yir_emit_c`); a `check` lowers what the loans pass judges, as before. 4b: one PR deletes what §8.1's L7 row lists
 and moves the shared leaf functions (gate G-c). Each is one commit, so each can be reverted as one.
 
 ### 14.5 The gates that replace G
@@ -1138,23 +1183,63 @@ they stood for, a rare failure, is looked for by running the parts that can be f
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on one commit. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on one commit. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have. (9) The cycles of §14.4 hold (`scripts/bench-cycles.py`) |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published, so one release has the fallback. The deletion is green in one complete run: the suites, the fixpoint, the example projects and the native legs, with no function on any target left without a lowered form. No miscompile that made somebody set `YO_EMIT_VIA=tree` is open |
 
 The loans pass has the same shape of gate (§14.6): a state, for B2 and for B4.
 
-**What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
+**The state of G-b** (2026-12-31; edit the row when it changes). Under `yir` a function without a lowered form is an
+error, so a green run is one without a fallback:
 
-| Item | Done | Missing |
-| --- | --- | --- |
-| 1 | the language and std files under `auto`: 509 of 513, and the other four after two fixes | the same under `yir`; `tests/internal`, the CLI cases but the six of `emit-via`, and the example projects under either |
-| 2 | | O4 and O5 on every platform, with F1 to F7; the test files on macOS, Windows, Linux arm64 and wasm: `gh workflow run native.yml --ref develop -f emit_via=yir` |
-| 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
-| 4 | | all of it |
-| 5 | | `tests/yir/known-failing.tsv` does not exist yet |
-| 6 | | items 1 to 5 on one commit |
-| 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
-| 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
+| Item | Result |
+| --- | --- |
+| 1 | the language suite, `yo test ./std`, `tests/internal`, the CLI cases and the five example projects: green at 9a080939e4 (the suite and std, 18 and 16 tests of the examples). At 6c13ff6958 the CLI cases and 10 of 12 shards of `tests/internal`: a function was left only in the three cases that compile twice in one process (repaired); the other reds were goldens that other changes of v0.2.98 moved, and the line of the knob itself in the output |
+| 2 | macOS arm64 and x64, Windows x64 and arm64, Linux arm64, wasip1 and emscripten, their test files under `yir`: 28 jobs green at f3743c0935. At 652133e4e3 red in two test files, both repaired in v0.2.98: `tests/size-of-declared-types.test.yo` (`derive` refused a constant field, every platform) and `std/heap/stack-fallback-raw.test.yo` (it depended on the address of the stack, Windows arm64) |
+| 3 | the address sanitizer in item 4 and in the generator below, the undefined-behaviour sanitizer over the language suite, the thread sanitizer over `tests/sync` and the thread programs: green at 9a080939e4 (242 thread tests) |
+| 4 | the accepted programs of `tests/origins/unsound` and of the two corpora by both printers with the address sanitizer: 900 of 902 the same at 6c13ff6958; the tree emitter passes an address for a number in one, which is right from its lowered body, and the other reads the memory of a function that has ended |
+| 5 | no list of known failures was needed: a file that failed was repaired |
+| 6 | four commits of one branch and not one: the table names them. The last, 652133e4e3, had `test.yml` with the default printer and `native.yml` under `yir`. Red in `test.yml` there: the same first file, goldens of other changes of v0.2.98, and one unformatted file; all repaired |
+| 7 | `compile src/main.yo`: 177,875,986 bytes of C by the tree emitter and 187,427,082 from the lowered bodies (+5.4 %); peak 5,806,580 and 5,947,060 kB (+2.4 %). The compiler of the second C is the faster one: 376 s against 420 s for the emission of itself on a GitHub runner |
+| 8 | W6: a step keeps the captures that nothing changes. W5 and W8: `if` and `else` for arms side by side (§14.4) |
+| 9 | clang: every column holds. gcc: the two tables below, with their exceptions (accepted 2026-12-30), which go into the release notes |
+
+Beside the gate: `scripts/match-fuzz.py` writes random `match` programs, computes their answers itself and compares each printer with them. It was
+written after an or-pattern inside an alternative of another one took the wrong arm, which no test had.
+
+**Item 9 with gcc** (2026-12-30, gcc 14.3 at `-O2`, cycles an item, the median of 9 runs; the sum of a column's
+cells). Yo ships clang, so a gcc column does not hold up the flip: only a wrong result does, or a clang column over
+the bar. gcc is not measured again for G-b.
+
+With its points-to analysis off, as v0.2.97's C has it for every gcc with the fault:
+
+| Column | Tree emitter | YIR | |
+| --- | --- | --- | --- |
+| generators, setup | 255.8 | 171.0 | -33.2 % |
+| coroutines, setup | 8.6 | 14.2 | +65.5 %, exception |
+| generators inlined, hand-written | 257.7 | 180.3 | -30.0 % |
+| generators inlined, `gen` | 721.3 | 649.6 | -9.9 % |
+| generators out of line, hand-written | 286.4 | 235.7 | -17.7 % |
+| generators out of line, `gen` | 307.1 | 256.8 | -16.4 % |
+| coroutines, hand-written | 27.1 | 26.9 | -0.6 % |
+| coroutines, `coro` | 26.1 | 23.5 | -9.9 % |
+
+With the analysis on, loops aligned and jumps off 32-byte boundaries in both programs:
+
+| Column | Tree emitter | YIR | |
+| --- | --- | --- | --- |
+| generators, setup | 120.8 | 167.3 | +38.5 %, exception |
+| coroutines, setup | 6.9 | 15.0 | +117.0 %, exception |
+| generators inlined, hand-written | 281.3 | 242.8 | -13.7 % |
+| generators inlined, `gen` | 864.5 | 804.4 | -7.0 % |
+| generators out of line, hand-written | 330.7 | 281.3 | -14.9 % |
+| generators out of line, `gen` | 344.3 | 299.1 | -13.1 % |
+| coroutines, hand-written | 24.5 | 24.7 | +0.8 % |
+| coroutines, `coro` | 31.5 | 25.8 | -18.2 % |
+
+The exceptions, with their causes in §14.4: loops of `ArrayList.push`, which are the setups W4 (58.2 to 85.0), W5
+(26.8 to 68.7) and the coroutines' (6.9 to 15.0); and the hand-written W1 inlined (2.5 to 3.6). Coroutine cells whose
+pairs disagree count under their columns. As built, without the alignment, the two coroutine columns stand at +13.1 %
+and +9.9 %.
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator
@@ -1672,7 +1757,7 @@ Note for O1: a block or arm that ends in an exit still prints its scope-end drop
 | MA9 | The subject's temporaries die right after the subject, or after the whole construct | :2592, :2673, :2520 | `type_carries_origin` of the subject's type, MA8's answer, `held_drop_carriers` | derived (walk) | the region the builder gives these temporaries: the subject's, or the match's |
 | MA10 | The parts that a consuming match leaves unbound are dropped at the arm's entry | :2436 | `lookup_arm_entry_drops` | recorded | after the guard, before the body |
 | MA11 | A guard's temporaries die on both paths, before the test's jump | :2422 | the guard node's list | recorded | |
-| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
+| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither. In YIR a match that owns a scrutinee with something to drop tests the variants of the last of its arms, and a `diverge` stands past them, so that the body says which variant is left (rule V8) | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
 | MA13 | A place `trap` follows a match whose arms all leave | :2535 | `ExprInfo.control_flow` | recorded | `unreachable` in YIR |
 | MA14 | The result temporary counts as declared (and in scope after the construct) for later drops | :2574, :2543 | writes `declared_c_var_names` and `declared_scopes` by hand | emitter-only **S** | the writer's side of DD3, DD8 and BE4: the result is a local of the enclosing region, assigned on the arms that reach the end |
 | MA15 | A match binding's name means the arm's C local, the frame slot, or an outer variable | `_bind_pattern_name`, `_shadow_add`/`_shadow_remove`, `shadow_binding_decl_name`, `_place_add` | sets keyed by **name**, filled at the arm's entry and emptied at its end | derived (walk) | by declaration site. The capture case is a bug (S2, probed) |

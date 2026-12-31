@@ -481,6 +481,34 @@ test("soundness: a result-only type parameter with nothing to infer it from", {
   }, "Cannot infer the type parameter");
   assert(true, "rejected");
 });
+// issues/fixed/2026-12-30-a-type-parameter-that-only-an-impl-parameters-bound-names-is-not-solved.md:
+// the result is a closure over the parameter, whose type no argument gives.
+_Put :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, a : A) -> unit)));
+_Heap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(last : Option(T)));
+impl(
+  generic(T : Type),
+  _Heap(T),
+  _Put(T)(
+    put : (fn(self : &mut Self, a : T) -> unit)({
+      self.last = .Some(a);
+    })
+  )
+);
+_putter :: (fn(generic(T : Type), s : &mut Impl(_Put(T))) -> Impl(FnMut(a : T) -> unit))({ s : &mut s.* }(a : T) => s.put(a));
+_putter_like :: (fn(generic(T : Type), s : &mut Impl(_Put(T)), like : T) -> Impl(FnMut(a : T) -> unit))({ s : &mut s.* }(a : T) => s.put(a));
+test("soundness: a type parameter that only a parameter's bound and the signature of the result name", {
+  comptime_expect_error({
+    mut(k) := _Heap(i32)(last : .None);
+    mut(h) := _putter(&mut k);
+    h(i32(3));
+  }, "Cannot infer the type parameter");
+  mut(k) := _Heap(i32)(last : .None);
+  {
+    mut(h) := _putter_like(&mut k, i32(0));
+    h(i32(3));
+  };
+  assert(k.last == Option(i32).Some(i32(3)), "an argument gives it");
+});
 test("soundness canary: the expected type infers a result-only type parameter", {
   (x : Option(i32)) = _mk_none();
   assert(match(x, .Some(v) => v, .None => i32(9)) == i32(9), "annotated binding");
@@ -1491,4 +1519,118 @@ test("soundness: a type that holds a generic function is compile-time only", {
   o := _HoldsOriginGeneric(f : _read_origin);
   n := i32(6);
   assert(o.f(&n) == i32(6), "a function generic only over origins is one C function");
+});
+// A generic impl is checked against the trait's members as a concrete one is
+// (issues/fixed/2026-11-15-a-generic-impl-omitting-a-required-trait-member-is-accepted.md,
+// issues/fixed/2026-12-18-a-generic-iterator-impl-spelling-its-associated-type-with-assign-is-accepted-at-the-impl.md).
+_GmShape :: trait(Kind : Type, area : (fn(self : &Self) -> i32), (sides : (fn(self : &Self) -> i32)) ?= (self -> i32(4)));
+_GmBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_GmFull :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), _GmFull(T), _GmShape(Kind : T, area : (self -> i32(7))));
+test("soundness: a generic impl must match its trait's members", {
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(Kind : T)), "member \"area\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(area : (self -> i32(1)))), "member \"Kind\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(next : (fn(self : &mut Self) -> Option(T))(.None))), "member \"Item\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item := T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+  f := _GmFull(bool)(v : true);
+  assert((f.area() == i32(7)) && (f.sides() == i32(4)), "a default may be left out");
+});
+// A field has one type, and `Impl(...)` names none
+// (issues/fixed/2026-12-30-a-struct-field-typed-with-an-impl-of-a-plain-trait-is-an-internal-compiler-error.md).
+_IfNum :: trait(get : (fn(self : &Self) -> i64));
+_IfN :: struct(k : i64);
+impl(_IfN, _IfNum(get : (self -> self.k)));
+_IfAlias :: Impl(_IfNum);
+_IfHolds :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_if_make :: (fn(k : i64) -> Impl(_IfNum))(_IfN(k : k));
+test("soundness: a field typed with an Impl is E0631", {
+  comptime_expect_error({
+    _S :: struct(v : Impl(_IfNum));
+  }, "cannot be typed");
+  comptime_expect_error({
+    _S :: struct(v : Option(Impl(_IfNum)));
+  }, "cannot be typed");
+  comptime_expect_error({
+    _S :: struct(v : _IfAlias);
+  }, "cannot be typed");
+  comptime_expect_error({
+    _E :: enum(A(v : Impl(_IfNum)), B);
+  }, "cannot be typed");
+  comptime_expect_error({
+    _U :: union(v : Impl(_IfNum), n : i32);
+  }, "cannot be typed");
+  _B :: struct(v : Box(Dyn(_IfNum)));
+  b := _B(v : dyn(Box.new(_IfN(k : i64(3)))));
+  assert(b.v.*.get() == i64(3), "a boxed object is a field");
+  n := _if_make(i64(4));
+  h := _IfHolds(type_of(n))(v : n);
+  assert(h.v.get() == i64(4), "a type parameter set to the one type is a field");
+});
+// A method of a generic impl is one of the instances its `where` admits
+// (issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md).
+_WhShow :: trait(show : (fn(self : &Self) -> i32));
+_WhN :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), where(T <: Copy), _WhN(T), _WhShow(show : (self -> i32(1))));
+impl(generic(T : Type), where(T <: Eq(T)), _WhN(T), same : (fn(self : &Self, o : &Self) -> bool)(self.v == o.v));
+_WhF :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));
+impl(generic(F : Type), where(F <: (Fn(v : i32) -> i32)), _WhF(F), tag : (fn(self : &Self) -> i32)(i32(9)));
+_WhPlain :: struct(a : i32);
+_WhD :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+derive(generic(T : Type), where(T <: Copy), _WhD(T), Clone);
+_wh_twice :: (fn(generic(T : Type), n : &_WhN(T), where(T <: Copy)) -> i32)(n.show() + n.show());
+test("soundness: a method call honours the where clause of its impl", {
+  comptime_expect_error({
+    m := _WhN(String)(v : String.from("a"));
+    m.show();
+  }, "has it only for `where(T <: Copy)`");
+  comptime_expect_error({
+    d := _WhD(String)(v : String.from("a"));
+    d.clone();
+  }, "the derived impl has it only for `where(T <: Copy)`");
+  comptime_expect_error({
+    m := _WhN(_WhPlain)(v : _WhPlain(a : i32(1)));
+    m.same(&m);
+  }, "has it only for `where(T <: Eq(T))`, which _WhPlain does not meet");
+  comptime_expect_error({
+    w := _WhF(bool)(f : true);
+    w.tag();
+  }, "No method \"tag\"");
+  n := _WhN(i32)(v : i32(2));
+  assert((n.show() == i32(1)) && n.same(&n), "an admitted instance has both");
+  assert(_wh_twice(&n) == i32(2), "a generic body calls it under its own bound");
+  k := (fn() -> Impl(Fn(v : i32) -> i32))(v => v)();
+  w := _WhF(type_of(k))(f : k);
+  assert(w.tag() == i32(9), "a closure meets an Fn bound");
+});
+// No member of `_WhTag(A)` names `A`: the argument alone tells the instances apart
+// (issues/fixed/2026-12-30-a-bound-whose-trait-names-its-argument-in-no-member-is-met-by-no-type.md).
+_WhTag :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(tag : (fn(self : &Self) -> i32)));
+_WhCap :: (fn(comptime(N) : usize) -> comptime(Trait))(trait(cap : (fn(self : &Self) -> i32)));
+_WhBoth :: struct(k : i32);
+impl(_WhBoth, _WhTag(i32)(tag : (self -> i32(32))));
+impl(_WhBoth, _WhTag(bool)(tag : (self -> i32(1))));
+impl(_WhBoth, _WhCap(usize(3))(cap : (self -> i32(3))));
+_WhGo :: trait(go : (fn(self : &Self) -> i32));
+_WhHas :: (fn(comptime(G) : Type, comptime(A) : Type) -> comptime(Type))(struct(g : G, a : A));
+impl(generic(G : Type, A : Type), where(G <: _WhTag(A)), _WhHas(G, A), _WhGo(go : (self -> self.g.tag())));
+impl(generic(G : Type, A : Type), where(G <: _WhTag(A)), _WhHas(G, A), own : (fn(self : &Self) -> i32)(self.g.tag() + i32(100)));
+_WhBuf :: (fn(comptime(G) : Type, comptime(N) : usize) -> comptime(Type))(struct(g : G, a : Array(u8, N)));
+impl(generic(G : Type, N : usize), where(G <: _WhCap(N)), _WhBuf(G, N), go : (fn(self : &Self) -> i32)(self.g.cap()));
+_wh_go :: (fn(generic(X : Type), x : &X, where(X <: _WhGo)) -> i32)(x.go());
+test("soundness: a bound whose trait names its argument in no member is judged at the argument", {
+  b := _WhHas(_WhBoth, bool)(g : _WhBoth(k : i32(0)), a : true);
+  i := _WhHas(_WhBoth, i32)(g : _WhBoth(k : i32(0)), a : i32(0));
+  assert((b.go() == i32(1)) && (b.own() == i32(101)), "_WhTag(bool)");
+  assert((i.go() == i32(32)) && (i.own() == i32(132)), "_WhTag(i32)");
+  assert((_wh_go(&b) == i32(1)) && (_wh_go(&i) == i32(32)), "both meet a bound");
+  comptime_expect_error({
+    u := _WhHas(_WhBoth, u8)(g : _WhBoth(k : i32(0)), a : u8(0));
+    u.own();
+  }, "has it only for `where(G <: _WhTag(A))`, which _WhBoth does not meet");
+  comptime_expect_error({
+    u := _WhHas(_WhBoth, u8)(g : _WhBoth(k : i32(0)), a : u8(0));
+    _wh_go(&u);
+  }, "does not implement");
+  c := _WhBuf(_WhBoth, usize(3))(g : _WhBoth(k : i32(0)), a : [u8(1), u8(2), u8(3)]);
+  assert(c.go() == i32(3), "a value argument");
 });

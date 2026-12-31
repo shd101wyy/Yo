@@ -330,7 +330,7 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | Sanitizer runtimes | 0.6 to 4.8 | M |
 | `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0. The symbolizer is in from S1: without it a sanitizer's stack trace has no function names or lines. `dsymutil` is S2's |
 | **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57 |
-| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,153 files |
+| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,154 files |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
 - **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0). `yo` decodes it
@@ -441,7 +441,7 @@ architectures' libraries are 9.5 MB packed, and 16.7 MB with two.
 
 | | Question | Recommendation |
 | --- | --- | --- |
-| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. **Done** (§11, stage S3): both executables are built and packed, and not run yet |
+| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. **Done** (§11, stage S3): both executables are built, and they run |
 | W2 | When the default target of a Windows host changes (BT-D5) | In the PR that changes the default compiler there, and not before: a system clang has no mingw-w64, so `-gnullvm` with it cannot link. Until then `--cc bundled` needs `--target <arch>-pc-windows-gnullvm`, and without one the error names it |
 | W3 | Links: the archive holds `ld.lld` and four others as symbolic links, which Windows makes for an administrator or in developer mode only | The Windows archive holds `yo-cc.exe` alone, and `yo` makes hard links after unpacking (NTFS). A disk without them gets copies of 100 MB each, so there `yo` stops with an error |
 | W4 | Header names that differ in case alone: 32 pairs, all in Linux's netfilter headers | Left out of both names, as in the macOS archive (`assemble.py` does it) |
@@ -536,6 +536,15 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
   refused and leaves nothing behind.
 
+**Stage S2** (LLVM 22.1.8; a Mac mini M4 with macOS 26.6.2):
+
+- `yo-cc` for arm64 (`scripts/toolchain/build-yo-cc-macos.sh`): 17 min to compile with six jobs, 84.8 MB raw.
+- The arm64 archive of 22.1.8-3: 38.1 MB, 9,060 files. `assemble.py --check` finds an origin and a licence for each, and none of Apple's.
+- `gate-macos.sh` with Apple's compiler and linker hidden from its process: `bare`, `cc` and `smoke` pass with that archive. The
+  language suite and std's tests pass with the archive of 22.1.8-2 (8,595 tests), which has the same macOS files.
+- `yo install` needs a `git` for a dependency from git. A Mac without the Command Line Tools has none, and the bundled toolchain
+  does not change that.
+
 **Stage S3** (LLVM 22.1.8; run 52805880234 built `yo-cc.exe`, run 52836843406 the archives, both on Linux x86_64 runners):
 
 - `yo-cc.exe` by our own Linux `yo-cc` (`scripts/toolchain/build-yo-cc-windows.sh`), with LLVM's libc++ linked in. x86_64: 56 min
@@ -543,7 +552,11 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - The archives: 41.6 MB (x86_64) and 38.4 MB (arm64), 335 and 323 MB unpacked, 9,045 files. The libraries of all targets are
   those of the Linux archive of 22.1.8-3.
 - The C that Yo emits, with mimalloc's object, links with ThinLTO and a PDB for both architectures.
-- **Nothing of this ran on Windows yet.**
+- G-T on hosted Windows runners with Visual Studio, the Windows SDK, LLVM and MinGW moved away (run 52880942337): `cc`, `smoke` and
+  `self` pass on both. The C of `src/main.yo` (190 MB) builds at `-O2` in 461 s (x86_64) and 419 s (arm64), and that `yo` checks `./std`.
+- The language suite and std's tests, in four parts of 12 to 24 minutes: 8,574 of 8,575 pass on arm64 and 8,568 on x86_64. One test on
+  both took every Windows for MSVC. Six on x86_64 showed that a `longdouble` had 53 bits and printed wrong
+  ([issue](../../issues/fixed/2026-12-31-a-longdouble-on-x64-mingw-w64-has-53-bits-in-a-new-thread-and-prints-wrong.md)).
 
 **Not measured, not verified:**
 
@@ -553,9 +566,7 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - Zig's mechanisms (the stub objects, the on-demand builds) are from its documented behaviour; only its tree was
   read.
 - The sizes of the macOS and Windows sysroots are estimates from Zig's sources and Rust's packages.
-- The Windows programs were linked and not run. Nothing was tried on a Windows host.
-- lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
-- The test suites ran on the Linux targets alone, each on its own architecture (S1).
+- The test suites ran on the Linux targets, each on its own architecture (S1), and on macOS arm64 (S2).
 - `yo toolchain install` over the network on arm64, and `install.sh` with a release that pins the archives.
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.

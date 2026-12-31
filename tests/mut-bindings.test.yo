@@ -83,6 +83,104 @@ test("each of the four writes to an unmarked local is E0917", {
   }, "Cannot lend `&mut` (a local `&mut` borrow) `p`");
 });
 
+_mb_list :: (fn() -> ArrayList(i32))({
+  mut(l) := ArrayList(i32).new();
+  l.push(i32(1));
+  l
+});
+_mb_points :: (fn() -> ArrayList(_MbPoint))({
+  mut(l) := ArrayList(_MbPoint).new();
+  l.push(_MbPoint(x : i32(1), y : i32(2)));
+  l
+});
+_mb_lists :: (fn() -> ArrayList(ArrayList(i32)))({
+  mut(l) := ArrayList(ArrayList(i32)).new();
+  l.push(_mb_list());
+  l
+});
+_mb_set :: (fn(p : &mut i32) -> unit)({
+  p.* = i32(5);
+});
+_mb_first :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  xs.*(usize(0)) = i32(6);
+});
+_mb_head :: (fn(s : &mut [i32]) -> unit)({
+  s.*(usize(0)) = i32(8);
+});
+_MbListHolder :: struct(items : ArrayList(i32));
+
+// An element that `index_mut` yields is written through its list
+// (issues/fixed/2026-12-28-an-element-of-a-list-without-mut-is-written.md).
+test("an element of a list declared without mut is E0917", {
+  comptime_expect_error({
+    xs := _mb_list();
+    xs(usize(0)) = i32(5);
+  }, "Cannot write an element of `xs`: it is a binding declared without `mut`");
+  comptime_expect_error({
+    xs := _mb_list();
+    _mb_set(&mut xs(usize(0)));
+  }, "Cannot lend `&mut` (a `&mut` argument) `xs`");
+  comptime_expect_error({
+    xs := _mb_points();
+    xs(usize(0)).x = i32(5);
+  }, "Cannot write a field of `xs`");
+  comptime_expect_error({
+    xs := _mb_points();
+    xs(usize(0)).shift(i32(1));
+  }, "Cannot lend `&mut` (the receiver of a `self : &mut Self` method) `xs`");
+  comptime_expect_error({
+    xs := _mb_lists();
+    xs(usize(0))(usize(0)) = i32(5);
+  }, "Cannot write an element of `xs`");
+  comptime_expect_error({
+    h := _MbListHolder(items : _mb_list());
+    h.items(usize(0)) = i32(5);
+  }, "Cannot write an element of `h`");
+  comptime_expect_error({
+    b := Box.new(_mb_list());
+    b.*(usize(0)) = i32(5);
+  }, "Cannot write an element of `b`");
+  comptime_expect_error({
+    xs := _mb_list();
+    _t := (&mut xs(usize(0)), i32(0));
+  }, "`xs`: it is a binding declared without `mut`");
+  comptime_expect_error({
+    _f :: (fn(xs : ArrayList(i32)) -> unit)({
+      xs(usize(0)) = i32(3);
+    });
+    _f(_mb_list());
+  }, "Cannot write an element of `xs`: it is a parameter");
+});
+
+test("an element of a mut(...) list, or of one behind a reference, is written", {
+  mut(xs) := _mb_list();
+  xs(usize(0)) = i32(4);
+  assert(xs(usize(0)) == i32(4), "assigned");
+  _mb_set(&mut xs(usize(0)));
+  assert(xs(usize(0)) == i32(5), "lent");
+  _mb_first(&mut xs);
+  assert(xs(usize(0)) == i32(6), "through a parameter");
+  p := &mut xs;
+  p.*(usize(0)) = i32(7);
+  assert(xs(usize(0)) == i32(7), "through a local borrow");
+  _mb_head(&mut xs.*);
+  assert(xs(usize(0)) == i32(8), "through a slice");
+  mut(rows) := _mb_lists();
+  rows(usize(0))(usize(0)) = i32(9);
+  for(&mut rows, row => {
+    row.*(usize(0)) = (row.*(usize(0)) + i32(1));
+  });
+  assert(rows(usize(0))(usize(0)) == i32(10), "nested");
+  match(
+    rows.get_mut(usize(0)),
+    .Some(row) => {
+      row.*(usize(0)) = i32(11);
+    },
+    .None => ()
+  );
+  assert(rows(usize(0))(usize(0)) == i32(11), "through a payload");
+});
+
 test("reading, `&` lends and `&self` calls need no mut", {
   p := _MbPoint(x : i32(4), y : i32(5));
   assert(_mb_read(&p) == i32(4), "a `&` argument");
@@ -208,6 +306,22 @@ test("a destructuring takes mut(...) per name", {
     { x : qx, y : qy } := pt;
     qy = qx;
   }, "a pattern binding declared without `mut`");
+});
+// The marked field binds by its name, at any position
+// (issues/fixed/2026-10-31-a-mut-marked-bare-field-in-a-record-destructure-binds-positionally.md).
+test("a marked field of a destructuring binds by its name, alone", {
+  pt := _MbPoint(x : i32(1), y : i32(2));
+  { mut(y) } := pt;
+  y = (y + i32(10));
+  assert(y == i32(12), "the field y, not the first one");
+  comptime_expect_error({
+    { mut(z) } := pt;
+  }, "No field \"z\"");
+});
+test("a marked field of a destructuring binds by its name, in another order", {
+  { y, mut(x) } := _MbPoint(x : i32(1), y : i32(2));
+  x = (x + i32(10));
+  assert((x == i32(11)) && (y == i32(2)), "{ y, mut(x) }");
 });
 
 // A destructuring of an owned value consumes it (VERDICTS-76 Q2): each

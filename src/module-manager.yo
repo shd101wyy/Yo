@@ -21,9 +21,11 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { getenv } :: import("std/libc/stdlib");
+{ exit } :: import("std/process");
 { current_exe, current_dir : process_current_dir } :: import("std/env");
 env_mod :: import("std/env");
-{ record_input_file, input_hashing_enabled, module_load_begin, module_load_end, module_cache_hit, module_cycle_hit } :: import("./input-record.yo");
+{ record_input_file, input_hashing_enabled, set_input_hashing, module_load_begin, module_load_end, module_cache_hit, module_cycle_hit } :: import("./input-record.yo");
+{ std_image_modules, note_image_size, write_std_image, use_std_image, std_image_to_write, std_image_to_use, std_image_files } :: import("./std-image.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
 { profile_record_module, module_text, ROWS_PER_PARSE, parse_of_row, rows_of_next_parse } :: import("./utils.yo");
@@ -41,7 +43,7 @@ env_mod :: import("std/env");
   BK_IMPORT
 } :: import("./expr.yo");
 { fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
-{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
+{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry, take_module_level_init_exprs, restore_module_level_init_exprs } :: import("./expr-info.yo");
 { parse_from_row } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
 { source_text, tokenize } :: import("./lexer.yo");
@@ -73,6 +75,7 @@ env_mod :: import("std/env");
 } :: import("./evaluator/context.yo");
 { register_evaluate_expression, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
+{ verifies_a_std_module } :: import("./evaluator/builtins/contracts.yo");
 { note_std_root, forget_used_unsafe_regions_of, forget_trait_member_bodies_of } :: import("./evaluator/memory-safety.yo");
 {
   resolve_module_path_ex,
@@ -91,7 +94,7 @@ env_mod :: import("std/env");
   file_exists_sync
 } :: import("./manifest.yo");
 { get_global_cache_dir, get_store_dir } :: import("./cache.yo");
-{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible, FailedModule, register_failed_module, failed_module, forget_failed_modules, note_partial_load, partial_loads } :: import("./evaluator/module-loader.yo");
+{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible, FailedModule, register_failed_module, failed_module, forget_failed_modules, note_partial_load, partial_loads, module_cache_keys, imports_of_module } :: import("./evaluator/module-loader.yo");
 { purge_type_trait_methods_owned_by, purge_trait_impl_sites_owned_by, purge_inherent_method_sites_owned_by, take_owned_func_ids, take_owned_expr_ids, purge_trait_defaults_owned_by, type_trait_method_values_owned_by, registration_owner, set_registration_owner } :: import("./evaluator/values/type-trait-methods.yo");
 { summarize_function_bodies, purge_mutation_summaries } :: import("./evaluator/effects/mutation-summary.yo");
 { set_flip_prelude_env } :: import("./evaluator/trait-checking.yo");
@@ -112,7 +115,7 @@ env_mod :: import("std/env");
 { get_func_type } :: import("./function-value.yo");
 { is_unit_type } :: import("./types/guards.yo");
 { t_unit, clear_type_binding_names } :: import("./types/creators.yo");
-{ emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span, Diagnostic, take_deferred_errors } :: import("./diagnostics.yo");
+{ emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span, Diagnostic, take_deferred_errors, with_std_directory } :: import("./diagnostics.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -152,6 +155,16 @@ _c_len_2 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// treats any growth as an internal error (silent contamination of every
 /// later module — issues/fixed/comptime-expect-error-re-pushed-the-module-frame-into-the-prelude-env.md).
 (mut(g_cached_prelude_frame_count) : usize) = usize(0);
+/// The modules that are evaluated and that the program of this process has not
+/// imported (of an image of std, or of what a watch holds), each with the
+/// statements that initialize its variables. A program that does not import one
+/// must not get its variables.
+(g_dormant_modules : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+/// The prelude's modules, which every program has.
+(g_prelude_modules : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// How many expressions the prelude has at its top level: `check` prints it,
+/// with an image of std too.
+(mut(g_prelude_expr_count) : usize) = usize(0);
 // Demand-driven module loader state (set per load run). The import callback
 // `ctx.load_module` has a fixed `(path) -> LoadModuleResult` signature, so the
 // loading context (the std path) is stashed here for the on-demand load path;
@@ -493,6 +506,7 @@ mm_set_loader_context :: (fn(std_path : &String) -> unit)({
 mm_prelude_env :: (fn() -> Option(Environment))(g_cached_prelude_env.clone());
 mm_has_prelude_env :: (fn() -> bool)(match(g_cached_prelude_env.clone(), .Some(_) => true, .None => false));
 mm_clear_prelude_env :: (fn() -> unit)({
+  _dormant := g_dormant_modules.replace(HashMap(String, ArrayList(AstExpr)).new());
   g_cached_prelude_env = Option(Environment).None;
   g_cached_prelude_module_value = Option(EvalValue).None;
   _prev_type := g_cached_prelude_module_type.replace(Option(TypeValue).None);
@@ -2142,6 +2156,7 @@ mm_revalidate_apply :: (
 /// load starts from a clean evaluator universe.
 mm_reset :: (fn() -> unit)({
   clear_module_cache();
+  _dormant := g_dormant_modules.replace(HashMap(String, ArrayList(AstExpr)).new());
   clear_type_display_names();
   clear_type_binding_names();
   g_cached_prelude_env = Option(Environment).None;
@@ -2583,6 +2598,52 @@ _scan_import_literals :: (
     }
   );
 });
+/// Every module that is evaluated becomes dormant, except those of the prelude: a program that
+/// is evaluated from here on has none of them before it imports it.
+mm_put_modules_to_sleep :: (fn(ensures(g_dormant_modules.with(m => (m.len() + g_prelude_modules.with(xs => xs.len()))) >= module_cache_keys().len())) -> unit)({
+  mut(dormant) := g_dormant_modules.replace(HashMap(String, ArrayList(AstExpr)).new());
+  awake := g_prelude_modules.with(xs => xs.clone());
+  for(module_cache_keys(), key => {
+    if(!awake.contains(&key) && !dormant.contains_key(&key), {
+      dormant.insert(key, ArrayList(AstExpr).new());
+    });
+  });
+  mut(kept) := ArrayList(AstExpr).new();
+  for(take_module_level_init_exprs(), init => {
+    owner := canonical_module_path(&ast_expr_token(&init).*.module_path.*);
+    if(awake.contains(&owner), kept.push(init), {
+      // The file of a command is evaluated and in no cache.
+      if(!dormant.contains_key(&owner), {
+        dormant.insert(owner.clone(), ArrayList(AstExpr).new());
+      });
+      match(dormant.get_mut(&owner), .Some(inits) => inits.push(init), .None => ());
+    });
+  });
+  restore_module_level_init_exprs(kept);
+  _none := g_dormant_modules.replace(dormant);
+});
+/// The evaluated modules that something in this process imports, the prelude's too.
+mm_awake_modules :: (fn(ensures(r.len() <= module_cache_keys().len())) -> (r : ArrayList(String)))(
+  module_cache_keys().into_iter().filter(k => !g_dormant_modules.with({ k : &k.* }(m) => m.contains_key(k))).collect(ArrayList(String))
+);
+/// The program imports the module `key`: what its evaluation would have added,
+/// had it not been evaluated already, is added now, after that of the modules
+/// it imports.
+_wake_module :: (
+  fn(
+    key : &String,
+    ensures(!g_dormant_modules.with({ key : &key.* }(m) => m.contains_key(key)))
+  ) -> unit
+)(
+  match(
+    g_dormant_modules.with_mut({ key : &key.* }(m) => m.remove(key)),
+    .Some(inits) => {
+      for(imports_of_module(key), imported => _wake_module(&imported));
+      restore_module_level_init_exprs(inits);
+    },
+    .None => ()
+  )
+);
 _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   if(abs.ends_with(String.from("prelude.yo")), {
     return(Option(String).None);
@@ -2592,6 +2653,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
     // compile's input record is the same as a cold compile's
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
     module_cache_hit(abs);
+    _wake_module(abs);
     return(Option(String).None);
   });
   if(env_mod.env.var("YO_DEBUG_WARM").is_ok(), {
@@ -2794,6 +2856,7 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
     // The compile may have found the module evaluated (`build-copies.yo`), and its input record
     // needs what that load read.
     module_cache_hit(path);
+    _wake_module(path);
     return(load_module_from_cache(path));
   });
   match(
@@ -2843,6 +2906,7 @@ mm_evaluate_std_module :: (fn(key : &String, std_path : &String, ensures(!ok || 
   register_evaluate_expression();
   result := demand_load_module(key);
   _said := _take_load_error();
+  mm_put_modules_to_sleep();
   result.module_error.is_none() && module_cache_has(key)
 });
 // ---------------------------------------------------------------------------
@@ -3334,6 +3398,7 @@ mm_load_file :: (
   mm_hit_abs := mm_resolve_entry_abs(input_path.clone(), std_path.clone());
   if(module_cache_has(mm_hit_abs.clone()), {
     module_cache_hit(&mm_hit_abs);
+    _wake_module(&mm_hit_abs);
     if(verbose, {
       emit_chatter(`check: ${shown_path} — evaluator OK`);
     });
@@ -3373,6 +3438,7 @@ mm_load_file :: (
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);
   });
   if(input_path.ends_with(String.from("prelude.yo")), {
+    g_prelude_expr_count = exprs.len();
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
     });
@@ -3412,6 +3478,59 @@ mm_load_file :: (
   });
   .Ok(outcome)
 });
+/// The files of the modules that `mm_take_std_image` would give this process.
+mm_std_image_files :: (fn(std_path : &String, ensures(files.is_empty() || std_image_to_use(std_path).is_some())) -> (files : ArrayList(String)))(
+  match(std_image_to_use(std_path), .Some(image) => std_image_files(&image), .None => ArrayList(String).new())
+);
+/// Take std's evaluated state from the image of this toolchain
+/// (`src/std-image.yo`), ahead of `mm_preload_prelude`, which evaluates the
+/// prelude when there is none or it does not fit. A command that proves a module
+/// of std takes none: a module registers its functions while it is evaluated.
+mm_take_std_image :: (fn(std_path : &String, verbose : bool, ensures(!taken || mm_has_prelude_env())) -> (taken : bool))({
+  if(mm_has_prelude_env(), {
+    return(false);
+  });
+  image := match(std_image_to_use(std_path), .Some(path) => path, .None => return(false));
+  note_std_root(std_path);
+  if(verifies_a_std_module() || !use_std_image(&image), {
+    return(false);
+  });
+  if(verbose, {
+    n_exprs := g_prelude_expr_count;
+    emit_chatter(`check: parsing ${std_path.*}/prelude.yo`);
+    emit_chatter(`check: parsed ${n_exprs} top-level exprs`);
+    emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
+    emit_chatter(`check: ${std_path.*}/prelude.yo — evaluator OK`);
+  });
+  true
+});
+/// Evaluate what the image holds besides the prelude, store it and end the
+/// process: this run was started to write an image (`YO_IMAGE_WRITE`).
+_write_std_image_and_exit :: (fn(image : &String, std_path : &String, ensures(r.is_err())) -> (r : Result(unit, AnyError)))({
+  mm_set_loader_context(std_path);
+  names := std_image_modules();
+  note_image_size("prelude.yo");
+  for(names.split(" "), name => {
+    // As an import loads it, not as an entry: an entry's names hold the path as
+    // it was given.
+    loaded := demand_load_module(&mm_resolve_entry_abs(`${std_path.*}/${name}`, std_path));
+    match(
+      loaded.module_error.clone(),
+      .Some(why) => {
+        return(.Err(dyn(Box.new(why))));
+      },
+      .None => ()
+    );
+    note_image_size(name);
+  });
+  mm_put_modules_to_sleep();
+  modules := module_cache_keys().into_iter().filter(k => is_std_module_key(k)).collect(ArrayList(String));
+  written := write_std_image(image, &modules);
+  if(written.is_ok(), {
+    exit(usize(0));
+  });
+  .Err(dyn(Box.new(match(written, .Err(why) => why, .Ok(_) => String.new()))))
+});
 /// Ensure the prelude env is cached AND its O(1) variable cache is built. Call
 /// once per run before checking a corpus, so the cached env is free of the first
 /// file's own bindings.
@@ -3439,6 +3558,11 @@ mm_preload_prelude :: (
 )({
   (ok : bool) = true;
   if(!mm_has_prelude_env(), {
+    // A command that records what it read takes the hashes of std's files from
+    // the image, so its writer takes them.
+    if(std_image_to_write().is_some(), {
+      set_input_hashing(true);
+    });
     // The always-visible mark for the prelude's registrations is applied
     // inside mm_load_prelude_file, together with the registration-owner stamp,
     // so EVERY path that evaluates the prelude — this one and the single-file
@@ -3457,7 +3581,7 @@ mm_preload_prelude :: (
         evaluator_deadline_tripped() => eprintln(evaluator_deadline_message()),
         true => match(
           _take_load_error(),
-          .Some(rendered) => eprintln(&rendered),
+          .Some(rendered) => eprintln(&with_std_directory(&rendered)),
           .None => eprintln(`check: error in: ${std_path}/prelude.yo`)
         )
       );
@@ -3465,6 +3589,10 @@ mm_preload_prelude :: (
     // Build the O(1) prelude variable cache here rather than inside
     // `mm_load_file`, to avoid interference with the compile path.
     match(g_cached_prelude_env.clone(), .Some(pe) => build_prelude_var_cache(&pe), .None => ());
+    g_prelude_modules.with_mut(xs => {
+      xs.* = module_cache_keys();
+    });
+    match(std_image_to_write(), .Some(image) => if(ok, try(_write_std_image_and_exit(&image, std_path))), .None => ());
   }, module_cache_hit(&String.from(PRELUDE_MODULE_KEY)));
   .Ok(ok)
 });
@@ -3480,6 +3608,7 @@ mm_load_yo_file :: (
   ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   std_path := resolve_std_path();
+  _from_image := mm_take_std_image(&std_path, false);
   .Ok(try(mm_load_file(input_path, &std_path, false, io)))
 });
 export(
@@ -3512,6 +3641,8 @@ export(
   mm_set_project_root,
   mm_is_of_this_project,
   mm_evaluate_std_module,
+  mm_put_modules_to_sleep,
+  mm_awake_modules,
   mm_invalidate_document,
   mm_set_open_document,
   mm_forget_open_document,
@@ -3523,5 +3654,7 @@ export(
   module_load_outcome_ctx,
   mm_load_file,
   mm_preload_prelude,
+  mm_take_std_image,
+  mm_std_image_files,
   mm_load_yo_file
 );

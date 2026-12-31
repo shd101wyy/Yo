@@ -96,7 +96,9 @@ both numbers are equal.
 
 ## Building a stage-1, and the C compiler
 
-- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
+- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std -Dunits=1`.** Without `-Dunits=1`
+  Linux and macOS build the C in 512 units: sooner on many cores, and a compiler that runs 3.8% more instructions, so
+  never measure that one (`plans/backlog/COMPILE_TIME.md` §7.3). Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
   codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
@@ -335,7 +337,10 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - `yo check <path> --report` also lists every check a function runs as `proved`, `runs` or `cannot run`
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
-  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), and Lean's own
+  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
+  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
+  must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
@@ -418,7 +423,7 @@ std (`_hold_std`) and nothing else; the round evaluates `build.yo` and gives eac
 (`src/build-copies.yo`). `YO_DEBUG_WATCH_PROCESSES=1` makes each round a new `yo build`, as on Windows. `--profile` prints
 `profile: watch round N <ms>`.
 A round must give the C, the messages and the input lists of a clean build: `scripts/bootstrap/rebuild_gate.py <yo>`
-compares them over the cases of `tests/rebuild/`, and with `--commits a..b` over commits of this repository. Run it when a
+compares them over the cases of `tests/rebuild/`, with `--commits a..b` over commits of this repository, and with `--image <file>` for a watch that takes std from an image. Run it when a
 change adds state to the evaluator that an evaluated module of std leaves behind for the next module.
 `tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
 after each.
@@ -786,6 +791,22 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
   structural differences.
 - `fixpoint_only.sh` and `chunked_gate.sh` score stage-2 with `scripts/count-transpile-failures.sh` and
   the fixpoint GATES on it (see "Counting untranspiled bodies" below).
+
+## The image of std (`YO_IMAGE`)
+
+`src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
+
+```bash
+yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
+YO_IMAGE=println.img YO_IMAGE_VERBOSE=1 yo compile println.yo -o println                # stderr: `image: used`, or why not
+bash scripts/check-std-image.sh <stage 2>
+```
+
+- The compiler must be a **stage 2**: codegen writes the two tables that the image is made from (the module variables, the padding of their types), so a compiler that an older one built has none and says so.
+- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable.
+- A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
+- `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
+- `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.
 
 ## What CI runs where
 

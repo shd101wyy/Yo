@@ -44,6 +44,11 @@
 //!
 //! The last arm has no test when it has no guard: the evaluator proved the
 //! match exhaustive. An or-pattern's last alternative has none there either.
+//! Where the match owns a scrutinee with something to drop, the last of its
+//! arms does test the variants it names, and a `diverge` stands past it, which no run
+//! reaches: only so does the body say which variant is left in that arm, and
+//! with it what the arm owes (rule V8). An arm before it can fail after its
+//! first test, so the way into the last arm does not say it.
 //!
 //! **What a guard sees.** The bindings are made before the guard runs. A part
 //! a consuming arm moves out goes back to the scrutinee when the guard fails
@@ -53,6 +58,7 @@
 //! hidden `usize`: its bindings are made with the arm's others, after every
 //! test, so that no part is moved out before the arm is known to match.
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 {
@@ -89,7 +95,7 @@
   MATCH_PICK_CONFLICT
 } :: import("../../pattern.yo");
 { LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, AggregateKind, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
-{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
+{ has_drop_glue, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
 /// The arguments of a call; none for an atom.
@@ -239,6 +245,19 @@ _binding_ors :: (fn(p : &Pattern, ensures((n == usize(0)) || !pattern_is_wild(p)
     }
   )
 );
+/// Whether an or-pattern is inside `p`.
+_has_or :: (fn(p : &Pattern, ensures(!has || !pattern_is_wild(p))) -> (has : bool))(
+  match(
+    p,
+    .Or(_) => true,
+    .At(_, _, _, Box(sub)) => _has_or(&sub.*),
+    .ThroughBox(_, _, Box(sub)) => _has_or(&sub.*),
+    _ => {
+      for(_subs_of(p), sub => if(_has_or(&sub), return(true)));
+      false
+    }
+  )
+);
 // ---------------------------------------------------------------------------
 // One arm being tried
 // ---------------------------------------------------------------------------
@@ -369,30 +388,37 @@ _first_atom :: (fn(e : &AstExpr, ensures(match(&atom, .Some(a) => ast_expr_is_at
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => _first_atom(&a), .None => Option(AstExpr).None)
   )
 );
+/// Which tests of a pattern are emitted. `Every`: all. `Variants`: control
+/// only reaches the pattern when it matches, and the tests are those that
+/// say the variant of a value with something to drop. `Needless`: control
+/// only reaches it when it matches, and no test is emitted. In both, the ones
+/// that say which alternative of an or-pattern binds are.
+_Asked :: enum(Every, Variants, Needless);
+derive(_Asked, Copy, Clone, Eq(_Asked));
 /// Emit the tests of `p` at `place`, each opening the arm that holds the
-/// rest (`_enter_when`). With `tested` false control only reaches the
-/// pattern when it matches, so no test is emitted but the ones that say
-/// which alternative of an or-pattern binds.
+/// rest (`_enter_when`).
 _tests :: (
-  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, place : PlaceId, tested : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, place : PlaceId, asked : _Asked, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   at_node := Rc.clone(t.at);
   match(
     p,
     .Wildcard => .Ok(()),
     .Bind(..) => .Ok(()),
-    .Const(_, _, _, _, test_) => if(tested, _value_test(lx, t, test_, place), .Ok(())),
-    .Range(_, _, test_, _, _, _, _) => if(tested, _value_test(lx, t, test_, place), .Ok(())),
-    .At(_, _, _, Box(sub)) => _tests(lx, t, &sub.*, place, tested),
+    .Const(_, _, _, _, test_) => if(asked == _Asked.Every, _value_test(lx, t, test_, place), .Ok(())),
+    .Range(_, _, test_, _, _, _, _) => if(asked == _Asked.Every, _value_test(lx, t, test_, place), .Ok(())),
+    .At(_, _, _, Box(sub)) => _tests(lx, t, &sub.*, place, asked),
     .ThroughBox(_, _, Box(sub)) => {
       payload := try(_payload_of(lx, place, &at_node));
-      _tests(lx, t, &sub.*, payload, tested)
+      // What a cell holds is dropped with the cell.
+      _tests(lx, t, &sub.*, payload, if(asked == _Asked.Variants, _Asked.Needless, asked))
     },
-    .Or(alts) => _or_tests(lx, t, p, &alts.*, place, tested),
+    .Or(alts) => _or_tests(lx, t, p, &alts.*, place, asked),
     .Variant(_, idx, _, _, _, _, _) => {
       at := try(_through(lx, place, &at_node));
       n := try(_variant_count(&lx.*, at, &at_node));
-      if(tested && (n > usize(1)), {
+      is_asked := match(asked, .Every => true, .Variants => has_drop_glue(&try(_type_at(&lx.*, place, &at_node))), .Needless => false);
+      if(is_asked && (n > usize(1)), {
         d := _discriminant(lx, at, &at_node);
         entry := lx.forward_target();
         next := lx.forward_target();
@@ -403,40 +429,43 @@ _tests :: (
         });
         _enter_when(lx, t, &at_node, d, &labels, entry, next);
       });
-      _sub_tests(lx, t, p, at, tested)
+      _sub_tests(lx, t, p, at, asked)
     },
     .Tuple(..) => {
       at := try(_through(lx, place, &at_node));
-      _sub_tests(lx, t, p, at, tested)
+      _sub_tests(lx, t, p, at, asked)
     },
     .Struct(..) => {
       at := try(_through(lx, place, &at_node));
-      _sub_tests(lx, t, p, at, tested)
+      _sub_tests(lx, t, p, at, asked)
     }
   )
 });
 /// The tests of the sub-patterns of `p`, in the pattern's order.
 _sub_tests :: (
-  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, at : PlaceId, tested : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, at : PlaceId, asked : _Asked, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   subs := _subs_of(p);
   at_node := Rc.clone(t.at);
   (mut(i) : usize) = usize(0);
   while(i < subs.len(), i = (i + usize(1)), {
     part := try(_part_of(lx, p, i, at, &at_node));
-    try(_tests(lx, t, &subs(i), part, tested));
+    try(_tests(lx, t, &subs(i), part, asked));
   });
   .Ok(())
 });
 /// The tests of an or-pattern: a block that tries each alternative and is
 /// left past its end by the first that matches, and for the next arm of the
 /// match when none does. An or-pattern that binds notes the alternative in
-/// its selector, which starts at 0, the first.
+/// its selector, which starts at 0, the first. While an alternative is tested,
+/// `t.fail` is the next one: an or-pattern inside it that fails goes on there,
+/// and the alternative is a region of its own, which that jump leaves.
 _or_tests :: (
-  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, alts : &ArrayList(Pattern), place : PlaceId, tested : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, alts : &ArrayList(Pattern), place : PlaceId, asked : _Asked, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   binds := _binds(p);
-  if(!tested && !binds, {
+  owes := ((asked == _Asked.Variants) && has_drop_glue(&try(_type_at(&lx.*, place, &t.at))));
+  if((asked != _Asked.Every) && !binds && !owes, {
     return(.Ok(()));
   });
   mine := t.met;
@@ -448,10 +477,19 @@ _or_tests :: (
   _or := lx.open_region(RegionKind.Block, &at_node);
   matched := lx.forward_target();
   (mut(i) : usize) = usize(0);
-  while(i < alts.len(), i = (i + usize(1)), {
+  while((i < alts.len()) && lx.reachable, i = (i + usize(1)), {
     opened := t.opens.len();
-    is_final := (!tested && ((i + usize(1)) == alts.len()));
-    try(_tests(lx, t, &alts(i), place, !is_final));
+    is_final := ((i + usize(1)) == alts.len());
+    following := lx.forward_target();
+    outer_fail := replace(&mut t.fail, following);
+    outer_depth := replace(&mut t.depth, lx.depth());
+    nests := _has_or(&alts(i));
+    if(nests, {
+      _alternative := lx.open_region(RegionKind.Block, &at_node);
+    });
+    try(_tests(lx, t, &alts(i), place, if(binds && !is_final, _Asked.Every, asked)));
+    t.fail = outer_fail;
+    t.depth = outer_depth;
     if(binds && (i > usize(0)), {
       chosen := lx.b.place_of(t.selectors(mine));
       number := lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string());
@@ -463,6 +501,10 @@ _or_tests :: (
     to_matched := lx.node_prov(&at_node);
     _j := lx.jump(matched, to_matched);
     _unwind(lx, t, opened);
+    if(nests, {
+      _c := lx.close_region();
+    });
+    lx.patch(following);
   });
   lx.leave_scopes(t.depth);
   to_next := lx.node_prov(&at_node);
@@ -717,9 +759,11 @@ _or_names :: (
 // An arm
 // ---------------------------------------------------------------------------
 /// Where every arm of a match goes: the scrutinee's place (`.None` for a
-/// known scrutinee whose type has no run-time form), what the arms' values
-/// are asked for, the depth outside the arms' region and the target after it.
-_Arms :: struct(scrut : Option(PlaceId), want : Want, outside : usize, end : Label);
+/// known scrutinee whose type has no run-time form), whether its last arm
+/// tests the variants (the match has another arm, owns the scrutinee, and that
+/// has something to drop), what the arms' values are asked for, the depth
+/// outside the arms' region and the target after it.
+_Arms :: struct(scrut : Option(PlaceId), owes : bool, want : Want, outside : usize, end : Label);
 derive(_Arms, Copy, Clone);
 /// What the walk of `arm` starts with, once its region is open.
 _try_of :: (fn(lx : &mut Lower, arm : &Arm, depth : usize, fail : Label, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(t) => t.opens.is_empty(), .Err(_) => true))) -> (r : Result(_Try, Stop)))({
@@ -819,11 +863,17 @@ _try_arm :: (
   fail := lx.forward_target();
   _r := lx.open_region(RegionKind.Arm, &arm.arm_expr);
   mut(t) := try(_try_of(lx, arm, depth, fail));
-  match(all.scrut, .Some(place) => try(_tests(lx, &mut t, &arm.pattern, place, !is_last)), .None => ());
+  asked := cond(!is_last => _Asked.Every, all.owes => _Asked.Variants, true => _Asked.Needless);
+  match(all.scrut, .Some(place) => try(_tests(lx, &mut t, &arm.pattern, place, asked)), .None => ());
   try(_run_arm(lx, &mut t, arm, all));
   _unwind(lx, &mut t, usize(0));
   _c := lx.close_region();
   lx.patch(fail);
+  // No value reaches this: the evaluator proved the match exhaustive.
+  if((asked == _Asked.Variants) && lx.reachable, {
+    p := lx.node_prov(&arm.arm_expr);
+    _d := lx.diverge(p);
+  });
   .Ok(())
 });
 // ---------------------------------------------------------------------------
@@ -1064,7 +1114,8 @@ lower_match :: (
     outside := lx.depth();
     end := lx.forward_target();
     _arms := lx.open_region(RegionKind.Block, node);
-    all := _Arms(scrut : scrut, want : want_of(home), outside : outside, end : end);
+    owes := ((arms.len() > usize(1)) && (lookup_match_mode(ast_expr_id(node)) == MATCH_MODE_CONSUME) && match(scrut, .Some(place) => has_drop_glue(&try(_type_at(&lx.*, place, node))), .None => false));
+    all := _Arms(scrut : scrut, owes : owes, want : want_of(home), outside : outside, end : end);
     by := match(scrut, .Some(place) => try(_switch_of(lx, &arms, place, node)), .None => Option(_Switch).None);
     match(
       &by,

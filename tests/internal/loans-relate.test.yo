@@ -8,7 +8,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor, t_fn_trait } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor, t_fn_trait, t_func_simple } :: import("../../src/types/creators.yo");
 { bump_type_shape_epoch, type_fact_added, type_to_string } :: import("../../src/types/string.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct } :: import("../../src/types/utils.yo");
 { PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, TypePart, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, bound_flows, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
@@ -488,6 +488,11 @@ _bounded :: (fn(name : &(str, static), bounds : ArrayList(TypeValue)) -> TypeVal
 _get_of :: (fn(a : &TypeValue) -> TypeValue)(
   Rc.new(TypeValueNode.TraitT(String.from("Get"), trait_t_body(_strs("Item"), _strs("Item"), _one(&t_type()), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("get_id"), Option(TypeValue).None, shared_list(_strs("Item")), shared_list(_one(a))))
 );
+/// `Bag(Item := a)`, `Bag :: trait(Item : Type, put : (fn(v : Self.Item) -> unit))`.
+_bag_of :: (fn(a : &TypeValue) -> TypeValue)({
+  put := t_func_simple(_strs("v"), _one(&_bounded("Item", ArrayList(TypeValue).new())), &t_unit());
+  Rc.new(TypeValueNode.TraitT(String.from("Bag"), trait_t_body(_strs("Item put"), _strs("Item put"), _two(&t_type(), &put), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("bag_id"), Option(TypeValue).None, shared_list(_strs("Item")), shared_list(_one(a))))
+});
 /// `Fn(a) -> r`.
 _fn_of :: (fn(a : &TypeValue, r : &TypeValue) -> TypeValue)(t_fn_trait(&String.from("Fn"), _strs("a"), _one(a), r, ArrayList(String).new(), ArrayList(TypeValue).new()));
 /// Whether what `from` holds may be in `into` after a call of the signature with
@@ -511,6 +516,12 @@ test("§4.6 a call: a variable that only a bound writes has its type, and passes
   assert(_flows(&slots, "I F A B", &types, "I", "F"), "f may keep the A it is given");
   assert(_flows(&slots, "I F A B", &types, "I", "B"), "f may give back the A it is given");
   assert(!_flows(&slots, "I F A B", &types, "B", "I"), "nothing goes back into the iterator");
+  // `fn(s : S, v : A, where(S <: Bag(Item := A)))`: a member takes the item.
+  takes := _two(&_bounded("S", _one(&_bag_of(&a))), &a);
+  two := _two(&r, &r);
+  assert(_flows(&takes, "S A", &two, "A", "S"), "s may keep the A that put is given");
+  assert(_flows(&takes, "S A", &two, "S", "A"), "and an A may come out of it");
+  assert(!_flows(&_two(&_bounded("S", _one(&_get_of(&a))), &a), "S A", &two, "A", "S"), "no member of Get takes one");
   // `C` of another bound is no `A`.
   apart := _two(&_bounded("I", _one(&_get_of(&a))), &_bounded("F", _one(&_fn_of(&_bounded("C", ArrayList(TypeValue).new()), &b))));
   assert(!_flows(&apart, "I F A B", &types, "I", "F"), "f is not given an A");
@@ -1195,7 +1206,12 @@ test("§5.6 a literal and its slot: a borrow of a name that is no field is held 
 test("§5.6 the slot is opaque: a cell's capture is an equality, a `Dyn` takes every position", {
   s := _tuple(&_cell(&_ref(&t_i32(), "p")), &_ref(&t_i32(), "q"));
   _same(_related(&s, &t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))))), "0=0 1>0 ", "into Dyn(Tr)");
-  _same(_related(&_impl_fn(), &_impl_fn()), "0>0 ", "opaque to opaque");
+  // What is hidden may have a cell, which both have then.
+  _same(_related(&_impl_fn(), &_impl_fn()), "0=0 ", "opaque to opaque");
+  plain := t_with_resolution(&_impl_fn(), &_opt(&_ref(&t_i32(), "p")));
+  _same(_related(&plain, &_impl_fn()), "0>0 ", "known, and no cell");
+  shares := t_with_resolution(&_impl_fn(), &_ref(&_cell(&_ref(&t_i32(), "p")), "q"));
+  _same(_related(&shares, &_impl_fn()), "0=0 ", "known, a reference to a cell");
 });
 test("§3 relate: two types of different shapes are an error that names both", {
   mut(w) := _new_walk();
@@ -1262,7 +1278,7 @@ test("§4.1 `dyn(p)` and `upcast`: what the value holds goes to the one position
   _same(_related(&_ref(&h, "q"), &_ref(&d, "s")), "0>0 1>1 ", "&T to &Dyn");
   _same(_related(&_mut_ref(&h, "q"), &_mut_ref(&d, "s")), "0>0 1=1 ", "&mut T to &mut Dyn");
   _same(_related(&_box(&h), &_box(&d)), "0>0 ", "Box(T) to Box(Dyn)");
-  _same(_related(&_ref(&d, "q"), &_ref(&e, "s")), "0>0 1>1 ", "upcast");
+  _same(_related(&_ref(&d, "q"), &_ref(&e, "s")), "0>0 1>1 ", "upcast: a `Dyn` holds nothing that ends");
 });
 test("§4.1 `downcast`: what a `Dyn` holds may be at every position of the type it is read as", {
   d := t_dyn_simple(_one(&t_trait_simple(&String.from("Tr"))));
@@ -1281,8 +1297,8 @@ test("§3 relate: an `Impl` is read as the type behind it and as no other", {
     note_gen_struct(&String.from(id));
     _struct(id, "", "", "", ArrayList(TypeValue).new(), ArrayList(TypeValue).new(), false)
   });
-  _same(_related(&frame("gen_a"), &frame("gen_a")), "0>0 ", "one frame");
-  _same(_related(&frame("gen_a"), &_impl_fn()), "0>0 ", "into its slot");
+  _same(_related(&frame("gen_a"), &frame("gen_a")), "0=0 ", "one frame");
+  _same(_related(&frame("gen_a"), &_impl_fn()), "0=0 ", "into its slot");
   assert(relate(&mut w, &type_view(&frame("gen_a")), &type_view(&frame("gen_b")), false).is_err(), "two frames");
 });
 test("§3 part: a part of the type an `Impl` hides is in its one position", {
