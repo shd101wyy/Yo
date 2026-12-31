@@ -187,8 +187,8 @@ Yo 使用指针 (`*(T)`) 进行直接内存访问，类似 C。对原始指针�
 
 ```yo
 // 指针类型：*(T)
-x := 1;
-y := 2;
+mut(x) := i32(1);
+mut(y) := i32(2);
 
 swap :: (fn(a : *i32, b : *i32) -> unit)(
   unsafe({
@@ -198,7 +198,7 @@ swap :: (fn(a : *i32, b : *i32) -> unit)(
   })
 );
 
-swap(addr_of(x), addr_of(y)); // 传入 x 和 y 的指针
+unsafe(swap(addr_of(x), addr_of(y))); // 传入 x 和 y 的指针
 // 现在 x == 2, y == 1
 ```
 
@@ -210,19 +210,19 @@ swap(addr_of(x), addr_of(y)); // 传入 x 和 y 的指针
 
 ```yo
 // 使用 addr_of 创建指针
-x := 42;
-ptr := addr_of(x); // ptr: *(i32)
+mut(x) := i32(42);
+ptr := unsafe(addr_of(x)); // ptr: *(i32)
 // 使用 .* 解引用（需要 unsafe — 可能读取无效内存）
 value := unsafe(ptr.*); // value == 42
 // 通过指针修改（需要 unsafe — 可能写入悬空指针）
-unsafe(ptr.* = 100); // x 现在是 100
+unsafe(ptr.* = i32(100)); // x 现在是 100
 // 指针算术（需要 unsafe — 可能产生越界地址）
-arr := [1, 2, 3, 4, 5];
-ptr := addr_of(arr(0)); // 指向第一个元素的指针
-ptr2 := unsafe(ptr.add(2)); // 指向第三个元素
-value := unsafe(ptr2.*); // value == 3
+arr := [i32(1), i32(2), i32(3), i32(4), i32(5)];
+first := unsafe(addr_of(arr(usize(0)))); // 指向第一个元素的指针
+third := unsafe(first.add(usize(2))); // 指向第三个元素
+three := unsafe(third.*); // three == 3
 // 指针类型转换（安全 — 只修改地址的类型标签）
-float_ptr := (*f32)(ptr); // 将指针转换为 *(f32)
+float_ptr := (*f32)(first); // 将指针转换为 *(f32)
 ```
 
 ### 指针算术与比较
@@ -291,16 +291,18 @@ Yo 使用 `Option(*(T))` 来表示可空指针：
 
 ```yo
 // malloc 返回 Option(*(void))，它不是泛型函数，使用前先转换。
-some_ptr := malloc(size_of(i32));
+some_ptr := unsafe(malloc(size_of(i32)));
 match(
   some_ptr,
   .Some(vp) => {
     ptr := (*i32)(vp);
-    ptr.* = i32(42);
-    printf("value: %d\n", ptr.*);
-    free(some_ptr);
+    unsafe(consume(ptr.* = i32(42)));
+    unsafe(printf("value: %d\n", ptr.*));
+    unsafe(free(some_ptr));
   },
-  .None => printf("Allocation failed\n")
+  .None => {
+    unsafe(printf("Allocation failed\n"));
+  }
 );
 ```
 
