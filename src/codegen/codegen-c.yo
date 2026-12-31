@@ -5,7 +5,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Instant } :: import("std/time/instant");
 { ast_expr_token } :: import("../expr.yo");
-{ profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key } :: import("../utils.yo");
+{ profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key, program_names_c } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { raise_codegen_error, clear_codegen_error, codegen_report_error, codegen_user_error } :: import("./constants.yo");
 { generate_comptime_value } :: import("./exprs/comptime-value.yo");
@@ -462,13 +462,10 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
   base.add_c_include(String.from("<string.h>"));
   base.add_c_include(String.from("<errno.h>"));
   base.add_c_include(String.from("<fcntl.h>"));
-  // <math.h> unconditionally: a NON-FINITE float constant is emitted as
-  // `HUGE_VAL` / `HUGE_VALF` / `NAN` (the C11 spellings — `(1.0/0.0)` is a
-  // division by zero where a constant expression may be required), and the
-  // value generators run long after `emit_c_includes` below, so they cannot
-  // register a header of their own.
-  // See issues/fixed/comptime-float-infinity-emits-invalid-c.md.
-  base.add_c_include(String.from("<math.h>"));
+  // For the C of the program itself, which may lean on it. No C of Yo's needs
+  // it, and to read it is a quarter of what the C compiler does for a small
+  // program. What binds a function of it names the header (`c_include`).
+  if(program_names_c(), base.add_c_include(String.from("<math.h>")));
   mut(ctx) := FunctionGenerationContext.new(base);
   ctx.base.emitter.emit_declaration_line("// Module (self-hosted codegen)");
   // Phase 0 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §3): the

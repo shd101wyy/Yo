@@ -22,7 +22,7 @@ fs_file :: import("std/fs/file");
 { print_body } :: import("../../src/codegen/llvm/control.yo");
 { write_text } :: import("../../src/codegen/llvm/text.yo");
 { new_printer } :: import("../llvm/bodies.yo");
-{ clangs, report } :: import("../llvm/clangs.yo");
+{ clangs, with_libm, report } :: import("../llvm/clangs.yo");
 { lower_file } :: import("../llvm/lower.yo");
 { TestNames, symbol_of, symbol_for } :: import("../llvm/names.yo");
 { Case, cases } :: import("../llvm/values.yo");
@@ -147,7 +147,7 @@ test("llvm values: the functions of values.yo and calls.yo give the C backend's 
     io.await(fs_file.write_string(&ir, write_text(&p.w, clang.major).as_str(), io)).unwrap();
     for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
       what := `${clang.command} (LLVM ${clang.major}) ${level}`;
-      built := io.await(Command.new(clang.command.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      built := io.await(with_libm(Command.new(clang.command.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str())).arg("-o").arg(exe.as_str()).output(io)).unwrap();
       assert(built.status.success(), report(&what, &built));
       ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
       assert(ran.status.success(), report(&what, &ran));
