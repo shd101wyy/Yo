@@ -60,6 +60,7 @@
   consume_case_body_temp_var,
   attach_temp_variable_to_expr,
   adopt_never_type,
+  adopt_byte_pointer_literal,
   local_borrow_flow_region_begin,
   local_borrow_flow_region_end,
   CondConditionMove,
@@ -809,6 +810,11 @@ evaluate_cond :: (
           try(check_comptime_int_expr_fits(&ci_body, &vts.ty, ctx));
           try(check_comptime_int_expr_fits(&ci_body, &result_ty, ctx));
           ci_bi = (ci_bi + usize(1));
+        });
+        // Literal arms of a `*char` `cond` are C strings, each of them.
+        (bp_bi : usize) = usize(0);
+        while(bp_bi < bodies.len(), bp_bi = (bp_bi + usize(1)), {
+          match(bodies.get(bp_bi).cloned(), .Some(bp) => adopt_byte_pointer_literal(&bp, &result_ty, &env, ctx), .None => ());
         });
         (nb_ai : usize) = usize(0);
         while(nb_ai < never_bodies.len(), {
