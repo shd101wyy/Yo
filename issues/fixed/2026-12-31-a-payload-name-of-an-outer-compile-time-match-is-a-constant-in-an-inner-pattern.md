@@ -2,7 +2,7 @@
 
 **Severity:** S1 — The program compiles and computes a wrong value, without a diagnostic.
 
-**Status:** OPEN. Found 2026-12-31 by a generated program. v0.2.97 has it too.
+**Status:** FIXED in v0.2.99. Found 2026-12-31 by a generated program. v0.2.97 has it too.
 
 **Program:**
 
@@ -30,5 +30,10 @@ does, and the result is 9. Without the `_` arm the inner `match` is refused as n
 (`src/evaluator/exprs/pattern-compile.yo`) takes every compile-time variable for a constant. In compile-time code the
 payload `q` of the outer pattern is one, with the value 4, so the inner `.B(q)` tests for 4.
 
-**Repair:** only a name that a `::` definition gives is a constant there. A name that a pattern or a parameter binds, and
-a compile-time variable (`mut(c) :: v`), is not.
+The same with a `comptime` parameter, also in a function that runs: `(fn(comptime(q) : i32, o : O) -> i32)(match(o, .B(q) => q, _ => i32(-1)))`
+called with 4 and `O.B(i32(9))` gave -1. And with a compile-time variable, `mut(q) :: i32(4)`.
+
+**Repair:** only a name that a `::` definition gives is a constant in a pattern. A name that a pattern binds, a parameter
+and a compile-time variable are not: the pattern binds the name again.
+
+Test: `tests/compile-time-pattern-names.test.yo`.
