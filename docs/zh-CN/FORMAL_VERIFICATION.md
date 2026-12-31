@@ -753,7 +753,8 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 
 函数自己调用的 `panic` 不是检查，没有对应的行。`unwrap` 和 `expect` 有一行：`requires of unwrap`。编译器还不能把
 函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
-`coro`）的检查有对应的行，但都不会被证明。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
+`coro`）的检查也在其中：函数体自己的局部变量在 `await` 或 `yield` 前后保持原值；`await` 得到的值，对证明器
+来说可以是任何值。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
 `ensures`。`logic` 函数和 `lemma`
 的函数体同样没有对应的行，因为它们从不运行。泛型函数如果在该命令的文件中没有被任何代码使用，也没有对应的行，
 汇总不计入它：把它和一个调用它的文件一起检查。
@@ -787,6 +788,22 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 
 在“不可能发生”的地方多写一个返回某个值的分支，确实能让它后面的检查得到证明，但也会把错误变成一个错误的结果。请写出说明它为何不可能发生的子句，
 或者写 `panic`。
+
+一次可能通过裸指针写入的调用（例如 `out.push(x)`），可能改变任何引用所指的内容，包括 `&ArrayList(T)`
+背后那个列表的长度。切片的长度是引用本身的一部分，因此始终已知。所以，一个循环读取一个列表并填充另一个
+列表时，通过 `xs.as_slice()` 读取，就能证明它不越界：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
 
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
 `requires of <被调用者>`，在那里它可以被证明。`ensures` 对函数的每个出口各占一行。泛型函数对检查

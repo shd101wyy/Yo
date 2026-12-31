@@ -835,7 +835,7 @@ value and a list of facts. It writes no YIR.
 | `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). A callee that may write through a raw pointer writes more: the note "Raw pointers" below. Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
 | `dyn`, `closure` and `indirect` calls | as a call with no contract, except a `dyn` member, which has its trait's contract |
 | a write through a raw pointer, `asm`, a call of an `extern` function | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
-| `suspend` | bodies that suspend are not attempted until the frames pass (L6) keeps their `check` statements; then a `suspend` is a call with no contract |
+| `suspend` | a call with no contract, whatever it waits for: the note "A body that waits" below |
 | `drop`, `storage_dead`, `read` | a drop with glue is a call of that glue; the others change nothing |
 | `opaque`, a body with `rejections` | the body is not attempted |
 
@@ -863,10 +863,18 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
 > | a call of a closure or through a `Dyn` | the receiver's |
 > | a call of the run time that is handed a frame, a future or a variable list | its operands' |
-> | `suspend` | every local's |
+> | `suspend` | nobody's: the future and the item are values that move out. The locals lie in a frame then, whose fields only the body reads and writes |
 > | `asm` | its operands': one may be in memory |
 > | `opaque` | its operands' |
 > | a copy or a move of a value, a call's arguments, an operator, a conversion | nobody's: the value has a new place |
+>
+> The address is lent **from the statement that lends it on** (v0.2.99). The statements of a body run in the order of their numbers, and the one way
+> back is the jump to the head of a loop (rule V2). So before the first statement that lends a local nobody has its address, and nothing can write it;
+> when that statement is in a loop, the first turn may have run it, and the local counts as lent from the head of the outermost loop around it. A
+> statement on the other arm of a branch counts too, which only forgets more. Each open frame is at a statement of its own (`Lends.arrive`): the
+> frames around a callee stay at their calls. A frame that nobody has said a position for counts as past its end, and so does a call that is
+> taken by its contract. `tests/prove-yir/not-yet.yo`. The result of a function is what gains by it: its clauses take a `&` of it at the end, and
+> before that it is nobody else's.
 >
 > A **global** and a **capture record** count as lent from the start: any function can take a global's address, and the record lies where the
 > closure was made. For the same reason a parameter may name them, so a write to a `mut` global by its name changes what any reference
@@ -945,8 +953,29 @@ has no check, and nothing from what the rest of the callee's body does.
 6. *Drops after the check* run code of the program. When the callee drops a value with glue there, the facts stay facts about the moment
    before, and what a raw write may change is forgotten once more; a result that owns memory is then unknown.
 
-`tests/prove-yir/contracts.yo` has a program against each. The rule is used when the body is not walked, and never in its place: a small
-callee's body says more than its contract, and a proof through it names it (`through`).
+`tests/prove-yir/contracts.yo` has a program against each. A small callee's body says more than its contract, so it is walked, and a proof
+through it names it (`through`). One kind of callee is taken by its contract although it could be walked (v0.2.99): one that may write through a
+raw pointer, has an `ensures` that a call can use, and has more than 40 statements (`_MAX_WRITER`). A walk of it forgets all that a raw write may
+change, as the contract does, and most of what it then says of the result is lost with it; the clauses are cheaper and say what was meant.
+A call inside an impl of a member that this impl writes later, or leaves to the trait's default, names no function in YIR but `<type id>.<name>`.
+The finished type's table of members has it (`_function_of`). It is taken when it alone has the name and the parameter types of the call;
+where a body of the name is missing to tell, or two fit, the callee stays unknown.
+
+**Views.** (v0.2.99) A reference or a raw pointer to a slice or a `str` has two words, the address and the number of elements, and the number is a part of the
+pointer's value: a copy of the pointer has it, and no write to memory changes it. So the length is known, though the elements are not, of
+a `&` that is made of all that a raw pointer points at (`&p.*`, `_raw_len`); of a pointer made of an address and a count (`__yo_slice_from_raw_parts`,
+the operator `FatFromParts`); and of the address of a static object that the compiler wrote, a string's bytes or an array (`_address`). What such an object *holds* is not
+said: a program may write it through a raw pointer. A value that a `::` constant has is read off its row (`_known`). A callee that makes raw
+pointers and has no contract is walked if it only reads (`_only_reads`): to hand out a pointer changes no place, whoever gets it, and each
+write through it is forgotten where it stands. `as_bytes` and `len` of a `str` are such. `tests/prove-yir/views.yo`.
+
+**A body that waits.** (v0.2.99) The body of an `io.async`, a `gen` or a `coro` is walked like any other. At a `suspend` it hands over the `io` and the future, or
+the item, as a call hands over its arguments; then any code may run, so all is forgotten that a write through a raw pointer may change (rule 3
+above): what every reference points at, every `mut` global and capture, what the locals own, and each local that was lent. A local that owns
+no memory and that nobody has the address of keeps its value: it is a field of the frame, and whoever holds the frame can go on with the body or drop
+it, and nothing else. What the `suspend` gives, the future's result or the argument of the next resume, is a new symbol. Nothing is
+assumed of it, and a clause of the async function that was awaited is not used. At the head of a loop a `suspend` in the loop counts as such a write.
+`tests/prove-yir/waits.yo`.
 
 **What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
 `src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through

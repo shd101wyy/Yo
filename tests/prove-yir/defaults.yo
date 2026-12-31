@@ -1,0 +1,106 @@
+// Members that an impl does not write: the trait's default is a function for
+// each type, and a clause of the trait that calls one is asked with that
+// type's. The marks are those of straight.yo; `main` runs one of the marked
+// programs, by its number.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Bounded :: trait(
+  limit : (fn(self : &Self) -> usize),
+  (fits : (fn(self : &Self, i : usize) -> bool)) ?= ((self, i) -> (i < self.limit())),
+  (always : (fn(self : &Self) -> bool)) ?= (self -> true),
+  at : (fn(self : &Self, i : usize, requires(self.fits(i)), requires(self.always())) -> usize)
+);
+Three :: struct(a : usize);
+Nine :: struct(a : usize);
+Own :: struct(a : usize);
+impl(
+  Three,
+  Bounded(
+    at : (fn(self : &Self, i : usize) -> usize)(i),
+    limit : (fn(self : &Self) -> usize)(usize(3))
+  )
+);
+impl(
+  Nine,
+  Bounded(
+    at : (fn(self : &Self, i : usize) -> usize)(i),
+    limit : (fn(self : &Self) -> usize)(usize(9))
+  )
+);
+// It has a member of its own.
+impl(
+  Own,
+  Bounded(
+    at : (fn(self : &Self, i : usize) -> usize)(i),
+    limit : (fn(self : &Self) -> usize)(usize(9)),
+    fits : (fn(self : &Self, i : usize) -> bool)(i == usize(0))
+  )
+);
+// One text for all types: `limit` is another number in each.
+Many :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+impl(
+  generic(T : Type),
+  Many(T),
+  Bounded(
+    at : (fn(self : &Self, i : usize) -> usize)(i),
+    limit : (fn(self : &Self) -> usize)(size_of(T))
+  )
+);
+// Two members of one name, a default each, told apart by the type of the index.
+Line :: struct(n : usize);
+impl(
+  Line,
+  Index(Range(usize))(
+    Output : usize,
+    index : (fn(self : &Self, _r : Range(usize)) -> &Self.Output)(&self.n)
+  ),
+  Index(RangeInclusive(usize))(
+    Output : usize,
+    index : (fn(self : &Self, _r : RangeInclusive(usize)) -> &Self.Output)(&self.n)
+  )
+);
+three :: (fn(t : &Three, ensures(r == usize(2))) -> (r : usize))(t.at(usize(2)));
+nine :: (fn(t : &Nine, ensures(r == usize(8))) -> (r : usize))(t.at(usize(8)));
+own :: (fn(t : &Own, ensures(r == usize(0))) -> (r : usize))(t.at(usize(0)));
+many :: (fn(a : &Many(u8), b : &Many(u32), ensures(r == usize(3))) -> (r : usize))(a.at(usize(0)) + b.at(usize(3)));
+line :: (fn(l : &Line, ensures(r == l.n)) -> (r : usize))({
+  _a := l(usize(1) .. usize(2));
+  l(usize(1) ..= usize(2))
+});
+line_wrong :: (fn(l : &Line) -> usize)({
+  a := l(usize(0) .. usize(2));
+  a + l(usize(0) ..= usize(2)) // wrong
+});
+three_wrong :: (fn(t : &Three) -> usize)(
+  t.at(usize(8)) // wrong
+);
+nine_wrong :: (fn(t : &Nine) -> usize)(
+  t.at(usize(9)) // wrong
+);
+own_wrong :: (fn(t : &Own) -> usize)(
+  t.at(usize(1)) // wrong
+);
+many_wrong :: (fn(a : &Many(u8), b : &Many(u32)) -> usize)({
+  y := b.at(usize(1));
+  y + a.at(usize(1)) // wrong
+});
+main :: (fn() -> unit)({
+  given := args();
+  which := if(given.len() > usize(1), given(usize(1)).clone(), String.new());
+  t := Three(a : usize(0));
+  n := Nine(a : usize(0));
+  o := Own(a : usize(0));
+  a := Many(u8)(a : u8(0));
+  b := Many(u32)(a : u32(0));
+  r := cond(
+    (which == "1") => three_wrong(&t),
+    (which == "2") => nine_wrong(&n),
+    (which == "3") => own_wrong(&o),
+    (which == "4") => many_wrong(&a, &b),
+    (which == "5") => line_wrong(&Line(n : usize.MAX)),
+    true => (three(&t) + nine(&n) + own(&o) + many(&a, &b) + line(&Line(n : usize(1))))
+  );
+  println(`${r}`);
+});
+export(main);
