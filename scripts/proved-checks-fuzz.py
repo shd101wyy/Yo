@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""Generated programs whose proved checks run (PROOF_KERNEL section 11.6, net N4).
+
+Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
+options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
+that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
+only the `ensures` are known) and random claims about them: `ensures` and `assert`. Most claims are false for some
+input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
+ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
+fails is a fault of the prover, and the script ends with 1 and names the program.
+
+Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
+whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
+global which the body writes by its name. A prover that forgets what the drop of an argument writes after the callee's
+`ensures` were checked is found, too (tried by breaking it).
+
+    scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
+
+runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
+and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
+"""
+import argparse, os, random, re, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+INTS = ['u8', 'i8', 'u32', 'i32', 'usize']
+BITS = {'u8': 8, 'i8': 8, 'u32': 32, 'i32': 32, 'usize': 64}
+HEAD = '''{ getenv, atoi } :: import("std/libc/stdlib");
+{ eprintln } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
+{ RefCell } :: import("std/sync/refcell");
+{ swap, replace } :: import("std/mem");
+// Not std/env, which costs a fifth of the time of a compile.
+_given :: (fn(name : &str) -> usize)({
+  text := name.to_owned().to_cstr_checked().unwrap();
+  match(unsafe(getenv((*char)(text.ptr().unwrap()))), .Some(v) => usize(unsafe(atoi(v))), .None => usize(0))
+});
+Rec :: struct(f : i32, g : u8);
+derive(Rec, Copy, Clone);
+(mut(kept_at) : ?*u32) = .None;
+Leaver :: struct(n : u32);
+impl(
+  Leaver,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      kept_at = .Some(unsafe(addr_of(self.n)));
+    })
+  )
+);
+Holder :: struct(d : Leaver, m : u32);
+Two :: struct(a : u32, b : u32);
+pick :: (fn(p : &mut Two, first : bool) -> &mut u32)(if(first, &mut p.a, &mut p.b));
+// Two globals: `total` is written by its name, and both by an address that something kept.
+(mut(total) : u32) = u32(0);
+(fixed : u32) = u32(5);
+keep_total :: (fn() -> unit)({
+  kept_at = .Some(unsafe(addr_of(total)));
+});
+keep_fixed :: (fn() -> unit)({
+  kept_at = .Some(unsafe(addr_of(fixed)));
+});
+Bumps :: trait(bump : (fn(self : &mut Self, by : u32) -> unit));
+impl(Two, Bumps(bump : (fn(self : &mut Self, by : u32) -> unit)({
+  self.a = self.a.wrapping_add(by);
+  total = total.wrapping_add(by);
+})));
+bump_it :: (fn(generic(T : Type), x : &mut T, by : u32, where(T <: Bumps)) -> unit)(x.bump(by));
+bump_dyn :: (fn(x : &mut Dyn(Bumps), by : u32) -> unit)(x.bump(by));
+again :: (fn(x : &mut u32, n : u32) -> unit)(if(n != u32(0), {
+  x.* = x.*.wrapping_add(n);
+  recur(&mut x.*, n - u32(1));
+}));
+Keeper :: struct(_p : *u32);
+eat :: (fn(d : Leaver) -> unit)(());
+eat_holder :: (fn(h : Holder) -> unit)(());
+keep :: (fn(p : &mut u32) -> unit)({
+  kept_at = .Some(unsafe(addr_of(p.*)));
+});
+poke :: (fn(v : u32) -> unit)(match(kept_at, .Some(p) => unsafe({ p.* = v; }), .None => ()));
+call_it :: (fn(f : &mut Impl(FnMut(w : u32) -> unit), v : u32) -> unit)(f(v));
+poke_kept :: (fn(k : &Keeper, v : u32) -> unit)(unsafe({ k._p.* = v; }));
+// Functions that a proof does not walk into, since each takes an address: what is known of a call is their `ensures`.
+// The drop of a parameter runs after the `ensures` were checked, and writes what they speak of.
+Late :: struct(_at : *u32);
+impl(
+  Late,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(unsafe({ self._at.* = self._at.*.wrapping_add(u32(1)); }))
+  )
+);
+grow :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by)), ensures(r == old(p.*))) -> (r : u32))({
+  mut(far) := by;
+  consume(unsafe(addr_of(far)));
+  was := p.*;
+  p.* = was.wrapping_add(by);
+  was
+});
+grow_late :: (fn(p : &mut u32, _late : Late, by : u32, ensures(p.* == old(p.*).wrapping_add(by))) -> unit)({
+  mut(far) := by;
+  consume(unsafe(addr_of(far)));
+  p.* = p.*.wrapping_add(by);
+});
+set_total :: (fn(v : u32, ensures(total == v)) -> unit)({
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
+  total = v;
+});
+set_total_late :: (fn(_late : Late, v : u32, ensures(total == v)) -> unit)({
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
+  total = v;
+});
+// Several returns: what holds at one of them is not said by the others.
+low :: (fn(p : &mut u32, v : u32, requires(v < u32(100)), ensures(r <= v), ensures((p.* == v) || (r == u32(0)))) -> (r : u32))({
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
+  if((v & u32(1)) == u32(1), {
+    return(u32(0));
+  });
+  p.* = v;
+  if(v > u32(9), {
+    return(u32(9));
+  });
+  v
+});
+_edge :: (fn(h : u64) -> u64)({
+  k := (h % u64(16));
+  v := (h / u64(16));
+  cond((k < u64(6)) => (v % u64(4)), (k < u64(9)) => u64(0).wrapping_sub(v % u64(3)), (k < u64(12)) => (u64(1) << (v % u64(64))), (k < u64(14)) => (u64(1) << (v % u64(64))).wrapping_sub(u64(1)), true => v)
+});
+_mix :: (fn(a : usize, b : usize, c : usize) -> u64)({
+  mut(h) := ((u64(a).wrapping_mul(u64(11400714819323198485)) ^ u64(b).wrapping_mul(u64(13787848793156543929))) ^ u64(c).wrapping_mul(u64(10723151780598845931)));
+  h = (h ^ (h >> u64(31))).wrapping_mul(u64(2246822519));
+  h = (h ^ (h >> u64(29))).wrapping_mul(u64(3266489917));
+  h ^ (h >> u64(32))
+});
+'''
+
+
+class Fn:
+    """One function: its parameters, and its text."""
+
+    def __init__(self, rnd, n, earlier):
+        self.rnd, self.n, self.earlier, self.names = rnd, n, earlier, 0
+        self.params = []  # (name, type), a type of INTS, '&mut <int>' or '&mut Rec'
+        self.vars = {t: [] for t in INTS}  # places to read
+        self.mut = {t: [] for t in INTS}  # places to write
+        self.keeps = False  # whether it, or one it calls, leaves an address in the global
+        # Whether its caller has kept the address of a global, which it writes without a word of that.
+        self.handed = rnd.random() < 0.25
+        self.apart = int(self.handed)  # inside, no way out of the block and no other address in the global
+        self.held = []  # (name, 'array' of 3, 'list' or 'option', type of what it holds)
+        self.budget = rnd.randint(2, 9)
+        for _ in range(rnd.randint(1, 3)):
+            t = rnd.choice(INTS)
+            self.param(t)
+        if rnd.random() < 0.5:
+            self.param('&mut ' + rnd.choice(INTS + ['u32', 'u32']))
+        if rnd.random() < 0.35:
+            self.param('&mut Rec')
+        self.vars['u32'] += ['total', 'fixed']
+        self.ret = rnd.choice(INTS)
+        clauses = []
+        if rnd.random() < 0.6:
+            t, v = rnd.choice([(t, v) for t in INTS for v in self.vars[t]])
+            clauses.append(f'requires({v} {rnd.choice(["<", "<=", "!=", ">"])} {self.lit(t)})')
+        olds = {v: f'old({v})' for t in INTS for v in self.mut[t]}
+        olds.update(total='old(total)', fixed='old(fixed)')
+        entry = {t: list(self.vars[t]) for t in INTS}
+        body = [f'{self.local(t, self.expr(t))}' for t in sorted({self.ret, rnd.choice(INTS)})]
+        # A claim that fails ends the run, so what is to be looked at stands early, and claims are few.
+        if self.own_places() and rnd.random() < 0.6:
+            body.append(self.own(1))
+        if rnd.random() < 0.3:
+            body.append(self.promise(1))
+        body += self.block(1)
+        if rnd.random() < 0.4:
+            body.append(self.claim_stmt())
+        body.append(self.expr(self.ret, 1) if rnd.random() < 0.3 else rnd.choice(self.vars_seen(self.ret)))
+        self.vars = entry
+        for _ in range(rnd.choice([1, 1, 1, 2])):
+            if olds and rnd.random() < 0.5:
+                v = rnd.choice(sorted(olds))
+                clauses.append(f'ensures({v} {self.rel()} {olds[v]})')
+            else:
+                side = rnd.choice(self.vars[self.ret] or [self.lit(self.ret)])
+                clauses.append(f'ensures(r {self.rel()} {rnd.choice([side, self.lit(self.ret), self.expr(self.ret, 1)])})')
+        ps = ', '.join([f'{p} : {t}' for p, t in self.params] + clauses)
+        self.text = f'fn{n} :: (fn({ps}) -> (r : {self.ret}))({{\n  ' + ';\n  '.join(body) + '\n});\n'
+
+    def vars_seen(self, t):
+        return self.vars[t] or [self.lit(t)]
+
+    def name(self):
+        self.names += 1
+        return f'v{self.names}'
+
+    def param(self, t):
+        p = f'p{len(self.params)}'
+        self.params.append((p, t))
+        if t == '&mut Rec':
+            for ty, place in (('i32', f'{p}.f'), ('u8', f'{p}.g')):
+                self.vars[ty].append(place)
+                self.mut[ty].append(place)
+        elif t.startswith('&mut '):
+            self.vars[t[5:]].append(f'{p}.*')
+            self.mut[t[5:]].append(f'{p}.*')
+        else:
+            self.vars[t].append(p)
+
+    def rel(self):
+        return self.rnd.choice(['==', '<=', '>=', '<=', '>=', '!=', '<', '>'])
+
+    def var(self, t):
+        """A place of type `t`, so that nothing is computed at compile time."""
+        o = [v for v in INTS if self.vars[v]]
+        return self.rnd.choice(self.vars[t]) if self.vars[t] else f'{t}({self.rnd.choice(self.vars[self.rnd.choice(o)])})'
+
+    def same(self):
+        """How a place is compared with what it was: a place taken for unchanged is what a prover gets wrong."""
+        return self.rnd.choice(['==', '==', '<=', '>=', self.rel()])
+
+    def lit(self, t):
+        top = (1 << (BITS[t] - (t[0] == 'i'))) - 1
+        v = self.rnd.choice([0, 1, 2, 3, 5, 7, 16, 100, top, top - 1, top // 2])
+        return f'{t}({v})'
+
+    def expr(self, t, deep=2):
+        rnd = self.rnd
+        k = rnd.random()
+        x = self.var(t)
+        if deep == 0 or k < 0.35:
+            return rnd.choice(self.vars_seen(t)) if rnd.random() < 0.7 else self.lit(t)
+        a, b = self.expr(t, deep - 1), self.expr(t, deep - 1)
+        if k < 0.6:
+            return f'{a}.wrapping_{rnd.choice(["add", "sub", "add", "sub", "mul"])}({b})'
+        if k < 0.67:
+            return rnd.choice([f'({x} {rnd.choice(["+", "-", "*"])} {b})', f'({a} {rnd.choice(["+", "-"])} {x})'])
+        if k < 0.77:
+            return f'({x} {rnd.choice(["/", "%"])} {self.var(t) if rnd.random() < 0.1 else rnd.choice([t + "(" + str(rnd.choice([1, 2, 3, 7, 16])) + ")"])})'
+        if k < 0.9:
+            return f'({a} {rnd.choice(["&", "|", "^"])} {b})'
+        if k < 0.95:
+            return f'({self.var(t)} {rnd.choice(["<<", ">>"])} ({x} % {t}({BITS[t] if t != "i8" else 7})))'
+        o = rnd.choice(INTS)
+        return f'{t}({self.var(o)})' if o != t else a
+
+    def cond(self):
+        t = self.rnd.choice(INTS)
+        c = f'({self.expr(t, 1)} {self.rel()} {self.expr(t, 1)})'
+        if self.rnd.random() < 0.25:
+            c = f'({c} {self.rnd.choice(["&&", "||"])} {self.cond()})'
+        return c
+
+    def local(self, t, e):
+        v = self.name()
+        self.vars[t].append(v)
+        self.mut[t].append(v)
+        return f'(mut({v}) : {t}) = {e}'
+
+    def write(self):
+        t = self.rnd.choice([t for t in INTS if self.mut[t]])
+        return t, self.rnd.choice(self.mut[t])
+
+    def claim_stmt(self):
+        t = self.rnd.choice([t for t in INTS if self.vars[t]])
+        a = self.rnd.choice(self.vars[t])
+        return f'assert({a} {self.rel()} {self.expr(t, self.rnd.randint(0, 1))}, "claimed")'
+
+    def scoped(self, make):
+        keep = {t: list(v) for t, v in self.vars.items()}, {t: list(v) for t, v in self.mut.items()}, list(self.held)
+        out = make()
+        self.vars, self.mut, self.held = keep
+        return out
+
+    def block(self, depth):
+        out = []
+        for _ in range(self.rnd.randint(1, 4)):
+            if self.budget <= 0:
+                break
+            self.budget -= 1
+            out.append(self.stmt(depth))
+        return out or [self.claim_stmt()]
+
+    def inner(self, depth, before=()):
+        return '{ ' + '; '.join(list(before) + self.scoped(lambda: self.block(depth + 1))) + '; }'
+
+    def call(self):
+        able = [f for f in self.earlier if not f.handed and not (self.apart and f.keeps)]
+        if not able:
+            return self.claim_stmt()
+        f = self.rnd.choice(able)
+        self.keeps = self.keeps or f.keeps
+        out, args, taken = [], [], set()
+        for _, t in f.params:
+            if t == '&mut Rec':
+                v = self.name()
+                out.append(f'mut({v}) := Rec(f : {self.expr("i32", 0)}, g : {self.expr("u8", 0)})')
+                args.append(f'&mut {v}')
+            elif t.startswith('&mut '):
+                free = [p for p in self.mut[t[5:]] if p.split('.')[0] not in taken]
+                if free:
+                    p = self.rnd.choice(free)
+                    taken.add(p.split('.')[0])
+                    args.append(f'&mut {p}')
+                else:
+                    v = self.name()
+                    out.append(f'(mut({v}) : {t[5:]}) = {self.expr(t[5:], 0)}')
+                    args.append(f'&mut {v}')
+            else:
+                v = self.name()
+                out.append(f'{v} := {self.expr(t, 1)}')
+                args.append(v)
+        v = self.name()
+        out.append(f'(mut({v}) : {f.ret}) = fn{f.n}({", ".join(args)})')
+        self.vars[f.ret].append(v)
+        self.mut[f.ret].append(v)
+        return ';\n  '.join(out)
+
+    def holder(self, depth):
+        """A statement about an array, a list or an option."""
+        rnd = self.rnd
+        if not self.held or rnd.random() < 0.3:
+            v, t, kind = self.name(), rnd.choice(INTS), rnd.choice(['array', 'list', 'option'])
+            self.held.append((v, kind, t))
+            if kind == 'array':
+                return f'(mut({v}) : [{t} ; 3]) = [{", ".join(self.expr(t, 1) for _ in range(3))}]'
+            if kind == 'option':
+                return f'(mut({v}) : Option({t})) = if({self.cond()}, .Some({self.expr(t, 1)}), .None)'
+            return ';\n  '.join([f'mut({v}) := ArrayList({t}).new()'] + [f'{v}.push({self.expr(t, 1)})' for _ in range(rnd.randint(0, 3))])
+        v, kind, t = rnd.choice(self.held)
+        k = rnd.random()
+        if kind == 'option':
+            if k < 0.3:
+                return f'{v} = {rnd.choice([f".Some({self.expr(t, 1)})", ".None"])}'
+            if k < 0.6:
+                if rnd.random() < 0.4:
+                    taken = self.local(t, f'{v}.take().unwrap_or({self.expr(t, 0)})')
+                    return f'{taken};\n  assert({v}.is_none() == {rnd.choice(["true", self.cond()])}, "claimed")'
+                return self.local(t, f'match({v}, .Some(x) => x, .None => {self.expr(t, 1)})')
+            w = self.name()
+            def some():
+                self.vars[t].append(w)
+                return self.inner(depth)
+            return f'match({v}, .Some({w}) => {self.scoped(some)}, .None => {self.inner(depth)})'
+        at = rnd.choice(['usize(0)', 'usize(1)', f'({self.var("usize")} % {"usize(3)" if kind == "array" else v + ".len()"})', self.var('usize')])
+        if k < 0.35:
+            return self.local(t, f'{v}({at})')
+        if k < 0.7:
+            e = self.name()
+            return f'{e} := {self.expr(t, 1)};\n  {v}({at}) = {e}'
+        if kind == 'array':
+            return f'assert({v}({at}) {self.rel()} {self.expr(t, 0)}, "claimed")'
+        if k < 0.75:
+            s = self.local(t, self.expr(t, 0))
+            place = self.mut[t][-1]
+            return f'{s};\n  for({v}.iter(), w => {{ {place} = {place}.wrapping_add(w.*); }})'
+        if k < 0.82:
+            return f'{v}.push({self.expr(t, 1)})'
+        if k < 0.9:
+            return self.local(t, f'{v}.pop().unwrap_or({self.expr(t, 0)})')
+        return self.local('usize', f'{v}.len()')
+
+    def straight(self, depth):
+        """Statements with one way out, during which the global keeps its address."""
+        self.apart += 1
+        out = [self.stmt(3) for _ in range(self.rnd.randint(0, 2))]
+        self.apart -= 1
+        return out
+
+    def poked(self, depth):
+        """A write by the address that the caller kept, and a claim about a global or a parameter that may be it."""
+        before, place = self.name(), self.rnd.choice(['total', 'fixed', 'fixed'] + [p for p in self.vars['u32'] if p.endswith('.*')])
+        out = [f'{before} := {place}'] + self.straight(depth) + [f'poke({self.expr("u32", 1)})']
+        self.vars['u32'].append(before)
+        return ';\n  '.join(out + [f'assert({place} {self.same()} {before}, "claimed")'])
+
+    def two_names(self, depth):
+        """A write of a place by an address that something kept, and claims about the place.
+
+        The storage of the place is there at each write: what a destructor or a callee left in the global is used in the
+        same block, and nothing in between leaves the block or keeps another address."""
+        rnd, e = self.rnd, lambda: self.expr('u32', 1)
+        k = rnd.choice(['drop', 'way', 'part', 'lent', 'keeper', 'cell', 'closure', 'total', 'fixed'])
+        out, x = [], self.name()
+        write = f'poke({e()})'
+        if k in ('drop', 'way', 'part', 'lent', 'total', 'fixed'):
+            if self.apart:
+                return self.claim_stmt()
+            self.keeps = True
+        if k == 'cell':
+            y = self.name()
+            out += [f'{x} := Rc.new(Cell(u32).new({e()}))', f'{y} := Rc.clone({x})']
+            before = self.name()
+            out.append(f'{before} := {x}.*.get()')
+            self.vars['u32'].append(before)
+            out += self.straight(depth)
+            out.append(f'{rnd.choice([x, y])}.*.set({e()})')
+            out.append(f'assert({rnd.choice([x, y])}.*.get() {self.same()} {before}, "claimed")')
+            out.append(self.local('u32', f'{x}.*.get()'))
+            return ';\n  '.join(out)
+        if k in ('total', 'fixed'):
+            place = k
+            out.append(f'keep_{k}()')
+        elif k in ('lent', 'keeper', 'closure'):
+            if not self.mut['u32']:
+                out.append(self.local('u32', e()))
+            place = rnd.choice(self.mut['u32'])
+            if k == 'lent':
+                out.append(f'keep(&mut {place})')
+            elif k == 'keeper':
+                out.append(f'{x} := Keeper(_p : unsafe(addr_of({place})))')
+                write = f'poke_kept(&{x}, {e()})'
+            else:
+                v = self.name()
+                out.append(f'{v} := {e()}')
+                write = f'call_it(&mut ({{ y : &mut {place} }}(w) => {{ y.* = w; }}), {v})'
+        else:
+            whole = (lambda: f'Holder(d : Leaver(n : {e()}), m : {e()})') if k == 'part' else (lambda: f'Leaver(n : {e()})')
+            place = f'{x}.d.n' if k == 'part' else f'{x}.n'
+            out.append(f'mut({x}) := {whole()}')
+            if k == 'way' or (k == 'part' and rnd.random() < 0.5):
+                c = self.name()
+                out += [f'{c} := {self.cond()}', f'if({c}, {"eat_holder" if k == "part" else "eat"}({x}))']
+                write = f'if(!{c}, poke({e()}))'
+            else:
+                out.append(f'consume({x})')
+            out.append(f'{x} = {whole()}')
+            self.vars['u32'].append(place)
+            self.mut['u32'].append(place)
+        before = self.name()
+        if k != 'closure':
+            out.append(f'{before} := {place}')
+            self.vars['u32'].append(before)
+            out += self.straight(depth)
+        out.append(write)
+        out.append(f'assert({place} {self.same()} {rnd.choice([before if k != "closure" else self.lit("u32"), self.expr("u32", 0)])}, "claimed")')
+        return ';\n  '.join(out)
+
+    def own_places(self):
+        return [p for p in self.mut['u32'] if p.startswith('p') and p.endswith('.*')]
+
+    def own(self, depth):
+        """A parameter that may be the global: one is written, then the other, and the first is read."""
+        one, two = self.rnd.sample([self.rnd.choice(self.own_places()), 'total'], 2)
+        before = self.name()
+        out = [f'{one} = {self.expr("u32", 1)}'] if self.rnd.random() < 0.6 else []
+        out.append(f'{before} := {one}')
+        self.vars['u32'].append(before)
+        out += self.straight(depth) if self.rnd.random() < 0.5 else []
+        write = f'{two} = {self.expr("u32", 1)}'
+        if self.rnd.random() < 0.3:
+            write = f'if({self.cond()}, {{ {write}; }})'
+        return ';\n  '.join(out + [write, f'assert({one} {self.same()} {before}, "claimed")'])
+
+    def promise(self, depth):
+        """A call of which its `ensures` are known, and claims that follow from them or not quite."""
+        rnd, x, before, by, r = self.rnd, self.name(), self.name(), self.name(), self.name()
+        k = rnd.choice(['grow', 'grow_late', 'set_total', 'set_total_late', 'low'])
+        place = 'total' if k.startswith('set') else x
+        out = [f'{by} := {self.expr("u32", 1)}'] + ([] if place == 'total' else [f'(mut({x}) : u32) = {self.expr("u32", 1)}'])
+        out.append(f'{before} := {place}')
+        if place != 'total':
+            self.vars['u32'].append(x)
+            self.mut['u32'].append(x)
+        # The global may be the parameter, too.
+        self.vars['u32'] += [before, by]
+        lent = '&mut addr_of(total).*' if place != 'total' and rnd.random() < 0.3 else f'&mut {x}'
+        seen = 'total' if 'total' in lent else place
+        call = lambda c: f'unsafe({c})' if 'total' in lent else c
+        if seen != place:
+            out.append(f'total = {before}')
+        after = f'{before}.wrapping_add({by})'
+        if k == 'grow':
+            out.append(f'{r} := ' + call(f'grow({lent}, {by})'))
+            claims = [f'{seen} == {after}', f'{r} == {before}', f'{seen} {self.same()} {before}', f'{seen} >= {r}', f'{seen}.wrapping_sub({by}) == {r}']
+        elif k == 'grow_late':
+            late = self.name()
+            out += [f'{late} := Late(_at : unsafe(addr_of({seen})))', call(f'grow_late({lent}, {late}, {by})')]
+            claims = [f'{seen} == {after}', f'{seen} == {after}.wrapping_add(u32(1))', f'{seen} {self.same()} {before}']
+        elif k == 'low':
+            out.append(f'{r} := ' + call(f'low({lent}, ({by} % u32({rnd.choice([100, 100, 101, 8])})))'))
+            claims = [f'{r} <= u32(99)', f'{r} <= u32(9)', f'({seen} == ({by} % u32(100))) || ({r} == u32(0))', f'{seen} == ({by} % u32(100))', f'{seen} {self.same()} {before}', f'{r} == {seen}']
+        else:
+            if k == 'set_total_late':
+                late = self.name()
+                out += [f'{late} := Late(_at : unsafe(addr_of(total)))', f'{k}({late}, {by})']
+            else:
+                out.append(f'{k}({by})')
+            claims = [f'total == {by}', f'total == {by}.wrapping_add(u32(1))', f'total {self.same()} {before}']
+        if rnd.random() < 0.3:
+            out += self.straight(depth)
+        return ';\n  '.join(out + [f'assert({c}, "claimed")' for c in rnd.sample(claims, rnd.choice([1, 2]))])
+
+    def others(self, depth):
+        """A global, a box, a cell with a closure, an option by reference, a trait's method, recursion."""
+        rnd, x, e = self.rnd, self.name(), lambda: self.expr('u32', 1)
+        k = rnd.choice(['global', 'global', 'global', 'box', 'refcell', 'option', 'trait', 'dyn', 'again'])
+        before = self.name()
+        if k in ('trait', 'dyn'):
+            f = rnd.choice(['a', 'b'])
+            lent = f'bump_it(&mut {x}, {e()})' if k == 'trait' else f'bump_dyn(dyn(&mut {x}), {e()})'
+            out = [f'mut({x}) := Two(a : {e()}, b : {e()})', f'{before} := {x}.{f}', lent, f'assert({x}.{f} {self.same()} {before}, "claimed")']
+            self.vars['u32'] += [f'{x}.a', f'{x}.b']
+            self.mut['u32'] += [f'{x}.a', f'{x}.b']
+        elif k == 'box':
+            out = [f'mut({x}) := Box(u32).new({e()})', f'{before} := {x}.*']
+            self.vars['u32'].append(f'{x}.*')
+            # No local borrow reaches into a box, so it is written here alone.
+            out += self.straight(depth) + [f'{x}.* = {rnd.choice([before, e(), e()])}', f'assert({x}.* {self.same()} {before}, "claimed")']
+        elif k == 'refcell':
+            y, v = self.name(), self.name()
+            out = [f'{x} := Rc.new(RefCell(u32).new({e()}))', f'{y} := Rc.clone({x})', f'{before} := {x}.*.with(c => c.*)', f'{v} := {e()}',
+                   f'{y}.*.with_mut({{ {v} }}(c) => {{ c.* = c.*.wrapping_add({v}); }})', f'assert({x}.*.with(c => c.*) {self.same()} {before}, "claimed")']
+        elif k == 'option':
+            out = [f'{before} := {e()}', f'(mut({x}) : Option(u32)) = if({self.cond()}, .Some({e()}), .None)', f'match(&mut {x}, .Some(w) => {{ w.* = {before}; }}, .None => ())',
+                   f'assert(match({x}, .Some(w) => (w {self.rel()} {rnd.choice([before, e()])}), .None => {rnd.choice(["true", self.cond()])}), "claimed")']
+        elif k == 'global':
+            # A place that may be the global too: a parameter whose caller made it of the global's address.
+            if self.own_places() and rnd.random() < 0.7:
+                return self.own(depth)
+            place = rnd.choice([p for p in self.vars['u32'] if p.endswith('.*')] or ['total'])
+            out = [f'{before} := {place}', self.call() if self.earlier and rnd.random() < 0.4 else f'total = {rnd.choice([e(), f"total.wrapping_add({e()})"])}']
+            out.append(f'assert({place} {self.same()} {before}, "claimed")')
+        else:
+            out = [self.local('u32', e())]
+            place = self.mut['u32'][-1]
+            out += [f'{before} := {place}', f'again(&mut {place}, ({self.var("u32")} % u32(4)))', f'assert({place} {self.same()} {before}, "claimed")']
+        self.vars['u32'].append(before)
+        return ';\n  '.join(out)
+
+    def lending(self):
+        """Two places that std exchanges, or a `&mut` that a callee gives back."""
+        rnd, x = self.rnd, self.name()
+        t = rnd.choice(INTS)
+        roots = sorted({p.split('.')[0] for p in self.mut[t]})
+        if len(roots) < 2 or rnd.random() < 0.4:
+            q = self.name()
+            out = [f'mut({x}) := Two(a : {self.expr("u32", 1)}, b : {self.expr("u32", 1)})', f'{q} := pick(&mut {x}, {self.cond()})', f'{q}.* = {q}.*.wrapping_add(u32({rnd.randint(1, 3)}))']
+            for p in ('a', 'b'):
+                self.vars['u32'].append(f'{x}.{p}')
+                self.mut['u32'].append(f'{x}.{p}')
+            return ';\n  '.join(out + [f'assert({x}.{rnd.choice("ab")} {self.rel()} {self.expr("u32", 1)}, "claimed")'])
+        a, b = (rnd.choice([p for p in self.mut[t] if p.split('.')[0] == r]) for r in rnd.sample(roots, 2))
+        was = self.name()
+        out = [f'{was} := {a}']
+        self.vars[t].append(was)
+        if rnd.random() < 0.5:
+            out.append(f'swap(&mut {a}, &mut {b})')
+        else:
+            out += [f'{x} := {self.expr(t, 1)}', f'{b} = replace(&mut {a}, {x})']
+        return ';\n  '.join(out + [f'assert({rnd.choice([a, b])} {self.rel()} {rnd.choice([was, self.expr(t, 0)])}, "claimed")'])
+
+    def loop(self, depth):
+        i, t = self.name(), self.rnd.choice(['u8', 'usize', 'u32', 'i32'])
+        end = self.rnd.choice([f'({self.var(t)} % {t}(9))', f'{t}({self.rnd.randint(0, 9)})'])
+        n = self.name()
+        def make():
+            self.vars[t] += [i, n]
+            before = []
+            if self.rnd.random() < 0.3 and not self.apart:
+                before.append(f'if({self.cond()}, {{ {self.rnd.choice(["break", "continue"])}; }})')
+            if self.rnd.random() < 0.2:
+                before.append(self.claim_stmt())
+            return self.inner(depth, before)
+        start = self.rnd.choice([0, 0, 0, 1])
+        body = self.scoped(make)
+        step = self.rnd.choice([f'({i} + {t}(1))', f'{i}.wrapping_add({t}(1))'])
+        out = f'{n} := {end};\n  (mut({i}) : {t}) = {t}({start});\n  while({i} < {n}, {i} = {step}, {body})'
+        self.vars[t] += [i, n]
+        return out
+
+    def stmt(self, depth):
+        k = self.rnd.random()
+        if k < 0.10:
+            t = self.rnd.choice(INTS)
+            return self.local(t, self.expr(t))
+        if k < 0.30:
+            t, p = self.write()
+            return f'{p} = {self.expr(t)}'
+        if k < 0.36:
+            t, p = self.write()
+            q = self.name()
+            e = self.name()
+            return f'{e} := {self.expr(t)};\n  {q} := &mut {p};\n  {q}.* = {q}.*.wrapping_add({e})'
+        if k < 0.49 and depth < 4:
+            c = self.cond()
+            if self.rnd.random() < 0.5:
+                return f'if({c}, {self.inner(depth)})'
+            return f'if({c}, {self.inner(depth)}, {self.inner(depth)})'
+        if k < 0.52 and not self.apart:
+            return f'if({self.cond()}, {{ return({self.expr(self.ret, 1)}); }})'
+        if k < 0.63 and depth < 3:
+            return self.loop(depth)
+        if k < 0.70 and self.earlier:
+            return self.call()
+        if k < 0.83:
+            return self.poked(depth) if self.handed and self.rnd.random() < 0.7 else self.two_names(depth)
+        if k < 0.87:
+            return self.lending()
+        if k < 0.93:
+            return self.promise(depth) if self.rnd.random() < 0.3 else self.others(depth)
+        if k < 0.97:
+            return self.holder(depth)
+        return self.claim_stmt()
+
+    def run(self):
+        out, args, twice = [], [], None
+        for k, (p, t) in enumerate(self.params):
+            pick = lambda j, ty: f'{ty}(_edge(_mix(usize({self.n}), k, usize({j}))))'
+            if t == '&mut Rec':
+                out.append(f'mut({p}) := Rec(f : {pick(k, "i32")}, g : {pick(k + 10, "u8")})')
+                args.append(f'&mut {p}')
+            elif t.startswith('&mut '):
+                out.append(f'(mut({p}) : {t[5:]}) = {pick(k, t[5:])}')
+                args.append(f'&mut {p}')
+                twice = len(args) - 1 if t == '&mut u32' else twice
+            else:
+                args.append(pick(k, t))
+        out.append(f'total = {pick(20, "u32")}')
+        if self.handed:
+            out.append(self.rnd.choice(['keep_total()', 'keep_fixed()']))
+        name = lambda xs: f'fn{self.n}({", ".join(xs)})'
+        if twice is None:
+            out.append(f'_r := {name(args)}')
+        else:
+            # Every other time the parameter is a second name of the global.
+            both = args[:twice] + ['&mut addr_of(total).*'] + args[twice + 1:]
+            out.append(f'_r := if((k % usize(2)) == usize(0), unsafe({name(both)}), {name(args)})')
+        return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
+
+
+def program(seed, functions, inputs):
+    rnd = random.Random(seed)
+    fns = []
+    for n in range(functions):
+        fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
+    main = '''main :: (fn() -> unit)({
+  which := _given("FUZZ_FUNCTION");
+  (mut(k) : usize) = _given("FUZZ_INPUT");
+  while(k < usize(%d), k = (k + usize(1)), {
+    eprintln(`@${k}`);
+%s  });
+});
+export(main);
+''' % (inputs, ''.join(f.run() for f in fns))
+    return HEAD + ''.join(f.text for f in fns) + main
+
+
+ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
+AT = re.compile(r'\(at \S*?([^/\s:]+\.yo:\d+:\d+)\)')
+
+
+def judge(opts, seed, where):
+    """What came of one program, `None` when the time is up."""
+    if opts.until and time.time() > opts.until:
+        return None
+    name = f'g{seed}'
+    path = os.path.join(where, f'{name}.yo')
+    with open(path, 'w') as f:
+        f.write(program(seed, opts.functions, opts.inputs))
+    exe = os.path.join(where, name)
+    c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
+    if c.returncode != 0 or not os.path.exists(exe):
+        lines = [l for l in (c.stdout + c.stderr).split('\n') if l]
+        at = next((i for i, l in enumerate(lines) if l.startswith('error')), max(0, len(lines) - 12))
+        return dict(seed=seed, broken='\n'.join(lines[at:at + 12]))
+    open_, proved, rows = set(), set(), 0
+    for line in c.stdout.split('\n'):
+        m = ROW.match(line)
+        if m:
+            rows += 1
+            (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
+    watched = proved - open_
+    failed, ended, faults = set(), 0, []
+    for fn in range(opts.functions):
+        k = 0
+        while k < opts.inputs:
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+            at = [int(l[1:]) for l in r.stderr.split('\n') if re.fullmatch(r'@\d+', l)]
+            last = at[-1] if at else k
+            ended += last - k + (r.returncode == 0)
+            if r.returncode == 0:
+                break
+            m = AT.search(r.stderr + r.stdout)
+            if not m:
+                faults.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
+                break
+            failed.add(m.group(1))
+            if m.group(1).startswith(name + '.yo:') and m.group(1) not in proved | open_:
+                faults.append(f'{name}: the check at {m.group(1)} failed and is not in the report: {path}')
+                break
+            if m.group(1) in watched:
+                faults.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
+                break
+            k = last + 1
+    for f in faults:
+        print(f, flush=True)
+    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--yo', required=True)
+    p.add_argument('--std-path', default='./std')
+    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--programs', type=int, default=8, help='how many (ignored with --seconds)')
+    p.add_argument('--seconds', type=int, help='begin no program after this time')
+    p.add_argument('--functions', type=int, default=50)
+    p.add_argument('--inputs', type=int, default=40)
+    p.add_argument('--jobs', type=int, default=3)
+    p.add_argument('--keep', help='write the programs to this directory and leave them there')
+    p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
+    opts = p.parse_args()
+    opts.yo = os.path.abspath(opts.yo)
+    opts.until = time.time() + opts.seconds if opts.seconds else None
+    count = 100000 if opts.seconds else opts.programs
+    with tempfile.TemporaryDirectory() as tmp:
+        where = os.path.abspath(opts.keep or tmp)
+        os.makedirs(where, exist_ok=True)
+        with ThreadPoolExecutor(opts.jobs) as pool:
+            got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + count)))
+    got = [g for g in got if g]
+    broken = [g for g in got if g['broken']]
+    good = [g for g in got if not g['broken']]
+    for g in broken:
+        print(f'g{g["seed"]} did not compile:\n{g["broken"]}')
+    faults = [f for g in good for f in g['faults']]
+    total = lambda k: sum(g[k] for g in good)
+    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
+    sys.exit(1 if faults or broken else 0)
+
+
+if __name__ == '__main__':
+    main()
