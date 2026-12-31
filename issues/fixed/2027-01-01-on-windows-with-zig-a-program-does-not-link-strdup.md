@@ -19,13 +19,13 @@ lld-link: error: undefined symbol: strdup
 ## Root cause
 
 Microsoft's C library has `_strdup`. The name `strdup` is in `oldnames.lib`, which clang links on its own and zig does not.
-`src/codegen/async/runtime-dns.yo` was the one place of the runtime with such a name: every undefined symbol of that run
-(162 of them) is this one.
+`src/codegen/async/runtime-dns.yo` called it: every undefined symbol of that run (162 of them) is this one.
 
 ## Repair
 
-The runtime calls `_strdup` on Windows. Checked by the job `clangs zig` of `backend-llvm.yml`, which runs std and a quarter
-of the language suite with zig on both chips.
+The runtime calls `_strdup` on Windows. In run 53016292665 the 22 test files of std pass with zig on Windows x64, and 129 of the
+132 files of the suite's quarter; none of the other three is red by this (`chmod`:
+`issues/2027-01-01-on-windows-with-zig-a-c-function-with-an-old-name-does-not-link.md`).
 
 Beside it, each build with clang on Windows printed four or five warnings about the runtime's own C ("'getenv' is
 deprecated", "'_wopen' is deprecated", "'strncpy' is deprecated"). The C now defines `_CRT_SECURE_NO_WARNINGS`, first.
