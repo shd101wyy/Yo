@@ -84,6 +84,9 @@ Use it for files that import the same large program.
 level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
 value nothing uses can go unreported above `0`.
 
+`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
+address sanitizer as well.
+
 ## Time Limit
 
 `yo test` stops a test that runs longer than 60 seconds, reports it as failed,

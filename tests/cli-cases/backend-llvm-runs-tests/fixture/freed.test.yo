@@ -1,0 +1,14 @@
+{ malloc, free } :: import("std/libc/stdlib");
+{ assert } :: import("std/assert");
+// The one access of the freed block is a load of this function.
+read_at :: (fn(p : *i32) -> i32)(unsafe(p.*));
+test("a read of a freed block", {
+  block := unsafe(malloc(usize(16))).unwrap();
+  p := (*i32)(block);
+  unsafe({
+    p.* = i32(7);
+  });
+  unsafe(free(.Some(block)));
+  k := unsafe(read_at(p));
+  assert((k == i32(7)) || (k != i32(7)), "any value");
+});
