@@ -6,7 +6,7 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 
 | 平台        | 后端     | 状态      | 描述                                                                       |
 | ----------- | -------- | --------- | -------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；环形层已内嵌，无库依赖）        |
+| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；自有环形层，无库依赖）        |
 | **macOS**   | kqueue   | ✅ 已完成 | kqueue 事件循环：socket/pipe 使用非阻塞 I/O，常规文件使用同步 pread/pwrite |
 | **Windows** | IOCP     | ✅ 已完成 | 使用重叠 I/O 的 I/O 完成端口                                               |
 
@@ -310,7 +310,7 @@ io_uring 是 Linux 的现代异步 I/O 接口（内核 5.1 引入；本运行时
 - **批处理**：每次系统调用可提交多个 I/O 操作
 - **真正异步**：由内核执行 I/O，而非仅通知
 
-**无库依赖**：环形层（setup/mmap、提交、完成、SQE prep 辅助函数）以内嵌方式生成到 C 代码中，使用 `__yo_uring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
+**无库依赖**：环形层（setup/mmap、提交、完成、每种操作一个函数）是 Yo 自己依据内核接口编写的，作为生成的 C 代码的一部分，使用 `__yo_kring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
 
 **内核版本要求：**
 
@@ -410,7 +410,6 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 ### Linux (io_uring)
 
 - [io_uring 文档](https://kernel.dk/io_uring.pdf)
-- [liburing](https://github.com/axboe/liburing)
 - [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
 
 ### macOS (kqueue)
