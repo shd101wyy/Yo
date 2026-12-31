@@ -2527,6 +2527,29 @@ _reject_impl_inside_a_type :: (fn(param : &Option(String), t : &TypeValue, e : &
     .None => .Ok(())
   )
 });
+/// E0644: the result is a reference to an `Impl(...)`, `-> &Impl(Tr)`, whose
+/// referent has the type `t`, spelled `e`. The body gives a reference to a type
+/// that no caller is told.
+_reject_reference_to_impl :: (fn(t : &TypeValue, e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
+  if(_own_impl_types(t, false, e, env, ctx).is_empty(), {
+    .Ok(())
+  }, {
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_first_token(e),
+              &`The result is a reference to \`${ast_expr_to_string(e)}\`: \`Impl(...)\` is the one type that this function's body gives, and a caller knows it only where the result is \`Impl(...)\` itself`,
+              .Some(String.from("name the type with a type variable, as the parameter that the reference comes from has it: `fn(generic(T : Type), v : &T, where(T <: ...)) -> &T`, or return the value itself, `Impl(...)`, or `&Dyn(...)`"))
+            ),
+            E_IMPL_INSIDE_A_TYPE
+          )
+        )
+      )
+    )
+  })
+);
 /// E0631: the type `t` of the field that `e` writes (`v : Impl(Num)`) in a
 /// `holder` ("struct", "enum" or "union") is an `Impl(...)`, or holds one. A
 /// type variable set to one (`struct(v : T)`) names the one type it is.
@@ -5782,6 +5805,7 @@ evaluate_function_type :: (
   // `-> Option(Impl(...))` (E0644).
   if(!is_return_comptime_only, {
     try(_reject_impl_inside_a_type(&Option(String).None, &return_type, &return_type_expr, &env_mut, ctx));
+    if(is_return_type_ref || t_slot_is_borrow(&return_type), try(_reject_reference_to_impl(&return_type, &return_type_expr, &env_mut, ctx)));
   });
   // A `comptime(p) : Origin` parameter belongs to a type constructor (decision
   // 43 step 3, N2a): the type it returns carries the origin. A function is

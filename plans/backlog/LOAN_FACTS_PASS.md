@@ -476,6 +476,8 @@ once, by `relate`. There is no table of "what a payload holds".
   `associated-type-of-a-bound-*`.
 - **An origin of the signature that a bound names (added 2026-12-30)**: with `where(S <: Sink(Option(&(str, q))))` a member takes what has the origin `q`, and may keep it
   in the `S` that the callee is lent. So `q` goes into each position of `S` that can be written through, and of a parameter `Impl(Sink(...))` (`named_stores`, `loans/ties.yo`).
+  The other way too: with `S <: Give(Option(&(str, q)))` a member gives what the `S` holds as a `q`, so all that `S` holds goes into `q` (`_names_given`), as it does into a
+  type variable that the bound writes there. At the call of the member itself its `Self` goes into the origins that the trait's arguments name (`_named_gives`, `derive.yo`).
   Body and call read the one answer, and in the `where` of an impl it ties the origin parameter with the parts of the type. Rows: `origin-of-a-bound-*`.
 - **Two opaque types (added 2026-12-29)**: an `Impl(...)`, a future, a generator's frame or a `Dyn` that is moved shares its cells with
   what it was moved from, so the pair of the two is an equality. Not where the hidden type is known and has no cell (`may_hide_a_cell`), and not where the source is an
@@ -893,6 +895,15 @@ the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro
 names. **The call rule for `Fn` rests on this rejection**, and on E0913: a closure that returns a reference made from a
 `&mut` capture is an `FnMut`. Rows: `closure-call-*` and `future-of-a-captured-closure-*` in `tests/origins/facts/review/`.
 
+**A closure that can be called again does not hand out what its `&mut` capture refers to** (2026-12-30; `_of_mut_capture`,
+`solve.yo`): a loan of a place reached from the capture record through `&mut` only is refused by N2 as the frame's own
+storage is, for every named origin; past a `&` no call can write, and an `FnOnce` literal that owns its captures runs once.
+Rust has the same rule. Until then the literal was accepted, and the loan of the receiver was to keep two results apart.
+That holds for a call whose slot writes the reference itself. Where the callee has a type variable there
+(`fn(generic(U : Type), f : &mut Impl(FnMut() -> U)) -> U`) the result holds what the closure holds and not the loan of
+one call, which `U` cannot name, so two results were live side by side and one freed what the other read. The tree checker
+refused the literal, so no program lost anything. Rows: `fnmut-gives-*`, `fnonce-gives-its-mut-capture-pos`.
+
 What stays in the evaluator: a `&mut` capture's place must be writable (decision 38 D), `Escapable`/`Send` at the
 no-origin positions (E0909), and how O2 reads a slot's `Fn` type.
 
@@ -1236,8 +1247,13 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    leaves a constant without a value in any body (2026-12-29). Dropped is only what is refused where the evaluator swallows
    the error, as v0.2.95 did: in the trial of a generic definition, whose specializations are judged (§2), and in the
    second check of a trait's default. Those places say so (`loan_errors_swallowed`). The argument of a `comptime_expect_error` inside a body is checked while that
-   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`).
-   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.98) removes it.
+   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`). When the
+   checker accepts it, the pass answers (2026-12-30, `loans/expected.yo`): the argument waits for the body around it, which is
+   judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
+   (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's evaluation
+   ends is an error, so an expectation is never met in silence. This is what lets the checker go: in the language tests it was the
+   one question that only the checker answered.
+   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.99) removes it.
    So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
@@ -1245,7 +1261,8 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    pass accepts, and the address sanitizer reports. So the checker's first rejection of a body that the pass accepts
    is the body's error as well (`checker_decides_too`, `loans/rejections.yo`; `_judge_loans`, `yir-build/build.yo`).
    What the tree checker refuses stays refused, and so does what the pass found beyond it. The price is that what only
-   the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
+   the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone (since 2026-12-30 the checker refuses nothing under
+   it, in an argument of a `comptime_expect_error` and outside of a body neither): the corpora, the facts gate and the ledger
    are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The programs that the
    tree checker refuses and the pass accepts are listed in `tests/origins/BOTH-REFUSE.tsv`: the right ones, and the
    holes of the pass (`missed` rows of `DISAGREEMENTS.tsv`). A language test may hold no such program, so the cases that
@@ -1256,7 +1273,16 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      the pass accepts;
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
    - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
-   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict.
+   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict;
+   - a function with an `Impl(...)` parameter is judged at its definition. Measured on 2026-12-31: the tree checker
+     judges the definition-time trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)`
+     that returns `t` is E0923 though nothing calls it), and the pass alone accepts it until it is called. For a function with
+     `generic(T : Type)`, or a method of a generic `impl`, neither says anything before a call, so nothing is lost there
+     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`). The body of such a trial
+     is lowered already and only its judgement is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of
+     them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and codegen keeps what is
+     lowered of them. Two programs were changed so that they call the function:
+     `tests/origins/unsound/definition-over-an-impl-parameter.yo` and one expectation of `tests/borrow-spelling.test.yo`.
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,

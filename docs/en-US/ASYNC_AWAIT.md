@@ -614,6 +614,9 @@ export(main);
 the cancellation is **structured**: whatever the task is suspended on is
 cancelled with it.
 
+- A task may abort itself, through a `JoinHandle` it reaches. Its body runs on
+  to its next await that has to wait, where the task ends, or to its end; every
+  local stays readable until then.
 - A pending I/O operation or timer is cancelled at the OS level, where the
   backend has a cancel path (timers everywhere; on Linux the epoll and
   io_uring descriptor and datagram operations; on macOS the kqueue-parked

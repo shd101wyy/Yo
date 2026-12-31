@@ -53,6 +53,8 @@
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { with_loop_entry_values } :: import("../builtins/contracts.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
+{ unanswered_mark, drop_unanswered_since } :: import("../loans/expected.yo");
+{ no_verdict_mark, drop_no_verdict_since } :: import("../loans/rejections.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { raise_pass_errors } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
@@ -104,11 +106,16 @@ _trial_eval_test_body :: (
     g_strict_test_bodies => try(evaluate_expression_raw(body, env, ctx)),
     true => {
       mut(out) := ArrayList(AstExpr).new();
+      waits_mark := unanswered_mark();
+      faults_mark := no_verdict_mark();
       _trial_err := evaluate_expression_guarded(body, env, ctx, &mut out);
       match(
         out.get(usize(0)).cloned(),
         .Some(ev) => ev,
         .None => {
+          // The test's own compile judges what its body expects.
+          drop_unanswered_since(waits_mark);
+          drop_no_verdict_since(faults_mark);
           return(.Ok(()));
         }
       )

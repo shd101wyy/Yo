@@ -437,6 +437,7 @@ _once_eat_dyn_fn :: (fn(g : Box(Dyn(Fn(x : i32) -> i32))) -> i32)(g(i32(1)));
 _OnceSum :: struct(n : i32);
 impl(_OnceSum, plus : (fn(self : &Self, k : i32) -> i32)(self.n + k));
 _once_eat_mk :: (fn(mk : Impl(Fn(x : i32) -> _OnceSum)) -> i32)(mk(i32(0)).n);
+_once_first_text :: (fn(xs : ArrayList(String)) -> String)(match(xs.get(usize(0)).cloned(), .Some(v) => v, .None => String.new()));
 _once_first :: (fn(xs : ArrayList(i32)) -> i32)(match(xs.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)));
 test("FnOnce: a one-argument call of an FnOnce local is either operand of ==", {
   before := g_once_disposed;
@@ -474,12 +475,13 @@ test("FnOnce: a closure call's result as a borrowed receiver lends nothing of th
   };
   assert(g_once_disposed == (before + i32(1)), "mk's capture released once");
 });
+// An `i32` is read before the later argument runs; a `String` is compared where it is.
 test("FnOnce: an element read as an operand still lends its container", {
   comptime_expect_error({
-    mut(xs) := ArrayList(i32).new();
-    xs.push(i32(1));
-    xs(usize(0)) == _once_first(xs)
-  }, "an earlier argument of the same call lends to it");
+    mut(xs) := ArrayList(String).new();
+    xs.push(String.from("a"));
+    xs(usize(0)) == _once_first_text(xs)
+  }, "argument of the same call");
 });
 // A call through a closure- or fn-valued FIELD runs where it is written: its
 // statement comes before a later argument's, so `eat(h)` cannot free the
@@ -610,11 +612,11 @@ test("FnOnce: a closure-field call lends the holder to its own arguments", {
   comptime_expect_error({
     h := _once_holder();
     h.cb1(_once_eat_holder(h))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     h := Rc.new(_once_holder());
     h.*.cb1(_once_eat_rc_holder(h))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
 });
 test("FnOnce: a method call's result as an operand lends nothing of the receiver", {
   before := g_once_disposed;
