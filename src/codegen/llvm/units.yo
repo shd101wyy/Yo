@@ -168,6 +168,22 @@ _name_body :: (fn(units : &IrUnits, named : &mut _Named, f : &FnRow, ensures(nam
     .None => ()
   )
 );
+/// How many lines of instructions the functions `fns` have.
+_lines_of :: (fn(w : &Writer, fns : &ArrayList(u32), ensures((lines == usize(0)) || !fns.is_empty())) -> (lines : usize))({
+  mut(lines) := usize(0);
+  for(
+    fns,
+    f => match(
+      &w.fns.index(usize(f.*)).body,
+      .Some(body) => for(body.blocks.first .. (body.blocks.first + body.blocks.count), b => {
+        block := w.blocks(usize(w.order(usize(b)).id));
+        lines = (lines + usize(block.end - block.first));
+      }),
+      .None => ()
+    )
+  );
+  lines
+});
 /// The file `u` of the module as text, empty when it defines nothing.
 unit_text :: (fn(units : &IrUnits, u : usize, requires(u < units.fns.len()), ensures(text.is_empty() == (units.fns(u).is_empty() && units.statics(u).is_empty()))) -> (text : String))({
   if(units.fns(u).is_empty() && units.statics(u).is_empty(), {
@@ -180,6 +196,9 @@ unit_text :: (fn(units : &IrUnits, u : usize, requires(u < units.fns.len()), ens
   for(statics, id => _name_object(units, &mut named, id.*));
   for(fns, f => _name_body(units, &mut named, w.fns.index(usize(f.*))));
   mut(o) := new_out(CLANG_FLOOR, false);
+  // A text of 100 MB that grows by doubling is there one and a half times when it
+  // moves for the last time. Room that is not written to costs no memory.
+  o.text = String.with_capacity(_lines_of(w, fns) * _BYTES_PER_LINE * usize(2));
   for(&named.data, id => {
     home := units.home(usize(id.*));
     cond(
