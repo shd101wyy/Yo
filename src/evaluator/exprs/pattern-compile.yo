@@ -55,6 +55,7 @@
 { is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
+{ declared_field_value } :: import("../types/field.yo");
 { debug_knob, private_field_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -925,6 +926,18 @@ _bind_names_sorted :: (fn(binds : &ArrayList(BindInfo)) -> ArrayList(String))({
   });
   sorted
 });
+/// Give each of `names` the value it has in `from`, none when it is not there.
+_take_values :: (fn(names : &mut ArrayList(BindInfo), from : &ArrayList(BindInfo), ensures(names.len() == old(names.len()))) -> unit)(
+  for(names.indices(), i => {
+    (value : Option(EvalValue)) = Option(EvalValue).None;
+    for(from, b => {
+      if(b.name == names(i).name, {
+        value = b.value.clone();
+      });
+    });
+    names(i).value = value;
+  })
+);
 _same_names :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> bool)({
   if(a.len() != b.len(), {
     return(false);
@@ -1489,6 +1502,32 @@ reject_private_destructure :: (
   });
   .Ok(())
 });
+/// A destructuring that runs, or a pattern, names the field `i` of `ty`. One
+/// whose declaration gives its value (`tag :: "counter"`) is a constant of the
+/// type: no value holds it, so there is nothing to take out of one
+/// (issues/fixed/2026-12-31-destructuring-a-struct-by-its-constant-field-emits-invalid-c.md).
+reject_constant_field :: (
+  fn(ty : &TypeValue, i : usize, label : &String, tok : &Token, ensures(r.is_ok() || declared_field_value(ty, i).is_some())) -> (r : Result(unit, AnyError))
+)({
+  if(declared_field_value(ty, i).is_none(), {
+    return(.Ok(()));
+  });
+  name := type_to_string(ty);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `"${label.*}" is a constant of ${name} (a \`::\` field), not a part of a value: every value of the type has the same one.`,
+            Option(String).Some(`leave it out here, and read it where it is used: \`${name}.${label.*}\``)
+          ),
+          E_FIELD_NOT_FOUND
+        )
+      )
+    )
+  )
+});
 /// Compile a struct pattern — named `Point(x : 0, y)` (callee names the
 /// struct) or anonymous `{x : p, y}` (the `_(…)` record form) — against a
 /// struct position. Partial: unlisted fields match anything. `ty_named` is
@@ -1660,6 +1699,7 @@ _compile_struct :: (
         )
       });
     });
+    try(reject_constant_field(struct_ty, fidx, &match(labels.get_cloned(fidx), .Some(l) => l, .None => String.new()), &ast_expr_token(&param)));
     fty := match(field_tys.get(fidx), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     fval := match(
       &field_vals,
@@ -2047,6 +2087,9 @@ compile_pattern :: (
     outer_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
     (first_binds : Option(ArrayList(BindInfo))) = Option(ArrayList(BindInfo)).None;
     (first_names : ArrayList(String)) = ArrayList(String).new();
+    // Whether an alternative before takes the value, as far as it is known: then
+    // the names have their values from that one (`_take_values`).
+    (taken : Option(bool)) = Option(bool).Some(false);
     (ai : usize) = usize(0);
     while(ai < alts_ast.len(), {
       alt_ast := match(alts_ast.get(ai).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -2054,6 +2097,12 @@ compile_pattern :: (
       alt := try(compile_pattern(&alt_ast, position_ty, value_opt, pc, env, ctx));
       alt_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
       alt_names := _bind_names_sorted(&alt_binds);
+      takes := if((taken == Option(bool).Some(false)) && value_opt.is_some(), match_value(&alt, value_opt, ctx), taken);
+      here := ((taken == Option(bool).Some(false)) && (takes == Option(bool).Some(true)));
+      taken = takes;
+      if(here && first_binds.is_some(), {
+        match(&mut first_binds, .Some(fb) => _take_values(fb, &alt_binds), .None => ());
+      });
       match(
         &first_binds,
         .None => {
@@ -2084,7 +2133,11 @@ compile_pattern :: (
     match(
       first_binds,
       .Some(fb) => {
-        for(fb, b => {
+        mut(named) := fb;
+        // An alternative that cannot be decided may take the value: the names
+        // have none that is known.
+        if(taken.is_none(), _take_values(&mut named, &ArrayList(BindInfo).new()));
+        for(named, b => {
           pc.binds.push(b);
         });
       },
@@ -2111,6 +2164,23 @@ compile_pattern :: (
   // Everything else is a compile-time constant compared with `==`.
   .Ok(try(_compile_const_expr(e, norm_position_type(position_ty), value_opt, pc, env, ctx)))
 });
+/// Is a known string the string of a pattern? `==` on two `str` is a function
+/// that the evaluator does not run, so its test has no value. Both are kept as
+/// quoted literals with their escapes decoded; `.None` for anything else.
+_same_known_string :: (fn(pattern_value : &EvalValue, value_opt : &Option(EvalValue)) -> Option(bool))(
+  match(
+    pattern_value,
+    Rc(.StrLit(a)) => match(
+      value_opt,
+      .Some(Rc(.StrLit(b))) => cond(
+        (a.starts_with("\"") && b.starts_with("\"")) => Option(bool).Some(a.* == b.*),
+        true => Option(bool).None
+      ),
+      _ => Option(bool).None
+    ),
+    _ => Option(bool).None
+  )
+);
 /// Does the pattern match the known value? `.None` = cannot be decided at
 /// compile time (unknown value, or a comparison that did not fold).
 match_value :: (fn(p : &Pattern, value_opt : &Option(EvalValue), ctx : &EvalContext) -> Option(bool))(
@@ -2118,12 +2188,12 @@ match_value :: (fn(p : &Pattern, value_opt : &Option(EvalValue), ctx : &EvalCont
     p,
     .Wildcard => Option(bool).Some(true),
     .Bind(..) => Option(bool).Some(true),
-    .Const(_, _, _, _, test_) => match(
+    .Const(value, _, _, _, test_) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&test_.*)),
       .Some(ti) => match(
         ti.value(),
-        .Some(v) => match(v, Rc(.BoolVal(b)) => Option(bool).Some(b), _ => Option(bool).None),
-        .None => Option(bool).None
+        .Some(Rc(.BoolVal(b))) => Option(bool).Some(b),
+        _ => _same_known_string(&value.*, value_opt)
       ),
       .None => Option(bool).None
     ),
@@ -2378,4 +2448,4 @@ pattern_const_values :: (fn(p : &Pattern) -> ArrayList(Option(EvalValue)))({
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure, reject_constant_field);

@@ -200,7 +200,7 @@ _check :: (
 )({
   why := lx.node_prov(node);
   message := lx.b.add_made_const(ast_expr_id(node), &t_str(), says);
-  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, fail : CheckFail(clause : ast_expr_id(node), message : message, location : .None, shown : shown, from : .Some(u32(from)))), why);
+  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, fail : Box.new(CheckFail(clause : ast_expr_id(node), message : message, location : .None, shown : shown, from : .Some(u32(from))))), why);
 });
 /// Operand `i` of a builtin; a fault when the call has fewer.
 _nth :: (
@@ -281,7 +281,7 @@ _scalar :: (
 /// operand that leaves its owner as it was: a `copy` of a shared reference or
 /// a pointer, a reborrow of a `&mut`, a new `&` of a place that is reached
 /// through neither.
-_reference_to :: (
+reference_to :: (
   fn(lx : &mut Lower, node : &AstExpr, place : PlaceId, requires((usize(place) < lx.b.body.places.len()) && (lx.scopes.len() > usize(0))), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
 )({
   ty := try(_place_ty(lx, place, node));
@@ -321,7 +321,7 @@ _lent :: (
   if(!lx.reachable, {
     return(.Ok(lx.unit_const(arg)));
   });
-  operand := try(_reference_to(lx, arg, place));
+  operand := try(reference_to(lx, arg, place));
   settle := match(later, .Some(next) => !lowers_to_no_statement(lx, next), .None => false);
   match(
     operand,
@@ -637,7 +637,7 @@ _apply_measure :: (
   // data pointer of a `&&str` is that of the `&str` behind it.
   fat := if(!sized, given, {
     inner := try(_through_all(lx, node, target));
-    match(lx.reference_of(inner), .Some(held_ref) => try(_reference_to(lx, node, held_ref)), .None => return(.Err(lx.fault("reference", `the operand leads to no slice or str`, node))))
+    match(lx.reference_of(inner), .Some(held_ref) => try(reference_to(lx, node, held_ref)), .None => return(.Err(lx.fault("reference", `the operand leads to no slice or str`, node))))
   });
   mut(one) := ArrayList(Operand).with_capacity(usize(1));
   one.push(fat);
@@ -1652,7 +1652,7 @@ lower_builtin :: (
       return(.Ok(Lowered.Never));
     });
     mut(pair) := ArrayList(Operand).with_capacity(usize(2));
-    pair.push(try(_reference_to(lx, node, held)));
+    pair.push(try(reference_to(lx, node, held)));
     pair.push(try(lower_value(lx, &args(usize(1)))));
     return(apply_builtin(lx, node, kind, &pair, want));
   });
@@ -1671,4 +1671,4 @@ lower_constant_address :: (
   place := try(constant_place(lx, &at.*, &pointee, node));
   .Ok(.Some(try(_deliver_address(lx, node, place, want))))
 });
-export(lower_builtin, lower_constant_address, note_file_asm, apply_builtin, check_bounds);
+export(lower_builtin, lower_constant_address, note_file_asm, apply_builtin, check_bounds, reference_to);

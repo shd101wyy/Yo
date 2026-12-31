@@ -15,15 +15,19 @@
 //!   a suspension from which every path panics nothing else asks for it.
 //!
 //! A local in the frame is there from its first store on: it has one place.
+//!
+//! The pass also says which captures a step may read once (`Frame.kept`). A C
+//! compiler that does not inline a call taking the address of one field of the
+//! frame has to assume that the call changed every field, a capture too.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { get_alignment_of_type } :: import("../types/utils.yo");
-{ Body, BodyKind, LocalId, LocalKind, LocalRole, local_role, PlaceId, Place, StmtId, Stmt, AccessKind, Access, stmt_accesses, Frame, FrameState } :: import("./body.yo");
+{ Body, BodyKind, LocalId, LocalKind, LocalRole, local_role, PlaceId, Place, RegionKind, Step, StmtId, Stmt, AccessKind, Access, stmt_accesses, Frame, FrameState } :: import("./body.yo");
 { Bits } :: import("./bits.yo");
 { Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
-{ has_drop_glue } :: import("./place-type.yo");
-{ HeldValue, held_at_suspensions } :: import("./validate.yo");
+{ has_drop_glue, step_type } :: import("./place-type.yo");
+{ HeldValue, held_at_suspensions, is_scalar } :: import("./validate.yo");
 /// A body of this kind gives up control at a `suspend`.
 kind_suspends :: (fn(kind : BodyKind, ensures(!suspends || (kind != BodyKind.Function))) -> (suspends : bool))(
   (kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine)
@@ -93,6 +97,67 @@ _place_of :: (fn(body : &mut Body, value : &HeldValue, ensures(usize(p) < body.p
   for(&value.steps, step => body.steps.push(step.*));
   body.places.push(Place(local : value.local, first_step : first, step_count : u32(value.steps.len())));
   u32(body.places.len() - usize(1))
+});
+/// Statement `s` is in a loop that holds one of `suspends`.
+_loops_to_a_suspend :: (fn(body : &Body, suspends : &ArrayList(StmtId), s : StmtId, ensures(!found || (suspends.len() > usize(0)))) -> (found : bool))({
+  for(&body.regions, r => {
+    if((r.kind == RegionKind.Loop) && (r.first <= s) && (s < r.end), {
+      for(suspends, at => {
+        if((r.first <= at.*) && (at.* < r.end), {
+          return(true);
+        });
+      });
+    });
+  });
+  false
+});
+/// The fields of the capture record that a step may read once (`Frame.kept`).
+/// A task's step has none: what an `await` costs hides a load.
+_kept_captures :: (fn(body : &mut Body, suspends : &ArrayList(StmtId), ensures((kept.len() == usize(0)) || (body.kind != BodyKind.Async))) -> (kept : ArrayList(PlaceId)))({
+  mut(kept) := ArrayList(PlaceId).new();
+  record := match(body.signature.captures, .Some(c) => c, .None => return(kept));
+  if(body.kind == BodyKind.Async, {
+    return(kept);
+  });
+  mut(read) := ArrayList(u32).new();
+  mut(changed) := ArrayList(u32).new();
+  for(body.stmts.indices(), s => {
+    mut(accesses) := ArrayList(Access).new();
+    stmt_accesses(body, u32(s), &mut accesses);
+    for(&accesses, a => {
+      at := body.places(usize(a.place));
+      if(at.local == record, {
+        writes := match(a.kind, .Ref(_) => true, .AddrOf => true, .Assign => true, .Copy => false, .Move => false, .Read => false, .Index => false, .Drop(_) => false, .StorageDead => false);
+        // The whole record, or a part of it that is not a field, is each field.
+        if(at.step_count == u32(0), {
+          if(writes, {
+            return(kept);
+          });
+        }, {
+          match(
+            body.steps(usize(at.first_step)),
+            .Field(i) => cond(
+              // A place behind a pointer in the field only reads the field.
+              (writes && _is_inside(body, a.place)) => changed.push(i),
+              (!read.contains(&i) && _loops_to_a_suspend(body, suspends, u32(s))) => read.push(i),
+              true => ()
+            ),
+            _ => return(kept)
+          );
+        });
+      });
+    });
+  });
+  for(&read, i => {
+    field := Step.Field(i.*);
+    scalar := match(step_type(body, &body.locals.index(usize(record)).ty, field), .Ok(ty) => is_scalar(&ty), .Err(_) => false);
+    if(scalar && !changed.contains(i), {
+      mut(steps) := ArrayList(Step).new();
+      steps.push(field);
+      kept.push(_place_of(body, &HeldValue(local : record, steps : steps)));
+    });
+  });
+  kept
 });
 /// Give each `suspend` of `body` that is not in `at_once` its number, from 1 on
 /// in statement order, and return the statements.
@@ -191,7 +256,8 @@ lay_out_frame :: (fn(body : &mut Body, at_once : &ArrayList(StmtId), ensures(mat
   aligned.sort_by((a, b) => match(b.0.cmp(&a.0), .Equal => a.1.cmp(&b.1), other => other));
   locals.clear();
   for(&aligned, row => locals.push(row.1));
-  body.frame = .Some(Frame(locals : locals, states : states, param_ends : param_ends));
+  captures := _kept_captures(body, &suspends);
+  body.frame = .Some(Frame(locals : locals, states : states, param_ends : param_ends, kept : captures));
   .Ok(())
 });
 export(kind_suspends, lay_out_frame);
