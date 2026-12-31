@@ -41,8 +41,8 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). | Gate G-b (§14.5) |
-| v0.2.99 | **The old emitter is deleted**, then every definition, import and field of the compiler that nothing uses. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. With `YO_BORROW_FACTS=pass` the loan-facts pass judges every body or ends with an error ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm, for programs and shared libraries; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). Every host's bundle has the image of the evaluated std, so a `yo` command does not evaluate std again ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)). An applied trait takes `Tr(Item :: T)` beside `Tr(Item := T)` (VERDICTS-139). | Gate G-b (§14.5) |
+| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
 | v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
@@ -60,16 +60,16 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. The two Linux hosts are built and proved (32
-and 30 MB) and `--cc bundled` uses them; they are published and
-become the default when one complete run of G-T is green. macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+download that the installer fetches. The two Linux hosts are published (32
+and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
+become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
 Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
-program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
+program: std is evaluated once per toolchain and stored (v0.2.98, on Linux,
 macOS and Windows). `yo build --watch` keeps std evaluated between its rounds in v0.2.98
 (§5.7, not on Windows). Beside it the compiler's own build. None holds a release.
 
