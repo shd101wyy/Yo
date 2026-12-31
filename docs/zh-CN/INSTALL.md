@@ -15,8 +15,8 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh
 irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
-脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）。在 Linux 上它还会下载
-[Yo 自己的 C 工具链](#yo-自己的-c-工具链)，并在缺少 git 和 pkg-config 时安装它们；在 macOS 和 Windows 上，
+脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）。在 Linux 和 Windows 上它还会下载
+[Yo 自己的 C 工具链](#yo-自己的-c-工具链)，并在缺少 git 时安装它（Linux 上还有 pkg-config）；在 macOS 上，
 缺少 clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
 与它并列，`<prefix>/bin/yo` 链接到它。
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出全部选项：
@@ -74,7 +74,7 @@ $ sudo pacman -S pkgconf
 
 #### Yo 自己的 C 工具链
 
-发行版本可以为 Linux 和 macOS 带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标的 C 库。
+发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标和 Windows 的 C 库。
 它是单独的下载，由所有使用它的已安装 `yo` 版本共享，`yo` 会用自己内置的哈希校验它。
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
@@ -85,12 +85,12 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- 在 Linux 上，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 和 Windows 上，
+- 在 Linux 和 Windows 上，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 上，
   不带 `--cc` 时 `yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个；都没有时使用自带的工具链。
 - 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会给出需要带来的文件。
 - `yo version install` 和 `yo upgrade` 安装的版本需要另一个工具链时会一并下载；`yo cache gc` 删除
   没有任何已安装版本使用的工具链。
-- 它为 Linux x86_64 和 aarch64 构建，各有 `-gnu` 和 `-musl`，在任何 Linux 机器和 Mac 上都可以构建。
+- 它为 Linux x86_64 和 aarch64（各有 `-gnu` 和 `-musl`）以及两种架构的 `*-pc-windows-gnullvm` 构建，在它能运行的任何机器上都可以。
   `-gnu` 程序运行时需要 glibc 2.31 或更新；`-musl` 程序是静态的，包含 musl 的代码
   （MIT 许可证），其声明要随程序一起分发
   （[程序所含的内容](./BUILD_SYSTEM.md#程序所含内容的许可证)）。
@@ -121,7 +121,7 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 ```
 
 - `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
-  `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+  `--cc` 时，`yo` 在 Linux 和 Windows 上使用自带的工具链，在其他系统上使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
@@ -152,7 +152,20 @@ $ brew install llvm pkgconf
 
 ### Windows
 
-Windows 上的 Clang 需要链接器和 Windows SDK 头文件。安装 **Visual Studio**（社区版免费）或带有"Desktop development with C++"工作负载的 **Build Tools for Visual Studio**：
+不需要安装任何东西：无论机器上有没有 C 编译器，`yo` 都用[它自己的 C 工具链](#yo-自己的-c-工具链)编译。
+程序只加载 Windows 10 及以上自带的库。
+
+不带 `--target` 时，命令行指定的编译器决定为哪个目标构建：
+
+| 命令 | 目标 | C 库 |
+| --- | --- | --- |
+| 不带 `--cc`，或 `--cc bundled` | `<arch>-pc-windows-gnullvm` | 工具链自带的 mingw-w64 |
+| `--cc clang`，或系统的其他编译器 | `<arch>-pc-windows-msvc` | Visual Studio 的微软 C 库 |
+
+`--target` 优先于两者；机器上装了什么不影响结果。`yo build` 输出到 `yo-out/<target>/`，所以两者不会混在一起。
+
+要链接用 Visual Studio 构建的 C 库（vcpkg 的 `x64-windows`），或在 x64 上使用 AddressSanitizer（工具链没有
+Windows 版），请用 `--cc clang`。它需要 **Visual Studio**（社区版免费）或 **Build Tools for Visual Studio**，以及 LLVM：
 
 1. 从 [https://visualstudio.microsoft.com/downloads/](https://visualstudio.microsoft.com/downloads/) 下载
 2. 在安装程序中选择 **"Desktop development with C++"**（包含 MSVC、Windows SDK 和链接器）
@@ -166,13 +179,6 @@ $ choco install llvm
 $ scoop install llvm
 
 # 或从 https://releases.llvm.org/ 下载
-```
-
-或者，你可以使用 `zig` 作为 C 编译器（无需 Visual Studio）：
-
-```bash
-$ choco install zig
-$ yo compile main.yo --cc zig --optimize 2 -o main
 ```
 
 对于系统库发现，安装 **vcpkg**：
