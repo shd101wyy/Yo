@@ -8967,6 +8967,15 @@ _some_type_is_callable :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The position being evaluated expects a reference: its type is one, or a
+/// type variable bound to one.
+expects_a_reference :: (fn(ctx : &EvalContext, ensures(!expects || ctx.expected_type.is_some())) -> (expects : bool))(
+  match(
+    &ctx.expected_type,
+    .Some(rw_et) => (t_slot_is_borrow(&rw_et.ty) || (is_some_type(&rw_et.ty) && !_some_type_is_callable(&rw_et.ty) && t_slot_is_borrow(&get_value_of_some_type_from_env(&rw_et.env, &rw_et.ty)))),
+    .None => false
+  )
+);
 /// The read rule (decision 43 step 2 N1e-2b, VERDICTS-23 R1): a
 /// reference-typed expression read at `tok` is the reference VALUE where its
 /// position expects a reference — a `&T` slot, payload, field or element, or
@@ -8984,20 +8993,7 @@ reference_read_wanted :: (fn(tok : &Token, id : ExprId, at_binder : bool, ctx : 
   if(chain_ref_leaf_at(tok, id), {
     return(true);
   });
-  match(
-    &ctx.expected_type,
-    .Some(rw_et) => cond(
-      t_slot_is_borrow(&rw_et.ty) => {
-        return(true);
-      },
-      (is_some_type(&rw_et.ty) && !_some_type_is_callable(&rw_et.ty)) => if(t_slot_is_borrow(&get_value_of_some_type_from_env(&rw_et.env, &rw_et.ty)), {
-        return(true);
-      }),
-      true => ()
-    ),
-    .None => ()
-  );
-  at_binder && deref_rule_applies(tok, ctx) && !is_binder_value_read(tok)
+  expects_a_reference(ctx) || (at_binder && deref_rule_applies(tok, ctx) && !is_binder_value_read(tok))
 });
 /// The reference binding at `tok` is an operator module's argument that no
 /// `Call` candidate accepts as a reference, but one accepts as its referent
@@ -21144,6 +21140,7 @@ export(
   binder_read_clear,
   binder_read_take,
   reference_read_wanted,
+  expects_a_reference,
   note_reference_read,
   is_reference_read,
   reference_binding_read_type,
