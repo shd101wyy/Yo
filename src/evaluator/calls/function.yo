@@ -3051,7 +3051,7 @@ _find_receiver_method_of :: (
         .None => ()
       );
     }, {
-      if(g_type_parameter_receivers.with({ tp_site : &tp_site }(m) => m.get(tp_site).is_none()), {
+      if(debug_knob(`YO_DEBUG_NONET`).is_none() && g_type_parameter_receivers.with({ tp_site : &tp_site }(m) => m.get(tp_site).is_none()), {
         match(_unchecked_receiver_of(&receiver_expr, &tp_own, env, ctx), .Some(rec) => g_type_parameter_receivers.with_mut({ site : tp_site.clone(), rec }(m) => m.insert(site.clone(), rec.clone())), .None => Option(TypeParameterReceiver).None);
       });
       match(
@@ -4758,16 +4758,6 @@ _ambiguous_method_message :: (
   other_way := cond(of_unnamed => "where a type parameter `T` takes the place of the `Impl(...)`", true => "or call it where a where(T <: Trait) bound selects one");
   `The call to "${amb_name}" is ambiguous: ${amb_list} ${how}, and nothing says which one is meant.\nName the trait: ${repair_list}, ${other_way}.`
 });
-/// The first of the hits of `base`, which stand in the order of their probe steps,
-/// is a member that a bound supplies, and its step is before the one of the hit
-/// `candidate`.
-_bound_member_comes_before :: (fn(base : &ReceiverMethodResult, candidate : usize, ensures(!r || (base.all_hits.len() > usize(0)))) -> (r : bool))(
-  (base.probe_ranks.len() == base.all_hits.len()) && match(
-    base.all_hits.get(usize(0)),
-    .Some(first) => (first.value.is_none() && !first.source_trait_id.is_empty() && is_function_type(&first.ty)),
-    .None => false
-  ) && match((base.probe_ranks.get(usize(0)).copied(), base.probe_ranks.get(candidate).copied()), (.Some(own), .Some(other)) => (own < other), _ => false)
-);
 _select_matching_overload :: (
   fn(base : &ReceiverMethodResult, args : &ArrayList(AstExpr), func_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(ReceiverMethodResult, AnyError)
 )({
@@ -4821,22 +4811,6 @@ _select_matching_overload :: (
     hi = (hi + usize(1));
   });
   ctx.is_in_function_call_checking_phase = smo_checking_was;
-  // A bound's member has no value to try, and it applies by its declaration. It
-  // answers before a candidate of a later probe step: `b.w()` with `b : T`,
-  // `T <: W` is `T`'s own `w`, whatever an `impl` of `W` for every `&Q` gives a
-  // `&T` (VERDICTS-25 Q2 §1).
-  if(debug_knob(`YO_DEBUG_RPROBE`).is_some(), {
-    (dbi : usize) = usize(0);
-    while(dbi < base.all_hits.len(), dbi = (dbi + usize(1)), {
-      dbh := base.all_hits(dbi).clone();
-      eprintln(`[sel] ${ast_expr_to_string(func_expr)} hit ${dbi.to_string()} valued=${dbh.value.is_some().to_string()} trait=${dbh.source_trait_id} ty=${type_to_string(&dbh.ty)} rank=${match(base.probe_ranks.get(dbi).copied(), .Some(r) => r.to_string(), .None => String.from("?"))} matching=${matching.contains(&dbi).to_string()} unmet=${matching_unmet.contains(&dbi).to_string()}`);
-    });
-  });
-  tried := if(matching.is_empty(), matching_unmet.get(usize(0)).copied(), matching.get(usize(0)).copied());
-  if(match(tried, .Some(earliest) => _bound_member_comes_before(base, earliest), .None => false), {
-    matching.clear();
-    matching_unmet.clear();
-  });
   // A candidate whose trial needed a bound the generic body does not
   // declare applies only when no other does (the real call reports it).
   if(matching.len() == usize(0), {
@@ -20404,7 +20378,6 @@ _evaluate_function_call_unanchored :: (
             .Some(Rc(.FuncVal(m_fv, _))) => try(check_spec_context_call(&m_fv.*.*.func_id, ast_expr_id(&m_fv.*.*.body), expr, ctx)),
             _ => ()
           );
-          if(debug_knob(`YO_DEBUG_RPROBE`).is_some(), eprintln(`[mcall] ${ast_expr_to_string(expr)} ty=${type_to_string(&method_info.method_ty)} valued=${method_info.method_val_opt.is_some().to_string()} hits=${method_info.all_hits.len().to_string()} self=${match(&ctx.pending_method_self_type, .Some(t) => type_to_string(t), .None => String.from("-"))}`));
           mark_node_preevaluated(recv_node_id);
           (uc_pi : usize) = usize(0);
           while(uc_pi < uc_inf.preevaluated.len(), uc_pi = (uc_pi + usize(1)), {

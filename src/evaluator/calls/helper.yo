@@ -10352,13 +10352,18 @@ try_to_call_function_with_arguments :: (
         // the pointee: it reads as the place the call lends. A reference to
         // an UNSIZED pointee (`"lit".to_string()`'s `&str`) is the fat pair
         // decision 49 S2 passes as is: it keeps the pointee too.
+        // A value of a type parameter is no reference value, whatever the
+        // parameter becomes in an instance: with an `impl` of the bound's trait for
+        // every `&Q`, `T` would pass for the `&Self` of a bound's member, and the
+        // body's check would end at the call
+        // (issues/fixed/2027-01-01-the-second-method-call-of-a-generic-body-at-a-reference-calls-the-referents-impl.md).
         p_slot_value := match(
           pt.get(pi),
           .Some(pv_slot) => match(
             adjusted_args.get(pi).cloned(),
             .Some(pv_arg) => match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&pv_arg)),
-              .Some(pv_info) => (node_is_preevaluated(ast_expr_id(&pv_arg)) && t_slot_is_borrow(&pv_slot) && type_is_sized(&t_slot_pointee(&pv_slot)) && are_types_compatible(&pv_info.ty(), &pv_slot)),
+              .Some(pv_info) => (node_is_preevaluated(ast_expr_id(&pv_arg)) && t_slot_is_borrow(&pv_slot) && type_is_sized(&t_slot_pointee(&pv_slot)) && !is_type_variable(&resolve_cell_chain(&pv_info.ty())) && are_types_compatible(&pv_info.ty(), &pv_slot)),
               .None => false
             ),
             .None => false
