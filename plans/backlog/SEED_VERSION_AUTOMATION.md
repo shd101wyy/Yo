@@ -95,15 +95,6 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
-## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
-
-**Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
-backend. A build file that needs it calls the builtin directly (the cli case `backend-of-a-build-step`).
-
-**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo` gets `Backend :: enum(Default, C, Llvm)`,
-and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
-functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
-
 ## Follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked, waits for a repair)
 
 `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock` `_value_ptr` and async `Mutex._value_ptr` can spell
@@ -112,8 +103,8 @@ functions that register them call the builtin for the other two. `docs/{en-US,zh
 `r == self._slot.get()`. The seed takes it since v0.2.92, and `check ./std` passes.
 
 **Tried and reverted on 2026-12-31** (batch 2 of v0.2.98): `tests/sync/refcell.test.yo` then gives C that names a type
-nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
-with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
+nobody declares (`issues/fixed/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
+with every printer and with v0.2.97. The fix is in v0.2.99. **Once `SEED_VERSION` carries it:** respell the five
 accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
 
 ## Seed-gated follow-up (2026-12-30): `proved_checks` in the configs of `std/build.yo` (PROOF_KERNEL KE)
@@ -126,6 +117,12 @@ wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-ch
 `(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
 `FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
 (the repository's own) has to wait for `SEED_VERSION`.
+
+## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
+
+`std/heap/debug.yo` and `std/heap/tlsf.yo` write the label of their report line into a local buffer with `snprintf`.
+**Once `SEED_VERSION` is v0.2.99 or later:** `(label : *char) = cond(at_exit => "live at exit", true => "live");`
+(issues/fixed/2026-12-31-a-branch-over-string-literals-under-a-char-pointer-annotation-emits-c-that-does-not-compile.md).
 
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
@@ -167,18 +164,6 @@ seed compiles (`src/`, `std/`, `build.yo`) writes several conditions as `require
 **Generation B, once the seed is v0.2.94:** run `yo fix --one-clause` over `src/` and `std/`, split the joined
 `requires(a && b)` by hand where the two conditions are separate facts (each failed check then names its own), and
 end the lists still accepted in `ensures`, `invariant` and the `where` of a trait and a derive.
-
-## Seed-gated follow-up (2026-12-29): a static binary's image of std (v0.2.98)
-
-`yo __std-image` needs two tables that codegen writes into the compiler: its module variables and the padding of their
-types (`g_module_variable_table`, `g_module_padding_table`). CI's musl leg (`build-linux-musl-static` in `test.yml`)
-tests a compiler that the seed emitted, so until `SEED_VERSION` emits both, the step "Assert the static binary writes an
-image of std and uses it" prints a notice and passes. The release itself is not gated on it: `release.yml` ships a
-bundle without an image and says so in the job's summary and in the smoke tests.
-
-**Once `SEED_VERSION` is v0.2.98 or later** the step fails when no image is written or used, without an edit. Then
-delete its `an older one built it` branch, so that a compiler that loses a table fails too. Failure mode if forgotten:
-SILENT (a notice in a green job).
 
 ## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
 

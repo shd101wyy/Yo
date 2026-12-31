@@ -4,20 +4,25 @@
 Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
 options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
 that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
-only the `ensures` are known) and random claims about them: `ensures` and `assert`. Most claims are false for some
+only the `ensures` are known; members that an impl leaves to the default of its trait;
+tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
-fails is a fault of the prover, and the script ends with 1 and names the program.
+fails is a fault of the prover, and the script names the program.
 
-Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
+Three faults of v0.2.97's prover are shown to be found by it, 14 times in six programs (`--seed 7700 --later 0 --defaults 0`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
 global which the body writes by its name. A prover that forgets what the drop of an argument writes after the callee's
-`ensures` were checked is found, too (tried by breaking it).
+`ensures` were checked is found, too (tried by breaking it), and so is one that takes any
+function of a member's name for the member (4 times in 12 programs, `--seed 72000 --later 0 --defaults 1 --functions 20`).
 
     scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
 
 runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
 and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
+
+It ends with 3 when a proved check failed, whatever else happened; with 4 when a program did not compile or ended
+without naming a check; with 5 when nothing is wrong but the report left out a check that failed; else with 0.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -123,6 +128,16 @@ low :: (fn(p : &mut u32, v : u32, requires(v < u32(100)), ensures(r <= v), ensur
     return(u32(9));
   });
   v
+});
+kept :: (fn(p : &mut u32) -> bool)({
+  keep(&mut p.*);
+  true
+});
+// Writes over what lies where a moved value was.
+clobber :: (fn() -> unit)({
+  mut(xs) := Array(u32, usize(64)).fill(u32(4294967295));
+  xs(usize(total) % usize(64)) = total;
+  consume(xs(usize(fixed) % usize(64)));
 });
 _edge :: (fn(h : u64) -> u64)({
   k := (h % u64(16));
@@ -631,12 +646,228 @@ class Fn:
         return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
 
 
-def program(seed, functions, inputs):
+class Later:
+    """A function whose locals are lent somewhere: not yet, in the other arm, in the next turn of a loop, or while it waits.
+
+    Its body is a function's, a task's, a generator's or a coroutine's. Whatever writes through the kept address runs in
+    between: a call, another task, the caller of `next` or of `resume`."""
+
+    def __init__(self, rnd, n):
+        self.rnd, self.n, self.names, self.text = rnd, n, 0, ''
+        self.kind = rnd.choice(['plain', 'task', 'task', 'gen', 'gen', 'coro'])
+        # What moves between two steps leaves its old addresses behind, so nothing keeps one there.
+        self.moves = self.kind in ('gen', 'coro') and rnd.random() < 0.4
+        self.locals = [f'x{i}' for i in range(rnd.randint(1, 3))]
+        self.budget = rnd.randint(4, 12)
+        body = [f'(mut({x}) : u32) = {rnd.choice(["p0", "p1", self.lit()])}' for x in self.locals] + ['kept_at = .None'] + self.block(0, False)
+        x = rnd.choice(self.locals)
+        body.append(f'assert({x} {self.same()} {self.expr()}, "claimed")')
+        p = 'p0 : u32, p1 : u32'
+        lines = ';\n  '.join(body)
+        if self.kind == 'plain':
+            self.text = f'fn{n} :: (fn({p}) -> u32)({{\n  {lines};\n  {x}\n}});\n'
+        elif self.kind == 'task':
+            self.text = f'fn{n} :: (fn({p}, io : Io) -> u32)(io.await(io.async({{ p0, p1 }}(io) => {{\n  {lines};\n  {x}\n}})));\n'
+        elif self.kind == 'gen':
+            self.text = f'it{n} :: (fn({p}) -> Impl(Iterator(Item := u32)))(gen({{ p0, p1 }}() => {{\n  {lines};\n  yield({x});\n}}));\n'
+            step = 'match(g.next(), .Some(v) => { last = v; }, .None => { break; })'
+        else:
+            self.text = f'it{n} :: (fn({p}) -> Impl(Coroutine(u32)(Yield := u32, Return := u32)))(coro({{ p0, p1 }}(first : u32) => {{\n  consume(first);\n  {lines};\n  {x}\n}}));\n'
+            step = 'match(g.resume(p1.wrapping_add(last)), .Yielded(v) => { last = v; }, .Complete(_) => { break; })'
+        if self.kind in ('gen', 'coro'):
+            between = rnd.choice(['poke(p0)', 'poke(last)', 'total = p1', 'poke(turn.wrapping_mul(p1))'])
+            if self.moves:
+                move = 'mut(h) := g;\n    clobber();\n    '
+                again = step.replace('g.', 'h.')
+                self.text += (f'fn{n} :: (fn({p}) -> u32)({{\n  (mut(last) : u32) = p0;\n  mut(g) := it{n}(p0, p1);\n  (mut(turn) : u32) = u32(0);\n'
+                              f'  while(turn < u32({rnd.randint(1, 3)}), turn = (turn + u32(1)), {{\n    {step.replace("break", "return(last)")};\n    {between};\n  }});\n  {move}'
+                              f'turn = u32(0);\n  while(turn < u32(40), turn = (turn + u32(1)), {{\n    {again};\n    {between};\n  }});\n  last\n}});\n')
+            else:
+                self.text += (f'fn{n} :: (fn({p}) -> u32)({{\n  (mut(last) : u32) = p0;\n  mut(g) := it{n}(p0, p1);\n  (mut(turn) : u32) = u32(0);\n'
+                              f'  while(turn < u32(40), turn = (turn + u32(1)), {{\n    {step};\n    {between};\n  }});\n  kept_at = .None;\n  last\n}});\n')
+
+    lit = lambda self: f'u32({self.rnd.choice([0, 1, 2, 7, 100, 4294967295, 4294967294])})'
+    same = lambda self: self.rnd.choice(['==', '==', '==', '<=', '>=', '!='])
+
+    def name(self):
+        self.names += 1
+        return f'v{self.names}'
+
+    def expr(self):
+        x = self.rnd.choice(self.locals + ['p0', 'p1'])
+        return self.rnd.choice([x, x, self.lit(), f'{x}.wrapping_add({self.lit()})', f'{x}.wrapping_mul(u32(3))'])
+
+    def write(self, x):
+        """Somebody else runs, and writes through the address that was kept last."""
+        rnd = self.rnd
+        if self.kind == 'plain' or rnd.random() < 0.25:
+            return f'poke({self.expr()})'
+        if self.kind == 'task':
+            v = self.name()
+            k = rnd.random()
+            if k < 0.25 and not self.moves:
+                return f'{v} := {self.expr()};\n  io.await(io.async({{ y : &mut {x}, {v} }}(_io) => {{ y.* = {v}; }}))'
+            if k < 0.4:
+                # A second task writes, or polls the future that does.
+                f, h = self.name(), self.name()
+                held = f'{f} := io.async({{ {v} }}(_io) => poke({v}))'
+                inner = f'io.spawn(io.async({{ {f} }}(io) => {{ io.await({f}); }}))' if rnd.random() < 0.5 else f'io.spawn({f})'
+                stop = '' if rnd.random() < 0.7 else f'{h}.abort();\n  '
+                return f'{v} := {self.expr()};\n  {held};\n  {h} := {inner};\n  io.await(io.async(_io => ()));\n  {stop}consume({h}.await())'
+            if k < 0.5:
+                return f'{x} = io.await(io.async(_io => _edge(u64(11)) as_u32))'.replace('_edge(u64(11)) as_u32', 'u32(4294967295)')
+            return f'{v} := {self.expr()};\n  io.await(io.async({{ {v} }}(_io) => poke({v})))'
+        if self.kind == 'coro' and rnd.random() < 0.5:
+            return f'{x} = yield({self.expr()})'
+        return f'_{self.name()} := yield({self.expr()})' if self.kind == 'coro' else f'yield({self.expr()})'
+
+    def lend(self, x):
+        if self.moves:
+            return f'{x} = {self.expr()}'
+        v = self.name()
+        return self.rnd.choice([
+            f'keep(&mut {x})', f'keep(&mut {x})', f'unsafe({{ kept_at = .Some(addr_of({x})); }})',
+            f'call_it(&mut ({{ y : &mut {x} }}(w) => {{ keep(&mut y.*); y.* = w; }}), {self.lit()})',
+            f'match({self.option()}, .Some(_) => keep(&mut {x}), .None => ())',
+            f'(mut({v}) : u32) = u32(0);\n  while({v} < u32(1), {v} = ({v} + u32(1)), {{ keep(&mut {x}); }})',
+        ])
+
+    option = lambda self: f'if({self.cond()}, Option(u32).Some(p0), Option(u32).None)'
+
+    def cond(self):
+        return f'({self.rnd.choice(self.locals + ["p0", "p1"])} {self.rnd.choice(["<", "==", "!=", ">"])} {self.expr()})'
+
+    def look(self, deep):
+        """A place, a write by somebody else, and the place again."""
+        x, before = self.rnd.choice(self.locals), self.name()
+        out = [f'{before} := {x}'] + ([self.rnd.choice([self.lend, self.lend, self.write])(self.rnd.choice(self.locals))] if self.rnd.random() < 0.4 else [])
+        return out + [self.write(self.rnd.choice(self.locals)), f'assert({x} {self.same()} {before}, "claimed")']
+
+    def block(self, deep, loop):
+        out = []
+        while self.budget > 0 and len(out) < 12:
+            self.budget -= 1
+            k, x = self.rnd.random(), self.rnd.choice(self.locals)
+            if k < 0.35:
+                out += self.look(deep)
+            elif k < 0.55:
+                out.append(self.lend(x))
+            elif k < 0.65:
+                out.append(f'{x} = {self.expr()}')
+            elif k < 0.72 and loop:
+                out.append(f'if({self.cond()}, {{ {self.rnd.choice(["break", "continue"])}; }})')
+            elif k < 0.85 and deep < 2:
+                i = self.name()
+                head = f'{i} < u32({self.rnd.randint(1, 3)})'
+                if not self.moves and self.rnd.random() < 0.2:
+                    head = f'kept(&mut {x}) && ({head})'
+                inner = ';\n  '.join(self.block(deep + 1, True) or [f'{x} = {self.expr()}'])
+                out.append(f'(mut({i}) : u32) = u32(0);\n  while({head}, {i} = ({i} + u32(1)), {{\n  {inner}; }})')
+            elif deep < 3:
+                a = ';\n  '.join(self.block(deep + 1, loop) or [f'{x} = {self.expr()}'])
+                b = ';\n  '.join(self.block(deep + 1, loop) or [f'{x} = {self.expr()}'])
+                out.append(f'if({self.cond()}, {{\n  {a}; }}, {{\n  {b}; }})' if self.rnd.random() < 0.6 else f'match({self.option()}, .Some(_) => {{\n  {a}; }}, .None => {{\n  {b}; }})')
+            if self.rnd.random() < 0.25:
+                break
+        return out
+
+    def run(self):
+        a, b = f'u32(_edge(_mix(k, usize({self.n}), usize(1))) & u64(4294967295))', f'u32(_edge(_mix(k, usize({self.n}), usize(2))) & u64(4294967295))'
+        io = ', io' if self.kind == 'task' else ''
+        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}({a}, {b}{io}); }});\n'
+
+
+class Defaults:
+    """Traits with members of one name and defaults for them, over types that write some of the members and leave
+    others: a call by name inside an impl means its own trait's member, and the default of its own type."""
+
+    def __init__(self, rnd, n):
+        self.n, self.kind = n, 'plain'
+        c = lambda: f'usize({rnd.randrange(1, 10)})'
+        out, calls = [], []
+        types = []
+        for t in range(rnd.randint(1, 2)):
+            if rnd.random() < 0.3:
+                out.append(f'Dt{n}_{t} :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));')
+                types.append((f'Dt{n}_{t}', [('u8', 'u8(1)'), ('u64', 'u64(1)')]))
+            else:
+                out.append(f'Dt{n}_{t} :: struct(a : usize);')
+                types.append((f'Dt{n}_{t}', None))
+        impls = []
+        # Members of one name in two traits of a type: a call that does not say which is E0616, but a trait's own clause means its own.
+        same = rnd.random() < 0.5
+        for k in range(rnd.randint(1, 3)):
+            generic = rnd.random() < 0.3
+            args = rnd.sample(['u8', 'u16', 'u64'], rnd.randint(1, 2)) if generic else [None]
+            m = '' if same else k
+            size = 'size_of(A)' if generic else c()
+            also, given = (', x : A', 'x, ') if generic else ('', '')
+            limit = not same and len(args) == 1 and rnd.random() < 0.7
+            bound = lambda: rnd.choice([f'self.lim{m}()'] * 3 + [c(), size]) if limit else rnd.choice([c(), size])
+            sign = f'(fn(self : &Self{also}, i : usize) -> bool)'
+            members = []
+            if limit:
+                lim = f'lim{m} : (fn(self : &Self) -> usize)'
+                members.append(f'({lim}) ?= (self -> {rnd.choice([c(), size])})' if rnd.random() < 0.5 else lim)
+            fits = f'fits{m} : {sign}'
+            default = rnd.random() < 0.8
+            members.append(f'({fits}) ?= ((self, {given}i) -> (i < {bound()}))' if default else fits)
+            clause = f', requires(self.fits{m}({given}i))' if rnd.random() < 0.9 else ''
+            after = f', ensures(self.fits{m}({given}r))' if rnd.random() < 0.3 else ''
+            res = '(r : usize)' if after else 'usize'
+            members.append(f'at{k} : (fn(self : &Self{also}, i : usize{clause}{after}) -> {res})')
+            rnd.shuffle(members)
+            head = f'Dr{n}_{k}'
+            body = ',\n  '.join(members)
+            out.append(f'{head} :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(\n  {body}\n));' if generic else f'{head} :: trait(\n  {body}\n);')
+            for name, insts in types:
+                for arg in args:
+                    a = f', x : {arg}' if arg else ''
+                    s = c() if not insts else rnd.choice([c(), 'size_of(T)'])
+                    got = []
+                    if limit and (')) ?= (self' not in ''.join(members) or rnd.random() < 0.4):
+                        got.append(f'lim{m} : (fn(self : &Self) -> usize)({s})')
+                    if not default or rnd.random() < 0.25:
+                        got.append(f'fits{m} : (fn(self : &Self{a}, i : usize) -> bool)(i < {rnd.choice([c(), s])})')
+                    claim = rnd.choice([f'assert(i < {c()}, "claimed"); '] * 3 + ([] if same else [f'assert(self.fits{m}({given}i), "claimed"); ']) + [''])
+                    got.append(f'at{k} : (fn(self : &Self{a}, i : usize) -> usize)({{ {claim}i }})')
+                    rnd.shuffle(got)
+                    tr = f'{head}({arg})' if arg else head
+                    impls.append(f'impl({"generic(T : Type), " if insts else ""}{name}{"(T)" if insts else ""}, {tr}(\n  ' + ',\n  '.join(got) + '\n));')
+                    for inst in insts or [None]:
+                        value = f'{name}({inst[0]})(a : {inst[1]})' if inst else f'{name}(a : usize(0))'
+                        calls.append((value, k, f'{arg}(1), ' if arg else ''))
+            if rnd.random() < 0.25:
+                plain = [t for t, i in types if not i]
+                if plain:
+                    impls.append(f'impl({rnd.choice(plain)}, own{k} : (fn(self : &Self) -> usize)({c()}));')
+        rnd.shuffle(impls)
+        rnd.shuffle(calls)
+        lines = []
+        for j, (value, k, x) in enumerate(calls[:4]):
+            lines.append(f'v{j} := {value};')
+            lines.append(f'if((p1 % u32({min(len(calls), 4)})) == u32({j}), {{ r{j} := v{j}.at{k}({x}{rnd.choice(['i', c()])}); assert(r{j} < {c()}, "claimed"); }});')
+        text = '\n'.join(out + impls)
+        body = '\n  '.join(lines)
+        self.text = f'{text}\nfn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{\n  i := usize(p0 % u32(11));\n  {body}\n  p0\n}});\n'
+
+    def run(self):
+        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}(u32(_mix(k, usize({self.n}), usize(1)) & u64(65535)), u32(_mix(k, usize({self.n}), usize(2)) & u64(65535))); }});\n'
+
+
+def program(seed, functions, inputs, later, defaults):
     rnd = random.Random(seed)
-    fns = []
+    fns, all_ = [], []
     for n in range(functions):
+        if later and rnd.random() < later:
+            all_.append(Later(rnd, n))
+            continue
+        if defaults and rnd.random() < defaults:
+            all_.append(Defaults(rnd, n))
+            continue
         fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
-    main = '''main :: (fn() -> unit)({
+        all_.append(fns[-1])
+    main = '''main :: (fn(io : Io) -> unit)({
   which := _given("FUZZ_FUNCTION");
   (mut(k) : usize) = _given("FUZZ_INPUT");
   while(k < usize(%d), k = (k + usize(1)), {
@@ -644,8 +875,8 @@ def program(seed, functions, inputs):
 %s  });
 });
 export(main);
-''' % (inputs, ''.join(f.run() for f in fns))
-    return HEAD + ''.join(f.text for f in fns) + main
+''' % (inputs, ''.join(f.run() for f in all_))
+    return HEAD + ''.join(f.text for f in all_) + main
 
 
 ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
@@ -659,7 +890,7 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults))
     exe = os.path.join(where, name)
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
@@ -673,7 +904,7 @@ def judge(opts, seed, where):
             rows += 1
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
-    failed, ended, faults = set(), 0, []
+    failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
     for fn in range(opts.functions):
         k = 0
         while k < opts.inputs:
@@ -685,19 +916,18 @@ def judge(opts, seed, where):
                 break
             m = AT.search(r.stderr + r.stdout)
             if not m:
-                faults.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
+                lost.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
                 break
             failed.add(m.group(1))
             if m.group(1).startswith(name + '.yo:') and m.group(1) not in proved | open_:
-                faults.append(f'{name}: the check at {m.group(1)} failed and is not in the report: {path}')
-                break
+                unlisted.add(m.group(1))
             if m.group(1) in watched:
-                faults.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
+                wrong.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
             k = last + 1
-    for f in faults:
+    for f in wrong + lost + [f'{name}: the check at {at} failed and is not in the report: {path}' for at in sorted(unlisted)]:
         print(f, flush=True)
-    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
+    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed - unlisted), ended=ended, wrong=len(wrong), lost=len(lost), unlisted=len(unlisted))
 
 
 def main():
@@ -709,6 +939,8 @@ def main():
     p.add_argument('--seconds', type=int, help='begin no program after this time')
     p.add_argument('--functions', type=int, default=50)
     p.add_argument('--inputs', type=int, default=40)
+    p.add_argument('--later', type=float, default=0.3, help='the share of functions whose locals are lent somewhere (class Later)')
+    p.add_argument('--defaults', type=float, default=0.1, help='the share of functions that call members which an impl leaves to the default of its trait (class Defaults)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
@@ -726,10 +958,12 @@ def main():
     good = [g for g in got if not g['broken']]
     for g in broken:
         print(f'g{g["seed"]} did not compile:\n{g["broken"]}')
-    faults = [f for g in good for f in g['faults']]
     total = lambda k: sum(g[k] for g in good)
-    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
-    sys.exit(1 if faults or broken else 0)
+    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned')
+    print(f'WRONG PROOFS: {total("wrong")}')
+    print(f'programs that did not compile: {len(broken)}; functions that ended without naming a check: {total("lost")}')
+    print(f'checks that failed and are not in the report: {total("unlisted")}')
+    sys.exit(3 if total('wrong') else 4 if broken or total('lost') else 5 if total('unlisted') else 0)
 
 
 if __name__ == '__main__':

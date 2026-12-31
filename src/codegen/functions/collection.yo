@@ -27,7 +27,6 @@
 { CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
 { canonical_module_path, debug_knob, module_text } :: import("../../utils.yo");
-{ index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
 // Dispose synthesis (collect_dispose_methods) drives the evaluator: these are
 // the normal codegen->evaluator direction (the evaluator is codegen-free, so no
 // import cycle).
@@ -304,6 +303,9 @@ _register_extern_fn_callee :: (
       &__fm4.*.*.is_extern,
       .Some(lang) => {
         is_internal := match(&__fm4.*.*.extern_name, .Some(en) => en.clone().starts_with(String.from("__yo_")), .None => false);
+        if((lang.* == "yo") && is_internal, {
+          _new := context.runtime_functions.insert(__fm4.*.*.extern_name.clone().unwrap_or(String.new()));
+        });
         if((lang.* == "c") || !is_internal, {
           c_name := match(
             &__fm4.*.*.extern_name,
@@ -840,21 +842,6 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
         }),
         .None => ()
       );
-      // 5b container bounds elision: the subscript's `IndexUnchecked` twin
-      // (recorded only in verify-mode target files) is emitted beside
-      // `index`, so a proved site can call it
-      // (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md).
-      match(
-        index_unchecked_twin_of(ast_expr_id(expr)),
-        .Some(tw) => if(is_func_val(&tw), {
-          twid := _func_val_id(&tw);
-          if(!context.has_function(twid.clone()), {
-            context.register_function(twid.clone(), &tw, function_c_name(&twid));
-            find_function_calls_in_expr(_func_val_body(&tw), context, info);
-          });
-        }),
-        .None => ()
-      );
     },
     .None => ()
   );
@@ -1029,6 +1016,9 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       ei.value(),
       .Some(v) => if(is_func_val(&v) && is_function_type(&ei.ty()), {
         cond(
+          // A function that runs while compiling is not emitted, and a function
+          // written in its body is emitted where the value it gave holds it.
+          match(&ei.ty(), Rc(.Func({ meta })) => meta.*.*.result_is_comptime_only, _ => false) => (),
           _is_generic_unspecialized_func(&v) => (),
           context.has_function(_func_val_id(&v)) => (),
           (expr_contains_unknown_value(_func_val_body(&v), info) && _func_has_some_param(_func_val_id(&v))) => (),

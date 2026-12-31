@@ -5,7 +5,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Instant } :: import("std/time/instant");
 { ast_expr_token } :: import("../expr.yo");
-{ profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key } :: import("../utils.yo");
+{ profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key, program_names_c } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { raise_codegen_error, clear_codegen_error, codegen_report_error, codegen_user_error } :: import("./constants.yo");
 { generate_comptime_value } :: import("./exprs/comptime-value.yo");
@@ -22,7 +22,7 @@
 { AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
-{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string } :: import("./utils/index.yo");
+{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string, c_symbol_name } :: import("./utils/index.yo");
 { FunctionGenerationContext } :: import("./functions/context.yo");
 { collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr, collect_global_allocator_functions, register_all_ffi_decls } :: import("./functions/collection.yo");
 { collect_named_type, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type } :: import("./types/collection.yo");
@@ -30,26 +30,21 @@
 { emit_task_io_reader, emit_type_runtime_preamble, generate_type_declarations, generate_dyn_box_types, generate_struct_declaration, generate_enum_declaration, generate_tuple_declaration, generate_union_declaration, generate_future_trait_declaration } :: import("./types/generation.yo");
 { fixup_dyn_impl_keys, register_dyn_upcast_targets } :: import("./utils/fixup.yo");
 { generate_function_declarations, should_skip_function_codegen } :: import("./functions/declarations.yo");
-{ judge_drops } :: import("./utils/record-check.yo");
 { emit_ffi_header_checkers, header_calls } :: import("./functions/ffi-checkers.yo");
 { generate_all_functions, generate_value_functions, generate_main_wrapper, emit_module_level_variable_declarations, emit_thread_local_accessors, io_native_needs_reactor, emit_io_native_declarations } :: import("./functions/generation.yo");
 { emit_layout_assertions } :: import("./types/layout-check.yo");
 { dump_prototypes } :: import("./functions/abi-check.yo");
 { types_in_bodies } :: import("./yir/switch.yo");
 { Backend, backend_for } :: import("../backend.yo");
-{ c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
+{ c_half, ir_module_symbols, ir_own_symbols, name_symbols_as_written, rename_ir_symbols } :: import("./llvm/driver.yo");
 { CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
-{ register_generate_expr } :: import("./exprs/generation.yo");
 { set_panic_std_root } :: import("./exprs/panic.yo");
-{ register_impl_closure_call_mappings, set_sm_atom_resolver } :: import("./exprs/closures.yo");
-{ _generate_sm_atom } :: import("./exprs/atom.yo");
-{ preregister_async_block_types, TaskPrinter, generate_deferred_async_blocks, emit_fused_await } :: import("./exprs/async.yo");
+{ register_impl_closure_call_mappings } :: import("./exprs/closures.yo");
+{ preregister_async_block_types, TaskPrinter, generate_deferred_async_blocks } :: import("./exprs/async.yo");
 { StepPrinter, preregister_gen_frames, generate_deferred_gen_steps, emit_gen_function_declarations } :: import("./exprs/gen.yo");
-{ lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task, begin_emit_report, print_emit_report } :: import("./yir/switch.yo");
-{ register_inline_await_emitter, register_fused_await_emitter } :: import("./async/fsm.yo");
-{ emit_inline_await } :: import("./async/state-machine.yo");
-{ assemble_chunks } :: import("./chunk-assembly.yo");
+{ lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task, begin_emit_report, print_emit_report, functions_are_written } :: import("./yir/switch.yo");
+{ assemble_chunks, library_names } :: import("./chunk-assembly.yo");
 { registered_func_type_count } :: import("../function-value.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -420,13 +415,6 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
   register_collect_type();
   register_on_demand_declare();
   register_find_function_calls_in_expr();
-  register_generate_expr();
-  // Closure-capture SM-field resolution (closures.yo cannot import atom.yo —
-  // atom.yo imports closures.yo).
-  set_sm_atom_resolver(_generate_sm_atom);
-  // Register the FSM await/cond/match/while emitter indirections.
-  register_inline_await_emitter(emit_inline_await);
-  register_fused_await_emitter(emit_fused_await);
   mut(base) := CodeGenContext.new(Emitter.new(), info, target, debug_allocator, debug_parallelism, debug_async_await, is_library);
   base.max_frame_size = max_frame_size;
   // The prelude's `Io`, the native Io's type and the executor lowerings'
@@ -474,13 +462,10 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
   base.add_c_include(String.from("<string.h>"));
   base.add_c_include(String.from("<errno.h>"));
   base.add_c_include(String.from("<fcntl.h>"));
-  // <math.h> unconditionally: a NON-FINITE float constant is emitted as
-  // `HUGE_VAL` / `HUGE_VALF` / `NAN` (the C11 spellings — `(1.0/0.0)` is a
-  // division by zero where a constant expression may be required), and the
-  // value generators run long after `emit_c_includes` below, so they cannot
-  // register a header of their own.
-  // See issues/fixed/comptime-float-infinity-emits-invalid-c.md.
-  base.add_c_include(String.from("<math.h>"));
+  // For the C of the program itself, which may lean on it. No C of Yo's needs
+  // it, and to read it is a quarter of what the C compiler does for a small
+  // program. What binds a function of it names the header (`c_include`).
+  if(program_names_c(), base.add_c_include(String.from("<math.h>")));
   mut(ctx) := FunctionGenerationContext.new(base);
   ctx.base.emitter.emit_declaration_line("// Module (self-hosted codegen)");
   // Phase 0 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §3): the
@@ -591,6 +576,7 @@ typedef enum {
   profile_record_phase(String.from("codegen: collect"), prof_collect_ns);
   (prof_fn_at_collect : usize) = ctx.base.function_order.len();
   prof_emit_t0 := Instant.now();
+  begin_emit_report();
   // Pre-register the async-block state-machine types (forward-declared struct
   // typedefs + the uses_async flag) BEFORE the type declarations: a key they
   // map (an io.async future's SomeT) must lower the same in an aggregate's body
@@ -660,9 +646,9 @@ static Slice_uint8_t_u42_ __yo_args;
   // specialized callee whose body calls a closure (e.g. Thread.spawn →
   // __yo_thread_spawn(cb)) resolves the closure regardless of generation order.
   register_impl_closure_call_mappings(&mut ctx);
-  // Fourth pass: function bodies (the dispatcher was registered above).
-  begin_emit_report(backend_for(&ctx.base.target_info));
+  // Fourth pass: function bodies.
   generate_all_functions(&mut ctx);
+  functions_are_written();
   try(raise_codegen_error());
   profile_memory_mark("emit: function bodies");
   // Dyn dispatch scaffolding (box ctor/dispose, wrapper functions, typeid
@@ -680,14 +666,13 @@ static Slice_uint8_t_u42_ __yo_args;
   generate_deferred_gen_steps(&lowered_steps, &mut ctx);
   generate_deferred_async_blocks(&TaskPrinter(print : print_task, write : write_task), &mut ctx);
   generate_deferred_gen_steps(&lowered_steps, &mut ctx);
-  judge_drops(&ctx.base);
   // Every step is emitted: their declarations, inlined unless recursive.
   emit_gen_function_declarations(&mut ctx);
   try(raise_codegen_error());
   profile_memory_mark("emit: deferred async blocks");
   // Module-level mutable variable declarations (file-scope statics). Emitted for
   // both executable and library builds so the C symbols exist. Returns the
-  // (c_var_name, rhs) list for initialization.
+  // initializers.
   module_vars := emit_module_level_variable_declarations(&mut ctx);
   profile_memory_mark("emit: module variables");
   // Thread-local accessors carry their initializers and are needed by library
@@ -746,6 +731,28 @@ static Slice_uint8_t_u42_ __yo_args;
         true => by_size
       );
     });
+    outside := ir_module_symbols();
+    if(is_library, {
+      mut(exports) := ArrayList(String).new();
+      for(ctx.base.exported_function_labels.values(), label => {
+        exports.push(c_symbol_name(label));
+      });
+      names := library_names(
+        &ctx.base.emitter.declarations,
+        &ctx.base.emitter.code,
+        &ctx.base.chunk_globals,
+        &ir_own_symbols(),
+        &exports
+      );
+      rename_ir_symbols(&names);
+      // In C a macro renames: no header names a function of Yo's.
+      mut(lines) := ArrayList(String).new();
+      for(&names, (name, own) => {
+        lines.push(`#define ${name} ${own}\n`);
+      });
+      lines.sort();
+      ctx.base.emitter.headers = `${lines.join("")}${ctx.base.emitter.headers}`;
+    });
     asm2 := assemble_chunks(
       &ctx.base.emitter.headers,
       &ctx.base.emitter.declarations,
@@ -756,7 +763,7 @@ static Slice_uint8_t_u42_ __yo_args;
       n_chunks,
       ctx.base.chunk_by_module,
       .Some(chunk_name_base.clone()),
-      ir_module_symbols()
+      &outside
     );
     chunk_parts_out.push(asm2.header_text.clone());
     (ci2 : usize) = usize(0);

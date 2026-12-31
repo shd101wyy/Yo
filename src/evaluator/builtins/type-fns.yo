@@ -925,6 +925,7 @@ _ti_bind_function_info :: (
     variadic_types : &ArrayList(TypeValue),
     variadic_label : &String,
     variadic_comptime : bool,
+    is_closure : bool,
     ctx : &mut EvalContext
   ) -> Result(String, AnyError)
 )({
@@ -1006,7 +1007,7 @@ _ti_bind_function_info :: (
   fni_code.push_str(foralls_name.as_str());
   fni_code.push_str(", ");
   fni_code.push_str(implicits_name.as_str());
-  fni_code.push_str(", false)");
+  fni_code.push_str(if(is_closure, ", true)", ", false)"));
   fni_name := stable_module_id(String.from("__ti_fni_"), &env_ptr.module_path().*);
   // Bind with the DECLARED `FunctionInfo` type, not a reconstruction from the
   // value's fields (see `_ti_bind_comptime_list`).
@@ -1307,6 +1308,8 @@ evaluate_yo_type_get_info :: (
           ArrayList(TypeValue).new(),
           String.from("..."),
           false,
+          // An `Fn` trait is what a closure implements.
+          true,
           ctx
         )
       );
@@ -1347,6 +1350,7 @@ evaluate_yo_type_get_info :: (
           &fn_vts.*.*.items,
           match(&fn_meta.*.*.variadic_label, .Some(vl) => vl.clone(), .None => String.from("...")),
           fn_meta.*.*.variadic_comptime,
+          false,
           ctx
         )
       );

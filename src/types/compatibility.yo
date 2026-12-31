@@ -11,7 +11,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
-{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ } :: import("./creators.yo");
+{ type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ, lookup_struct_ctor_fid } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type, is_type_variable } :: import("./utils.yo");
@@ -100,6 +100,20 @@ _named_struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize,
 _instance_and_declaration :: (fn(acfid : &String, aname : &String, ecfid : &String, ename : &String) -> bool)(
   (!acfid.is_empty() && ecfid.is_empty() && !ename.is_empty()) || (!ecfid.is_empty() && acfid.is_empty() && !aname.is_empty())
 );
+/// Whether two structs are instances of two different type constructors. A copy
+/// made while the constructor's body ran, such as the `Self` that a recursive
+/// struct holds, does not carry the constructor's id; what is recorded for its
+/// struct id says it. Without that, `La(i32)` and `Lb(i32)`, both
+/// `struct(v : T, next : Option(Box(Self)))`, were one type inside their own
+/// `next`, and a call for the second got the first's specialization
+/// (issues/fixed/2026-12-28-two-recursive-origin-structs-of-one-shape-share-a-method-instance-and-emit-invalid-c.md).
+_constructors_differ :: (fn(aid : &String, acfid : &String, eid : &String, ecfid : &String, ensures(!r || (aid.* != eid.*) || (acfid.* != ecfid.*))) -> (r : bool))({
+  if(!acfid.is_empty() && !ecfid.is_empty(), return(acfid.* != ecfid.*));
+  if(aid.* == eid.*, return(false));
+  a := cond(acfid.is_empty() => lookup_struct_ctor_fid(aid), true => Option(String).Some(acfid.clone()));
+  e := cond(ecfid.is_empty() => lookup_struct_ctor_fid(eid), true => Option(String).Some(ecfid.clone()));
+  match(a, .Some(af) => match(e, .Some(ef) => (af != ef), .None => false), .None => false)
+});
 /// Does the bound `req` mention the SomeT `self_var` (same name and frame
 /// level)? Looks inside a trait's member types and an Fn trait's signature,
 /// which `get_all_some_types` does not enter.
@@ -1053,7 +1067,7 @@ _compat_impl :: (
         // placeholder may be either).
         (
           (aid.* != eid.*) && (get_all_some_types(actual).len() == usize(0)) && (get_all_some_types(expected).len() == usize(0)) && (
-            ((acfid.len() > usize(0)) && (ecfid.len() > usize(0)) && (acfid.* != ecfid.*)) || _instance_and_declaration(acfid, aname, ecfid, ename)
+            _constructors_differ(aid, acfid, eid, ecfid) || _instance_and_declaration(acfid, aname, ecfid, ename)
           )
         ) => false,
         // One declaration (or an era of it): the type-argument check above
@@ -1184,7 +1198,7 @@ _compat_impl :: (
       // ("passing __yo_t32 to __yo_t28", the collections identity-split;
       // issues/repros/deque-identity-split-2arm.yo). SomeT-bearing sides and
       // cfid-empty copies fall through exactly as before.
-      ((acfid.len() != usize(0)) && (ecfid.len() != usize(0)) && (acfid.* != ecfid.*) && !type_contains_some_type(actual) && !type_contains_some_type(expected)) => false, 
+      (_constructors_differ(aid, acfid, eid, ecfid) && !type_contains_some_type(actual) && !type_contains_some_type(expected)) => false, 
       // An instance and a named declaration are two types, as under flow
       // above: the specialization cache served `st(A)`'s code for `st(C(u8))`
       // (issues/fixed/2026-12-23-a-struct-and-a-type-constructors-instance-of-the-same-fields-share-a-specialization.md).
@@ -1895,6 +1909,54 @@ no_mark :: (fn(ensures((r.head == u64(0)) && (r.args == u64(0)) && (r.payloads =
 are_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))(
   _same_refinements(actual, expected) && are_types_compatible_exact(actual, expected)
 );
+/// The associated types of a type variable that `ty` names (`T.Item`), which are
+/// variables with the associated type's name and the depth of the place they were
+/// read at: those of `ty` that `binders` does not hold and no function type in it
+/// binds.
+_associated_of :: (fn(ty : &TypeValue, binders : &ArrayList(TypeValue), ensures(r.is_empty() || !match(ty, Rc(.Unit) => true, _ => false))) -> (r : ArrayList(TypeValue)))({
+  own := match(ty, Rc(.Func({ meta })) => meta.*.*.forall_labels.*.items.clone(), _ => ArrayList(String).new());
+  out := ArrayList(TypeValue).new();
+  for(
+    &get_all_some_types(ty),
+    t => match(
+      t,
+      Rc(.SomeT({ name, frame_level })) => {
+        bound := binders.iter().any(b => match(&b.*, Rc(.SomeT({ name : bn, frame_level : bl })) => ((bn.* == name.*) && (bl.* == frame_level.*)), _ => false));
+        // `Impl(...)` is a type of its own, compared by its bounds.
+        if(!bound && !own.contains(name) && (name.* != "Impl"), out.push(Rc.clone(t)));
+      },
+      _ => ()
+    )
+  );
+  out
+});
+/// `are_types_identical` for the type of an impl's member and the one its trait
+/// gives it, over the impl's type variables `binders`. `T.Item` in both is one
+/// type: each place that reads it makes its own variable. `T.Item` and `U.Item`
+/// are not told apart.
+are_member_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, binders : &ArrayList(TypeValue), ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))({
+  given := _associated_of(actual, binders);
+  wanted := _associated_of(expected, binders);
+  (pushed : usize) = usize(0);
+  for(
+    &given,
+    g => for(
+      &wanted,
+      w => match(
+        (Rc.clone(g.*), Rc.clone(w.*)),
+        (Rc(.SomeT({ name : gn, frame_level : gl })), Rc(.SomeT({ name : wn, frame_level : wl }))) => if((gn == wn) && (gl != wl), {
+          pair := AlphaPair(a_name : gn.clone(), a_level : gl, e_name : wn.clone(), e_level : wl);
+          g_alpha_pairs.with_mut({ pair }(xs) => xs.push(pair));
+          pushed = (pushed + usize(1));
+        }),
+        _ => ()
+      )
+    )
+  );
+  same := are_types_identical(actual, expected);
+  _pop_alpha_pairs(pushed);
+  same
+});
 /// Flow without representation-changing coercions, the relation a pointee
 /// uses: a `Dyn` satisfies a SomeT's bounds. For a receiver matched against a
 /// method's `*(Self)`.
@@ -1904,4 +1966,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, are_member_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);

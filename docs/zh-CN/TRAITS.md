@@ -91,7 +91,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602；trait 条目缺少没有默认实现的成员（包括关联类型）时同样是 E0602，泛型 `impl` 也不例外。
 
-写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
+写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致（E0602）。在泛型 `impl` 中，类型连同其中的类型变量一起比较：对于 trait 的 `-> T`，返回 `i64` 的成员不符合要求，无论调用处的 `T` 是什么。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
 
 | trait 的声明 | 成员可以接收 |
 | --- | --- |
@@ -279,6 +279,10 @@ use_t2(point); // 20
 `where(T <: T1), where(U <: T2)` 之下，`t.get_number()` 是 `T1` 的，`u.get_number()` 是 `T2`
 的，即使 `T` 和 `U` 是同一个类型。
 
+常量和关联类型遵循同样的规则：在 `where(T <: T1)` 之下，`T.K` 是 `T1` 的 `K`；在 `T1` 的默认实现里，
+或在它的 `impl` 里，`Self.K` 也是如此。在类型上，`Point.K` 是该类型自己的常量，否则是它的各个 trait
+一致给出的那个值；如果其中两个给出不同的值，就是 E0616，此时用 `(Point <: T1).K` 指明 trait。
+
 ## trait 作为接口：处理器与契约
 
 trait 也是函数接收一种它没有对应类型的能力的方式：trait 是接口，操作是方法，**处理器**是实现它的类型的值，
@@ -430,7 +434,8 @@ export(main);
 迭代器写作 `Box(Dyn(Iterator(Item := T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
 `q : Option(Impl(Tr))` 是 E0644，而 `generic(T : Type), q : Option(T), where(T <: Tr)` 接收同样的值。
 参数可以是对它的引用 `v : &Impl(Tr)`，结果则不可以，`-> &Impl(Tr)` 是 E0644：把收到的引用交还的函数要写出类型的名字，
-`fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。
+`fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。局部变量 `(o : Option(Impl(Tr))) = v` 和值 `ArrayList(Impl(Tr)).new()`
+也是如此（E0644）：请写出放进去的那个值的类型，`ArrayList(type_of(v)).new()`。
 
 ### Impl 与多个 Trait
 

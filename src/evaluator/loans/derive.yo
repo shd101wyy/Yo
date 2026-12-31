@@ -19,11 +19,11 @@
 { replace } :: import("std/mem");
 { TypeValue, TypeValueNode, is_static_origin, t_origin_spelled_names, t_reference, no_labels, no_types, SharedList, shared_list } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
-{ type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_has_no_open_some, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, function_of, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -711,6 +711,9 @@ _Call :: struct(
   declared : SharedList(String),
   declared_vars : _Vars,
   labels : SharedList(String),
+  /// While the slots of a function trait are read that bounds a parameter: the
+  /// labels of the trait's own parameters, and where the first is in `params`.
+  bound_labels : Option(Tuple(SharedList(String), usize)),
   /// Per parameter, its positions, and the variables of each.
   tables : ArrayList(TypePositions),
   params : ArrayList(ArrayList(_Vars)),
@@ -882,9 +885,14 @@ _named :: (
   (mut(i) : usize) = usize(0);
   while(i < names.len(), i = (i + usize(1)), {
     name := names.get(i).unwrap_or(String.new());
-    declared := _label_at(&c.declared, &name);
-    param := if(is_result, _label_at(&c.labels, &name), Option(usize).None);
-    outer := if(c.in_scope, _body_origin(body, &name), Option(usize).None);
+    // In a function trait that bounds a parameter, a name is the trait's own
+    // parameter first, then one of the signature's, and one that a type argument
+    // of the instance brought in is the body's.
+    (in_bound, of_bound) := match(&c.bound_labels, .Some((labels, first)) => (true, _label_at(labels, &name).map(k => (first.* + k))), .None => (false, .None));
+    in_scope := (c.in_scope || in_bound);
+    declared := if(of_bound.is_some(), Option(usize).None, _label_at(&c.declared, &name));
+    param := cond(of_bound.is_some() => of_bound, (is_result || in_bound) => _label_at(&c.labels, &name), true => Option(usize).None);
+    outer := if(in_scope, _body_origin(body, &name), Option(usize).None);
     match(
       declared,
       .Some(k) => _add_var(&mut vars, c.declared_vars(k)),
@@ -906,10 +914,10 @@ _named :: (
             // A type of the body's scope may name a parameter of the body: a
             // `msg : &str` read is a `&(str, msg)`.
             held := match(
-              if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None),
+              if(in_scope, _of_param(d, body, &name), Option(_Vars).None),
               .Some(vs) => vs,
               .None => {
-                if(!c.in_scope, {
+                if(!in_scope, {
                   return(.Err(_fault(c.stmt, .UnknownOrigin(name))));
                 });
                 mut(one) := _Vars.new();
@@ -1267,6 +1275,7 @@ _call_by :: (
     declared : declared,
     declared_vars : declared_vars,
     labels : labels,
+    bound_labels : .None,
     tables : ArrayList(TypePositions).new(),
     params : ArrayList(ArrayList(_Vars)).new(),
     given : operands.clone(),
@@ -1336,8 +1345,13 @@ _bound_call :: (
     ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
   ) -> Result(unit, DeriveError)
 )({
-  (types, result) := match(&call.bound, Rc(.FnTraitT({ call_param_types, call_result })) => (Rc.clone(call_param_types), Rc.clone(call_result)), _ => return(.Err(_fault(c.stmt, .NoSignature))));
+  (types, labels, result) := match(
+    &call.bound,
+    Rc(.FnTraitT({ call_param_types, call_param_labels, call_result })) => (Rc.clone(call_param_types), Rc.clone(call_param_labels), Rc.clone(call_result)),
+    _ => return(.Err(_fault(c.stmt, .NoSignature)))
+  );
   first := c.tables.len();
+  c.bound_labels = .Some((labels, first));
   mut(operands) := ArrayList(Option(_Value)).new();
   (mut(i) : usize) = usize(0);
   while(i < types.len(), i = (i + usize(1)), {
@@ -1346,6 +1360,7 @@ _bound_call :: (
   _lend_elided(d, c, first);
   _hold_by_bounds(d, c, first, of_slots);
   to := try(_slot(d, body, c, &result, false));
+  c.bound_labels = .None;
   receiver := _held_by(c, call);
   match(
     &call.callee,
@@ -1360,12 +1375,29 @@ _bound_call :: (
     },
     // A literal written as the argument: its body is judged by the slot that it
     // fills, so it gives what the bound says. Any other closure is judged by
-    // its own type, which gives what that says.
+    // its own type, which gives what that says: the type that the operand has in
+    // this body, since the slot's (`Impl(Fn(v : &T) -> R)`) says nothing of what
+    // an `R` that holds `v` came from.
     _ => if(match(_given_to(call, given), .Some(operand) => _is_judged_by_slot(body, operand), .None => false), {
-      try(_signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver.clone(), &operands, &Option(_Value).None, c.stmt));
+      if(!call.by_slot, {
+        try(_signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver.clone(), &operands, &Option(_Value).None, c.stmt));
+      });
       _closure_gives(d, c, first, &receiver, &to);
       .Ok(())
-    }, _signature_call(d, body, &call.callee, true, ArrayList(TypeBinding).new(), &ArrayList(String).new(), receiver, &operands, &Option(_Value).Some(to), c.stmt))
+    }, {
+      own := match(_given_to(call, given), .Some(operand) => _own_function(body, operand), .None => Option(TypeValue).None);
+      if(own.is_none() && call.by_slot, {
+        // Nothing says what the closure gives back: it may be all that it is given.
+        (mut(o) : usize) = usize(0);
+        while(o < operands.len(), o = (o + usize(1)), {
+          match(&operands(o), .Some(held) => try(_pour(d, &_all_of(held, usize(0)), &to, c.stmt)), .None => ());
+        });
+        return(_pour(d, &receiver.holds, &to, c.stmt));
+      });
+      callee := own.unwrap_or(Rc.clone(call.callee));
+      told := try(_told_by_bound(c, &callee, &call.bound));
+      _signature_call(d, body, &callee, true, told, &ArrayList(String).new(), receiver, &operands, &Option(_Value).Some(to), c.stmt)
+    })
   )
 });
 /// The operand that the call of the outer function gives to the parameter that
@@ -1373,6 +1405,45 @@ _bound_call :: (
 _given_to :: (fn(call : &BoundCall, given : &ArrayList(Operand), ensures(operand.is_none() || call.param.is_some())) -> (operand : Option(Operand)))(
   match(call.param, .Some(k) => given.get(k).copied(), .None => .None)
 );
+/// The function type that `operand`, a closure or a reference to one, has where
+/// the body holds it.
+_own_function :: (
+  fn(
+    body : &Body,
+    operand : Operand,
+    ensures(match(&f, .Some(t) => match(t, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
+  ) -> (f : Option(TypeValue))
+)(
+  match(operand_type(body, operand), .Ok(ty) => function_of(&ty), .Err(_) => .None)
+);
+/// What the variables that the function type `callee` leaves open are, read off
+/// the `bound` it meets in the call `c`: the `R` of `over`, whose instance's
+/// parameter still says `f : &mut Impl(FnMut(v : &T) -> R)`, where `over` hands
+/// `f` on to a function that has an `R` of its own. A type the call leaves open
+/// tells nothing.
+_told_by_bound :: (fn(c : &_Call, callee : &TypeValue, bound : &TypeValue, ensures(match(&r, .Ok(told) => told.iter().all(b => b.*.ty.is_some()), .Err(_) => true))) -> (r : Result(ArrayList(TypeBinding), DeriveError)))({
+  mut(told) := ArrayList(TypeBinding).new();
+  read := try(_bindings_from(callee, bound, c.stmt));
+  for(&read, b => {
+    known := match(
+      &b.*.ty,
+      .Some(ty) => match(
+        ty,
+        Rc(.SomeT({ id })) => match(c.bindings.iter().position({ id }(o) => (o.id == id.*)), .Some(at) => c.bindings(at).ty.clone(), .None => .None),
+        _ => .Some(Rc.clone(ty))
+      ),
+      .None => .None
+    );
+    match(
+      known,
+      .Some(ty) => if(type_has_no_open_some(&ty), {
+        told.push(TypeBinding(id : b.*.id.clone(), ty : .Some(ty), as_ : b.*.as_.clone(), whole : b.*.whole));
+      }),
+      .None => ()
+    );
+  });
+  .Ok(told)
+});
 /// Whether `operand` is the record of a literal that fills the slot it is
 /// given to.
 _is_judged_by_slot :: (fn(body : &Body, operand : Operand, ensures(!yes || !body.slot_literals.is_empty())) -> (yes : bool))({
@@ -1399,7 +1470,8 @@ _lend_elided :: (fn(d : &mut _Derive, c : &_Call, first : usize, requires(first 
 /// parameters of a bound, whose tables are those of `c` from `first` on: the
 /// callee has the `A` of `where(I <: Iterator(Item := A), F <: (Fn(a : A) ->
 /// unit))` out of the `I` it was given. It is what the bounds say (`_Call.said`),
-/// and where they do not, all that the parameters hold.
+/// and where they do not, all that the parameters hold, without the references
+/// that are the call's own.
 _hold_by_bounds :: (fn(d : &mut _Derive, c : &_Call, first : usize, of_slots : usize, requires((first <= c.tables.len()) && (c.tables.len() == c.params.len())), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
   (mut(i) : usize) = first;
   while(i < c.tables.len(), i = (i + usize(1)), {
@@ -1408,7 +1480,8 @@ _hold_by_bounds :: (fn(d : &mut _Derive, c : &_Call, first : usize, of_slots : u
       p := c.tables(i).positions(k).clone();
       slot := match(&p.variable, .Some(v) => v.clone(), .None => continue);
       own := match(c.variables.iter().position({ slot : &slot }(v) => (v.slot == slot.*)), .Some(at) => (at < of_slots), .None => true);
-      if(p.per_call || own, {
+      // What the variable is bound to says `static` there: so does each value of it.
+      if(p.per_call || own || is_static_origin(&p.origin), {
         continue;
       });
       mut(holds) := _Vars.new();
@@ -1425,9 +1498,13 @@ _hold_by_bounds :: (fn(d : &mut _Derive, c : &_Call, first : usize, of_slots : u
           while(j < first, j = (j + usize(1)), {
             (mut(q) : usize) = usize(0);
             while(q < c.params(j).len(), q = (q + usize(1)), {
-              (mut(v) : usize) = usize(0);
-              while(v < c.params(j)(q).len(), v = (v + usize(1)), {
-                _add_var(&mut holds, c.params(j)(q)(v));
+              // The variable was bound before the call: a reference of the call's
+              // own (`self : &mut Self`) is in no value of it.
+              if(!is_elided_reference(&c.tables(j).positions(q)), {
+                (mut(v) : usize) = usize(0);
+                while(v < c.params(j)(q).len(), v = (v + usize(1)), {
+                  _add_var(&mut holds, c.params(j)(q)(v));
+                });
               });
             });
           });
@@ -1688,17 +1765,16 @@ _function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id
   });
   .None
 });
-/// The loan that the closure `recv` is lent by for its call, and what it holds.
-/// Only an `FnMut` call has the loan: two of its results may both be made from
-/// one `&mut` capture. An `Fn` call gives no reference to the closure itself:
-/// its literal was refused if it returns one to a by-value capture (E0912), and
-/// is an `FnMut` if it returns one made from a `&mut` capture (E0913).
+/// What the closure `recv` holds, which the result of its call holds too. A call
+/// does not lend the closure to its result, `Fn` or `FnMut`: the literal of a
+/// closure whose result would point into its own record is refused (E0912, and
+/// E0923 for a reborrow of one capture stored behind another).
 _closure_receiver :: (fn(recv : &Option(_Value), ensures(recv.is_some() || r.holds.is_empty())) -> (r : _Receiver))(
   match(
     recv,
     .Some(v) => match(
       step_base(&v.view.ty),
-      Rc(.Reference(_, mutable, _)) => _Receiver(loan : if(mutable, v.at(usize(0)).clone(), _Vars.new()), holds : _all_of(v, usize(1))),
+      Rc(.Reference(..)) => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(1))),
       _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
     ),
     .None => _no_receiver()

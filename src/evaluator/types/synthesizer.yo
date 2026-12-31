@@ -80,7 +80,7 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
 { Error, AnyError } :: import("std/error");
-{ debug_knob, module_text, trace_bind, trace_dispatch, trace_warm } :: import("../../utils.yo");
+{ debug_knob, module_text, parse_raw_int, trace_bind, trace_dispatch, trace_warm } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Public data types
@@ -1657,6 +1657,12 @@ _synthesize_types_impl :: (
         match(
           lvar_vars.last().cloned(),
           .Some(lvar_var) => {
+            // One number at every place of the variable: `Square(N, N)` is no
+            // `Square(5, 2)`.
+            bound := match(lvar_var.*.value().get(usize(0)), .Some(Rc(.IntLit(raw))) => parse_raw_int(&raw), _ => Option(i64).None);
+            if(match(bound, .Some(n) => (n != i64(giv_len)), .None => false), {
+              return(.Err(_incompatible("type", expected_ty, given_ty, &ee, opts)));
+            });
             lvar_var.*.set_value(value_cell_of(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(giv_len.to_string())))));
           },
           .None => ()

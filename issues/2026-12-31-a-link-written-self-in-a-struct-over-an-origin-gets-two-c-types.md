@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a right program passes `yo check` and its C does not compile. `--backend llvm` runs it.
 
+**Still there** (2026-12-31, yo-b1d): the C does not compile; `--backend llvm` prints `1`.
+
 Found 2026-12-31 with a compiler of the v0.2.99 branch (e298e7ce56), Linux x86_64, clang. It was named beside
 `issues/fixed/2026-12-25-a-reference-field-read-through-a-recursive-link-of-an-origin-constructor-emits-invalid-c.md`, which is about another fault.
 

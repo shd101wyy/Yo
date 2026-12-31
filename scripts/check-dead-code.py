@@ -373,7 +373,32 @@ def read_module(job):
             parts_of_type(node, tokens, at + 1, end, line_of)
             parameters(node, tokens, at + 1, end, line_of)
         patterns(module, tokens, start, end)
+    nested_imports(module, tokens, line_of)
     return file, module
+
+
+def nested_imports(module, tokens, line_of):
+    """The imports inside a block, as in `global_allocator :: cond(a => { { x } :: import("./x.yo"); x() }, …)`.
+    A name is looked up in the whole file, so where two blocks bind one name the first one stands for both."""
+    depth = 0
+    for at, (kind, text, position) in enumerate(tokens):
+        if text in OPEN and kind == "o":
+            depth += 1
+        elif text in CLOSE and kind == "o":
+            depth -= 1
+        if not (depth and text == "::" and at + 3 < len(tokens) and tokens[at + 1][1] == "import" and tokens[at + 3][0] == "s"):
+            continue
+        source = tokens[at + 3][1]
+        if tokens[at - 1][1] != "}":
+            module.aliases.setdefault(tokens[at - 1][1], source)
+            module.imports.setdefault(tokens[at - 1][1], (source, None, line_of(position)))
+            continue
+        opening = at - 1
+        while tokens[opening][1] != "{":
+            opening -= 1
+        for a, b in arguments(tokens, opening):
+            if tokens[a][0] == "i":
+                module.imports.setdefault(tokens[b - 1][1], (source, tokens[a][1], line_of(tokens[a][2])))
 
 
 def files_of(root):
@@ -465,6 +490,12 @@ class Program:
                 for n in m.nodes:
                     if n.kind in ("statement", "initializer") or (n.kind in ("impl", "method", "derive") and not n.owners):
                         add(n)
+        # What a root exports is asked of it by name, a re-export too.
+        for f in roots & set(self.modules):
+            for name in self.modules[f].exports:
+                found = self.exported(f, name)
+                if found:
+                    add(found)
         while work:
             node = work.pop()
             for name in node.names:
@@ -592,6 +623,15 @@ def self_test():
         "src/main.yo": """{ used, Pair, Kind, kind, unused, seam } :: import("./m.yo");
 other :: import("./m.yo");
 // dead_in_a_comment() and "text" name nothing
+global_allocator :: cond(
+  true => {
+    { heap } :: import("./m.yo");
+    heap()
+  },
+  true => ()
+);
+{ again } :: import("./m.yo");
+export(main, again);
 main :: (fn() -> unit)({
   p := Pair(a : i32(1), b : i32(2));
   println(`${used(p.a)} dead_in_a_text`);
@@ -611,8 +651,10 @@ unused :: i32(1);
 chain_a :: (fn() -> unit)(chain_b());
 chain_b :: (fn() -> unit)(chain_a());
 seam :: (fn() -> unit)(());
+heap :: (fn() -> unit)(());
+again :: i32(3);
 kind :: (fn() -> Kind)(Kind.Red);
-export(used, Pair, Kind, kind, unused, seam, by_module);
+export(used, Pair, Kind, kind, unused, seam, by_module, heap, again);
 """,
         "tests/t.test.yo": """{ seam } :: import("../src/m.yo");
 test("a", seam());

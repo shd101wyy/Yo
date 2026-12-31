@@ -25,6 +25,14 @@ below, or in both. Those of the first list belong to an image's key; one of the
 second changes nothing that std evaluates to, so it must not refuse an image.
 In doubt a name goes into the first.
 
+An image is refused by comparing the `key` and `mode` variables with those of
+the process, one word each. So one of a declared type that needs more than a
+word (a `String`, an `Option(usize)`) fails, unless `_SAID_BY_THE_KEY` of
+src/std-image.yo names it: the writer of the image refuses it too, but only a
+compiler with the tables runs that. A `key` variable whose first value comes
+from a variable of OUTSIDE_EVALUATION fails as well: the two contradict each
+other.
+
   python3 -I scripts/check-module-variables.py
   python3 -I scripts/check-module-variables.py --self-test
 """
@@ -51,7 +59,7 @@ OUTSIDE_EVALUATION = {
     # what the LLVM printer writes
     "YO_BACKEND_C YO_IR_CHECK",
     # the C compiler and the shared builds
-    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED",
+    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED YO_CC_ANSWERS",
     # the rounds of a watch
     "YO_BUILD_ROUND_NOTES YO_DEBUG_WATCH_PROCESSES",
     # `yo test`
@@ -66,6 +74,38 @@ OUTSIDE_EVALUATION = {
 NAMED = re.compile(r'["`](YO_[A-Z0-9_]+)["`]')
 READ = re.compile(r'^_READ_BY_EVALUATION :: "([^"]*)";', re.M)
 
+SAID = re.compile(r'^_SAID_BY_THE_KEY :: "([^"]*)";', re.M)
+ENUM = re.compile(r"^(\w+) :: enum\(([^()]*)\);", re.M)
+WORDS = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
+HALVES = WORDS - {"u64", "usize", "i64", "isize"}
+
+
+def balanced(text, start):
+    """The end of the parenthesis that opens at `start`."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += (text[i] == "(") - (text[i] == ")")
+        if depth == 0:
+            return i
+    return len(text)
+
+
+def declaration(text, name):
+    """The declared type of the top-level variable `name` and its first value; two empty texts when it declares none."""
+    typed = re.search(rf"^\((?:thread_local\()?(?:mut\()?{re.escape(name)}\)*\s*:\s", text, re.M)
+    if not typed:
+        return "", ""
+    close = balanced(text, typed.start())
+    return text[typed.end():close].strip(), text[close:text.find(";\n", close)]
+
+
+def one_word(kind, enums):
+    """Does a value of the type `kind` fit into eight bytes? A type that is not known does not."""
+    inner = re.fullmatch(r"(Cell|Option)\((.*)\)", kind)
+    if inner and inner.group(1) == "Option":
+        return inner.group(2) in HALVES or inner.group(2) in enums
+    return one_word(inner.group(2), enums) if inner else (kind in WORDS or kind in enums)
+
 
 def variables(root):
     found = set()
@@ -79,7 +119,7 @@ def variables(root):
 
 
 def check(root):
-    errors, rows = [], []
+    errors, rows, class_of = [], [], {}
     for number, line in enumerate((root / CENSUS).read_text(encoding="utf-8").splitlines(), 1):
         if not line or line.startswith("#"):
             continue
@@ -90,6 +130,7 @@ def check(root):
         if cells[2] not in CLASSES:
             errors.append(f"{CENSUS}:{number}: `{cells[2]}` is no class: one of {', '.join(sorted(CLASSES))}")
         rows.append((cells[0], cells[1]))
+        class_of[rows[-1]] = cells[2]
     if rows != sorted(set(rows)):
         errors.append(f"{CENSUS}: the lines are not sorted by module and variable, or one is there twice")
     found = variables(root)
@@ -108,6 +149,20 @@ def check(root):
         errors.append(f"{named[name]}: name the variable `{name}` in `_READ_BY_EVALUATION` of {IMAGE} when evaluation can read it, else in OUTSIDE_EVALUATION of {Path(__file__).name}")
     for name in sorted((read & outside) | (read - set(named))):
         errors.append(f"{IMAGE}: `{name}` is " + ("on both lists" if name in outside else "read nowhere: delete it"))
+    image = SAID.search((root / IMAGE).read_text(encoding="utf-8"))
+    said = image.group(1).split() if image else []
+    texts = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8") for top in ("src", "std") for path in sorted((root / top).rglob("*.yo"))}
+    enums = {name for text in texts.values() for name, _ in ENUM.findall(text)}
+    for module, name in sorted(found):
+        kind_of = class_of.get((module, name))
+        if kind_of not in ("key", "mode"):
+            continue
+        kind, value = declaration(texts[module], name)
+        if f"{module.split('/')[-1]}:{name}" not in said and not (kind and one_word(kind, enums)):
+            errors.append(f"{module}: `{name}` is a `{kind_of}` of type {kind or 'unknown (declare it)'}, which one word does not hold: let the key say it and name it in `_SAID_BY_THE_KEY` of {IMAGE}, or give it another class")
+        if kind_of == "key":
+            for knob in sorted(set(NAMED.findall(value)) & outside):
+                errors.append(f"{module}: `{name}` is a `key` and comes from `{knob}`, which OUTSIDE_EVALUATION of {Path(__file__).name} says evaluation does not read: one of the two is wrong")
     return errors
 
 
@@ -140,7 +195,37 @@ def self_test():
             expected = 2 if text == "YO_B" else 1
             if len(check(root)) != expected:
                 sys.exit(f"self-test: {expected} errors expected for the list {text!r}, got {check(root)}")
-    print(f"self-test: {len(cases) + 3} cases")
+    keys = [
+        ("(a : bool) = v;", 0),
+        ("(mut(a) : Cell(u32)) = v;", 0),
+        ("(a : Option(Kind)) = v;", 0),
+        ("(a : Kind) = f(`YO_A`);", 0),
+        ("(a : String) = v;", 1),
+        ("(a : Option(String)) = v;", 1),
+        ("(a : Option(usize)) = v;", 1),
+        ("(a : ArrayList(u8)) = ArrayList(u8).new();", 1),
+        ("(a : Holds) = v;", 1),
+        ("a := v;", 1),
+        ("(said : String) = v;", 0),
+        ("(a : bool) = env.var(\"YO_STD\").is_ok();", 1),
+        ("(a : Option(String)) = match(\n  env.var(`YO_STD`),\n  .Ok(v) => .Some(v),\n  .Err(_) => .None\n);", 2),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("src", "std"):
+            (root / d).mkdir()
+        (root / IMAGE).write_text(listed + '_SAID_BY_THE_KEY :: " m.yo:said ";\n', encoding="utf-8")
+        for text, expected in keys:
+            name = "said" if "said" in text else "a"
+            (root / "src/m.yo").write_text(f"Kind :: enum(One, Two);\nHolds :: enum(One, Two(n : usize));\nf :: `YO_A`;\n{text}\n(z : T) = v;\n", encoding="utf-8")
+            for kind in ("key", "mode", "process"):
+                (root / CENSUS).write_text(f"src/m.yo\t{name}\t{kind}\t\nsrc/m.yo\tz\tstate\t\n", encoding="utf-8")
+                got = check(root)
+                # The contradiction with OUTSIDE_EVALUATION is one of a `key` alone.
+                want = 0 if kind == "process" else expected - (kind == "mode" and "YO_STD" in text)
+                if len(got) != want:
+                    sys.exit(f"self-test: {want} errors expected for a {kind}, got {got} for: {text}")
+    print(f"self-test: {len(cases) + 3 + 3 * len(keys)} cases")
 
 
 if __name__ == "__main__":

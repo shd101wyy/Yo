@@ -67,7 +67,6 @@
 { variable_is_imm_borrow, projection_call_mode_of, variable_is_reference_binding } :: import("../utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
-{ _is_verify_target, resolve_verify_mode, record_index_unchecked_twin, forget_index_unchecked_twin } :: import("../builtins/contracts.yo");
 { evaluate_expression, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { try_to_call_function_with_arguments, consume_argument_for_parameter } :: import("./helper.yo");
@@ -1942,7 +1941,6 @@ try_to_call_with_index_trait :: (
     .Some(_) => _specialize_index_method(&method.method_value, &method.method_type, expr, caller_env, ctx, &arg_expr, &mut spec_out),
     .None => ()
   );
-  _record_index_unchecked_twin(value_type, &arg_type, &output_ty, expr, caller_env, ctx, &arg_expr);
   ctx.expected_type = saved_idx_exp;
   spec_method_value := match(spec_out.get(usize(0)).cloned(), .Some(sv) => Option(EvalValue).Some(sv), .None => method.method_value.clone());
   .Ok(
@@ -1957,92 +1955,6 @@ try_to_call_with_index_trait :: (
       comptime_ref : Option(ComptimeRef).None
     )
   )
-});
-// ---------------------------------------------------------------------------
-// _record_index_unchecked_twin
-// ---------------------------------------------------------------------------
-/// 5b container bounds elision
-/// (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md). In a verify-mode
-/// target file, specialize the receiver's `IndexUnchecked` `index_unchecked`
-/// for this subscript and record it, so codegen can call it in place of
-/// `index` once the verifier proves the site in bounds. Only the method that
-/// the `IndexUnchecked` trait itself supplies qualifies, matched by trait id
-/// and never by method name alone: an unrelated `index_unchecked` would turn
-/// a proof into undefined behavior. Its result must point at the same
-/// `Output` as `index`'s. Runtime-mode files record nothing, so their C is
-/// unchanged.
-_record_index_unchecked_twin :: (
-  fn(
-    value_type : &TypeValue,
-    arg_type : &TypeValue,
-    output_ty : &TypeValue,
-    expr : &AstExpr,
-    caller_env : &Environment,
-    ctx : &mut EvalContext,
-    idx_expr : &AstExpr,
-    /// The twin's trait and method: `IndexUnchecked.index_unchecked` for a
-    /// read, `IndexUncheckedMut.index_unchecked_mut` for a write through
-    /// `IndexMut` (the V2b split).
-    (trait_name : &(str, static)) ?= "IndexUnchecked",
-    (method_name : &(str, static)) ?= "index_unchecked"
-  ) -> unit
-)({
-  tok := ast_expr_token(expr);
-  if(!_is_verify_target(&tok.*.module_path.*), {
-    return(());
-  });
-  vmode := resolve_verify_mode(&tok.*.module_path.*);
-  if(vmode != "verify+", {
-    return(());
-  });
-  if(!are_types_compatible(arg_type, t_usize()), {
-    return(());
-  });
-  trait_id := match(
-    get_trait_type_from_env(caller_env, String.from(trait_name)),
-    .Some(Rc(.TraitT(id : tid))) => tid.clone(),
-    _ => String.new()
-  );
-  if(trait_id == "", {
-    return(());
-  });
-  cands := get_receiver_methods_by_name_from_env(caller_env, String.from(method_name), value_type, false);
-  (picked : Option(_IndexMethodEntry)) = Option(_IndexMethodEntry).None;
-  (ci : usize) = usize(0);
-  while((ci < cands.len()) && picked.is_none(), {
-    c := cands.get(ci).cloned().unwrap();
-    if((c.source_trait_id == trait_id) && c.value.is_some(), {
-      // Its element is the subscript's: the pointee of a pre-V2b
-      // `*(Output)`, or a projection's result.
-      same_output := match(
-        &c.ty,
-        Rc(.Func({ result : twin_slot })) => {
-          twin_ret := t_slot_pointee(&twin_slot.*);
-          twin_out := if(t_slot_is_borrow(&twin_slot.*), Rc.clone(twin_ret), match(&twin_ret, Rc(.Pointer(tp)) => Rc.clone(tp), _ => t_unit()));
-          (t_slot_is_borrow(&twin_slot.*) || is_pointer_type(&twin_ret))
-          && are_types_compatible(&twin_out, output_ty) && are_types_compatible(output_ty, &twin_out)
-        },
-        _ => false
-      );
-      if(same_output, {
-        picked = Option(_IndexMethodEntry).Some(_IndexMethodEntry(method_type : Rc.clone(c.ty), method_value : c.value.clone()));
-      });
-    });
-    ci = (ci + usize(1));
-  });
-  match(
-    picked,
-    .Some(tw) => {
-      twin_out := ArrayList(EvalValue).new();
-      _specialize_index_method(&tw.method_value, &tw.method_type, expr, caller_env, ctx, idx_expr, &mut twin_out);
-      match(
-        twin_out.get(usize(0)).cloned(),
-        .Some(sv) => record_index_unchecked_twin(ast_expr_id(expr), &sv),
-        .None => ()
-      );
-    },
-    .None => ()
-  );
 });
 // ---------------------------------------------------------------------------
 // promote_index_places_for_write
@@ -2188,10 +2100,6 @@ _promote_index_call :: (fn(call : &AstExpr, env : &Environment, ctx : &mut EvalC
     .Some(_) => _specialize_index_method(&mut_m.method_value, &mut_m.method_type, call, env, ctx, &idx, &mut spec_out),
     .None => ()
   );
-  // The write's bounds-check-free twin is `IndexUncheckedMut`'s; the read
-  // twin recorded at dispatch must not serve the write.
-  forget_index_unchecked_twin(ast_expr_id(call));
-  _record_index_unchecked_twin(&recv_ty, &arg_ty, &read_shape.output, call, env, ctx, &idx, "IndexUncheckedMut", "index_unchecked_mut");
   ctx.expected_type = saved_exp;
   new_value := match(spec_out.get(usize(0)).cloned(), .Some(sv) => Option(EvalValue).Some(sv), .None => mut_m.method_value.clone());
   expr_info_set_index_method_type(&info, Option(TypeValue).Some(Rc.clone(mut_m.method_type)));

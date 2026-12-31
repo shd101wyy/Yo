@@ -828,10 +828,6 @@ next_global_expr_id :: (fn() -> ExprId)(g_next_global_expr_id);
 /// it clones the written tree, and the clone's own evaluation re-derives the
 /// rewrite (cloning it materialized the rewrite as source, see there).
 (g_rewritten_nodes : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
-/// The calls a written `.*` reads (`note_rewritten_node_as`): `f(x).*` is a
-/// read of the place the call names, so `n := f(x).*` binds its value where
-/// `n := f(x)` binds the reference.
-(g_deref_read_calls : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// Record `rewritten` as the node its id names, as an evaluator rewrite left
 /// it (`g_rewritten_nodes`).
 note_rewritten_node :: (fn(rewritten : &AstExpr) -> unit)({
@@ -847,8 +843,6 @@ note_rewritten_node :: (fn(rewritten : &AstExpr) -> unit)({
 note_rewritten_node_as :: (fn(id : ExprId, node : &AstExpr) -> unit)({
   rn_node := node.clone();
   _old := g_rewritten_nodes.with_mut({ id, rn_node }(m) => m.insert(id, rn_node));
-  dr_id := ast_expr_id(node);
-  _old_read := g_deref_read_calls.with_mut({ dr_id }(m) => m.insert(dr_id, true));
   ()
 });
 /// The transparent wraps (`unsafe(e)`) and the node each one's operand
@@ -878,14 +872,6 @@ note_transparent_node :: (
 transparent_operand_id :: (
   fn(id : ExprId, ensures(match(r, .Some(o) => (o != id), .None => true))) -> (r : Option(ExprId))
 )(g_transparent_ids.with({ id }(m) => m.get(&id).copied()));
-/// `e` is a projection call a written `.*` reads (`g_deref_read_calls`).
-ast_call_is_deref_read :: (fn(e : &AstExpr) -> bool)(
-  match(
-    e,
-    Rc(.Atom(..)) => false,
-    Rc(.FnCall(dr_id, _, _, _, _)) => g_deref_read_calls.with(m => m.contains_key(&dr_id.*))
-  )
-);
 /// The owners' `.*` nodes (VERDICTS-63 decision 4): the `.*` of an owner
 /// (a `Deref` type that is not a handle) reads as its `deref` projection
 /// call, recorded as the node's rewrite (`note_rewritten_node_as`); this
@@ -1783,10 +1769,6 @@ ast_expr_is_align_of_call :: (fn(e : &AstExpr, arg_count : Option(usize)) -> boo
 /// `typeof(x)` or `type_of(x)` (V3b Generation A).
 ast_expr_is_type_of_call :: (fn(e : &AstExpr, arg_count : Option(usize)) -> bool)(
   ast_expr_is_fn_call_of(e, BF_TYPE_OF, arg_count)
-);
-/// `typeid(T)` or `type_id(T)` (V3b Generation A).
-ast_expr_is_type_id_call :: (fn(e : &AstExpr, arg_count : Option(usize)) -> bool)(
-  ast_expr_is_fn_call_of(e, BF_TYPE_ID, arg_count)
 );
 /// The raw-pointer address-of: `&x` or `addr_of(x)` (decision 33).
 ast_expr_is_address_of_call :: (fn(e : &AstExpr, arg_count : Option(usize)) -> bool)(
@@ -4282,12 +4264,12 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_computed_object, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_computed_object, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
 export(is_function_boundary_arrow, is_function_literal);
-export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
+export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
 /// machinery — in particular the begin-tail ownership pass, which a
@@ -4628,7 +4610,7 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
 /// body (never crossing a nested function boundary); `.None` when there is none.
 _projection_returns :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : &mut ArrayList(Token)) -> Option(AstExpr))(
   cond(
-    is_function_boundary_arrow(e) => Option(AstExpr).None,
+    is_function_literal(e) => Option(AstExpr).None,
     ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).Some(usize(1))) => Option(AstExpr).Some(_projection_tail(e, is_mut, value, mismatches)),
     true => match(
       e,

@@ -741,12 +741,19 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                     // depth-expanded names → "field has incomplete type").
                     // Value-enum fields still expand, distinguishing generic
                     // instantiations (Option(Token) vs Option(u8)).
-                    rft := resolve_enum_shell(&ft);
+                    // A type variable with a resolution keys as its
+                    // resolution, as a struct's type argument does
+                    // (`_tk_resolve_arg_slot`): the result `Option(F)` of an
+                    // instance and the slot its caller made hold `F` under
+                    // two ids and one closure
+                    // (issues/fixed/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md).
+                    slot_ty := _tk_resolve_arg_slot(&ft);
+                    rft := resolve_enum_shell(&slot_ty);
                     fk := match(
                       rft,
                       Rc(.EnumT({ id : rid, is_reference_semantics : rrs })) =>
-                        if(rrs && (rid.len() > usize(0)), rid.clone(), recur(&ft, depth + usize(1))),
-                      _ => recur(&ft, depth + usize(1))
+                        if(rrs && (rid.len() > usize(0)), rid.clone(), recur(&slot_ty, depth + usize(1))),
+                      _ => recur(&slot_ty, depth + usize(1))
                     );
                     field_part.push_str(fk.as_str());
                   },
@@ -1368,7 +1375,7 @@ _text_of_parameter :: (fn(name : &String, bound : &ValueBindings, ensures(!bound
   Option(String).None
 });
 /// The text of the value parameter that `t` is. None when `t` is not one of `bound`.
-_bound_value_text :: (fn(t : &TypeValue, bound : &ValueBindings, ensures(is_some_type(t) || r.is_none())) -> (r : Option(String)))(
+bound_value_text :: (fn(t : &TypeValue, bound : &ValueBindings, ensures(is_some_type(t) || r.is_none())) -> (r : Option(String)))(
   match(t, Rc(.SomeT({ name : n })) => _text_of_parameter(n, bound), _ => Option(String).None)
 );
 /// How a trait's argument is named in the instance's key. `Plain`: it holds no
@@ -1409,7 +1416,7 @@ _argument_name :: (fn(t_in : &TypeValue, bound : &ValueBindings, depth : usize, 
         slot := _tk_resolve_arg_slot(&match(tas.get(i), .Some(a) => a, .None => Rc.new(TypeValueNode.Unit)));
         value := values.get(i).unwrap_or(String.new());
         in_slot := match(
-          _bound_value_text(&slot, bound),
+          bound_value_text(&slot, bound),
           .Some(text) => _ArgumentName.Named(`=${text}`),
           .None => cond(
             (value == OPEN_VALUE_ARGUMENT) => _ArgumentName.Open,
@@ -1504,7 +1511,7 @@ trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), valu
     value := values.get(i).cloned().unwrap_or(String.new());
     out.push_byte(u8(1));
     match(
-      _bound_value_text(&args(i), bound),
+      bound_value_text(&args(i), bound),
       // The trait's own value argument, `Tag(N)`, named as `Tag(4)` is below.
       .Some(text) => out.push_str(`=${text}`.as_str()),
       .None => cond(
@@ -1516,6 +1523,6 @@ trait_instance_key :: (fn(ctor_fid : &String, args : &ArrayList(TypeValue), valu
   });
   out
 });
-export(ValueBindings, no_value_bindings);
+export(ValueBindings, no_value_bindings, bound_value_text);
 export(type_key, integer_argument_text, trait_instance_key, stable_type_identity, _tk_resolve_arg_slot, enum_instance_node_id, nominal_instance_node_id);
 export(TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled);

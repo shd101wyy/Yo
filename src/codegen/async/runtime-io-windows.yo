@@ -113,6 +113,8 @@ generate_platform_sys_runtime_windows :: (fn(emitter : &mut Emitter) -> unit)({
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
+/* Defined above to keep <winsock.h> out of <windows.h>. mingw-w64's <winsock2.h> takes it for <winsock.h> and warns. */
+#undef _WINSOCKAPI_
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mswsock.h>
@@ -1555,7 +1557,7 @@ static int32_t __yo_fstat(int32_t fd, void* statxbuf) {
       // The CRT's st_ctime is the creation time on Windows; keep that meaning,
       // fix only its epoch.
       ws->stat.st_ctime = ws->btime_sec;
-      ws->ctime_nsec = ws->mtime_nsec;
+      ws->ctime_nsec = ws->btime_nsec;
       ws->file_index = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
       ws->stat.st_nlink = (short)info.nNumberOfLinks;
     }
@@ -1943,7 +1945,6 @@ static int32_t __yo_sync_mkstemp(char* template_str) {
 }
 
 static int32_t __yo_sync_copyfile(const char* src_path, const char* dst_path, int32_t flags) {
-  (void)flags;
   wchar_t* wsrc = __yo_win_utf8_to_wide(src_path);
   wchar_t* wdst = __yo_win_utf8_to_wide(dst_path);
   if (!wsrc || !wdst) {
@@ -1952,7 +1953,7 @@ static int32_t __yo_sync_copyfile(const char* src_path, const char* dst_path, in
     return -__yo_win_last_error_to_errno();
   }
 
-  BOOL ok = CopyFileW(wsrc, wdst, FALSE);
+  BOOL ok = CopyFileW(wsrc, wdst, (flags & 1) ? TRUE : FALSE);
   __yo_free(wsrc);
   __yo_free(wdst);
   return ok ? 0 : -__yo_win_last_error_to_errno();
@@ -3871,6 +3872,23 @@ static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
 
 // __yo_win_stat_t and __yo_win_filetime_to_timespec are defined in the sync section above.
 
+// A name that stands for another one: a symbolic link or a junction. Another reparse point, such as a file that a cloud
+// drive has not fetched, is the file or the directory it looks like.
+static bool __yo_win_is_link(const WIN32_FIND_DATAW* found) {
+  return (found->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(found->dwReserved0);
+}
+
+// The attributes of the link at 'path', or 0 when no link is there.
+static DWORD __yo_win_link_attributes(const wchar_t* path) {
+  DWORD attrs = GetFileAttributesW(path);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+  WIN32_FIND_DATAW found;
+  HANDLE h = FindFirstFileW(path, &found);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  FindClose(h);
+  return __yo_win_is_link(&found) ? attrs : 0;
+}
+
 static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
   __yo_io_init();
 
@@ -3886,17 +3904,15 @@ static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const c
     __yo_win_stat_t* ws = (__yo_win_stat_t*)statxbuf;
     memset(ws, 0, sizeof(__yo_win_stat_t));
 
-    // Check if we should not follow symlinks
+    // _wstat64 follows a link, and fails on one that names nothing: a link that is asked for itself is not given to it.
     bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
-    bool is_symlink = false;
-
-    // Check for reparse point (symlink) before stat
-    DWORD attrs = GetFileAttributesW(wpath);
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-      is_symlink = true;
+    if (nofollow && __yo_win_link_attributes(wpath)) {
+      ws->stat.st_mode = 0120777;  // S_IFLNK, and the permissions Linux shows for a link
+      ws->stat.st_nlink = 1;
+      result = 0;
+    } else {
+      result = _wstat64(wpath, &ws->stat);
     }
-
-    result = _wstat64(wpath, &ws->stat);
     if (result == 0) {
       WIN32_FILE_ATTRIBUTE_DATA fad;
       if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
@@ -3910,11 +3926,7 @@ static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const c
         ws->stat.st_mtime = sec;
         __yo_win_filetime_to_timespec(fad.ftCreationTime, &ws->btime_sec, &ws->btime_nsec);
         ws->stat.st_ctime = ws->btime_sec;
-        ws->ctime_nsec = ws->mtime_nsec;
-      }
-      // If nofollow and it's a symlink, set mode to S_IFLNK
-      if (nofollow && is_symlink) {
-        ws->stat.st_mode = (ws->stat.st_mode & ~0170000) | 0120000; // S_IFLNK
+        ws->ctime_nsec = ws->btime_nsec;
       }
       // Get NTFS file index as inode equivalent
       DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -3979,7 +3991,8 @@ static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, cons
   }
 
   int result;
-  if (flags & AT_REMOVEDIR) {
+  // A link to a directory goes the way a directory does, and what it names stays.
+  if ((flags & AT_REMOVEDIR) || (__yo_win_link_attributes(wpath) & FILE_ATTRIBUTE_DIRECTORY)) {
     result = _wrmdir(wpath);
   } else {
     result = _wunlink(wpath);
@@ -4307,7 +4320,8 @@ static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* b
       break;
     }
 
-    uint8_t dtype = (state->find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    uint8_t dtype = __yo_win_is_link(&state->find_data) ? DT_LNK
+                    : (state->find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
     size_t written = __yo_win_dirent_write(out + total, buf_size - total, name_buf, dtype);
     if (!written) break;
     total += written;

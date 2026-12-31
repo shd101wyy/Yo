@@ -72,7 +72,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { Token, TokenKind } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, get_func_decreases_expr, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
+{ _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, get_func_decreases_expr, SignatureSource, throw_bound_in_kind_slot, validate_concrete_type_constraints } :: import("./function.yo");
 { ArrayList } :: import("std/collections/array-list");
 { stable_type_id } :: import("../../utils.yo");
 { register_trait_default, note_default_member, reset_trait_assoc_bounds, register_trait_assoc_bound, register_trait_method_contracts, note_trait_observer_shaped, note_trait_clause_read } :: import("../values/type-trait-methods.yo");
@@ -82,7 +82,10 @@ import("std/fmt");
 /// Result of resolving the LHS of a where-clause constraint.
 _SomeTyResolvedResult :: struct(
   some_ty : TypeValue,
-  is_self : bool
+  is_self : bool,
+  /// `some_ty` is no type variable but the type an argument gave the name, so the
+  /// constraint is judged here and now.
+  is_known : bool
 );
 derive(_SomeTyResolvedResult, Clone);
 /// Pending where-clause constraint that failed to evaluate during pre-pass.
@@ -112,6 +115,13 @@ _fn_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
     Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
+/// Whether one of `members`, the arguments of a `trait(...)`, declares `name`.
+_declares_member :: (fn(members : &ArrayList(AstExpr), name : &String) -> bool)(
+  members.iter().any({ name }(m) => {
+    parts := _fn_call_args(m);
+    ast_expr_is_fn_call_of(m, ":", .Some(usize(2))) && ast_expr_is_atom(&parts(usize(0))) && (ast_expr_text(&parts(usize(0))).* == name.*)
+  })
+);
 // ---------------------------------------------------------------------------
 // _get_or_create_some_ty_for_trait
 // ---------------------------------------------------------------------------
@@ -119,12 +129,17 @@ _fn_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 ///
 /// - If lhsExpr is atom "Self", returns the pre-created selfType.
 /// - If lhsExpr is any other atom:
-///     - Looks up existing SomeType in env by name.
-///     - Creates a new SomeType if not found.
-/// - Otherwise evaluates lhsExpr and extracts the SomeType from the result.
+///     - An associated type of this trait (one of `members`, its declaration's
+///       arguments): the SomeType bound to it, or a new one.
+///     - Otherwise what the name is bound to, a SomeType or, in a trait made for
+///       known arguments, a type. A new variable there would stand before the
+///       argument in every member's signature
+///       (issues/fixed/2026-12-31-a-traits-where-on-its-type-parameter-hides-the-argument.md).
+/// - Otherwise evaluates lhsExpr and takes the type from the result.
 _get_or_create_some_ty_for_trait :: (
   fn(
     lhs_expr : &AstExpr,
+    members : &ArrayList(AstExpr),
     self_type : &TypeValue,
     env_mut : &Environment,
     ctx : &mut EvalContext
@@ -134,7 +149,7 @@ _get_or_create_some_ty_for_trait :: (
   if(ast_expr_is_atom(lhs_expr), {
     var_name := ast_expr_text(lhs_expr).*.clone();
     if(var_name == "Self", {
-      return(.Ok(_SomeTyResolvedResult(Rc.clone(self_type), true)));
+      return(.Ok(_SomeTyResolvedResult(Rc.clone(self_type), true, false)));
     });
     // Look up existing var in env
     existing_vars := get_variables_from_env(env_mut, &var_name);
@@ -163,8 +178,8 @@ _get_or_create_some_ty_for_trait :: (
           match(
             ev,
             Rc(.TypeVal(b)) => {
-              if(is_some_type(&b), {
-                return(.Ok(_SomeTyResolvedResult(Rc.clone(b), false)));
+              if(is_some_type(&b) || !_declares_member(members, &var_name), {
+                return(.Ok(_SomeTyResolvedResult(Rc.clone(b), false, !is_some_type(&b))));
               });
             },
             _ => ()
@@ -209,7 +224,7 @@ _get_or_create_some_ty_for_trait :: (
     lhs_info := new_expr_info(env_mut, type_of_type(&new_some_ty));
     lhs_info.set_value(.Some(tv));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(lhs_expr), &lhs_info);
-    return(.Ok(_SomeTyResolvedResult(new_some_ty, false)));
+    return(.Ok(_SomeTyResolvedResult(new_some_ty, false, false)));
   });
   // Non-atom LHS: evaluate and extract SomeType. Use the *raw* evaluator
   // entry point so any error propagates to the caller's `Result` instead of
@@ -259,21 +274,8 @@ _get_or_create_some_ty_for_trait :: (
     .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)),
     .None => Rc.new(TypeValueNode.Unit)
   );
-  if(!is_some_type(&lhs_tv), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(lhs_expr),
-              `Expected SomeType for left-hand side of where clause constraint, got ${type_to_string(&lhs_tv)}`
-            )
-          )
-        )
-      )
-    );
-  });
-  .Ok(_SomeTyResolvedResult(lhs_tv, false))
+  known := !is_some_type(&lhs_tv);
+  .Ok(_SomeTyResolvedResult(lhs_tv, false, known))
 });
 /// Check whether a where-clause LHS expression is a property access of the
 /// form `Self.X` (or any other compound expression that the evaluator
@@ -312,6 +314,7 @@ _own_associated_type_label :: (fn(lhs : &AstExpr, ensures(r.is_none() || ast_exp
 _parse_trait_where_clauses :: (
   fn(
     constraint_exprs : &ArrayList(AstExpr),
+    members : &ArrayList(AstExpr),
     self_type : &TypeValue,
     trait_ty : &TypeValue,
     collect_pending : bool,
@@ -360,8 +363,18 @@ _parse_trait_where_clauses :: (
       pending_traits.push(_PendingTraitConstraint(lhs_expr, rhs_expr, constraint_expr));
       continue;
     });
-    resolved := try(_get_or_create_some_ty_for_trait(&lhs_expr, self_type, env_mut, ctx));
-    res := resolved;
+    res := try(_get_or_create_some_ty_for_trait(&lhs_expr, members, self_type, env_mut, ctx));
+    if(res.is_known, {
+      old_self_type := ctx.self_type.clone();
+      old_self_trait_type := ctx.self_trait_type.clone();
+      ctx.self_type = .Some(Rc.clone(self_type));
+      ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+      judged := validate_concrete_type_constraints(&res.some_ty, &rhs_expr, &constraint_expr, env_mut, ctx);
+      ctx.self_type = old_self_type;
+      ctx.self_trait_type = old_self_trait_type;
+      try(judged);
+      continue;
+    });
     // Collect RHS trait exprs (single or tuple)
     rhs_trait_exprs := ArrayList(AstExpr).new();
     if(ast_expr_is_fn_call_of(&rhs_expr, BK_TUPLE, .None), {
@@ -500,45 +513,16 @@ _parse_trait_where_clauses :: (
           _ => ()
         );
       });
-      if(!is_neg, {
-        match(
-          _own_associated_type_label(&lhs_expr),
-          .Some(label) => match(trait_ty, Rc(.TraitT({ id : ab_id })) => register_trait_assoc_bound(ab_id, &label, &trait_ty2), _ => ()),
-          .None => ()
-        );
-      });
+      match(
+        _own_associated_type_label(&lhs_expr),
+        .Some(label) => match(trait_ty, Rc(.TraitT({ id : ab_id })) => register_trait_assoc_bound(ab_id, &label, &trait_ty2, is_neg), _ => ()),
+        .None => ()
+      );
       // Add constraint to SomeT's required/negative trait lists
       _add_where_clause_constraint(&res.some_ty, &trait_ty2, is_neg);
     });
   });
   .Ok(pending_traits)
-});
-/// Apply a list of where-clause constraints but swallow any error.
-/// Used by the trait-body retry pass so a failed associated-type
-/// constraint (e.g. `Self.Output` referencing a trait field the
-/// evaluator can't resolve to a SomeT) doesn't abort the
-/// whole trait definition — pending constraints fail silently.
-_drop_where_constraint_failures :: (
-  fn(
-    retry_list : &ArrayList(AstExpr),
-    self_type : &TypeValue,
-    trait_ty : &TypeValue,
-    env_mut : &Environment,
-    ctx : &mut EvalContext
-  ) -> unit
-)({
-  match(
-    _parse_trait_where_clauses(
-      retry_list,
-      self_type,
-      trait_ty,
-      false,
-      env_mut,
-      ctx
-    ),
-    .Ok(v) => v,
-    .Err(_err) => return(())
-  );
 });
 // ---------------------------------------------------------------------------
 // Observers (plans/backlog/LEXICAL_HANDLERS.md §7.4)
@@ -1272,6 +1256,7 @@ _check_defaults_as_bounded :: (
     subst_add(&mut to_bounded, &String.from("Self"), self_level, &bounded_self);
     // Not the `Self` of a trait that bounds an argument of `trait_ty`.
     match(self_type, Rc(.SomeT({ id : self_id })) => subst_limit_to(&mut to_bounded, &self_id.*), _ => ());
+    frames := env.frames_len();
     env.push_frame(false);
     add_where_clause_constraint_to_env(env, &bounded_self, trait_ty, false);
     old_expected_type := ctx.expected_type.clone();
@@ -1287,7 +1272,8 @@ _check_defaults_as_bounded :: (
     ctx.expected_type = old_expected_type;
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;
-    env.pop_frame();
+    // An error leaves the frames of the body behind.
+    while(env.frames_len() > frames, env.pop_frame());
   });
   gbc_rollback_to(&reported);
 });
@@ -1384,6 +1370,7 @@ evaluate_trait_type :: (
     ctx.self_trait_type = .Some(Rc.clone(trait_ty));
     parsed := _parse_trait_where_clauses(
       &where_clause_exprs,
+      &args,
       &self_type,
       &trait_ty,
       true,
@@ -1558,14 +1545,8 @@ evaluate_trait_type :: (
       .None => ()
     );
   });
-  // Retry any pending where-clause constraints after all fields are
-  // evaluated. The retry runs through `_drop_where_constraint_failures`
-  // (a unit-returning wrapper that drops the `Err`) so
-  // constraints that still can't resolve — typically because the LHS
-  // references an associated type the evaluator can't yet
-  // produce as a SomeT (e.g. `Self.Output`) — are silently dropped
-  // rather than aborting the whole trait. Tracked in `issues/retired/yo-self-evaluator-gaps.md`
-  // §1 (trait-checking).
+  // The constraints that name a member (`Self.Output <: Comptime`), now that
+  // the members are there.
   if(pending_constraints.len() > usize(0), {
     retry_list := ArrayList(AstExpr).new();
     (pi : usize) = usize(0);
@@ -1583,15 +1564,18 @@ evaluate_trait_type :: (
     old_self_trait_type := ctx.self_trait_type.clone();
     ctx.self_type = .Some(Rc.clone(self_type));
     ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-    _drop_where_constraint_failures(
+    retried := _parse_trait_where_clauses(
       &retry_list,
+      &args,
       &self_type,
       &trait_ty,
+      false,
       &env_mut,
       ctx
     );
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;
+    try(retried);
   });
   // The trait has all its members now, so a default's body may call any of them
   // (issues/fixed/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).

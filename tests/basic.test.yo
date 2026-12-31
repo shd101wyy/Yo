@@ -1422,13 +1422,14 @@ test("Test 'match'", {
   );
   // Test pointer as match input
   area_ptr :: (fn(shape_ptr : *Shape) -> i32)(
-    match(
-      shape_ptr,
-      // automatic dereference
-      .Circle(r) =>
-        (i32(3) * (r * r)),
-      .Rectangle(w, h) =>
-        (w * h)
+    unsafe(
+      match(
+        &shape_ptr.*,
+        .Circle(r) =>
+          (i32(3) * (r.* * r.*)),
+        .Rectangle(w, h) =>
+          (w.* * h.*)
+      )
     )
   );
   // `.Variant(..)` matches a variant WITH fields whatever its payload and
@@ -2846,7 +2847,7 @@ test("every plain-named builtin is reserved for bindings", {
   comptime_expect_error(comptime_print := 13, "names a builtin");
 });
 test("the identifier-spelled call-heads begin/tuple/array cannot be bound", {
-  // issues/begin-tuple-array-bindings-are-silently-hijacked.md: a user `begin`
+  // issues/fixed/begin-tuple-array-bindings-are-silently-hijacked.md: a user `begin`
   // or `tuple` binding compiled and ran with every call evaluating to unit
   // (the definition never ran), and `array()` resolved to the array-literal
   // builtin — all three are evaluator call-heads, now reserved like the rest.
@@ -2889,4 +2890,32 @@ test("a tuple literal whose element holds a runtime field builds it at run time"
   t := (_TupleNestedP(x : _tuple_nested_mk(i32(1)), y : i32(2)), i32(5));
   assert(t.0.x == i32(2), "the runtime field");
   assert((t.0.y == i32(2)) && (t.1 == i32(5)), "the known fields");
+});
+
+// A local named like a compiler temporary is still read before the next argument writes it
+// (issues/fixed/2026-10-25-a-user-local-named-temp-digits-skips-the-operand-spill.md).
+_minus :: (fn(a : i32, b : i32) -> i32)(a - b);
+_set_ten :: (fn(p : &mut i32) -> i32)({
+  p.* = i32(10);
+  i32(1)
+});
+test("a local named like a temporary is an ordinary operand", {
+  (mut(x_temp_1) : i32) = i32(3);
+  assert(_minus(x_temp_1, _set_ten(&mut x_temp_1)) == i32(2), "the value before the write");
+});
+
+// A `unit` index argument (issues/fixed/2026-11-15-a-unit-index-argument-emits-an-empty-c-argument.md).
+_UnitKey :: struct(n : i32);
+impl(_UnitKey, Index(unit)(Output : i32, index : (fn(self : &Self, _i : unit) -> &Self.Output)(&self.n)));
+test("a unit index argument reaches the member", {
+  b := _UnitKey(n : i32(4));
+  v := b(());
+  assert(v == i32(4), "the element");
+});
+// Locals spelled like C's feature macros are the program's own names
+// (issues/fixed/yo-names-with-a-leading-underscore-are-emitted-bare-and-can-hit-header-macros.md).
+test("a local spelled like a header macro", {
+  _GNU_SOURCE := i32(3);
+  __linux__ := i32(4);
+  assert((_GNU_SOURCE + __linux__) == i32(7), "both locals");
 });

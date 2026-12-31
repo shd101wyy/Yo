@@ -78,6 +78,10 @@ release does not change it. `.github/workflows/toolchain.yml` builds it and publ
 1. Run the workflow by hand on the commit that has the pins (`gh workflow run toolchain.yml --ref <branch>`, about three
    hours) and read its summary: the `archives` and `prove` jobs are green on both architectures.
    Compare each `manifest.tsv` with that of the last published archive: every file whose hash changed needs a reason.
+   **No file may hold a path of somebody's home directory.** A compiler writes the names of sources and objects into what it
+   makes, and an archive built on a person's machine then has the user's name inside. `assemble.py` refuses such a file in
+   an archive, on every host; Alpine's own `/home/buildozer/aports/` is let through. Anything else that was built outside CI
+   and goes out is searched by hand first: `strings -a <file> | grep -E '/(Users|home)/'`.
 2. Create the release from that run's artifact, as a pre-release so that it never becomes "latest":
    `gh run download <run> -n toolchain-archives -D out`, then
    `gh release create toolchain-<id> out/*.tar.xz --prerelease --target <commit> --title "C toolchain <id>"`.

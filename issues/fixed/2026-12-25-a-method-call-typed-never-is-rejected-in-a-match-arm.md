@@ -39,7 +39,7 @@ A free function with the same body is accepted: `stop :: (fn(w : &W) -> never)({
 ## Root cause (to confirm)
 
 Not looked for. Two records have the same symptom at other call shapes: a `never` call inside `unsafe(...)`
-(`issues/2026-12-08-a-never-call-inside-unsafe-is-rejected-in-a-match-arm.md`) and a call through a function value
+(`issues/fixed/2026-12-08-a-never-call-inside-unsafe-is-rejected-in-a-match-arm.md`) and a call through a function value
 (`issues/fixed/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md`). The
 coercion of `never` seems to be done only where a named function is called.
 

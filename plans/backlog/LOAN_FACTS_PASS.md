@@ -695,6 +695,12 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   variable of the call that is handed nowhere may hold the place: nothing can carry it out. It is reachability
   between variables, not a loan: the place has no `PlaceId`, and C1 has nothing to ask of it. It is judged with
   the classes, before the lazy pass, and is no rule of the second solve.
+  Changed 2026-12-31: which type the function is read by. A literal written as the argument, also behind the `&mut` of
+  a `&mut Impl(FnMut(…))`, is judged by the slot it fills, so its own body answers. Any other closure is read by the
+  type it has in the caller (`_own_function`): the slot's type, `Impl(FnMut(v : &T) -> R)`, says nothing of what an
+  `R` that holds `v` came from, and a closure bound to a name first gave its parameter back
+  (`issues/fixed/2026-12-31-a-closure-bound-to-a-name-gives-its-lent-parameter-back.md`; rows
+  `unsound/one-call-lend-*`; the `given` family of `scripts/origins-gen.py`).
 
 A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the
 `storage_dead`, and its entry stands at the statement that made the loan: the program wrote nothing where a scope
@@ -878,9 +884,11 @@ hold nothing), the result holds what the parameters hold and nothing else: a bod
 (E0923, N1, `closure-returns-capture`), and the call takes neither what the closure holds nor its loan, so two
 results of one `FnMut` may live side by side. A closure behind a `Dyn` is called the same way: its
 `call` member is read without its receiver (`_closure_member`, `derive.yo`; row `closure-call-static-pos`). Where no parameter can lend (`Fn() -> Option(&i32)`), the result takes
-what the closure holds (`π`), and for an `FnMut` the receiver's loan as well: two live results of one `FnMut` may both be
-made from one `&mut` capture, and they conflict on that loan (decision 37). The result of an `Fn` call does not keep the
-closure borrowed, and may outlive it. From B4 to 2026-12-28 it had the loan too, because of `r := c(); drop(c); r` over a
+what the closure holds (`π`). The result of a call, of an `Fn` or an `FnMut`, does not keep the closure borrowed, and may
+outlive it. An `FnMut` call had the receiver's loan until 2026-12-31, because two live results of one `FnMut` could both be
+made from one `&mut` capture (decision 37). The literal of such a closure is refused since 2026-12-30 (`_of_mut_capture`,
+below; rows `fnmut-gives-its-mut-capture-*`), and what an iterator behind a `&mut` capture gives is another item each time
+(row `fnmut-gives-the-items-of-its-mut-capture-pos`). From B4 to 2026-12-28 it had the loan too, because of `r := c(); drop(c); r` over a
 by-value capture. That refused `{ g }(k : i32) => g(k)` for a `g` that returns a future, and every function that returns
 what its closure parameter returned, while the program it was for is refused at the closure's literal (next paragraph). A position of a type variable of the result (`Fn(x : &T) -> U`) holds what the
 closure holds in both cases: the caller says what `U` is before the call. An origin that the slot spells
@@ -1355,7 +1363,7 @@ The adviser's review accepted this design with twelve corrections. Each was chec
 | --- | --- | --- |
 | 1 | a store or a drop through a reference is a use of the reference | V1, §5.1 |
 | 2 | an assignment's old value is a local, saved where the C saves it, and is the expression's value | `p = e` in §4.1; the depths in §5.3. Refined: the review made the save deep; the store is deep with it, or a loan the right side takes through the place being assigned is lost (row 22 of §7). *Corrected 2026-12-23: the C's place for the save was itself wrong. The save is after the right side, and the deep store is removed (§4.1, §5.3)* |
-| 3 | a closure call's result holds the receiver's loan for `Fn` too | §6.3. Refined: both halves the review offered were taken (the call rule, and today's E0912 in the body); *since 2026-12-28 the second alone, with the loan kept for `FnMut`*, and the result's origin is whatever the slot's `Fn` type names, because the corpus row `closure-returns-capture` shows a slot that ties it to a parameter alone |
+| 3 | a closure call's result holds the receiver's loan for `Fn` too | §6.3. Refined: both halves the review offered were taken (the call rule, and today's E0912 in the body); *since 2026-12-28 the second alone, for an `FnMut` since 2026-12-31*, and the result's origin is whatever the slot's `Fn` type names, because the corpus row `closure-returns-capture` shows a slot that ties it to a parameter alone |
 | 4 | every carrier of a literal is an opaque slot; the summary is never read by an enclosing body | §5.6, choice 5 of §1. Evidence beside the review's: the issue cited in §5.6, and a `h := ({ x, y : &y }(m : i32) => …)` of this lane's own, which is the same error |
 | 5 | G6 also forbids a reborrow through a `&mut` capture; the lazy pass checks every rule | §5.5, §5.2 |
 | 6 | one atom `r` has three readings and `r.*` is rewritten to it; four more tables; a place-type check | §4.1, §4.2 |

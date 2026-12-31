@@ -108,6 +108,7 @@ test_step.depend_on(tests);
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
 | `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### `StaticLibrary`
 
@@ -117,6 +118,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### `SharedLibrary`
 
@@ -126,6 +128,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
 
@@ -141,6 +144,7 @@ test_step.depend_on(tests);
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
 | `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
 | `timeout`  | `usize`        | `60`          | 每个测试的时间上限（秒，即 `yo test --timeout`）；`0` 表示不限时 |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### 优化级别
 
@@ -150,6 +154,16 @@ test_step.depend_on(tests);
 | `Optimize.ReleaseSafe`  | `-O2`      | 优化并保留安全检查   |
 | `Optimize.ReleaseFast`  | `-O3`      | 最大性能             |
 | `Optimize.ReleaseSmall` | `-Os`      | 优化二进制体积       |
+
+### 后端
+
+| 值                | C 编译器编译的内容                         |
+| ----------------- | ------------------------------------------ |
+| `Backend.Default` | 编译器的默认值，与不带该标志的 `yo compile` 相同 |
+| `Backend.C`       | C                                          |
+| `Backend.Llvm`    | LLVM IR（见 INSTALL.md 的“C 还是 LLVM IR”） |
+
+`yo build --backend <c|llvm>` 对每个步骤都优先于该字段。
 
 ### 堆
 
@@ -189,6 +203,9 @@ Yo 的许可证（`LICENSE.md`）中的 LLVM 例外为它免除了附带声明�
 | musl | 静态 musl 构建：`--target *-unknown-linux-musl`，或在 musl 机器上静态链接 | MIT |
 | Unicode 数据 | 自己或通过 `std` 调用了字符串的 `to_lowercase` 或 `to_uppercase` | Unicode License v3 |
 | WHATWG 的字符名称 | 使用了 `std/encoding/html` | BSD-3-Clause |
+| mingw-w64 的运行时 | 为 `*-pc-windows-gnullvm` 或 `-gnu` 构建 | Zope Public License 2.1，以及 MIT 和 BSD 声明 |
+
+mingw-w64 的文本在 C 工具链里：`yo toolchain path` 打印的目录中的 `NOTICES/mingw-w64*.txt`。
 
 你自己链接的库（包括 `std/crypto/tls` 用到的 OpenSSL）有它自己的许可证；静态链接会把它的代码放进程序。
 WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许可证文本在这些工具里。以上是我们对许可证的
@@ -216,6 +233,8 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `CompilationTarget.Aarch64_Pc_Windows_Msvc` | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `CompilationTarget.X86_64_Pc_Windows_Gnullvm` | `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `CompilationTarget.Aarch64_Pc_Windows_Gnullvm` | `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 
@@ -291,7 +310,7 @@ yo build -j 4
 
 | 方法                            | 描述                                                |
 | ------------------------------- | --------------------------------------------------- |
-| `step.depend_on(other)`         | 添加依赖——`other` 会在 `step` 之前构建              |
+| `step.depend_on(other)`         | 添加依赖——`other` 会在 `step` 之前构建（或运行），任何种类的步骤都可以 |
 | `step.link(library)`            | 将库链接到产物（静态库、共享库或系统库）            |
 | `step.add_c_flags(flags)`       | 添加自定义 C 编译器/链接器标志（空格分隔的字符串）  |
 
@@ -352,7 +371,7 @@ default = "src/lib.yo"
 shapes  = "src/shapes.yo"
 ```
 
-`build.yo` 在需要给模块附加系统库时才引用它。当另一个包导入该模块时，其系统库会传播到使用方的构建：
+`build.yo` 在需要给模块附加系统库时才引用它。每个直接或通过其他模块导入该模块的构件都会用这些库来编译和链接：既包括本包的构件，也包括依赖本包的其他包的构件，后者的构建文件无需提到它们：
 
 ```yo
 build :: import("std/build");
@@ -568,7 +587,7 @@ Available options:
 
 - **WebAssembly** 可以在任意宿主机上构建，`wasm32-unknown-emscripten` 使用 `emcc`。
 - **Linux** 的 x86_64 和 aarch64（各有 `-gnu` 与 `-musl`）可以用 Yo 自己的工具链 `--cc bundled`
-  从任一架构的 Linux 机器上构建（[INSTALL.md](./INSTALL.md#yo-自己的-c-工具链linux)）。
+  从任一架构的 Linux 机器上构建（[INSTALL.md](./INSTALL.md#yo-自己的-c-工具链)）。
 - 其他目标请在目标自己的操作系统和架构上构建。不使用自带工具链时，`-musl` 目标需要 musl 系统，
   例如 Alpine Linux。
 
@@ -615,6 +634,8 @@ yo build --target wasm32-unknown-emscripten
 | `x86_64-apple-darwin`         | macOS Intel                |
 | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 
@@ -747,7 +768,7 @@ Copied the same build from the shared cache
 不共享的有：面向 Windows 和 wasm 的交叉构建、使用 `zig` 或 `emcc` 的构建，以及 macOS 上带调试信息的构建。
 来自缓存的构建会再次打印它的警告。带调试信息的构建只在同一目录内共享，因为调试信息中写有该目录。
 当编译器从已求值的标准库（`std.img`，见 [INSTALL.md](./INSTALL.md)）开始时，小程序（C 不足
-512 KB）不会共享：重新编译它比再次找到它更快。
+1 MB，使用 `--optimize` 时不足 512 KB）不会共享：重新编译它比再次找到它更快。
 
 缓存保持在 1 GB 以内：构建最多每小时清理一次，删除最久未使用的内容。`YO_CACHE_MAX=<兆字节>` 设置其他
 上限。`yo cache clean` 清空它，`--no-cache` 既不读取也不写入它。
@@ -1160,7 +1181,7 @@ Building demo    → yo-out/<target>/bin/demo
 
 依赖的产物是从**依赖所在目录**构建的：它的 `root` 相对于该包，编译时用的是该包自己 `yo.toml` 的闭包（它的模块与它的依赖，而不是你的），输出落在 `deps/<包名>/` 下，因此两个包可以定义同名的库。命令行上的 `-D<依赖名>.<选项>=<值>` 会去掉前缀后传给该依赖的 `build.option("<选项>")`；你自己的 `-D` 选项对它不可见。若依赖没有 `build.yo`，或它的构建文件没有定义同名产物，构建会直接报错说明；`.artifact()` 只接受静态库。
 
-`.module("x").link(sys)` 会把依赖声明的系统库传播到链接它的那一方的链接命令中。
+依赖自己的构建文件附加到某个模块的系统库会随该模块的导入一起生效，这里不需要写任何内容。`.module("x").link(sys)` 则把本构建文件中声明的另一个系统库附加到依赖的模块 `x`。静态库所需的系统库由链接该静态库的构件来链接。
 
 ### 全局缓存
 
@@ -1255,7 +1276,7 @@ build.system_library(.{
 });
 ```
 
-当 `pkg-config` 可用时（Linux、macOS），它会自动使用 `name` 作为 pkg-config 包名来解析头文件路径和链接标志。当 `pkg-config` 不可用时（常见于 Windows），使用 fallback 字段。
+当 `pkg-config` 可用时（Linux、macOS），它会自动使用 `name` 作为 pkg-config 包名来解析头文件路径和链接标志。当 `pkg-config` 不可用时（常见于 Windows），使用 fallback 字段。依赖的构建文件中的相对 fallback 路径相对于该依赖的目录。
 
 `defines` 是一个以空格分隔的预处理器宏定义列表，Yo 会将其传递给 C 编译器（clang/gcc 使用 `-D...`，MSVC 使用 `/D...`），用于链接此系统库的任何产物。这适用于头文件修正、功能开关或属于库集成而非编译器本身的平台特定兼容性宏。
 

@@ -12,7 +12,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
-{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
+{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, enum_tag_is_wide } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -371,7 +371,10 @@ generate_union_declaration :: (fn(union_type : &TypeValue, c_name : &String, con
       match(
         &shape,
         .Overlay(names, members) => {
-          context.emitter.emit_declaration_string_line(`typedef union { // ${name} : ${type_to_string(union_type)}`);
+          // Tagged, as the forward declaration of its name is
+          // (`generate_type_declarations`): a pointer to it may be written above.
+          _prewarm_member_types(&shape, context);
+          context.emitter.emit_declaration_string_line(`typedef union ${c_name}_union { // ${name} : ${type_to_string(union_type)}`);
           _emit_members(names, members, "  ", c_name, false, context);
           context.emitter.emit_declaration_string_line(`} ${c_name};`);
           context.emitter.emit_declaration_line("");
@@ -382,8 +385,13 @@ generate_union_declaration :: (fn(union_type : &TypeValue, c_name : &String, con
     _ => ()
   )
 );
-/// Emit one `  <tag> = <discriminant><comma>` line per variant.
-_emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), variant_discriminants : &ArrayList(i64), context : &mut CodeGenContext) -> unit)({
+/// The C type `type_name` of an enum's tag, and the name of each variant's value.
+/// It is a C `enum`, but for discriminants that need 64 bits: C lets an enumerator
+/// be an `int` only, and the MSVC ABI cuts a larger one to 32 bits
+/// (issues/fixed/2026-12-25-a-discriminant-above-u32-is-truncated-on-the-msvc-abi.md).
+_emit_enum_tags :: (fn(type_name : &String, comment : &String, c_name : &String, variant_names : &ArrayList(String), variant_discriminants : &ArrayList(i64), context : &mut CodeGenContext) -> unit)({
+  wide := enum_tag_is_wide(variant_discriminants);
+  context.emitter.emit_declaration_string_line(if(wide, `typedef int64_t ${type_name};${comment}`, `typedef enum {${comment}`));
   // Enumerator prefixes derive from the PASSED c_name, never by re-keying the
   // enum type (get_enum_variant_c_name → get_type_c_name(type_key(t))): the
   // type_key render can EVOLVE between this entry's registration and its
@@ -401,9 +409,18 @@ _emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), var
     tag.push_str(clean.to_uppercase().as_str());
     comma := if(i < (n - usize(1)), ",", "");
     disc := match(variant_discriminants.get(i).copied(), .Some(d) => d, .None => i64(i));
-    context.emitter.emit_declaration_string_line(`  ${tag} = ${disc.to_string()}${comma}`);
+    context.emitter.emit_declaration_string_line(
+      cond(
+        !wide => `  ${tag} = ${disc.to_string()}${comma}`,
+        // C reads the least value as a negation of one that no type holds.
+        (disc == i64.MIN) => `#define ${tag} INT64_MIN`,
+        true => `#define ${tag} INT64_C(${disc.to_string()})`
+      )
+    );
     i = (i + usize(1));
   });
+  if(!wide, context.emitter.emit_declaration_string_line(`} ${type_name};`));
+  context.emitter.emit_declaration_line("");
 });
 /// Generate an enum declaration: a nullable-pointer typedef, a simple C enum,
 /// or a tag-enum + data-union + tagged-union struct.
@@ -423,17 +440,11 @@ generate_enum_declaration :: (fn(enum_type : &TypeValue, c_name : &String, conte
         },
         // Simple C enum (all variants fieldless).
         .Scalar(_) => {
-          context.emitter.emit_declaration_string_line(`typedef enum { // ${name} : ${type_to_string(enum_type)} (optimized as simple enum)`);
-          _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
-          context.emitter.emit_declaration_string_line(`} ${c_name};`);
-          context.emitter.emit_declaration_line("");
+          _emit_enum_tags(c_name, &` // ${name} : ${type_to_string(enum_type)} (optimized as simple enum)`, c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
         },
         .Record(names, members) => {
           // Tag enum.
-          context.emitter.emit_declaration_line("typedef enum {");
-          _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
-          context.emitter.emit_declaration_string_line(`} ${c_name}_tag;`);
-          context.emitter.emit_declaration_line("");
+          _emit_enum_tags(&`${c_name}_tag`, &String.new(), c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
           _prewarm_member_types(&shape, context);
           // Data union: a struct per variant that has a field with storage.
           for(
@@ -523,6 +534,16 @@ ${debug_async_define}
 #endif
 #include <windows.h>
 #include <process.h>
+// mingw-w64's long double is x87's, and Windows starts a thread with that unit
+// set to the 53 bits of a double. This sets all 64, as mingw-w64 does for the
+// first thread of a program. Every thread that runs Yo code does it. The DNS
+// helper and the pool callbacks run the runtime's own C alone, which has no
+// long double.
+#if defined(__MINGW32__) && defined(__x86_64__)
+#define __YO_THREAD_FPU_INIT() __asm__ volatile("fninit")
+#else
+#define __YO_THREAD_FPU_INIT() ((void)0)
+#endif
 typedef CRITICAL_SECTION __YO_THREAD_SYNC_TYPE;
 typedef CONDITION_VARIABLE __YO_COND_TYPE;
 typedef HANDLE __YO_THREAD_TYPE;
@@ -1485,7 +1506,7 @@ _walk_by_value_dep :: (fn(deps_set : &mut HashSet(String), ft : &TypeValue, self
     (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_newtype_type(ft))) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
-    is_tuple_type(ft) => {
+    (is_tuple_type(ft) || is_union_type(ft)) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
     // A closure-valued field types as the closure's Func type but is EMITTED
@@ -1884,7 +1905,7 @@ _deferred_decl_cnames :: (
         (is_enum_type(&ty) && (!can_optimize_as_simple_enum(&ty) && !can_optimize_as_nullable_pointer(&ty).is_some())) => {
           out.insert(entry.c_name.clone());
         },
-        is_tuple_type(&ty) => {
+        (is_tuple_type(&ty) || is_union_type(&ty)) => {
           out.insert(entry.c_name.clone());
         },
         true => ()
@@ -1906,7 +1927,7 @@ _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= co
 });
 /// Emit all C type declarations: runtime preamble, forward declarations, then the
 /// types in dependency (topological) order, then nullable-pointer enums and the
-/// dyn/union/future pass. (src 90-968).
+/// dyn/future pass. (src 90-968).
 ///
 /// DEFERRED (documented): Gap-6 SomeType.resolvedConcreteType field-type
 /// resolution in the dependency analysis is skipped (the corpus is monomorphized
@@ -1978,6 +1999,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
               l.push_str("; // Forward declaration");
               context.emitter.emit_declaration_string_line(&l);
             },
+            is_union_type(&ty) => context.emitter.emit_declaration_string_line(`typedef union ${cn}_union ${cn}; // Forward declaration`),
             true => ()
           )
         );
@@ -2068,6 +2090,11 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           entries.push(_TypeWalkEntry(type_id : tid.clone(), ty : ty, c_name : entry.c_name.clone(), kind : String.from("tuple")));
           cname_to_typeid.insert(entry.c_name.clone(), tid.clone());
         },
+        is_union_type(&ty) => {
+          index_of.insert(tid.clone(), entries.len());
+          entries.push(_TypeWalkEntry(type_id : tid.clone(), ty : ty, c_name : entry.c_name.clone(), kind : String.from("union")));
+          cname_to_typeid.insert(entry.c_name.clone(), tid.clone());
+        },
         true => ()
       )
     );
@@ -2133,25 +2160,22 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             },
             _ => ()
           ),
-          (e.kind == "tuple") => match(
-            &e.ty,
-            Rc(.Tuple(_, field_types)) => {
-              nft := field_types.len();
-              (ti : usize) = usize(0);
-              while(ti < nft, {
-                match(
-                  field_types.get(ti),
-                  .Some(ft) => {
-                    match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
-                    _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
-                  },
-                  .None => ()
-                );
-                ti = (ti + usize(1));
-              });
-            },
-            _ => ()
-          ),
+          ((e.kind == "tuple") || (e.kind == "union")) => {
+            field_types := match(&e.ty, Rc(.Tuple(_, held)) => Rc.clone(held), Rc(.Union(_, _, held)) => Rc.clone(held), _ => no_types());
+            nft := field_types.len();
+            (ti : usize) = usize(0);
+            while(ti < nft, {
+              match(
+                field_types.get(ti),
+                .Some(ft) => {
+                  match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
+                  _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
+                },
+                .None => ()
+              );
+              ti = (ti + usize(1));
+            });
+          },
           true => ()
         );
         in_degree.push(dset.len());
@@ -2205,6 +2229,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
         (e.kind == "struct") => generate_struct_declaration(&e.ty, e.c_name.clone(), context),
         (e.kind == "enum") => generate_enum_declaration(&e.ty, e.c_name.clone(), context),
         (e.kind == "tuple") => generate_tuple_declaration(&e.ty, e.c_name.clone(), context),
+        (e.kind == "union") => generate_union_declaration(&e.ty, e.c_name.clone(), context),
         true => ()
       )
     );
@@ -2255,7 +2280,8 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     });
     nkeys = _unseen_type_ids(context, &mut pass4_seen);
   });
-  // Fifth pass: dyn / union / future-trait declarations.
+  // Fifth pass: dyn / future-trait declarations, and a union registered since the
+  // sorted pass.
   pass5_futures := HashSet(String).new();
   pass5_seen := HashSet(String).new();
   okeys := _unseen_type_ids(context, &mut pass5_seen);
@@ -2274,7 +2300,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
               !skip,
               cond(
                 is_dyn_type(&ty) => generate_dyn_declaration(&ty, entry.c_name.clone(), context),
-                (is_union_type(&ty) && !od_done) => generate_union_declaration(&ty, entry.c_name.clone(), context),
+                (is_union_type(&ty) && !od_done && !array_available.contains(entry.c_name.clone())) => generate_union_declaration(&ty, entry.c_name.clone(), context),
                 (is_future_trait_type(&ty) && !od_done) => {
                   pass5_futures.insert(entry.c_name.clone());
                   generate_future_trait_declaration(&ty, entry.c_name.clone(), context);

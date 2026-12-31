@@ -42,8 +42,6 @@
   has_any_control_flow,
   merge_control_flows,
   expr_info_set_case_executed,
-  expr_info_set_is_primitive_match,
-  expr_info_set_primitive_pattern_values,
   expr_info_adopt_env,
   expr_info_set_lowered_to,
   push_branch_group,
@@ -107,10 +105,10 @@
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
 { in_compile_time_fn_body } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
-{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
+{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, adopt_byte_pointer_literal, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 { set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_held, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
-{ evaluate_begin_expression, attach_consumed_binding_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
+{ evaluate_begin_expression, attach_consumed_binding_exit_drops, attach_guard_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
 { evaluate_loop_clause } :: import("./while.yo");
 { evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 {
@@ -141,8 +139,7 @@
   new_pattern_ctx,
   compile_pattern,
   match_value,
-  arm_is_classic,
-  pattern_const_values
+  arm_is_classic
 } :: import("./pattern-compile.yo");
 { literal_part_has_effect, object_must_be_built } :: import("../literal-read.yo");
 { AnyError } :: import("std/error");
@@ -231,10 +228,8 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
     )
   );
 });
-/// True when `ty` is a primitive type the pre-IR `switch` emitter handles
-/// (int, float, bool, comptime_*). A match whose scrutinee is one of these and
-/// whose arms are all literal/constant/or-of-literal is stamped
-/// `is_primitive_match` so codegen keeps emitting the `switch`.
+/// Whether a match on a value of type `ty` can test it against literals (int,
+/// float, bool, comptime_*).
 is_matchable_primitive_type :: (fn(ty : &TypeValue) -> bool)(
   is_integer_type(ty) || is_float_type(ty) || is_c_compatible_type(ty) ||
     is_bool_type(ty) || is_comptime_int_type(ty)
@@ -877,6 +872,8 @@ _ArmOwnership :: struct(
   add_hidden : bool,
   /// The user bindings' types (a `(name := p)` sub-binding must be `Copy`).
   bind_tys : ArrayList(BindInfo),
+  /// The pattern's token, where the hidden bindings are made: before the guard,
+  /// whose exits drop them.
   tok : Token,
   counter : usize,
   is_mut : bool
@@ -1205,20 +1202,17 @@ _own_all :: (fn(vs : &ArrayList(Variable)) -> unit)({
   });
 });
 /// After a consuming arm's body: a binding it still owns is dropped at the
-/// arm's end (and at each exit inside it); one it moved is dropped at the
-/// exits before the move.
+/// arm's end (and at each exit inside it), the last one first, as the locals of
+/// a block are; one it moved is dropped at the exits before the move.
 _drop_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
-  (i : usize) = usize(0);
-  while(i < vs.len(), {
-    match(
-      vs.get(i).cloned(),
-      .Some(v) => cond(
-        v.*.consumed_at_token().is_some() => try(attach_consumed_binding_exit_drops(body, &v, env, ctx)),
-        true => try(drop_owned_match_binding_at_arm_end(&v, body, env, ctx))
-      ),
-      .None => ()
+  (i : usize) = vs.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    v := vs(i).clone();
+    cond(
+      v.*.consumed_at_token().is_some() => try(attach_consumed_binding_exit_drops(body, &v, env, ctx)),
+      true => try(drop_owned_match_binding_at_arm_end(&v, body, env, ctx))
     );
-    i = (i + usize(1));
   });
   .Ok(())
 });
@@ -1494,13 +1488,7 @@ _evaluate_match_impl :: (
   );
   scrutinee_type := Rc.clone(scr_info.ty());
   scrutinee_val_opt := scr_info.value();
-  // Check pointer type — dereference one level
   (matched_type : TypeValue) = Rc.clone(scrutinee_type);
-  (is_ptr_match : bool) = false;
-  if(is_pointer_type(&scrutinee_type), {
-    matched_type = match(&scrutinee_type, Rc(.Pointer(inner)) => Rc.clone(inner), _ => Rc.clone(scrutinee_type));
-    is_ptr_match = true;
-  });
   // Resolve a leaked recursive-enum SELF-SHELL (an empty-variant EnumT whose id
   // is registered in the enum-final registry) to its finalized form before
   // reading variants. The shell-patch in evaluate_enum_type replaces only ONE
@@ -1513,12 +1501,7 @@ _evaluate_match_impl :: (
   matched_type = resolve_enum_shell(&matched_type);
   scrutinee_is_enum := is_enum_type(&matched_type);
   scrutinee_is_primitive := is_matchable_primitive_type(&matched_type);
-  // The type patterns are compiled against: the scrutinee's own type (the
-  // compiler looks through one pointer level itself) with the shell resolved.
-  position_type := cond(
-    is_ptr_match => t_ptr(&matched_type),
-    true => Rc.clone(matched_type)
-  );
+  position_type := Rc.clone(matched_type);
   en_id := match(&matched_type, Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => eid.clone(), _ => String.new());
   // GADT match detection: the enum is a GADT, an expected
   // type exists to refine against, and this instantiation recorded its
@@ -1786,7 +1769,7 @@ _evaluate_match_impl :: (
       borrowed : ArrayList(String).new(),
       add_hidden : consume_drops,
       bind_tys : pc.binds.clone(),
-      tok : ast_expr_token(&arm_expr),
+      tok : ast_expr_token(&pattern_ast),
       counter : usize(0),
       is_mut : mut_places
     );
@@ -2162,6 +2145,7 @@ _evaluate_match_impl :: (
     // The guard, with the pattern's bindings in scope.
     (guard_val : Option(bool)) = Option(bool).None;
     (guard_is_runtime : bool) = false;
+    (guard_run : Option(AstExpr)) = Option(AstExpr).None;
     match(
       guard_ast.clone(),
       .Some(g) => {
@@ -2180,6 +2164,7 @@ _evaluate_match_impl :: (
         try(reject_guard_moves(guard_log_start, base_frame_count, &env));
         _commit_guard_copies(&env, base_frame_count);
         evaluated_g := match(evaluated_g_gout.get(usize(0)).cloned(), .Some(evaluated_g_g) => evaluated_g_g, .None => make_err_expr());
+        guard_run = .Some(Rc.clone(evaluated_g));
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_g)),
           .Some(gi) => {
@@ -2268,7 +2253,7 @@ _evaluate_match_impl :: (
             Rc(.EnumT(id, n, vn, vf, _, vfl, discs, eirs, eiar, etas)) => Rc.new(TypeValueNode.EnumT(id.clone(), n.clone(), Rc.clone(vn), Rc.clone(vf), Option(String).Some(vname.clone()), Rc.clone(vfl), Rc.clone(discs), eirs.*, eiar.*, Rc.clone(etas))),
             _ => Rc.clone(venum)
           );
-          cond(is_ptr_match => t_ptr(&sel), true => sel)
+          sel
         },
         _ => Rc.clone(scrutinee_type)
       );
@@ -2304,12 +2289,6 @@ _evaluate_match_impl :: (
           arm_info := new_expr_info(&env, t_unit());
           expr_info_set_lowered_to(&arm_info, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(tests), false, ptok))));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&arm_expr), &arm_info);
-        });
-      });
-      if(scrutinee_is_primitive && classic, {
-        pvals := pattern_const_values(&arm.pattern);
-        if(pvals.len() > usize(0), {
-          expr_info_set_primitive_pattern_values(&mae_info, Option(ArrayList(Option(EvalValue))).Some(pvals));
         });
       });
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&pattern_ast), &mae_info);
@@ -2350,13 +2329,22 @@ _evaluate_match_impl :: (
       if(consuming, {
         _own_all(&owned_vars);
         _own_all(&keep_vars);
+        _own_all(&unbound_vars);
+        match(
+          &guard_run,
+          .Some(g) => {
+            try(attach_guard_exit_drops(g, &owned_vars, &env, ctx));
+            try(attach_guard_exit_drops(g, &keep_vars, &env, ctx));
+            try(attach_guard_exit_drops(g, &unbound_vars, &env, ctx));
+          },
+          .None => ()
+        );
         entry_drops := ArrayList(AstExpr).new();
         (ui0 : usize) = usize(0);
         while(ui0 < unbound_vars.len(), {
           match(
             unbound_vars.get(ui0).cloned(),
             .Some(uv) => {
-              uv.*.set_is_owning_the_rc_value(true);
               entry_drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&uv.*.name)), &env, ctx)));
               uv.set_consumed_at_token(Option(Token).Some(ast_expr_token(&arm_expr)));
             },
@@ -2861,7 +2849,6 @@ _evaluate_match_impl :: (
   // ---------------------------------------------------------------------------
   // Post-loop: final result
   // ---------------------------------------------------------------------------
-  is_primitive_switch := (scrutinee_is_primitive && all_classic);
   // The arm that a known scrutinee takes leaves (`break`, or a `return` of
   // compile-time code): so does the `match`, whatever the other arms do. In code
   // that runs, a `return` stays the arm's: the C holds the other arms too, and
@@ -2875,9 +2862,6 @@ _evaluate_match_impl :: (
         out_taken.set_value(ti.value());
         out_taken.set_path_collection(ti.path_collection());
         out_taken.set_control_flow(ti.control_flow());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_taken, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_taken);
         return(.Ok(Rc.clone(expr.*)));
       }),
@@ -3066,6 +3050,11 @@ _evaluate_match_impl :: (
       try(check_comptime_int_expr_fits(&ci_mb, &result_ty_final_em, ctx));
       ci_mi = (ci_mi + usize(1));
     });
+    // Literal arms of a `*char` `match` are C strings (the cond twin).
+    (bp_mi : usize) = usize(0);
+    while(bp_mi < bodies.len(), bp_mi = (bp_mi + usize(1)), {
+      match(bodies.get(bp_mi).cloned(), .Some(bp) => adopt_byte_pointer_literal(&bp, &result_ty_final_em, &env, ctx), .None => ());
+    });
     (nb_mi : usize) = usize(0);
     while(nb_mi < never_bodies_em.len(), {
       match(never_bodies_em.get(nb_mi).cloned(), .Some(nb) => adopt_never_type(&nb, &result_ty_final_em, ctx), .None => ());
@@ -3075,9 +3064,6 @@ _evaluate_match_impl :: (
     out_em.set_value(out_val_em);
     if(arm_value_roots_computed && type_carries_origin(&result_ty_final_em), {
       expr_info_set_origin(&out_em, &Option(ArrayList(OriginRootPlace)).Some(origin_close_scrutinee_temporary(&arm_value_roots, &scrutinee_expr)));
-    });
-    if(is_primitive_switch, {
-      expr_info_set_is_primitive_match(&out_em, Option(bool).Some(true));
     });
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_em);
     attach_temp_variable_to_expr(expr, true, ctx);
@@ -3202,9 +3188,6 @@ _evaluate_match_impl :: (
             out_ret_em := new_expr_info(&env, &rt);
             out_ret_em.set_value(ret_val_em);
             out_ret_em.set_control_flow(final_cf_em.clone());
-            if(is_primitive_switch, {
-              expr_info_set_is_primitive_match(&out_ret_em, Option(bool).Some(true));
-            });
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ret_em);
           }
         );
@@ -3227,9 +3210,6 @@ _evaluate_match_impl :: (
         out_brk_em := new_expr_info(&env, t_unit());
         out_brk_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_brk_em.set_control_flow(final_cf_em.clone());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_brk_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_brk_em);
       },
       has_control_flow(final_cf_em, .Continue) => {
@@ -3250,9 +3230,6 @@ _evaluate_match_impl :: (
         out_cnt_em := new_expr_info(&env, t_unit());
         out_cnt_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_cnt_em.set_control_flow(final_cf_em);
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_cnt_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_cnt_em);
       },
       true => ()

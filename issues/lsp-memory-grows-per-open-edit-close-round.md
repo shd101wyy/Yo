@@ -2,6 +2,8 @@
 
 **Severity:** S2 — `yo lsp` grows without bound across open/edit/close rounds — a long editor session eventually exhausts memory
 
+**2026-12-31:** not measured. `g_funcval_cap_vars`, the registry the progress notes name, is still in the tree.
+
 > Found 2026-09-24 by the plateau gate of `plans/backlog/EVALUATOR_MEMORY_REDUCTION.md`
 > Phase 1 step 3. Open — root cause under investigation.
 

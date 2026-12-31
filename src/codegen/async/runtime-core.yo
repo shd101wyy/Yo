@@ -1599,16 +1599,6 @@ static bool __yo_future_abort(void* fut) {
   return retired;
 }
 
-// A pending operation held in a local is in flight like the one in the await
-// slot: the walk aborts it before the local's reference is released, and
-// waits for it when the backend cannot take it back (VERDICTS-83 §3 part 5).
-// Outside a walk the local's reference is only released.
-static void __yo_abort_walk_io_local(void* fut) {
-  if (__yo_abort_walk_on && atomic_load(&((__yo_io_future_t*)fut)->state) == 0) {
-    (void)__yo_future_abort(fut);
-  }
-}
-
 // Run, or continue, the abort walk of the task \`task\`, whose root frame is
 // \`frame\` (plans/backlog/ALLOCATION_FREE_ASYNC.md §3: the walk drops the
 // frame's locals and those of every child frame embedded in it). True when
@@ -2146,7 +2136,11 @@ static void __yo_io_spawn_task(void* fut) {
     __yo_incr_rc(fut);
     __YO_ASYNC_STAT(__YO_AS_CELL_STARTS);
     __YO_ASYNC_STAT(__YO_AS_SPAWNS);
+    // The spawner runs on after this, so a blocking await in the inline part
+    // freezes it as one in a resumed task does: count it (__yo_async_poll_step).
+    __yo_async_task_depth++;
     f->vt->resume(fut);
+    __yo_async_task_depth--;
   }
 }
 

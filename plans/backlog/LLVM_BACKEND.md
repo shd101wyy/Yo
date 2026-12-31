@@ -28,17 +28,17 @@ The first draft of this file was a proposal by another tool, for an optional bac
 clang, gcc and the sanitizer link, and its overflow-check timings, are kept in §11 with their source. §10 lists what
 it had wrong.
 
-Touches: LOWERED_IR.L-D1, LOWERED_IR.L-D7, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
+Touches: LOWERED_IR.L-D1, LOWERED_IR.default, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
 
-`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter stands, and a second reader of the form is stated
-not to fall under it (LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
+`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter ended with that emitter in v0.2.99; a second reader
+of the form never fell under it (LOWERED_IR §16). `default` is kept: the C printer writes what LLVM's leaves. `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
 the freeze it amended (`AGENTS.never-freeze`).
 
 ## 1. The decisions
 
 | # | Question | Decision |
 | --- | --- | --- |
-| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS, and v0.2.101 at the latest Windows: v0.3.0 waits for all three (*amended 2026-12-29*). The two wasm targets stay on C |
+| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS, and v0.2.101 at the latest Windows: v0.3.0 waits for all three (*amended 2026-12-29*). `wasm32-wasip1` stays on C until its own gate after v0.3.0, and `wasm32-unknown-unknown` prints IR from its first day (*amended 2027-01-01*, VERDICTS-140) |
 | LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
 | LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
 | LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
@@ -443,13 +443,19 @@ the texts read on 2026-12-25; not legal advice):
 | `aarch64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L on the arm64 leg | |
 | `aarch64-apple-darwin`, `x86_64-apple-darwin` | v0.2.100 | G-L on macOS | the Intel leg is the battery's slowest (R: `CI_ONE_HOUR`) |
 | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, and their `-gnullvm` twins once BUNDLED_TOOLCHAIN S3 has them | v0.2.100, else v0.2.101; v0.3.0 waits for it | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item with the least known about it, so its first program is run early (§8) |
-| `wasm32-wasip1`, `wasm32-unknown-emscripten` | after v0.3.0 | G-L with wasmtime and node | they stay on C. `usize` is 32 bits there, and the layout oracle checks them from v0.2.95 all the same |
+| `wasm32-wasip1` | after v0.3.0, target v0.3.3 (step WL of DIRECT_WASM_BACKEND §9) | G-L with wasmtime | it stays on C until then. `usize` is 32 bits there, and the layout oracle checks it from v0.2.95 all the same |
+| `wasm32-unknown-emscripten` | never | | it stays on C until it is deleted (step E1, VERDICTS-140) |
+| `wasm32-unknown-unknown` | from its first day (step W4b) | the floor subset of the suite under node | a new target is born on the default backend. IR text with the wasm import and export attributes links beside C (M, 2027-01-01) |
 
 `--backend llvm` works on a target before it flips, wherever the printer has its ABI family.
 
 **[`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md).** Its W3, an encoder of Yo's own, is no longer the route to
 WebAssembly without Emscripten: LLVM's WebAssembly backend through clang or `zig cc` is. W0 (the runtime without
 Emscripten's POSIX) is still needed for that, and W1's Yo runtime is unchanged. The study stays a record.
+
+**Changed on 2027-01-01 ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).** The
+wasm rows above are that ruling's: Emscripten goes, so G-L for wasm is one triple under wasmtime, and W1's Yo runtime
+is void. `emcc` is then no compiler of this backend at all (§3.9's table and E1507's text lose it at E1).
 
 ### 3.11 The surface
 
@@ -478,10 +484,10 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
 - `emcc` compiles for wasm alone, so it is no compiler of this backend until the wasm targets are.
 - `--emit-llvm <path>` names the IR file, and the C unit has its name: `<path without .ll>_chunk000.c`. It writes no
   second copy, as `--emit-c-to` does not.
-- In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
-  for every step.
-- `--static-library` is refused for now
-  ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
+- In a build file it is the field `backend : build.Backend.Llvm` (`.C`, `.Default`) of a step's config.
+  `yo build --backend` goes before it for every step.
+- A static library is an archive of two objects, the C and the IR, whose shared names end in a mark of the library's own
+  ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
 - `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse
   than a refusal. `YO_BACKEND=auto` makes C of the whole program for it. The other sanitizers work (§3.8), so
   `yo test --backend llvm` has ASan as with C.
@@ -594,8 +600,9 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
 10. The compiler builds itself through LLVM on a machine with 16 GB, and the peak of `yo` and clang together is not above
     that of C printed from YIR. Both printers keep the lowered bodies, whose memory is the YIR's to cut, so this is the
-    route that shows what LLVM adds. M (2026-12-31, Linux x64, one IR module): 7,752 MB, where C from the tree, which
-    keeps no body, had 6,858; clang and the linker at most 2,387 against 2,612.
+    route that shows what LLVM adds. **Met on Linux** (2026-12-31, run 52945461289, three rounds of each route in
+    turn): x64, C 6,552, 6,547 and 6,459 MB, LLVM 6,290, 6,299 and 6,291; arm64, C 6,921, 6,982 and 6,990 MB, LLVM
+    6,333, 6,307 and 6,325. The time is the same (753 to 866 s and 686 to 726 s, either route).
 11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
     units it changes and no other.
 
@@ -661,6 +668,30 @@ What is left to C: a body that was not lowered waits for the campaign ([the bodi
 and 35 of the 44 are trials of a generic definition. The two with an open type variable are trials too,
 `MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
 through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
+
+### 7.6 The CLI cases through LLVM
+
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the goldens of the default backend against LLVM. The first run
+(run 52878591858, 2026-12-31, Linux x64, 880 cases) had 808 that passed, 62 that differed and 9 whose pattern matched
+nothing. What each of the 71 is, and what became of it:
+
+| Cases | Why they differed | Now |
+| --- | --- | --- |
+| `build-link-static`, `build-dep-artifact`, `build-manifest-in-dependency`, `build-parallel-jobs`, `build-cache`, `build-system-root-frees-a-yo-librarys-string`, `build-declared-heap-links-a-yo-library`, `global-allocator-in-a-library` | a static library was refused | repaired: an archive of the C and the IR ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)) |
+| `units-fall-back-to-one-c-file` | the linker reads no bitcode, and `--chunk-fallback` did nothing for IR | repaired: one file of IR and no ThinLTO; its own case is `backend-llvm-needs-no-lto-linker`. This one is about one C file: C |
+| `audit-rc-write-census`, `compile-profile`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
+| `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638; the errors came in another order | repaired: `backend-llvm-calls-what-a-header-says`, and the errors come in the order of the source through both |
+| `unwrap-and-expect-need-no-unsafe` | E1510 for `f := Option(i32).unwrap` | repaired: such a value was a name that nothing defines, through both backends ([issue](../../issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md)) |
+| `a-constants-static-does-not-name-its-projects-directory`, `a-failed-body-gives-its-scopes-back`, `an-unused-module-leaves-the-c-unchanged`, `check-a-requires-over-compile-time-values-is-decided-at-the-call`, `compile-a-rest-pattern-binds-nothing`, `compile-asserts-every-runnable-clause`, `compile-erases-proved-checks`, `line-directives-c-error` | reads the C, or names the file for it | asks for C |
+| `an-edit-compiles-only-the-units-it-changes`, `compile-emit-chunks`, `compile-emit-chunks-memory-cap`, `chunk-cache-names-the-c-compiler`, `chunk-cache-names-the-c-headers`, `compile-verbose-prints-cc-line`, `shared-build-names-the-c-compiler`, `mimalloc-object-cache` | counts the C's units or the runs of the C compiler; the IR has its own files, and `backend-llvm-writes-units` counts those | asks for C |
+| `emit-via-auto-mixes-the-two-emitters`, `compile-prints-from-the-lowered-form`, `compile-report-prints-from-the-lowered-bodies`, `primitive-operator-lowering`, `async-await-fusion-lowered`, `-nested`, `-through-unsafe`, `-verdicts`, `the-evaluator-records-agree-with-the-emitter` | a report of the C emitters | asks for C |
+| `a-generator-consuming-its-own-recursive-call-compiles-under-gcc`, `gcc-keeps-the-count-of-a-cloned-option`, `build-watch-warns-of-gcc-once-a-round`, `cc-bundled-runs-the-toolchain`, `cc-zig-is-given-its-own-triple` | the C compiler is gcc, or a script that only prints its arguments: neither reads IR | asks for C |
+| `sanitize-undefined-accepted` | E1509: LLVM has no such check for IR | asks for C |
+| `emit-via-yir-lends-a-bit-field` | a header's struct with a bit-field, by value: its layout is known to C alone | accepted: E1510 names the struct, says why and names `--backend c`; gcc refuses the struct through C too (E0638). In both manuals |
+| 22 cases (`union-of-types`, `try-into-a-leaf-error-enum`, …) | the files a build leaves beside its output have other names: `<output>_ir.ll`, `<output>_chunk000.c`, `<output>_chunk_headers.c` where C leaves `<output>.c` | accepted: a run with another backend leaves them out of the comparison |
+| `heap-logging-allocator-logs-its-calls`, `fix-rest-patterns-writes-the-rest-pattern` | a line that counts functions, which `YO_BACKEND` prints and `--backend` does not, or one that counts files | accepted, in the same way |
+
+A case that asks for C has `backend=c` in its `opts` and runs through C in every run.
 
 ## 8. The schedule
 

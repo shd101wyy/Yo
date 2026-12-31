@@ -72,7 +72,7 @@ A suspension point is an `io.await` written in the `io.async` body. An `io.await
 blocks instead of suspending. `docs/*/ASYNC_AWAIT.md` states this next to the `handle.await` paragraph.
 
 A related finding is filed separately:
-`issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md` (S2).
+`issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md` (S2).
 `YO_ASYNC_STRICT=1` does not catch the probes' blocking await, because the task depth is still 0 during
 `io.spawn`'s inline cold start.
 

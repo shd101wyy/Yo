@@ -2,6 +2,8 @@
 
 **Severity:** S2 — `where(T <: IntoIterator)` rejects real iterators while prelude comments claim the blanket impl exists
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). `repros/blanket-into-iter-is-not-an-intoiterator-impl.yo` is E0602.
+
 **Status:** OPEN
 **Found:** 2026-09-08, giving `HashMap.extend` its bound.
 

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — impl assoc-const from a c_include constant passes check, fails as a pasted C-comment syntax error
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). `repros/c-include-global-accepted-by-comptime-binding.yo` passes `check` and fails in the C compiler.
+
 **Status:** PARTIALLY FIXED 2026-09-08 — the `::` half is fixed, the ASSOCIATED-CONST half is not
 **Found:** 2026-09-08, alongside `issues/fixed/c-include-global-does-not-emit-its-header.md`.
 

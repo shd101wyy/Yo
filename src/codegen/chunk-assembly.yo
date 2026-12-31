@@ -1151,4 +1151,64 @@ assemble_chunks :: (
   });
   ChunkAssembly(header_text : header_text, chunks : chunks)
 });
-export(ChunkAssembly, assemble_chunks);
+/// Add the names of the objects that `globals` defines: one definition a line,
+/// whose name ends where its `=`, its `;` or its `[` stands.
+_ca_global_names :: (fn(globals : &String, into : &mut HashSet(String), ensures(into.len() >= old(into.len()))) -> unit)(
+  for(globals.lines(), line => {
+    none := line.len();
+    end := line.find("=").unwrap_or(none).min(line.find("[").unwrap_or(none)).min(line.find(";").unwrap_or(none));
+    if((end < none) && !line.starts_with("__asm__") && !line.starts_with(" "), {
+      match(
+        line(usize(0) .. end).trim().split(" ").last(),
+        .Some(name) => if(!name.is_empty(), {
+          into.insert(name.to_string());
+        }),
+        .None => ()
+      );
+    });
+  })
+);
+/// The names of a library's units that no other file may know, each with one
+/// that is this library's own. In one C file they are `static`; in several
+/// files the linker sees them, and a program that links two Yo libraries, or
+/// one with its own copy of the same function of std, would have them twice.
+///
+/// `outside` are the symbols of the unit beside the chunks and `exports` the
+/// names the library is used by, which stay. `exports` make the new names too:
+/// two libraries in one program have no export in common.
+library_names :: (fn(declarations : &String, code : &String, globals : &String, outside : &ArrayList(String), exports : &ArrayList(String), ensures(exports.is_empty() || !names.contains_key(&exports(usize(0))))) -> (names : HashMap(String, String)))({
+  mut(own) := HashSet(String).new();
+  static_pat := String.from("static ");
+  inline_pat := String.from("inline ");
+  attr_pat := String.from("__attribute__((");
+  for(&ArrayList(String).from([declarations.clone(), code.clone()]), text => {
+    bytes := text.to_bytes();
+    (ls : usize) = usize(0);
+    while(ls < bytes.len(), ls = _ca_next_line(&bytes, ls), {
+      if(_ca_matches(&bytes, ls, &static_pat), {
+        match(
+          _ca_parse_static_fn_line(&bytes, ls, bytes.len(), &inline_pat, &attr_pat),
+          .Some(info) => {
+            own.insert(info.name.clone());
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  _ca_global_names(globals, &mut own);
+  for(outside, name => {
+    own.insert(name.clone());
+  });
+  mut(sorted) := exports.clone();
+  sorted.sort();
+  mark := `_l${hash_one(&sorted.join(" "))}`;
+  mut(names) := HashMap(String, String).new();
+  for(&own, name => {
+    if(!exports.contains(name), {
+      names.insert(name.clone(), `${name}${mark}`);
+    });
+  });
+  names
+});
+export(ChunkAssembly, assemble_chunks, library_names);

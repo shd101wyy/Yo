@@ -82,6 +82,10 @@
 #                                         a case that fetches a local git
 #                                         dependency (./remote.git) needs it,
 #                                         since --offline fetches nothing
+#                  backend=c              the case is about the C of a program,
+#                                         or about a C compiler that reads no
+#                                         LLVM IR: it runs with YO_BACKEND=c,
+#                                         whatever backend the run has
 #                  timeout=<seconds>      (default 300, per command)
 #                  env=K=V                extra environment for the run (one
 #                                         per line, repeatable). `<PROJ>` and
@@ -111,6 +115,14 @@
 #
 #   scripts/cli-diff-test.sh [case ...]            # score against goldens
 #   scripts/cli-diff-test.sh --record [case ...]   # (re)record the goldens
+#
+# ── Another backend ─────────────────────────────────────────────────────────
+#   YO_BACKEND=llvm scripts/cli-diff-test.sh       # the same goldens
+#
+# runs every case without `backend=c` through LLVM. What only says that it did
+# is left out of the comparison: the files a build leaves beside its output
+# (`<output>_ir.ll`, `<output>_chunk000.c`, …), and the lines that count
+# functions and files.
 #
 # ── Per-case verdicts (same vocabulary as scripts/diff-test.sh) ─────────────
 #   PASS         the run matches the recorded goldens
@@ -303,7 +315,7 @@ normalize_stream() {
              -e 's/(^|[^A-Za-z0-9_])[0-9a-f]{40}([^A-Za-z0-9_]|$)/\1<SHA1>\2/g' \
              -e 's/(^|[^A-Za-z0-9_])[0-9a-f]{64}([^A-Za-z0-9_]|$)/\1<SHA256>\2/g' \
              -e 's/\(key [0-9a-f]{12}\)/(key <CONTEXT_KEY>)/g' \
-             -e 's/(^|[^A-Za-z0-9_])(aarch64|arm64|x86_64|i686)-(apple-|unknown-|pc-)?(macos|darwin|linux-gnu|linux-musl|windows-msvc|windows-gnu|windows)([^A-Za-z0-9_]|$)/\1<TARGET>\5/g' \
+             -e 's/(^|[^A-Za-z0-9_])(aarch64|arm64|x86_64|i686)-(apple-|unknown-|pc-)?(macos|darwin|linux-gnu|linux-musl|windows-msvc|windows-gnullvm|windows-gnu|windows)([^A-Za-z0-9_]|$)/\1<TARGET>\5/g' \
              -e 's#(yo-out/[^[:space:]]*)\.exe([[:space:]]|$)#\1\2#g' \
     | "${SED[@]}" -E -e '\|^check: parsing .*std/prelude\.yo$|{n; s/^check: parsed [0-9]+ top-level exprs$/check: parsed <PRELUDE_EXPRS> top-level exprs/;}' \
     | if [[ -n "$YO_SELF_VERSION_RE" ]]; then "${SED[@]}" -E -e "s/(^|[^A-Za-z0-9_])yo ${YO_SELF_VERSION_RE}([^A-Za-z0-9_.-]|\$)/\1yo <VERSION>\2/g"; else cat; fi \
@@ -497,6 +509,17 @@ if [[ -n "$SHARD" ]]; then
   [[ ${#CASES[@]} -eq 0 ]] && { echo "error: shard $SHARD selects no case" >&2; exit 2; }
 fi
 
+# A case has a HOME of its own and no network, and on Linux `yo` compiles with its own C toolchain: found, or fetched, once
+# for all cases, here.
+TOOLCHAIN=
+if [[ "$(uname)" == Linux ]]; then
+  TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
+  if [[ -z "$TOOLCHAIN" ]]; then
+    "$YO_SELF_BIN" toolchain install >&2 || exit 2
+    TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
+  fi
+fi
+
 # ── run the case ────────────────────────────────────────────────────────────
 # Runs every line of the case's `cmd` in a fresh sandbox.
 # Stops at the first non-zero rc (later commands would score noise).
@@ -515,6 +538,8 @@ run_case() {
     mv "$fx" "${fx%.fixture}"
   done
 
+  [[ "$(opt "$cdir" backend "")" == c ]] && export YO_BACKEND=c
+
   local -a envkv=() kv
   # A case is hermetic unless it declares network=1: YO_OFFLINE=1 lets no
   # command fetch. A case that fetches a local git dependency declares
@@ -522,6 +547,7 @@ run_case() {
   if [[ "$(opt "$cdir" network 0)" != "1" ]] && [[ "$(opt "$cdir" offline 1)" != "0" ]]; then
     envkv+=("YO_OFFLINE=1")
   fi
+  if [[ -n "$TOOLCHAIN" ]]; then envkv+=("YO_TOOLCHAIN_DIR=$TOOLCHAIN"); fi
   while IFS= read -r kv; do
     [[ -z "$kv" ]] && continue
     kv="${kv//<PROJ>/$proj}"
@@ -548,7 +574,7 @@ run_case() {
       local shcmd="${line#\!}"
       {
         echo "\$ !${shcmd}"
-        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" bash -c "$shcmd" 2>&1 < /dev/null )
+        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" env ${TOOLCHAIN:+"YO_TOOLCHAIN_DIR=$TOOLCHAIN"} bash -c "$shcmd" 2>&1 < /dev/null )
         rc=$?
         echo "rc=$rc"
       } >> "$sand/stdout.raw"
@@ -628,6 +654,13 @@ for cdir in "${CASES[@]}"; do
     continue
   fi
   normalize_stream "$work/run/proj" "$work/run/home" < "$work/run/stdout.raw" > "$work/run.out"
+  if [[ -n "${YO_BACKEND:-}" && "$(opt "$cdir" backend "")" != c ]]; then
+    extra_ignores+=$'\n*_ir.ll\n*_ir[0-9][0-9][0-9].ll\n*_chunk[0-9][0-9][0-9].c\n*_chunk_headers.c'
+    said='^\[emit\] llvm: printed [0-9]+ of '
+    grep -q '^chunks: ' "$cdir/expected_stdout" 2>/dev/null || said+='|^chunks: [0-9]+ unit'
+    grep -vE "$said" "$work/run.out" > "$work/run.kept" || true
+    mv "$work/run.kept" "$work/run.out"
+  fi
   apply_stdout_filters "$work/run.out"
   snapshot_tree "$work/run/proj" "$extra_ignores" > "$work/run.proj.manifest"
   snapshot_tree "$work/run/home" "$extra_ignores" > "$work/run.home.manifest"

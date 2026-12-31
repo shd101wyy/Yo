@@ -10,7 +10,9 @@
 #   3. a target, an option, a knob, a std or an executable that the image was not made for is
 #      refused: the output is that of a run without an image;
 #   4. a damaged file is refused, and two processes that write one image leave one that is whole;
-#   5. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
+#   5. every option that people use takes the image, or has its reason (check-std-image-flags.sh), and the C with
+#      debug information and the LLVM IR are those of a run without it;
+#   6. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 Y=$(realpath "${1:?usage: check-std-image.sh <compiler> [program...]}")
@@ -19,7 +21,7 @@ PROGRAMS=("$@")
 [ $# -gt 0 ] || PROGRAMS=(
   a-requires-reports-its-message/fixture/main a-scoped-child-costs-no-cell/fixture/src/main
   afa9b-std-io-calls-allocate-nothing/fixture/main an-unused-module-leaves-the-c-unchanged/fixture/main
-  async-await-fusion-nested/fixture/main async-state-machine-pools/fixture/src/main
+  emit-via-yir-starts-and-waits-for-futures/fixture/src/main async-state-machine-pools/fixture/src/main
   contracts-runtime-inherited-steps/fixture/accepts contracts-runtime-inherited-steps/fixture/coroutine-yields
   contracts-runtime-inherited-steps/fixture/yields deep-struct-dag-with-borrows-checks-fast/fixture/opaque-result
   global-allocator-lazy-init/fixture/main global-allocator-tlsf-root/fixture/src/main
@@ -30,7 +32,7 @@ CASES=(
   check-generic-extern-called-with-a-callers-binder check-prelude-in-tree check-report check-report-loops
   check-std-import-repair-json check-struct-literal-vs-block heap-page-allocator-is-a-compile-error-on-wasm
   version-dispatch-exit-code yir-lowers-the-drop-function-that-codegen-writes-for-a-cell
-  the-evaluator-records-agree-with-the-emitter
+  emit-via-yir-lowers-every-instance
   audit-inout-borrow-resolves-a-dot-call-that-omits-a-defaulted-argument
   audit-inout-borrow-lists-collection-writes
 )
@@ -158,6 +160,13 @@ done
 emit wasm "$T/p/linux-only.yo" --target wasm32-wasip1; refused wasm
 grep -q '^rc=0$' "$T/wasm.0.log" && bad "wasm: linux-only.yo compiles for wasm, so the case shows nothing"
 emit linux "$T/p/linux-only.yo"; used linux
+bash "$R/scripts/check-std-image-flags.sh" "$Y" "$T/compile.img" "$STD" || fail=1
+emit symbols "$T/p/main.yo" -g; used symbols
+for g in "" -g; do
+  YO_IMAGE=off "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir0$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g: $(tail -n 3 "$T/ir.log")"
+  YO_IMAGE="$T/compile.img" "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir1$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g with the image: $(tail -n 3 "$T/ir.log")"
+  cmp "$T/ir0$g.ll" "$T/ir1$g.ll" || bad "the LLVM IR differs $g"
+done
 emit report "$T/p/main.yo" --report; refused report
 # What the compiler sets in its own environment before it compiles is no option of evaluation, nor is a name it does not know.
 YO_CC_CHECKED=' gcc' YO_TEST_PART=1 YO_DEBUG_ALLOC_VERDICT=1 YO_NAME_OF_ANOTHER_PROGRAM=1 emit own-variables "$T/p/main.yo"; used own-variables
@@ -225,7 +234,7 @@ shared() { # shared <image or empty> <source> <expected: copied or built>
 # A program with little C is made sooner than it is found again: with the image it is not shared.
 for p in main linux-only; do
   { [ $p = main ] || echo '{ String } :: import("std/string");'
-    printf 'text :: "%s";\n' "$(head -c 600000 /dev/zero | tr '\0' x)"
+    printf 'text :: "%s";\n' "$(head -c 1100000 /dev/zero | tr '\0' x)"
     sed 's/(println("hello"))/(println(text))/; s/`on the heap`/String.from(text)/' "$T/p/$p.yo"; } > "$T/p/large-$p.yo"
 done
 shared "$T/compile.img" "$T/p/large-main.yo" built

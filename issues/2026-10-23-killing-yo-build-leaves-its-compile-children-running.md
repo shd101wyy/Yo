@@ -2,6 +2,8 @@
 
 **Severity:** S2 — after `kill <yo build pid>` the artifact compile keeps running, outside any lock the caller held, and later writes its C file and binary over whatever a re-run in the same project produced.
 
+**Still there** (2026-12-31, yo-b1d): after `kill` of `yo build` the `yo compile` child ran on and wrote the binary.
+
 **Status: OPEN.** Found 2026-10-23 while tracing the two spurious
 `__yo_borrow_assert_unborrowed` build failures
 (`issues/fixed/2026-10-23-concurrent-compiles-of-one-output-share-the-code-spill-file.md`).

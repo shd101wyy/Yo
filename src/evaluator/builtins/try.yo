@@ -49,7 +49,7 @@
   BF_TRY_MATCH,
   note_try_returns
 } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering, note_chain_ref_leaves } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
 { Environment, find_variable_in_env, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, force_pending_impls_of_trait, type_head_of } :: import("../context.yo");
 { TypeValue, instance_payload_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
@@ -66,7 +66,7 @@
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 { ErrorSource, error_enum_code, is_leaf_error_enum } :: import("../error-enum.yo");
-{ result_chain_names, in_compile_time_fn_body } :: import("../utils.yo");
+{ in_compile_time_fn_body } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
@@ -126,9 +126,7 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
           .Some(et) => _TryShape.OnResult(error : et),
           .None => _TryShape.Other
         ),
-        // An instantiation first written with the prefix alias (`? :: Option`)
-        // renders as the alias's call (`?(Option(i32))`).
-        ((shown.starts_with("Option(") || shown.starts_with("?(")) && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
+        (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
         true => _TryShape.Other
       )
     },
@@ -540,8 +538,6 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   match(
     reference_payload,
     .Some(p) => {
-      // The other leaf is the `return(...)`.
-      note_chain_ref_leaves(&result_chain_names(&checked, ctx));
       ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : p, env : Rc.clone(env.*)));
     },
     .None => ()

@@ -60,6 +60,7 @@
   is_function_type,
   is_long_double_type,
   is_integer_type,
+  is_newtype_type,
   is_unit_type,
   unique_box_payload_type
 } :: import("../../types/guards.yo");
@@ -867,6 +868,19 @@ _convert :: (
     .None => .Err(lx.unlowered(node))
   )
 });
+/// What the newtype `ty` over one field holds, through every such newtype; `.None`
+/// for a type that is none.
+_inside_newtype :: (fn(ty : &TypeValue, ensures(held.is_none() || is_newtype_type(&step_base(ty)))) -> (held : Option(TypeValue)))({
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Struct({ field_types : fields, is_newtype : is_nt, is_reference_semantics : is_ref })) => cond(
+      (!is_nt.* || is_ref.* || (fields.len() != usize(1))) => .None,
+      true => match(fields.get(usize(0)), .Some(only) => .Some(recur(&only).unwrap_or(only)), .None => .None)
+    ),
+    _ => .None
+  )
+});
 /// `__yo_as(v, T)`, which `i32(v)` and `(*T)(v)` are rewritten to.
 _lower_as :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
@@ -927,6 +941,19 @@ _lower_as :: (
     handle_ty := Rc.new(TypeValueNode.Pointer(Rc.clone(to)));
     handle := _store(lx, node, &handle_ty, Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : at), ty : Rc.clone(handle_ty)));
     return(.Ok(Lowered.At(place : lx.b.project(handle, Step.DerefRaw))));
+  });
+  // A newtype over one field is that field in C, and `unsafe.cast(&v, T)` converts it.
+  held := _inside_newtype(&through);
+  if(match(&held, .Some(h) => !type_requires_explicit_copy(h), .None => false) && !are_types_compatible_exact(&step_base(&through), &step_base(&to)), {
+    whole := try(lower_place(lx, &arg));
+    if(!lx.reachable, {
+      return(.Ok(Lowered.Never));
+    });
+    (mut(at) : PlaceId) = try(_through_references(lx, node, whole));
+    while(_inside_newtype(&try(_place_ty(lx, at, node))).is_some(), {
+      at = lx.b.project(at, Step.Field(i : u32(0)));
+    });
+    return(_convert(lx, node, Operand.Copy(place : at), &to, want));
   });
   operand := try(lower_value(lx, &arg));
   if(!lx.reachable, {
@@ -1551,7 +1578,7 @@ _lower_lending :: (
 /// `AddrOf(_)`, `Prim(_, _)`, `Len`, `Cast(_)` but the three `Dyn` casts, `As`,
 /// `Runtime(_)`, `Transparent` and `Asm`.
 ///
-/// `va_start` has no code generation in the tree emitter either
+/// `va_start` has no code generation
 /// (issues/2026-12-23-the-and-va-start-have-no-code-generation.md), and its
 /// arguments have no records: it stays "unlowered".
 lower_builtin :: (

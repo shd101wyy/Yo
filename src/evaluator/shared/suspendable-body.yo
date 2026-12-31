@@ -1,0 +1,82 @@
+//! What a suspendable body is: the kinds of suspension its head admits, and how
+//! its value, its step and its end look.
+// ---------------------------------------------------------------------------
+// SuspensionKind
+// ---------------------------------------------------------------------------
+/// What a suspension point suspends on. `Await` is `io.await`; `Yield` is a
+/// `gen` or `coro` body's `yield`.
+SuspensionKind :: enum(Await, Yield);
+derive(SuspensionKind, Copy, Clone);
+/// The bit of `kind` in a `SuspensionKindSet`.
+_suspension_kind_bit :: (fn(kind : SuspensionKind) -> u8)(
+  match(kind, .Await => u8(1), .Yield => u8(2))
+);
+/// A set of suspension kinds.
+SuspensionKindSet :: struct(bits : u8);
+derive(SuspensionKindSet, Copy, Clone);
+impl(
+  SuspensionKindSet,
+  /// The empty set.
+  empty : (fn() -> SuspensionKindSet)(SuspensionKindSet(bits : u8(0))),
+  /// The set holding `kind` alone.
+  of : (fn(kind : SuspensionKind) -> SuspensionKindSet)(SuspensionKindSet(bits : _suspension_kind_bit(kind))),
+  /// This set with `kind` added.
+  with : (fn(self : &Self, kind : SuspensionKind) -> SuspensionKindSet)(SuspensionKindSet(bits : (self.bits | _suspension_kind_bit(kind)))),
+  /// True when `kind` is in the set.
+  contains : (fn(self : &Self, kind : SuspensionKind) -> bool)((self.bits & _suspension_kind_bit(kind)) != u8(0)),
+  /// True when the set holds no kind.
+  is_empty : (fn(self : &Self) -> bool)(self.bits == u8(0))
+);
+// ---------------------------------------------------------------------------
+// SuspendableBodyFacts
+// ---------------------------------------------------------------------------
+/// What a suspendable body's value holds. An `io.async` body's value is its
+/// captures, and its frame is built when it starts (`FutureValueInfo`); a
+/// `gen` body's value is its frame (GENERATORS §1: a generator is a value
+/// that moves).
+BodyValue :: enum(Captures, Frame);
+derive(BodyValue, Copy, Clone);
+/// A suspendable body's facts, each an independent field: no path derives
+/// `value` from `kinds` (ASYNC_GENERATORS §5, K2).
+SuspendableBodyFacts :: struct(
+  /// The kinds of suspension point the body's head admits.
+  /// "Is `io.await` legal here" asks whether the innermost body's set holds
+  /// `Await` (GENERATORS G13, COROUTINES C13), whatever its type parameters.
+  kinds : SuspensionKindSet,
+  value : BodyValue
+);
+derive(SuspendableBodyFacts, Copy, Clone);
+/// The facts of an `io.async` body: it suspends at awaits, its value is its
+/// captures, a task wraps its step, and it completes as a future.
+io_async_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Await),
+    value : BodyValue.Captures
+  )
+);
+/// The facts of a `gen` body (GENERATORS §6, "The general body"): it
+/// suspends at yields, its value is its frame, nothing wraps its step, and it
+/// completes as an iterator. Its type parameters are `(unit, T, unit)`.
+gen_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Frame
+  )
+);
+/// The facts of a `coro` body (COROUTINES §4, §5): a `gen` body's, except
+/// that it completes as a coroutine. Its type parameters are `(R, Y, T)`.
+coro_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Frame
+  )
+);
+export(
+  SuspensionKind,
+  SuspensionKindSet,
+  BodyValue,
+  SuspendableBodyFacts,
+  io_async_body_facts,
+  gen_body_facts,
+  coro_body_facts
+);

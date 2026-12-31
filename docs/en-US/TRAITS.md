@@ -97,7 +97,7 @@ written with `:`; `name :: value` defines a name in a block or a module and give
 member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
 default, an associated type included, in a generic `impl` as in any other.
 
-A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
+A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's (E0602). In a generic `impl` the types are compared with the type variables in them: for a trait's `-> T` a member that returns `i64` does not fit, whatever `T` is at the calls. Only the receiver may differ, and only where every call through the trait still works:
 
 | The trait declares | The member may take |
 | --- | --- |
@@ -313,6 +313,12 @@ form names the trait. Bounds of two parameters do not meet: with
 `where(T <: T1), where(U <: T2)`, `t.get_number()` is `T1`'s and `u.get_number()`
 is `T2`'s, also when `T` and `U` are one type.
 
+A constant and an associated type follow the same rule: under `where(T <: T1)`,
+`T.K` is `T1`'s `K`, and so is `Self.K` in a default of `T1` or in an `impl` of
+it. On a type, `Point.K` is the type's own constant, else the one its traits
+agree on; where two of them give it different values it is E0616, and
+`(Point <: T1).K` names the trait.
+
 ## A trait as an interface: handlers and contracts
 
 A trait is also how a function takes a capability it has no type for: the
@@ -478,6 +484,8 @@ An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A param
 `q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
 A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
 a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.
+So do a local, `(o : Option(Impl(Tr))) = v`, and a value, `ArrayList(Impl(Tr)).new()` (E0644): write the type of what goes in,
+`ArrayList(type_of(v)).new()`.
 
 ### Impl with Multiple Traits
 

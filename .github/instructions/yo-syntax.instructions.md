@@ -666,7 +666,7 @@ main :: (fn() -> unit)({
   `DerefMut`): `&list.*` is a `&[T]`, and `list.*.m()` calls a `[T]` method on the elements. `String` does
   not implement `Deref`.
 - A generic impl's `where` is not consulted when its method is resolved
-  (`issues/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
+  (`issues/fixed/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
 
 ## `match`
 
@@ -743,6 +743,8 @@ area :: (fn(s : Shape) -> i32)(
 - An `Rc(T)`/`Arc(T)` position takes ONLY the wrapper spelling (decision 31): `.Cons(h, .Cons(n, _))` through
   `tail : Rc(Self)` is E0609 naming `Rc(p)`; write `.Cons(h, Rc(.Cons(n, _)))`. A bare binding there binds the
   cell. A `Box` position is also looked through implicitly.
+- Neither `match` nor a pattern reads through a raw pointer (E0623, in `unsafe` too): write
+  `unsafe(match(p.*, …))`, or `match(&p.*, …)` for a value that is not `Copy`.
 - **Exhaustiveness is structural** (E0607): `.Some(true), .None` reports `Missing case: .Some(false)`; a
   guarded arm never covers. Integer constants and ranges are intervals of the fixed-width type (`(0..=255)`
   covers `u8`; gaps print as ranges). `usize`/`isize`, floats and strings need a `_` or binding arm.
@@ -1031,7 +1033,7 @@ erasure for the slot's pointer: `dyn(Box.new(f))`, `dyn(Rc.new(f))` or `dyn(&f)`
 closure fills one slot). `yo fix <path>` writes it for a named callable. An `Impl(Fn(...))` slot takes the
 closure bare. `dyn(Box.new(nine))` of a named `fn` boxes its code pointer. A generic type's function taken
 as a value (`ArrayList(i32).new`) is not emitted yet
-(`issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
+(`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
 `dyn(Box.new(() => ArrayList(i32).new()))`.
 
 ## Generics and traits
@@ -1345,8 +1347,8 @@ len :: (fn(s : *char) -> usize)(unsafe(strlen(s))); // wrap required
   glob. Destructuring applies the no-shadowing rule (`docs/en-US/FFI.md`,
   `plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md`).
 - **Cast a `c_include`-typed integer (`ssize_t`, `off_t`, …) to a Yo integer at the binding**: comparing it
-  directly can emit `// Failed to transpile` in condition position (invisible to `yo check`;
-  `issues/cinclude-int-comparison-fails-to-transpile.md`):
+  directly passes `yo check` and fails in `yo compile`
+  (`issues/cinclude-int-comparison-fails-to-transpile.md`):
 
 ```yo ignore
 n := i64(unsafe(write(int(fd), (*void)(p), count))); // not: n := unsafe(write(...)); n <= isize(0)

@@ -44,11 +44,9 @@
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
-{ type_intern_key } :: import("./intern.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
-{ TypeTag } :: import("./tags.yo");
 {
   is_integer_type,
   is_float_type,
@@ -2249,6 +2247,19 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut _
     Rc(.Array(element : som_elem)) => _static_origin_marks(&som_elem.*, out, seen, depth + u32(1)),
     Rc(.RefineT(som_inner, _)) => _static_origin_marks(&som_inner.*, out, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : som_fs })) => _static_origin_marks_list(&som_fs.*, out, seen, depth),
+    // A signature's own origins are bound at each call and `static` is not:
+    // `Box(Dyn(Fn(x : &str) -> R))` and `Box(Dyn(Fn(x : &(str, static)) -> R))`
+    // are two types
+    // (issues/fixed/2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md).
+    Rc(.Func({ param_types : som_ps, result : som_r })) => {
+      _static_origin_marks_list(som_ps, out, seen, depth);
+      _static_origin_marks(&som_r.*, out, seen, depth + u32(1));
+    },
+    Rc(.FnTraitT({ call_param_types : som_ps, call_result : som_r })) => {
+      _static_origin_marks_list(som_ps, out, seen, depth);
+      _static_origin_marks(&som_r.*, out, seen, depth + u32(1));
+    },
+    Rc(.DynT({ required_trait_types : som_ts })) => _static_origin_marks_list(som_ts, out, seen, depth),
     Rc(.FutureTraitT(output : som_out, origin : som_fo)) => {
       out.push_str(if(is_static_origin(&som_fo.*), "s", "n"));
       _static_origin_marks(&som_out.*, out, seen, depth + u32(1));
@@ -4369,6 +4380,21 @@ _collect_some_types_into :: (
         });
       });
     },
+    // The signature of a `Dyn(Fn(x : &T) -> R)` is a part of the type, as a
+    // function type's is
+    // (issues/fixed/2026-12-23-a-dyn-fn-built-at-a-generic-parameters-slot-keeps-the-type-variable.md).
+    Rc(.DynT({ required_trait_types : traits })) => {
+      for(&traits.*.*.items, t => {
+        match(
+          t,
+          Rc(.FnTraitT({ call_param_types : ptys, call_result : res })) => {
+            for(&ptys.*.*.items, pt => recur(pt, acc, visited_ids, free_only));
+            recur(&res.*, acc, visited_ids, free_only);
+          },
+          _ => ()
+        );
+      });
+    },
     Rc(.Tuple(_, field_types : ftys)) => {
       (i : usize) = usize(0);
       while(i < ftys.len(), {
@@ -5517,10 +5543,9 @@ _variant_storage_field_types :: (fn(fts : &SharedList(TypeValue)) -> ArrayList(T
   });
   kept
 });
-/// Whether the C `enum` of these discriminants is wider than an `int`. clang
-/// and gcc give an enum `unsigned int`, or `int` when a value is negative, and
-/// an 8-byte type when that does not hold every value. The MSVC ABI keeps
-/// `int` whatever the values (`enum_tag_bytes`).
+/// Whether the tag of an enum with these discriminants takes 64 bits: neither
+/// `int` nor `unsigned int` holds them all. It is an `int64_t` in C then, and a C
+/// `enum` otherwise, which has 32 bits on every target.
 enum_tag_is_wide :: (fn(discriminants : &ArrayList(i64), ensures(!r || (discriminants.len() > usize(0)))) -> (r : bool))({
   (low : i64) = i64(0);
   (high : i64) = i64(0);
@@ -5535,9 +5560,9 @@ enum_tag_is_wide :: (fn(discriminants : &ArrayList(i64), ensures(!r || (discrimi
 });
 /// Whether the current target has the MSVC ABI.
 _target_is_msvc :: (fn() -> bool)(match(get_current_target().abi, .Some(a) => (a == Abi.Msvc), .None => false));
-/// The size, and the alignment, of an enum's tag at the current target.
+/// The size of an enum's tag.
 enum_tag_bytes :: (fn(discriminants : &ArrayList(i64), ensures((r == usize(4)) || (r == usize(8)))) -> (r : usize))(
-  cond((enum_tag_is_wide(discriminants) && !_target_is_msvc()) => usize(8), true => usize(4))
+  cond(enum_tag_is_wide(discriminants) => usize(8), true => usize(4))
 );
 /// Return the alignment of `ty` in bytes, or `.None` if not statically known.
 /// Recurses into itself
@@ -6485,95 +6510,6 @@ dyn_dispatch_receiver_type :: (fn(t : &TypeValue) -> Option(TypeValue))({
     _ => Option(TypeValue).None
   )
 });
-/// True when the vtable slot `name` of `dyn_ty` is a projection method
-/// (`-> &T`, decision 24): the slot returns its place's address.
-dyn_vtable_slot_result_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> bool)(
-  match(
-    dyn_ty,
-    Rc(.DynT({ required_trait_types : rtt })) => {
-      (i : usize) = usize(0);
-      while(i < rtt.len(), {
-        tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        match(
-          &tt,
-          Rc(.TraitT({ body : fls_body })) => {
-            fls := fls_body.field_labels();
-            fts := fls_body.field_types();
-            (j : usize) = usize(0);
-            while(j < fls.len(), {
-              if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
-                ft := match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                return(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&tt, &ft).is_none() && fn_result_is_ref(&ft));
-              });
-              j = (j + usize(1));
-            });
-          },
-          _ => ()
-        );
-        i = (i + usize(1));
-      });
-      false
-    },
-    _ => false
-  )
-);
-/// The per-parameter pointer flags of the vtable slot `name` of `dyn_ty`
-/// (`dyn_method_slot_is_ptr`; a `Dyn(Fn(...))`'s `&mut T`),
-/// indexed like a method call's runtime arguments: `[receiver, explicit...]`
-/// (an Fn `call` slot has no receiver parameter, so its flag 0 is `false`).
-/// Empty when `dyn_ty` has no such slot.
-dyn_vtable_slot_param_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> ArrayList(bool))({
-  out := ArrayList(bool).new();
-  match(
-    dyn_ty,
-    Rc(.DynT({ required_trait_types : rtt })) => {
-      (i : usize) = usize(0);
-      while((i < rtt.len()) && out.is_empty(), {
-        tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        i = (i + usize(1));
-        match(
-          &tt,
-          Rc(.FnTraitT({ call_param_labels : cpl, call_param_types : cpts })) => if(name.* == "call", {
-            out.push(false);
-            (k : usize) = usize(0);
-            while(k < cpl.len(), {
-              out.push(match(cpts.get(k), .Some(cs) => t_slot_is_mut_ref(&cs), .None => false));
-              k = (k + usize(1));
-            });
-          }),
-          Rc(.TraitT({ body : fls_body })) => {
-            fls := fls_body.field_labels();
-            fts := fls_body.field_types();
-            (j : usize) = usize(0);
-            while((j < fls.len()) && out.is_empty(), {
-              if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
-                ft := match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                if(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&tt, &ft).is_none(), {
-                  match(
-                    &ft,
-                    Rc(.Func({ param_types : fpts })) => {
-                      slot_flags := dyn_method_slot_is_ptr(&ft);
-                      (k : usize) = usize(0);
-                      while(k < fpts.len(), {
-                        out.push(match(fpts.get(k), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false) || match(slot_flags.get(k).copied(), .Some(b) => b, .None => false));
-                        k = (k + usize(1));
-                      });
-                    },
-                    _ => ()
-                  );
-                });
-              });
-              j = (j + usize(1));
-            });
-          },
-          _ => ()
-        );
-      });
-    },
-    _ => ()
-  );
-  out
-});
 /// The note a type mismatch appends when a `Dyn` with more traits is given
 /// where one with a subset is expected (`Dyn(Sp, Ot)` for `Dyn(Sp)`): flow
 /// never converts a `Dyn`, and the explicit conversion is `upcast`
@@ -6796,7 +6732,7 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
   });
   `Enum variant "${variant}" not found in enum ${type_to_string(enum_ty)}. Its variants: ${list}.`
 });
-export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
+export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
 /// The names in `ty` that a value parameter can have: a length (`Array(u8, N)`) and,
 /// with `variables`, a type variable (the `N` of `_Grid(T, N)`, and `T` too). Not in the
