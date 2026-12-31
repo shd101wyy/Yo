@@ -50,7 +50,7 @@
 { fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 { resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ get_func_type, get_closure_capture_info } :: import("../../function-value.yo");
+{ get_func_type, get_closure_capture_info, whole_function_of } :: import("../../function-value.yo");
 { Environment, Variable, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { Emitter } :: import("../../emitter.yo");
 { Token } :: import("../../token.yo");
@@ -847,6 +847,7 @@ impl(
   /// so a sanitization collision between two DIFFERENT functions is possible —
   /// disambiguate with an `_x<k>` suffix rather than emit two definitions of one symbol.
   register_function : (fn(self : &mut Self, func_id : &FuncId, value : &EvalValue, c_name : &String) -> unit)({
+    whole := match(whole_function_of(func_id), .Some(made) => made, .None => Rc.clone(value.*));
     // Record first-registration order (insertion order) so codegen emits
     // functions deterministically instead of in HashMap bucket order.
     // Re-registration keeps the original position.
@@ -874,11 +875,11 @@ impl(
       }
     );
     def_mod := match(
-      value,
+      &whole,
       Rc(.FuncVal(fvd, _)) => ast_expr_token(&fvd.*.*.body).*.module_path.*.clone(),
       _ => String.new()
     );
-    self.functions.insert(func_id.text().clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
+    self.functions.insert(func_id.text().clone(), CodegenFunctionEntry(value : whole, c_name : final_name, def_module : def_mod));
     ()
   }),
   /// True if a function with this func_id is already registered.
