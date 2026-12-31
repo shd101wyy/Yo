@@ -1,0 +1,21 @@
+//! A header whose functions only a `Drop` body calls is included
+//! (issues/fixed/2026-12-31-a-header-that-only-a-drop-body-uses-is-not-included.md).
+{ assert } :: import("std/assert");
+c_include("<ctype.h>", toupper : (fn(c : int) -> int));
+Letter :: struct(code : i32, _seen : *i32);
+impl(
+  Letter,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      // SAFETY: `_seen` points at a local of the test, which outlives the value.
+      unsafe(self._seen.* = i32(toupper(int(self.code))));
+    })
+  )
+);
+test("a header that only a drop body uses is included", {
+  mut(seen) := i32(0);
+  {
+    _letter := Letter(code : i32(97), _seen : unsafe(addr_of(seen)));
+  };
+  assert(seen == i32(65), "the drop body called toupper");
+});
