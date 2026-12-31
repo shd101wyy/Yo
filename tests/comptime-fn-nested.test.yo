@@ -147,3 +147,26 @@ test("comptime_fn: functions that call themselves and each other by name", {
   c :: e(8);
   assert((b == i32(0)) && (c == i32(1)), "even and odd");
 });
+// A function literal in a compile-time function's body names its type parameter:
+// each call's table has functions of its own, and the literal in the body itself
+// is not emitted
+// (issues/fixed/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md).
+Named :: trait(id : (fn() -> i32), of : (fn(self : &Self) -> i32));
+First :: struct(n : i32);
+Second :: struct(n : i32);
+impl(First, Named(id : (() -> i32(1)), of : (self -> (self.n + i32(10)))));
+impl(Second, Named(id : (() -> i32(2)), of : (self -> (self.n + i32(20)))));
+Table :: struct(id : (fn() -> i32), plus : (fn(n : i32) -> i32));
+_table :: (fn(comptime(T) : Type, where(T <: Named)) -> comptime(Table))(
+  Table(id : (() -> T.id()), plus : ((n : i32) -> (n + T.id())))
+);
+_lending :: (fn(comptime(T) : Type, where(T <: Named)) -> comptime(fn(v : &T) -> i32))((fn(v : &T) -> i32)(v.of()));
+test("a function literal in a compile-time function names the type parameter", {
+  one :: _table(First);
+  two :: _table(Second);
+  assert((one.id)() == i32(1), "at one type");
+  assert((two.id)() == i32(2), "at another");
+  assert((two.plus)(i32(5)) == i32(7), "beside its own parameter");
+  of :: _lending(First);
+  assert(of(&First(n : i32(3))) == i32(13), "in its parameter's type");
+});
