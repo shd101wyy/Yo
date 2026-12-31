@@ -198,6 +198,10 @@ are in `THIRD-PARTY-NOTICES.txt` beside `LICENSE.md` in the Yo download, ready t
 | musl | a static musl build: `--target *-unknown-linux-musl`, or a static link on a musl machine | MIT |
 | Unicode data | it calls `to_lowercase` or `to_uppercase` of a string, itself or through `std` | Unicode License v3 |
 | WHATWG's character names | it uses `std/encoding/html` | BSD-3-Clause |
+| mingw-w64's runtime | a build for `*-pc-windows-gnullvm` or `-gnu` | Zope Public License 2.1, and MIT and BSD notices |
+
+The texts for mingw-w64 are in the C toolchain: the files `NOTICES/mingw-w64*.txt` in the directory that `yo toolchain path`
+prints.
 
 A library that you link, OpenSSL for `std/crypto/tls` among them, has its own licence; a static link puts its code into
 the program. A WebAssembly build holds parts of the C library of Emscripten or of the WASI SDK, whose licence texts are in
