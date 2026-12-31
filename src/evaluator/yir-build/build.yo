@@ -978,7 +978,7 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
 /// The type of what the body rooted at `root` gives: the root's own, or, when it ends in
 /// a `return` and has none, that of the value of the first `return` in it, none of a function
 /// literal's (`expr_tree_contains_return`).
-_given_type :: (fn(root : &AstExpr, infos : &ExprInfoTable) -> Option(TypeValue))({
+_given_type :: (fn(root : &AstExpr, infos : &ExprInfoTable, ensures(given.is_some() || match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => (is_unit_type(&i.ty()) || is_never_type(&i.ty())), .None => true))) -> (given : Option(TypeValue)))({
   info := expr_info_table_get(infos, ast_expr_id(root));
   match(
     &info,
@@ -1005,7 +1005,7 @@ _given_type :: (fn(root : &AstExpr, infos : &ExprInfoTable) -> Option(TypeValue)
   });
   .None
 });
-_bind_each_by_shape :: (fn(ours : &SharedList(TypeValue), theirs : &SharedList(TypeValue), bound : &mut Substitution) -> unit)({
+_bind_each_by_shape :: (fn(ours : &SharedList(TypeValue), theirs : &SharedList(TypeValue), bound : &mut Substitution, ensures(bound.names.len() >= old(bound.names.len()))) -> unit)({
   (mut(i) : usize) = usize(0);
   while((ours.len() == theirs.len()) && (i < ours.len()), i = (i + usize(1)), {
     match((ours.get(i), theirs.get(i)), (.Some(a), .Some(b)) => _bind_by_shape(&a, &b, bound), _ => ());
@@ -1013,7 +1013,7 @@ _bind_each_by_shape :: (fn(ours : &SharedList(TypeValue), theirs : &SharedList(T
 });
 /// Bind each open type variable of the declared type `slot` to the part of `given`, the
 /// type of a value of it, that stands in its place.
-_bind_by_shape :: (fn(slot : &TypeValue, given : &TypeValue, bound : &mut Substitution) -> unit)(
+_bind_by_shape :: (fn(slot : &TypeValue, given : &TypeValue, bound : &mut Substitution, ensures(bound.names.len() >= old(bound.names.len()))) -> unit)(
   match(
     slot,
     Rc(.ValueSlot(ours)) => match(given, Rc(.ValueSlot(theirs)) => recur(ours, theirs, bound), _ => recur(ours, given, bound)),
