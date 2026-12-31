@@ -324,8 +324,18 @@ evaluate_array_type :: (
   // silent zero (issues/fixed/associated-constant-in-a-type-position-resolves-to-zero.md).
   len_proj := _length_projection_text(&length_expr);
   array_type := cond(
+    // The variable is the one the name stands for: in `G(M, N)` for a `G` whose
+    // own parameters are `N` and `M`, the field `Array(T, N)` has the length `M`
+    // (issues/fixed/2026-12-31-a-generic-impl-reads-the-value-argument-of-the-constructors-parameter-with-its-name.md).
     (len_is_var && ast_expr_is_atom(&length_expr)) =>
-      t_array_var(&child_type, ast_expr_token(&length_expr).*.value.*.clone()),
+      t_array_var(
+        &child_type,
+        match(
+          len_value,
+          Rc(.TypeVal(Rc(.SomeT({ name : of })))) => of.clone(),
+          _ => ast_expr_token(&length_expr).*.value.*.clone()
+        )
+      ),
     // `Array(u8, T.BYTES)` — carry the projection; substitution resolves it
     // once `T` is bound. See `_length_projection_text` above.
     (len_is_var && len_proj.is_some()) =>
