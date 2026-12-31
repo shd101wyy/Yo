@@ -179,6 +179,7 @@
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_specialized_result, origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
+{ registered_associated_type } :: import("../types/trait-in-env.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { ImplWritten } :: import("../loans/ties.yo");
@@ -1671,12 +1672,6 @@ _is_future_handle_slot :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// In-module forward hook to `find_associated_type_from_generic_impls`
-/// (defined BELOW; it mutually recurses with try_match_generic_impl via the
-/// method finder, and Yo has no forward references). Installed by the
-/// module-level statement right after the finder's definition.
-FindAssocFromImplsFn :: (fn(t : &TypeValue, label : &String, env : &Environment) -> Option(TypeValue));
-(mut(g_find_assoc_from_impls_fn) : Option(FindAssocFromImplsFn)) = Option(FindAssocFromImplsFn).None;
 /// True when any member of `tys` is, or structurally contains, a SomeT.
 _any_type_has_some_type :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
   (ati : usize) = usize(0);
@@ -2534,7 +2529,7 @@ try_match_generic_impl :: (
                 wcr_trait := match(entry.where_constraint_traits.get(wcr_j).cloned(), .Some(t) => t, .None => t_unit());
                 wcr_subj := match(entry.where_constraint_some_types.get(wcr_j).cloned(), .Some(t) => t, .None => t_unit());
                 match(
-                  wcr_trait,
+                  &wcr_trait,
                   Rc(.TraitT(_, _, _, _, wcr_alabels, wcr_atypes)) => {
                     (wcr_k : usize) = usize(0);
                     while((wcr_k < wcr_alabels.len()) && wcr_bound.is_none(), {
@@ -2556,40 +2551,11 @@ try_match_generic_impl :: (
                             // below re-runs tmgi and fails on exactly the
                             // repeat paths this recovery exists for.
                             {
-                              wcr_tid := type_id_or_empty(&wcr_subj_bound);
-                              if(wcr_tid.len() > usize(0), {
-                                wcr_regs := get_assoc_type_entries(&wcr_subj_bound, wcr_lbl.clone());
-                                (wcr_ri : usize) = usize(0);
-                                while((wcr_ri < wcr_regs.len()) && wcr_bound.is_none(), {
-                                  match(
-                                    wcr_regs.get(wcr_ri).cloned(),
-                                    .Some(wcr_re) => match(
-                                      wcr_re.value.clone(),
-                                      .Some(Rc(.TypeVal(wcr_ret))) => if(!is_type_variable(&wcr_ret), {
-                                        wcr_bound = Option(TypeValue).Some(Rc.clone(wcr_ret));
-                                      }),
-                                      .Some(_) => (),
-                                      .None => ()
-                                    ),
-                                    .None => ()
-                                  );
-                                  wcr_ri = (wcr_ri + usize(1));
-                                });
-                              });
+                              wcr_bound = registered_associated_type(&wcr_subj_bound, &wcr_lbl, &type_id_or_empty(&wcr_trait)).filter(t => !is_type_variable(t));
                             };
-                            match(
-                              g_find_assoc_from_impls_fn,
-                              .Some(wcr_f) => if(wcr_bound.is_none(), {
-                                match(
-                                  &wcr_f(&wcr_subj_bound, &wcr_lbl, &match_env),
-                                  .Some(wcr_res) => if(!is_type_variable(wcr_res), {
-                                    wcr_bound = Option(TypeValue).Some(Rc.clone(wcr_res));
-                                  }),
-                                  .None => ()
-                                );
-                              }),
-                              .None => ()
-                            );
+                            if(wcr_bound.is_none(), {
+                              wcr_bound = find_associated_type_in_impls(&wcr_subj_bound, &wcr_lbl, Option(String).Some(get_base_trait_key(&wcr_trait)), &match_env).filter(t => !is_type_variable(t));
+                            });
                           },
                           .None => ()
                         );
@@ -2671,6 +2637,7 @@ try_match_generic_impl :: (
     // Keyed by the exact instantiation (`assoc_type_registry_key`), not the
     // bare id two instantiations can share.
     dar_tid := assoc_type_registry_key(&resolved_concrete);
+    dar_trait := get_base_trait_key(&entry.trait_type);
     if(dar_tid.len() > usize(0), {
       dar_s := subst_new();
       (dar_i : usize) = usize(0);
@@ -2698,14 +2665,14 @@ try_match_generic_impl :: (
               Rc(.TypeVal(dar_tvb)) => {
                 dar_res := substitute(&mut dar_s, &_associated_type_for_callers(entry, &dar_tvb));
                 if(somes_all_opaque_values(&dar_res) && !is_type_variable(&dar_res), {
-                  if(get_type_trait_methods_by_name(dar_tid.clone(), dar_lbl.clone()).len() == usize(0), {
+                  if(!get_type_trait_methods_by_name(&dar_tid, &dar_lbl).iter().any({ dar_trait : &dar_trait }(m) => (m.source_trait_id == dar_trait.*)), {
                     register_type_trait_method(
                       dar_tid.clone(),
                       MethodEntry(
                         label : dar_lbl.clone(),
                         ty : t_type(),
                         value : Option(EvalValue).Some(create_type_value(&dar_res)),
-                        source_trait_id : get_base_trait_key(&entry.trait_type),
+                        source_trait_id : dar_trait.clone(),
                         needs_pointer_conversion : false,
                         self_type : Option(TypeValue).None,
                         owner : String.new()
@@ -5583,7 +5550,7 @@ find_associated_type_from_generic_impls :: (
     property_name : &String,
     env : &Environment
   ) -> Option(TypeValue)
-)(_find_associated_type_in_impls(concrete_type, property_name, Option(String).None, env));
+)(find_associated_type_in_impls(concrete_type, property_name, Option(String).None, env));
 /// The associated type `written` of the impl `entry`, as a caller may read it:
 /// the impl's own origin binders (`Item : &(T, p)` in `impl(generic(T : Type,
 /// p : Origin), ArrayListIter(T, p), …)`) under a spelling no source can write
@@ -5610,7 +5577,7 @@ _associated_type_for_callers :: (fn(entry : &GenericImplEntry, written : &TypeVa
 });
 /// `find_associated_type_from_generic_impls`, among the impls of the trait
 /// whose base key is `trait_key` only when one is given.
-_find_associated_type_in_impls :: (
+find_associated_type_in_impls :: (
   fn(
     concrete_type : &TypeValue,
     property_name : &String,
@@ -5718,9 +5685,6 @@ _find_associated_type_in_impls :: (
   });
   found
 });
-// Install the in-module forward hook (see g_find_assoc_from_impls_fn above
-// try_match_generic_impl).
-g_find_assoc_from_impls_fn = Option(FindAssocFromImplsFn).Some(find_associated_type_from_generic_impls);
 // ---------------------------------------------------------------------------
 // Generic-impl DOC entries — the `yo doc` builder's view of the registry.
 // / `formatGenericImplSignature` /
@@ -8170,7 +8134,7 @@ _impl_associated_type :: (
   // with nothing mapped, only a type that names none is taken.
   nothing := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : Rc.clone(elided));
   match(
-    _find_associated_type_in_impls(receiver, label, Option(String).Some(key), env),
+    find_associated_type_in_impls(receiver, label, Option(String).Some(key), env),
     .Some(ft) => {
       own := _with_origins_mapped(&ft, &nothing, u32(0));
       if(own.is_some(), {
@@ -10189,7 +10153,7 @@ in_flight_instance_members :: (
   fn(receiver : &TypeValue, label : &String, known : &ArrayList(MethodEntry), bound_traits : &ArrayList(String), ensures(match(members.last(), .Some(m) => (m.label == label.*), .None => true))) -> (members : ArrayList(MethodEntry))
 )({
   mut(own) := ArrayList(MethodEntry).new();
-  stack_idx := match(impl_in_flight_index_declaring(receiver, label), .Some(i) => i, .None => return(own));
+  stack_idx := match(impl_in_flight_index_declaring(receiver, label, true), .Some(i) => i, .None => return(own));
   hdr := match(impl_in_flight_header_at(stack_idx), .Some(h) => h, .None => return(own));
   trait_id := hdr.current_trait_type_id.clone();
   ctor := lookup_trait_ctor_fid(&trait_id);
@@ -12871,8 +12835,8 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
-export(find_associated_type_from_generic_impls);
+export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, force_in_flight_field, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
+export(find_associated_type_from_generic_impls, find_associated_type_in_impls);
 export(is_concrete_impl_being_registered, concrete_impls_being_registered, any_generic_impl);
 export(mark_concrete_impl_being_registered);
 export(unmark_concrete_impl_being_registered);
