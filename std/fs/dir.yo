@@ -340,15 +340,22 @@ _statx_file_type :: (fn(buf : *u8, buf_size : usize) -> FileType)({
 file_type :: (fn(generic(P : ?Sized), path : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(FileType, IoError))))(
   _file_type(path.to_path(), io)
 );
+/// `n` zeroed bytes an async body owns: an abort at its await releases them,
+/// where a `malloc`ed buffer would be left behind.
+_owned_bytes :: (fn(n : usize) -> ArrayList(u8))({
+  mut(bytes) := ArrayList(u8).new();
+  bytes.resize(n, &u8(0));
+  bytes
+});
 _file_type :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(FileType, IoError))))({
   io.async(e => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e)));
-    // The buffer must be freed on BOTH paths, so the classification happens
-    // before the free and the error return after it. Both `cond`s are statements
+    // The error returns after the classification. Both `cond`s are statements
     // and the body's tail is the `.Ok(ft)`: a value-position `cond` whose
     // other arm threw emitted a read of an undeclared C temp here
     // (issues/fixed/async-cond-value-with-throwing-arm-after-await-undeclared-temp.md).
@@ -359,7 +366,6 @@ _file_type :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(FileType, Io
       },
       true => ()
     );
-    unsafe(free(.Some((*void)(buf))));
     try(IoError.check(result));
     ();
     .Ok(ft)
@@ -376,13 +382,13 @@ _file_type_or_other :: (fn(path : &Path, io : Io) -> Impl(Future(FileType)))({
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(FileType.Other));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     ft := cond(
       (result < i32(0)) => FileType.Other,
       true => unsafe(_statx_file_type(buf, buf_size))
     );
-    unsafe(free(.Some((*void)(buf))));
     ft
   })
 });
@@ -411,12 +417,12 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
     // The mapping — and the stat — happen in pass 2, one loop up.
     mut(raw) := ArrayList(struct(name : String, dt : u8, ino : u64)).new();
     buf_size := u32(4096);
-    buf := (*u8)(malloc(usize(buf_size)).unwrap());
+    buf_bytes := _owned_bytes(usize(buf_size));
+    buf := buf_bytes.ptr().unwrap();
     while(true, {
       n := e.await(unsafe(IO_dir.getdents(fd, buf, buf_size, e)));
       cond(
         (n < i32(0)) => {
-          unsafe(free(.Some((*void)(buf))));
           e.await(IO_file.close(fd, e));
           return(.Err(IoError.from_errno(i32(0) - n)));
         },
@@ -445,7 +451,6 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
         }
       );
     });
-    unsafe(free(.Some((*void)(buf))));
     e.await(IO_file.close(fd, e));
     // Pass 2 — `d_type` to `FileType`.
     mut(entries) := ArrayList(DirEntry).new();

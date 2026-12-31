@@ -465,14 +465,21 @@ extern(
 _exists :: (fn(generic(P : ?Sized), path : &P, io : Io, where(P <: ToPath)) -> Impl(Future(bool)))(
   _exists_path(path.to_path(), io)
 );
+/// `n` zeroed bytes an async body owns: an abort at its await releases them,
+/// where a `malloc`ed buffer would be left behind.
+_owned_bytes :: (fn(n : usize) -> ArrayList(u8))({
+  mut(bytes) := ArrayList(u8).new();
+  bytes.resize(n, &u8(0));
+  bytes
+});
 _exists_path :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
   io.async(io => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(false));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
-    unsafe(free(.Some((*void)(buf))));
     result >= i32(0)
   })
 });
@@ -489,9 +496,9 @@ _try_exists :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(bool, IoErr
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e)));
-    unsafe(free(.Some((*void)(buf))));
     cond(
       (result >= i32(0)) => .Ok(true),
       (((i32(0) - result) == i32(ENOENT)) || ((i32(0) - result) == i32(ENOTDIR))) => .Ok(false),
@@ -540,7 +547,8 @@ _is_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
     cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(false));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     r := cond(
       (result < i32(0)) => false,
@@ -549,7 +557,6 @@ _is_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
         unsafe(sx.is_file())
       }
     );
-    unsafe(free(.Some((*void)(buf))));
     r
   })
 });
@@ -563,7 +570,8 @@ _is_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
     cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(false));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
-    buf := (*u8)(malloc(buf_size).unwrap());
+    buf_bytes := _owned_bytes(buf_size);
+    buf := buf_bytes.ptr().unwrap();
     result := io.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, io)));
     r := cond(
       (result < i32(0)) => false,
@@ -572,7 +580,6 @@ _is_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(bool)))({
         unsafe(sx.is_directory())
       }
     );
-    unsafe(free(.Some((*void)(buf))));
     r
   })
 });
@@ -588,9 +595,9 @@ _canonicalize :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(Path, IoE
     cstr := cstr_bytes.ptr().unwrap();
     // Async stat to verify path exists (provides await point for proper RC cleanup)
     buf_size := __yo_statx_buf_size();
-    stat_buf := (*u8)(malloc(buf_size).unwrap());
+    stat_buf_bytes := _owned_bytes(buf_size);
+    stat_buf := stat_buf_bytes.ptr().unwrap();
     stat_result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, stat_buf, e)));
-    unsafe(free(.Some((*void)(stat_buf))));
     try(IoError.check(stat_result));
     // Resolve the canonical path
     resolved_buf := (*u8)(malloc(usize(4096)).unwrap());
