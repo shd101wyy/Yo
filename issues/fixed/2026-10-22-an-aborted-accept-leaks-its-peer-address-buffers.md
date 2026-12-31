@@ -2,7 +2,12 @@
 
 **Severity:** S3. Each task that is aborted while its `TcpListener.accept` is pending leaks 132 bytes, the 128-byte peer-address buffer and the 4-byte length cell.
 
-> **2026-12-28: the Unix half is fixed.** `UnixListener.accept` never used the address and no longer asks for it, so it has no buffers. `TcpListener.accept` and `Incoming.next` (`issues/2026-12-08-incoming-next-leaks-its-two-malloc-buffers-on-an-aborted-accept.md`) use theirs and still leak. The text below is from before.
+**Status:** fixed (v0.2.99). `TcpListener.accept`, `Incoming.next` and `UdpSocket`'s `recv_from` (the same shape) own their address
+buffers as `ArrayList` locals, which an abort drops with the task's frame. A pending operation the backend cannot take back at once keeps
+the frame until it retires, and Windows' blocking accept writes into a buffer of its own, so nothing writes into a released one. Tests:
+`tests/net/tcp.test.yo` and `tests/net/udp.test.yo` (the leak verdict).
+
+> **2026-12-28: the Unix half is fixed.** `UnixListener.accept` never used the address and no longer asks for it, so it has no buffers. `TcpListener.accept` and `Incoming.next` (`issues/fixed/2026-12-08-incoming-next-leaks-its-two-malloc-buffers-on-an-aborted-accept.md`) use theirs and still leak. The text below is from before.
 
 > Found 2026-10-22 by B3's Tier 1 gate (`feat/v2b-b3-std-explicit-copies`).
 > It reproduces with develop `e30c0d8ed`'s own std and tree binary, so B3

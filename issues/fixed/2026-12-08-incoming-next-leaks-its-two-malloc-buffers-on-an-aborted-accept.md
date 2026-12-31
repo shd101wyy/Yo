@@ -2,6 +2,11 @@
 
 **Severity:** S3 — each aborted `next` of `listener.incoming()` leaks 132 bytes (a 128-byte address buffer and a 4-byte length); a server loop of `select(incoming.next(io), shutdown)` leaks one pair per losing round, which grows without bound only on a long-lived server that races many rounds.
 
+**Status:** fixed (v0.2.99). `TcpListener.accept`, `Incoming.next` and `UdpSocket`'s `recv_from` (the same shape) own their address
+buffers as `ArrayList` locals, which an abort drops with the task's frame. A pending operation the backend cannot take back at once keeps
+the frame until it retires, and Windows' blocking accept writes into a buffer of its own, so nothing writes into a released one. Tests:
+`tests/net/tcp.test.yo` and `tests/net/udp.test.yo` (the leak verdict).
+
 Filed 2026-12-08 from VERDICTS-101. **Found by reading the source; the reproducer below was not run.**
 
 ## Where
