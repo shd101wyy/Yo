@@ -54,8 +54,8 @@
 { EvalContext, ExpectedTypeCtx, TypeCallResult, in_def_time_trial } :: import("../context.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
-{ TypeField, instantiate_field_default } :: import("../types/field.yo");
-{ transfer_value_into, component_lend_require_mut, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrow_place_of, local_borrow_place_text, local_borrow_require_writable, writes_through_a_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
+{ TypeField, positional_field_index, instantiate_field_default } :: import("../types/field.yo");
+{ transfer_value_into, component_lend_require_mut, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrow_place_of, local_borrow_place_text, local_borrow_require_writable, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place, writes_through_a_shared_reference } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, judge_mut_lend_value } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
@@ -109,15 +109,23 @@ try_to_call_type_with_arguments :: (
     );
     sp_i = (sp_i + usize(1));
   });
-  // Validate argument count.
-  if(n_args > n_fields, {
+  // Validate argument count. A field whose declaration gives its value takes no
+  // argument.
+  (n_open : usize) = usize(0);
+  for(
+    type_fields,
+    f => if(f.assigned_value.is_none(), {
+      n_open = (n_open + usize(1));
+    })
+  );
+  if(n_args > n_open, {
     return(
       .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(function_callee_expr),
-              `Failed to call the type. Too many members provided. Expected ${n_fields.to_string()} arguments, got ${n_args.to_string()}.`
+              `Failed to call the type. Too many members provided. Expected ${n_open.to_string()} arguments, got ${n_args.to_string()}.`
             )
           )
         )
@@ -185,7 +193,8 @@ try_to_call_type_with_arguments :: (
       i = (i + usize(1));
     });
     arg_expr := match(arg_expr_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(function_callee_expr.*));
-    field_opt := type_fields.get(i).cloned();
+    (member_element_position_index : usize) = positional_field_index(type_fields, i);
+    field_opt := type_fields.get(member_element_position_index).cloned();
     member_element := match(
       field_opt,
       .Some(f) => f.clone(),
@@ -204,7 +213,6 @@ try_to_call_type_with_arguments :: (
         )
       }
     );
-    (member_element_position_index : usize) = i;
     // Check if the arg uses a label `field: value`.
     (actual_arg_expr : AstExpr) = Rc.clone(arg_expr);
     label_match := ast_expr_is_fn_call_of(&arg_expr, ":", .Some(usize(2)));

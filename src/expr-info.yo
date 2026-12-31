@@ -48,7 +48,7 @@
   BF_DOT,
   BF_UNSAFE
 } :: import("./expr.yo");
-{ cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
+{ cloned_expr_node_count, ast_expr_token, ast_expr_first_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
 { Token, tokens_of_one_source } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
@@ -57,7 +57,6 @@
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last().cloned());
 _c_last_cloned_str_lists :: (fn(xs : &ArrayList(ArrayList(String))) -> Option(ArrayList(String)))(xs.last().cloned());
 _c_last_cloned_usize_lists :: (fn(xs : &ArrayList(ArrayList(usize))) -> Option(ArrayList(usize)))(xs.last().cloned());
 _c_clone_exprs :: (fn(xs : &ArrayList(AstExpr)) -> ArrayList(AstExpr))(xs.clone());
@@ -434,10 +433,6 @@ ExprInfoRare :: (
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)),
     /// Trait values for `dyn()` dynamic dispatch (used by codegen vtable emit).
     dyn_call_trait_values : Option(ArrayList(EvalValue)),
-    /// For cond/match: true when this branch was executed.
-    case_executed : Option(bool),
-    /// True when this match expression dispatches on primitive types (int/bool).
-    is_primitive_match : Option(bool),
     /// Compile-time pattern values for primitive match (used by codegen C switch).
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))),
     /// C struct name for the async state machine (used by codegen).
@@ -452,9 +447,6 @@ ExprInfoRare :: (
     index_trait_ptr_type : Option(TypeValue),
     index_method_type : Option(TypeValue),
     index_method_value : Option(EvalValue),
-    is_index_trait_address_of : Option(bool),
-    is_compile_time_only_assignment : Option(bool),
-    is_anonymous_function_definition : Option(bool),
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)),
     /// The step evaluated after each of `comptime_unrolled_bodies`, by index:
     /// the k-th runs when the k-th copy of the body is left by its end or by
@@ -479,24 +471,32 @@ ExprInfoRare :: (
   )
 );
 derive(ExprInfoRare, Clone);
+/// A field of `ExprInfoData` that most nodes leave empty takes one word there.
+_boxed :: (fn(generic(T : Type), v : Option(T), ensures(r.is_some() == old(v.is_some()))) -> (r : Option(Box(T))))(match(v, .Some(x) => .Some(Box.new(x)), .None => .None));
+_boxed_path :: (fn(v : ArrayList(ArrayList(String)), ensures(r.is_none() == old(v.is_empty()))) -> (r : Option(Box(ArrayList(ArrayList(String))))))(
+  _boxed(if(v.is_empty(), Option(ArrayList(ArrayList(String))).None, Option(ArrayList(ArrayList(String))).Some(v)))
+);
 ExprInfoData :: struct(
   // --- Required ---
   env : Environment,
   ty : TypeValue,
-  path_collection : ArrayList(ArrayList(String)),
+  /// `.None` for no path: two of three.
+  path_collection : Option(Box(ArrayList(ArrayList(String)))),
   // --- Optional ---
   /// Compile-time value; `.None` for runtime expressions.
   value : Option(EvalValue),
   /// Name of the temporary variable holding the value in `env`.
-  variable_name : Option(String),
+  variable_name : Option(Box(String)),
   /// True when this expression is a property-access dereference (`p.*`).
   is_accessing_property : Option(bool),
-  /// Runtime arguments in call order (used by codegen).
-  runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
+  /// Yes, no or nothing for each `_MARK_*`, in two bits: most records have none.
+  marks : u16,
   /// Control-flow flags (return, break, continue).
   control_flow : Option(ControlFlowFlags),
+  /// Runtime arguments in call order (used by codegen).
+  runtime_arg_exprs_in_order : Option(Box(ArrayList(AstExpr))),
   /// `__yo_drop` call expressions for variables needing cleanup at scope exit.
-  deferred_drop_expressions : Option(ArrayList(AstExpr)),
+  deferred_drop_expressions : Option(Box(ArrayList(AstExpr))),
   /// Root object type in a property-access chain (used for mutability analysis).
   // INLINE ON PURPOSE, and it must stay that way: a measured self-emit calls
   // `expr_info_set_origin_type` 3,073,159 times out of 3,339,110 total
@@ -511,6 +511,13 @@ ExprInfoData :: struct(
   source_variable : Option(Variable)
 );
 ExprInfo :: Rc(RefCell(ExprInfoData));
+// A third of the types that records hold are the unit type or the universe, and
+// a type node takes 160 bytes: every record holds these two.
+(g_unit_type : TypeValue) = Rc.new(TypeValueNode.Unit);
+(g_type_universe : TypeValue) = Rc.new(TypeValueNode.TypeUni(level : usize(0)));
+_one_node :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Unit) => match(&r, Rc(.Unit) => true, _ => false), _ => true))) -> (r : TypeValue))(
+  match(ty, Rc(.Unit) => Rc.clone(g_unit_type), Rc(.TypeUni(level : usize(0))) => Rc.clone(g_type_universe), _ => Rc.clone(ty))
+);
 make_expr_info :: (
   fn(
     env : Environment,
@@ -519,6 +526,7 @@ make_expr_info :: (
     value : Option(EvalValue),
     variable_name : Option(String),
     is_accessing_property : Option(bool),
+    marks : u16,
     runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
     control_flow : Option(ControlFlowFlags),
     deferred_drop_expressions : Option(ArrayList(AstExpr)),
@@ -531,14 +539,15 @@ make_expr_info :: (
     RefCell(ExprInfoData).new(
       ExprInfoData(
         env : env,
-        ty : ty,
-        path_collection : path_collection,
+        ty : _one_node(&ty),
+        path_collection : _boxed_path(path_collection),
         value : value,
-        variable_name : variable_name,
+        variable_name : _boxed(variable_name),
         is_accessing_property : is_accessing_property,
-        runtime_arg_exprs_in_order : runtime_arg_exprs_in_order,
+        marks : marks,
         control_flow : control_flow,
-        deferred_drop_expressions : deferred_drop_expressions,
+        runtime_arg_exprs_in_order : _boxed(runtime_arg_exprs_in_order),
+        deferred_drop_expressions : _boxed(deferred_drop_expressions),
         origin_type : origin_type,
         rare : rare,
         source_variable : source_variable
@@ -552,15 +561,16 @@ make_expr_info :: (
 /// literals back once `SEED_VERSION` carries the fix
 /// (issues/fixed/2026-11-06-a-closure-literal-at-a-generic-fnmut-ref-slot-spills-void.md).
 _vh_ei_env :: (fn(d : &ExprInfoData) -> Environment)(Rc.clone(d.env));
+_vh_ei_marks :: (fn(d : &ExprInfoData, ensures(m == d.marks)) -> (m : u16))(d.marks);
 _vh_ei_rare_is_none :: (fn(d : &ExprInfoData) -> bool)(d.rare.is_none());
 _vh_ei_ty :: (fn(d : &ExprInfoData) -> TypeValue)(Rc.clone(d.ty));
-_vh_ei_path_collection :: (fn(d : &ExprInfoData) -> ArrayList(ArrayList(String)))(d.path_collection.clone());
+_vh_ei_path_collection :: (fn(d : &ExprInfoData) -> ArrayList(ArrayList(String)))(match(&d.path_collection, .Some(b) => b.*.*.clone(), .None => ArrayList(ArrayList(String)).new()));
 _vh_ei_value :: (fn(d : &ExprInfoData) -> Option(EvalValue))(d.value.clone());
-_vh_ei_variable_name :: (fn(d : &ExprInfoData) -> Option(String))(d.variable_name.clone());
+_vh_ei_variable_name :: (fn(d : &ExprInfoData) -> Option(String))(match(&d.variable_name, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_is_accessing_property :: (fn(d : &ExprInfoData) -> Option(bool))(d.is_accessing_property);
-_vh_ei_runtime_arg_exprs_in_order :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(d.runtime_arg_exprs_in_order.clone());
+_vh_ei_runtime_arg_exprs_in_order :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(match(&d.runtime_arg_exprs_in_order, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_control_flow :: (fn(d : &ExprInfoData) -> Option(ControlFlowFlags))(d.control_flow.clone());
-_vh_ei_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(d.deferred_drop_expressions.clone());
+_vh_ei_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(match(&d.deferred_drop_expressions, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_origin_type :: (fn(d : &ExprInfoData) -> Option(TypeValue))(d.origin_type.clone());
 _vh_ei_rare :: (fn(d : &ExprInfoData) -> Option(Box(ExprInfoRare)))(d.rare.clone());
 _vh_ei_source_variable :: (fn(d : &ExprInfoData) -> Option(Variable))(d.source_variable.clone());
@@ -576,13 +586,13 @@ impl(
   ),
   ty : (fn(self : &Self) -> TypeValue)(self.*.*.with(_vh_ei_ty)),
   set_ty : (fn(self : &Self, v : TypeValue) -> unit)(
-    self.*.*.with_mut({ v : Rc.clone(v) }(d) => {
+    self.*.*.with_mut({ v : _one_node(&v) }(d) => {
       d.ty = v;
     })
   ),
   path_collection : (fn(self : &Self) -> ArrayList(ArrayList(String)))(self.*.*.with(_vh_ei_path_collection)),
   set_path_collection : (fn(self : &Self, v : ArrayList(ArrayList(String))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed_path(v) }(d) => {
       d.path_collection = v;
     })
   ),
@@ -594,7 +604,7 @@ impl(
   ),
   variable_name : (fn(self : &Self) -> Option(String))(self.*.*.with(_vh_ei_variable_name)),
   set_variable_name : (fn(self : &Self, v : Option(String)) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.variable_name = v;
     })
   ),
@@ -606,7 +616,7 @@ impl(
   ),
   runtime_arg_exprs_in_order : (fn(self : &Self) -> Option(ArrayList(AstExpr)))(self.*.*.with(_vh_ei_runtime_arg_exprs_in_order)),
   set_runtime_arg_exprs_in_order : (fn(self : &Self, v : Option(ArrayList(AstExpr))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.runtime_arg_exprs_in_order = v;
     })
   ),
@@ -618,7 +628,7 @@ impl(
   ),
   deferred_drop_expressions : (fn(self : &Self) -> Option(ArrayList(AstExpr)))(self.*.*.with(_vh_ei_deferred_drop_expressions)),
   set_deferred_drop_expressions : (fn(self : &Self, v : Option(ArrayList(AstExpr))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.deferred_drop_expressions = v;
     })
   ),
@@ -671,6 +681,7 @@ new_expr_info :: (fn(env : &Environment, ty : &TypeValue) -> ExprInfo)(
     value : Option(EvalValue).None,
     variable_name : Option(String).None,
     is_accessing_property : Option(bool).None,
+    marks : u16(0),
     runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)).None,
     control_flow : Option(ControlFlowFlags).None,
     deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
@@ -704,6 +715,7 @@ clone_expr_info_for_shared_begin_result :: (fn(src : &ExprInfo, env : &Environme
     value : src.value(),
     variable_name : src.variable_name(),
     is_accessing_property : src.is_accessing_property(),
+    marks : src.*.*.with(_vh_ei_marks),
     runtime_arg_exprs_in_order : src.runtime_arg_exprs_in_order(),
     control_flow : src.control_flow(),
     deferred_drop_expressions : src.deferred_drop_expressions(),
@@ -713,7 +725,22 @@ clone_expr_info_for_shared_begin_result :: (fn(src : &ExprInfo, env : &Environme
   )
 );
 // ---------------------------------------------------------------------------
-// ExprInfoRare accessors
+// ExprInfoRare accessors, and those of the marks
+_MARK_CASE_EXECUTED :: u16(0);
+_MARK_IS_PRIMITIVE_MATCH :: u16(2);
+_MARK_IS_INDEX_TRAIT_ADDRESS_OF :: u16(4);
+_MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT :: u16(6);
+_MARK_IS_ANONYMOUS_FUNCTION_DEFINITION :: u16(8);
+_mark :: (fn(info : &ExprInfo, at : u16, requires(at < u16(16)), ensures(r.is_none() || (info.*.*.with(_vh_ei_marks) != u16(0)))) -> (r : Option(bool)))({
+  bits := ((info.*.*.with(_vh_ei_marks) >> at) & u16(3));
+  if(bits == u16(0), .None, .Some(bits == u16(3)))
+});
+_set_mark :: (fn(info : &ExprInfo, at : u16, v : Option(bool), requires(at < u16(16)), ensures(_mark(info, at) == v)) -> unit)({
+  bits := match(v, .None => u16(0), .Some(true) => u16(3), .Some(false) => u16(1));
+  info.*.*.with_mut({ at, bits }(d) => {
+    d.marks = ((d.marks & ~(u16(3) << at)) | (bits << at));
+  });
+});
 _vh_expr_info_doc_comment :: (fn(d : &ExprInfoData) -> Option(String))(
   match(
     &d.rare,
@@ -884,66 +911,12 @@ expr_info_set_index_method_value :: (fn(info : &ExprInfo, v : &Option(EvalValue)
   _expr_info_rare_put(info, r);
   ()
 });
-_vh_expr_info_is_index_trait_address_of :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_index_trait_address_of,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_index_trait_address_of :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_index_trait_address_of)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_index_trait_address_of :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_index_trait_address_of = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
-_vh_expr_info_is_compile_time_only_assignment :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_compile_time_only_assignment,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_compile_time_only_assignment :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_compile_time_only_assignment)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_compile_time_only_assignment :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_compile_time_only_assignment = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
-_vh_expr_info_is_anonymous_function_definition :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_anonymous_function_definition,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_anonymous_function_definition :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_anonymous_function_definition)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_anonymous_function_definition :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_anonymous_function_definition = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
+expr_info_is_index_trait_address_of :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF));
+expr_info_set_is_index_trait_address_of :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF, v));
+expr_info_is_compile_time_only_assignment :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT));
+expr_info_set_is_compile_time_only_assignment :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT, v));
+expr_info_is_anonymous_function_definition :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_ANONYMOUS_FUNCTION_DEFINITION));
+expr_info_set_is_anonymous_function_definition :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_ANONYMOUS_FUNCTION_DEFINITION, v));
 _vh_expr_info_comptime_unrolled_bodies :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(
   match(
     &d.rare,
@@ -1004,8 +977,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     converted_runtime_type : Option(TypeValue).None,
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)).None,
     dyn_call_trait_values : Option(ArrayList(EvalValue)).None,
-    case_executed : Option(bool).None,
-    is_primitive_match : Option(bool).None,
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))).None,
     async_state_machine_struct_name : Option(String).None,
     closure_function_value : Option(EvalValue).None,
@@ -1017,9 +988,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     index_trait_ptr_type : Option(TypeValue).None,
     index_method_type : Option(TypeValue).None,
     index_method_value : Option(EvalValue).None,
-    is_index_trait_address_of : Option(bool).None,
-    is_compile_time_only_assignment : Option(bool).None,
-    is_anonymous_function_definition : Option(bool).None,
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)).None,
     comptime_unrolled_steps : Option(ArrayList(AstExpr)).None,
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
@@ -1115,24 +1083,12 @@ expr_info_set_dyn_call_trait_values :: (
   r.dyn_call_trait_values = v.clone();
   _expr_info_rare_put(info, r);
 });
-_vh_expr_info_case_executed :: (fn(d : &ExprInfoData) -> Option(bool))(match(&d.rare, .Some(r) => r.*.*.case_executed, .None => Option(bool).None));
-expr_info_case_executed :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_case_executed)
-);
-expr_info_set_case_executed :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  mut(r) := _expr_info_rare_take(info);
-  r.case_executed = v;
-  _expr_info_rare_put(info, r);
-});
-_vh_expr_info_is_primitive_match :: (fn(d : &ExprInfoData) -> Option(bool))(match(&d.rare, .Some(r) => r.*.*.is_primitive_match, .None => Option(bool).None));
-expr_info_is_primitive_match :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_primitive_match)
-);
-expr_info_set_is_primitive_match :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  mut(r) := _expr_info_rare_take(info);
-  r.is_primitive_match = v;
-  _expr_info_rare_put(info, r);
-});
+/// For cond/match: true when this branch was executed.
+expr_info_case_executed :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_CASE_EXECUTED));
+expr_info_set_case_executed :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_CASE_EXECUTED, v));
+/// True when a match dispatches on a primitive type (an integer or a bool).
+expr_info_is_primitive_match :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_PRIMITIVE_MATCH));
+expr_info_set_is_primitive_match :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_PRIMITIVE_MATCH, v));
 _vh_expr_info_primitive_pattern_values :: (fn(d : &ExprInfoData) -> Option(ArrayList(Option(EvalValue))))(
   match(
     &d.rare,
@@ -2146,35 +2102,40 @@ clear_skipped_operand_drops :: (fn(operand_id : ExprId) -> unit)({
 lookup_skipped_operand_drops :: (fn(operand_id : ExprId) -> Option(ArrayList(AstExpr)))(
   g_skipped_operand_drops.with(m => m.get(&operand_id).cloned())
 );
-/// The source tokens of expressions a statement creates only to LEND them —
-/// a temporary passed to a `&T`/`&mut T` parameter (`show(&make())`, the
-/// exempt `show(make())`, a `&self` receiver) or a borrowed `match` scrutinee
-/// (`note_lent_temporary`, keyed `module_path:row:column`). TOKEN-keyed,
-/// like `g_borrowed_match_sites`: a call argument is evaluated several times
-/// (candidate trials, the final pass) and every evaluation mints its own
-/// temp name, so the token is the one fact every pass shares. The emitter
-/// correlates the tokens with the drops the block actually scheduled
-/// (`_flush_stmt_lent_temp_drops`, codegen/exprs/begin.yo): a borrowed
-/// temporary is dropped at the end of the STATEMENT that created it — Rust's
-/// temporary lifetime (plans/archive/VALUES_BY_DEFAULT.md, "`&temp` is allowed") —
-/// not at the enclosing block's end. There is no lifetime extension: a
-/// binding of a borrow of a temporary is rejected, so the borrow always ends
-/// with its statement.
-(g_lent_temp_tokens : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-lent_temp_token_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`);
-note_lent_temporary :: (fn(lent_in : &AstExpr) -> unit)({
-  // Mark the STRIPPED expression: the borrowed temp is minted at the inner
-  // expression's token (`&mk()`'s temp is `mk()`'s), so the token recorded
-  // here must be the one the temp's Variable carries.
-  lent := ast_expr_strip_borrow_marker(lent_in);
-  tok := ast_expr_token(&lent);
-  if(tok.*.module_path.*.starts_with(String.from("auto-generated://")), {
-    return(());
-  });
-  lt_key := lent_temp_token_key(&tok);
-  _i := g_lent_temp_tokens.with_mut({ lt_key }(s) => s.insert(lt_key));
-  ()
+/// A token as a key: `module_path:row:column`.
+token_site_key :: (fn(tok : &Token, ensures(r.len() > usize(0))) -> (r : String))(`${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`);
+/// Where the statement `stmt` starts in its source: the earlier of its head
+/// token and its first one. The head of `mk().k` stands after `mk`; the pieces
+/// of a template string have the template's head, which stands before what
+/// each interpolates, so no piece is a statement of its own.
+statement_start_token :: (fn(stmt : &AstExpr, ensures(r.*.character <= ast_expr_token(stmt).*.character)) -> (r : Token))({
+  head := ast_expr_token(stmt);
+  first := ast_expr_first_token(stmt);
+  if((first.*.module_path.* == head.*.module_path.*) && (first.*.character < head.*.character), first, head)
 });
+/// A temporary lives to the end of its statement, or as long as something
+/// borrows from it (`TEMPORARIES.statement-end`). Whether a temporary whose
+/// token is `at` is the statement's that starts at `stmt`
+/// (`statement_start_token`): in the same module and at or after it, and
+/// before the start `next` of the block's next
+/// statement where that one stands in the statement's module. Both emitters and
+/// the loan pass ask this, so a temporary's drop and the end of its storage are
+/// at one place. A statement the evaluator made has the token of the form it
+/// came from, which stands after what the form holds
+/// (`{ s := e; __yo_try_match(s) }` for `try(e)`): a temporary of `e` is not
+/// that statement's and ends with the block. A statement with no written token
+/// has none.
+temporary_of_statement :: (
+  fn(stmt : &Token, next : &Option(Token), at : &Token, ensures(!inside || !stmt.*.*.module_path.*.starts_with("auto-generated://"))) -> (inside : bool)
+)(
+  !stmt.*.*.module_path.*.starts_with("auto-generated://") && (stmt.*.*.module_path.* == at.*.*.module_path.*) && (
+    (at.*.*.row > stmt.*.*.row) || ((at.*.*.row == stmt.*.*.row) && (at.*.*.column >= stmt.*.*.column))
+  ) && match(
+    next,
+    .Some(n) => !((n.*.*.module_path.* == stmt.*.*.module_path.*) && ((n.*.*.row < at.*.*.row) || ((n.*.*.row == at.*.*.row) && (n.*.*.column <= at.*.*.column)))),
+    .None => true
+  )
+);
 /// The `:=` bindings R-TAIL bound as references (VERDICTS-41 Q1; the
 /// evaluator's `_bind_projection_result` chain path) and the run-time
 /// `ensures` check's bindings of a projection's result
@@ -2186,7 +2147,7 @@ note_lent_temporary :: (fn(lent_in : &AstExpr) -> unit)({
 (g_chain_ref_bindings : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (g_chain_ref_binding_leaves : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 note_chain_ref_binding :: (fn(name_tok : &Token, leaves : &ArrayList(AstExpr)) -> unit)({
-  name_key := lent_temp_token_key(name_tok);
+  name_key := token_site_key(name_tok);
   _b := g_chain_ref_bindings.with_mut({ name_key }(s) => s.insert(name_key));
   note_chain_ref_leaves(leaves);
 });
@@ -2197,15 +2158,15 @@ note_chain_ref_binding :: (fn(name_tok : &Token, leaves : &ArrayList(AstExpr)) -
 note_chain_ref_leaves :: (fn(leaves : &ArrayList(AstExpr)) -> unit)({
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
-    leaf_key := lent_temp_token_key(&ast_expr_token(&leaves(i)));
+    leaf_key := token_site_key(&ast_expr_token(&leaves(i)));
     _l := g_chain_ref_binding_leaves.with_mut({ leaf_key }(s) => s.insert(leaf_key));
   });
 });
 is_chain_ref_binding :: (fn(name_tok : &Token) -> bool)(
-  g_chain_ref_bindings.with({ name_tok : &name_tok.* }(s) => s.contains(&lent_temp_token_key(name_tok)))
+  g_chain_ref_bindings.with({ name_tok : &name_tok.* }(s) => s.contains(&token_site_key(name_tok)))
 );
 is_chain_ref_binding_leaf :: (fn(tok : &Token) -> bool)(
-  g_chain_ref_binding_leaves.with({ tok : &tok.* }(s) => s.contains(&lent_temp_token_key(tok)))
+  g_chain_ref_binding_leaves.with({ tok : &tok.* }(s) => s.contains(&token_site_key(tok)))
 );
 /// The re-points by move (`a = m`, VERDICTS-76 row 10) whose source `m`
 /// holds a reference VALUE (`t := ident(&y)`, R-ASSIGN P1b-1b), by the
@@ -2229,11 +2190,6 @@ note_reference_read_init :: (fn(id : usize) -> unit)({
 });
 is_reference_read_init :: (fn(id : usize) -> bool)(
   g_reference_read_inits.with({ id }(s) => s.contains(&id))
-);
-/// True iff `note_lent_temporary` marked the token (a statement lends what it
-/// built there).
-is_lent_temp_token :: (fn(tok : &Token) -> bool)(
-  g_lent_temp_tokens.with({ tok : &tok.* }(s) => s.contains(&lent_temp_token_key(tok)))
 );
 /// `consume(e)` call node ids whose argument's owned value the consume
 /// releases on the spot: `e` names an owned local (or is an owning result
@@ -2508,6 +2464,16 @@ _mg_canon :: (fn(module_path : &String) -> String)({
   });
   p
 });
+// Module-level mutable-variable init expressions, collected during module-body
+// evaluation (`evaluate_anonymous_module_begin_exprs`) and consumed by codegen
+// to emit file-scope `static` declarations + initialize them in the main
+// wrapper. The `EvalValue` enum cannot hold the field, so this durable global is the idiomatic
+// eval→codegen bridge (same pattern as g_lowerings / g_method_callee_values
+// above). Dedup by expr id bounds re-collection across the evaluator's multiple
+// passes; codegen additionally dedups by resolved C variable name (a global may
+// still be recorded under distinct clone ids) to avoid duplicate C declarations.
+(g_module_level_init_exprs : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
+(g_module_level_init_seen : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// Record that module `module_path` declared the module-level runtime
 /// global `name`.
 /// Rollback support for `comptime_expect_error`. A module-level binding
@@ -2523,17 +2489,48 @@ _mg_canon :: (fn(module_path : &String) -> String)({
 /// shape as `branch_group_stack_len` / `truncate_branch_group_stack`, so
 /// nested `comptime_expect_error`s nest correctly. Only keys this recording
 /// window ADDED are rolled back; a name already registered stays.
+///
+/// The initializers recorded for codegen (`record_module_level_init_expr`) go
+/// with the names: a program ran the initializer of a variable it does not
+/// have. What a module declared that the argument was the first to load is not
+/// the argument's and stays (`_outlives_refusal`)
+/// (issues/fixed/2026-12-31-the-initializer-of-a-refused-module-variable-runs.md).
 (mut(g_mg_recording_depth) : usize) = usize(0);
-(g_mg_recorded_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-module_global_recording_mark :: (fn() -> usize)({
+/// A name that a recording window added, and the module that declares it.
+_RecordedGlobal :: struct(key : String, module_path : String);
+derive(_RecordedGlobal, Clone);
+(g_mg_recorded_keys : RefCell(ArrayList(_RecordedGlobal))) = RefCell(ArrayList(_RecordedGlobal)).new(ArrayList(_RecordedGlobal).new());
+/// Where a recording window begins: how many names and how many initializers
+/// were recorded before it.
+GlobalsMark :: struct(names : usize, inits : usize);
+module_global_recording_mark :: (fn(ensures(mark.inits == g_module_level_init_exprs.with(xs => xs.len()))) -> (mark : GlobalsMark))({
   g_mg_recording_depth = (g_mg_recording_depth + usize(1));
-  g_mg_recorded_keys.with(_c_len_3)
+  GlobalsMark(names : g_mg_recorded_keys.with(xs => xs.len()), inits : g_module_level_init_exprs.with(xs => xs.len()))
 });
-rollback_module_level_globals_to :: (fn(mark : usize) -> unit)({
-  while(g_mg_recorded_keys.with(_c_len_3) > mark, {
+/// Whether what the module `module_path` declared stays when an argument
+/// written in `refused_in` is refused: it is another module, and it is loaded.
+_outlives_refusal :: (fn(module_path : &String, refused_in : &String, is_loaded : (fn(path : &String) -> bool), ensures(!stays || (_mg_canon(module_path) != _mg_canon(refused_in)))) -> (stays : bool))(
+  (_mg_canon(module_path) != _mg_canon(refused_in)) && is_loaded(module_path)
+);
+rollback_module_level_globals_to :: (
+  fn(mark : &GlobalsMark, refused_in : &String, is_loaded : (fn(path : &String) -> bool)) -> unit
+)({
+  inits := g_module_level_init_exprs.with(_c_clone_exprs);
+  if(inits.len() > mark.inits, {
+    mut(left) := ArrayList(AstExpr).new();
+    for(inits.indices(), i => {
+      declared_in := ast_expr_token(&inits(i)).*.module_path.*.clone();
+      if((i < mark.inits) || _outlives_refusal(&declared_in, refused_in, is_loaded), left.push(Rc.clone(inits(i))));
+    });
+    g_module_level_init_exprs.with_mut({ left }(xs) => {
+      xs.* = left;
+    });
+  });
+  while(g_mg_recorded_keys.with(xs => xs.len()) > mark.names, {
     match(
-      g_mg_recorded_keys.with(_c_last_cloned_str),
-      .Some(k) => {
+      g_mg_recorded_keys.with(xs => xs.last().cloned()),
+      .Some(recorded) => if(!_outlives_refusal(&recorded.module_path, refused_in, is_loaded), {
+        k := recorded.key.clone();
         // Owned key (`with_mut`'s callback is a by-value parameter).
         rb_key := k.clone();
         g_module_level_globals.with_mut({ rb_key }(m) => m.remove(&rb_key));
@@ -2547,7 +2544,7 @@ rollback_module_level_globals_to :: (fn(mark : usize) -> unit)({
         rb_key3 := k.clone();
         g_mut_globals.with_mut({ rb_key3 }(m) => m.remove(&rb_key3));
         ()
-      },
+      }),
       .None => ()
     );
     g_mg_recorded_keys.with_mut(xs => xs.pop());
@@ -2561,7 +2558,7 @@ register_module_level_global :: (fn(module_path : &String, name : &String) -> un
   mg_key := `${_mg_canon(module_path)}|#|${name}`;
   if((g_mg_recording_depth > usize(0)) && g_module_level_globals.with({ &mg_key }(m) => m.get(mg_key.clone()).copied()).is_none(), {
     // Owned captures (`with_mut`'s callback is a by-value parameter).
-    rk := mg_key.clone();
+    rk := _RecordedGlobal(key : mg_key.clone(), module_path : module_path.clone());
     g_mg_recorded_keys.with_mut({ rk }(xs) => xs.push(rk));
   });
   ik := mg_key.clone();
@@ -3543,7 +3540,7 @@ note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> 
     return(());
   });
   head := match(_head_token(guard), .Some(t) => t, .None => return(()));
-  key := lent_temp_token_key(&head);
+  key := token_site_key(&head);
   rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => ArrayList(_ClauseCheckRow).new());
   rows.push(_ClauseCheckRow(head : head, check : ClauseCheck(label : label.clone(), clause : clause)));
   _old := g_clause_checks.with_mut({ key, rows }(m) => m.insert(key, rows));
@@ -3552,7 +3549,7 @@ note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> 
 /// of one (`note_clause_check`).
 lookup_clause_check :: (fn(e : &AstExpr, ensures(check.is_none() || match(e, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (check : Option(ClauseCheck)))({
   head := match(_head_token(e), .Some(t) => t, .None => return(.None));
-  key := lent_temp_token_key(&head);
+  key := token_site_key(&head);
   rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => return(.None));
   (i : usize) = usize(0);
   while(i < rows.len(), i = (i + usize(1)), {
@@ -3575,16 +3572,6 @@ bound_call_subject :: (fn(call_id : ExprId) -> Option(String))(
   g_bound_call_subjects.with(m => m.get(&call_id).cloned())
 );
 derive(SpecInstantiation, Clone);
-// Module-level mutable-variable init expressions, collected during module-body
-// evaluation (`evaluate_anonymous_module_begin_exprs`) and consumed by codegen
-// to emit file-scope `static` declarations + initialize them in the main
-// wrapper. The `EvalValue` enum cannot hold the field, so this durable global is the idiomatic
-// eval→codegen bridge (same pattern as g_lowerings / g_method_callee_values
-// above). Dedup by expr id bounds re-collection across the evaluator's multiple
-// passes; codegen additionally dedups by resolved C variable name (a global may
-// still be recorded under distinct clone ids) to avoid duplicate C declarations.
-(g_module_level_init_exprs : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
-(g_module_level_init_seen : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// Record a module-level `:=` / `(x : T) = v` init expression for codegen.
 record_module_level_init_expr :: (fn(e : &AstExpr) -> unit)({
   eid := ast_expr_id(e);
@@ -3602,6 +3589,17 @@ record_module_level_init_expr :: (fn(e : &AstExpr) -> unit)({
 /// B8 flips `ArrayList` to a value; callers only iterate.
 get_module_level_init_exprs :: (fn() -> ArrayList(AstExpr))(
   g_module_level_init_exprs.with(_c_clone_exprs)
+);
+/// Take every init expression recorded so far out of the list: the modules they
+/// are of are evaluated, and no program of this process imports them yet.
+take_module_level_init_exprs :: (fn(ensures((r.len() == old(g_module_level_init_exprs.with(_c_clone_exprs).len())) && g_module_level_init_exprs.with(_c_clone_exprs).is_empty())) -> (r : ArrayList(AstExpr)))({
+  taken := get_module_level_init_exprs();
+  g_module_level_init_exprs.with_mut(xs => xs.clear());
+  taken
+});
+/// Put `exprs`, taken before, at the end of the list.
+restore_module_level_init_exprs :: (fn(exprs : ArrayList(AstExpr), ensures(g_module_level_init_exprs.with(_c_clone_exprs).len() >= old(exprs.len()))) -> unit)(
+  g_module_level_init_exprs.with_mut({ exprs }(xs) => xs.extend(exprs))
 );
 // `expr_contains_loop_terminator` was relocated to `./expr-traversal.yo`
 /// The Variables named `name` that node `key`'s recorded scope sees, innermost
@@ -3749,12 +3747,12 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, forget_trial_records, dropped_record_at);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
+export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, token_site_key, temporary_of_statement, statement_start_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
 export(register_module_level_global, is_module_level_global, module_global_c_suffix);
 export(register_thread_local, is_thread_local, register_mut_global, is_mut_global, register_mut_constant, is_mut_constant);
-export(module_global_recording_mark, rollback_module_level_globals_to);
+export(GlobalsMark, module_global_recording_mark, rollback_module_level_globals_to);
 export(some_resolution);
 export(
   register_struct_ctor_value,
@@ -4150,7 +4148,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
 expr_side_table_entry_count :: (fn() -> usize)(
   g_method_callee_types.with(_c_len_8) + g_type_qualified_calls.with(_c_len_15) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
-export(record_module_level_init_expr, get_module_level_init_exprs);
+export(record_module_level_init_expr, get_module_level_init_exprs, take_module_level_init_exprs, restore_module_level_init_exprs);
 /// The `global_asm(...)` texts of the program, in the order they were met, each
 /// with the place it is written at. The evaluator records the calls at the top
 /// level of a module and codegen those in the functions that it emits; one call

@@ -13,6 +13,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { forget_warnings } :: import("./diagnostics.yo");
+{ leave_gcc_fault_to_parent } :: import("./gcc-fault.yo");
 { Path } :: import("std/path");
 { write_string } :: import("std/fs/file");
 { canonical_module_path, module_fs_path, is_std_module_key } :: import("./utils.yo");
@@ -67,9 +68,10 @@ note_read :: (fn(names : &ArrayList(String), io : Io) -> Impl(Future(unit)))({
   })
 });
 /// Whether a compile with the arguments `args` can start from what this process has evaluated:
-/// that was for the host, and nothing was kept of it to be proved.
+/// that was for the host, and nothing was kept of it to be proved or to be printed from its lowered
+/// bodies.
 fits_a_copy :: (fn(args : &ArrayList(String), ensures(!r || g_starts_with_std)) -> (r : bool))(
-  starts_with_std() && !args.iter().any(a => ((a.* == "--target") || a.starts_with("--report")))
+  starts_with_std() && !args.iter().any(a => ((a.* == "--target") || a.starts_with("--report") || (a.* == "--backend") || a.starts_with("--proved-checks")))
 );
 /// Makes `count` copies of this process, which wait for a compile each. Called before a step of
 /// the build has started: no operation is in flight.
@@ -106,6 +108,7 @@ _run_and_end :: (fn(input : i32, run : RunCommand, io : Io) -> unit)({
   if(!text.is_empty(), {
     // The round prints its warnings itself.
     forget_warnings();
+    leave_gcc_fault_to_parent();
     run(text.split("\0").map(a => a.to_string()).collect(ArrayList(String)), io);
   });
   end_child(i32(0));

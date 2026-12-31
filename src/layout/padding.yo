@@ -1,0 +1,236 @@
+//! What a value of each type holds besides data, as numbers: where its padding
+//! lies, which bytes a variant leaves unused, and which of its words lead to
+//! blocks of the heap that it owns. `src/image-padding.yo` walks the compiler's
+//! state by them, to clear those bytes before the state is stored.
+//!
+//! The C compiler copies a value with its padding, which holds what lay on the
+//! stack before: parts of addresses, of the stack protector's random word, of
+//! any text. No two runs have the same there.
+//!
+//! Every number is `shape_layout`'s, so `YO_LAYOUT_CHECK` compares them with the
+//! C compiler's.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ TypeValue, TypeValueNode, t_refine_inner } :: import("../types/definitions.yo");
+{ resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
+{ can_optimize_as_nullable_pointer, is_box_future_type, is_dyn_cell_type, is_unit_type, type_decl_module } :: import("../types/guards.yo");
+{ resolution_chain_end, type_is_sized } :: import("../types/utils.yo");
+{ type_key } :: import("../types/type-key.yo");
+{ type_to_string } :: import("../types/string.yo");
+{ TargetInfo } :: import("../target.yo");
+{ MemberName, TypeShape, can_optimize_as_simple_enum, declared_shape, is_erased_type, type_shape } :: import("./shape.yo");
+{ TypeLayout, shape_layout } :: import("./layout.yo");
+{ ROW_RECORD, ROW_ENUM, ROW_OPAQUE, STEP_WORDS, STEP_GAP, STEP_ENUM, STEP_ARRAY, STEP_CELL, STEP_BOX, STEP_LIST, STEP_MAP } :: import("../image-padding.yo");
+_Asked :: struct(ty : TypeValue, is_cell : bool);
+derive(_Asked, Clone);
+PaddingTable :: struct(
+  target : TargetInfo,
+  words : ArrayList(i64),
+  /// Where each row starts in `words`.
+  starts : ArrayList(usize),
+  names : ArrayList(String),
+  _ids : HashMap(String, usize),
+  _asked : ArrayList(_Asked)
+);
+/// `ty` as it is stored.
+_stored :: (fn(ty : &TypeValue) -> TypeValue)(
+  t_refine_inner(&resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(&resolution_chain_end(&t_refine_inner(ty))))))
+);
+_declared_in :: (fn(id : &String, module : &str) -> bool)(match(type_decl_module(id.clone()), .Some(m) => m.ends_with(module), .None => false));
+_labels_are :: (fn(ty : &TypeValue, wanted : &str) -> bool)(match(ty, Rc(.Struct({ field_labels })) => (field_labels.*.*.items.join(" ") == wanted.*), _ => false));
+/// The type that a field of an owner points to: `V` of `*V` or of `?*V`.
+_pointee :: (fn(ty : &TypeValue, ensures(match(&r, .Some(v) => !is_erased_type(v), .None => true))) -> (r : Option(TypeValue)))({
+  t := _stored(ty);
+  match(
+    &t,
+    Rc(.Pointer(inner)) => if(type_is_sized(inner) && !is_erased_type(inner), .Some(Rc.clone(inner)), .None),
+    Rc(.EnumT({ id : _ })) => match(can_optimize_as_nullable_pointer(&t), .Some(payload) => recur(&payload), .None => .None),
+    _ => .None
+  )
+});
+_field :: (fn(ty : &TypeValue, i : usize) -> Option(TypeValue))(match(ty, Rc(.Struct({ field_types })) => field_types.get(i), _ => .None));
+/// The one owner of a block that a type of std is, told by its fields and the
+/// module that declares it: a type function's instance has no name of its own.
+_Owner :: enum(Box, List, Map);
+derive(_Owner, Copy, Clone);
+_owner :: (fn(ty : &TypeValue) -> Option(_Owner))(
+  match(
+    ty,
+    Rc(.Struct({ id })) => cond(
+      // An `Rc` has a field of that name too, a counted block.
+      (_labels_are(ty, "_cell") && _declared_in(id, "prelude.yo") && _field(ty, usize(0)).and_then(f => _pointee(&f)).is_some()) => .Some(.Box),
+      (_labels_are(ty, "_ptr _length _capacity") && _declared_in(id, "collections/array-list.yo")) => .Some(.List),
+      (_labels_are(ty, "_ctrl _data capacity size _tombstones k0 k1") && _declared_in(id, "collections/hash-map.yo")) => .Some(.Map),
+      true => .None
+    ),
+    _ => .None
+  )
+);
+impl(
+  PaddingTable,
+  new : (fn(target : TargetInfo, ensures(t.words.is_empty())) -> (t : Self))(
+    PaddingTable(target : target, words : ArrayList(i64).new(), starts : ArrayList(usize).new(), names : ArrayList(String).new(), _ids : HashMap(String, usize).new(), _asked : ArrayList(_Asked).new())
+  ),
+  _row_of : (fn(self : &mut Self, ty : &TypeValue, is_cell : bool, ensures(id < self._asked.len())) -> (id : usize))({
+    key := `${if(is_cell, "cell ", "")}${type_key(ty)}`;
+    match(
+      self._ids.get(&key).copied(),
+      .Some(id) => id,
+      .None => {
+        id := self._asked.len();
+        self._ids.insert(key, id);
+        self._asked.push(_Asked(ty : Rc.clone(ty), is_cell : is_cell));
+        id
+      }
+    )
+  }),
+  /// The number of the row of `ty`, which `finish` writes.
+  row_of : (fn(self : &mut Self, ty : &TypeValue, ensures(id < self._asked.len())) -> (id : usize))(self._row_of(&_stored(ty), false)),
+  _gap : (fn(self : &Self, steps : &mut ArrayList(i64), from : usize, to : usize, ensures(steps.len() >= old(steps.len()))) -> unit)(
+    if(to > from, steps.extend([STEP_GAP, i64(from), i64(to - from), i64(0), i64(0)]))
+  ),
+  /// The steps of a value of `ty` at `base`.
+  _value : (fn(self : &mut Self, steps : &mut ArrayList(i64), base : usize, ty : &TypeValue, ensures(steps.len() >= old(steps.len()))) -> unit)({
+    t := _stored(ty);
+    match(
+      &t,
+      Rc(.Struct({ id : _, is_reference_semantics })) => {
+        if(is_box_future_type(&t) || is_dyn_cell_type(&t), {
+          return(());
+        });
+        if(is_reference_semantics.*, {
+          steps.extend([STEP_CELL, i64(base), i64(self._row_of(&t, true)), i64(0), i64(0)]);
+          return(());
+        });
+        offsets := match(shape_layout(&type_shape(&t), &self.target), .Ok(l) => l.offsets.clone(), .Err(_) => ArrayList(usize).new());
+        match(
+          _owner(&t),
+          .Some(.Box) => match(
+            _field(&t, usize(0)).and_then(f => _pointee(&f)),
+            .Some(inner) => steps.extend([STEP_BOX, i64(base), i64(self.row_of(&inner)), i64(0), i64(0)]),
+            .None => ()
+          ),
+          .Some(.List) => match(
+            _field(&t, usize(0)).and_then(f => _pointee(&f)),
+            .Some(inner) => steps.extend([STEP_LIST, i64(base + offsets(usize(0))), i64(self.row_of(&inner)), i64(base + offsets(usize(1))), i64(0)]),
+            .None => ()
+          ),
+          .Some(.Map) => match(
+            _field(&t, usize(1)).and_then(f => _pointee(&f)),
+            .Some(inner) => steps.extend([STEP_MAP, i64(base + offsets(usize(1))), i64(self.row_of(&inner)), i64(base + offsets(usize(0))), i64(base + offsets(usize(2)))]),
+            .None => ()
+          ),
+          .None => self._shape(steps, base, &type_shape(&t))
+        )
+      },
+      Rc(.EnumT({ is_reference_semantics })) => cond(
+        is_reference_semantics.* => steps.extend([STEP_CELL, i64(base), i64(self._row_of(&t, true)), i64(0), i64(0)]),
+        can_optimize_as_simple_enum(&t) => (),
+        true => match(
+          can_optimize_as_nullable_pointer(&t),
+          .Some(payload) => self._value(steps, base, &payload),
+          .None => steps.extend([STEP_ENUM, i64(base), i64(self._row_of(&t, false)), i64(0), i64(0)])
+        )
+      ),
+      _ => self._shape(steps, base, &type_shape(&t))
+    );
+  }),
+  /// The steps of what has the shape `shape` at `base`. A union's members share
+  /// its bytes, and nothing says which one is there: all of them count as data.
+  _shape : (fn(self : &mut Self, steps : &mut ArrayList(i64), base : usize, shape : &TypeShape, ensures(steps.len() >= old(steps.len()))) -> unit)(
+    match(
+      shape,
+      .Same(ty) => self._value(steps, base, ty),
+      .Elements(elem, count) => steps.extend([STEP_ARRAY, i64(base), i64(self.row_of(elem)), i64(count.*), i64(0)]),
+      .Record(_, members) => match(
+        shape_layout(shape, &self.target),
+        .Ok(l) => {
+          (mut(end) : usize) = usize(0);
+          for(members.indices(), i => {
+            self._gap(steps, base + end, base + l.offsets(i));
+            self._shape(steps, base + l.offsets(i), &members(i));
+            end = (l.offsets(i) + match(shape_layout(&members(i), &self.target), .Ok(m) => m.size, .Err(_) => usize(0)));
+          });
+          self._gap(steps, base + end, base + l.size);
+        },
+        .Err(_) => ()
+      ),
+      _ => ()
+    )
+  ),
+  /// The words of the enum `ty`, whose record is `names` and `members`.
+  _enum_row : (fn(self : &mut Self, ty : &TypeValue, names : &ArrayList(MemberName), members : &ArrayList(TypeShape), l : &TypeLayout, requires(names.len() == members.len()), ensures(self.words.len() >= (old(self.words.len()) + usize(2)))) -> unit)({
+    at := (fn(names : &ArrayList(MemberName), wanted : &str) -> Option(usize))(names.iter().position(n => match(&n.*, .Fixed(name) => (name.* == wanted.*), .Yo(_) => false)));
+    tag := match(
+      at(names, "tag"),
+      .Some(i) => i,
+      .None => {
+        self.words.extend([i64(0), ROW_OPAQUE]);
+        return(());
+      }
+    );
+    match(
+      ty,
+      Rc(.EnumT({ variant_fields, variant_discriminants })) => {
+        tag_size := match(shape_layout(&members(tag), &self.target), .Ok(t) => t.size, .Err(_) => usize(0));
+        self.words.extend([i64(l.size), ROW_ENUM, i64(l.offsets(tag)), i64(tag_size), i64(variant_fields.len())]);
+        (mut(stored) : usize) = usize(0);
+        (mut(v) : usize) = usize(0);
+        while(v < variant_fields.len(), v = (v + usize(1)), {
+          mut(steps) := ArrayList(i64).new();
+          has_storage := match(variant_fields.get(v), .Some(fields) => fields.*.items.iter().any(f => !is_unit_type(f)), .None => false);
+          (mut(end) : usize) = (l.offsets(tag) + tag_size);
+          match(
+            (has_storage, at(names, "data")),
+            (true, .Some(data)) => match(
+              &members(data),
+              .Overlay(_, payloads) => {
+                self._gap(&mut steps, end, l.offsets(data));
+                self._shape(&mut steps, l.offsets(data), &payloads(stored));
+                end = (l.offsets(data) + match(shape_layout(&payloads(stored), &self.target), .Ok(p) => p.size, .Err(_) => (l.size - l.offsets(data))));
+                stored = (stored + usize(1));
+              },
+              _ => ()
+            ),
+            _ => ()
+          );
+          self._gap(&mut steps, end, l.size);
+          self.words.push(variant_discriminants.get(v).unwrap_or(i64(v)));
+          self.words.push(i64(steps.len() / STEP_WORDS));
+          self.words.extend(steps);
+        });
+      },
+      _ => self.words.extend([i64(0), ROW_OPAQUE])
+    );
+  }),
+  /// Write the rows of every type asked for, and of those that they lead to.
+  finish : (fn(self : &mut Self, ensures((self.starts.len() == self._asked.len()) && (self.names.len() == self.starts.len()))) -> unit)({
+    while(self.starts.len() < self._asked.len(), {
+      { ty, is_cell } := self._asked(self.starts.len()).clone();
+      self.starts.push(self.words.len());
+      self.names.push(`${if(is_cell, "the cell of ", "")}${type_to_string(&ty)}`);
+      shape := if(is_cell, declared_shape(&ty), type_shape(&ty));
+      match(
+        shape_layout(&shape, &self.target),
+        .Err(_) => self.words.extend([i64(0), ROW_OPAQUE]),
+        .Ok(l) => {
+          is_enum := match(&ty, Rc(.EnumT({ id : _ })) => true, _ => false);
+          match(
+            &shape,
+            .Record(names, members) => if(is_enum, {
+              self._enum_row(&ty, names, members, &l);
+              continue;
+            }),
+            _ => ()
+          );
+          mut(steps) := ArrayList(i64).new();
+          if(is_cell, self._shape(&mut steps, usize(0), &shape), self._value(&mut steps, usize(0), &ty));
+          self.words.extend([i64(l.size), ROW_RECORD, i64(steps.len() / STEP_WORDS)]);
+          self.words.extend(steps);
+        }
+      );
+    });
+  })
+);
+export(PaddingTable);

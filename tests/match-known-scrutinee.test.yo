@@ -190,3 +190,72 @@ test("a payload with a `Drop` is dropped once, with its last value", {
   );
   assert((mk_drops() == (before + usize(2))) && (mk_last_drop() == i32(5)), "a moved payload is dropped by its new owner alone");
 });
+// A string payload is known, but `==` on two `str` is a function that the
+// evaluator does not run: the arm was passed over and a later one was taken.
+MkText :: struct(s : &(str, static), n : i32);
+MkNode :: enum(None_, Pair(at : Tuple(i32, i32), s : &(str, static)), Text(s : &(str, static)));
+MK_SOME :: Option(&(str, static)).Some("bc");
+MK_TEXT :: MkText(s : "bc", n : i32(1));
+MK_AB :: "ab";
+MK_BC :: "bc";
+test("a string in a known scrutinee picks its own arm", {
+  assert(match(Option(&str).Some("bc"), .Some("bc") => i32(1), _ => i32(2)) == i32(1), "a payload");
+  assert(match(Option(&str).Some("bc"), .Some("ab") => i32(1), .Some("bc") => i32(2), _ => i32(3)) == i32(2), "the second arm");
+  assert(match(Option(&str).Some("bc"), .Some("ab") => i32(1), _ => i32(3)) == i32(3), "no arm for the string");
+  assert(match(Option(&str).Some("bc"), .Some("ab" | "bc") => i32(1), _ => i32(3)) == i32(1), "in an or-pattern");
+  assert(match(Option(&str).Some("a\n"), .Some("a\\n") => i32(1), .Some("a\n") => i32(2), _ => i32(3)) == i32(2), "with an escape");
+  assert(match((i32(1), "bc"), (i32(2), "bc") => i32(1), (_, "bc") => i32(2), _ => i32(3)) == i32(2), "in a tuple");
+  assert(match(MkText(s : "bc", n : i32(1)), MkText(s : "bc", n : _) => i32(1), _ => i32(2)) == i32(1), "in a struct");
+  assert(match(MkNode.Pair((i32(10), i32(0)), "bc"), .None_ => i32(0), .Pair((i32(3), _), "bc") => i32(1), .Pair(_, "bc") => i32(2), _ => i32(3)) == i32(2), "beside a tuple");
+  assert(match(MkNode.Text("bc"), .Text("bc") => i32(1), _ => i32(2)) == i32(1), "in an enum");
+});
+test("a string in a module constant picks its own arm", {
+  assert(match(MK_SOME, .Some("bc") => i32(1), _ => i32(2)) == i32(1), "a payload");
+  assert(match(MK_TEXT, MkText(s : "bc", n : i32(1)) => i32(1), _ => i32(2)) == i32(1), "a field");
+  assert(match(MK_TEXT, MkText(s : "bc", n : i32(2)) => i32(1), MkText(s : "b", n : _) => i32(2), _ => i32(3)) == i32(3), "no arm for the value");
+});
+test("a string in a known scrutinee picks its own arm at compile time", {
+  picked :: match(MK_SOME, .Some("ab") => i32(1), .Some("bc") => i32(2), _ => i32(3));
+  comptime_assert(picked == i32(2), "a payload");
+  field :: match(MK_TEXT, MkText(s : "bc", n : _) => i32(1), _ => i32(2));
+  comptime_assert(field == i32(1), "a field");
+});
+test("a string constant in a pattern picks its own arm", {
+  assert(match(Option(&str).Some("bc"), .Some(MK_AB) => i32(1), .Some(MK_BC) => i32(2), _ => i32(3)) == i32(2), "a payload");
+  assert(match((MK_BC, i32(4)), (MK_BC, i32(5)) => i32(1), (MK_BC, _) => i32(2), _ => i32(3)) == i32(2), "in a tuple");
+});
+test("a payload with a `Drop` beside a string is dropped once", {
+  before := mk_drops();
+  n := match((MkD(n : i32(3)), "bc"), (d, "ab") => (mk_eat(d) + i32(10)), (d, "bc") => mk_eat(d), (_, _) => i32(0));
+  assert(n == i32(3), "the arm of the string");
+  assert((mk_drops() == (before + usize(1))) && (mk_last_drop() == i32(3)), "once");
+});
+// A payload that the program computes, in a value that is built at the `match`:
+// the variant is known, the payload's test has no value while compiling.
+_mk_number :: (fn(n : i32) -> i32)(n);
+test("a payload that the program computes picks its own arm", {
+  assert(match(Option(i32).Some(_mk_number(i32(0))), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(1), "a literal");
+  assert(match(Option(i32).Some(_mk_number(i32(4))), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(2), "another literal");
+  assert(match(Option(i32).Some(_mk_number(i32(4))), .None => i32(0), .Some(i32(1)) => i32(1), .Some(i32(2) .. i32(5)) => i32(2), .Some(_) => i32(3)) == i32(2), "a range behind a literal");
+  assert(match((i32(1), Option(i32).Some(_mk_number(i32(0)))), (i32(1), .Some(i32(0))) => i32(1), _ => i32(2)) == i32(1), "in a tuple");
+  assert(match(MkText(s : "bc", n : _mk_number(i32(3))), MkText(s : "bc", n : i32(3)) => i32(1), _ => i32(2)) == i32(1), "in a struct, beside a known string");
+});
+_MkIn :: enum(A(n : i32), B(l : i32, r : i32));
+_MkOut :: enum(One(e : _MkIn), Two(k : i32));
+_mk_text :: (fn() -> &(str, static))("bc");
+test("a payload that the program computes, in each kind of pattern", {
+  zero := i32(0);
+  assert(match(Option(i32).Some(_mk_number(zero)), .Some(i32(3) | i32(0)) => i32(1), _ => i32(2)) == i32(1), "an or-pattern");
+  assert(match(Option(i32).Some(_mk_number(zero)), (w := .Some(i32(0))) => w.unwrap_or(i32(7)), _ => i32(2)) == i32(0), "a name for the whole");
+  assert(match(&Option(i32).Some(_mk_number(zero)), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(1), "behind a borrow");
+  assert(match(Result(i32, bool).Ok(_mk_number(zero)), .Ok(i32(0)) => i32(1), .Ok(_) => i32(2), .Err(_) => i32(3)) == i32(1), "a result");
+  assert(match(_MkOut.One(.A(_mk_number(zero))), .One(.A(i32(0))) => i32(1), .One(_) => i32(2), _ => i32(3)) == i32(1), "nested");
+  assert(match(_MkIn.B(_mk_number(zero), i32(5)), .A(_) => i32(4), .B(i32(0), i32(5)) => i32(1), .B(_, i32(5)) => i32(2), _ => i32(3)) == i32(1), "beside a known payload");
+  assert(match(_MkIn.B(_mk_number(zero), i32(5)), .B(i32(0), i32(6)) => i32(1), .B(i32(0), _) => i32(2), _ => i32(3)) == i32(2), "a known payload that differs");
+  assert(match(Option(&(str, static)).Some(_mk_text()), .Some("bc") => i32(1), _ => i32(2)) == i32(1), "a string");
+  mut(n) := i32(0);
+  while(match(Option(i32).Some(n + _mk_number(zero)), .Some(i32(0) .. i32(3)) => true, _ => false), {
+    n = (n + i32(1));
+  });
+  assert(n == i32(3), "as the condition of a loop");
+});

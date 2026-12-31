@@ -1588,7 +1588,7 @@ _evaluate_property_access_node :: (
             .Some(ov_deref) => {
               match(
                 ov_deref,
-                Rc(.PtrVal(target_cell, ptr_tgt_idx, _, _)) => {
+                Rc(.PtrVal(target_cell, ptr_tgt_idx, aggregate_type, _)) => {
                   // Compile-time pointer: dereference to the pointed-to value.
                   // Index the target when it is an aggregate —
                   // `dereferencedValue = target.elements[objectValue.targetIndex]`
@@ -1609,9 +1609,12 @@ _evaluate_property_access_node :: (
                   );
                   (deref_val : EvalValue) = Rc.clone(target0);
                   (deref_place : Option(ComptimeRef)) = Option(ComptimeRef).None;
+                  // The address of an array variable has no aggregate type: its
+                  // cell holds the pointee, not the elements around it.
+                  is_whole_array := (aggregate_type.is_none() && match(&resolved_base, Rc(.Array(..)) => true, _ => false));
                   match(
                     Rc.clone(target0),
-                    Rc(.ArrayVal(deref_elems)) => {
+                    (Rc(.ArrayVal(deref_elems)) && !is_whole_array) => {
                       deref_val = match(deref_elems.get(ptr_tgt_idx), .Some(de) => de, .None => Rc.clone(target0));
                       deref_place = Option(ComptimeRef).Some(ComptimeRef.ArrayRef(Rc.clone(deref_elems), ptr_tgt_idx));
                     },

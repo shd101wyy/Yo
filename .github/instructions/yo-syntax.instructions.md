@@ -338,7 +338,10 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   module-level `::` (`G = v`, `G.x = v`), an enclosing function's `::`, or a runtime value into its own `::`
   local. Every use of the constant was folded. Compile-time writes stay legal (module level,
   `-> comptime(...)` / `-> Type` bodies, CTFE, a `while(comptime(...))` counter, a body's
-  `mut(a) :: 1; a = 2;`); an unmarked `a :: 1` is not reassignable (E0917).
+  `mut(a) :: 1; a = 2;`); an unmarked `a :: 1` is not reassignable (E0917). In a branch, an operand after
+  `&&`/`||` or a loop that a run-time value decides about, only a binding declared in it is written
+  (`EvalContext.run_time_region`), and a binding that the ways out of an unrolled loop leave with different
+  values cannot be read until it is assigned again.
 - **A compile-time function body declares compile-time locals** (E1104): in a fn returning `-> comptime(T)`,
   `-> Type`, … write `x :: v`, `(comptime(x) : T) = v`, `comptime(x) := v` or `comptime(x) : T`,
   never `x := v`, `(x : T) = v`, `x : T` or `y := &mut x`. A runtime fn literal nested inside (a method of

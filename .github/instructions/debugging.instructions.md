@@ -124,6 +124,12 @@ variable is used prints one line:
 - **Environment frames**: `variable.frame_level` is the defining frame index; a function type's captured env is its definition-site env (minus the parameters frame); an impl's definition env is captured AFTER the generic frame is popped. `_reject_runtime_write_of_comptime_binding` (`src/evaluator/exprs/assignment.yo`) compares `frame_level` against the body's `eval_env` frame count to detect "declared outside this body", so a frame-count mismatch between the two envs gives false positives there.
 - **A capture-list entry stored as a pointer field has two kinds**, and a reader of a capture's mode must serve both. A borrow (`{ r : &p }`) records its outer place (`BorrowCaptureOuter`, `borrow_capture_outer`); a reference copy (`{ r }`, `{ c : r }` of a reference binding, R-CAP-1) has none and is marked `is_reference_capture_binding`. Both bind `is_ref`, whose flags alone read as `&mut`; the mode is in the binding's slot type. `variable_is_mut_borrow` (`src/evaluator/utils.yo`) is the one predicate: a receiver's mode, a `match` mode and E0926's text read it. Never derive a reference binding's mode from `is_ref()` / `is_imm_borrow()` yourself.
 
+## Traps in the evaluator and codegen
+
+- **A tree walk over evaluated code must follow `ExprInfo.lowered_to` for lowered calls**: `try`, the clone and cast lowerings, a rewritten assignment, a `match` arm's test and the borrow pin record the nodes codegen emits there (`record_lowering` writes the durable `g_lowerings` table, `lookup_lowering` reads it when a re-evaluation overwrote the node's `ExprInfo`); the call keeps its own head in the AST, and only the recorded lowering shows the branches and carries their deferred dup and drop lists (`issues/fixed/where-constraints-arraylist-96b-leak.md`).
+- **A single-expression begin block shares its AST node id with its tail expr**: the epilogue must concat, not replace, the tail's deferred lists; drop emission is idempotent through `FunctionGenerationContext.emitted_deferred_drop_ids`, never list removal.
+- **A parameter is bound in three places** (`_build_def_time_body_env`, `_evaluate_funcval_runtime_call`, `check_if_function_parameter_matches_argument`). A `generic(...)` function defers its body to call time, so a new binding site must mirror the def-time binder's `own` flags; a leak reproducing only through a generic callee is this before it is codegen (`issues/fixed/dyn-box-dispose-is-emitted-with-an-empty-body.md`).
+
 ## `YO_DEBUG_CAPTURE=1`: the closure-capture channels
 
 stderr only:
@@ -144,11 +150,19 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 ### Which printer wrote a function: `YO_EMIT_VIA`
 
-`YO_EMIT_VIA=auto` writes a function's C from its lowered body where the C printer (`src/codegen/yir/`) has text for all of it, and from the tree emitter elsewhere; `yir` makes a function the printer leaves an error; `tree` is the default. Under `auto` and `yir` stderr gets `[emit] yir: printed N of M` and one line per reason: `left check: 201, alone 88` is 201 bodies that hold a `check`, 88 of which hold nothing else that is missing. `YO_EMIT_REPORT=1` adds a line for each body: printed, or each reason it was left.
+`yo compile` writes a function's C from its lowered body (`src/codegen/yir/`), and from the tree emitter where the printer has no text for all of it (`YO_EMIT_VIA=auto`, the default). `yir` makes a function the printer leaves an error; `tree` asks for the tree emitter alone. When the knob is set to `auto` or `yir`, or `YO_EMIT_REPORT=1` is, stderr gets `[emit] yir: printed N of M` and one line per reason: `left check: 201, alone 88` is 201 bodies that hold a `check`, 88 of which hold nothing else that is missing. `YO_EMIT_REPORT=1` adds a line for each body: printed, or each reason it was left.
 
 To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
 
+### Leaving proved checks out: `YO_ERASE_PROVED_CHECKS`
+
+`--proved-checks erase` (PROOF_KERNEL step KE) is refused, whatever prints the C, until its gate is met: a wrong proof would take a check out of a program. `YO_ERASE_PROVED_CHECKS=1` lets the compiler's own tests and the runs of that gate use it. **A program built with it may lack a check that would have failed**, so nothing else is built that way. The variable goes away when the setting becomes public. The CLI case `compile-refuses-to-erase-proved-checks` holds the refusal. Opening the setting is its own decision; the default printer has no say in it.
+
+A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py --yo <binary> --std-path ./std --seed <n> --seconds 600`. It writes random `match` programs (or-patterns at any depth, guards, ranges, owned and lent values, values known at compile time), computes each answer itself and runs them through the tree printer, the YIR printer and LLVM with the address sanitizer. `--seed <seed> --programs 1` makes a failing program again.
+
 ### The LLVM backend: `YO_BACKEND`
+
+A user chooses it with `--backend llvm` (`docs/en-US/INSTALL.md`), which goes before the variable. The variable is for work on the compiler: it alone has `auto`, it prints the `[emit] llvm:` counts without `YO_EMIT_REPORT=1`, and it does not refuse `--emit-c`, `--line-directives` or `--sanitize undefined` (`src/backend.yo`, `src/backend-options.yo`).
 
 `YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
 

@@ -91,7 +91,7 @@ written impl whose `clone` is the bitwise copy `self.*`, never `T`'s `clone`, an
 `assume_init` twice on one `MaybeUninit(Array(i32, 2))`.
 
 A method call ignores a generic impl's `where` clause
-(`issues/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`, S2, open), so `m.clone()` on a
+(`issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`, S2, open), so `m.clone()` on a
 `MaybeUninit(Box(i64))` still dispatches to the bounded impl. It is rejected all the same: the bitwise body raises
 E0901 for a move-only payload. The derived `where(T <: Copy)` `Copy` holds (a second use of a moved
 `MaybeUninit(Box(i64))` is E0901). Once the dispatch defect is fixed the `clone` row's code becomes E0610.

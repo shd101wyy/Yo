@@ -708,20 +708,30 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 1. **The statements of a check (Y2): written.** A `check` names the first statement that is there for it alone
 >    (`CheckFail.from`), rule V13 of the validator asks that they are, and `erase_checks` (`src/yir/erase.yo`) gives a body without
 >    given checks and their statements. `tests/internal/yir-erase.test.yo` is net N7 on every kind of check that is lowered.
->    Nothing calls the pass yet.
+>    `yo compile` calls the pass (items 5 and 6).
 > 2. **Which checks may go: written.** Not every proved one. `prove_checks` (`src/verifier/prove.yo`) answers pairs of a body and a
 >    statement beside its rows, without a check that was proved through the body of a callee with a contract (the note under
 >    §11.5), and `erasable_checks` (`src/verifier/erasable.yo`) takes from these every `requires` and each check whose own
 >    statements can end a run (the next note), unless what could end it is proved as well. `tests/internal/prove-erase.test.yo`
->    asks it on `tests/yir/erase/stops.yo`.
+>    asks it on `tests/yir/erase/stops.yo` and `premises.yo` (N8).
 > 3. **The callee's contract in place of its body.** Until the generator reads a contracted callee by its `requires` and its
 >    `ensures` alone, item 2 leaves out the checks that were proved through one.
 > 4. **`old` (Y3).** The copy that `old(...)` takes at the entry stays when the last check that reads it goes. That is a cost and no
 >    error, so it can come after the first version. It goes under §11.5's rule 4 only.
-> 5. **The printer.** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed from YIR
->    ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
->    evaluation and given up then; with `erase` they go on to the printer.
-> 6. **The setting**: `--proved-checks erase`, `proved_checks` in `build.yo`, and the line that names the erased set.
+> 5. **The printer: written (2026-12-30).** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed
+>    from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
+>    evaluation and then go on to the printer, without the checks that may go. Each such body is validated again.
+> 6. **The setting: `yo compile` has it, behind the printer's knob.** `YO_EMIT_VIA=yir yo compile a.yo --proved-checks erase` leaves the checks out, and
+>    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. It is refused without the knob, and
+>    `--help` does not name it before v0.2.98. `yo build` has it too: the three artifact builtins read `proved_checks`
+>    (`"keep"` or `"erase"`), `yo build --proved-checks keep|erase` takes the place of what the build file says, and the build prints the
+>    same line, in which a check counts as erased when one of its programs left it out. Such a program is not taken from the shared cache
+>    and does not start from a copy of the watch. With `--report` a proved check says `erased`, or why it stays. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
+>    with every check. Still to write: the field in `std/build.yo`'s configs, which comes with the manual when the setting is public
+>    ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)); and `assert`, a call of a std function and no `check` statement, whose
+>    proved ones all stay so far.
+>    **It is refused with a message of its own until it is opened**, under every printer; `YO_ERASE_PROVED_CHECKS=1` is for the
+>    tests and for the runs of the gate (the CLI case `compile-refuses-to-erase-proved-checks`).
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a
@@ -793,6 +803,10 @@ value and a list of facts. It writes no YIR.
 
 The mode is partial correctness, as before: a fact about a call is a fact about a call that returned.
 
+A size or an alignment that only C knows (`size_of` and `align_of` of a type that a C header lays out, or of one that holds such a type) is a
+new unknown at each reading. Of an alignment one thing is a fact: it is at least 1. C makes every alignment a positive power of two
+(C11 6.2.8), and the C compiler that lays the type out is the one that computes the number. Of a size nothing is said.
+
 > **Raw pointers: what a write may change, and why each rule is sound** (2026-12-29;
 > [the S1](../../issues/fixed/2026-12-29-a-check-is-proved-over-a-callee-that-writes-through-its-own-raw-pointer.md)).
 > In safe code the borrow checker enforces that a call writes only what its arguments' types lend it, and that nothing else
@@ -802,12 +816,12 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > the value moves. It names no local that owns no memory and whose address never left the body (the table below): nobody was given
 > that address. A reference that the function is handed names no local of the function: the local was not there yet.
 >
-> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`_note_lends`), and there is no arm for
+> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`src/verifier/yir/lends.yo`, which the walk of a body and a contract at a call both ask), and there is no arm for
 > "the rest": a new kind does not compile until it is decided there. What cannot be told counts as lent.
 >
 > | What the body does | Whose address leaves |
 > | --- | --- |
-> | `ref`, `addr_of` | the place's |
+> | `ref`, `addr_of` | the place's. Of one behind a reference or a raw pointer in a local, not the local's: who gets the address of `p.*` has no way to `p` (`tests/prove-yir/reborrows.yo`) |
 > | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
 > | a call of a closure or through a `Dyn` | the receiver's |
 > | a call of the run time that is handed a frame, a future or a variable list | its operands' |
@@ -869,6 +883,32 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
    checks it itself (`_older`): a symbol is as young as the value it is a part of, the referent of a reference as young as the last
    write that may have reached it, and an element at an index that is no literal as young as its first reading.
    A wrap makes no claim true: a step that wraps by name has no fact that it fits, and then the way back is not proved.
+
+**Contracts: what a call of a body that is not walked says, and why** (v0.2.97; `src/verifier/yir/contract.yo`,
+`_open_contract` and `_close_contract` in `gen.yo`). A callee whose body is not walked (too long, recursive, with a raw pointer) has
+checks for its `requires` and its running `ensures`, and a call that returned has passed them. Nothing here is taken from a clause that
+has no check, and nothing from what the rest of the callee's body does.
+
+1. *At the entry.* The first statements of the callee, up to the last `requires` and the last `old` snapshot that a clause reads, are walked with
+   the arguments on the caller's state. Control must run through them once and in order, and they must write nothing but the callee's own locals
+   (`_only_reads`). So the caller's places are after them what they were before. Each `requires` is asked of the caller, and is a fact from there on.
+2. *The call* then forgets what it forgets for any callee that is not walked: what the arguments lend, and all that the note "Raw
+   pointers" says when the callee may write through one.
+3. *At the return.* An `ensures` is used only if a check of it stands before **every** `return`, with nothing after it but the ends of storage, drops,
+   the store of the result, and other such checks; a path that enters below the check does not count. Its range, the statements that are there for
+   the check alone (rule V13), has to only read. So the state after step 2 describes the moment of the check, and the range is walked there
+   with the arguments, the snapshots and a new symbol for the result. Its operand is a fact.
+4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it, never lends it as `&mut` and never
+   takes its address, and it holds no cell; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
+   the result has the result. Any other is a new symbol: the clause is true of *some* value there, which is what the run had.
+5. *One range for all returns.* The builder makes a range anew for each return. `_same_range` compares them statement by statement, up to the names of
+   temporaries and of the local that holds the result, and a clause whose ranges differ is not used. Without that, a range made for
+   `return(n)` could say `n` where the clause says the result.
+6. *Drops after the check* run code of the program. When the callee drops a value with glue there, the facts stay facts about the moment
+   before, and what a raw write may change is forgotten once more; a result that owns memory is then unknown.
+
+`tests/prove-yir/contracts.yo` has a program against each. The rule is used when the body is not walked, and never in its place: a small
+callee's body says more than its contract, and a proof through it names it (`through`).
 
 **What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
 `src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through
@@ -963,8 +1003,8 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
 > *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
-> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report does
-> not say yet why a proved check would stay.
+> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report of
+> a build that erases says why a proved check stays (`leave_out`, `src/verifier/prove.yo`).
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
 > with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
@@ -992,7 +1032,7 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | N1 | Every "proved" has a term the kernel accepted for exactly that proposition; a pass is never believed | a pass | KS |
 | N2 | Z3 judges KY's obligations on the fixtures: no negative fixture is fully proved. This does not depend on how strong the search is | the generator | KY |
 | N3 | Every obligation the kernel path proves is `unsat` for Z3 through `encode.yo`: two translations of one VC IR term | the Lean encoder, the kernel | KS |
-| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
+| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. `scripts/proved-checks-fuzz.py` does the same with generated programs: random bodies, random claims, inputs at the ends of the types; 100 of them a night (`proved-checks.yml`). From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
 | N5 | The terms of std's and the fixtures' proved obligations are exported and checked by a second checker of Lean's format, nightly | the kernel | KR |
 | N6 | The table that gives each `prim` operator its VC IR term is compared with the C the emitter prints for it, on the edge values of every integer type, by a generated program | the generator's arithmetic | KY |
 | N7 | The dump of a body with `erase` differs from the one with `keep` only by the statements of checks in the erased set and the storage ends of locals that only those used; every check that is gone, an inner one too, is in that set (SAFE_MODE_5B §5.3's oracle, on YIR) | the erasure pass | KE |
@@ -1003,8 +1043,8 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
 **When Z3 leaves at K6** (K-D12), N2 and N3 end, and the two faults they look for need a judge that is not our own search:
 
 - *The kernel and the encoder* have one: Lean's own kernel is given the same theorems every night (N5). K3 adds a
-  larger corpus and is not a condition. But N5 has to run: both nights so far (2026-12-28 and 29) ended red before Lean saw a
-  proof, over fixtures that `yo check` refuses. **KE waits for its first green night, and K6 for ten in a row.**
+  larger corpus and is not a condition. But N5 has to run: the nights of 2026-12-28 and 29 ended red before Lean saw a
+  proof, over fixtures that `yo check` refuses. 2026-12-30 was the first green one, which KE waited for. **K6 needs one on its own commit** (`AGENTS.no-soak-time`).
 - *The generator* has none that reads its rules. So Z3 leaves on two conditions. Every rule of the generator has, in
   `tests/prove-yir`, programs whose marked checks fail in a run, and Z3 has judged that none of these is provable. And from
   then on a new rule comes with such programs, which Yo's own search, at parity by then, must not prove, and with

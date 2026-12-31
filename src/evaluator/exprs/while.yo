@@ -43,14 +43,14 @@
   ExprInfo,
   branch_init_log_len
 } :: import("../../expr-info.yo");
-{ check_loop_flow, snapshot_loop_flow } :: import("../utils.yo");
+{ check_loop_flow, snapshot_loop_flow, split_compile_time_values } :: import("../utils.yo");
 { expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
 { Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 {} :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { Variable } :: import("../../env.yo");
-{ EvalContext, SpecContext, in_ghost_context, fn_ctx_returns_comptime, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition, in_def_time_trial } :: import("../context.yo");
+{ EvalContext, SpecContext, in_ghost_context, fn_ctx_returns_comptime, LoopBodyCtx, LoopKind, LoopFlowSnapshot, enter_run_time_region, resolve_pending_definition, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -473,6 +473,39 @@ _is_literal_true :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom_of(e, "true") ||
     )
   )
 );
+/// The compile-time variables of the function, async or test body that is being
+/// evaluated: those a loop in it can write.
+_compile_time_variables_around :: (fn(env : &Environment, ctx : &EvalContext, ensures((r.len() == usize(0)) || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : ArrayList(Variable)))({
+  mut(found) := ArrayList(Variable).new();
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(around) => {
+      // A function's parameters sit in the last frame of its `eval_env`.
+      floor := match(around.kind, .FunctionBody => (around.eval_env.frame_count() - usize(1)), _ => around.eval_env.frame_count());
+      (fi : usize) = floor;
+      while(fi < env.frames_len(), fi = (fi + usize(1)), {
+        match(
+          env.frame_at(fi),
+          .Some(frame) => {
+            (vi : usize) = usize(0);
+            while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+              match(
+                frame.variable_at(vi),
+                .Some(v) => if(v.*.is_compile_time_only(), {
+                  found.push(v);
+                }),
+                .None => ()
+              );
+            });
+          },
+          .None => ()
+        );
+      });
+    },
+    .None => ()
+  );
+  found
+});
 /// Unroll a compile-time loop whose body has code that runs.
 ///
 /// `first_body` is the body's `ExprInfo`, evaluated once with the condition
@@ -535,6 +568,7 @@ _unroll_comptime_loop :: (
       joined.break_states = lc.continue_states.clone();
       joined.continue_states = ArrayList(LoopFlowSnapshot).new();
       body_end := snapshot_loop_flow(&lc, &env, ast_expr_token(&body));
+      split_compile_time_values(&lc, &lc.continue_states, &body_end, ends);
       try(check_loop_flow(&joined, &body_end, false, ends, &env, &body));
     });
     if(!has_next, {
@@ -629,6 +663,7 @@ _unroll_comptime_loop :: (
   // The ways out meet: the failed test and every `break`.
   if(break_states.len() > usize(0), {
     end_state := snapshot_loop_flow(&lc, &env, ast_expr_token(expr));
+    split_compile_time_values(&lc, &break_states, &end_state, test_fails);
     lc.break_states = break_states.clone();
     lc.continue_states = ArrayList(LoopFlowSnapshot).new();
     try(check_loop_flow(&lc, &end_state, false, test_fails, &env, expr));
@@ -700,6 +735,11 @@ evaluate_while :: (
   // The condition without the checks of the invariant that stand before it
   // (`_place_loop_checks`): what it is, and what a message shows.
   written_cond := loop_condition_as_written(&inner_cond_expr);
+  // A loop that is not unrolled runs its condition, body and step as often as
+  // the program says.
+  if(!is_comptime_modifier, {
+    enter_run_time_region(ctx, &ast_expr_token(expr));
+  });
   // The condition runs at the start of every iteration, so its moves are
   // judged with the body's (`check_loop_flow`): the loop's window into the
   // flow log opens before it
@@ -857,7 +897,12 @@ evaluate_while :: (
     copy : {
       outer := match(&ctx.is_evaluating_loop_body, .Some(around) => around.copy.clone(), .None => String.new());
       if(comptime_iteration_count > usize(0), `${outer}#${comptime_iteration_count}`, outer)
-    }
+    },
+    compile_time_variables : if(
+      is_comptime_modifier && (expr_contains_loop_terminator(&body_expr) || expr_contains_own_continue(&body_expr)),
+      _compile_time_variables_around(&env, ctx),
+      ArrayList(Variable).new()
+    )
   );
   // The state the condition leaves: the normal way out sees it.
   cond_exit := snapshot_loop_flow(&loop_ctx, &env, ast_expr_token(&inner_cond_expr));
@@ -932,8 +977,10 @@ evaluate_while :: (
     // (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
     // A `continue` under a branch sets no flag on the body, so the tree is
     // asked. A body that only continues reaches the `continue` arm below,
-    // which evaluates the step itself.
-    if((has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
+    // which evaluates the step itself. A loop that is evaluated here has left at
+    // the `break`: its step does not run again
+    // (issues/fixed/2026-12-31-a-compile-time-loop-with-a-continue-runs-its-step-once-more-after-a-break.md).
+    if(!eff_cond_is_true && (has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
       match(
         &step_expr_opt,
         .Some(step_expr_rb) => {

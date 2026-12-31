@@ -49,7 +49,7 @@
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
-{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_reference_enum_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_weak_handle_type, is_prelude_allocator_struct, is_prelude_io_struct, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type } :: import("./guards.yo");
+{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_reference_enum_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_weak_handle_type, is_prelude_allocator_struct, is_prelude_io_struct, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { Abi, Arch, Os, TargetInfo, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
@@ -265,6 +265,12 @@ integer_layout :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is
     _ => Option(IntLayout).None
   )
 });
+/// A field of type `field` of the struct `owner` may be a bit-field, which has
+/// no address: a header declares the struct (`c_include("...", Name : Type)`),
+/// and nothing tells the compiler which of its integers are bit-fields.
+may_be_a_bit_field :: (fn(owner : &TypeValue, field : &TypeValue, ensures(!may || is_struct_type(owner))) -> (may : bool))(
+  is_struct_type(owner) && get_adopted_extern_c_type(owner).is_some() && (integer_layout(field).is_some() || is_bool_type(field))
+);
 /// The range a compile-time number converted to `ty` must fit: a fixed-width
 /// integer type's or a C integer type's at the target.
 converted_integer_type_range :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntRange)))(
@@ -4571,15 +4577,29 @@ get_free_some_types :: (fn(ty : &TypeValue, ensures(somes.is_empty() || (get_all
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, true);
   acc
 });
+/// The ids of the type variables that each stand for a type constructor inside
+/// itself (`_recursive_placeholder`, evaluator/calls/comptime-fn.yo). Where
+/// another constructor names it (`Bk(q, p)` in `Nd(p, q)`), the stand-in stays
+/// in a type whose instance is known.
+(g_constructor_stand_ins : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// `id` is such a variable's.
+note_constructor_stand_in :: (fn(id : &String) -> unit)({
+  _ := g_constructor_stand_ins.with_mut({ stand_in : id.clone() }(ids) => ids.insert(stand_in));
+});
+_is_constructor_stand_in :: (fn(ty : &TypeValue, ensures(!one || is_some_type(ty))) -> (one : bool))(
+  match(ty, Rc(.SomeT({ id })) => g_constructor_stand_ins.with({ id }(ids) => ids.contains(id)), _ => false)
+);
 /// `get_free_some_types`, kept as `kept_some_types` keeps its answer: the
-/// variables that decide whether the type of a body's local is closed.
+/// variables that decide whether the type of a body's local is closed. One
+/// that stands for a constructor inside itself decides nothing.
 kept_free_some_types :: (fn(ty : &TypeValue, ensures(somes.is_empty() || (get_all_some_types(ty).len() > usize(0)))) -> (somes : ArrayList(TypeValue)))({
   row := _some_types_row(ty);
   match(
     g_some_types_known.with({ &row }(known) => known(row.*).free.clone()),
     .Some(free) => free,
     .None => {
-      free := get_free_some_types(ty);
+      mut(free) := ArrayList(TypeValue).new();
+      for(get_free_some_types(ty), some => if(!_is_constructor_stand_in(&some), free.push(some)));
       g_some_types_known.with_mut({ row, kept : free.clone() }(known) => {
         known(row).free = .Some(kept.clone());
       });
@@ -6257,6 +6277,7 @@ export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin,
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
+export(may_be_a_bit_field);
 export(get_target_pointer_size_bytes);
 export(get_integer_type_bits);
 export(IntRange);
@@ -6308,7 +6329,7 @@ export(func_params_have_raw_some_type);
 
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
-export(type_has_no_open_some, none_is_open, kept_some_types, kept_free_some_types, kept_mentions_some_type);
+export(type_has_no_open_some, none_is_open, kept_some_types, kept_free_some_types, note_constructor_stand_in, kept_mentions_some_type);
 export(is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);

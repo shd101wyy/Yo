@@ -42,7 +42,7 @@
 { Regex } :: import("std/regex");
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
-{ File, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ File, read, read_to_string, write_string, exists, copy } :: import("std/fs/file");
 { rewrite_file } :: import("./rewrite-file.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { metadata, symlink_metadata } :: import("std/fs/metadata");
@@ -150,7 +150,8 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ unpack } :: import("./yir/pack.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -164,8 +165,11 @@
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
-{ Body, BodyKind } :: import("./yir/body.yo");
-{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name } :: import("./verifier/prove.yo");
+{ Body, BodyKind, Phase, StmtId } :: import("./yir/body.yo");
+{ erase_checks } :: import("./yir/erase.yo");
+{ validate } :: import("./yir/validate.yo");
+{ Erasable, erasable_checks } :: import("./verifier/erasable.yo");
+{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name, leave_out } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -194,6 +198,8 @@
   module_load_outcome_ctx,
   mm_load_file,
   mm_preload_prelude,
+  mm_take_std_image,
+  mm_std_image_files,
   mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
@@ -217,6 +223,7 @@
   flush_user_warnings,
   rendered_user_warnings,
   emit_rendered_text,
+  with_std_directory,
   emit_chatter,
   register_std_export,
   flush_stdout
@@ -244,6 +251,7 @@
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
+{ join_std_images } :: import("./std-image.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
@@ -252,7 +260,10 @@
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
+{ BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
+{ take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
@@ -926,7 +937,7 @@ _run_contract_verification :: (fn(printed : &String) -> bool)({
   g_unchecked_clause_ids = ids;
   g_unchecked_clause_seen = seen;
   if(load_error_lines.len() > usize(0), {
-    for(&load_error_lines, l => eprintln(l.as_str()));
+    for(&load_error_lines, l => eprintln(&with_std_directory(l)));
     return(false);
   });
   specs_ok
@@ -1023,8 +1034,9 @@ _print_part :: (fn(text : &String) -> unit)(
 /// calls one.
 ///
 /// With `print` the rows go to stdout as they are there, among them those of the
-/// unchecked clauses.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+/// unchecked clauses, and with `erase` when all are. With `erase` codegen gets the bodies without the proved
+/// checks that may go (PROOF_KERNEL §11.5, step KE).
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
@@ -1038,7 +1050,12 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
       entry,
       .Lowered(b, l) => {
         leaks.push(l);
-        b
+        b.into_inner()
+      },
+      // The prover asked for whole bodies (`yir_keep_bodies_to_prove`).
+      .Packed(b, l) => {
+        leaks.push(l);
+        unpack(b.into_inner())
       },
       .Not(key, name, kind, why) => {
         back.push(Kept.Not(key : key, name : name, kind : kind, why : why));
@@ -1054,31 +1071,44 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     bodies.add(body);
   });
   mut(parts) := ReportParts.new(&g_unchecked_clause_ids.clone());
-  proofs := prove_checks(
+  // What is left out is known when all is proved, and the rows say it.
+  as_they_come := (print && !erase);
+  mut(proofs) := prove_checks(
     &bodies,
     &which,
     std_path,
     record,
     known,
-    &mut ({ parts : &mut parts, print }(rows) => if(print, _print_part(&parts.part(rows)))),
+    &mut ({ parts : &mut parts, as_they_come }(rows) => if(as_they_come, _print_part(&parts.part(rows)))),
     io
   );
-  if(print, _print_part(&rows_text(&parts.waiting)));
+  if(as_they_come, _print_part(&rows_text(&parts.waiting)));
+  erasable := if(erase, erasable_checks(&bodies, &proofs.proved_at), ArrayList(Erasable).new());
+  if(erase, {
+    leave_out(&mut proofs, &erasable);
+    if(print, _print_part(&report_text(&proofs, &g_unchecked_clause_ids.clone(), false, &Option(String).None).unwrap_or(String.new())));
+  });
   mut(n) := usize(0);
   for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
-    back.push(Kept.Lowered(body : body, leaks : leaks(n)));
+    back.push(Kept.Lowered(body : Box.new(if(erase && !erasable(n).gone.is_empty(), _without(&body, &erasable(n).gone), body)), leaks : leaks(n)));
     n = (n + usize(1));
   });
   yir_give_back(back);
   proofs
 });
+/// `body` without the checks `gone`, which the validator accepts again.
+_without :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.len() + gone.len()) <= body.stmts.len())) -> (r : Body))({
+  r := erase_checks(body, gone);
+  match(validate(&r, Phase.Built).get(usize(0)), .Some(fault) => panic(`${body.name} without its proved checks: ${fault.message}`), .None => ());
+  r
+});
 /// `_prove_kept_bodies`, which does not ask again what an earlier report over
 /// `files` could not prove (`kept_failures`). `YO_BUILD_NO_CACHE=1` asks everything.
-_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+_prove_with_kept_failures :: (fn(files : &String, std_path : &String, every : bool, record : bool, print : bool, erase : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   compiler := if(_object_cache_off(), Option(String).None, compiler_content_id(io));
   name := match(&compiler, .Some(id) => failures_name(id, files), .None => String.new());
   known := if(name.is_empty(), String.new(), kept_failures(&kept_text(&name, io).unwrap_or(String.new())));
-  proofs := _prove_kept_bodies(std_path, every, record, &known, print, io);
+  proofs := _prove_kept_bodies(std_path, every, record, &known, print, erase, io);
   if(!name.is_empty(), {
     _kept := keep_text(&name, &proofs.failures.join("\n"), io);
   });
@@ -1638,7 +1668,7 @@ _run_fix_unsafe_wraps :: (
       mm_load_file(f, &std_path, false, io),
       .Ok(outcome) => outcome.ok,
       .Err(err) => {
-        eprintln(`error: ${err.*.to_string()}`);
+        eprintln(&with_std_directory(&`error: ${err.*.to_string()}`));
         false
       }
     );
@@ -3944,6 +3974,7 @@ run_check :: (
   // Same rule as the compile path: a broken prelude makes every per-file
   // result below a restatement of one fault, so stop at the root cause
   // (issues/fixed/failed-prelude-load-prints-twice-and-continues.md).
+  _from_image := mm_take_std_image(&std_path, true);
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
     unsafe(exit(int(1)));
   });
@@ -3966,7 +3997,7 @@ run_check :: (
   if(report, {
     opts := _ReportOptions(json : report_json, explain : explain);
     checked := `check --report\n${check_targets.join("\n")}`;
-    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), io);
+    proofs := _prove_with_kept_failures(&checked, &std_path, false, proofs_to.is_some(), opts.in_parts(), false, io);
     match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
     try(_print_check_report(&proofs, &opts));
   }, try(_report_unchecked_clauses(&Option(String).None, &Option(Proofs).None, io)));
@@ -4004,6 +4035,11 @@ _opt_value :: (
   fn(argv : &ArrayList(String), i : usize, flag : &String, attached : &Option(String)) -> Result(String, AnyError)
 )(
   match(attached, .Some(v) => .Ok(v.clone()), .None => .Ok(try(_arg_val_req(argv, i, flag))))
+);
+/// What `--proved-checks <asked>` says of the proved checks that may go: whether the
+/// program is built without them.
+_erases_proved_checks :: (fn(command : String, asked : &String, ensures(match(&r, .Ok(yes) => (yes.* == (asked.* == "erase")), .Err(_) => true))) -> (r : Result(bool, AnyError)))(
+  if((asked.* == "keep") || (asked.* == "erase"), .Ok(asked.* == "erase"), .Err(dyn(Box.new(`${command}: --proved-checks takes keep or erase, not '${asked.*}'`))))
 );
 /// `compiler --version` probe and the clang/cc/gcc/zig discovery that walks it
 /// live in target.yo (`_find_available_compiler`) and toolchain.yo (`default_cc`),
@@ -4352,7 +4388,7 @@ _asan_runtime_is_usable :: (fn(base : &String, cc : &String, io : Io) -> bool)({
     // `"$0"` is a command word, so a slash-free path is looked up in PATH: a
     // bare `-o name` made the probe "command not found" and silently dropped
     // the sanitizer (issues/fixed/sanitize-address-is-silently-dropped-for-a-bare-output-name.md).
-    run_cmd = run_cmd.arg(if(probe_bin.contains("/"), probe_bin.clone(), `./${probe_bin}`).as_str());
+    run_cmd = run_cmd.arg(if(probe_bin.contains("/") || probe_bin.contains(":\\"), probe_bin.clone(), `./${probe_bin}`).as_str());
     run_st := match(
       io.await(run_cmd.status(io)),
       .Ok(v) => v,
@@ -6276,6 +6312,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
         try(io.await(write_string(Path.new(plan_path.as_str()), _cc_plan_serialize(plan).as_str(), io)));
         // What `main` would have printed at exit must not die with this image.
         flush_user_warnings(resolve_std_path(), get_global_cache_dir());
+        _print_yir_counts();
         unsafe(fflush(.Some(stdout)));
         unsafe(fflush(.Some(stderr)));
         exec_cstrs := ArrayList(ArrayList(u8)).new();
@@ -6513,6 +6550,12 @@ run_compile :: (
   // `--emit-c-to <path>`: write the single generated C file to exactly this
   // path instead of the `<output>.c` sidecar. "" = unset.
   (emit_c_to : String) = String.new();
+  // `--backend c|llvm` (plans/backlog/LLVM_BACKEND.md §3.11): which printer
+  // writes the functions. `.None` = the default, or `YO_BACKEND`.
+  (backend : Option(Backend)) = Option(Backend).None;
+  // `--emit-llvm <path>`: where the IR goes, and the C unit beside it, instead
+  // of the names made from the output. "" = unset.
+  (emit_llvm_to : String) = String.new();
   // `--emit-deps <path>`: write one line per file the EVALUATION opened — the
   // `-MD` idea (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9). The build
   // runner hashes exactly that list on the next build instead of walking the
@@ -6526,6 +6569,9 @@ run_compile :: (
   // program has, tests and std included (net N4).
   (report : bool) = false;
   (report_every : bool) = false;
+  // `--proved-checks keep|erase`: whether a proved check that may go is left out
+  // of the program (PROOF_KERNEL §11.2, KE).
+  (erase : bool) = false;
   // `--known-verdicts <path>`: what earlier compiles of one `yo test
   // --prove-checks` were told, so that std's checks are not proved again in
   // each batch.
@@ -6673,6 +6719,17 @@ run_compile :: (
         report = true;
         report_every = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--proved-checks") => {
+        asked := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        erase = try(_erases_proved_checks(`compile`, &asked));
+        if(erase && debug_knob(`YO_ERASE_PROVED_CHECKS`).is_none(), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks erase is not available yet: in this release every proved check still runs`))));
+        });
+        if(erase && !yir_emits_all(), {
+          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
+        });
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--known-verdicts") => {
         known_verdicts = .Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
@@ -6827,6 +6884,14 @@ run_compile :: (
         emit_c_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
+      (a_name == "--backend") => {
+        backend = .Some(try(parse_backend("compile", &try(_opt_value(argv, ai, a_name.clone(), a_val.clone())))));
+        ai = (ai + _opt_step(&a_val));
+      },
+      (a_name == "--emit-llvm") => {
+        emit_llvm_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        ai = (ai + _opt_step(&a_val));
+      },
       (a_name == "--skip-c-compiler") => {
         skip_cc = true;
         ai = (ai + usize(1));
@@ -6961,6 +7026,10 @@ run_compile :: (
   if((cc != "") && (cc != "cc") && (cc != "gcc") && (cc != "clang") && (cc != "zig") && (cc != "emcc") && (cc != BUNDLED_CC), {
     return(.Err(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: bundled, cc, gcc, clang, zig, emcc`))));
   });
+  // A build leaves out what it proved itself, not what a file says was proved.
+  if(erase && known_verdicts.is_some(), {
+    return(.Err(dyn(Box.new(`compile: --proved-checks erase and --known-verdicts are not used together`))));
+  });
   // The test runner's flag, and only the test runner's: without
   // `--test-harness` it is an unknown option like any other.
   if(debug_allocator && test_harness.is_none(), {
@@ -7040,11 +7109,22 @@ run_compile :: (
   if(jobs == usize(0), {
     jobs = cond((chunk_auto_cap >= usize(1)) => chunk_auto_cap, true => usize(8));
   });
+  set_backend_option(backend);
+  // IR has no UBSan, and `YO_BACKEND=auto` leaves to C what the LLVM backend
+  // cannot do: here the whole program.
+  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), set_backend_option(.Some(Backend.C)));
+  yir_emit_c();
   // ----- C compiler resolution ---------------------
   // Auto-select emcc for wasm targets when --cc was not given; otherwise probe
   // for the first available compiler instead of assuming clang.
   if((cc == "") && target_triple.starts_with("wasm"), {
     cc = String.from("emcc");
+  });
+  // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
+  // asked for the types of C headers (src/codegen/llvm/probe.yo).
+  ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
+  if((ir_target != Backend.C) && (cc != "emcc"), {
+    cc = try(ir_compiler(&cc, io));
   });
   if((cc == "") && !skip_cc, {
     match(
@@ -7085,10 +7165,24 @@ run_compile :: (
     .Ok(t) => t,
     .Err(e) => return(.Err(dyn(Box.new(`compile: ${e}`))))
   );
+  try(check_backend_target(&target));
+  try(
+    check_backend_options(
+      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, static_library : static_library, sanitize : sanitize.clone()),
+      &target
+    )
+  );
+  // Functions printed as LLVM IR are a unit of their own beside the chunks of
+  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
+  // one clang compiles both halves.
+  with_ir := (backend_for(&target) != Backend.C);
+  if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
+    emit_chunks = usize(1);
+  });
   // The bundled toolchain says at once what it cannot build: before the
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
-  if((cc == BUNDLED_CC) && !skip_cc, {
+  if((cc == BUNDLED_CC) && (!skip_cc || with_ir), {
     try(fetch_missing_toolchain(io));
     bundled = match(
       bundled_cc(&target, &sysroot, static_link, shared_library),
@@ -7103,21 +7197,6 @@ run_compile :: (
         .None => ()
       )
     );
-  });
-  // Functions printed as LLVM IR are a unit of their own beside the chunks of
-  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
-  // one clang compiles both halves.
-  with_ir := (backend_for(&target) != Backend.C);
-  if(with_ir, {
-    if((emit_c_to.len() > usize(0)) || static_library, {
-      return(.Err(dyn(Box.new(String.from("compile: YO_BACKEND writes C and LLVM IR, which --emit-c-to and --static-library have no place for")))));
-    });
-    if(!skip_cc && ((cc == "gcc") || ((cc == "cc") && (_cc_probe_lto_family(&cc, io) != _CC_LTO_FAMILY_CLANG))), {
-      return(.Err(dyn(Box.new(`compile: YO_BACKEND needs clang, and ${cc} does not read LLVM IR (pass --cc clang)`))));
-    });
-    if((emit_chunks == usize(0)) && !emit_chunks_auto, {
-      emit_chunks = usize(1);
-    });
   });
   // Publish the resolved target BEFORE the module is evaluated, so the
   // comptime `__yo_process_platform`/`_arch`/`_pointer_size_bits` builtins
@@ -7139,7 +7218,7 @@ run_compile :: (
   if((cc == "emcc") && !_path_has_extension(&output), {
     output = if(is_target_standalone_wasi(&target), `${output}.wasm`, `${output}.html`);
   });
-  if(is_target_windows(&target) && !shared_library && !_path_has_extension(&output), {
+  if(is_target_windows(&target) && !shared_library && !static_library && !_path_has_extension(&output), {
     output = `${output}.exe`;
   });
   // A shared library carries the platform's extension, the way the static
@@ -7215,6 +7294,7 @@ run_compile :: (
       _ => ()
     );
   });
+  if(watch_mode || warm_first || warm_reuse, compiles_again());
   if(!warm_reuse && !warm_first && !watch_mode && !verbose && (is_target_linux(&target) || is_target_macos(&target)), {
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
@@ -7372,7 +7452,7 @@ run_compile :: (
       );
     });
     mm_set_shared_expr_info_table(&shared_info_table);
-    if(report, _keep_bodies_to_prove());
+    if(report || erase, _keep_bodies_to_prove());
     // Before the first module is loaded: its key is made from the root.
     mm_set_project_root(&input_path);
     // Ensure the prelude env is cached (provides std types to the evaluator).
@@ -7385,6 +7465,16 @@ run_compile :: (
     // The prelude load is a phase of its own: every child compile, every test
     // batch and every artifact re-pays it (Phase 0's first question).
     prof_prelude_t0 := Instant.now();
+    if(mm_take_std_image(&std_path, false), {
+      // It brings the table that std's modules were recorded in.
+      match(
+        mm_shared_expr_info_table(),
+        .Some(t) => {
+          shared_info_table = t;
+        },
+        .None => ()
+      );
+    });
     if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
@@ -7542,16 +7632,16 @@ run_compile :: (
         }
       );
     });
-    print_rows := contracts_notice_to.is_none();
+    print_rows := (report && contracts_notice_to.is_none());
     proofs := cond(
-      !report => Option(Proofs).None,
+      (!report && !erase) => Option(Proofs).None,
       true => match(
         &known_verdicts,
         .Some(path) => {
           known := try(io.await(read_to_string(Path.new(path.as_str()), io)));
-          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, io))
+          Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, print_rows, erase, io))
         },
-        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, io))
+        .None => Option(Proofs).Some(_prove_with_kept_failures(&`compile --report\n${target_triple}\n${entry_abs}`, &std_path, report_every, false, print_rows, erase, io))
       )
     );
     match(
@@ -7590,7 +7680,18 @@ run_compile :: (
     // `app.html.c` (hoisted above the compile: `--line-directives` needs the
     // sidecar/chunk names the C will be written to BEFORE emission starts —
     // restore directives embed them).
-    (c_base : String) = _without_extension(&output);
+    // `--emit-llvm` names the IR, and the C unit has its name too.
+    (c_base : String) = cond(emit_llvm_to.is_empty() => _without_extension(&output), emit_llvm_to.ends_with(".ll") => emit_llvm_to.substring(usize(0), emit_llvm_to.len() - usize(3)), true => emit_llvm_to.clone());
+    if(
+      !emit_llvm_to.is_empty(),
+      match(
+        Path.new(emit_llvm_to.as_str()).parent(),
+        .Some(dir) => {
+          try(io.await(create_dir_all(&dir, io)));
+        },
+        .None => ()
+      )
+    );
     // `--line-directives` (plans/reference/LINE_DIRECTIVES.md): `#line`
     // directives map the emitted C back to `.yo` sources. The restore
     // directives need the C file's name up front; chunked emission gets the
@@ -7695,7 +7796,7 @@ run_compile :: (
         match(
           take_ir_module(),
           .Some(ir) => {
-            ll := `${c_base}_ir.ll`;
+            ll := if(emit_llvm_to.is_empty(), `${c_base}_ir.ll`, emit_llvm_to.clone());
             try(io.await(write_string(Path.new(ll.as_str()), ir.as_str(), io)));
             chunk_c_files.push(ll);
             chunk_text_hashes.push(sha256_hex(ir.to_bytes()));
@@ -9500,6 +9601,8 @@ run_test :: (
   // once (`test_part_program`). Several paths may be given with it.
   (together : bool) = false;
   mut(more_paths) := ArrayList(String).new();
+  // `--backend c|llvm`, for the compile of every batch.
+  (test_backend : Option(Backend)) = Option(Backend).None;
   // `--optimize`: the C optimization level of the test binaries; empty = the
   // default, -O0 (-O2 for wasm).
   (test_optimize : String) = String.new();
@@ -9507,6 +9610,11 @@ run_test :: (
   while(ai < argv.len(), {
     a := argv(ai).clone();
     cond(
+      ((a == "--backend") || a.starts_with("--backend=")) => {
+        attached := a.strip_prefix("--backend=").map(v => v.to_string());
+        test_backend = .Some(try(parse_backend("test", &try(_opt_value(argv, ai, String.from("--backend"), attached.clone())))));
+        ai = (ai + _opt_step(&attached));
+      },
       (a == "--prove-checks") => {
         test_prove = true;
         ai = (ai + usize(1));
@@ -9735,13 +9843,14 @@ run_test :: (
     fork_workers = usize(0);
   });
   // A batch compiled in a process of its own lowers every body it has.
-  if(test_prove, {
+  own_process := (test_prove || (test_backend == .Some(Backend.Llvm)));
+  if(own_process, {
     fork_workers = usize(0);
   });
   if(fork_workers > usize(0), {
     test_in_process = true;
   });
-  test_in_process = (test_in_process && !test_prove);
+  test_in_process = (test_in_process && !own_process);
   // What the prover said in the batches so far (`--known-verdicts`).
   mut(verdicts) := String.new();
   // §7 step 3 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md): the batch
@@ -9837,6 +9946,13 @@ run_test :: (
     if(batch_cc == BUNDLED_CC, {
       test_cc = String.from(BUNDLED_CC);
     });
+  });
+  // A compiler that reads the IR is found once, for all batches.
+  if(!list_only && (test_backend == .Some(Backend.Llvm)), {
+    set_backend_option(test_backend);
+    try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
+    test_cc = try(ir_compiler(&test_cc, io));
+    batch_cc = test_cc.clone();
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -10402,6 +10518,14 @@ run_test :: (
         if(verbose, {
           cargv.push(String.from("--verbose"));
         });
+        match(
+          test_backend,
+          .Some(b) => {
+            cargv.push(String.from("--backend"));
+            cargv.push(if(b == Backend.Llvm, String.from("llvm"), String.from("c")));
+          },
+          .None => ()
+        );
         // The test runner is a RUNTIME harness: the unchecked count is
         // check's, compile's and build's report, not a test batch's. Opt the
         // batch out.
@@ -10530,7 +10654,7 @@ run_test :: (
         mut(places) := HashSet(String).new();
         if(test_prove && !batch_failed, {
           mut(proofs) := no_proofs();
-          mut(rows_seen) := HashSet(String).new();
+          mut(rows_seen) := HashMap(String, usize).new();
           text := try(io.await(read_to_string(Path.new(proofs_path.as_str()), io)));
           for(text.split("\n"), line => {
             _ := read_proofs_line(line, &mut proofs, &mut rows_seen);
@@ -12435,7 +12559,8 @@ _run_watch_round :: (fn(round_args : &ArrayList(String), notes_path : &String, h
 /// Whether a round is a copy of the watch. `YO_DEBUG_WATCH_PROCESSES=1` makes each a new process,
 /// as on a host without fork(2).
 _rounds_are_copies :: (fn(ensures(!r || fork_supported())) -> (r : bool))(fork_supported() && debug_knob(`YO_DEBUG_WATCH_PROCESSES`).is_none());
-/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first,
+/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first
+/// (both from the image of std, where there is one),
 /// until one of `files` changes; what changed. None of the project's modules is named or
 /// evaluated here.
 _hold_std :: (
@@ -12451,8 +12576,12 @@ _hold_std :: (
   // A compile that starts from here lists what std's modules read, with the hash of each.
   set_input_hashing(true);
   if(!mm_has_prelude_env(), {
+    // As for a `yo compile`: nothing invalidates a module here or in a round.
+    set_owner_logs_enabled(false);
+    yir_emit_c();
     table := expr_info_table_new();
     mm_set_shared_expr_info_table(&table);
+    _from_image := mm_take_std_image(&std_path, false);
     if(!try(mm_preload_prelude(&std_path, false, io)), return(.Ok(ArrayList(String).new())));
     try(_index_std_exports(&std_path, io));
   });
@@ -12512,6 +12641,12 @@ _run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, 
         });
       });
       try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+      if(_rounds_are_copies() && !mm_has_prelude_env(), {
+        // `_hold_std` may take them all, used by a round or not.
+        for(&mm_std_image_files(&resolve_std_path()), path => {
+          if(files_read.insert(path.clone()) && !known.contains(path), elsewhere.push(path.clone()));
+        });
+      });
       watch_snapshot(&elsewhere, &mut stats, io);
       files.extend(elsewhere);
     });
@@ -12548,6 +12683,7 @@ run_build_cmd :: (
   (c_compiler : Option(String)) = Option(String).None;
   (target_triple : Option(String)) = Option(String).None;
   (sysroot : Option(String)) = Option(String).None;
+  (backend : Option(String)) = Option(String).None;
   (build_file : String) = String.from("./build.yo");
   (list_steps : bool) = false;
   (list_options : bool) = false;
@@ -12562,6 +12698,8 @@ run_build_cmd :: (
   (verbose : bool) = false;
   (summary : bool) = false;
   (report : bool) = false;
+  // `--proved-checks keep|erase`, for every artifact of the package.
+  (erase : Option(bool)) = Option(bool).None;
   (package : Option(String)) = Option(String).None;
   (locked : bool) = false;
   // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
@@ -12595,6 +12733,15 @@ run_build_cmd :: (
         });
         sysroot = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
+      },
+      ((arg == "--backend") || arg.starts_with("--backend=")) => {
+        attached := arg.strip_prefix("--backend=").map(v => v.to_string());
+        value := try(_opt_value(argv, ai, String.from("--backend"), attached.clone()));
+        _chosen := try(parse_backend("build", &value));
+        backend = .Some(value);
+        if(attached.is_none(), {
+          ai = (ai + usize(1));
+        });
       },
       (arg == "--build-file") => {
         if((ai + usize(1)) >= argv.len(), {
@@ -12645,6 +12792,13 @@ run_build_cmd :: (
       },
       (arg == "--report") => {
         report = true;
+      },
+      ((arg == "--proved-checks") || arg.starts_with("--proved-checks=")) => {
+        asked := if(arg == "--proved-checks", {
+          ai = (ai + usize(1));
+          argv.get(ai).cloned().unwrap_or(String.new())
+        }, arg.substring(usize(16), arg.len()));
+        erase = .Some(try(_erases_proved_checks(`build`, &asked)));
       },
       // §4.6: `-p <name>` builds a workspace MEMBER rather than the project
       // here. The name is the member's `[package] name`, not its directory —
@@ -12726,6 +12880,7 @@ run_build_cmd :: (
     c_compiler : c_compiler,
     target_triple : target_triple,
     sysroot : sysroot,
+    backend : backend,
     build_file : build_file,
     list_steps : list_steps,
     list_options : list_options,
@@ -12735,6 +12890,7 @@ run_build_cmd :: (
     verbose : verbose,
     summary : summary,
     report : report,
+    erase_proved_checks : erase,
     defines : defines,
     locked : locked,
     offline : offline,
@@ -13295,6 +13451,66 @@ run_update_check_refresh :: (fn(io : Io) -> unit)({
   latest := match(io.await(fetch_latest_release(i64(10), io)), .Ok(v) => v, .Err(_e) => return(()));
   match(io.await(write_latest_release(&latest, io)), .Ok(v) => v, .Err(_e) => return(()));
 });
+/// `yo __std-image <out> <command> [<argument>...]`: write the image of std that
+/// `yo <command> <argument>...` can use (`src/std-image.yo`). The command runs
+/// twice, each time up to the point where std is evaluated; both runs get the
+/// same environment, because its bytes are in the memory they store.
+run_std_image :: (fn(argv : &ArrayList(String), io : Io, ensures(!result.is_ok() || (argv.len() >= usize(4)))) -> (result : Result(unit, AnyError)))({
+  if(argv.len() < usize(4), {
+    return(.Err(dyn(Box.new(`Usage: yo __std-image <out> <command> [<argument>...]`))));
+  });
+  out := argv(usize(2)).clone();
+  exe := try(current_exe()).to_string();
+  // Two of these at one time write two images; the last one stays.
+  mine := `${out}.${process_id()}`;
+  written := `${mine}.writing`;
+  mut(kept) := ArrayList(String).new();
+  for(usize(1) ..= usize(2), n => {
+    half := `${mine}.${n}`;
+    // Windows puts an executable at one address until the next start of the
+    // machine, and a new copy of it at another one. The words that move show only
+    // when the two runs have two addresses. Both copies get one name, because the
+    // run that writes holds it in its memory.
+    (program : String) = cond((platform == Platform.Windows) => `${mine}.exe`, true => exe.clone());
+    if(program != exe, {
+      _n := try(io.await(copy(&Path.new(exe.as_str()), &Path.new(program.as_str()), io)));
+    });
+    mut(cmd) := Command.new(program.as_str());
+    cmd = cmd.args(&argv.iter().skip(usize(3)).cloned().collect(ArrayList(String)));
+    // Global flags: `argv` no longer holds them.
+    match(
+      get_std_path_override(),
+      .Some(std_path) => {
+        cmd = cmd.arg("--std-path").arg(std_path.as_str());
+      },
+      .None => ()
+    );
+    cmd = cmd.env("YO_IMAGE_WRITE", written.as_str());
+    status := try(io.await(cmd.status(io)));
+    if(program != exe, {
+      try(io.await(remove_file(Path.new(program.as_str()), io)));
+    });
+    if(!status.success(), {
+      return(.Err(dyn(Box.new(`the run that writes the image failed`))));
+    });
+    try(io.await(rename(&Path.new(written.as_str()), &Path.new(half.as_str()), io)));
+    kept.push(half);
+  });
+  joined := join_std_images(&kept(usize(0)), &kept(usize(1)));
+  try(io.await(remove_file(Path.new(kept(usize(1)).as_str()), io)));
+  match(
+    joined,
+    .Ok(words) => {
+      try(io.await(rename(&Path.new(kept(usize(0)).as_str()), &Path.new(out.as_str()), io)));
+      println(`${out}: ${words} words point into the executable`);
+      .Ok(())
+    },
+    .Err(why) => {
+      try(io.await(remove_file(Path.new(kept(usize(0)).as_str()), io)));
+      .Err(dyn(Box.new(why)))
+    }
+  )
+});
 /// The line about a project pin that differs from `latest`, if any.
 _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
   match(
@@ -13820,10 +14036,13 @@ _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
       tr(
         `Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11).
+Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
 
 Options:
   -o <path>                 Output binary path
+  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
+                            LLVM IR, which needs clang 18 or newer, zig or bundled.
+                            Never falls back to the other one
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
@@ -13847,6 +14066,8 @@ Options:
   --max-frame-size <bytes>  Fail the C compile when an async frame is larger
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
+  --emit-llvm <path>        With --backend llvm: write the LLVM IR to <path>, and the C
+                            that belongs to it beside it (app.ll: app_chunk000.c, ...)
   --emit-deps <path>        Write the files this compile read, one per line
   --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
@@ -13884,10 +14105,12 @@ Examples:
   $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`,
         `用法：yo compile <file.yo> [options]
 
-把 '.yo' 源文件编译为原生可执行文件（经 C11）。
+把 '.yo' 源文件编译为原生可执行文件（经 C11 或 LLVM IR）。
 
 选项：
   -o <path>                 输出二进制路径
+  --backend <c|llvm>        函数的编译方式：C（默认），或 LLVM IR（需要 clang 18 或更新
+                            版本、zig 或 bundled）。从不自行改用另一个
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
@@ -13910,6 +14133,8 @@ Examples:
   --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
+  --emit-llvm <path>        与 --backend llvm 一起使用：把 LLVM IR 写到 <path>，
+                            属于它的 C 写在旁边（app.ll：app_chunk000.c 等）
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
   --report                  列出入口文件的每一项检查：proved、runs 或 cannot run
   --contracts-notice <path> 把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
@@ -13960,6 +14185,7 @@ Options:
   --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
+  --backend <c|llvm>        Backend of every step, whatever build.yo says (default c)
   --cc, --c-compiler <cc>   C compiler to use
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
@@ -13992,6 +14218,7 @@ Examples:
   --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
+  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认 c）
   --cc, --c-compiler <cc>   使用的 C 编译器
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
@@ -14045,6 +14272,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
+  --backend <c|llvm>        Backend for test binaries (default c)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14099,6 +14327,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
+  --backend <c|llvm>        测试二进制的后端（默认 c）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，
@@ -15133,7 +15362,7 @@ _exit_on_error :: (fn(err : AnyError) -> unit)({
         if(text.starts_with(String.from("error: ")), {
           emit_rendered_text(&text);
         }, {
-          eprintln(`yo: error: ${text}`);
+          eprintln(&with_std_directory(&`yo: error: ${text}`));
         });
       }
     )
@@ -15338,7 +15567,7 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
   // The update notice (`_update_notice`) runs at the same point, so it knows
   // the pin, and only in the undispatched process: a dispatched child of a
   // pinned project must not repeat it.
-  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
+  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && (subcmd != "__std-image") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
       proc_env.var("YO_ORIGINAL_CWD"),
       .Ok(oc) => oc,
@@ -15486,11 +15715,13 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
     try(run_version_cmd(&argv, io));
   }, if(subcmd == "upgrade", {
     try(run_upgrade_cmd(&argv, io));
+  }, if(subcmd == "__std-image", {
+    try(run_std_image(&argv, io));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  })))))))))))))))))))))))));
+  }))))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

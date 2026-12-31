@@ -173,6 +173,10 @@ A literal converts to any runtime integer type at argument positions (`xs.push(1
 - A `requires`/`ensures`/`decreases`/`assumed()` on an `extern(...)` or `c_include(...)` member is E0947: put the contract on the Yo function that calls it inside `unsafe(...)`.
 - **Laws state claims outside the code:** `name :: law(fn(x : T, requires(p), ensures(q)) -> unit);` (a written-out fn type with clauses, no body). A law evaluates to `unit` and is erased in codegen; it is never run, so it is always `unchecked`. A non-`unit` return, no `ensures`, `assumed()`, `decreases(...)` or a named alias in place of the fn type are compile errors; its callee may be imported. Its clauses are the one specification that may call a contracted function; an optional second argument, a proof block `{ lemma(args); }`, is how a law cites a lemma. `docs/en-US/FORMAL_VERIFICATION.md` §Laws.
 
+## A new build builtin
+
+Any use of it in `std/build.yo` (a `::` value or a wrapper body) fails the whole module under the seed (E0401, in `check ./std` and `yo build`). Land the builtin first (build files call `__yo_build_*` directly; a cli-case covers it), park the std wrapper in `plans/backlog/SEED_VERSION_AUTOMATION.md`, add it once `SEED_VERSION` carries the builtin. The repo's own `build.yo` waits for the seed too.
+
 ## API stability: no backward compatibility, in the language or in `std`
 
 Yo is designed to be correct, not compatible (maintainer, restated 2026-12-09; registry row `AGENTS.no-compat-shims`). This replaces the S2 sweep's "`std` changes additively only" rule (`plans/archive/STD_API_AUDIT.md` §1, §5–§6).

@@ -36,7 +36,8 @@
 { emit_layout_assertions } :: import("./types/layout-check.yo");
 { dump_prototypes } :: import("./functions/abi-check.yo");
 { types_in_bodies } :: import("./yir/switch.yo");
-{ Backend, backend_for, c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
+{ Backend, backend_for } :: import("../backend.yo");
+{ c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
 { CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
 { register_generate_expr } :: import("./exprs/generation.yo");
@@ -541,8 +542,6 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
   // order — which the lazy array-struct registration depends on — is untouched.
   // See issues/fixed/yo-self-p1-uncollected-pointee.md.
   collect_pointer_pointees(&mut ctx.base);
-  collect_c_includes(&mut ctx.base);
-  emit_c_includes(&mut ctx.base);
   // Future state enum (needed before type declarations reference it).
   ctx.base.emitter.emit_declaration_string_line(
     `
@@ -574,6 +573,10 @@ typedef enum {
     dispose_round = ((ctx.base.functions.len() != fns_before) || (ctx.base.types.len() != types_before));
   });
   collect_pointer_pointees(&mut ctx.base);
+  // After the dispose synthesis: a `Drop` body may be the only one that calls a
+  // header's function.
+  collect_c_includes(&mut ctx.base);
+  emit_c_includes(&mut ctx.base);
   // plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §9: how much of what the
   // evaluator FORCED (every top-level definition of every imported module —
   // rule 5) does codegen actually REACH? `forced_defs` counts pending-def
@@ -691,11 +694,11 @@ static Slice_uint8_t_u42_ __yo_args;
   // builds too, so they are emitted here rather than inside the (executable-
   // only) main wrapper.
   emit_thread_local_accessors(&mut ctx, &module_vars);
-  print_emit_report(&_entry_functions(&ctx.base));
   // Main wrapper (executable mode only); initializes the module-level vars first.
   if(!is_library, {
     generate_main_wrapper(&mut ctx, &module_vars);
   });
+  print_emit_report(&_entry_functions(&ctx.base));
   profile_memory_mark("emit: thread-locals + main wrapper");
   // Type-tag dispose dispatch switch.
   emit_dispose_dispatch(&mut ctx.base);

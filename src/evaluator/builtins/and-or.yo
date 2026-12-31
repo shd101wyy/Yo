@@ -22,7 +22,8 @@
   branch_init_log_len
 } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ Token } :: import("../../token.yo");
+{ EvalContext, enter_run_time_region } :: import("../context.yo");
 { drop_moves_of_skippable_operand } :: import("../utils.yo");
 {
   EvalValue,
@@ -71,6 +72,9 @@ evaluate_and_or :: (
   (short_circuit : Option(bool)) = .None;
   (has_unknown : bool) = false;
   (has_runtime : bool) = false;
+  // The first operand that only the program can answer: the ones after it run
+  // or not.
+  (asked : Option(Token)) = Option(Token).None;
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg_opt := args.get(i).cloned();
@@ -84,6 +88,7 @@ evaluate_and_or :: (
         // path only (`drop_moves_of_skippable_operand`; `cur_env` is still
         // the environment the operand was evaluated in).
         skippable := (has_runtime || has_unknown);
+        match(&asked, .Some(at) => enter_run_time_region(ctx, at), .None => ());
         operand_log_start := branch_init_log_len();
         evaluated_arg := try(evaluate_expression_raw(&arg, &cur_env, ctx));
         if(skippable, {
@@ -124,6 +129,9 @@ evaluate_and_or :: (
         });
         cur_env = expr_info_adopt_env(&arg_info);
         arg_val_opt := arg_info.value();
+        if(asked.is_none() && match(&arg_val_opt, .Some(av) => is_runtime_only_unknown_val(av), .None => true), {
+          asked = Option(Token).Some(ast_expr_token(&arg));
+        });
         match(
           arg_val_opt,
           .None => {

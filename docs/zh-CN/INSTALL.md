@@ -1,7 +1,7 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，因此每次安装都需要一个
-可用的 C 编译器。
+本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，或 LLVM IR 加 C
+（[`--backend`](#c-还是-llvm-ir--backend)），因此每次安装都需要一个可用的 C 编译器。
 
 ## 安装脚本
 
@@ -31,6 +31,12 @@ clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己
 | `-f`、`--force`            | 重新安装已经安装过的版本                               |
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
+
+发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
+标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
+几分之一秒，而不是大约十秒。只有编译器、目标平台和 `std/` 都与生成它时相同才会使用
+它；其他情况下，或者该文件不存在时，编译器自行求值标准库，结果相同。
+`YO_IMAGE_VERBOSE=1` 会打印是否使用了它，`YO_IMAGE=off` 则不使用它。
 
 本页其余部分用于手动配置 C 工具链或排查安装失败。
 
@@ -68,7 +74,7 @@ $ sudo pacman -S clang pkgconf
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
 ```bash
-$ yo toolchain install                  # 下载（约 33 MB）
+$ yo toolchain install                  # 下载（约 45 MB）
 $ yo toolchain install <file>           # 或者取自文件，不需要网络
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
@@ -88,6 +94,26 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
   `yo test` 会自动设置。
 - `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
+
+#### C 还是 LLVM IR：`--backend`
+
+`yo compile`、`yo build` 和 `yo test` 接受 `--backend c` 或 `--backend llvm`，它决定程序的函数如何编译。
+`c` 是默认值，把整个程序写成 C。`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，
+并由同一个 C 编译器编译两者。
+
+```bash
+$ yo compile main.yo --backend llvm -o app
+$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+```
+
+- `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
+  `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+- 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
+- `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
+  可以编译同一个程序。
+- `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
+  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
+- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 
@@ -159,6 +185,9 @@ $ scoop install vcpkg
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
+
+编译器链接 OpenSSL，因此需要它的开发文件（Debian 与 Ubuntu：`libssl-dev`；Fedora：`openssl-devel`；macOS：
+`brew install openssl@3`）。在 Linux 上，脚本在安装其他依赖时一并安装它；它通过 `pkg-config` 查找其位置，也知道 Homebrew 的安装位置。
 
 这样构建的安装没有 `vendor/` 目录，因此声明了 `Mimalloc` 的根模块在那里无法构建
 （[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#堆)）。

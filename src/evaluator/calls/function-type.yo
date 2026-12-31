@@ -48,10 +48,10 @@
   make_frame_of_list,
   next_type_variable_in,
   next_unfilled_in,
-  variable_list,
   variable_list_of_runs,
   CaptureSlice,
   clone_env,
+  next_binding_where,
   make_environment,
   variable_value_type,
   snapshot_env,
@@ -132,7 +132,7 @@
 { get_all_some_types, is_static_view_slot, is_static_reference_result, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
-{ Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL } :: import("../../diagnostics.yo");
+{ Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL, with_std_directory } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { analyze_ctfe_capability } :: import("../ctfe/ctfe-analysis.yo");
 { panic, assert } :: import("std/assert");
@@ -426,7 +426,7 @@ _trial_eval_fn_body :: (
     .Ok(v) => v,
     .Err(_err) => {
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-        eprintln(`[swallow] ${_err.*.to_string()}`);
+        eprintln(&with_std_directory(&`[swallow] ${_err.*.to_string()}`));
       });
       _flag_trial_swallow(_err.*.to_string());
       _flag_trial_swallow_diags(&_err);
@@ -699,27 +699,24 @@ _share_def_time_frames :: (fn(env : &Environment, strip : bool, ensures(shared.f
     match(
       env.frame_at(i),
       .Some(frame) => {
+        // The bindings stay where they are: each kept run of them is read
+        // in the frame's list as it is now.
+        list := frame.binding_list();
         m := frame.variables_len();
-        new_vars := ArrayList(Variable).new();
-        (j : usize) = usize(0);
-        while((i > usize(0)) && (j < m), {
-          match(
-            frame.variable_at(j),
-            .Some(v) => if(v.*.is_compile_time_only() || v.*.is_module_level(), {
-              new_vars.push(v);
-            }),
-            .None => ()
-          );
-          j = (j + usize(1));
-        });
-        whole := ArrayList(CaptureSlice).new();
-        if(i == usize(0), {
-          whole.push(CaptureSlice(vars : frame.binding_list(), start : usize(0), end : m));
+        mut(kept) := ArrayList(CaptureSlice).new();
+        if(i == usize(0), kept.push(CaptureSlice(vars : Rc.clone(list), start : usize(0), end : m)), {
+          keeps := (fn(v : &Variable) -> bool)(v.*.*.is_compile_time_only() || v.*.*.is_module_level());
+          (start : usize) = next_binding_where(&list, usize(0), keeps);
+          while(start < m, {
+            end := next_binding_where(&list, start, v => !keeps(v));
+            kept.push(CaptureSlice(vars : Rc.clone(list), start : start, end : end));
+            start = next_binding_where(&list, end, keeps);
+          });
         });
         new_frames.push(
           make_frame_of_list(
             id : frame.id(),
-            variables : if(i == usize(0), variable_list_of_runs(&whole), variable_list(new_vars)),
+            variables : variable_list_of_runs(&kept),
             is_begin_block : frame.is_begin_block(),
             // A snapshot of the frame's where-clause map (a value since
             // B9): the entries are handle copies, so a constraint added to
