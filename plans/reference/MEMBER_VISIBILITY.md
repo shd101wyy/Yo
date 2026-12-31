@@ -29,8 +29,12 @@ so `std/` adopts it without waiting for a seed release. What shipped:
 - **Enforced at** property access (read and write), method resolution
   (instance and `Type._m(...)` static forms, inherent and generic-impl
   methods — generic-impl candidates carry their impl's declaring module),
+  every other member read off a type (`Type._CONST`, `Type._Assoc`, a method as a
+  value), whichever registry answers: the owner is the chosen candidate's
+  (v0.2.99, `issues/fixed/static-form-of-a-generic-impl-private-method-is-not-e0405-gated.md`),
   struct-literal construction (a type with any private field is not
-  constructible by literal from outside), destructuring (named fields and
+  constructible by literal from outside), union-literal construction with a
+  private member, destructuring (named fields and
   the `{ ... }` spread) and a `match`'s struct pattern (a named field). Answers to the open questions at the bottom:
   non-constructible/non-destructurable YES, `tests/` exemption NO.
 - **Diagnostic** `E0405` (`yo explain E0405`); classifier keys on
