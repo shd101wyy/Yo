@@ -1451,6 +1451,23 @@ test("soundness: a function with an Impl parameter is generic, and no value", {
   g :: _takes_callable;
   assert(g(x => (x + i32(1))) == i32(4), "`::` keeps it generic");
 });
+// The same for a function with a `comptime(...)` parameter
+// (issues/fixed/2026-10-27-a-local-function-value-with-a-comptime-type-parameter-is-called-through-a-c-function-pointer.md).
+_at_type :: (fn(comptime(V) : Type, n : V) -> V)(n);
+_plus :: (fn(comptime(k) : i32, n : i32) -> i32)(n + k);
+test("soundness: a function with a comptime parameter is no run-time value", {
+  comptime_expect_error({
+    h := _at_type;
+  }, "takes `V` at compile time, so only a call makes an instance of it");
+  comptime_expect_error({
+    h := (fn(comptime(k) : i32, n : i32) -> i32)(n + k);
+  }, "takes `k` at compile time");
+  g :: _at_type;
+  p :: _plus;
+  assert((g(i32, i32(3)) == i32(3)) && (p(i32(2), i32(3)) == i32(5)), "`::` keeps it");
+  l :: (fn(comptime(V) : Type, n : V) -> V)(n);
+  assert(l(bool, true), "a literal, too");
+});
 _adder :: (fn(k : i32) -> Impl(Fn(x : i32) -> i32))(x => (x + k));
 test("soundness: a closure value fills no function pointer", {
   comptime_expect_error(_i32_callback(_adder(i32(5))), "Incompatible types");
