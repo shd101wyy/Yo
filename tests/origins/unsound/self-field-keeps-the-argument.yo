@@ -1,0 +1,17 @@
+// expect: E0911
+// The same list: what `last` gives back is a borrow of `b`, which is written while it is live.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+N :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, next : Option(Box(Self))));
+last :: (fn(generic(T : Type), n : &N(T), where(T <: Copy)) -> T)(
+  match(&n.next, .Some(more) => recur(&more.*.*), .None => n.v)
+);
+main :: (fn() -> unit)({
+  a := String.from("first");
+  mut(b) := String.from("a text that is long enough for a block of the heap");
+  n := N(&String)(v : &a, next : .Some(Box.new(N(&String)(v : &b, next : .None))));
+  y := last(&n);
+  b = String.from("another text that is long enough for a block of the heap");
+  println(y);
+});
+export(main);

@@ -666,7 +666,7 @@ main :: (fn() -> unit)({
   `DerefMut`): `&list.*` is a `&[T]`, and `list.*.m()` calls a `[T]` method on the elements. `String` does
   not implement `Deref`.
 - A generic impl's `where` is not consulted when its method is resolved
-  (`issues/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
+  (`issues/fixed/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
 
 ## `match`
 
@@ -1345,8 +1345,8 @@ len :: (fn(s : *char) -> usize)(unsafe(strlen(s))); // wrap required
   glob. Destructuring applies the no-shadowing rule (`docs/en-US/FFI.md`,
   `plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md`).
 - **Cast a `c_include`-typed integer (`ssize_t`, `off_t`, …) to a Yo integer at the binding**: comparing it
-  directly can emit `// Failed to transpile` in condition position (invisible to `yo check`;
-  `issues/cinclude-int-comparison-fails-to-transpile.md`):
+  directly passes `yo check` and fails in `yo compile`
+  (`issues/cinclude-int-comparison-fails-to-transpile.md`):
 
 ```yo ignore
 n := i64(unsafe(write(int(fd), (*void)(p), count))); // not: n := unsafe(write(...)); n <= isize(0)

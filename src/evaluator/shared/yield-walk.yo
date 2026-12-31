@@ -1,0 +1,256 @@
+//! What the evaluator reads from the body of a `gen` or a `coro`: how many
+//! `yield`s it has (the step's states), and the types of the values its frame
+//! may hold (the generator's marker traits and the question whether its drop
+//! runs a user's `Drop`).
+//!
+//! The walk follows a call's recorded lowering, as the lowered body does, and
+//! stops at a nested `gen`, `coro` or `io.async`, which has a frame of its own.
+{ FuncId } :: import("../../func-id.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ TokenKind } :: import("../../token.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_is_local_borrow_mode_call, nested_body_capture_list, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
+{ ExprInfoTable, expr_info_table_get, lookup_lowering, expr_info_capture_type, is_module_level_global, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, lookup_method_callee_value } :: import("../../expr-info.yo");
+{ is_unit_type } :: import("../../types/guards.yo");
+{ TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ t_ptr } :: import("../../types/creators.yo");
+{ type_requires_comptime_modifier, type_needs_drop, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ Environment, variable_value_type } :: import("../../env.yo");
+{ get_func_type } :: import("../../function-value.yo");
+{ codegen_tables_enabled } :: import("../../utils.yo");
+{ is_io_async_call } :: import("../async/await-analysis.yo");
+/// A value the frame of a body may hold.
+FrameValue :: struct(name : String, ty : TypeValue);
+derive(FrameValue, Clone);
+/// What the walk of one body found.
+YieldWalk :: struct(
+  /// The `yield`s, each arm's of a branch included.
+  yields : usize,
+  /// The locals and temporaries, in the order the walk met them. A value that
+  /// no `yield` separates from its last use is among them too.
+  values : ArrayList(FrameValue),
+  /// The ids of the variables `values` came from.
+  _seen : HashSet(usize)
+);
+impl(
+  YieldWalk,
+  _new : (fn() -> Self)(Self(yields : usize(0), values : ArrayList(FrameValue).new(), _seen : HashSet(usize).new())),
+  /// Note the variable `name` as `env` binds it at `at`. `ty_here` is the type
+  /// of the expression that names it, when it has one. A constant pattern's or
+  /// a type's name has no storage, except that `in_pattern` binds a name of a
+  /// scrutinee known at compile time, which the arm declares all the same.
+  _note : (
+    fn(self : &mut Self, at : &AstExpr, name : &String, env : &Environment, ty_here : &Option(TypeValue), in_pattern : bool, ensures(self.yields == old(self.yields))) -> unit
+  )({
+    // A module-level variable is in static storage, never in a frame.
+    if(is_module_level_global(&env.module_path().*, name.clone()), {
+      return(());
+    });
+    variables := scope_variables(ast_expr_id(at), env, name.clone());
+    variable := match(variables.last(), .Some(v) => Rc.clone(v), .None => return(()));
+    declared := variable_value_type(&variable);
+    if(variable.*.is_compile_time_only() && (!in_pattern || type_requires_comptime_modifier(&declared)), {
+      return(());
+    });
+    if(!self._seen.insert(variable.*.id()), {
+      return(());
+    });
+    match(
+      variable.*.is_owning_the_same_rc_value_as(),
+      .Some(owner) => {
+        if(self._seen.insert(owner.*.id()), {
+          self.values.push(FrameValue(name : owner.*.name.clone(), ty : variable_value_type(&owner)));
+        });
+        self.values.push(FrameValue(name : name.clone(), ty : declared));
+      },
+      .None => {
+        // A borrow of a place (`y := &mut x`) is held as the pointer. One that
+        // came out of a value (`{ r } := h`) has the reference's own type.
+        ty := match(
+          ty_here,
+          .Some(t) => if(variable.*.is_ref() && !(t_slot_is_borrow(t) && (type_key(t_slot_pointee(t)) == type_key(&declared))), t_ptr(t), Rc.clone(t)),
+          .None => if(variable.*.is_ref(), t_ptr(&declared), declared)
+        );
+        self.values.push(FrameValue(name : name.clone(), ty : ty));
+      }
+    );
+  }),
+  /// Note the names that the pattern `pat` binds: an atom declared at that very
+  /// atom. A constant's name resolves to a declaration elsewhere.
+  _note_pattern : (fn(self : &mut Self, pat : &AstExpr, table : &ExprInfoTable, ensures(self.yields == old(self.yields))) -> unit)(
+    match(
+      pat,
+      Rc(.Atom(_, tok)) => if(tok.*.*.kind == TokenKind.Identifier, {
+        match(
+          &expr_info_table_get(table, ast_expr_id(pat)),
+          .Some(info) => {
+            declared_here := match(
+              scope_variables(ast_expr_id(pat), &info.env(), tok.*.*.value.*.clone()).last(),
+              .Some(v) => ((v.*.*.token.*.module_path.* == tok.*.*.module_path.*) && (v.*.*.token.*.row == tok.*.*.row) && (v.*.*.token.*.column == tok.*.*.column)),
+              .None => false
+            );
+            if(declared_here, self._note(pat, &tok.*.*.value.*, &info.env(), .Some(info.ty()), true));
+          },
+          .None => ()
+        );
+      }),
+      Rc(.FnCall(_, head, Rc(args), _, _)) => {
+        self._note_pattern(&head.*, table);
+        for(args, a => self._note_pattern(a, table));
+      }
+    )
+  ),
+  /// Note the temporary that holds the value of `arg`, an operand of `call`,
+  /// until the call runs. A named variable is noted by its atom.
+  _note_operand : (fn(self : &mut Self, arg : &AstExpr, call : &AstExpr, table : &ExprInfoTable, ensures(self.yields == old(self.yields))) -> unit)({
+    value := match(
+      arg,
+      Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(arg, ":", .Some(usize(2))), Rc.clone(parts(usize(1))), Rc.clone(arg.*)),
+      Rc(.Atom(..)) => Rc.clone(arg.*)
+    );
+    info := match(expr_info_table_get(table, ast_expr_id(&value)), .Some(i) => i, .None => return(()));
+    temp := match(info.variable_name(), .Some(n) => n, .None => return(()));
+    // A closure that owns a capture is held as its capture record, also where
+    // its type is still the callee's `Impl(Fn(...) -> R)`.
+    ty := match(expr_info_capture_type(&info), .Some(captured) => if(type_needs_drop(&captured), captured, info.ty()), .None => info.ty());
+    // The temporary is bound in the scope the call was evaluated in.
+    match(&expr_info_table_get(table, ast_expr_id(call)), .Some(outer) => self._note(&value, &temp, &outer.env(), .Some(Rc.clone(ty)), false), .None => ());
+    self._note(&value, &temp, &info.env(), .Some(ty), false);
+  }),
+  /// Note what the binding `target := …` declares: its scope is the one after
+  /// the binding, which the target's own atom does not have.
+  _note_target : (fn(self : &mut Self, target : &AstExpr, binding : &AstExpr, table : &ExprInfoTable, ensures(self.yields == old(self.yields))) -> unit)({
+    env := match(&expr_info_table_get(table, ast_expr_id(binding)), .Some(info) => info.env(), .None => return(()));
+    match(
+      target,
+      Rc(.Atom(_, tok)) => if(tok.*.*.kind == TokenKind.Identifier, self._note(target, &tok.*.*.value.*, &env, .None, false)),
+      // `name := &mut place`: the reference, and the hidden locals that keep
+      // the place's object, which no atom of the body names.
+      Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_local_borrow_mode_call(target, .Some(usize(1))), {
+        match(&parts(usize(0)), name => match(name, Rc(.Atom(_, tok)) => self._note(name, &tok.*.*.value.*, &env, .None, false), Rc(.FnCall(..)) => ()));
+        match(
+          &expr_info_table_get(table, ast_expr_id(target)),
+          .Some(info) => match(info.source_variable(), .Some(pin) => self._note(target, &pin.*.name, &env, .None, false), .None => ()),
+          .None => ()
+        );
+        match(
+          lookup_local_borrow_step_pin(ast_expr_id(target)),
+          .Some(pin) => if(!is_unit_type(&variable_value_type(&pin)), self._note(target, &pin.*.name, &env, .None, false)),
+          .None => ()
+        );
+      })
+    );
+  }),
+  _walk : (fn(self : &mut Self, e : &AstExpr, table : &ExprInfoTable, ensures(self.yields >= old(self.yields))) -> unit)(
+    match(
+      e,
+      Rc(.Atom(_, tok)) => if(tok.*.*.kind == TokenKind.Identifier, {
+        match(&expr_info_table_get(table, ast_expr_id(e)), .Some(info) => self._note(e, &tok.*.*.value.*, &info.env(), .Some(info.ty()), false), .None => ());
+      }),
+      Rc(.FnCall(_, head, Rc(args), _, _)) => {
+        if(ast_expr_is_fn_call_of(e, ":=", .None) && !args.is_empty(), self._note_target(&args(usize(0)), e, table));
+        // `object.member`: the member names a field, not a variable.
+        if(ast_expr_is_fn_call_of(e, ".", .Some(usize(2))) && _is_name(&args(usize(1))), {
+          self._walk(&args(usize(0)), table);
+          return(());
+        });
+        lowered := match(
+          lookup_lowering(ast_expr_id(e)),
+          .Some(l) => Option(AstExpr).Some(l),
+          .None => if(ast_expr_is_fn_call_of(e, "if", .None), match(&expr_info_table_get(table, ast_expr_id(e)), .Some(info) => expr_info_lowered_to(info), .None => Option(AstExpr).None), Option(AstExpr).None)
+        );
+        match(
+          &lowered,
+          .Some(l) => {
+            self._walk(l, table);
+            return(());
+          },
+          .None => ()
+        );
+        // A body of its own: only its capture list is this one's.
+        if(ast_expr_is_fn_call_of(e, BF_GEN, .Some(usize(1))) || ast_expr_is_fn_call_of(e, BF_CORO, .Some(usize(1))) || is_io_async_call(e), {
+          match(&nested_body_capture_list(e), .Some(list) => self._walk(list, table), .None => ());
+          return(());
+        });
+        self._walk(&head.*, table);
+        if(ast_expr_is_fn_call_of(e, "while", .None) || ast_expr_is_fn_call_of(e, "cond", .None), {
+          for(args, a => self._walk(a, table));
+          return(());
+        });
+        if(ast_expr_is_fn_call_of(e, "match", .None), {
+          for(args, a => {
+            match(a, Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(a, "=>", .Some(usize(2))), self._note_pattern(&arm(usize(0)), table)), Rc(.Atom(..)) => ());
+            self._walk(a, table);
+          });
+          return(());
+        });
+        if(ast_expr_is_fn_call_of(e, BF_YIELD, .None), {
+          self.yields = (self.yields + usize(1));
+        });
+        // An operand waits in its temporary while a later one yields, and so
+        // does the receiver of a method that takes it by value.
+        after_head := self.yields;
+        after := ArrayList(usize).with_capacity(args.len());
+        for(args, a => {
+          self._walk(a, table);
+          after.push(self.yields);
+        });
+        if(after_head < self.yields, match(&_by_value_receiver(e, &head.*), .Some(receiver) => self._note_operand(receiver, e, table), .None => ()));
+        (i : usize) = usize(0);
+        while(i < args.len(), i = (i + usize(1)), {
+          if(after(i) < self.yields, self._note_operand(&args(i), e, table));
+        });
+        self._walk_drops(e, table);
+      }
+    )
+  ),
+  /// Walk the drops that the evaluator scheduled at `e`.
+  _walk_drops : (fn(self : &mut Self, e : &AstExpr, table : &ExprInfoTable, ensures(self.yields >= old(self.yields))) -> unit)(
+    match(
+      &expr_info_table_get(table, ast_expr_id(e)),
+      .Some(info) => match(&info.deferred_drop_expressions(), .Some(drops) => for(drops, d => self._walk(d, table)), .None => ()),
+      .None => ()
+    )
+  )
+);
+_is_name :: (fn(e : &AstExpr) -> bool)(match(e, Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Identifier), Rc(.FnCall(..)) => false));
+/// The receiver of the method call `call` with callee `recv.m`, when `m` takes
+/// it by value.
+_by_value_receiver :: (fn(call : &AstExpr, callee : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call_of(callee, ".", .Some(usize(2))))) -> (r : Option(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(callee, ".", .Some(usize(2))), {
+    return(.None);
+  });
+  lent := match(lookup_method_callee_value(ast_expr_id(call)), .Some(Rc(.FuncVal(m, _))) => fn_abi_param_is_ptr(&get_func_type(&m.*.func_id)), _ => return(.None));
+  if(match(lent.get(usize(0)).copied(), .Some(p) => p, .None => true), {
+    return(.None);
+  });
+  match(callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => parts.get(usize(0)).cloned(), Rc(.Atom(..)) => .None)
+});
+/// Walk `body`, the body of a `gen` or a `coro`. Without a `yield` the frame
+/// holds no value.
+walk_yields :: (fn(body : &AstExpr, table : &ExprInfoTable, ensures((walk.yields > usize(0)) || walk.values.is_empty())) -> (walk : YieldWalk))({
+  walk := YieldWalk._new();
+  walk._walk(body, table);
+  // A branch, a loop and a name do not walk their own drops.
+  walk._walk_drops(body, table);
+  if(walk.yields == usize(0), walk.values.clear());
+  walk
+});
+/// The number of `yield`s of each `gen` and `coro`, by its closure's id: the
+/// frame's state is as wide as they need.
+(g_yield_counts : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
+/// Record the `yield`s of the closure `func_id`. A command that writes no code
+/// records nothing.
+record_yield_count :: (fn(func_id : &FuncId, count : usize) -> unit)(
+  if(codegen_tables_enabled(), {
+    g_yield_counts.with_mut({ k : func_id.clone(), count }(m) => {
+      _before := m.insert(k, count);
+    });
+  })
+);
+yield_count_of :: (fn(func_id : &FuncId) -> Option(usize))(g_yield_counts.with({ func_id : &func_id.* }(m) => m.get(func_id).copied()));
+export(FrameValue, YieldWalk, walk_yields, record_yield_count, yield_count_of);

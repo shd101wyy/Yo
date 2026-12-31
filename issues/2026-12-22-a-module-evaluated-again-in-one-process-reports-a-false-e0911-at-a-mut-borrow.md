@@ -2,6 +2,8 @@
 
 **Severity:** S2 — `yo fix` stops after its first repair in a file that holds a live-range-checked `&mut` borrow: the next pass rejects the correct program with E0911, prints "no machine-applicable repair was available" and exits 1.
 
+**Still there** (2026-12-31, yo-b1d): `yo fix r.yo` applies one repair, then reports no machine-applicable repair and exits 1.
+
 Filed 2026-12-22 by the `v93-p5` lane, with the v0.2.91 compiler (the lane's stage 1 does the same). `yo lsp` re-evaluates an
 edited document through the same `mm_invalidate_document`; not tried there.
 

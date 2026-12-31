@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program fails at the C compiler: a module-level runtime binding of type `unit` is emitted as a `void` variable with an empty initializer.
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The program is `repros/a-module-level-unit-typed-global-emits-a-void-c-variable.yo`.
+
 **Status: OPEN.** Found 2026-10-01 on develop `6f5dec5db`, writing a scratch instrument that ran an initializer for its side effect at module load.
 
 ## Repro

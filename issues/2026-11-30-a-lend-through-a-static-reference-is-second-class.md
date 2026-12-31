@@ -4,6 +4,8 @@
 `str`) from a `-> &(T, static)` function does not compile; the value must travel through a struct field or a
 projection result instead
 
+**2026-12-31, yo-b1d, C backend and `--backend llvm`:** half repaired. The module-level case (`the reproducer directory, module-level.yo`) compiles and runs; the `str` range case (`str-range.yo`) is still refused with the same message.
+
 Filed 2026-11-30 by S3b-`str` PR B (lane s3b-b).
 
 VERDICTS-74 rule 3 makes `&G` of an immutable module-level binding, and a projection call whose result origin links

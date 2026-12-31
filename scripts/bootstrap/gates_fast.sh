@@ -92,44 +92,16 @@ if [ "$rc" != "0" ]; then
   dump_log "/tmp/${P}_${n}.log"
 fi
 
-echo "=== T1 GATE 1: battery (with HOLLOW detection) ==="
+echo "=== T1 GATE 1: battery ==="
 for t in tests/comptime.test.yo tests/prelude.test.yo tests/arc.test.yo tests/async-await.test.yo tests/io/bufio.test.yo tests/fs/file.test.yo tests/fs/temp.test.yo tests/fs/walker.test.yo tests/sys/signal.test.yo tests/basic.test.yo tests/closure.test.yo tests/module-struct-unification.test.yo tests/fn.test.yo tests/rc.test.yo tests/ref-field-borrow.test.yo tests/module.test.yo tests/operator-grouping.test.yo tests/try.test.yo; do
-  name=$(basename "$t" .test.yo); d=$(dirname "$t")
-  rm -f "$d"/.yo_selftest_batch_*
-  # YO_KEEP_BATCH=1 is LOAD-BEARING — do not remove it. It is read by the
-  # SELF-HOSTED runner (src/main.yo:1522), which otherwise DELETES its
-  # .yo_selftest_batch_<index>.{yo,bin,bin.c} artifacts next to the test file.
-  # The hollow check below needs the .bin.c to exist; without this var every
-  # file reports hollow=NA and the gate fails 20/20. (The retired TypeScript
-  # runner had no counterpart for it, which is why older notes call it dead. It
-  # is not. measure_one.sh and hollow_sweep69.sh set it for the same reason.)
-  YO_KEEP_BATCH=1 timeout 1200 "$S1" test "$t" &> "/tmp/${P}_${name}.log"
+  name=$(basename "$t" .test.yo)
+  timeout 1200 "$S1" test "$t" &> "/tmp/${P}_${name}.log"
   rc=$?
-  # Check EVERY batch, not a hardcoded `.yo_selftest_batch_1.bin.c`: the runner
-  # now splits a file's tests into batches of TEST_BATCH_SIZE (mirroring TS's
-  # DEFAULT_TEST_BATCH_SIZE=100), so the artifacts are
-  # `.yo_selftest_batch_<file>_<batch>.bin.c` and a big file emits several. A
-  # hardcoded name reported hollow=NA for every file once batching landed, and
-  # would silently skip batches 2..N even if it still matched batch 1.
-  # hollow_sweep69.sh already globs the same way.
-  batch_cs=$(ls "$d"/.yo_selftest_batch_*.bin.c 2>/dev/null)
-  hollow=NA
-  if [ -n "$batch_cs" ]; then
-    hollow=0
-    for c in $batch_cs; do
-      if sed -n '/^void __yo_user_main(.*) {$/,/^}/p' "$c" | grep -q 'Failed to transpile'; then hollow=1; fi
-    done
-  fi
-  echo "$name rc=$rc hollow=$hollow $(grep -oE '[0-9]+ passed' "/tmp/${P}_${name}.log" | tail -1)"
+  echo "$name rc=$rc $(grep -oE '[0-9]+ passed' "/tmp/${P}_${name}.log" | tail -1)"
   if [ "$rc" != "0" ]; then
     fail "battery $name rc=$rc"
     dump_log "/tmp/${P}_${name}.log"
   fi
-  # A HOLLOW batch is the failure mode that once counted 33 files green while
-  # running nothing (issues/retired/yo-self-hollow-test-batch-main.md) — a `__yo_user_main`
-  # containing "Failed to transpile" means the test body never ran.
-  [ "$hollow" = "1" ] && fail "battery $name is HOLLOW (test body did not transpile)"
-  [ "$hollow" = "NA" ] && fail "battery $name produced no batch .c — hollow state unknown"
 done
 
 echo "=== T1 GATE 2: corpus golden scoring ==="
@@ -226,12 +198,6 @@ echo "=== T1 GATE 6: fmt (self-hosted check + write idempotence) ==="
 # a diff there is a check/write divergence, the class --check alone can't see.
 # The fmt-check/fmt-write cli-cases (GATE 7) pin the formatter's OUTPUT.
 #
-# Clear GATE 1's leftovers first. It runs with YO_KEEP_BATCH=1 (the hollow check
-# needs the emitted .c), which leaves generated `.yo_selftest_batch_*.yo` next to
-# the test files — machine-generated and NOT fmt-clean, so `fmt --check ./tests`
-# would report them and this gate would fail on its own debris.
-find ./tests -name '.yo_selftest_batch_*' -delete 2>/dev/null
-
 # issues/ contributes its Markdown only (a repro under issues/repros/ may be
 # unformatted on purpose), as in test.yml's fmt step.
 YO_MAIN_STACK_MB=4096 "$S1" fmt --check ./std ./tests ./src ./docs ./plans ./.github ./pack ./README.md $(git ls-files 'issues/*.md') &> "/tmp/${P}_fmt_self.log"

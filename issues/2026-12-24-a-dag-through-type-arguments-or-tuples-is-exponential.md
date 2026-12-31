@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a slow compile on a shape no known program has; v0.2.92 does the same
 
+**2026-12-31:** still there. with yo-b1c (961fe83f18) depth 22 checks in 11 s when the type is only exported; with a function that takes `&S22` it did not finish in 200 s (depth 16: 9 s).
+
 **Status: OPEN.** Found 2026-12-24, beside `fixed/2026-12-24-a-struct-dag-hangs-check-once-the-program-has-a-borrow-capture.md`.
 
 ## Reproducer

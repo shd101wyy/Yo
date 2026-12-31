@@ -285,10 +285,9 @@ sudocmd() {
 # the standard library and mimalloc's SOURCES (compiled straight into your
 # program by the C compiler), so there is no cmake/ninja/vcpkg step.
 #
-#   * a C compiler — REQUIRED; `yo compile` invokes it. On Linux a release that
-#     has a bundled C toolchain brings its own when the machine has none
-#     (install_toolchain, plans/backlog/BUNDLED_TOOLCHAIN.md), and nothing is
-#     installed for it.
+#   * a C compiler — REQUIRED; `yo compile` invokes it. On Linux it is the
+#     release's own (install_toolchain, plans/backlog/BUNDLED_TOOLCHAIN.md), and
+#     clang is installed only for a release that has none.
 #   * git — REQUIRED for `yo add` / `yo install` / `yo update`, which resolve
 #     and download dependencies by shelling out to `git ls-remote`, `git clone`,
 #     `git fetch` and `git checkout` (src/resolver.yo, src/fetch.yo).
@@ -361,10 +360,10 @@ reads_llvm_ir() {
   [ -n "$major" ] && [ "$major" -ge 17 ]
 }
 
-# Yo's LLVM backend is the default on Linux and macOS, and a machine with gcc
-# alone, or with an old clang, cannot use it. The bundled toolchain counts:
-# `yo compile` takes it when PATH has no such compiler. On macOS the compiler is
-# the one of the Command Line Tools, which there is nothing to put in place of.
+# The bundled toolchain counts: `yo compile` takes it. Without one, on macOS or
+# where the release has none, Yo's LLVM backend needs a clang that reads its IR.
+# On macOS that is the one of the Command Line Tools, and there is nothing to put
+# in its place.
 has_c_compiler() {
   if [ "$OSNAME" = "macos" ]; then has_cmd clang; return; fi
   [ -n "$HAVE_TOOLCHAIN" ] || reads_llvm_ir clang || reads_llvm_ir cc || has_cmd zig
@@ -698,20 +697,19 @@ install_dist() {
 #---------------------------------------------------------
 # The bundled C toolchain
 #
-# On a Linux machine with no C compiler that reads LLVM IR, the installed `yo`
-# fetches its own:
-# clang and lld with the C libraries of its targets, checked against the hash
-# that is in `yo` itself. A release that has none says so, and the C compiler
-# then comes from the system's package manager, as before.
+# On Linux the installed `yo` fetches its own: clang and lld with the C libraries
+# of its targets, checked against the hash that is in `yo` itself. A release that
+# has none says so, and the C compiler then comes from the system's package
+# manager.
 #---------------------------------------------------------
 
 install_toolchain() {
-  if [ -n "$NO_TOOLCHAIN" ] || [ "$OSNAME" != "linux" ] || [ "$DRYRUN" = "yes" ] || has_c_compiler; then
+  if [ -n "$NO_TOOLCHAIN" ] || [ "$OSNAME" != "linux" ] || [ "$DRYRUN" = "yes" ]; then
     return 0
   fi
   make_temp_dir
   yo_exe="$PREFIX/lib/yo/$VERSION/bin/yo"
-  info "No clang 17 or newer found; asking for Yo's own C toolchain.."
+  info "Fetching Yo's own C toolchain (about 33 MB).."
   if writable_parent "$PREFIX/lib/yo"; then
     "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
   else
@@ -1038,7 +1036,7 @@ main_help() {
   echo "  -cflags, --c-flags=<f>   extra C flags for the source build (implies --from-source)"
   echo "  -u, --uninstall          uninstall instead of install"
   echo "      --no-deps            do not install system dependencies"
-  echo "      --no-toolchain       do not fetch Yo's own C toolchain when there is no C compiler"
+  echo "      --no-toolchain       do not fetch Yo's own C toolchain (Linux)"
   echo "      --no-verify          skip the post-install hello-world compile"
   echo "      --dry-run            show what would happen, change nothing"
   echo "  -h, --help               show this help"
