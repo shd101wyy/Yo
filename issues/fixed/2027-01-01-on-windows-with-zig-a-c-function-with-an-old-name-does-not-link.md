@@ -19,6 +19,8 @@ lld-link: error: undefined symbol: chmod
 in `oldnames.lib`, which clang links on its own and zig does not. A program that binds `getpid`, `isatty` or `unlink` itself
 meets the same.
 
-## Fix shape
+## Repair
 
-Pass `-loldnames` to zig when it links for an `-msvc` target (`src/cli.yo`). The runtime's `_strdup` is not needed then.
+`yo` passes `-loldnames` to zig when it links for an `-msvc` target (`src/cli.yo`); the CLI case
+`cc-zig-is-given-its-own-triple` has the option. With it, std and a quarter of the language suite pass
+through zig 0.16.0 on Windows x64, `fs-convenience` among them (run 53034711945).
