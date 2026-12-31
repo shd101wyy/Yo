@@ -1492,3 +1492,18 @@ test("soundness: a type that holds a generic function is compile-time only", {
   n := i32(6);
   assert(o.f(&n) == i32(6), "a function generic only over origins is one C function");
 });
+// A generic impl is checked against the trait's members as a concrete one is
+// (issues/fixed/2026-11-15-a-generic-impl-omitting-a-required-trait-member-is-accepted.md,
+// issues/fixed/2026-12-18-a-generic-iterator-impl-spelling-its-associated-type-with-assign-is-accepted-at-the-impl.md).
+_GmShape :: trait(Kind : Type, area : (fn(self : &Self) -> i32), (sides : (fn(self : &Self) -> i32)) ?= (self -> i32(4)));
+_GmBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_GmFull :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), _GmFull(T), _GmShape(Kind : T, area : (self -> i32(7))));
+test("soundness: a generic impl must match its trait's members", {
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(Kind : T)), "member \"area\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), _GmShape(area : (self -> i32(1)))), "member \"Kind\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(next : (fn(self : &mut Self) -> Option(T))(.None))), "member \"Item\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _GmBox(T), Iterator(Item := T, next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+  f := _GmFull(bool)(v : true);
+  assert((f.area() == i32(7)) && (f.sides() == i32(4)), "a default may be left out");
+});
