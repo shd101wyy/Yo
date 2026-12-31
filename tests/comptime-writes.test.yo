@@ -1,0 +1,270 @@
+//! Where a write that compile-time code makes lands, and who sees it: the
+//! variable, the field, the element or the lent place it names, and nothing
+//! that was copied from it or that it was copied from
+//! (issues/fixed/2026-12-31-a-compile-time-array-write-changes-the-array-it-was-copied-from.md,
+//! issues/fixed/2026-12-31-a-compile-time-functions-write-through-a-mut-reference-is-lost.md,
+//! issues/fixed/2026-12-31-a-read-beside-a-compile-time-write-of-a-nested-field-is-unknown.md).
+{ assert } :: import("std/assert");
+Two :: Array(i32, usize(2));
+Pt :: struct(x : i32, y : i32);
+derive(Pt, Copy, Clone);
+Rec :: struct(p : Pt, xs : Two, n : i32);
+derive(Rec, Copy, Clone);
+Sum :: enum(None_, One(v : i32), Many(p : Pt, xs : Two));
+derive(Sum, Copy, Clone);
+CW_K :: Two(i32(1), i32(2));
+CW_R :: Rec(p : Pt(x : i32(1), y : i32(2)), xs : Two(i32(3), i32(4)), n : i32(5));
+cw_rec :: (fn(comptime(n) : i32) -> comptime(Rec))(Rec(p : Pt(x : i32(1), y : i32(2)), xs : Two(i32(3), i32(4)), n : n));
+test("a variable, a field, an element", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(a)) : i32) = i32(1);
+    a = (a + n);
+    (comptime(mut(p)) : Pt) = Pt(x : i32(1), y : i32(2));
+    p.y = (n * i32(10));
+    (comptime(mut(t)) : Tuple(i32, i32)) = (i32(1), i32(2));
+    t.0 = (n * i32(100));
+    (comptime(mut(xs)) : Two) = [i32(1), i32(2)];
+    xs(usize(1)) = (n * i32(1000));
+    a + p.x + p.y + t.0 + t.1 + xs(usize(0)) + xs(usize(1))
+  });
+  comptime_assert(f(i32(5)) == i32(5560), "each write is read back, each neighbour is kept");
+});
+test("a field of a field, and what stands beside it", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(r) :: cw_rec(i32(5));
+    r.p.y = n;
+    r.p.x + (r.p.y * i32(10)) + (r.n * i32(100)) + (r.xs(usize(0)) * i32(1000))
+  });
+  comptime_assert(f(i32(9)) == i32(3591), "in a struct");
+  g :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(t)) : Tuple(i32, Tuple(i32, Pt))) = (i32(1), (i32(2), Pt(x : i32(3), y : i32(4))));
+    t.1.1.x = n;
+    t.0 + (t.1.0 * i32(10)) + (t.1.1.x * i32(100)) + (t.1.1.y * i32(1000))
+  });
+  comptime_assert(g(i32(9)) == i32(4921), "in a tuple");
+  h :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(r) :: cw_rec(i32(5));
+    r.p = Pt(x : n, y : n);
+    r.p.x = i32(1);
+    r.p.x + (r.p.y * i32(10))
+  });
+  comptime_assert(h(i32(9)) == i32(91), "after a write of the whole field");
+});
+test("a field of an element, an element of a field, an element of an element", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(ps)) : Array(Pt, usize(2))) = [Pt(x : i32(1), y : i32(2)), Pt(x : i32(3), y : i32(4))];
+    ps(usize(1)).y = n;
+    ps(usize(0)).x + (ps(usize(0)).y * i32(10)) + (ps(usize(1)).x * i32(100)) + (ps(usize(1)).y * i32(1000))
+  });
+  comptime_assert(f(i32(9)) == i32(9321), "a field of an element");
+  g :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(r) :: cw_rec(i32(5));
+    r.xs(usize(1)) = n;
+    r.xs(usize(0)) + (r.xs(usize(1)) * i32(10)) + (r.p.y * i32(100))
+  });
+  comptime_assert(g(i32(9)) == i32(293), "an element of a field");
+  h :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(grid)) : Array(Two, usize(2))) = [[i32(1), i32(2)], [i32(3), i32(4)]];
+    grid(usize(1))(usize(0)) = n;
+    grid(usize(0))(usize(0)) + (grid(usize(1))(usize(0)) * i32(10)) + (grid(usize(1))(usize(1)) * i32(100))
+  });
+  comptime_assert(h(i32(9)) == i32(491), "an element of an element");
+  k :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(rs)) : Array(Rec, usize(2))) = [cw_rec(i32(1)), cw_rec(i32(2))];
+    rs(usize(1)).p.x = n;
+    rs(usize(1)).xs(usize(0)) = (n + i32(1));
+    rs(usize(0)).p.x + rs(usize(0)).xs(usize(0)) + (rs(usize(1)).p.x * i32(10)) + (rs(usize(1)).xs(usize(0)) * i32(100)) + (rs(usize(1)).p.y * i32(10000))
+  });
+  comptime_assert(k(i32(8)) == i32(20984), "a field of a field, and an element, of an element");
+});
+test("a copy and what it was copied from are two values", {
+  constant :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(ys)) : Two) = CW_K;
+    ys(usize(0)) = n;
+    (comptime(mut(r)) : Rec) = CW_R;
+    r.xs(usize(0)) = n;
+    r.p.x = n;
+    ys(usize(0)) + r.xs(usize(0)) + r.p.x
+  });
+  comptime_assert(constant(i32(9)) == i32(27), "the copies are written");
+  comptime_assert((CW_K(usize(0)) == i32(1)) && ((CW_R.xs(usize(0)) == i32(3)) && (CW_R.p.x == i32(1))), "the constants are not");
+  assert((CW_K(usize(0)) == i32(1)) && (CW_R.xs(usize(0)) == i32(3)), "nor when the program runs");
+  declared :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [n, n];
+    (comptime(before) : Two) = xs;
+    (comptime(mut(ys)) : Two) = xs;
+    xs(usize(0)) = i32(1);
+    ys(usize(0)) = i32(2);
+    xs(usize(0)) + (ys(usize(0)) * i32(10)) + (before(usize(0)) * i32(100))
+  });
+  comptime_assert(declared(i32(9)) == i32(921), "a declaration");
+  assigned :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [n, n];
+    (comptime(mut(ys)) : Two) = [i32(0), i32(0)];
+    ys = xs;
+    ys(usize(0)) = i32(2);
+    xs(usize(1)) = i32(3);
+    xs(usize(0)) + (xs(usize(1)) * i32(10)) + (ys(usize(0)) * i32(100)) + (ys(usize(1)) * i32(1000))
+  });
+  comptime_assert(assigned(i32(9)) == i32(9239), "an assignment");
+  into_a_field :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [n, n];
+    mut(r) :: cw_rec(i32(5));
+    r.xs = xs;
+    xs(usize(0)) = i32(1);
+    (comptime(mut(out)) : Two) = r.xs;
+    out(usize(0)) = i32(2);
+    xs(usize(0)) + (r.xs(usize(0)) * i32(10)) + (out(usize(0)) * i32(100))
+  });
+  comptime_assert(into_a_field(i32(9)) == i32(291), "into a field, and out of it");
+  into_an_element :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [n, n];
+    (comptime(mut(g)) : Array(Two, usize(2))) = [xs, xs];
+    xs(usize(0)) = i32(1);
+    g(usize(0))(usize(0)) = i32(2);
+    g(usize(1)) = xs;
+    xs(usize(0)) = i32(3);
+    xs(usize(0)) + (g(usize(0))(usize(0)) * i32(10)) + (g(usize(1))(usize(0)) * i32(100)) + (g(usize(1))(usize(1)) * i32(1000))
+  });
+  comptime_assert(into_an_element(i32(9)) == i32(9123), "into an element");
+  payload :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [n, n];
+    (comptime(e) : Sum) = Sum.Many(p : Pt(x : n, y : n), xs : xs);
+    xs(usize(0)) = i32(1);
+    match(e, .Many(p, ys) => ((p.x * i32(10)) + ys(usize(0))), _ => i32(0))
+  });
+  comptime_assert(payload(i32(9)) == i32(99), "into a payload");
+});
+cw_set :: (fn(comptime(a) : &mut i32, comptime(v) : i32) -> comptime(unit))({
+  a.* = v;
+});
+cw_set_twice :: (fn(comptime(a) : &mut i32, comptime(v) : i32) -> comptime(i32))({
+  cw_set(a, v);
+  a.* = (a.* + i32(1));
+  a.*
+});
+cw_move :: (fn(comptime(p) : &mut Pt, comptime(xs) : &mut Two, comptime(v) : i32) -> comptime(unit))({
+  p.*.x = v;
+  xs.*(usize(1)) = (v + i32(1));
+});
+test("a write through a `&mut` parameter reaches the place that was lent", {
+  variable :: (fn(comptime(k) : i32) -> comptime(i32))({
+    mut(v) :: i32(2);
+    cw_set(&mut v, k);
+    v
+  });
+  comptime_assert(variable(i32(9)) == i32(9), "a variable");
+  comptime_assert(variable(i32(8)) == i32(8), "a second call");
+  twice :: (fn(comptime(k) : i32) -> comptime(i32))({
+    mut(v) :: i32(2);
+    r :: cw_set_twice(&mut v, k);
+    v + (r * i32(100))
+  });
+  comptime_assert(twice(i32(9)) == i32(1010), "handed on to a second function");
+  inside :: (fn(comptime(k) : i32) -> comptime(i32))({
+    mut(r) :: cw_rec(i32(5));
+    (comptime(mut(xs)) : Two) = [i32(1), i32(2)];
+    cw_set(&mut r.p.y, k);
+    cw_set(&mut xs(usize(1)), k + i32(1));
+    r.p.x + (r.p.y * i32(10)) + (xs(usize(0)) * i32(1000)) + (xs(usize(1)) * i32(10000))
+  });
+  comptime_assert(inside(i32(8)) == i32(91081), "a field of a field and an element");
+  parts :: (fn(comptime(k) : i32) -> comptime(i32))({
+    mut(r) :: cw_rec(i32(5));
+    cw_move(&mut r.p, &mut r.xs, k);
+    r.p.x + (r.p.y * i32(10)) + (r.xs(usize(0)) * i32(100)) + (r.xs(usize(1)) * i32(1000))
+  });
+  comptime_assert(parts(i32(7)) == i32(8327), "two places of one variable");
+});
+test("a write in a loop that runs while compiling", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Two) = [i32(0), i32(1)];
+    mut(r) :: cw_rec(i32(0));
+    mut(sum) :: i32(0);
+    mut(i) :: i32(0);
+    while(comptime(i < n), i = (i + i32(1)), {
+      next :: (xs(usize(0)) + xs(usize(1)));
+      xs(usize(0)) = xs(usize(1));
+      xs(usize(1)) = next;
+      r.p.x = (r.p.x + i);
+      cw_set(&mut sum, sum + xs(usize(0)));
+    });
+    xs(usize(0)) + (r.p.x * i32(100)) + (sum * i32(10000))
+  });
+  comptime_assert(f(i32(6)) == i32(201608), "each turn sees the last one's writes");
+});
+test("an arm that is not taken writes nothing", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(v) :: i32(1);
+    mut(r) :: cw_rec(i32(5));
+    (comptime(mut(ps)) : Array(Pt, usize(2))) = [Pt(x : i32(1), y : i32(2)), Pt(x : i32(3), y : i32(4))];
+    match(
+      n,
+      i32(1) => {
+        cw_set(&mut v, i32(7));
+        r.p.x = i32(7);
+      },
+      i32(2) => {
+        ps(usize(0)).x = i32(8);
+        cw_set(&mut ps(usize(1)).y, i32(8));
+      },
+      _ => {
+        cw_set(&mut v, i32(9));
+        r.p.x = i32(9);
+        ps(usize(0)).x = i32(9);
+        cw_set(&mut ps(usize(1)).y, i32(9));
+      }
+    );
+    v + (r.p.x * i32(10)) + (ps(usize(0)).x * i32(100)) + (ps(usize(1)).y * i32(1000))
+  });
+  comptime_assert(f(i32(1)) == i32(4177), "the first");
+  comptime_assert(f(i32(2)) == i32(8811), "the second");
+  comptime_assert(f(i32(3)) == i32(9999), "the last");
+});
+test("a write through a raw pointer reaches what it points at", {
+  f :: (fn(comptime(n) : i32) -> comptime(i32))({
+    mut(v) :: n;
+    mut(r) :: cw_rec(i32(5));
+    (comptime(mut(xs)) : Array(i32, usize(2))) = [i32(1), i32(2)];
+    ys :: xs;
+    unsafe({
+      addr_of(v).* = (addr_of(v).* * i32(2));
+      at_element :: addr_of(xs(usize(1)));
+      at_element.* = i32(6);
+      at_record :: addr_of(r);
+      at_record.*.p.x = i32(3);
+    });
+    v + (xs(usize(1)) * i32(100)) + (r.p.x * i32(1000)) + (ys(usize(1)) * i32(10000))
+  });
+  comptime_assert(f(i32(21)) == i32(23642), "a variable, an element, a field; not the copy");
+  whole :: (fn(comptime(n) : i32) -> comptime(i32))({
+    (comptime(mut(xs)) : Array(i32, usize(2))) = [i32(1), n];
+    before :: unsafe(addr_of(xs).*);
+    unsafe(addr_of(xs).* = [i32(7), i32(8)]);
+    before(usize(0)) + (before(usize(1)) * i32(10)) + (xs(usize(0)) * i32(100)) + (xs(usize(1)) * i32(1000))
+  });
+  comptime_assert(whole(i32(2)) == i32(8721), "a whole array, read and written");
+});
+test("a compile-time call does not write a constant where the program decides", {
+  (n : i32) = i32(2);
+  mut(v) :: i32(1);
+  mut(r) :: cw_rec(i32(5));
+  comptime_expect_error(
+    if(n > i32(1), {
+      cw_set(&mut v, i32(7));
+    }),
+    "the program decides when it runs whether, or how often, the assignment happens"
+  );
+  comptime_expect_error(
+    if(n > i32(1), {
+      cw_set(&mut r.p.x, i32(7));
+    }),
+    "the program decides when it runs whether, or how often, the assignment happens"
+  );
+  if(n > i32(1), {
+    mut(own) :: i32(1);
+    cw_set(&mut own, i32(7));
+    comptime_assert(own == i32(7), "a constant of the branch itself");
+  });
+  comptime_assert((v == i32(1)) && (r.p.x == i32(1)), "as they were");
+});

@@ -171,6 +171,20 @@ test("Expected compile errors", {
 });
 ```
 
+借用规则是对整个函数体检查的。违反借用规则的参数会与其所在的函数体一起判断，就像它写在那里一样：
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` 在调用之后仍被使用，所以这次写入被拒绝
+});
+```
+
+没有被调用的泛型函数没有这样的函数体。其中的参数如果求值时没有报错，就没有任何检查判断过它，这本身就是一个错误：请调用该函数，
+或者把 `comptime_expect_error` 移到函数外面。
+
 ## 测试组织
 
 在同一文件中组织相关测试：

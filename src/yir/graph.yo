@@ -6,7 +6,7 @@
 //! The graph is a table derived from a body, not a form of its own. Every
 //! function here needs a body whose ids are in range (rule V1).
 { ArrayList } :: import("std/collections/array-list");
-{ Body, StmtId, RegionId, Stmt } :: import("./body.yo");
+{ Body, StmtId, RegionId } :: import("./body.yo");
 { Bits } :: import("./bits.yo");
 /// Where control goes after statement `s`, pushed to `out`: the next
 /// statement for one that completes, the targets of a `branch` (each once),
@@ -65,24 +65,6 @@ stmt_falls_through :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stm
     .Jump(_) => false,
     .Return => false,
     .Diverge => false
-  )
-);
-/// Statement `s` ends a path: a `return`, a `diverge`, or an `asm` that
-/// does not return.
-stmt_is_exit :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!exits || (body.stmts.len() > usize(0)))) -> (exits : bool))(
-  match(
-    &body.stmts(usize(s)),
-    .Assign(..) => false,
-    .Read(_) => false,
-    .Drop(..) => false,
-    .StorageDead(_) => false,
-    .Check(..) => false,
-    .Suspend(..) => false,
-    .Asm(_, _, _, noreturn) => noreturn.*,
-    .Branch(..) => false,
-    .Jump(_) => false,
-    .Return => true,
-    .Diverge => true
   )
 );
 /// The successors and predecessors of every statement, each list a range of
@@ -154,29 +136,6 @@ stmt_regions :: (fn(body : &Body, ensures(region.len() == body.stmts.len())) -> 
     });
   });
   region
-});
-/// Region `inner` is `outer` or lies inside it.
-region_within :: (fn(body : &Body, inner : RegionId, outer : RegionId, requires(usize(inner) < body.regions.len()), ensures(within || (inner != outer))) -> (within : bool))({
-  (mut(cur) : RegionId) = inner;
-  (mut(steps) : usize) = usize(0);
-  while(steps <= body.regions.len(), steps = (steps + usize(1)), {
-    if(cur == outer, {
-      return(true);
-    });
-    match(
-      body.regions(usize(cur)).parent,
-      .Some(parent) => {
-        if(usize(parent) >= body.regions.len(), {
-          return(false);
-        });
-        cur = parent;
-      },
-      .None => {
-        return(false);
-      }
-    );
-  });
-  false
 });
 /// The graph of `body`.
 build_graph :: (
@@ -260,4 +219,4 @@ build_graph :: (
     falls_off : falls_off
   )
 });
-export(stmt_successors, stmt_falls_through, stmt_is_exit, Graph, stmt_regions, region_within, build_graph);
+export(stmt_successors, stmt_falls_through, Graph, stmt_regions, build_graph);

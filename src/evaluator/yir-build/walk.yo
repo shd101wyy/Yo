@@ -112,7 +112,6 @@
   OriginKind,
   StaticId,
   ConstId,
-  Known,
   PositionOrigin,
   Access,
   stmt_accesses,
@@ -2000,8 +1999,9 @@ impl(
       );
     });
   }),
-  /// What the bounds let the body put of an origin of its own signature into a parameter
-  /// (`named_stores`): each call of the function makes that true.
+  /// What the bounds let the body put of an origin of its own signature into a parameter,
+  /// and hand out of one as such an origin (`named_stores`): each call of the function
+  /// makes that true.
   _enter_named_stores : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.signature.known.len() >= old(self.b.body.signature.known.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
     slots := sig_params(&self.spec.def_fn_ty.clone().unwrap_or(Rc.clone(self.spec.fn_ty)));
     stores := match(
@@ -2013,7 +2013,10 @@ impl(
       &stores,
       s => match(
         (self.origin_ids.get(&s.*.name).copied(), self._row_of(self.param_locals(s.*.param), s.*.position)),
-        (.Some(sub), .Some(.Named(sup))) => if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static), self._know(sub, sup, false)),
+        (.Some(name), .Some(.Named(row))) => {
+          (sub, sup) := if(s.*.is_given, (row, name), (name, row));
+          if((sub != sup) && (self.b.body.signature.origins(usize(row)).kind != OriginKind.Static), self._know(sub, sup, false));
+        },
         _ => ()
       )
     );

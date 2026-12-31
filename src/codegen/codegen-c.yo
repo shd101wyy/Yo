@@ -694,11 +694,11 @@ static Slice_uint8_t_u42_ __yo_args;
   // builds too, so they are emitted here rather than inside the (executable-
   // only) main wrapper.
   emit_thread_local_accessors(&mut ctx, &module_vars);
-  print_emit_report(&_entry_functions(&ctx.base));
   // Main wrapper (executable mode only); initializes the module-level vars first.
   if(!is_library, {
     generate_main_wrapper(&mut ctx, &module_vars);
   });
+  print_emit_report(&_entry_functions(&ctx.base));
   profile_memory_mark("emit: thread-locals + main wrapper");
   // Type-tag dispose dispatch switch.
   emit_dispose_dispatch(&mut ctx.base);
@@ -747,16 +747,23 @@ static Slice_uint8_t_u42_ __yo_args;
     });
     outside := ir_module_symbols();
     if(is_library, {
+      mut(exports) := ArrayList(String).new();
+      for(ctx.base.exported_function_labels.values(), label => {
+        exports.push(c_symbol_name(label));
+      });
       names := library_names(
         &ctx.base.emitter.declarations,
         &ctx.base.emitter.code,
         &ctx.base.chunk_globals,
         &ir_own_symbols(),
-        &ctx.base.exported_function_labels.values().map(label => c_symbol_name(label)).collect(ArrayList(String))
+        &exports
       );
       rename_ir_symbols(&names);
       // In C a macro renames: no header names a function of Yo's.
-      mut(lines) := names.iter().map((name, own) => `#define ${name} ${own}\n`).collect(ArrayList(String));
+      mut(lines) := ArrayList(String).new();
+      for(&names, (name, own) => {
+        lines.push(`#define ${name} ${own}\n`);
+      });
       lines.sort();
       ctx.base.emitter.headers = `${lines.join("")}${ctx.base.emitter.headers}`;
     });
@@ -770,7 +777,7 @@ static Slice_uint8_t_u42_ __yo_args;
       n_chunks,
       ctx.base.chunk_by_module,
       .Some(chunk_name_base.clone()),
-      outside
+      &outside
     );
     chunk_parts_out.push(asm2.header_text.clone());
     (ci2 : usize) = usize(0);
