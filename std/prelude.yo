@@ -321,8 +321,8 @@ AllocatorVTable :: struct(
 /// itself need an allocator. The words are private to std: `Allocator.from` and
 /// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
-  ctx : ?*void,
-  vtable : *AllocatorVTable
+  _ctx : ?*void,
+  _vtable : *AllocatorVTable
 );
 // The audited base (plans/reference/PARALLELISM_RULES.md D1/D9): a bare `fn`
 // field is never `Send` on its own, so without this no allocator could cross
@@ -10042,7 +10042,7 @@ impl(
 /// `Result(T, E)` is `Copy` when both payloads are (decision 36).
 impl(generic(T : Type, E : Type), where(T <: Copy), where(E <: Copy), Result(T, E), Copy());
 // These types take `Copy` here: a `derive` is an ordered statement, so it
-// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator.ctx` is a
+// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator._ctx` is a
 // `?*void`).
 derive(Pragma, Copy, Clone);
 derive(AllocatorVTable, Copy, Clone);
@@ -10520,7 +10520,7 @@ impl(
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
       unsafe(__yo_rc_owner_vtable(cell)),
-      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -10868,7 +10868,7 @@ impl(
         span := _box_owner_span(al);
         raw := unsafe(
           match(
-            a.vtable.*.alloc(a.ctx, span + size_of(T), span),
+            a._vtable.*.alloc(a._ctx, span + size_of(T), span),
             .Some(b) => b,
             .None => __yo_panic("Box.new: out of memory")
           )
@@ -10877,7 +10877,7 @@ impl(
         // SAFETY: `raw` is a fresh block of `span + size_of(T)` bytes
         // aligned to `span`, so the record and the payload lie inside it,
         // each aligned.
-        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
         unsafe(unsafe.cast(addr_of(payload), *usize).*)
       },
       .None => cond(
@@ -10957,7 +10957,7 @@ impl(
       Self._is_placed(self) => {
         // SAFETY: a placed payload's owner record is the 16 bytes before it.
         owner := unsafe((*_BoxOwner)(unsafe((*u8)(Self._payload(self)).sub(_BOX_OWNER_SIZE))).*);
-        .Some(Allocator(ctx : owner.ctx, vtable : owner.vtable))
+        .Some(Allocator(_ctx : owner.ctx, _vtable : owner.vtable))
       },
       true => .None
     )
@@ -11043,7 +11043,7 @@ impl(
           span := _box_owner_span(al);
           raw := unsafe(
             match(
-              a.vtable.*.alloc(a.ctx, span + sz, span),
+              a._vtable.*.alloc(a._ctx, span + sz, span),
               .Some(b) => b,
               .None => __yo_panic("Box.clone: out of memory")
             )
@@ -11051,7 +11051,7 @@ impl(
           payload := unsafe((*u8)(raw).add(span));
           // SAFETY: `raw` is a fresh block of `span + sz` bytes aligned to
           // `span`.
-          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
           unsafe(unsafe.cast(addr_of(payload), *usize).*)
         },
         .None => cond(
@@ -11464,7 +11464,7 @@ impl(
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
       unsafe(__yo_rc_owner_vtable(cell)),
-      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -15177,7 +15177,7 @@ export(IoOp);
 /// The operations behind an `Io`: an immortal table of functions, each
 /// taking the `Io`'s `ctx` first (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §2). `std/sys` is the one caller: every operation there takes `io` and
-/// calls `io.vtable.*.<op>(io.ctx, …)`. The native table is the compiler's
+/// calls `io._vtable.*.<op>(io._ctx, …)`. The native table is the compiler's
 /// (`Io.native()`); the entries below are the ones it fills.
 ///
 /// The executor entries take a task's future prefix pointer (§3): `spawn`
@@ -15275,9 +15275,9 @@ export(IoVTable);
 /// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
-  ctx : ?*void,
+  _ctx : ?*void,
   /// The operations, each called with `ctx` first.
-  vtable : *IoVTable
+  _vtable : *IoVTable
 );
 // Io is NOT Send: the event loop it names is per-thread (AGENTS.md), so an Io
 // sent to another thread would submit to a loop that thread does not run.
@@ -15302,14 +15302,14 @@ impl(
   /// started under it, and must not move while either exists. It takes raw
   /// pointers, so a call is written inside `unsafe(...)`.
   from_raw : (
-    fn(ctx : ?*void, vtable : *IoVTable, ensures(r.ctx == ctx, r.vtable == vtable)) -> (r : Io)
-  )(Io(ctx : ctx, vtable : vtable)),
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r._ctx == ctx, r._vtable == vtable)) -> (r : Io)
+  )(Io(_ctx : ctx, _vtable : vtable)),
   /// The loop this `Io` names: the first argument of every operation of
   /// `raw_vtable()`.
-  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  raw_ctx : (fn(self : Self, ensures(r == self._ctx)) -> (r : ?*void))(self._ctx),
   /// The operations of this `Io`:
   /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
-  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *IoVTable))(self.vtable),
+  raw_vtable : (fn(self : Self, ensures(r == self._vtable)) -> (r : *IoVTable))(self._vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).
