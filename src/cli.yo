@@ -262,7 +262,7 @@
 { compile_module } :: import("./codegen/codegen-c.yo");
 { Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
 { BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
-{ take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ take_ir_units, unit_text } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -5482,6 +5482,25 @@ _jobs_in_memory :: (fn(jobs : usize, per_job_mb : usize, requires(per_job_mb > u
   fit := (budget / per_job_mb);
   cond((fit < usize(1)) => usize(1), (fit < jobs) => fit, true => jobs)
 });
+/// The most units that `--emit-chunks auto` makes: `YO_JOBS`, or the hardware
+/// threads. A malformed `YO_JOBS` is ignored with a word: it is a tuning knob,
+/// not a correctness setting.
+_auto_units_cap :: (fn(ensures(cap >= usize(1))) -> (cap : usize))({
+  asked := match(
+    proc_env.var("YO_JOBS"),
+    .Ok(v) => match(
+      v.parse(u64).ok(),
+      .Some(n) => usize(n),
+      .None => usize(0)
+    ),
+    .Err(_) => return(available_parallelism())
+  );
+  if(asked == usize(0), {
+    eprintln(String.from("compile: YO_JOBS must be a positive integer; ignoring it"));
+    return(available_parallelism());
+  });
+  asked
+});
 /// The threads of a ThinLTO link: one for each core that memory allows. On
 /// `src/main.yo` in 32 units (161 MB of C, the largest 16 MB) the link took 1.6 GB
 /// with 8 threads; 64 MB and 16 bytes for each byte of the largest unit's C is
@@ -6786,27 +6805,7 @@ run_compile :: (
   // `--emit-chunks auto` cap (Phase 1): YO_JOBS wins when set to a usable
   // value, else the hardware thread count. A malformed YO_JOBS warns and
   // falls back — it is a tuning knob, not a correctness setting.
-  (chunk_auto_cap : usize) = usize(0);
-  if(emit_chunks_auto, {
-    match(
-      proc_env.var("YO_JOBS"),
-      .Ok(v) => match(
-        v.parse(u64).ok(),
-        .Some(n) => if(n > u64(0), {
-          chunk_auto_cap = usize(n);
-        }, {
-          eprintln(String.from("compile: YO_JOBS must be a positive integer; ignoring it"));
-        }),
-        .None => {
-          eprintln(String.from("compile: YO_JOBS must be a positive integer; ignoring it"));
-        }
-      ),
-      .Err(_) => ()
-    );
-    if(chunk_auto_cap == usize(0), {
-      chunk_auto_cap = available_parallelism();
-    });
-  });
+  (chunk_auto_cap : usize) = if(emit_chunks_auto, _auto_units_cap(), usize(0));
   // --jobs default: 8, or the auto cap (no point minting more chunks than
   // the driver will compile at once).
   // An explicit `--jobs` is kept as given; the default may be lowered for
@@ -6882,8 +6881,20 @@ run_compile :: (
   // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
   // one clang compiles both halves.
   with_ir := (backend_for(&target) != Backend.C);
+  (units_unasked : bool) = false;
   if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
-    emit_chunks = usize(1);
+    // `--emit-llvm` names one file.
+    if(emit_llvm_to.is_empty(), {
+      units_unasked = true;
+      chunk_by_module = true;
+      emit_chunks_auto = true;
+      chunk_auto_cap = _auto_units_cap();
+      if(jobs_defaulted, {
+        jobs = chunk_auto_cap;
+      });
+    }, {
+      emit_chunks = usize(1);
+    });
   });
   // The bundled toolchain says at once what it cannot build: before the
   // front end's work, and with the target known.
@@ -6989,6 +7000,11 @@ run_compile :: (
       _find_thin_linker(&output, &cc, family, &target, io)
     }
   );
+  // Several units of an optimized program are as fast as one with ThinLTO alone.
+  if(units_unasked && (optimize != "") && (optimize != "0") && (chunk_no_lto || match(&thin_linker, .Missing(_) => true, _ => false)), {
+    emit_chunks = usize(1);
+    emit_chunks_auto = false;
+  });
   if(chunk_fallback && !with_ir, {
     match(
       &thin_linker,
@@ -7442,6 +7458,7 @@ run_compile :: (
     // `--emit-chunks auto` resolved its N inside compile_module (from the
     // actual emitted bytes); read it back so every later decision — the
     // chunk writer, the ThinLTO gate, the driver report — sees the real N.
+    asked_units := cond(!emit_llvm_to.is_empty() => usize(1), emit_chunks_auto => usize(0), true => emit_chunks);
     if(emit_chunks_auto, {
       emit_chunks = cond(
         (chunk_parts.len() > usize(1)) => (chunk_parts.len() - usize(1)),
@@ -7500,12 +7517,24 @@ run_compile :: (
         c_units.extend(chunk_c_files.clone());
         // Not one of `c_units`, which are read for preprocessor lines.
         match(
-          take_ir_module(),
-          .Some(ir) => {
-            ll := if(emit_llvm_to.is_empty(), `${c_base}_ir.ll`, emit_llvm_to.clone());
-            try(io.await(write_string(Path.new(ll.as_str()), ir.as_str(), io)));
-            chunk_c_files.push(ll);
-            chunk_text_hashes.push(sha256_hex(ir.to_bytes()));
+          take_ir_units(asked_units, chunk_auto_cap, chunk_by_module),
+          .Some(units) => {
+            alone := (units.fns.len() == usize(1));
+            (iu : usize) = usize(0);
+            while(iu < units.fns.len(), iu = (iu + usize(1)), {
+              ir := unit_text(&units, iu);
+              if(!ir.is_empty(), {
+                ll := if(emit_llvm_to.is_empty(), `${c_base}_ir${if(alone, String.new(), _pad3(iu))}.ll`, emit_llvm_to.clone());
+                try(io.await(write_string(Path.new(ll.as_str()), ir.as_str(), io)));
+                chunk_c_files.push(ll);
+                chunk_text_hashes.push(sha256_hex(ir.to_bytes()));
+                // clang's peak is 9 bytes for each byte of IR, and the figure of
+                // `_chunk_jobs_for_memory` is one for C, 24.
+                if((ir.len() / usize(2)) > chunk_max_bytes, {
+                  chunk_max_bytes = (ir.len() / usize(2));
+                });
+              });
+            });
           },
           .None => ()
         );
