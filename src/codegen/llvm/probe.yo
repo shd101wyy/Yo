@@ -37,6 +37,7 @@
 { shape_layout } :: import("../../layout/layout.yo");
 { headers_hash, keep_text, kept_text, object_key, partial_name } :: import("../../shared-cache.yo");
 { read_file_sync } :: import("../../manifest.yo");
+{ C_REFUSES } :: import("../shared/unprinted.yo");
 /// The C compiler of a program, with the options its headers are read under.
 /// `identity` tells it from another compiler in the shared cache; without one
 /// it is asked again and nothing is kept.
@@ -472,7 +473,7 @@ _learn_calls :: (fn(calls : &ArrayList(HeaderCall), lines : &ArrayList(String), 
       .Some(text) => cond(
         (text.* == "once") => Option(String).None,
         (text.* == "twice") => Option(String).Some(String.from("which may return twice")),
-        true => Option(String).Some(`which the C compiler refuses as it is declared: ${text.substring("refused ".len(), text.len())}`)
+        true => Option(String).Some(`${C_REFUSES}${text.substring("refused ".len(), text.len())}`)
       ),
       .None => Option(String).Some(String.from("of which the C compiler does not say that it returns once"))
     );
@@ -508,7 +509,13 @@ learn_from_headers :: (fn(probe : &CProbe, preamble : &String, types : &ArrayLis
         .Ok(shape) => register_foreign_shape(&type_key(&t.ty), shape, facts.kind == _Kind.Signed),
         .Err(reason) => why.push(reason)
       ),
-      .None => why.push(`${t.c_name} has no size`)
+      // A struct with a bit-field, or one that is only declared.
+      .None => {
+        start := `@__yo_probe_${k} = refused `;
+        said := lines.iter().find({ start : &start }(line) => line.starts_with(start.as_str())).map({ start : &start }(line) => line.substring(start.len(), line.len())).unwrap_or(String.from("it has no size"));
+        register_foreign_shape(&type_key(&t.ty), TypeShape.Unknown(why : `C lays out ${t.c_name}, and its compiler says: ${said}`), false);
+        why.push(`${t.c_name}: ${said}`);
+      }
     );
   });
   .Ok(why)
