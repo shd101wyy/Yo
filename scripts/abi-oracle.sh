@@ -58,7 +58,7 @@ verdicts() { # <dir>
 
 # Give the units of a dump to each clang.
 units() { # <dump> <name>
-  local dir=$out/$2 triple i
+  local dir=$out/$2 triple llvm i
   mkdir "$dir"
   awk -v out="$dir" '
     /^\/\/ abi unit / { f = out "/" $4 ".c"; ll = out "/" $4 ".ll"; print $4 > (out "/targets"); next }
@@ -74,8 +74,13 @@ units() { # <dump> <name>
   while read -r triple; do
     # clang declares a function only when something uses it.
     { echo "void* used[] = {"; sed -n 's/^declare.* @\(F[0-9]*\)(.*/(void*)\1,/p' "$dir/$triple.ll"; echo "};"; } >> "$dir/$triple.c"
+    # LLVM spells MinGW its own way (src/target.yo, clang_triple).
+    case $triple in
+      *-pc-windows-gnu | *-pc-windows-gnullvm) llvm=${triple%%-*}-w64-mingw32 ;;
+      *) llvm=$triple ;;
+    esac
     for i in "${!clangs[@]}"; do
-      judge "$dir/$triple.$i.log" "$2, $triple" "$triple" "$dir/$triple.ll" "${clangs[$i]}" --target="$triple" "$dir/$triple.c"
+      judge "$dir/$triple.$i.log" "$2, $triple" "$triple" "$dir/$triple.ll" "${clangs[$i]}" --target="$llvm" "$dir/$triple.c"
     done
   done < "$dir/targets"
   verdicts "$dir"

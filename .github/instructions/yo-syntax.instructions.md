@@ -743,6 +743,8 @@ area :: (fn(s : Shape) -> i32)(
 - An `Rc(T)`/`Arc(T)` position takes ONLY the wrapper spelling (decision 31): `.Cons(h, .Cons(n, _))` through
   `tail : Rc(Self)` is E0609 naming `Rc(p)`; write `.Cons(h, Rc(.Cons(n, _)))`. A bare binding there binds the
   cell. A `Box` position is also looked through implicitly.
+- Neither `match` nor a pattern reads through a raw pointer (E0623, in `unsafe` too): write
+  `unsafe(match(p.*, …))`, or `match(&p.*, …)` for a value that is not `Copy`.
 - **Exhaustiveness is structural** (E0607): `.Some(true), .None` reports `Missing case: .Some(false)`; a
   guarded arm never covers. Integer constants and ranges are intervals of the fixed-width type (`(0..=255)`
   covers `u8`; gaps print as ranges). `usize`/`isize`, floats and strings need a `_` or binding arm.
@@ -1031,7 +1033,7 @@ erasure for the slot's pointer: `dyn(Box.new(f))`, `dyn(Rc.new(f))` or `dyn(&f)`
 closure fills one slot). `yo fix <path>` writes it for a named callable. An `Impl(Fn(...))` slot takes the
 closure bare. `dyn(Box.new(nine))` of a named `fn` boxes its code pointer. A generic type's function taken
 as a value (`ArrayList(i32).new`) is not emitted yet
-(`issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
+(`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
 `dyn(Box.new(() => ArrayList(i32).new()))`.
 
 ## Generics and traits

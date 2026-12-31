@@ -110,7 +110,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c`. The step needs `backend : .C` |
 | `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
-| `backend` | `Backend` | `Backend.Default` | What the artifact is compiled through: `.Llvm`, `.C`, or the default of the target (see [INSTALL.md](INSTALL.md), "C or LLVM IR"). `yo build --backend` goes before it |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `StaticLibrary`
 
@@ -120,7 +120,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
-| `backend` | `Backend` | `Backend.Default` | What the artifact is compiled through: `.Llvm`, `.C`, or the default of the target (see [INSTALL.md](INSTALL.md), "C or LLVM IR"). `yo build --backend` goes before it |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `SharedLibrary`
 
@@ -130,7 +130,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
-| `backend` | `Backend` | `Backend.Default` | What the artifact is compiled through: `.Llvm`, `.C`, or the default of the target (see [INSTALL.md](INSTALL.md), "C or LLVM IR"). `yo build --backend` goes before it |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
 
@@ -146,7 +146,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
 | `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
 | `timeout`  | `usize`        | `60`          | The limit of each test, in seconds (`yo test --timeout`); `0` = no limit |
-| `backend` | `Backend` | `Backend.Default` | What the artifact is compiled through: `.Llvm`, `.C`, or the default of the target (see [INSTALL.md](INSTALL.md), "C or LLVM IR"). `yo build --backend` goes before it |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### Optimization Levels
 
@@ -156,6 +156,16 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `Optimize.ReleaseSafe`  | `-O2`          | Optimized with safety checks   |
 | `Optimize.ReleaseFast`  | `-O3`          | Maximum performance            |
 | `Optimize.ReleaseSmall` | `-Os`          | Optimize for binary size       |
+
+### Backends
+
+| Value             | What the C compiler builds                             |
+| ----------------- | ------------------------------------------------------ |
+| `Backend.Default` | The default of the target, as `yo compile` without a flag |
+| `Backend.C`       | C                                                      |
+| `Backend.Llvm`    | LLVM IR ([C or LLVM IR](INSTALL.md#c-or-llvm-ir---backend)) |
+
+`yo build --backend <c|llvm>` goes before the field, for every step.
 
 ### The heap
 
@@ -588,7 +598,7 @@ A build for another target needs a C compiler and the C libraries of that target
 - **WebAssembly** builds on any host, with `emcc` for `wasm32-unknown-emscripten`.
 - **Linux**, x86_64 and aarch64, each `-gnu` and `-musl`, builds from a Linux machine of
   either architecture with Yo's own toolchain, `--cc bundled`
-  ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain-linux)).
+  ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain)).
 - For everything else, build on the target's own OS and architecture. A `-musl` target
   without the bundled toolchain needs a musl system, such as Alpine Linux.
 

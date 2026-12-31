@@ -784,6 +784,27 @@ test("a requirement read off the bare trait is E0628; the qualified call is acce
   assert((_BtC <: _BtView).view(c) == i32(4), "the qualified call reaches impl(_BtC, _BtView)");
   assert((&_BtC <: _BtView).view(&c) == i32(5), "the qualified call reaches impl(&_BtC, _BtView)");
 });
+// The same for an applied trait, which has no name of its own: it is named as
+// it is written, and the witness answers
+// (issues/fixed/2026-11-13-a-trait-qualified-operator-call-through-a-generic-impl-emits-invalid-c.md).
+_BtGet :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(get : (fn(self : &Self) -> R)));
+impl(_BtC, _BtGet(i32)(get : (self -> self.v)));
+_BtW :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), where(T <: Eq(T)), _BtW(T), Eq(_BtW(T))((==) : (fn(lhs : &Self, rhs : &_BtW(T)) -> bool)(lhs.v == rhs.v)));
+test("a requirement read off an applied trait is E0628; the witness is accepted", {
+  c := _BtC(v : i32(4));
+  x := _BtW(i32)(v : i32(1));
+  y := _BtW(i32)(v : i32(2));
+  comptime_expect_error(_BtGet(i32).get(&c), "`_BtGet(i32).get` names a requirement of trait `_BtGet(i32)`, not an implementation");
+  comptime_expect_error({
+    f := _BtGet(i32).get;
+    f(&c)
+  }, "`_BtGet(i32).get` names a requirement of trait");
+  comptime_expect_error(Eq(_BtW(i32)).(==)(&x, &y), "names a requirement of trait `Eq(_BtW(i32))`");
+  assert((_BtC <: _BtGet(i32)).get(&c) == i32(4), "a method through the witness");
+  assert(! (_BtW(i32) <: Eq(_BtW(i32))).(==)(&x, &y), "an operator of a generic impl, unequal");
+  assert((_BtW(i32) <: Eq(_BtW(i32))).(==)(&x, &x), "equal");
+});
 // A type parameter is not read through (plans/verdicts/VERDICTS-122.md, rule
 // 5): in a generic body a receiver typed by the parameter `F` resolves a
 // method at `Self = F` before the probe looks inside `F`'s instantiation, so

@@ -13,11 +13,11 @@ import("std/fmt");
 { new_expr_info, expr_info_table_get, expr_info_table_set, has_any_control_flow } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
-{ EvalValue, EvalValueNode, is_unknown_val, value_cell_new } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_unknown_val, value_cell_new, shared_values } :: import("../../value.yo");
 { Token, TokenKind } :: import("../../token.yo");
-{ integer_value_fits_type, integer_type_range_string, target_integer_type_range, converted_integer_type_range } :: import("../../types/utils.yo");
+{ integer_value_fits_type, integer_type_range_string, target_integer_type_range, converted_integer_type_range, type_contains_some_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList } :: import("../../types/definitions.yo");
 { t_array, t_comptime_int, t_u8, t_i8, t_u16, t_i16, t_u32, t_i32, t_u64, t_i64, t_usize, t_isize } :: import("../../types/creators.yo");
 {
   is_u8_type,
@@ -35,6 +35,7 @@ import("std/fmt");
   is_comptime_string_type,
   is_float_type,
   is_array_type,
+  is_enum_type,
   is_f32_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
@@ -402,6 +403,58 @@ comptime_aggregate_misfit :: (
 _is_adopting_slot_type :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || !r)) -> (r : bool))(
   is_float_type(ty) || is_array_type(ty) || target_integer_type_range(ty).is_some()
 );
+/// The payload types of the variant that a value names `variant` (`.Some`), in
+/// the enum type `ty`.
+_payload_of_variant :: (fn(ty : &TypeValue, variant : &String, ensures(r.is_none() || is_enum_type(ty))) -> (r : Option(SharedList(TypeValue))))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_names, variant_fields })) => {
+      (i : usize) = usize(0);
+      while(i < variant_names.len(), i = (i + usize(1)), {
+        if(match(variant_names.get(i), .Some(name) => (`.${name}` == variant.*), .None => false), {
+          return(variant_fields.get(i));
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// Whether a variant of the enum type `ty` holds a `comptime_int` or a
+/// `comptime_float`. A constant of another variant, `Option(comptime_int).None`,
+/// has the type all the same.
+_enum_holds_untyped_number :: (fn(ty : &TypeValue, ensures(!r || is_enum_type(ty))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_fields })) => variant_fields.*.*.items.iter().any(fields => fields.*.*.items.iter().any(t => (is_comptime_int_type(t) || is_comptime_float_type(t)))),
+    _ => false
+  )
+);
+/// A constant of an enum with an untyped number in its payload
+/// (`O :: Option(comptime_int).Some(3)`) in a slot of the enum type `slot_ty`:
+/// each payload becomes one of the slot's payload type, or is E1102
+/// (issues/fixed/2026-12-23-a-compile-time-option-of-comptime-int-used-at-run-time-aborts-the-compiler.md).
+_adopt_enum_slot_type :: (fn(e : &AstExpr, slot_ty : &TypeValue, ctx : &EvalContext, requires(is_enum_type(slot_ty)), ensures(r.is_ok() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some())) -> (r : Result(unit, AnyError)))({
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(())));
+  from := info.ty();
+  (variant, fields) := match(info.value(), .Some(Rc(.EnumVal(name, values))) => (name.clone(), Rc.clone(values)), _ => return(.Ok(())));
+  (from_types, to_types) := match((_payload_of_variant(&from, &variant), _payload_of_variant(slot_ty, &variant)), (.Some(a), .Some(b)) => (a, b), _ => return(.Ok(())));
+  if(!_enum_holds_untyped_number(&from) || (from_types.len() != fields.len()) || (to_types.len() != fields.len()) || type_contains_some_type(slot_ty) || !are_types_compatible(&from, slot_ty), {
+    return(.Ok(()));
+  });
+  at_type := ArrayList(EvalValue).new();
+  (i : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    match(
+      (fields.get(i), from_types.get(i), to_types.get(i)),
+      (.Some(field), .Some(from_type), .Some(to_type)) => at_type.push(try(comptime_value_at_type(&field, &from_type, &to_type, ast_expr_token(e)))),
+      _ => ()
+    );
+  });
+  info.set_ty(Rc.clone(slot_ty));
+  info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.EnumVal(variant, shared_values(at_type)))));
+  .Ok(())
+});
 /// Make the evaluated expression `e` a constant of the slot type `slot_ty`
 /// when it is a compile-time number in a fixed-width integer or float slot, or
 /// an array constant of untyped elements in a typed array slot: its value
@@ -412,6 +465,9 @@ _is_adopting_slot_type :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty)
 adopt_comptime_slot_type :: (
   fn(e : &AstExpr, slot_ty : &TypeValue, ctx : &EvalContext, ensures(r.is_ok() || !is_comptime_int_type(slot_ty))) -> (r : Result(unit, AnyError))
 )({
+  if(is_enum_type(slot_ty), {
+    return(_adopt_enum_slot_type(e, slot_ty, ctx));
+  });
   if(!_is_adopting_slot_type(slot_ty), {
     return(.Ok(()));
   });

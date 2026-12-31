@@ -164,12 +164,12 @@ and make the lead-byte classification total:
 
 U+FFFD (not the lead byte's own value) is the correct fallback — the same
 correction the sibling decoders need, see
-`issues/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`.
+`issues/fixed/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`.
 
 The durable fix is the dedup this bug was found under: one bounds-checked,
 width-returning decoder in `src/common/utils.yo` that all six call sites use, so
 a guard can only be forgotten in one place —
-`issues/vendor-markdown-shared-utf8-codec-has-no-callers.md`. Do it inside the
+`issues/fixed/vendor-markdown-shared-utf8-codec-has-no-callers.md`. Do it inside the
 vendor rather than by importing `std/encoding/utf8` (reasons in that issue).
 
 Then bump the submodule pointer in this repo and re-green the three site-build
@@ -219,6 +219,6 @@ heap-buffer-overflow against v0.0.16, with both the pinned 0.2.58 and 0.2.63),
 green after; markdown_yo's fixture suite stays at 1056 passed, 0 failed.
 
 The inline fix closes the over-read only. The dedup onto one shared decoder
-stays open as `issues/vendor-markdown-shared-utf8-codec-has-no-callers.md`,
+stays open as `issues/fixed/vendor-markdown-shared-utf8-codec-has-no-callers.md`,
 and the lead-byte aliasing in the two link-label decoders as
-`issues/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`.
+`issues/fixed/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`.

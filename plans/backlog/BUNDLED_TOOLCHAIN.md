@@ -1,12 +1,17 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stages S0 and S1 are done: on a Linux host the bundled toolchain is the default.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
-1d4a7e535a with them on 2026-12-31 (run 52981205157: 28 jobs, Debian and Alpine, x86_64 and aarch64). The maintainer decided the goal and the shape; the
+**Status: DECIDED 2026-12-25; stages S0, S1 and S3 are done: on a Linux and on a Windows host the bundled toolchain is the default.** The archives of these
+four hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed with them on Linux (run
+52981205157 on 1d4a7e535a: 28 jobs, Debian and Alpine, x86_64 and aarch64) and on Windows (run 52998380797 on 970b522715: ten
+jobs, x86_64 and arm64). macOS (S2) is next. The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
 maintainer may want to overturn.
+
+**Changed on 2027-01-01 ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)): Emscripten is never fetched.** BT-D7 is superseded by
+`VERDICTS-140.wasm-targets`, stage S4 keeps only its cross matrix, and §5.6 lists what the next build of the archives
+carries for WebAssembly and for the targets with no operating system.
 
 > **The maintainer, 2026-12-25:** "I dont want user to install separate C compiler." "Lets work the same way [as
 > Zig]. Please note we need support all the platforms we currently supported." "Lets bundle our own clang and linker
@@ -28,7 +33,7 @@ Licence statements are what the texts say, not legal advice.
 | BT-D4 | **The C library of every bundled target is in the download, already built**: musl; glibc as headers, start files and symbol stubs of one baseline version; mingw-w64 over UCRT; wasi-libc; compiler-rt's builtins for each. MSVC's libraries and Apple's SDK are never shipped: they come from the machine |
 | BT-D5 | **Windows: two new triples, `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm`, which the bundle serves in full, become the default target of a Windows host** at stage S3. The `-msvc` triples stay, on request, with the machine's Visual Studio libraries |
 | BT-D6 | **Sanitizer runtimes ship for a host's own targets**: ASan, UBSan, TSan, MSan and LSan on Linux glibc; ASan, UBSan and TSan on macOS; ASan and UBSan on Windows x64. None on musl, Windows arm64 or wasm, where asking for one is an error that says so |
-| BT-D7 | **Emscripten is a second component, fetched on first use of a target that needs it**, from Emscripten's own servers at a pinned hash. It is not in the host download. `wasm32-wasip1` leaves it when the runtime is ported to wasi-libc (DIRECT_WASM_BACKEND W0) |
+| BT-D7 | **Superseded on 2027-01-01 by `VERDICTS-140.wasm-targets`: Emscripten is not fetched.** `wasm32-wasip1` leaves it when the runtime is ported to wasi-libc (DIRECT_WASM_BACKEND W0); until `wasm32-unknown-emscripten` is deleted (E1) it is built by an `emcc` that the user installed. *As decided on 2026-12-25:* Emscripten is a second component, fetched on first use of a target that needs it, from Emscripten's own servers at a pinned hash |
 | BT-D8 | **The runtime is not shipped precompiled; mimalloc is.** The runtime templates stay C that each program compiles. mimalloc's object for each target is in the download (§9) |
 
 ## 2. What exists today
@@ -224,6 +229,10 @@ and the system DLLs, which Windows 10 and later have, and no redistributable.
   default leaves a clean Windows machine unable to build, which is the goal; choosing by whether Visual Studio is
   installed makes one program two different binaries on two machines, which LB-D9 forbids for the backend and BT-D1
   forbids for the driver. Zig's default is the same.
+- **The command line decides, and nothing else does** (the coordinator, 2027-01-01). With no `--cc` or with `--cc bundled` a Windows host
+  builds for `-gnullvm`. With a compiler of the system named (`--cc clang|gcc|zig|cc`) it builds for `-msvc`, whose headers and
+  libraries that compiler takes from the machine: a system clang has no mingw-w64, so `-gnullvm` with it does not link. `--target` goes
+  before both. `host_target` in `src/target.yo` is the one place (`host_windows_abi`).
 - What changes for a program: it links `ucrtbase.dll` and not `vcruntime140.dll`; static libraries are
   `lib<name>.a`; a C library built by MSVC (vcpkg's `x64-windows`) is linked with `--target …-msvc`. `yo.exe`
   itself stays an `-msvc` build until its own gate.
@@ -266,11 +275,46 @@ Yo publishes may rest on a reading of it. Zig ships both files; Yo does not.
   Binaryen, system libraries it compiles on first use, and the JavaScript glue. Zig makes none of it. Its packages
   are 264 to 348 MB for Linux and macOS and 626 to 709 MB for Windows x64, and there is none for Windows arm64 (M:
   `em-tags.json`, releases 4.0.12 and 7.0.5), before Node and Python.
-- **So Emscripten is fetched on first use of a target that needs it** (BT-D7), by `yo`, from Emscripten's own
-  servers, with the hash of each file pinned in `toolchain.lock`, into `<cache>/toolchains/emscripten-<version>/`.
-  `yo` then runs its `emcc` as it runs a system one today. A Windows arm64 host fetches the x64 package.
-- S4 tries the smaller way: Emscripten's driver and libraries with `yo-cc` as its LLVM, pinned to the Emscripten
-  release that expects our LLVM major. It is adopted only if the wasm test legs pass on it.
+- **It is not fetched** ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md), which supersedes BT-D7). The target is the one that the bundle does not
+  serve: it is built by an `emcc` on `PATH`, as an `-msvc` triple is linked against the machine's Visual Studio
+  libraries, and a missing `emcc` is an error that names emsdk. The target is deleted when markdown-yo and tetris-yo
+  build without it (DIRECT_WASM_BACKEND §9, E1). Nothing of the fetch was built.
+- **`wasm32-unknown-unknown`** (FREESTANDING) has no C library. It needs compiler-rt's builtins: a checked 64-bit
+  multiply calls `__multi3` (M, 2027-01-01). Until the next build the driver names the wasip1 archive by its path,
+  which links (M).
+
+**What the next build of the archives carries.** No wasm phase needs a new build: wasi-libc of wasi-sdk-34, the
+wasm32 builtins and `wasm-ld` are in all six archives (M, 2027-01-01). A change of an archive is a new toolchain id
+for six hosts, so the next build, whenever it is made for its own reasons, carries all of this:
+
+| Item | Why |
+| --- | --- |
+| `lib/clang/<v>/lib/wasm32-unknown-unknown/libclang_rt.builtins.a` | its own directory, so the driver names no other target's file |
+| compiler-rt's builtins for `aarch64-unknown-none` and `x86_64-unknown-none` | 128-bit helpers are missing (M: `__udivti3`); the Linux archives hold Linux-only parts and are not safe to borrow |
+| LLVM's **ARM** and **RISC-V** targets in `yo-cc` | `yo-cc` has X86, AArch64 and WebAssembly only (M: `--print-targets`). Without them no microcontroller triple can be served, and adding them later is another id for six hosts. About 3 MB packed for each host (E); the build job measures it first, and above 5 MB they are left out until a user asks |
+| compiler-rt's builtins for `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf` | soft `f64`, 64-bit division |
+| nothing else | no libc for a bare target; no `wasm32-wasip1-threads` sysroot; no C++ library; no mimalloc for wasm; no Binaryen; no wasm engine |
+
+**Tried on 2026-12-31** with the published Linux x86_64 archive of 22.1.8-3 and Wasmtime 51. The gate G-T builds nothing for wasm;
+`prove-yo-cc.sh` runs one WASI program and links one freestanding module. `$T` is `yo toolchain path`, and `$CC` stands for
+
+```bash
+$T/bin/yo-cc clang --target=wasm32-wasip1 --sysroot=$T/sysroot/wasm32-wasip1
+```
+
+| What | How | Result |
+| --- | --- | --- |
+| Files, `clock_gettime`, a heap of 5 MB, `sqrt`, `unsigned __int128` | `$CC -O2 a.c`, and with `-flto=thin`; `wasmtime run --dir=.` | right |
+| Debug information | `$CC -g a.c` | links |
+| `printf("%Lf")` | `$CC ld.c -lc-printscan-long-double` | right; without the library the program stops when it prints one |
+| `setjmp`, `longjmp` | `$CC -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false sj.c -lsetjmp`; `wasmtime run -W exceptions=y` | right; without `-wasm-use-legacy-eh=false` Wasmtime refuses the module |
+| 128-bit `*` and `/` with no libc | `$T/bin/yo-cc clang --target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib -Wl,--no-entry fr.c` | **`__multi3` and `__udivti3` are undefined**: there are no builtins for this target. It links with those of wasip1 (`lib/clang/22/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a`, 108 KB) named in the command |
+| Threads | `$CC -pthread -matomics -mbulk-memory a.c` | **does not link**: wasi-libc is built without atomics, and there is no `wasm32-wasip1-threads` sysroot |
+
+There is no C++ library for wasm and no object of mimalloc. The C that Yo emits for `hello.yo` with `--target wasm32-wasip1` does not
+compile against wasi-libc: 14 errors, all in the POSIX part of the runtime (`termios.h`, `sigaction` and its flags, `kill`, `mkstemp`,
+`mkdtemp`). `termios.h` is a fatal one, so there may be more behind it. That is W0's port. Not tried: a browser, and the archives
+of the five other hosts, which hold the same files for wasm.
 
 ### 5.7 FreeBSD
 
@@ -293,7 +337,7 @@ glibc's is a later addition with its own row.
 | Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones, beside GPL-3.0's text |
 | wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
 | mimalloc | MIT | objects |
-| Emscripten | MIT and NCSA | not in the download; fetched from its own servers |
+| Emscripten | MIT and NCSA | not in the download and not fetched: the user's own, until the target is deleted |
 
 `NOTICES/` holds each text, and `manifest.tsv` names the origin and licence of every file. A program that links musl
 or mingw-w64's CRT statically carries their code; the manual says so.
@@ -421,10 +465,10 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
+| S1, **done 2026-12-31** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the SDK of the machine (§5.5), signing, the gate | 4 to 6 days | v0.2.98 |
-| S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
-| S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
+| S3, **done 2026-12-31** | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
+| S4 | The cross matrix (every host builds for every bundled target), with the wasm part of G-T below. The Emscripten fetch is dropped (VERDICTS-140) | 2 to 3 days | v0.2.100 |
 
 **Intel Macs** (the maintainer, 2026-12-31): Yo supports them until GitHub drops its Intel runners. Their archive is one row, so
 it can be left out alone (the coordinator, same day):
@@ -484,6 +528,15 @@ On it, in this order:
    artifact handed to that target's leg).
 6. `yo.c` built by the bundled toolchain, and that `yo` checks `./src`.
 7. The sizes and times, written to the job's summary.
+
+**The wasm part of step 5** (VERDICTS-140 §D.4), with no `emcc` and no system clang on the machine:
+
+1. A C program with a file, a clock, the heap and `sqrt` for `wasm32-wasip1`, run under wasmtime.
+2. From W0: `yo compile` of a hello and of an async program for `wasm32-wasip1`, run under wasmtime.
+3. From W4a: a `build.shared_library` module loaded by the shipped loader under node, a string in and out.
+4. From W4b: a `wasm32-unknown-unknown` module with a checked 64-bit multiply, loaded under node, with the assertion
+   that it has no imports. It proves that the builtins link.
+5. From the wasm flip to LLVM: IR text and C mixed in one wasm link, with ThinLTO.
 
 G-T runs on every `toolchain.lock` change and on every release. A host's default flips when one
 complete run of G-T is green there on the commit that flips it; no count of days or batteries (maintainer, 2026-12-30).
@@ -588,7 +641,8 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - `yo toolchain install` over the network on arm64, and `install.sh` with a release that pins the archives.
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
-- Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried.
+- Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried, and stay so:
+  the fetch is dropped (VERDICTS-140).
 - mimalloc's object is not one per target for every build mode (R: `src/cli.yo`): the optimization level, `-g`, the
   sanitizer, `-D` and `--cflags` of the program all reach `static.c`. The shipped object serves the plain optimized
   build; the object cache serves the others.
@@ -602,7 +656,8 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
    as the default and accept that a clean Windows machine must pass `--target` or install the Build Tools.
 3. **glibc 2.31 as the one baseline** (§5.2), and not Zig's any-version stubs.
 4. **Built libraries and not sources** (§5): about 10 MB more download for no libc recipe inside `yo`.
-5. **Emscripten as a fetched component** of 264 to 709 MB and not a smaller one of ours (§5.6).
+5. ~~**Emscripten as a fetched component** of 264 to 709 MB and not a smaller one of ours (§5.6).~~ Overturned on
+   2027-01-01: it is not fetched at all, and the target goes (VERDICTS-140).
 6. **TLS stays on the machine's OpenSSL** (§5.3). The self-contained route is the one mimalloc took: a TLS library
    vendored as C source and compiled per target. It is std's decision and is in no stage here.
 7. **The pin, 22.1.8**, and the rule that a bump is at most one for an LLVM major.
