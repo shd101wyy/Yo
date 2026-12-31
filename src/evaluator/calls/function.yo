@@ -11392,15 +11392,27 @@ _fv_check_arguments :: (
     info := infos(i).clone();
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => Rc.clone(call.*));
     tok := ast_expr_token(&arg);
+    (pty : TypeValue) = Rc.clone(solved_types(i));
+    // Only a number is open, and the call gives it: `a : Array(u8, N)` after
+    // `comptime(N) : usize`
+    // (issues/fixed/2027-01-01-an-argument-is-not-compared-with-a-type-over-a-comptime-number.md).
+    if(!_fv_type_is_closed(&pty) && !type_contains_some_type_deep(&pty) && !is_function_type(&pty), {
+      match(
+        _fv_reevaluate_parameter_type(func_id, i, binders, t_slot_is_borrow(&slot), callee, call_env, ctx),
+        .Some(known) => if(_fv_type_is_closed(&known), {
+          pty = known;
+        }),
+        .None => ()
+      );
+    });
     // An array constant of untyped elements is a constant of the solved array
     // type, E1102 for an element that does not fit it.
-    if(is_array_type(&info.ty()) && _fv_type_is_closed(&solved_types(i)), try(adopt_comptime_slot_type(&arg, &solved_types(i), ctx)));
+    if(is_array_type(&info.ty()) && _fv_type_is_closed(&pty), try(adopt_comptime_slot_type(&arg, &pty, ctx)));
     aty := match(
       expr_info_capture_type(&info),
       .Some(ct) => ct,
       .None => match(_fv_value_binder_type(&info, env), .Some(bt) => bt, .None => Rc.clone(info.ty()))
     );
-    (pty : TypeValue) = Rc.clone(solved_types(i));
     if(solve_again && !_fv_type_is_closed(&pty), {
       pty = _fv_solve_parameter_type(&slot, binders, func_id, i, callee, call_env, ctx);
       try(check_argument_for_parameter(&match(labels.get_cloned(i), .Some(l) => l, .None => String.new()), &pty, match(param_ct.get(i).copied(), .Some(c) => c, .None => false), &info.ty(), &info, &tok, &arg, env, ctx));
