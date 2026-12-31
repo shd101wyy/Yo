@@ -1,0 +1,398 @@
+//! A compile-time variable (`mut(c) :: v`) is written while compiling, so a
+//! write of it stands only where the compiler knows that it happens, and how
+//! often. In a branch or a loop that is decided when the program runs it is
+//! E0918, unless the variable is declared in there too
+//! (issues/fixed/2026-12-31-a-compile-time-variable-written-in-a-run-time-branch-is-written-once-while-compiling.md).
+{ assert } :: import("std/assert");
+_Point :: struct(x : i32, y : i32);
+_zero :: (fn() -> i32)(i32(0));
+_yes :: (fn() -> bool)(true);
+_none :: (fn() -> Option(i32))(.None);
+_run :: (fn(generic(F : Type), f : F, where(F <: (FnOnce() -> unit))) -> unit)(f());
+test("a write that a run-time value decides about is refused", {
+  // An arm of an `if`, taken or not, with the text of the error.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    if(_yes(), {
+      c = i32(5);
+    });
+  }, "the program decides when it runs whether, or how often, the assignment happens");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    if(_yes(), (), {
+      c = i32(5);
+    });
+  }, "Cannot assign \"c\" here");
+  // Any arm of a `cond`, and a condition after one that the program answers.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    cond(
+      (_zero() > i32(1)) => (),
+      (_zero() > i32(2)) => {
+        c = i32(5);
+      },
+      true => ()
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    cond((_zero() > i32(1)) => (), {
+      c = i32(5);
+      _yes()
+    } => (), true => ());
+  }, "Cannot assign \"c\" here");
+  // An arm of a `match` on a run-time value.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      _none(),
+      .Some(_) => {
+        c = i32(5);
+      },
+      .None => ()
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      _zero(),
+      i32(0) => (),
+      _ => {
+        c = i32(5);
+      }
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      (_zero(), i32(1)),
+      (i32(0), _) => {
+        c = i32(5);
+      },
+      _ => ()
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    n := _zero();
+    match(
+      n,
+      i32(0) => {
+        c = i32(5);
+      },
+      _ => ()
+    );
+  }, "Cannot assign \"c\" here");
+  // A payload that the program computes, in a value that is built here.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    n := _zero();
+    match(
+      Option(i32).Some(n),
+      .Some(i32(0)) => {
+        c = i32(5);
+      },
+      _ => ()
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      Option(i32).Some(_zero()),
+      .Some(i32(0)) => (),
+      _ => {
+        c = i32(5);
+      }
+    );
+  }, "Cannot assign \"c\" here");
+  // An arm behind a run-time guard, of a value that is known.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      i32(3),
+      (_ && _yes()) => {
+        c = i32(5);
+      },
+      _ => ()
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    match(
+      i32(3),
+      (_ && _yes()) => (),
+      _ => {
+        c = i32(5);
+      }
+    );
+  }, "Cannot assign \"c\" here");
+  // What follows a run-time operand of `&&` or `||`.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    _ := (
+      _yes() && {
+        c = i32(5);
+        true
+      }
+    );
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    _ := (
+      _yes() || {
+        c = i32(5);
+        true
+      }
+    );
+  }, "Cannot assign \"c\" here");
+  // The body, the step and the condition of a loop that runs.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    mut(i) := i32(0);
+    while(i < i32(3), i = (i + i32(1)), {
+      c = (c + i32(1));
+    });
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    mut(i) := i32(0);
+    while(i < i32(3), c = (c + i32(1)), {
+      i = (i + i32(1));
+    });
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    while({
+      c = (c + i32(1));
+      _zero() > i32(0)
+    }, ());
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    for(i32(0) .. i32(3), _ => {
+      c = (c + i32(1));
+    });
+  }, "Cannot assign \"c\" here");
+  // A field, an element, a first value, and the value of a `::`.
+  comptime_expect_error({
+    mut(p) :: _Point(x : i32(1), y : i32(2));
+    if(_yes(), {
+      p.x = i32(5);
+    });
+  }, "Cannot assign \"p\" here");
+  comptime_expect_error({
+    mut(xs) :: Array(i32, 2)(i32(1), i32(2));
+    if(_yes(), {
+      xs(usize(0)) = i32(5);
+    });
+  }, "Cannot assign \"xs\" here");
+  comptime_expect_error({
+    comptime(c) : i32;
+    if(_yes(), {
+      c = i32(1);
+    }, {
+      c = i32(2);
+    });
+  }, "Cannot assign \"c\" here");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    if(_yes(), {
+      _d :: {
+        c = i32(5);
+        i32(3)
+      };
+    });
+  }, "Cannot assign \"c\" here");
+  // A loop that is unrolled is no way around the branch it stands in.
+  comptime_expect_error({
+    mut(i) :: i32(0);
+    if(_yes(), {
+      while(comptime(i < i32(3)), i = (i + i32(1)), ());
+    });
+  }, "Cannot assign \"i\" here");
+  // The body of a closure runs when it is called.
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    _run(() => {
+      c = i32(5);
+    });
+  }, "is a compile-time constant");
+  comptime_expect_error({
+    mut(c) :: i32(1);
+    _task := io.async((_io : Io) => {
+      c = i32(5);
+    });
+  }, "is a compile-time constant");
+  // A branch in the body of a closure.
+  comptime_expect_error({
+    _run(() => {
+      mut(c) :: i32(1);
+      if(_yes(), {
+        c = i32(5);
+      });
+    });
+  }, "Cannot assign \"c\" here");
+});
+_ways_out :: (fn(stop : i32) -> i32)({
+  mut(i) :: i32(0);
+  mut(n) := i32(0);
+  while(comptime(i < i32(3)), i = (i + i32(1)), {
+    if(stop == i, {
+      break;
+    });
+    n = (n + i32(1));
+  });
+  // Assigned again, `i` has one value.
+  i = i32(40);
+  n + i
+});
+_same_on_every_way :: (fn(stop : i32) -> i32)({
+  mut(i) :: i32(0);
+  mut(c) :: i32(7);
+  mut(p) :: _Point(x : i32(1), y : i32(2));
+  c = (c + i32(1));
+  while(comptime(i < i32(3)), i = (i + i32(1)), {
+    if(stop == i, {
+      break;
+    });
+    p.x = i32(1);
+  });
+  c + p.x
+});
+_skips :: (fn(skip : i32) -> i32)({
+  mut(i) :: i32(0);
+  mut(n) := i32(0);
+  while(comptime(i < i32(3)), i = (i + i32(1)), {
+    if(skip == i, {
+      continue;
+    });
+    n = ((n * i32(10)) + (i + i32(1)));
+  });
+  comptime_assert(i == i32(3), "every way comes to the end");
+  n
+});
+test("the ways out of an unrolled loop meet", {
+  assert(_ways_out(i32(1)) == i32(41), "a break");
+  assert(_ways_out(i32(9)) == i32(43), "no break");
+  assert(_same_on_every_way(i32(1)) == i32(9), "what the loop leaves alone, or writes with the value it had");
+  assert(_skips(i32(1)) == i32(13), "a continue skips the rest of its copy");
+  comptime_expect_error({
+    mut(i) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      if(_zero() == i, {
+        break;
+      });
+    });
+    _n := i;
+  }, "\"i\" has no one value here");
+  comptime_expect_error({
+    mut(i) :: i32(0);
+    mut(p) :: _Point(x : i32(1), y : i32(2));
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      if(_zero() == i, {
+        break;
+      });
+      p.x = i;
+    });
+    _n := p.x;
+  }, "\"p\" has no one value here");
+  comptime_expect_error({
+    mut(i) :: i32(0);
+    mut(c) :: i32(0);
+    while(comptime(i < i32(3)), i = (i + i32(1)), {
+      if(_zero() == i, {
+        continue;
+      });
+      c = (c + i32(1));
+    });
+  }, "\"c\" has no one value here");
+});
+_known :: (fn(comptime(k) : i32) -> i32)({
+  mut(c) :: i32(1);
+  if(k > i32(2), {
+    c = i32(5);
+  });
+  match(
+    k,
+    i32(3) => {
+      c = (c + i32(10));
+    },
+    _ => {
+      c = (c + i32(20));
+    }
+  );
+  cond(
+    (k == i32(9)) => {
+      c = i32(0);
+    },
+    true => ()
+  );
+  _all :: (
+    (k == i32(3)) && {
+      c = (c + i32(100));
+      true
+    }
+  );
+  c
+});
+test("a write that the compiler decides about stands", {
+  assert(_known(i32(3)) == i32(115), "every branch by a compile-time parameter");
+  assert(_known(i32(1)) == i32(21), "and its other ways");
+  // Straight on, also in a loop that is unrolled.
+  mut(c) :: i32(1);
+  c = i32(2);
+  mut(i) :: i32(0);
+  mut(sum) := i32(0);
+  while(comptime(i < i32(4)), i = (i + i32(1)), {
+    c = (c + i);
+    sum = (sum + c);
+  });
+  comptime_assert(c == i32(8), "2 + 0 + 1 + 2 + 3");
+  assert(sum == i32(18), "2 + 3 + 5 + 8");
+  // A `match` with one arm that takes everything decides nothing.
+  match(
+    (_zero(), _zero()),
+    (a, _) => {
+      c = i32(9);
+      sum = a;
+    }
+  );
+  assert((c + sum) == i32(9), "written");
+  // The first operand always runs.
+  _ := ({
+    c = i32(10);
+    _yes()
+  } && _yes());
+  assert(c == i32(10), "written");
+  // Declared in the branch or in the loop, it is written there.
+  mut(n) := i32(0);
+  while(n < i32(50), {
+    mut(step) :: i32(1);
+    step = (step + i32(1));
+    if(_yes(), {
+      mut(more) :: i32(3);
+      more = (more * i32(2));
+      mut(k) :: i32(0);
+      while(comptime(k < i32(2)), k = (k + i32(1)), {
+        n = (n + more);
+      });
+      match(
+        _none(),
+        .Some(_) => (),
+        .None => {
+          mut(last) :: i32(1);
+          last = i32(4);
+          n = (n + last);
+        }
+      );
+    });
+    n = (n + step);
+  });
+  assert(n == i32(54), "18 a round");
+  // A closure and a function of its own.
+  _run(() => {
+    mut(d) :: i32(1);
+    d = i32(2);
+    assert(d == i32(2), "in a closure");
+  });
+});

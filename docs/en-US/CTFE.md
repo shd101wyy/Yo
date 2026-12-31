@@ -289,7 +289,15 @@ When the compiler evaluates a call at compile time, it:
    value to its own `::` local, is rejected, because every use of the binding
    was already folded to its value. Declare such a binding with `:=` (at
    module level, `mut(G) := v`: a written global needs `mut`); a
-   body's own `mut(a) :: 1; a = 2;` with a compile-time value works (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
+   body's own `mut(a) :: 1; a = 2;` with a compile-time value works where the
+   compiler knows that the write happens (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
+   In a branch or a loop that is decided when the program runs, an `if` on a
+   parameter or a `while` without `comptime`, a write of a binding declared
+   before it is E0918 too: the uses after it are folded to one value. A binding
+   declared inside may be written there, and a branch on a compile-time value
+   may write any. After a `while(comptime(...))` that a run-time `break` can
+   leave, a binding that has another value on each way out cannot be read until
+   it is assigned again.
    A store through the address, `unsafe(addr_of(a).* = v)`, is a run-time store
    in code that runs, wherever the constant is declared: a read through the
    address sees it and the constant's name does not. A store the compiler

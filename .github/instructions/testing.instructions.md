@@ -96,7 +96,9 @@ both numbers are equal.
 
 ## Building a stage-1, and the C compiler
 
-- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
+- **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std -Dunits=1`.** Without `-Dunits=1`
+  Linux and macOS build the C in 512 units: sooner on many cores, and a compiler that runs 3.8% more instructions, so
+  never measure that one (`plans/backlog/COMPILE_TIME.md` §7.3). Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
   codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
@@ -335,7 +337,10 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - `yo check <path> --report` also lists every check a function runs as `proved`, `runs` or `cannot run`
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
-  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), and Lean's own
+  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
+  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
+  must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.

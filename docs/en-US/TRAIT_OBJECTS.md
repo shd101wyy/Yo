@@ -232,7 +232,8 @@ it bare.
 ## Places: `b.*` and `size_of_val`
 
 `b.*` on a `b : Box(Dyn(T))`, and `h.*` on an `Rc`/`Arc` handle, is a place of type `Dyn(T)`. It
-can be borrowed (`&b.*`, and `&mut b.*` through a `Box`), and methods are called through it, but it
+can be borrowed (`&b.*`, and `&mut b.*` through a `Box`), and methods are called through it. The box
+owns its object, so `&mut b.*` and a `&mut Self` method need `mut(b)` (E0917). The place
 is never bound, moved, assigned or matched by value: `x := b.*` is E0619, since the place has no
 size of its own. Through an `Rc` or `Arc` the payload is read-only, so `&mut h.*` and a
 `&mut Self` method are E0919.

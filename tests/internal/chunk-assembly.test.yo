@@ -242,6 +242,26 @@ test("chunked emission: N=1 is degenerate — one unit holding everything", {
   assert(only.contains(String.from("int g_shared;")), "N=1 chunk should hold the split globals");
   assert(asm1.header_text.contains(String.from("// decls-marker")), "N=1 header should still carry the declarations");
 });
+test("chunked emission: a chunk's name is quoted in its #line directives", {
+  // A Windows output path has backslashes, and `\\U` in a C string is an error.
+  mut(code) := String.from("#line 00000000 \"placeholder\"\n");
+  start := code.len();
+  code.push_str(_FN_ALPHA);
+  mut(fn_ranges) := ArrayList(ChunkRange).new();
+  fn_ranges.push(ChunkRange(c_name : String.from("fn_alpha"), start_b : start, end_b : code.len(), module : String.new()));
+  asm1 := assemble_chunks(
+    String.from(_HEADERS),
+    String.from(_DECLS),
+    &code,
+    &fn_ranges,
+    ArrayList(ChunkRange).new(),
+    String.from(_GLOBALS),
+    usize(1),
+    false,
+    Option(String).Some(String.from("C:\\Users\\a_chunk"))
+  );
+  assert(asm1.chunks(usize(0)).contains("\"C:\\\\Users\\\\a_chunk000.c\"\n"), "each backslash of the name should be doubled");
+});
 test("chunked emission: more chunks than functions leaves the extra units empty but valid", {
   mut(code) := String.new();
   alpha_start := code.len();

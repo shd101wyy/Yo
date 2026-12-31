@@ -132,6 +132,14 @@ def host_of(name):
     return "macos" if "-apple-darwin" in name else "windows" if "-windows-" in name else "linux"
 
 
+def home_path(data):
+    """A path in somebody's home directory: that of the machine a file was built on. Alpine's own are in the Linux `yo-cc`."""
+    for found in re.finditer(rb"/(?:Users|home)/[\w.-]+/[\w./+-]*", data):
+        if not found.group().startswith(b"/home/buildozer/aports/"):
+            return found.group()[:200].decode("ascii", "replace")
+    return None
+
+
 def entries(tree, host):
     """The lines of the manifest: every file with its hash, its origin and its licence. Stops at a file that may not be here."""
     files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if not p.is_dir() or p.is_symlink())
@@ -141,6 +149,8 @@ def entries(tree, host):
         why = apple_sdk(path, data)
         if not why and host == "windows" and file.is_symlink():
             why = "a link, which Windows makes for an administrator alone"
+        if not why and home_path(data):
+            why = f"it has the path {home_path(data)} inside"
         if why:
             raise SystemExit(f"{path} may not be in the archive: {why}")
         what = f"-> {os.readlink(file)}" if file.is_symlink() else hashlib.sha256(data).hexdigest()

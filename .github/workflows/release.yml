@@ -1352,6 +1352,14 @@ jobs:
           gcc -std=c11 -fsyntax-only -w $(pkg-config --cflags openssl) yo.c \
             || { echo "::error::assembled yo.c does not even parse on linux-x64"; exit 1; }
 
+          # It must also LINK with what install.sh --from-source links, or a new library in the compiler reaches users
+          # as undefined references. -O0: only the symbols matter here.
+          # shellcheck disable=SC2046
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O0 yo.c -o yo-linked \
+            $(sh scripts/install.sh --print-link-flags yo.c) \
+            || { echo "::error::yo.c does not link with the flags of scripts/install.sh (link_flags)"; exit 1; }
+          rm yo-linked
+
           # PER-TARGET SPLIT (plans/reference/PORTABLE_C_DISTRIBUTION.md): each arm is a
           # complete translation unit, so it ships as its own artifact — a
           # user downloads ~6 MiB instead of the ~30 MiB merged file, for a

@@ -2622,6 +2622,10 @@ mm_put_modules_to_sleep :: (fn(ensures(g_dormant_modules.with(m => (m.len() + g_
   restore_module_level_init_exprs(kept);
   _none := g_dormant_modules.replace(dormant);
 });
+/// The evaluated modules that something in this process imports, the prelude's too.
+mm_awake_modules :: (fn(ensures(r.len() <= module_cache_keys().len())) -> (r : ArrayList(String)))(
+  module_cache_keys().into_iter().filter(k => !g_dormant_modules.with({ k : &k.* }(m) => m.contains_key(k))).collect(ArrayList(String))
+);
 /// The program imports the module `key`: what its evaluation would have added,
 /// had it not been evaluated already, is added now, after that of the modules
 /// it imports.
@@ -3604,6 +3608,7 @@ mm_load_yo_file :: (
   ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   std_path := resolve_std_path();
+  _from_image := mm_take_std_image(&std_path, false);
   .Ok(try(mm_load_file(input_path, &std_path, false, io)))
 });
 export(
@@ -3637,6 +3642,7 @@ export(
   mm_is_of_this_project,
   mm_evaluate_std_module,
   mm_put_modules_to_sleep,
+  mm_awake_modules,
   mm_invalidate_document,
   mm_set_open_document,
   mm_forget_open_document,

@@ -179,6 +179,9 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
 
+编译器链接 OpenSSL，因此需要它的开发文件（Debian 与 Ubuntu：`libssl-dev`；Fedora：`openssl-devel`；macOS：
+`brew install openssl@3`）。在 Linux 上，脚本在安装其他依赖时一并安装它；它通过 `pkg-config` 查找其位置，也知道 Homebrew 的安装位置。
+
 这样构建的安装没有 `vendor/` 目录，因此声明了 `Mimalloc` 的根模块在那里无法构建
 （[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#堆)）。
 

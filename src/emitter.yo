@@ -254,7 +254,7 @@ _emitter_set_byte :: (fn(bytes : &ArrayList(u8), i : usize, b : u8) -> unit)({
 });
 /// Quote a path for a `#line "…"` directive: escape `\` (a Windows path
 /// separator) and `"` per C's pp-string rules.
-_emitter_quote_c_filename :: (fn(p : &String) -> String)({
+quote_c_filename :: (fn(p : &String, ensures(quoted.len() >= p.len())) -> (quoted : String))({
   out := String.new();
   (i : usize) = usize(0);
   while(i < p.len(), {
@@ -280,7 +280,7 @@ _emitter_quote_c_filename :: (fn(p : &String) -> String)({
 /// directory (cli.yo), and the C holds none.
 line_directive :: (fn(path : &String, row : u32, ensures(line.starts_with("#line ") && line.ends_with("\""))) -> (line : String))({
   plain := if(path.starts_with("file://"), path.substring(usize(7), path.len()), path.clone());
-  `#line ${(usize(row) + usize(1)).to_string()} "${_emitter_quote_c_filename(&plain)}"`
+  `#line ${(usize(row) + usize(1)).to_string()} "${quote_c_filename(&plain)}"`
 });
 /// The restore-marker prefix: 8 placeholder zeros never occur in a real line
 /// number, so the patch passes (here and in chunk-assembly.yo) can recognize
@@ -790,7 +790,7 @@ impl(
       .Some(_) => {
         self._ensure_code_line_start();
         line := line_restore_marker();
-        line.push_str(_emitter_quote_c_filename(self.line_c_name.clone()).as_str());
+        line.push_str(quote_c_filename(self.line_c_name.clone()).as_str());
         line.push_str("\"");
         self.emit_string_line(&line);
         self.line_last_path = Option(String).None;
@@ -904,4 +904,4 @@ impl(
     result
   })
 );
-export(Emitter, line_restore_marker, line_directive);
+export(Emitter, line_restore_marker, line_directive, quote_c_filename);

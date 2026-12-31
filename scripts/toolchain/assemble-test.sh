@@ -27,6 +27,9 @@ check 'a path of an Apple SDK' sysroot/MacOSX.sdk/usr/include/a.h x
 check 'a path of an Apple SDK' lib/clang/22/System/Library/Frameworks/a.h x
 check 'a sysroot of a macOS target' sysroot/aarch64-apple-darwin/include/stdio.h x
 check "a header under Apple's licence" lib/clang/22/include/a.h '/* @APPLE_OSREFERENCE_LICENSE_HEADER_START@ */'
+check 'the path /Users/me/llvm/a.cpp inside' lib/clang/22/lib/darwin/libclang_rt.osx.a 'x /Users/me/llvm/a.cpp x'
+check 'the path /home/me/llvm/a.cpp inside' runtime/aarch64-apple-darwin/mimalloc-lto.o 'x /home/me/llvm/a.cpp x'
+check ok lib/clang/22/lib/darwin/libclang_rt.osx.a 'x /home/buildozer/aports/main/gcc/src/a.cc x'
 check 'no origin for' bin/extra x
 check 'no origin for' lib/libfoo.a x
 check 'no origin for' share/a x
