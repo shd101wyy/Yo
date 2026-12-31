@@ -6,7 +6,7 @@
 { println } :: import("std/fmt");
 Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32, t : Option(T)));
 Nm :: trait(nm : (fn(self : &Self) -> i32));
-impl(Tag(i32), Nm(nm : ((self) -> i32(32))));
+impl(Tag(i32), Nm(nm : (self -> i32(32))));
 ap :: (fn(generic(A : Type), s : A, f : Impl(Fn(v : &Tag(A)) -> i32)) -> i32)({
   t := Tag(A)(n : i32(2), t : .Some(s));
   f(&t)
