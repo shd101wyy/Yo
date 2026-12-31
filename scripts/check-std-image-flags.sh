@@ -2,8 +2,8 @@
 # check-std-image-flags.sh <compiler> <image that a compile wrote> [std] : which options of `yo` use the image of std.
 #
 # A `key` in src/module-variables.tsv makes an image good for one value of an option. An option that evaluation does
-# not read and that stands there all the same changes no output: every command with it evaluates std again, at about
-# nine times the instructions (`-g`, which every `yo build` passes). So each option that people use has a line here,
+# not read and that stands there all the same changes no output: every command with it evaluates std again, at ten to
+# sixteen times the instructions (`-g`, which every `yo build` passes). So each option that people use has a line here,
 # and one that refuses the image has its reason. A POSIX shell, because CI runs it on Alpine too; without a C compiler
 # it leaves out `yo test`, `yo build` and the LLVM backend, which asks clang for the types of C headers.
 set -u
