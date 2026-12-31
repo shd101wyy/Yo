@@ -466,10 +466,9 @@ test("(P3b gap 1) an operand no impl over `&C` takes stays E0926", {
   e := _PgNoEq(n : i32(1));
   re := &e;
   re2 := &e;
-  // The blanket `Eq(&T)` is selected for `&_PgNoEq` without its
-  // `where(T <: Eq(T))` being judged, so the error is raised in its body
-  // (issues/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md).
-  comptime_expect_error(re == re2, "No method \"==\" on _PgNoEq");
+  // The `where(T <: Eq(T))` of the blanket `Eq(&T)` excludes `&_PgNoEq`
+  // (issues/fixed/2026-11-19-a-blanket-over-a-reference-whose-where-mentions-its-binder-is-never-judged-at-dispatch.md).
+  comptime_expect_error(re == re2, "has it only for `where(T <: Eq(T))`, which _PgNoEq does not meet");
   comptime_expect_error(
     impl(&_PgC, Eq(&_PgC)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.*.*.n == rhs.*.*.n))),
     "is already implemented"
@@ -1019,4 +1018,16 @@ test("the same receivers at F = _PtFoo run impl(_PtFoo, _PtRd)", {
   assert(pt_for(xs.clone()) == i32(1), "a borrowed loop's element");
   assert(pt_clones(xs.clone(), a.clone()) == i32(3), "clones");
   assert(pt_index(xs) == i32(1), "an element");
+});
+_WbAdd :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(wb_add : (fn(self : &Self, other : &R) -> i32)));
+_WbC :: struct(v : i32);
+impl(_WbC, _WbAdd(_WbC)(wb_add : (fn(self : &Self, other : &_WbC) -> i32)(self.v + other.v)));
+impl(generic(T : Type), where(T <: _WbAdd(T)), &T, _WbAdd(&T)(wb_add : (fn(self : &Self, other : & &T) -> i32)(T.wb_add(self.*, other.*) + i32(100))));
+test("a blanket over &T is not selected where its own bound on T fails", {
+  r := Rc.new(_WbC(v : i32(7)));
+  c := _WbC(v : i32(1));
+  comptime_expect_error(r.wb_add(&c), "its payload `_WbC` has one");
+  assert(r.*.wb_add(&c) == i32(8), "the payload's own method");
+  rc := &c;
+  assert((&_WbC).wb_add(&rc, &rc) == i32(102), "the blanket where the bound holds");
 });
