@@ -12,6 +12,8 @@ is a trait member or an unindexed literal. Measured on the m2 census: `std` 559 
 (`~/Workspace/Yo-wt/v0273/reviews/GLM-S6A-REVIEW-2026-12-18.md` S2-3, S3-1). Deferred from S6a as a design change
 beyond a small edit; the plan now says both rules are unbuilt there (§2.4 item 2 "Its trait", item 3, S6a row).
 
+**2026-12-31:** not run; no program shows a counting rule. `_spec_class_by_place` is still in `src/verifier/driver.yo`.
+
 ## Reproducer
 
 ```yo

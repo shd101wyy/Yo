@@ -3320,6 +3320,11 @@ run_fix :: (
   });
   try(_index_std_exports(std_path.clone(), io));
   set_mut_repairs_collect(true);
+  // The files asked for, by where they are: a repair names its module.
+  targets := HashMap(String, String).new();
+  for(&files, f => {
+    targets.insert(module_fs_path(&mm_resolve_entry_abs(f.clone(), std_path.clone())), f.clone());
+  });
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -3396,33 +3401,46 @@ run_fix :: (
           ddj = (ddj + usize(1));
         });
       });
-      pending := ArrayList(_PendingFix).new();
+      // The repairs, one group a file: an evaluation reports the sites of the
+      // modules it imports too, and every one of them that was asked for is
+      // repaired now.
+      paths := ArrayList(String).new();
+      mut(groups) := ArrayList(ArrayList(_PendingFix)).new();
       // One entry per repair (its first span), for the report and the count:
       // a rename's `also_at` edits belong to the one repair.
       announced := ArrayList(_PendingFix).new();
+      announced_in := ArrayList(String).new();
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
           diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
-            // Two writes of one binding carry the same repair: one edit.
-            .Some(r) => if((r.span.path == file) && !announced.iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
-              pending.push(
-                _PendingFix(
-                  row : r.span.row,
-                  col : r.span.col,
-                  len : r.span.len,
-                  replacement : r.replacement.clone(),
-                  description : r.description.clone()
-                )
+            .Some(r) => {
+              target := if(r.span.path == file, Option(String).Some(file.clone()), targets.get(module_fs_path(&r.span.path)).cloned());
+              match(
+                target,
+                .Some(tf) => {
+                  (gi : usize) = usize(0);
+                  while((gi < paths.len()) && !(paths(gi) == tf), gi = (gi + usize(1)), ());
+                  if(gi == paths.len(), {
+                    paths.push(tf.clone());
+                    groups.push(ArrayList(_PendingFix).new());
+                  });
+                  // Two writes of one binding carry the same repair: one edit.
+                  if(!groups(gi).iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
+                    groups(gi).push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced_in.push(tf.clone());
+                    // A rename's other edits (E0407): the uses of the binder.
+                    for(&r.also_at, sp => {
+                      groups(gi).push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    });
+                  });
+                },
+                .None => ()
               );
-              announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              // A rename's other edits (E0407): the uses of the binder.
-              for(&r.also_at, sp => {
-                pending.push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              });
-            }),
+            },
             .None => ()
           ),
           .None => ()
@@ -3433,7 +3451,7 @@ run_fix :: (
       while(pi < announced.len(), {
         match(
           announced.get(pi).cloned(),
-          .Some(p) => println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
+          .Some(p) => println(`fix: ${announced_in(pi)}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
         pi = (pi + usize(1));
@@ -3450,35 +3468,40 @@ run_fix :: (
       // error; issues/fixed/evaluator-diagnostics-are-flattened-to-strings-before-the-typed-stash.md).
       // Both paths are pinned: fix-applies-an-evaluator-rename asserts the
       // repair lands, fix-says-what-it-cannot-repair asserts this message.
-      if(pending.len() == usize(0), {
+      if(paths.len() == usize(0), {
         println(
           `fix: ${file} has errors, but no machine-applicable repair was available — run \`yo check ${file}\` for the diagnostics`
         );
       });
-      if(!dry_run && (pending.len() > usize(0)), {
-        n_applied := try(_apply_fixes_to_file(file.clone(), &mut pending, io));
+      (wi : usize) = usize(0);
+      while(!dry_run && (wi < paths.len()), wi = (wi + usize(1)), {
+        target := paths(wi).clone();
+        mut(pending) := groups(wi).clone();
+        n_applied := try(_apply_fixes_to_file(target.clone(), &mut pending, io));
         if(n_applied > usize(0), {
-          total_applied = (total_applied + announced.len());
           progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            module_fs_path(&mm_resolve_entry_abs(file.clone(), std_path.clone()))
+            module_fs_path(&mm_resolve_entry_abs(target.clone(), std_path.clone()))
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
-          if(_parse_or_none(&fixed_src, &file).is_some(), {
+          fixed_src := source_text(try(io.await(read(Path.new(target.as_str()), io))));
+          if(_parse_or_none(&fixed_src, &target).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
             fmt_argv.push(String.from("fmt"));
-            fmt_argv.push(file.clone());
+            fmt_argv.push(target.clone());
             try(run_fmt(&fmt_argv, io));
           });
         });
+      });
+      if(!dry_run, {
+        total_applied = (total_applied + announced.len());
       });
     });
   });
@@ -5924,10 +5947,59 @@ _program_flags :: (fn(recorded : &ArrayList(String), link_only_sources : &ArrayL
   });
   flags
 });
+/// Write the archive of a static library from the object files `objects`. One
+/// that was there goes first: `ar` replaces the members of the same name and
+/// keeps the others, which may be of a build in other units.
+_archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(!plan.ar_out.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
+  // The bundled toolchain has its own archiver, in the same executable.
+  own_ar := cc_subcommand(&plan.cc).is_some_and(tool => (tool == "clang"));
+  mut(words) := ArrayList(String).new();
+  if(own_ar, words.push(String.from("llvm-ar")));
+  words.push(String.from("rcs"));
+  words.push(plan.ar_out.clone());
+  words.extend(objects.clone());
+  if(plan.verbose, _print_cc_argv(if(own_ar, plan.cc.clone(), String.from("ar")), &words));
+  if(file_exists_sync(&plan.ar_out), {
+    try(io.await(remove_file(Path.new(plan.ar_out.as_str()), io)));
+  });
+  mut(command) := Command.new(if(own_ar, plan.cc.as_str(), "ar"));
+  for(&words, word => {
+    command = command.arg(word.as_str());
+  });
+  made := try(io.await(command.output(io)));
+  if(!made.stdout.is_empty(), print(String.from_bytes(made.stdout.clone())));
+  if(!made.stderr.is_empty(), eprint(String.from_bytes(made.stderr.clone())));
+  if(made.status.raw != i32(0), {
+    return(.Err(dyn(Box.new(`compile: ar failed (exit ${made.status.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
+  });
+  .Ok(made)
+});
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
 _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   cc := plan.cc.clone();
+  if((plan.mode == _CC_PLAN_STATIC_LIB) && !plan.chunk_files.is_empty(), {
+    mut(hits) := ArrayList(usize).new();
+    objs := try(
+      _compile_chunks_parallel(
+        cc.clone(),
+        &plan.chunk_flags,
+        &plan.chunk_files,
+        &plan.chunk_hashes,
+        &plan.chunk_probe,
+        if(plan.jobs_memory_capped, _chunk_jobs_for_memory(plan.jobs, plan.chunk_max_bytes), plan.jobs),
+        false,
+        &mut hits,
+        plan.verbose,
+        &plan.ffi_checks,
+        io
+      )
+    );
+    archived := try(_archive(plan, &objs, io));
+    try(_record_c_inputs(plan, &archived, &plan.ar_out, io));
+    if(!_object_cache_off(), prune_shared_cache(io));
+    return(.Ok(()));
+  });
   if(plan.mode == _CC_PLAN_STATIC_LIB, {
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
@@ -5936,26 +6008,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(cst.status.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.status.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
-    // The bundled toolchain has its own archiver, in the same executable.
-    own_ar := cc_subcommand(&cc).is_some_and(tool => (tool == "clang"));
-    mut(arcmd) := Command.new(if(own_ar, cc.as_str(), "ar"));
-    if(own_ar, {
-      arcmd = arcmd.arg("llvm-ar");
-    });
-    arcmd = arcmd.arg("rcs");
-    arcmd = arcmd.arg(plan.ar_out.as_str());
-    arcmd = arcmd.arg(plan.obj_path.as_str());
-    if(plan.verbose, {
-      ar_argv := ArrayList(String).new();
-      ar_argv.push(String.from("rcs"));
-      ar_argv.push(plan.ar_out.clone());
-      ar_argv.push(plan.obj_path.clone());
-      _print_cc_argv(if(own_ar, `${cc} llvm-ar`, String.from("ar")), &ar_argv);
-    });
-    ast := try(io.await(arcmd.status(io)));
-    if(ast.raw != i32(0), {
-      return(.Err(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
-    });
+    _archived := try(_archive(plan, &ArrayList(String).from([plan.obj_path.clone(),]), io));
     return(_record_c_inputs(plan, &cst, &plan.ar_out, io))
   });
   // The bundled mimalloc: its object from the cache stands where `argv` names
@@ -6947,7 +7000,7 @@ run_compile :: (
   try(check_backend_target(&target));
   try(
     check_backend_options(
-      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, static_library : static_library, sanitize : sanitize.clone()),
+      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, sanitize : sanitize.clone()),
       &target
     )
   );
@@ -6957,8 +7010,12 @@ run_compile :: (
   with_ir := (backend_for(&target) != Backend.C);
   (units_unasked : bool) = false;
   if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
-    // `--emit-llvm` names one file.
-    if(emit_llvm_to.is_empty(), {
+    // `--emit-llvm` names one file. The linker of a static library is another
+    // program's and may read no bitcode, so its objects are machine code.
+    if(static_library, {
+      chunk_no_lto = true;
+    });
+    if(emit_llvm_to.is_empty() && !static_library, {
       units_unasked = true;
       chunk_by_module = true;
       emit_chunks_auto = true;
@@ -7075,9 +7132,20 @@ run_compile :: (
     }
   );
   // Several units of an optimized program are as fast as one with ThinLTO alone.
-  if(units_unasked && (optimize != "") && (optimize != "0") && (chunk_no_lto || match(&thin_linker, .Missing(_) => true, _ => false)), {
-    emit_chunks = usize(1);
-    emit_chunks_auto = false;
+  if(with_ir && (units_unasked || chunk_fallback) && (optimize != "") && (optimize != "0"), {
+    match(
+      &thin_linker,
+      .Missing(why) => {
+        if(!units_unasked, println(`One IR file and no ThinLTO: ${why.*}`));
+        emit_chunks = usize(1);
+        emit_chunks_auto = false;
+        chunk_no_lto = true;
+      },
+      _ => if(units_unasked && chunk_no_lto, {
+        emit_chunks = usize(1);
+        emit_chunks_auto = false;
+      })
+    );
   });
   if(chunk_fallback && !with_ir, {
     match(
@@ -8033,6 +8101,8 @@ run_compile :: (
   if(static_library, {
     unit_flags := cmd.recorded.clone();
     obj_path := `${output}.o`;
+    chunk_compile_flags = _program_flags(&unit_flags, &link_only_sources);
+    if(!is_target_windows(&target), chunk_compile_flags.push(String.from("-fPIC")));
     cmd.arg("-c");
     if(!is_target_windows(&target), {
       cmd.arg("-fPIC");
@@ -8043,6 +8113,13 @@ run_compile :: (
     lib_plan := _new_cc_plan(_CC_PLAN_STATIC_LIB, cc_program.clone(), c_path.clone(), output.clone());
     lib_plan.argv = cmd.recorded.clone();
     lib_plan.obj_path = obj_path;
+    lib_plan.chunk_flags = chunk_compile_flags;
+    lib_plan.chunk_files = chunk_c_files;
+    lib_plan.chunk_hashes = chunk_text_hashes;
+    lib_plan.chunk_probe = chunk_probe;
+    lib_plan.jobs = jobs;
+    lib_plan.chunk_max_bytes = chunk_max_bytes;
+    lib_plan.jobs_memory_capped = jobs_defaulted;
     lib_plan.ar_out = artifact;
     lib_plan.verbose = verbose;
     lib_plan.units = c_units;

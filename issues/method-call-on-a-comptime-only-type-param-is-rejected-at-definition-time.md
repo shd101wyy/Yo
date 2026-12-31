@@ -2,6 +2,8 @@
 
 **Severity:** S2 — method calls on comptime-only type params are rejected at definition time — prelude surface unreachable in comptime helpers
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). `repros/method-call-on-a-comptime-only-type-param-is-rejected-at-definition-time.yo` is E0610. `Option(T).Some(v).is_some()` compiles and runs.
+
 **Status:** OPEN
 **Found:** 2026-09-04, measuring the `error`/`assert` row of the std API audit —
 writing the row's `is(err, T)` helper as

@@ -151,3 +151,87 @@ test("a guard may read or lend an outer value, never move it", {
   assert(match(i32(3), (n && (d.len() > usize(0))) => i32(1), _ => i32(2)) == i32(1), "a guard reads an outer value");
   assert(_mg_take(d), "the value is still owned after the match");
 });
+/// A consuming `match` has moved its scrutinee when a guard runs: an exit in the guard drops it.
+/// issues/fixed/2026-12-24-a-return-in-the-guard-of-a-consuming-match-leaks-the-scrutinee.md
+_guard_ok :: (fn(fail : bool) -> Result(bool, i32))(cond(fail => .Err(i32(9)), true => .Ok(true)));
+_guard_return :: (fn(o : Option(_GuardTok), go : bool) -> i32)(
+  match(
+    o,
+    (
+      .Some(s) && {
+        if(go, {
+          return(i32(7));
+        });
+        s.n > i32(3)
+      }
+    ) => s.n,
+    .Some(_) => i32(1),
+    .None => i32(0)
+  )
+);
+_guard_try :: (fn(o : Option(_GuardTok), fail : bool) -> Result(i32, i32))(
+  match(o, (.Some(s) && try(_guard_ok(fail))) => .Ok(s.n), .Some(_) => .Ok(i32(1)), .None => .Ok(i32(0)))
+);
+_GuardPair :: struct(a : _GuardTok, b : _GuardTok);
+/// The pattern leaves `b` out.
+_guard_part :: (fn(o : Option(_GuardPair), fail : bool, yes : bool) -> Result(i32, i32))(
+  match(
+    o,
+    (
+      .Some(_GuardPair(a : a, b : _)) && {
+        _ := try(_guard_ok(fail));
+        yes
+      }
+    ) => .Ok(a.n),
+    .Some(p) => .Ok(p.a.n + p.b.n),
+    .None => .Ok(i32(0))
+  )
+);
+_guard_loop :: (fn(n : i32) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < n, i = (i + i32(1)), {
+    _ := match(
+      Option(_GuardTok).Some(_guard_tok(i)),
+      (
+        .Some(s) && {
+          if(i == i32(1), {
+            continue;
+          });
+          if(i == i32(2), {
+            break;
+          });
+          s.n > i32(0)
+        }
+      ) => i32(1),
+      .Some(_) => i32(2),
+      .None => i32(0)
+    );
+  });
+  i
+});
+test("an exit in the guard of a consuming match drops the scrutinee", {
+  g_guard_tok_drops = i32(0);
+  assert(_guard_return(.Some(_guard_tok(i32(5))), true) == i32(7), "a return in the guard");
+  assert(g_guard_tok_drops == i32(1), "dropped once");
+  assert(_guard_return(.Some(_guard_tok(i32(5))), false) == i32(5), "the guard holds");
+  assert(_guard_return(.Some(_guard_tok(i32(2))), false) == i32(1), "the guard fails");
+  assert(g_guard_tok_drops == i32(3), "once each");
+  assert(_guard_try(.Some(_guard_tok(i32(5))), true).is_err(), "a try in the guard");
+  assert(_guard_try(.Some(_guard_tok(i32(5))), false).is_ok(), "the guard holds");
+  assert(g_guard_tok_drops == i32(5), "once each");
+});
+_guard_pair :: (fn() -> Option(_GuardPair))(.Some(_GuardPair(a : _guard_tok(i32(3)), b : _guard_tok(i32(4)))));
+test("an exit in a guard drops the part its pattern leaves out", {
+  g_guard_tok_drops = i32(0);
+  assert(_guard_part(_guard_pair(), true, true).is_err(), "a try in the guard");
+  assert(g_guard_tok_drops == i32(2), "both parts, once each");
+  assert(_guard_part(_guard_pair(), false, true) == Result(i32, i32).Ok(i32(3)), "the guard holds");
+  assert(g_guard_tok_drops == i32(4), "both parts, once each");
+  assert(_guard_part(_guard_pair(), false, false) == Result(i32, i32).Ok(i32(7)), "the guard fails and the next arm has both");
+  assert(g_guard_tok_drops == i32(6), "both parts, once each");
+});
+test("a break or a continue in the guard of a consuming match drops the scrutinee", {
+  g_guard_tok_drops = i32(0);
+  assert(_guard_loop(i32(5)) == i32(2), "stopped by the break");
+  assert(g_guard_tok_drops == i32(3), "one a turn");
+});

@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program leaks the matched value each time the guard leaves the function.
 
+**Status: FIXED** (v0.2.99), see "Fix".
+
 **Found:** 2026-12-24, by the YIR lane `match`, while asking which drops an exit inside a guard owes.
 
 ## Reproducer
@@ -49,6 +51,9 @@ The builder of the lowered form reads the same lists, so its body has the same l
 
 ## Fix
 
-While a guard of a consuming arm is evaluated, the scrutinee's parts need an owner for the exits inside the guard: the
-bindings and the parts the pattern leaves out, dropped on each such exit as the arm's own exits drop them
-(`_drop_owned_at_arm_end`). By reading, `break`, `continue` and `try` in a guard have the same gap; they were not run.
+Once a consuming arm is selected, its parts (the bindings, the cells the pattern looks through, the parts it leaves out)
+are attached as drops to each exit inside its guard (`attach_guard_exit_drops`, `src/evaluator/exprs/begin.yo`):
+`return`, `try`, `break` and `continue`. The lowered form binds the parts the pattern leaves out before the guard too, and gives them back
+with the others when the guard fails (`_run_arm`, `src/evaluator/yir-build/match.yo`).
+
+Tests: `tests/match-guards.test.yo`.

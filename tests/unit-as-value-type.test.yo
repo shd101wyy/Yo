@@ -1,3 +1,4 @@
+{ replace } :: import("std/mem");
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { println } :: import("std/fmt");
@@ -456,6 +457,23 @@ test("a generic tail call forwards T = unit", {
   assert(_fwd_default(&mut u) == (), "a defaulted value forwarded through a place");
   (mut(n) : i32) = i32(4);
   assert((_fwd_default(&mut n) == i32(4)) && (n == i32(0)), "the same at i32");
+});
+// The same with `T`'s default as the forwarded argument, in a tail position
+// (issues/fixed/2026-12-31-a-generic-body-that-replaces-a-default-is-rejected-for-unit.md).
+_fwd_id :: (fn(generic(U : Type), u : U) -> U)(u);
+_fwd_default_arg :: (fn(generic(T : Type), x : T, where(T <: Default)) -> T)(
+  _fwd_id((T <: Default).default())
+);
+_reset_to_default :: (fn(generic(T : Type), dst : &mut T, where(T <: Default)) -> T)(
+  replace(dst, (T <: Default).default())
+);
+test("a generic body forwards T's default at T = unit", {
+  assert(_fwd_default_arg(()) == (), "an identity of the default");
+  assert(_fwd_default_arg(i32(3)) == i32(0), "and at i32");
+  (mut(u) : unit) = ();
+  assert(_reset_to_default(&mut u) == (), "a replace with the default");
+  (mut(n) : i32) = i32(4);
+  assert((_reset_to_default(&mut n) == i32(4)) && (n == i32(0)), "the same at i32");
 });
 // A `-> &unit` function returns the address like any other reference, where
 // its body used to be emitted as a statement and the C function ended with no
