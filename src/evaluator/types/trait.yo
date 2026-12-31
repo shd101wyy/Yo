@@ -1256,6 +1256,7 @@ _check_defaults_as_bounded :: (
     subst_add(&mut to_bounded, &String.from("Self"), self_level, &bounded_self);
     // Not the `Self` of a trait that bounds an argument of `trait_ty`.
     match(self_type, Rc(.SomeT({ id : self_id })) => subst_limit_to(&mut to_bounded, &self_id.*), _ => ());
+    frames := env.frames_len();
     env.push_frame(false);
     add_where_clause_constraint_to_env(env, &bounded_self, trait_ty, false);
     old_expected_type := ctx.expected_type.clone();
@@ -1271,7 +1272,8 @@ _check_defaults_as_bounded :: (
     ctx.expected_type = old_expected_type;
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;
-    env.pop_frame();
+    // An error leaves the frames of the body behind.
+    while(env.frames_len() > frames, env.pop_frame());
   });
   gbc_rollback_to(&reported);
 });

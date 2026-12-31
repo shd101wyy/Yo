@@ -1016,7 +1016,9 @@ _apply_fixes_to_file :: (
       fixes.get(fi).cloned(),
       .Some(f) => if(f.row < lines.len(), {
         old_line := match(lines.get(f.row).cloned(), .Some(l) => l, .None => String.new());
-        lines(f.row) = _splice_runes(&old_line, f.col, f.len, f.replacement.clone());
+        // A diagnostic counts the columns of the first line without a byte order mark.
+        bom := cond(((f.row == usize(0)) && old_line.chars().next().is_some_and(c => (c.char == u32(0xFEFF)))) => usize(1), true => usize(0));
+        lines(f.row) = _splice_runes(&old_line, f.col + bom, f.len, f.replacement.clone());
         applied = (applied + usize(1));
       }),
       .None => ()
@@ -3855,12 +3857,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
     match(
       ve,
       .Some(vname) => {
-        // Concatenated, not one template: a backtick template does not
-        // interpolate `${...}` when a backslash precedes the `$`, so
-        // `${clang_lib}\\${vname}\\lib\\windows` built a LITERAL `${vname}`
-        // into the path and the probe silently found nothing
-        // (issues/backslash-then-interpolation-in-a-template-is-not-interpolated.md).
-        win_lib := (`${clang_lib}\\` + vname + String.from("\\lib\\windows"));
+        win_lib := `${clang_lib}\\${vname}\\lib\\windows`;
         win_found := io.await(exists(Path.new(win_lib.as_str()), io));
         if(win_found, {
           return(Option(String).Some(win_lib));
@@ -8281,6 +8278,8 @@ run_compile :: (
     // the same stance as ws2_32/bcrypt above.
     cmd.arg("-lsecur32");
     cmd.arg("-lcrypt32");
+    // The POSIX names of Microsoft's C library (`chmod`, `getpid`), which clang links on its own.
+    if((cc_program == "zig") && !is_target_mingw(&target), cmd.arg("-loldnames"));
   });
   match(
     &bundled,
