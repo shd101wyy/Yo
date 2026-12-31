@@ -110,7 +110,9 @@ for name in ld.lld ld64.lld lld-link wasm-ld llvm-symbolizer dsymutil; do ln -s 
 cp -R "$BUILD/llvm/lib/clang/$MAJOR/include" "$TREE/lib/clang/$MAJOR/"
 
 # Every library that was linked in, by the linker's own map. One that is not from this build is Apple's, and no part of ours.
-sed -n 's/^\[ *[0-9]*\] \(.*\.a\)[(\[].*/\1/p' "$BUILD/link.map" | sort | uniq -c | sort -rn >"$OUT/linked.txt"
+# The symbols further down in the map are not all UTF-8, which stops a `sed` that reads them as text.
+LC_ALL=C sed -n -e '/^# Sections:/q' -e 's/^\[ *[0-9]*\] \(.*\.a\)[(\[].*/\1/p' "$BUILD/link.map" | sort | uniq -c | sort -rn >"$OUT/linked.txt"
+if [ ! -s "$OUT/linked.txt" ]; then echo "build-yo-cc-macos.sh: the linker's map names no library" >&2; exit 1; fi
 if grep -v " $BUILD/" "$OUT/linked.txt" | grep -v ' lib/'; then
   echo "build-yo-cc-macos.sh: the libraries above are linked into yo-cc and are not from the pinned sources" >&2
   exit 1
