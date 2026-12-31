@@ -473,7 +473,7 @@ Prerequisites to document per platform:
 
 - ~~**The liburing trap, which this path makes MORE likely to be hit.**~~
   **Superseded 2026-09-26** by `plans/reference/DROP_LIBURING.md` Phase 1: the emitted
-  runtime vendors the io_uring ring layer — no `<liburing.h>`, no `-luring`,
+  runtime has an io_uring ring layer of its own — no `<liburing.h>`, no `-luring`,
   nothing to install. A Linux user of the one-file artifact needs only a C
   compiler (kernel 5.6+ for the async operation set). The original trap, kept
   for the record: The

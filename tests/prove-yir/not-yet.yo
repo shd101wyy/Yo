@@ -1,0 +1,218 @@
+// A local whose address nobody has yet: a write through a raw pointer leaves
+// it alone until the first statement that lends it, or the head of the
+// outermost loop which that statement is in (PROOF_KERNEL section 11.3, "Who
+// has the address of a local"). `poke_here` writes 99 through the address that
+// `keep_here` got last. The marks are those of straight.yo; `main` runs one of
+// the marked programs, by its number, and each stops at the check that is
+// marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ keep_here, poke_here } :: import("./keeper.yo");
+Failed :: enum(Early, Late(at : i32));
+// The value of `text` is freed on one way after the result has its value, and
+// the clause takes the result's address only after that.
+freed_after :: (
+  fn(b : bool, text : String, ensures(match(&r, .Ok(_) => b, .Err(_) => true))) -> (r : Result(String, Failed))
+)(
+  cond(
+    b => .Ok(text),
+    true => .Err(.Late(i32(1)))
+  )
+);
+lent_after :: (fn(ensures(r)) -> (r : bool))({
+  mut(x) := u32(1);
+  poke_here();
+  same := (x == u32(1));
+  unsafe(keep_here(addr_of(x)));
+  x = u32(2);
+  same
+});
+lent_after_loop :: (fn(ensures(r)) -> (r : bool))({
+  mut(x) := u32(1);
+  (mut(i) : u32) = u32(0);
+  while(i < u32(3), i = (i + u32(1)), {
+    poke_here();
+  });
+  same := (x == u32(1));
+  unsafe(keep_here(addr_of(x)));
+  x = u32(2);
+  same
+});
+lent_before_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  unsafe(keep_here(addr_of(x)));
+  poke_here();
+  x == u32(1)
+});
+// The statement that lends `x` comes after the write, but in the next turn it
+// has run.
+later_in_the_turn_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    poke_here();
+    same = (same && (x == u32(1)));
+    unsafe(keep_here(addr_of(x)));
+  });
+  same
+});
+// It is in an inner loop, and the write is in the outer one.
+inner_loop_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    poke_here();
+    same = (same && (x == u32(1)));
+    (mut(j) : u32) = u32(0);
+    while(j < u32(1), j = (j + u32(1)), {
+      unsafe(keep_here(addr_of(x)));
+    });
+  });
+  same
+});
+// It is on the other way through the turn.
+other_way_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    cond(
+      (i > u32(0)) => {
+        poke_here();
+        same = (same && (x == u32(1)));
+      },
+      true => unsafe(keep_here(addr_of(x)))
+    );
+  });
+  same
+});
+// The loop's condition lends it.
+kept :: (fn(v : &mut u32) -> bool)({
+  unsafe(keep_here(addr_of(v.*)));
+  true
+});
+condition_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(kept(&mut x) && (i < u32(2)), i = (i + u32(1)), {
+    poke_here();
+    same = (same && (x == u32(1)));
+  });
+  same
+});
+// It is in one arm of a `match`, and the write is in another.
+match_arm_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(step) : Option(u32)) = .None;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    match(
+      step,
+      .Some(_) => {
+        poke_here();
+        same = (same && (x == u32(1)));
+      },
+      .None => {
+        unsafe(keep_here(addr_of(x)));
+        step = .Some(i);
+      }
+    );
+  });
+  same
+});
+// A closure that is made in the turn holds a `&mut` of it.
+run_it :: (fn(f : Impl(FnOnce() -> unit)) -> unit)(f());
+closure_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    poke_here();
+    same = (same && (x == u32(1)));
+    run_it({ at : &mut x }() => unsafe(keep_here(addr_of(at.*))));
+  });
+  same
+});
+// The caller lent it, and a callee writes.
+poke_deep :: (fn() -> u32)({
+  mut(own) := u32(5);
+  poke_here();
+  was := own;
+  unsafe(keep_here(addr_of(own)));
+  own = u32(6);
+  was
+});
+callee_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(x) := u32(1);
+  unsafe(keep_here(addr_of(x)));
+  _own := poke_deep();
+  x == u32(1)
+});
+callee_after :: (fn(ensures(r)) -> (r : bool))({
+  mut(x) := u32(1);
+  _own := poke_deep();
+  same := (x == u32(1));
+  unsafe(keep_here(addr_of(x)));
+  x = u32(2);
+  same
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).map(w => w.clone()).unwrap_or(``);
+  cond(
+    (which == "0") => println(`${lent_before_wrong()}`),
+    (which == "1") => println(`${later_in_the_turn_wrong()}`),
+    (which == "2") => println(`${inner_loop_wrong()}`),
+    (which == "3") => println(`${other_way_wrong()}`),
+    (which == "4") => println(`${condition_wrong()}`),
+    (which == "5") => println(`${callee_wrong()}`),
+    (which == "6") => println(`${match_arm_wrong()}`),
+    (which == "7") => println(`${closure_wrong()}`),
+    true => {
+      mut(home) := u32(0);
+      unsafe(keep_here(addr_of(home)));
+      println(`${lent_after()} `);
+      unsafe(keep_here(addr_of(home)));
+      println(`${lent_after_loop()}`);
+      unsafe(keep_here(addr_of(home)));
+      println(`${callee_after()} ${freed_after(true, String.from("a")).is_ok()} ${freed_after(false, String.from("b")).is_ok()}`);
+    }
+  );
+});
+export(main);

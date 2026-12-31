@@ -8,6 +8,7 @@ pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM (UDP sockets unavaila
 import("std/string");
 import("std/fmt");
 { UdpSocket } :: import("std/net/udp");
+{ yield_now } :: import("std/async/waker");
 { SocketAddr, IpAddr } :: import("std/net/addr");
 { Error, AnyError } :: import("std/error");
 IO_tcp :: import("std/sys/tcp");
@@ -242,4 +243,19 @@ test("a quiet recv_from parks the task, not the event loop", {
 
   recv_task.await();
   io.await(client.close(io)).expect("unexpected exception");
+});
+// The same for a `recv_from` no datagram answers: its address buffers.
+_receives_once :: (fn(sock : UdpSocket, io : Io) -> Impl(Future(unit)))(
+  io.async({ sock }(e : Io) => {
+    mut(data) := ArrayList(u8).new();
+    data.resize(usize(64), &u8(0));
+    _r := e.await(unsafe(sock.recv_from(data.ptr().unwrap(), usize(64), e)));
+  })
+);
+test("aborting a task whose recv_from is pending releases it", {
+  sock := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  server := io.spawn(_receives_once(sock, io));
+  io.await(yield_now(io));
+  server.abort();
+  _r := server.await();
 });

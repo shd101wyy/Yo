@@ -191,7 +191,7 @@ test("my test", {
 of operations, the way `Allocator` is an allocator.
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` receives the calling thread's native `Io`. A `Thread` or pool task is
@@ -402,8 +402,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-The `Io` is itself a plain struct, two words (`ctx` and
-`vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
+The `Io` is itself a plain struct, two words (`_ctx` and
+`_vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
 its methods, bound to the compiler's own operations:
 
 ```yo ignore
@@ -1170,7 +1170,7 @@ static _Thread_local size_t __yo_pending_io_count = 0;
 static _Thread_local size_t __yo_active_watch_count = 0;
 
 // Per-thread I/O backend (Linux example)
-static _Thread_local struct __yo_uring __yo_io_ring;
+static _Thread_local __yo_kring_t __yo_io_ring;
 ```
 
 This means:
@@ -1208,7 +1208,7 @@ Similarly, the **parallelism runtime** (thread pool, worker spawn, hardware dete
 
 | Platform | Backend                                         | File                    |
 | -------- | ----------------------------------------------- | ----------------------- |
-| Linux    | `io_uring` (vendored ring layer), epoll fallback | `src/codegen/async/runtime-io-linux.yo`   |
+| Linux    | `io_uring` (own ring layer), epoll fallback     | `src/codegen/async/runtime-io-linux.yo`   |
 | macOS    | `kqueue` (kevent readiness + sync pread/pwrite) | `src/codegen/async/runtime-io-macos.yo`   |
 | Windows  | I/O Completion Ports (IOCP)                     | `src/codegen/async/runtime-io-windows.yo` |
 | WASM     | POSIX I/O (NODERAWFS) + timer queue             | `src/codegen/async/runtime-io-wasm.yo`    |

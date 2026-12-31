@@ -58,14 +58,14 @@ $ sudo dnf install pkgconf-pkg-config
 $ sudo pacman -S pkgconf
 ```
 
-异步 I/O 不需要任何额外的库：运行时通过内嵌在生成 C 中的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）。
+异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）。
 
 要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`、`--cc gcc` 或 `--cc zig`。
 
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
 关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
-循环：耗费三倍的周期。你自己的 C 源文件（`add_c_source`）按你给的标志编译。
+循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
 只有使用 `--cc gcc` 或 `--cc cc` 时才会出现这条警告。
 
 #### Yo 自己的 C 工具链

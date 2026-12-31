@@ -32,10 +32,12 @@
 { malloc, free } :: GlobalAllocator;
 import("../fmt");
 { IoError } :: import("../sys/errors");
+{ OwnedFd } :: import("../sys/file");
 { IpAddr, SocketAddr } :: import("./addr");
 IO_tcp :: import("../sys/tcp");
 IoTraits :: import("../io");
 { Stream } :: import("../async/stream");
+{ ArrayList } :: import("../collections/array-list");
 SockInfo :: import("../sys/sockinfo");
 { AF_INET, AF_INET6, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR, IPPROTO_TCP, TCP_NODELAY, SO_KEEPALIVE, SHUT_RD, SHUT_WR, SHUT_RDWR } :: import("../sys/socket");
 // ============================================================================
@@ -228,7 +230,6 @@ _shutdown_to_how :: (fn(how : Shutdown) -> i32)(
     .Both => SHUT_RDWR
   )
 );
-export(Shutdown, make_sockaddr, sockaddr_to_socket_addr);
 /// A `SockAddr` an async body owns across an await: its `Drop` frees the
 /// buffer on every exit, an abort at the await included.
 _OwnedSockAddr :: struct(_addr : IO_tcp.SockAddr);
@@ -240,6 +241,7 @@ impl(
     )
   )
 );
+export(Shutdown, make_sockaddr, sockaddr_to_socket_addr, _OwnedSockAddr);
 /// The socket and its address behind a `TcpListener`'s `Box`. Its `Drop`
 /// closes the socket unless `close` already did.
 _TcpListenerState :: struct(
@@ -304,9 +306,13 @@ impl(
         if(!self._listener._cell.*._is_closed, {
           // The raw accept: this stream reports failure IN the item, built
           // from the errno below.
-          addr_buf := (*u8)(malloc(usize(128)).unwrap());
-          addr_len := (*u32)(malloc(usize(4)).unwrap());
-          unsafe(addr_len.* = u32(128));
+          // Owned, so an abort at the await releases them.
+          mut(addr_bytes) := ArrayList(u8).new();
+          addr_bytes.resize(usize(128), &u8(0));
+          mut(addr_size) := ArrayList(u32).new();
+          addr_size.push(u32(128));
+          addr_buf := addr_bytes.ptr().unwrap();
+          addr_len := addr_size.ptr().unwrap();
           client_fd := io.await(unsafe(IO_tcp.accept(self._listener._cell.*._fd, addr_buf, addr_len, io)));
           // A failed accept, or an accepted socket that cannot be made safe
           // for `stream_write` (closed here, never handed out), is the item's
@@ -319,7 +325,7 @@ impl(
             io.await(IO_tcp.close(client_fd, io));
           });
           // The peer address is parsed only on success: on failure the kernel
-          // filled nothing in, so `addr_buf` is still uninitialized malloc.
+          // filled nothing in.
           out = cond(
             (own < i32(0)) => Option(Result(TcpStream, IoError)).Some(
               Result(TcpStream, IoError).Err(IoError.from_errno(i32(0) - own))
@@ -330,8 +336,6 @@ impl(
               )
             )
           );
-          unsafe(free(.Some((*void)(addr_buf))));
-          unsafe(free(.Some((*void)(addr_len))));
         });
         out
       })
@@ -351,17 +355,17 @@ impl(
       // Create socket
       raw_fd := e.await(IO_tcp.socket(domain, SOCK_STREAM, i32(0), e));
       fd := try(IoError.check(raw_fd));
+      mut(held) := OwnedFd.new(fd);
       // Set SO_REUSEADDR
       reuse_val := i32(1);
       reuse_ptr := unsafe(addr_of(reuse_val));
       e.await(unsafe(IO_tcp.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (*u8)(reuse_ptr), u32(4), e)));
       // Bind
-      saddr := make_sockaddr(addr);
-      bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr.buf, saddr.len, e)));
-      unsafe(IO_tcp.free_sockaddr(saddr));
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (bind_result < i32(0)) => {
-          e.await(IO_tcp.close(fd, e));
+          e.await(IO_tcp.close(held.take(), e));
           try(_throw_io(i32(0) - bind_result));
         },
         true => ()
@@ -370,7 +374,7 @@ impl(
       listen_result := e.await(IO_tcp.listen(fd, i32(128), e));
       cond(
         (listen_result < i32(0)) => {
-          e.await(IO_tcp.close(fd, e));
+          e.await(IO_tcp.close(held.take(), e));
           try(_throw_io(i32(0) - listen_result));
         },
         true => ()
@@ -379,7 +383,8 @@ impl(
       // from the kernel; echoing the bind argument reported port 0
       // (plans/archive/STD_API_AUDIT.md C2). The bind argument IS a meaningful
       // fallback here, unlike on a connected socket.
-      return(.Ok(TcpListener(_cell : Box.new(_TcpListenerState(_fd : fd, _local_addr : _read_local_addr(fd, addr), _is_closed : false)))));
+      local := _read_local_addr(fd, addr);
+      return(.Ok(TcpListener(_cell : Box.new(_TcpListenerState(_fd : held.take(), _local_addr : local, _is_closed : false)))));
     })
   ),
   /// Accept an incoming connection, returning a new `TcpStream`.
@@ -390,15 +395,16 @@ impl(
   accept : (fn(self : &Self, io : Io) -> Impl(Future(Result(TcpStream, IoError))))(
     io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._fd;
-      // Allocate space for the peer address
-      addr_buf := (*u8)(malloc(usize(128)).unwrap());
-      addr_len := (*u32)(malloc(usize(4)).unwrap());
-      unsafe(addr_len.* = u32(128));
+      // Space for the peer address. Owned, so an abort at the await releases it.
+      mut(addr_bytes) := ArrayList(u8).new();
+      addr_bytes.resize(usize(128), &u8(0));
+      mut(addr_size) := ArrayList(u32).new();
+      addr_size.push(u32(128));
+      addr_buf := addr_bytes.ptr().unwrap();
+      addr_len := addr_size.ptr().unwrap();
       client_fd := e.await(unsafe(IO_tcp.accept(fd, addr_buf, addr_len, e)));
       cond(
         (client_fd < i32(0)) => {
-          unsafe(free(.Some((*void)(addr_buf))));
-          unsafe(free(.Some((*void)(addr_len))));
           try(_throw_io(i32(0) - client_fd));
         },
         true => ()
@@ -406,8 +412,6 @@ impl(
       own := SockInfo.own_stream_socket(client_fd);
       cond(
         (own < i32(0)) => {
-          unsafe(free(.Some((*void)(addr_buf))));
-          unsafe(free(.Some((*void)(addr_len))));
           e.await(IO_tcp.close(client_fd, e));
           try(_throw_io(i32(0) - own));
         },
@@ -416,8 +420,6 @@ impl(
       // Parse the peer address the kernel filled in. This used to read only
       // the port and fabricate 0.0.0.0 as the IP (plans/archive/STD_API_AUDIT.md C2).
       peer_addr := unsafe(sockaddr_to_socket_addr(addr_buf));
-      unsafe(free(.Some((*void)(addr_buf))));
-      unsafe(free(.Some((*void)(addr_len))));
       return(.Ok(_new_stream(client_fd, peer_addr, _read_local_addr(client_fd, SocketAddr.any(u16(0))))));
     })
   ),

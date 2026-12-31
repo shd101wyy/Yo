@@ -751,6 +751,8 @@ Copied the same build from the shared cache
 
 不共享的有：面向 Windows 和 wasm 的交叉构建、使用 `zig` 或 `emcc` 的构建，以及 macOS 上带调试信息的构建。
 来自缓存的构建会再次打印它的警告。带调试信息的构建只在同一目录内共享，因为调试信息中写有该目录。
+当编译器从已求值的标准库（`std.img`，见 [INSTALL.md](./INSTALL.md)）开始时，小程序（C 不足
+512 KB）不会共享：重新编译它比再次找到它更快。
 
 缓存保持在 1 GB 以内：构建最多每小时清理一次，删除最久未使用的内容。`YO_CACHE_MAX=<兆字节>` 设置其他
 上限。`yo cache clean` 清空它，`--no-cache` 既不读取也不写入它。

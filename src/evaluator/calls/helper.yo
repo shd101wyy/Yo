@@ -86,7 +86,7 @@
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ variable_holds_reference_value, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, fn_result_pointee } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -861,15 +861,25 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
 /// was peeled is a lend of that place (`g_peeled_lend_ids`). A slot whose
 /// pointee is itself that reference (`& &U`, §7 P3), a generic one other
 /// than the referent itself, a receiver (evaluated before its call, `node_is_preevaluated`) and a
-/// `&mut U` argument (not `Copy` below a `&`, E0901) keep `evaled_arg`.
-reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+/// `&mut U` below a `&` (not `Copy`, E0901) keeps `evaled_arg`.
+///
+/// A local that HOLDS a `&mut` reference, passed bare to a `&U` or a `&mut U`
+/// (`takes_mut`) parameter, is the same rewrite: the call borrows `t.*` for as
+/// long as it holds it, as for a reference binding, and `t` keeps the
+/// reference. Passed by value it would move.
+reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, takes_mut : bool, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   // `&r` / `&lhs.*` written with its marker lends that place (a `&&U`):
   // nothing coerces it to the referent (§7 P3's E0601 stays).
   if(peeled_lend_marker(ast_expr_id(written_arg)).is_some(), {
     return(.Ok(evaled_arg));
   });
   ra_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)), .Some(ra_info) => ra_info.ty(), .None => return(.Ok(evaled_arg)));
-  if(!t_slot_is_borrow(&ra_ty) || t_slot_is_mut_ref(&ra_ty) || node_is_preevaluated(ast_expr_id(&evaled_arg)), {
+  if(!t_slot_is_borrow(&ra_ty) || node_is_preevaluated(ast_expr_id(&evaled_arg)), {
+    return(.Ok(evaled_arg));
+  });
+  reborrows := (ast_expr_is_atom(&evaled_arg) && match(find_variable_in_env(env, &ast_expr_token(&evaled_arg).*.value.*), .Some(ra_v) => _holds_mut_reference(&ra_v), .None => false));
+  // Only that reborrow reads a `&mut` reference, or fills a `&mut U`.
+  if((takes_mut || t_slot_is_mut_ref(&ra_ty)) && !reborrows, {
     return(.Ok(evaled_arg));
   });
   // A `&str` value at a `&str` slot (decision 49 S2): the fat reference is
@@ -932,6 +942,10 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   ctx.expected_type = ra_saved_exp;
   .Ok(ra_out)
 });
+/// `v` is a local whose VALUE is a `&mut` reference, not a reference binding.
+_holds_mut_reference :: (fn(v : &Variable) -> bool)(
+  variable_holds_reference_value(v) && t_slot_is_mut_ref(&variable_value_type(v))
+);
 _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> _MarkerPlace)(
   match(
     e,
@@ -950,6 +964,10 @@ _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
           // `&` / `&mut` like the same parameter in a concrete body
           // (issues/fixed/2026-11-08-a-by-value-fn-parameter-in-a-generic-body-is-reported-as-a-read-only-borrow.md).
           (v.*.is_borrow_match_binding() || ((v.*.is_ref() || v.*.is_imm_borrow()) && !v.*.is_value_rebind())) => _MarkerPlace.Borrow,
+          // So is a local that holds a `&mut` reference (`t := ident(&mut y)`):
+          // passed bare it lends what it refers to again
+          // (`reference_argument_as_referent`).
+          _holds_mut_reference(&v) => _MarkerPlace.Borrow,
           true => _MarkerPlace.Place
         ),
         .None => _MarkerPlace.NotAPlace
@@ -2390,7 +2408,7 @@ check_if_function_parameter_matches_argument :: (
   if(!is_ct_only && !param_is_owning && !slot_of_reference, {
     try(reject_reference_to_a_reference(&evaled_arg0, &resolved_pt, param_is_ref, ctx));
   });
-  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &solved_pt, caller_env, ctx)));
+  evaled_arg := if(is_ct_only || param_is_owning || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &solved_pt, param_is_ref, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
   // takes it.

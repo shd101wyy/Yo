@@ -882,12 +882,24 @@ Each check has one line and one of four statuses:
 | `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
 | `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
 
-A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
-and has no line. Neither has a function whose body the compiler cannot hand to the prover
+A `panic` that a function calls is no check and has no line. An `unwrap` or an `expect`
+has one: `requires of unwrap`. No line stands for a function whose body the compiler cannot hand to the prover
 yet: its checks run, and the summary does not count them. The checks of a body that
-suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved. A coroutine's
+suspends (`io.async`, `gen`, `coro`) are among them. Its own locals keep their values over an
+`await` or a `yield`; what an `await` gives is any value to the prover. A coroutine's
 `accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
 A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
+A generic function has none when nothing in the files of the command uses it, and the summary
+does not count it: check it together with a file that calls it.
+
+A `proved` line says that this check never fails. It does not say that the function returns:
+a line with `runs`, a `panic`, an allocation that fails and a loop that does not end can each
+stop it. Where a `panic` stands because the place cannot be reached, write
+`assert(false, "why")` there. It has a line, and the line is `proved` when no call gets there.
+
+A proof is about one call in one thread. The prover takes nothing for granted about a value
+that another thread may write, such as an atomic or what a `Mutex` guards, and it believes
+nothing of a C function's result. State what you need there as a check that runs.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a
@@ -921,6 +933,23 @@ long callee, memory that was written through a reference, and a product of two v
 An extra branch that returns some value where "this cannot happen" does get the check behind
 it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
 
+A call that may write through a raw pointer, `out.push(x)` for one, may have changed what any
+reference points at, the length of a list behind a `&ArrayList(T)` included. The length of a
+slice is a part of the reference itself and stays known. So a loop that reads one list and
+fills another is proved to stay in bounds when it reads through `xs.as_slice()`:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
+
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it
 can be proved. An `ensures` has a line for each way out of the function. A generic
@@ -930,7 +959,9 @@ function has its lines once for each instance whose checks differ.
   functions whose bodies a proof read.
 - `--format json` prints one object: `summary` (`checks`, `proved`,
   `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
-  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown`, `through`
+  and `obligation`, the hash of what the prover was asked. Several hashes are joined with `+`, and it is `null`
+  where the prover was not asked.
 
 Both are flags of `yo check`. `yo compile --report` and `yo build --report` print the same
 lines as `yo check --report`, one for each check, and the summary. `yo build` prints one

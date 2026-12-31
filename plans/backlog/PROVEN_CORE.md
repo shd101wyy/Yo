@@ -221,7 +221,7 @@ What the author meets, and which plan owns it:
 | Limit | Owner |
 | --- | --- |
 | Closures, `RefCell`, `Io` and async are outside what the walk enters | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The levers, by name"; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md)'s stages |
-| Most std bodies are unsafe or `assumed()`, so a proof that calls std rests on those contracts | [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md), the std sweep |
+| Many std bodies hold `unsafe(...)`, so a proof that calls std rests on their writes staying inside their memory. It does not rest on a belief in their contracts: a clause of std that a proof uses is checked when it runs (PROOF_KERNEL §11.5; *it read "rests on those contracts", which was true of the older prover*) | [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md), the std sweep |
 | A goal the search cannot close: nonlinear arithmetic, an inductive fact with no lemma | [`PROOF_KERNEL.md`](PROOF_KERNEL.md) K5; the author splits it with a `lemma` call, `assert_by` or `calc` |
 
 What this plan gives that author is indirect: a proved function then rests on rules proved
@@ -247,6 +247,12 @@ exit gate. All rungs are after VBD.
 | **P3** | The Core-level statement of a contract, by a functional export of Core functions to Lean, and PROOF_KERNEL K4's propositions checked against it. K4 owns the encoder; this rung builds none | "The propositions Yo proves are cross-checked against an independent definition of what a contract means." | an exporter |
 | **P4** | Validation of the emitted C against Core, per compilation. Outside 0.3.x ([`ROADMAP`](../ROADMAP.md), "Not in 0.3.x"), and only after the C emitter prints YIR (LOWERED_IR L7) | the sentence of §2 | a validator |
 
+One rung is about the other checker, the kernel of Lean's theory that every `proved` rests on (added 2026-12-31, issue #3021):
+
+| Rung | What is built | Sentence it licenses | Compiler change |
+| --- | --- | --- | --- |
+| **PK** | The rules of `src/kernel/` as a Lean definition, a proof that it accepts nothing that Lean's theory does not derive, and a check that the kernel in Yo agrees with the definition | "The kernel's rules are proved sound for Lean's theory, and the kernel in Yo agrees with them on N judgements." | none |
+
 ### P0 — the borrow rules, specified (first rung, v0.2.80 or later)
 
 - **Input:** [`REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md),
@@ -264,7 +270,7 @@ exit gate. All rungs are after VBD.
 - **The proof comes last.** *Judgment:* run the soundness statement as a property test
   over generated programs first; it finds what a proof would find at a fraction of the
   cost. The mechanized proof follows, rule group by rule group.
-- **Exit:** the three-way agreement is a CI job, green for a week; every
+- **Exit:** the three-way agreement is a CI job, green on its commit; every
   `DIVERGENCES.tsv` row is classified by the specification.
 
 ### P1 — Core Yo exists, and it is executable
@@ -328,6 +334,20 @@ exit gate. All rungs are after VBD.
 - Citing a Lean theorem from a Yo `lemma` is PROOF_KERNEL §8 question 3. This rung builds
   nothing for it.
 
+### PK — the kernel's own rules (no release)
+
+- **Why.** The kernel is the only trusted prover code (PROOF_KERNEL K-D1), and it is validated and not proved: by the arena's suite, by
+  Lean's core, by mutants, and nightly by Lean's kernel on the same theorems. Each of these is a sample.
+- **After P2**, because it needs what P2 builds first: a way to state a checker written in Yo as a Lean definition and to compare the two.
+- **Where it starts.** `lean4lean` has the theory as Lean definitions (`Lean4Lean.Theory`) and a proof under way that its own checker follows them. Its
+  README still lists the uniqueness of typing as a conjecture (read 2026-12-31). So PK is research, and its first step is to read how much of that is
+  proved by then.
+- **What it does not say.** That the running kernel is the definition: that is a comparison on judgements, like P1's, until the exporter of
+  P3 can translate the kernel's code. Nor that Lean's theory is consistent, which no proof inside it can show.
+- **Exit:** the proof is checked by Lean with no `sorry` and the three standard axioms, and by Yo's kernel as in P2; the definition and the kernel give one
+  verdict on the arena's suite and on the mutants.
+- **Trigger:** P2 is done. No release and no step of PROOF_KERNEL waits for it.
+
 ### P4 — Core to C
 
 - Research-grade. A Clight semantics in Lean 4 exists but is experimental.
@@ -362,8 +382,8 @@ exit gate. All rungs are after VBD.
 
 - **One repository, one SHA.** The conformance gates compare the compiler with the
   specification, so both must be pinned by one commit.
-- **A separate CI job** with a pinned Lean, outside `merge-gate` until it has been green
-  for a week (the rule `verify-src` followed).
+- **A separate CI job** with a pinned Lean, outside `merge-gate` until one complete run of
+  it is green (`AGENTS.no-soak-time`).
 - **Specification hygiene**, from the first file: every rule is exercised by an
   example; every stated law has a planted counter-example that must fail; one mutation
   per rule must be caught by some example; the kernel replay runs from a fresh directory.
