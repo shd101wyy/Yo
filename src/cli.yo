@@ -261,6 +261,7 @@
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
@@ -7254,6 +7255,7 @@ run_compile :: (
       _ => ()
     );
   });
+  if(watch_mode || warm_first || warm_reuse, compiles_again());
   if(!warm_reuse && !warm_first && !watch_mode && !verbose && (is_target_linux(&target) || is_target_macos(&target)), {
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
@@ -12503,6 +12505,7 @@ _hold_std :: (
   if(!mm_has_prelude_env(), {
     // As for a `yo compile`: nothing invalidates a module here or in a round.
     set_owner_logs_enabled(false);
+    yir_emit_c();
     table := expr_info_table_new();
     mm_set_shared_expr_info_table(&table);
     _from_image := mm_take_std_image(&std_path, false);
