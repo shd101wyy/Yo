@@ -509,15 +509,16 @@ if [[ -n "$SHARD" ]]; then
   [[ ${#CASES[@]} -eq 0 ]] && { echo "error: shard $SHARD selects no case" >&2; exit 2; }
 fi
 
-# A case has a HOME of its own and no network, and on Linux `yo` compiles with its own C toolchain: found, or fetched, once
-# for all cases, here.
+# A case has a HOME of its own and no network, and on Linux and Windows `yo` compiles with its own C toolchain: found, or
+# fetched, once for all cases, here.
 TOOLCHAIN=
-if [[ "$(uname)" == Linux ]]; then
+if [[ "$(uname)" == Linux || "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then
   TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
   if [[ -z "$TOOLCHAIN" ]]; then
     "$YO_SELF_BIN" toolchain install >&2 || exit 2
     TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
   fi
+  TOOLCHAIN=${TOOLCHAIN%$'\r'}
 fi
 
 # ── run the case ────────────────────────────────────────────────────────────

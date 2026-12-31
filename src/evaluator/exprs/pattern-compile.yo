@@ -1822,10 +1822,9 @@ _cell_ctor_name :: (fn(t : &TypeValue) -> String)({
 });
 /// E0623 for a `match` or a pattern that would look inside a raw pointer:
 /// `.*` is the only dereference, so none is written for the reader.
-raw_pointer_match_error :: (
+_raw_pointer_match_error :: (
   fn(
     tok : &Token,
-    what : &String,
     ty : &TypeValue,
     // One diagnostic.
     ensures(r.diagnostics.len() == usize(1))
@@ -1834,7 +1833,7 @@ raw_pointer_match_error :: (
   with_code(
     &format_error_message_with_help(
       tok,
-      &`${what} has type \`${type_to_string(ty)}\`, a raw pointer, and neither \`match\` nor a pattern reads through one.`,
+      &`The value this pattern looks inside has type \`${type_to_string(ty)}\`, a raw pointer, and neither \`match\` nor a pattern reads through one.`,
       &Option(String).Some(`match the place it points at, inside \`unsafe(...)\`: \`match(p.*, …)\`, or \`match(&p.*, …)\` when the value is not \`Copy\``)
     ),
     E_MEMBER_BEHIND_DEREF
@@ -1978,7 +1977,7 @@ compile_pattern :: (
   });
   // Everything below looks inside the value at this position.
   if(is_pointer_type(position_ty), {
-    return(.Err(dyn(Box.new(raw_pointer_match_error(ast_expr_token(e), &String.from("The position of this pattern"), position_ty)))));
+    return(.Err(dyn(Box.new(_raw_pointer_match_error(ast_expr_token(e), position_ty)))));
   });
   // `Rc(p)` / `Arc(p)` — a WRAPPER pattern (plans/reference/VALUES_AND_OWNERSHIP.md
   // decision 31): the callee names the type constructor of the cell at this
@@ -2472,4 +2471,4 @@ arm_is_classic :: (fn(pattern_ast : &AstExpr, p : &Pattern, has_guard : bool, pr
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, raw_pointer_match_error, match_value, arm_is_classic, pattern_name_is_constant, reject_private_destructure, reject_constant_field);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_name_is_constant, reject_private_destructure, reject_constant_field);

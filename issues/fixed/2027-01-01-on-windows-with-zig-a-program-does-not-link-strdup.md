@@ -25,7 +25,7 @@ Microsoft's C library has `_strdup`. The name `strdup` is in `oldnames.lib`, whi
 
 The runtime calls `_strdup` on Windows. In run 53016292665 the 22 test files of std pass with zig on Windows x64, and 129 of the
 132 files of the suite's quarter; none of the other three is red by this (`chmod`:
-`issues/2027-01-01-on-windows-with-zig-a-c-function-with-an-old-name-does-not-link.md`).
+`issues/fixed/2027-01-01-on-windows-with-zig-a-c-function-with-an-old-name-does-not-link.md`).
 
 Beside it, each build with clang on Windows printed four or five warnings about the runtime's own C ("'getenv' is
 deprecated", "'_wopen' is deprecated", "'strncpy' is deprecated"). The C now defines `_CRT_SECURE_NO_WARNINGS`, first.
