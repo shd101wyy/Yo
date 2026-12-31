@@ -2,7 +2,7 @@
 
 **Severity:** S3 — An inconsistency and a misleading help; nothing wrong is compiled.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.99. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -35,3 +35,10 @@ Line 2 is accepted, and the type is used: `(small : u8) :: 300` in a struct is E
 reads its `name : T`.
 
 **Planned repair (v0.2.99):** one coded error for the typed forms with `:=` and `::`, as a statement and as a struct field.
+
+## Repair
+
+E0647 for `(x : T) := v` and `(x : T) :: v`, as a statement and as a field of a struct, and for a field `tag := v`. The
+repair writes `(x : T) = v` or `(comptime(x) : T) = v`.
+
+Test: `tests/typed-binding-forms.test.yo`.
