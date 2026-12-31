@@ -24,14 +24,14 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 
 ## Architecture
 
-The compiler is **written in Yo**, lives in `src/`, and is self-hosting. It compiles Yo to C11 and hands the C to a system C compiler:
+The compiler is **written in Yo**, lives in `src/`, and is self-hosting. It compiles Yo to LLVM IR and C (Linux, macOS), or to C11 alone (every other target, and `--backend c`), and hands them to a system C compiler:
 
 ```
 Yo source → Lexer → Parser → AST (expr.yo)
                                   ↓
                              Evaluator   ← compile-time evaluation, type checking, CTFE
                                   ↓
-                             Codegen     ← emits C11 code
+                             Codegen     ← emits LLVM IR and C, or C11
                                   ↓
                           C compiler (clang/gcc/zig)
 ```
@@ -150,7 +150,7 @@ A PR is admin-merged as soon as its Tier 1 passes; develop's battery is the full
   - fmt and `scripts/check-issue-refs.sh`, on the final rebased head.
   - Not Tier 1: the full language suite, `yo test ./std`, the fixpoint. **Never run the whole `tests/internal` directory locally**, for any purpose.
 - **Tier 2, the PR's battery**: not waited for; cancel it once the PR merges.
-- **Tier 3, develop's battery**: two workflows on every develop push, together the full check: `test.yml` (the core battery, `merge-gate`) and `native.yml` (macOS, Windows and Linux arm64 legs, `native-gate`; PRs do not run it, `gh workflow run native.yml --ref <branch>` does). `gh workflow run test.yml --ref <branch>` runs the core battery on a branch without a PR. They cover every merge since their last run. Watch both by run ID; on red, find the causing PR and fix forward in a `fix(develop): …` PR (merged on its own Tier 1).
+- **Tier 3, develop's battery**: three workflows on every develop push, together the full check: `test.yml` (the core battery, `merge-gate`), `backend-c.yml` (the suite and std through C on Linux, `backend-c-gate`) and `native.yml` (macOS, Windows and Linux arm64 legs, `native-gate`; PRs do not run it, `gh workflow run native.yml --ref <branch>` does). `gh workflow run test.yml --ref <branch>` runs the core battery on a branch without a PR. They cover every merge since their last run. Watch them by run ID; on red, find the causing PR and fix forward in a `fix(develop): …` PR (merged on its own Tier 1).
 - **A flaky job gets one rerun** (`gh run rerun <run-id> --failed`). A second failure is real: investigate and file an `issues/` doc, even if the job looks unrelated.
 
 ### Stacking
@@ -190,7 +190,7 @@ The question is always: does the battery I am about to trust cover the code I am
 `.github/instructions/release.instructions.md` has the steps. Two rules bind everyone:
 
 - **NEVER cancel a `Release` run**; its `headBranch` is `develop`, so check the workflow name before every cancel.
-- **A release is cut only when `test.yml` and `native.yml` are both green on the exact tip of develop.**
+- **A release is cut only when `test.yml`, `native.yml` and `backend-c.yml` are green on the exact tip of develop.**
 
 ---
 
