@@ -2,7 +2,7 @@
 
 **Severity:** S3 — Diagnostics only.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.99. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -27,3 +27,9 @@ help: did you mean "?"?
 to the evaluation of the argument as an expression.
 
 **Planned repair (v0.2.99):** the message above, with the repair.
+
+## Repair
+
+The discriminant with `:=` has a message of its own, with the repair `=`.
+
+Test: `tests/typed-binding-forms.test.yo`.
