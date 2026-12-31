@@ -20,8 +20,9 @@
 { replace } :: import("std/mem");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
-{ sanitizer_asked } :: import("../../sanitizer.yo");
+{ hash_one } :: import("std/hash");
+{ Abi, TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
+{ Sanitizer, sanitizer_asked } :: import("../../sanitizer.yo");
 { TypeValue, TypeValueNode, SharedList, get_struct_field_comptime_flags, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
 { cell_handle_view, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
 { CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
@@ -31,7 +32,7 @@
 { Body, ConstId, Place, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, Writer } :: import("./writer.yo");
+{ IrType, I1, I8, IrValue, IrBlock, MetaId, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, Writer } :: import("./writer.yo");
 { scalar_ir_type, plain } :: import("./abi-parts.yo");
 // ---------------------------------------------------------------------------
 // The printer
@@ -76,6 +77,45 @@ StepAt :: struct(
   task : Option(TaskAt)
 );
 derive(StepAt, Clone);
+/// A place in the scope of a function or of a block of one: what a row of the
+/// debug information is found by.
+PlaceInScope :: struct(scope : MetaId, line : u32, column : u32);
+derive(PlaceInScope, Copy, Clone, Eq(PlaceInScope), Hash);
+/// What `debug.yo` keeps: the rows of the module by what they say, and the
+/// scopes of the body being printed.
+DebugState :: struct(
+  /// The path of the file that a module path names.
+  file_path : (fn(module_path : &String) -> String),
+  unit_ : Option(MetaId),
+  files : HashMap(String, MetaId),
+  places : HashMap(PlaceInScope, MetaId),
+  elsewhere : HashMap(PlaceInScope, MetaId),
+  types : HashMap(String, MetaId),
+  /// The file of that body, the scope of each region and of each statement.
+  file : MetaId,
+  scopes : ArrayList(MetaId),
+  stmt_scopes : ArrayList(MetaId),
+  /// The locals of it that are in no slot of the frame, each with the slot that
+  /// has its address.
+  held : ArrayList(Tuple(LocalId, IrValue))
+);
+impl(
+  DebugState,
+  new : (fn(file_path : (fn(module_path : &String) -> String), ensures(d.unit_.is_none())) -> (d : Self))(
+    Self(
+      file_path : file_path,
+      unit_ : .None,
+      files : HashMap(String, MetaId).new(),
+      places : HashMap(PlaceInScope, MetaId).new(),
+      elsewhere : HashMap(PlaceInScope, MetaId).new(),
+      types : HashMap(String, MetaId).new(),
+      file : MetaId(id : u32(0)),
+      scopes : ArrayList(MetaId).new(),
+      stmt_scopes : ArrayList(MetaId).new(),
+      held : ArrayList(Tuple(LocalId, IrValue)).new()
+    )
+  )
+);
 /// The printer of one module: the writer it fills and what holds for each
 /// body. The target is the compiler's current one, which `integer_layout`
 /// reads too.
@@ -117,6 +157,8 @@ Printer :: struct(
   constants : HashMap(String, IrValue),
   /// C chunks are linked with the module: an object of the program is theirs.
   mixed : bool,
+  /// `.None` when the module gets no debug information.
+  debug : Option(DebugState),
   /// Functions of external linkage the C unit defines for the module, each a
   /// call of one the shared declarations keep `static`, and their names.
   c_half : String,
@@ -125,7 +167,6 @@ Printer :: struct(
   /// many there ever were, and which ones the body being printed made.
   c_functions : String,
   bridges : HashMap(String, String),
-  bridges_made : usize,
   own_bridges : ArrayList(String)
 );
 impl(
@@ -134,8 +175,10 @@ impl(
     target := get_current_target();
     word := IrType.Int(target.pointer_size_bits);
     mut(w) := Writer.new();
-    w.unwind_tables = is_target_windows(&target);
     w.sanitizer = sanitizer_asked();
+    // The report of a sanitizer has the callers of the place it names.
+    w.unwind_tables = (is_target_windows(&target) || (w.sanitizer != Sanitizer.None));
+    w.codeview = (target.abi == Option(Abi).Some(Abi.Msvc));
     Self(
       w : w,
       target : target,
@@ -152,11 +195,11 @@ impl(
       objects : HashMap(String, StaticObject).new(),
       constants : HashMap(String, IrValue).new(),
       mixed : false,
+      debug : .None,
       c_half : String.new(),
       helpers : HashSet(String).new(),
       c_functions : String.new(),
       bridges : HashMap(String, String).new(),
-      bridges_made : usize(0),
       own_bridges : ArrayList(String).new()
     )
   }),
@@ -202,8 +245,9 @@ impl(
     text := `(${listed}) {\n  ${body}\n}\n`;
     key := `${result} ${text}`;
     match(self.bridges.get(&key), .Some(known) => return(known.clone()), .None => ());
-    name := `__yo_ir_c${self.bridges_made}`;
-    self.bridges_made = (self.bridges_made + usize(1));
+    // By its text and not by a number: an edit elsewhere leaves the name alone,
+    // and with it the files that call the function.
+    name := `__yo_ir_c${hash_one(&key)}`;
     self.c_functions.push_str(`${result} ${name}${text}`.as_str());
     self.own_bridges.push(key.clone());
     self.bridges.insert(key, name.clone());
@@ -261,7 +305,7 @@ Held :: enum(Nothing, Word(v : IrValue), Pair(first : IrValue, second : IrValue)
 derive(Held, Copy, Clone);
 /// The shape of `ty`, looked at through the types that are another's bytes (a
 /// newtype, a nullable pointer).
-_own_shape :: (fn(ty : &TypeValue, ensures(match(&r, .Same(_) => false, _ => true))) -> (r : TypeShape))({
+own_shape :: (fn(ty : &TypeValue, ensures(match(&r, .Same(_) => false, _ => true))) -> (r : TypeShape))({
   shape := type_shape(ty);
   match(
     &shape,
@@ -297,7 +341,7 @@ value_base :: (fn(ty : &TypeValue, ensures(match(&base, Rc(.ValueSlot(_)) => fal
 });
 /// `ty` as C stores it: a capture record has a lent capture's value in it, and
 /// a by-value slot of a binder is what the binder stands for.
-_as_stored :: (
+as_stored :: (
   fn(
     ty : &TypeValue,
     ensures(match(ty, Rc(.Struct({ id : _ })) => match(&stored, Rc(.Struct({ id : _ })) => true, _ => false), _ => true))
@@ -316,9 +360,9 @@ _as_stored :: (
 });
 /// The layout of `ty`, or why there is none.
 layout_at :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
-  layout_of(&_as_stored(ty), &p.target).map_err(why => unprinted(Why.Layout, why))
+  layout_of(&as_stored(ty), &p.target).map_err(why => unprinted(Why.Layout, why))
 );
-_shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
+shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
   shape_layout(shape, &p.target).map_err(why => unprinted(Why.Layout, why))
 );
 /// The second word of the fat pointer `members` describe, `.None` for a record
@@ -341,7 +385,7 @@ _fat_second :: (
 kept_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(k) => (k.align > usize(0)), .Err(_) => true))) -> (r : Result(Kept, Unprinted)))({
   l := try(layout_at(p, ty));
   hold := match(
-    &_own_shape(&_as_stored(ty)),
+    &own_shape(&as_stored(ty)),
     .Scalar(kind) => Hold.Word(scalar_ir_type(kind.*, &p.target)),
     .Record(names, members) => match(
       _fat_second(names, members),
@@ -475,7 +519,7 @@ is_compile_time_field :: (
 /// starts at, `field` being that member's type. One with no storage (`unit`) is
 /// at byte 0.
 member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
-  shape := type_shape(&_as_stored(base));
+  shape := type_shape(&as_stored(base));
   match(
     &shape,
     // A newtype is its field.
@@ -483,7 +527,7 @@ member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &
     .Overlay(..) => .Ok(usize(0)),
     .Record(names, _) => match(
       _member_named(names, label),
-      .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
+      .Some(at) => .Ok(try(shape_layout_at(p, &shape)).offsets(at)),
       .None => cond(
         is_erased_type(field) => .Ok(usize(0)),
         true => .Err(unprinted(Why.Layout, `the field ${label.*} of ${type_to_string_for_message(base)} has no storage`))
@@ -496,10 +540,10 @@ member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &
 /// The byte the member `label` of a value of `base` starts at, `.None` when it
 /// has no such member.
 member_at :: (fn(p : &Printer, base : &TypeValue, label : &String, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(Option(usize), Unprinted)))({
-  shape := type_shape(&_as_stored(base));
+  shape := type_shape(&as_stored(base));
   match(
     &shape,
-    .Record(names, _) => match(_member_named(names, label), .Some(at) => .Ok(.Some(try(_shape_layout_at(p, &shape)).offsets(at))), .None => .Ok(.None)),
+    .Record(names, _) => match(_member_named(names, label), .Some(at) => .Ok(.Some(try(shape_layout_at(p, &shape)).offsets(at))), .None => .Ok(.None)),
     _ => .Ok(.None)
   )
 });
@@ -544,10 +588,10 @@ payload_offset :: (fn(p : &Printer, base : &TypeValue, v : usize, i : usize, ens
       });
       inner := match(
         &members(data),
-        .Overlay(_, payloads) => _shape_layout_at(p, &payloads(at)),
+        .Overlay(_, payloads) => shape_layout_at(p, &payloads(at)),
         _ => .Err(unprinted(Why.Layout, `the payload of ${type_to_string_for_message(base)} is no overlay`))
       );
-      .Ok(try(_shape_layout_at(p, &shape)).offsets(data) + try(inner).offsets(_stored_before(&fields, i)))
+      .Ok(try(shape_layout_at(p, &shape)).offsets(data) + try(inner).offsets(_stored_before(&fields, i)))
     },
     .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
     _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} holds no payload by value`))
@@ -628,7 +672,7 @@ _cell_payload_offset :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .
     &shape,
     .Record(names, _) => match(
       _member_named(names, &label),
-      .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
+      .Some(at) => .Ok(try(shape_layout_at(p, &shape)).offsets(at)),
       // A payload without bytes has no member.
       .None => .Ok(usize(0))
     ),
@@ -767,16 +811,11 @@ _empty_variant :: (fn(base : &TypeValue, ensures(v <= usize(1))) -> (v : usize))
     _ => usize(0)
   )
 );
-/// Whether `d` can be the tag of a value whose tag is a `bits` wide C `enum`.
-/// One that cannot (MSVC keeps an `enum` at 32 bits) is not guessed at.
-_fits_tag :: (fn(d : i64, bits : u32, ensures(fits || (bits < u32(64)))) -> (fits : bool))(
-  (bits >= u32(64)) || ((d >= i64(-2147483648)) && (d <= i64(4294967295)))
-);
 /// The byte the tag of the enum `base` is at and its IR type; `.None` for an
 /// enum that is kept as a nullable pointer and has no tag.
 _tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(Option(Tuple(usize, IrType)), Unprinted)))({
   shape := type_shape(base);
-  l := try(_shape_layout_at(p, &shape));
+  l := try(shape_layout_at(p, &shape));
   match(
     &shape,
     .Same(_) => .Ok(.None),
@@ -788,7 +827,7 @@ _tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true
     .Record(names, members) => match(
       _member_named(names, &String.from("tag")),
       .Some(at) => {
-        tag := try(_shape_layout_at(p, &members(at)));
+        tag := try(shape_layout_at(p, &members(at)));
         .Ok(.Some((l.offsets(at), IrType.Int(u32(tag.size * usize(8))))))
       },
       .None => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
@@ -803,11 +842,9 @@ derive(TagBytes, Copy, Clone);
 _discriminant :: (fn(base : &TypeValue, v : usize, ty : IrType, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(i64, Unprinted)))({
   all := try(_discriminants(base));
   d := match(all.get(v).copied(), .Some(d) => d, .None => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no variant ${v}`))));
-  bits := match(ty, .Int(n) => n, _ => u32(0));
-  if(!_fits_tag(d, bits), {
-    return(.Err(unprinted(Why.Layout, `the discriminant ${d} does not fit the tag of ${type_to_string_for_message(base)}`)));
-  });
-  .Ok(d)
+  // Microsoft's ABI keeps the tag of every enum an `int`, and C then stores the
+  // low bytes of a wider value.
+  .Ok(match(ty, .Int(bits) => if((bits > u32(0)) && (bits < u32(64)), (d << (u32(64) - bits)) >> (u32(64) - bits), d), _ => d))
 });
 /// The tag variant `v` of the enum `base` has, `.None` for an enum kept as a
 /// nullable pointer.
@@ -829,7 +866,7 @@ store_variant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, at : IrValu
     try(_tag_of(p, base)),
     .Some(tag) => {
       constant := p.w.const_int(tag.1, try(_discriminant(base, v, tag.1)));
-      align := try(_shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+      align := try(shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
       beside := offset_from(p, at, tag.0);
       p.w.emit_store(constant, beside, align);
       .Ok(())
@@ -860,10 +897,13 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
       return(.Ok(p.w.emit_int_cast(second, word, false)));
     }
   );
-  align := try(_shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+  align := try(shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
   beside := offset_from(p, spot.at, tag.0);
   held := p.w.emit_load(tag.1, beside, align);
-  all := try(_discriminants(&base));
+  mut(all) := try(_discriminants(&base));
+  for(all.indices(), i => {
+    all(i) = try(_discriminant(&base, i, tag.1));
+  });
   (mut(same) : bool) = true;
   for(all.indices(), i => {
     if(all(i) != i64(i), {
@@ -901,6 +941,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(KnownObject, StaticObject, StepAt, TaskAt, Printer);
+export(KnownObject, StaticObject, StepAt, TaskAt, PlaceInScope, DebugState, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
+export(own_shape, as_stored, shape_layout_at, value_base, field_offset, member_offset, member_at, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);

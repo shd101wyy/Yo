@@ -62,6 +62,26 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+trait 声明它的成员 `name : Type`，由每个 `impl` 给出它们。函数或常量可以有默认值 `(name : Type) ?= value`；没有写出该成员的 `impl` 取用它：
+
+```yo
+Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+Pool :: struct(id : i32);
+Page :: struct(id : i32);
+impl(Pool, Limited(Item : i32)); // Pool.LIMIT 是 8
+impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
+```
+
+- 关联类型没有默认值：每个 `impl` 给出自己的类型。
+- 常量的默认值对每个类型都是同一个值，因此不能写 `Self`。函数的默认实现可以。
+- 不允许任何 `impl` 改变的常量不是成员。请在 trait 旁边用 `::` 定义它。
+
+用其他方式写的成员，例如 `LIMIT := usize(8)` 或 `Item ?= i32`，是错误 E0646。
+
 在接收者之后，`impl` 接受：
 
 - 类型自身的成员 `name : value`；

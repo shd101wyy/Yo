@@ -58,9 +58,11 @@
 { SharedList, TypeValue, t_reference } :: import("../../types/definitions.yo");
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { needed } :: import("./needed.yo");
-{ Lends, no_lends } :: import("./lends.yo");
-{ step_base, place_type, operand_type, has_drop_glue, rvalue_type } :: import("../../yir/place-type.yo");
+{ Lends, no_lends, stored_place } :: import("./lends.yo");
+{ step_base, place_type, operand_type, has_drop_glue, rvalue_type, sig_params } :: import("../../yir/place-type.yo");
 {
   AggregateKind,
   Body,
@@ -71,6 +73,7 @@
   ClauseKind,
   ConstId,
   ConstKind,
+  DataId,
   FnRefId,
   LocalId,
   LocalKind,
@@ -85,10 +88,13 @@
   RegionKind,
   RuntimeFn,
   Rvalue,
+  StaticId,
   Step,
   Stmt,
   StmtId,
+  SuspendKind,
   call_operands,
+  linkage_is_extern,
   token_position
 } :: import("../../yir/body.yo");
 { VcDecl, VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, new_vc_query, vc_eq, vc_imp, vc_or } :: import("../terms.yo");
@@ -245,7 +251,7 @@ Variables :: struct(
   /// For a variable of a symbol the walk lost the value of, why.
   whys : HashMap(String, String),
   /// For a variable that is an enum's variant, that the enum has that one; for
-  /// an alignment, that it is not 0.
+  /// an alignment, that it is not 0; for the length of a constant, its value.
   ranges : HashMap(String, VcTerm)
 );
 derive(Variables, Clone);
@@ -379,6 +385,9 @@ Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), am
 _MAX_FRAMES :: usize(6);
 _MAX_CALLEE :: usize(150);
 _MAX_FOLLOWED :: usize(6000);
+/// A callee that may write through a raw pointer and that says in clauses what
+/// it gives is walked when it has at most this many statements of its own.
+_MAX_WRITER :: usize(40);
 /// A walk of one body. `types` and `lends` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
@@ -680,7 +689,11 @@ impl(
   /// The location `place` names in `st`: each step through a reference is
   /// replaced by the place the reference has there. `.None` when the path
   /// does not fit its type.
-  resolve : (fn(self : &mut Self, body : &Body, st : &State, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(&r, .Some(at) => (at.exact || (body.places(usize(place)).step_count >= u32(0))), .None => true))) -> (r : Option(_Resolved)))({
+  resolve : (fn(self : &mut Self, body : &Body, st : &State, place : PlaceId, requires(usize(place) < body.places.len()), ensures(match(&r, .Some(at) => (at.exact || (body.places(usize(place)).step_count >= u32(0))), .None => true))) -> (r : Option(_Resolved)))(
+    self._resolve_steps(body, st, place, body.places(usize(place)).step_count)
+  ),
+  /// The location that the first `count` steps of `place` name.
+  _resolve_steps : (fn(self : &mut Self, body : &Body, st : &State, place : PlaceId, count : u32, requires((usize(place) < body.places.len()) && (count <= body.places(usize(place)).step_count)), ensures(match(&r, .Some(at) => (at.exact || (count > u32(0)) || (body.locals(usize(body.places(usize(place)).local)).kind == LocalKind.GlobalMut)), .None => true))) -> (r : Option(_Resolved)))({
     pl := body.places(usize(place));
     l := usize(pl.local);
     (mut(loc) : Loc) = _whole(Root.Local(self.base + l));
@@ -688,7 +701,7 @@ impl(
     (mut(exact) : bool) = (body.locals(l).kind != LocalKind.GlobalMut);
     (mut(raw) : bool) = false;
     (mut(i) : u32) = u32(0);
-    while(i < pl.step_count, i = (i + u32(1)), {
+    while(i < count, i = (i + u32(1)), {
       step := body.steps(usize(pl.first_step + i));
       if(!exact, {
         // The rest of the path starts from a value nothing is known of.
@@ -1003,6 +1016,39 @@ impl(
   _fat_len : (fn(self : &mut Self, sym : usize, requires(sym < self.symbols.all.len()), ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (t : Option(VcTerm)))({
     n := self.part_of(sym, &`len`, &t_usize());
     self.term_of(&n)
+  }),
+  /// The number of elements that the raw pointer behind `place` says it has,
+  /// where `place` is all that it points at, a slice or a `str`. A copy of a
+  /// pointer has the pointer's length, whatever was written to its memory.
+  _raw_len : (fn(self : &mut Self, body : &Body, st : &State, place : PlaceId, requires(usize(place) < body.places.len()), ensures(t.is_none() || (body.places(usize(place)).step_count > u32(0)))) -> (t : Option(VcTerm)))({
+    pl := body.places(usize(place));
+    unsized := match(place_type(body, place), .Ok(ty) => match(step_base(&ty), Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false), .Err(_) => false);
+    if(!unsized || (pl.step_count == u32(0)), {
+      return(.None);
+    });
+    last := (pl.step_count - u32(1));
+    if(match(body.steps(usize(pl.first_step + last)), .DerefRaw => false, _ => true), {
+      return(.None);
+    });
+    at := try(self._resolve_steps(body, st, place, last));
+    if(!at.exact, {
+      return(.None);
+    });
+    match(self.read_loc(body, st, &at.loc), .Some(v) => match(&v, Rc(.Sym(sym)) => self._fat_len(sym.*), _ => Option(VcTerm).None), .None => .None)
+  }),
+  /// A new reference or raw pointer of type `ty` to `n` elements.
+  _fat : (fn(self : &mut Self, st : &mut State, ty : &TypeValue, n : &Option(VcTerm), ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
+    view := self.symbols.fresh(ty, false, "memory");
+    match(
+      n,
+      .Some(count) => {
+        // The length is known, though the elements are not.
+        _len := self.symbols.part(view, &`len`, &t_usize(), false, "");
+        match(self._fat_len(view), .Some(len) => self.add_fact(st, vc_eq(&len, count), true), .None => ());
+      },
+      .None => ()
+    );
+    _sym(view)
   }),
   /// Push to `out` that `a` in `sa` and `b` in `sb`, two values of type `ty`,
   /// are equal in each scalar they hold, as far as both are known. Leaving
@@ -1334,7 +1380,7 @@ impl(
       ty := Rc.clone(self.types(i));
       // A lent local that some path has set is not one without a value:
       // `write_loc` asks.
-      if(self.lends.any(i), {
+      if(self.lends.ever(i), {
         for(
           &mut vals,
           v => if(_is_unset(&v.*), {
@@ -1431,13 +1477,52 @@ _static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), en
     .Drop(place, _, _) => {
       r = match(place_type(body, place.*), .Ok(t) => if(has_drop_glue(&t), reach_of(&t), _no_reach()), .Err(_) => Reach(lends : true, raw : true));
     },
+    .Suspend(..) => {
+      r = Reach(lends : true, raw : true);
+    },
     _ => ()
   );
   r
 });
+/// The function that `f` names in `body`: the one the evaluator resolved, or the
+/// member `<type id>.<name>` of a type whose impl was not finished there
+/// (`FnRef`). The finished type has it in its table, where another may have the
+/// name too (a trait implemented for two types of index): it is the one whose
+/// parameters have the types of the call, when the bodies of all of the name
+/// are at hand to tell and no second one fits.
+_function_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(id.is_some() || body.fns(usize(f)).instance.is_none())) -> (id : Option(FuncId)))({
+  row := body.fns.index(usize(f));
+  if(row.instance.is_some() || linkage_is_extern(&row.linkage), {
+    return(row.instance.clone());
+  });
+  def := row.def.text();
+  dot := match(def.rfind("."), .Some(at) => at, .None => return(.None));
+  slots := sig_params(&row.sig);
+  (mut(found) : Option(FuncId)) = .None;
+  for(get_type_trait_methods_by_name(&def.substring(usize(0), dot), &def.substring(dot + usize(1), def.len())), entry => {
+    id := match(&entry.value, .Some(Rc(.FuncVal(data, _))) => data.*.*.func_id.clone(), _ => return(.None));
+    n := match(bodies.find(&id), .Some(at) => at, .None => return(.None));
+    if(_takes(bodies.all.index(n), &slots), {
+      if(match(&found, .Some(other) => (other.* != id), .None => false), {
+        return(.None);
+      });
+      found = .Some(id);
+    });
+  });
+  found
+});
+/// Whether the parameters of `callee` have the types `slots`.
+_takes :: (fn(callee : &Body, slots : &ArrayList(TypeValue), ensures(!takes || (callee.signature.params.len() == slots.len()))) -> (takes : bool))({
+  params := &callee.signature.params;
+  (params.len() == slots.len()) && slots.indices().all({ params, callee, slots }(i) => (type_key(&step_base(&callee.locals(usize(params.*(i))).ty)) == type_key(&step_base(&slots(i)))))
+});
 /// The body of the function that `f` names in `body`, when it is at hand.
 _body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(n, .Some(i) => (i < bodies.all.len()), .None => true))) -> (n : Option(usize)))(
-  match(&body.fns(usize(f)).instance, .Some(id) => bodies.find(id), .None => .None)
+  match(_function_of(bodies, body, f), .Some(id) => bodies.find(&id), .None => .None)
+);
+/// Whether `f` names `assert` of `std/assert`.
+_is_user_assert :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(!is || (body.fns(usize(f)).name == "assert"))) -> (is : bool))(
+  (body.fns(usize(f)).name == "assert") && match(_body_of(bodies, body, f), .Some(at) => token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_some(), .None => false)
 );
 /// The compiler's own function `f` writes no place the program lent. The
 /// others run code of the program, or are handed a pointer to write to.
@@ -1605,16 +1690,12 @@ skip_reason :: (fn(body : &Body, ensures(why.is_some() || (body.complete && body
     !body.rejections.is_empty() => {
       return(.Some(String.from("rejected")));
     },
-    ((body.kind == BodyKind.Async) || (body.kind == BodyKind.Generator) || (body.kind == BodyKind.Coroutine)) => {
-      return(.Some(String.from("suspends")));
-    },
     true => ()
   );
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
     why := match(
       &body.stmts(s),
-      .Suspend(..) => Option(String).Some(String.from("suspends")),
       .Asm(..) => Option(String).Some(String.from("asm")),
       .Jump(target) => if(_target_ok(body, s, target.*), Option(String).None, Option(String).Some(String.from("jump"))),
       .Branch(_, targets) => {
@@ -1649,6 +1730,7 @@ impl(
       .Copy(place) => self.read_place(body, st, place),
       .Move(place) => self.read_place(body, st, place),
       .Const(id) => .Some(self.constant(body, id)),
+      .Static(id) => .Some(self._address(body, id, &Rc.clone(body.statics(usize(id)).ty))),
       _ => match(operand_type(body, op), .Ok(ty) => .Some(self.unknown(&ty, "constant")), .Err(_) => .None)
     )
   ),
@@ -1658,6 +1740,7 @@ impl(
     literal := match(&c.kind, .Value => true, .Made => true, _ => false);
     if(literal, {
       match(_constant_val(&c.text, &c.ty, u32(0)), .Some(v) => return(v), .None => ());
+      match(c.value, .Some(d) => return(self._known(body, d, u32(0))), .None => ());
     });
     v := self.unknown(&c.ty, "constant");
     // C's: an alignment is a positive power of two. Of a size nothing is said.
@@ -1676,6 +1759,64 @@ impl(
       )
     );
     v
+  }),
+  /// The value that row `d` of `Body.data` is.
+  _known : (fn(self : &mut Self, body : &Body, d : DataId, depth : u32, requires(usize(d) < body.data.len()), ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (v : Val))({
+    row := body.data(usize(d)).clone();
+    if(
+      depth <= _MAX_LEAF_DEPTH,
+      match(
+        &row.kind,
+        .Scalar(text) => match(scalar_of_type(&row.ty), .Some(s) => match(const_term(text, s), .Some(t) => return(_term(t)), .None => ()), .None => ()),
+        .Address(s, path) => if(path.is_empty(), {
+          return(self._address(body, s.*, &row.ty));
+        }),
+        .Parts(kind, list) => {
+          count := usize(list.count);
+          fits := match(
+            kind,
+            .Variant(_) => variant_payloads(&row.ty).is_some(),
+            .Array => ((_array_len(&row.ty) == Option(usize).Some(count)) && (count <= _MAX_ELEMENTS)),
+            (.Struct | .Tuple) => match(record_fields(&row.ty), .Some(fields) => (fields.len() == count), .None => false),
+            _ => false
+          );
+          if(fits, {
+            mut(parts) := ArrayList(Val).with_capacity(count);
+            for(usize(0) .. count, i => parts.push(recur(&mut self.*, body, body.data_items(usize(list.first) + i), depth + u32(1))));
+            return(Rc.new(match(kind, .Variant(w) => ValNode.Variant(v : usize(w.*), parts : parts), _ => ValNode.Rec(parts : parts))));
+          });
+        },
+        _ => ()
+      )
+    );
+    self.unknown(&row.ty, "constant")
+  }),
+  /// The address of static `s` of `body`, of type `ty`. What the object holds is
+  /// not said: a program may write one through a raw pointer. The length of a
+  /// string's bytes, or of an array's elements, is a part of the address.
+  _address : (fn(self : &mut Self, body : &Body, s : StaticId, ty : &TypeValue, requires(usize(s) < body.statics.len()), ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))({
+    at := self.symbols.fresh(ty, false, "constant");
+    unsized := match(referent_of(ty), .Some(to) => match(step_base(&to.ty), Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false), .None => false);
+    held := match(body.statics(usize(s)).value, .Some(d) => match(&body.data(usize(d)).kind, .Bytes(bytes) => Option(usize).Some(bytes.len()), .Parts(kind, list) => if(kind.* == AggregateKind.Array, Option(usize).Some(usize(list.count)), Option(usize).None), _ => Option(usize).None), .None => Option(usize).None);
+    match(
+      held,
+      .Some(n) => if(unsized, {
+        _len := self.symbols.part(at, &`len`, &t_usize(), false, "");
+        match(
+          self._fat_len(at),
+          .Some(len) => match(
+            &len,
+            Rc(.Var(name, _)) => {
+              _new := self.vars.ranges.insert(name.clone(), vc_eq(&len, &bv_term(u64(n), pointer_bits())));
+            },
+            _ => ()
+          ),
+          .None => ()
+        );
+      }),
+      .None => ()
+    );
+    _sym(at)
   }),
   /// Forget what a callee that is handed `v` may have written: the place of
   /// each `&mut` in it, or everything a `&mut` it holds may name.
@@ -1743,7 +1884,8 @@ impl(
       .Ref(is_mut, place, _) => {
         at := try(self.resolve(body, st, place.*));
         if(!at.exact, {
-          return(.Some(self.unknown(&ty, "memory")));
+          n := self._raw_len(body, st, place.*);
+          return(.Some(self._fat(st, &ty, &n)));
         });
         // A reborrow of all a reference names is that reference.
         match(
@@ -1846,6 +1988,9 @@ impl(
             .None => ()
           );
         });
+        if((op.* == PrimOp.FatFromParts) && (kinds.len() == usize(1)) && (kinds(usize(0)) == Scalar.Int(width : pointer_bits(), signed : false)), {
+          return(.Some(self._fat(st, &ty, &Option(VcTerm).Some(Rc.clone(terms(usize(0)))))));
+        });
         known := if(terms.len() == usize(list.count), prim_term(op.*, &terms, &kinds), Option(VcTerm).None);
         .Some(match(known, .Some(t) => match(scalar_of_type(&ty), .Some(s) => self.define(st, t, s), .None => self.unknown(&ty, "operator")), .None => self.unknown(&ty, "operator")))
       },
@@ -1887,6 +2032,7 @@ impl(
       },
       .Assign(.Some(dest), _) => (_is_mut_global(body, dest.*) || (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*))),
       .Drop(..) => _is_call_or_glue(body, s),
+      .Suspend(..) => true,
       _ => false
     )
   ),
@@ -1902,20 +2048,16 @@ impl(
     mut(known) := true;
     for(
       &body.stmts,
-      s => match(
-        s,
-        .Assign(.Some(d), rv) => if(body.places(usize(d.*)).local == pl.local, {
-          made = true;
-          known = (
-            known && match(
-              rv,
-              .Ref(true, of, _) => ((!_through_reference(body, of.*) && !_through_raw(body, of.*)) || self._through_parameter(body, st, r, of.*)),
-              _ => false
-            )
-          );
-        }),
-        _ => ()
-      )
+      s => if(match(stored_place(s), .Some(d) => (body.places(usize(d)).local == pl.local), .None => false), {
+        made = true;
+        known = (
+          known && match(
+            s,
+            .Assign(_, .Ref(true, of, _)) => ((!_through_reference(body, of.*) && !_through_raw(body, of.*)) || self._through_parameter(body, st, r, of.*)),
+            _ => false
+          )
+        );
+      })
     );
     made && known
   }),
@@ -1933,7 +2075,7 @@ impl(
     entry := match(st.vals.get(self.base + usize(pl.local)), .Some(v) => match(v, Rc(.Sym(id)) => self.symbols.all(id.*).entry, _ => false), .None => false);
     mut(same) := ((steps == usize(1)) && entry);
     for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
-      same = (same && match(&body.stmts(s), .Assign(.Some(d), _) => ((body.places(usize(d.*)).local != pl.local) || _through_reference(body, d.*)), _ => true));
+      same = (same && match(stored_place(&body.stmts(s)), .Some(d) => ((body.places(usize(d)).local != pl.local) || _through_reference(body, d)), .None => true));
     });
     same
   }),
@@ -2006,11 +2148,7 @@ impl(
   /// has as an ordinary call: its first argument is what must hold. The
   /// callee's body then says that it held.
   _user_assert : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
-    if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
-      return(());
-    });
-    at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(()));
-    if(token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_none(), {
+    if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || args.is_empty() || !_is_user_assert(bodies, body, f), {
       return(());
     });
     goal := self.term_of(&args(usize(0)));
@@ -2023,7 +2161,7 @@ impl(
   /// `st.ended` when it never returns.
   _walk_callee : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.frames.len() == old(self.frames.len()))) -> (v : Option(Val)))({
     self.declined = String.from("no body");
-    id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(.None));
+    id := match(_function_of(bodies, body, f), .Some(i) => i, .None => return(.None));
     at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(.None));
     callee := bodies.all.index(at);
     n := callee.stmts.len();
@@ -2031,8 +2169,21 @@ impl(
       self.frames.contains(&id) => String.from("recursion"),
       ((self.frames.len() >= _MAX_FRAMES) || (n > _MAX_CALLEE) || ((self.followed + n) > _MAX_FOLLOWED)) => String.from("size"),
       (callee.signature.params.len() != args.len()) => String.from("arguments"),
-      makes_raw_pointer(callee) => String.from("raw pointer"),
+      (makes_raw_pointer(callee) && (_has_contract(callee) || !self._only_reads(bodies, callee, usize(0), n, true))) => String.from("raw pointer"),
       true => match(skip_reason(callee), .Some(why) => why, .None => String.new())
+    );
+    // A callee that writes through a raw pointer leaves nothing known of the
+    // memory that this body lent, but for what its clauses say. Those need not
+    // its body.
+    if(
+      (n > _MAX_WRITER) && self.declined.is_empty() && self._may_write_raw(bodies, body, &Callee.Direct(f : f)),
+      match(
+        self._contract_at(bodies, at),
+        .Some(c) => if(!c.*.posts.is_empty(), {
+          self.declined = String.from("contract");
+        }),
+        .None => ()
+      )
     );
     if(!self.declined.is_empty(), {
       return(.None);
@@ -2106,7 +2257,10 @@ impl(
   // -------------------------------------------------------------------------
   /// Whether the statements `from` to `end` of `body` write nothing but whole
   /// locals of their own, and run no code that may write anything else.
-  _only_reads : (fn(self : &mut Self, bodies : &Bodies, body : &Body, from : usize, end : usize, requires((from <= end) && (end <= body.stmts.len())), ensures(only || (from < end))) -> (only : bool))({
+  /// `whole`: they are the body, which may return and may take an address. A
+  /// call of such a body changes no place, whoever gets the pointer: only a
+  /// write through it does, and each is forgotten where it stands.
+  _only_reads : (fn(self : &mut Self, bodies : &Bodies, body : &Body, from : usize, end : usize, whole : bool, requires((from <= end) && (end <= body.stmts.len())), ensures(only || (from < end))) -> (only : bool))({
     mut(only) := true;
     for(from .. end, s => {
       only = (
@@ -2117,14 +2271,14 @@ impl(
               dest,
               .Some(d) => {
                 pl := body.places(usize(d.*));
-                (pl.step_count == u32(0)) && match(body.locals(usize(pl.local)).kind, (.Temp | .Hidden | .Old | .Named) => true, _ => false)
+                (pl.step_count == u32(0)) && match(body.locals(usize(pl.local)).kind, (.Temp | .Hidden | .Old | .Named) => true, .Result => whole, _ => false)
               },
               .None => true
             ) &&
               match(
                 rv,
                 .Ref(is_mut, _, _) => !is_mut.*,
-                .AddrOf(_) => false,
+                .AddrOf(_) => whole,
                 .Opaque(..) => false,
                 .Call(callee, args) => {
                   mut(operands) := ArrayList(Operand).new();
@@ -2140,6 +2294,7 @@ impl(
           ),
           .Drop(..) => !_is_call_or_glue(body, s),
           (.Read(_) | .StorageDead(_) | .Check(..) | .Branch(..) | .Jump(_) | .Diverge) => true,
+          .Return => whole,
           _ => false
         )
       );
@@ -2162,9 +2317,9 @@ impl(
     if(match(
       &found,
       .Some(c) => {
-        mut(only) := self._only_reads(bodies, body, usize(0), c.entry);
+        mut(only) := self._only_reads(bodies, body, usize(0), c.entry, false);
         for(&c.all, r => {
-          only = (only && self._only_reads(bodies, body, r.from, r.check));
+          only = (only && self._only_reads(bodies, body, r.from, r.check, false));
         });
         !only
       },
@@ -2205,7 +2360,7 @@ impl(
   /// the caller's places are what they were.
   _open_contract : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(opened.is_some() || (self.frames.len() == old(self.frames.len())))) -> (opened : Option(_Opened)))({
     at := try(_body_of(bodies, body, f));
-    id := try(body.fns(usize(f)).instance.clone());
+    id := try(_function_of(bodies, body, f));
     callee := bodies.all.index(at);
     if((self.frames.len() >= _MAX_FRAMES) || (callee.signature.params.len() != args.len()), {
       return(.None);
@@ -2302,11 +2457,11 @@ impl(
       for(
         r.from .. r.check,
         s => match(
-          &callee.stmts(s),
-          .Assign(.Some(d), _) => {
-            now.vals(opened.base + usize(callee.places(usize(d.*)).local)) = _sym(_UNSET);
+          stored_place(&callee.stmts(s)),
+          .Some(d) => {
+            now.vals(opened.base + usize(callee.places(usize(d)).local)) = _sym(_UNSET);
           },
-          _ => ()
+          .None => ()
         )
       );
       match(
@@ -2388,8 +2543,11 @@ impl(
       .None => ()
     );
     at := try(self.resolve(body, st, place));
+    if(!at.exact, {
+      return(.Some(self._raw_len(body, st, place)));
+    });
     unsized := match(step_base(&ty), Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false);
-    if(!at.exact || !at.loc.path.is_empty() || !unsized, {
+    if(!at.loc.path.is_empty() || !unsized, {
       return(.Some(.None));
     });
     .Some(match(at.loc.root, .Ref(sym) => self._fat_len(sym), .Local(_) => Option(VcTerm).None))
@@ -2423,23 +2581,19 @@ impl(
     (mut(s) : usize) = usize(r.first);
     while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
       match(
-        &body.stmts(s),
-        .Assign(dest, _) => match(
-          dest,
-          .Some(d) => {
-            l := (self.base + usize(body.places(usize(d.*)).local));
-            ty := Rc.clone(self.types(l));
-            // One that is unset here is set again in every turn that reads it.
-            // One that is lent and outlives the turn has a value from the last.
-            if(!_is_unset(&st.vals(l)) || (self.lends.any(l) && !_ends_in(body, r, body.places(usize(d.*)).local)), {
-              st.vals(l) = self.unknown(&ty, "loop");
-            });
-            writes = (writes || self.lends.any(l));
-            owned = (owned || self.lends.outside(l) || _through_owned(body, d.*));
-          },
-          .None => ()
-        ),
-        _ => ()
+        stored_place(&body.stmts(s)),
+        .Some(d) => {
+          l := (self.base + usize(body.places(usize(d)).local));
+          ty := Rc.clone(self.types(l));
+          // One that is unset here is set again in every turn that reads it.
+          // One that is lent and outlives the turn has a value from the last.
+          if(!_is_unset(&st.vals(l)) || (self.lends.ever(l) && !_ends_in(body, r, body.places(usize(d)).local)), {
+            st.vals(l) = self.unknown(&ty, "loop");
+          });
+          writes = (writes || self.lends.any(l));
+          owned = (owned || self.lends.outside(l) || _through_owned(body, d));
+        },
+        .None => ()
       );
       match(
         &body.stmts(s),
@@ -2860,11 +3014,13 @@ impl(
     for(first .. end, s => {
       if(!waiting(s).is_empty(), {
         self.now_at = u32(s);
+        self.lends.arrive(s);
         now := self.join(body, &waiting(s));
         self.statement(bodies, body, s, now, &mut waiting, &mut returned, &mut back);
       });
     });
     self.now_at = at;
+    self.lends.arrive(usize(at));
     self.edge = outer;
   }),
   /// Walk the statements of `body` from the state `entry`: the states in
@@ -2898,6 +3054,7 @@ impl(
       if(self.dry, {
         self.turned = (self.turned + usize(1));
       });
+      self.lends.arrive(s);
       mut(st) := self.join(body, &waiting(s));
       waiting(s).clear();
       if(!(inside && (s == first)), {
@@ -2909,7 +3066,10 @@ impl(
             if(!self.dry, self.check_head(bodies, body, &st, u32(r), HeadEdge.Entry));
           });
         });
-        if(heads, self.enter_loop(bodies, body, &mut st, s));
+        if(heads, {
+          self.enter_loop(bodies, body, &mut st, s);
+          self.lends.arrive(s);
+        });
       });
       self.statement(bodies, body, s, st, &mut waiting.*, &mut returned.*, &mut back.*);
       if(!self.dry, {
@@ -2917,6 +3077,37 @@ impl(
         back.clear();
       });
     });
+  }),
+  /// The body gives control back in `st`, waiting for the future `value` under
+  /// the `io` of `kind` or handing out the item `value`, and goes on with a new
+  /// value in `dest`. Meanwhile any code may run: it may write what somebody
+  /// else has the address of, and nothing else (`lends.yo`).
+  _suspend : (fn(self : &mut Self, body : &Body, st : &mut State, kind : &SuspendKind, value : &Option(Operand), dest : &Option(PlaceId), ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
+    mut(given) := ArrayList(Operand).new();
+    match(kind.*, .Await(io) => given.push(io), .Yield => ());
+    match(value.*, .Some(v) => given.push(v), .None => ());
+    for(
+      &given,
+      o => match(
+        self.operand_val(body, &mut st.*, o.*),
+        .Some(v) => self.hand_over(body, &mut st.*, &v),
+        .None => _give_up(&mut st.*)
+      )
+    );
+    _lose(&mut st.*, String.from("suspends"));
+    self.forget_raw(&mut st.*);
+    match(
+      dest.*,
+      .Some(d) => match(
+        place_type(body, d),
+        .Ok(ty) => {
+          v := self.unknown(&ty, "suspends");
+          match(self.resolve(body, st, d), .Some(at) => self.write_loc(body, &mut st.*, &at, &v), .None => _give_up(&mut st.*));
+        },
+        .Err(_) => _give_up(&mut st.*)
+      ),
+      .None => ()
+    );
   }),
   /// Record the `check` at `s` when no path gets there.
   unreached : (fn(self : &mut Self, body : &Body, s : usize, requires(s < body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)(
@@ -3021,7 +3212,9 @@ impl(
       .Diverge => {
         falls = false;
       },
-      .Suspend(..) => _give_up(&mut now),
+      .Suspend(kind, _, value, dest) => {
+        self._suspend(body, &mut now, kind, value, dest);
+      },
       .Asm(..) => _give_up(&mut now)
     );
     if(falls && !now.ended && ((s + usize(1)) < waiting.len()), {
@@ -3290,10 +3483,16 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
       mut(checks) := ArrayList(CheckObligation).new();
       (mut(s) : usize) = usize(0);
       while(s < body.stmts.len(), s = (s + usize(1)), {
-        match(
+        kind := match(
           &body.stmts(s),
-          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
-          _ => ()
+          .Check(k, _, _) => Option(CheckKind).Some(k.*),
+          .Assign(_, .Call(.Direct(f), _)) => if(_is_user_assert(bodies, body, f.*), .Some(CheckKind.Assert), .None),
+          _ => .None
+        );
+        match(
+          kind,
+          .Some(k) => checks.push(CheckObligation(stmt : u32(s), kind : k, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
+          .None => ()
         );
       });
       return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks, vars : _no_variables(), work : usize(0), guesses : ArrayList(Guess).new()));

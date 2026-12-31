@@ -84,3 +84,25 @@ and "the newtype operations are defined only if the result satisfies the predica
 own example is the binary search's midpoint, `(lo + hi) / 2`, "erroneous" for an `int32` `newtype`
 and to be written `lo + (hi - lo) / 2`. Yo's ports of the tutorial's examples meet five such places,
 among them `Abs` at the minimum and that midpoint.
+
+## Addendum 2026-12-31: a clause that promises never to stop (issue #3021)
+
+The issue asks for an opt-in clause on a function under which each reachable `panic` and each unproved guard of the body is an
+obligation, and a call of a function without it a place where the caller may stop. It is the same question, asked by the author
+and not by default, and it has the `panic`s in it, which the recommendation above leaves out. ADA_SPARK §3.1 (an unreachable
+`panic` as an obligation) goes here too. The clause does not touch D12: it would say nothing of a loop that does not end.
+
+**Recommendation: no clause now. K6 decides it with the rest of this question, and an unreachable `panic` is then an obligation wherever an
+overflow is one.**
+
+1. *Almost nothing could carry it.* A failed allocation is a `panic` in `ArrayList.push` and in all that grows, so a function
+   that pushes, joins two strings or boxes a value cannot promise it, however well it is proved. A form that leaves
+   allocation out says less than its name.
+2. *It spreads.* Every callee has to state it, std's first, or each call is an open obligation. That is a second contract on
+   std beside the one that S6d asks for.
+3. *What it would say of one body can be read today.* Each guard, each `assert` and each `requires` of a call has a row, and
+   `unwrap` and `expect` are such a `requires`. A `panic` alone has none. With `assert(false, "why")` in its place it has one, and the row
+   is `proved` when the place cannot be reached. `--explain` will name the `panic`s that are left (PROOF_KERNEL §11.2).
+
+What would change it: a user who needs the promise for a function without allocation, an interrupt handler or a parser over a
+given buffer, and whose rows do not carry it.

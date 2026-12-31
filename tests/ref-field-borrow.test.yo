@@ -507,3 +507,21 @@ test("an element borrow beside a &Dyn is rejected", {
   comptime_expect_error(dyn_beside(&mut xs(usize(0)), &d), "could hold a handle");
   assert(xs.len() == usize(1), "nothing ran");
 });
+
+// `self.xs(k)` indexes the field also where the payload expects a reference:
+// the field is not itself the `&i64`.
+RfCursor :: struct(xs : &ArrayList(i64), i : usize);
+impl(
+  RfCursor,
+  peek : (fn(self : &Self) -> Option(&i64))({
+    k := self.i;
+    .Some(&self.xs(k))
+  })
+);
+test("an element of a list behind a reference field is lent in a payload", {
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  xs.push(i64(8));
+  c := RfCursor(xs : &xs, i : usize(1));
+  assert(c.peek().unwrap().* == i64(8), "the second element");
+});

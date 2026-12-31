@@ -1,6 +1,6 @@
 # `json_stringify` renders every number through `%g` — `123456789` serialises to `1.23457e+08` and parses back as `123457000`
 
-**Status: FIXED** (2026-12-28). `json.stringify` writes the shortest of `%.15g`, `%.16g` and `%.17g` that reads back as the same double, and `null` for NaN and the infinities (`_write_number` in `std/encoding/json.yo`). The `Display` half (step 2) is open as `issues/questions/2026-12-28-how-many-digits-display-writes-for-a-float.md`. Test: `tests/encoding/json.test.yo`.
+**Status: FIXED** (2026-12-28). `json.stringify` writes the shortest of `%.15g`, `%.16g` and `%.17g` that reads back as the same double, and `null` for NaN and the infinities (`_write_number` in `std/encoding/json.yo`). The `Display` half (step 2) is `issues/fixed/2026-12-28-how-many-digits-display-writes-for-a-float.md`. Test: `tests/encoding/json.test.yo`.
 
 **Severity:** S2 — `%g`'s 6 significant digits silently corrupt JSON numbers (123456789 → 1.23457e+08 → 123457000)
 

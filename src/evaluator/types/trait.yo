@@ -55,18 +55,20 @@ import("std/fmt");
 { Environment, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_to_env, env_adopt, snapshot_env, register_clause_scope, trait_clause_scope_id, clause_env_of_trait } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, InheritedContract, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { inherited_contract_for, reject_clauseless_member_function } :: import("../builtins/contracts.yo");
-{ EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_unknown_val } :: import("../../value.yo");
+{ expr_names_self } :: import("./field.yo");
 { TypeValue, TypeValueNode, trait_t_body, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_of_kind, t_unit } :: import("../../types/creators.yo");
-{ is_some_type, is_trait_type, is_function_type, is_type_kind } :: import("../../types/guards.yo");
+{ is_some_type, is_trait_type, is_function_type, is_type_kind, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { subst_new, subst_add, subst_limit_to, substitute } :: import("../../types/substitution.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { find_some_type_missing_comptime_constraint } :: import("../trait-checking.yo");
 { type_to_string, type_text_moved, bump_type_shape_epoch } :: import("../../types/string.yo");
-{ format_error_message, format_eval_failure } :: import("../../error.yo");
-{ is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, param_default_in_type_expr, unusable_param_default_error, gbc_mark, gbc_rollback_to } :: import("../utils.yo");
+{ YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, format_eval_failure, with_code } :: import("../../error.yo");
+{ Span, E_TRAIT_MEMBER_FORM } :: import("../../diagnostics.yo");
+{ is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, param_default_in_type_expr, unusable_param_default_error, gbc_mark, gbc_rollback_to, source_expr_end_byte, source_span_from_anchor } :: import("../utils.yo");
 { AnyError } :: import("std/error");
 { Token, TokenKind } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
@@ -95,7 +97,6 @@ _TraitFieldResult :: struct(
   label : String,
   ty : TypeValue,
   assoc_some_ty : Option(TypeValue),
-  assigned_value_opt : Option(EvalValue),
   default_value_opt : Option(EvalValue),
   /// The member has a default. A function's is not evaluated yet, so
   /// `default_value_opt` is `.None`.
@@ -777,13 +778,58 @@ _evaluate_member_default :: (
   );
   .Ok(_MemberDefault(value : dv, ty : member_ty))
 });
+/// E0646 at the argument `arg` of a `trait(...)`: `name := v`, `name = v` or
+/// `name :: v`. A member called `id` names its trait, which nothing reads, so
+/// the repair deletes it; what another one means is the writer's to say.
+_member_with_a_value_error :: (fn(arg : &AstExpr, requires(ast_expr_is_fn_call(arg)), ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_TRAIT_MEMBER_FORM.to_owned())), .None => false))) -> (r : YoError))({
+  label := match(arg, Rc(.FnCall(_, _, Rc(parts), _, _)) => Rc.clone(&parts(usize(0))), Rc(.Atom(..)) => Rc.clone(arg.*));
+  name := ast_expr_to_string(&if(ast_expr_is_fn_call_of(&label, BK_COLON, .Some(usize(2))), match(&label, Rc(.FnCall(_, _, Rc(parts), _, _)) => Rc.clone(&parts(usize(0))), Rc(.Atom(..)) => label.clone()), label.clone()));
+  message := `A trait declares its members and gives none a value: "${name}" has one.`;
+  tok := ast_expr_token(arg);
+  if(ast_expr_is_atom_of(&label, "id"), {
+    match(
+      _argument_span(&ast_expr_first_token(arg)),
+      .Some(span) => {
+        return(
+          with_code(
+            format_error_message_with_repair_at(
+              &tok,
+              &message,
+              &Option(String).Some(String.from("delete it: a trait has its name, and nothing reads this member")),
+              &span,
+              &String.new(),
+              &String.from("delete the member `id`")
+            ),
+            E_TRAIT_MEMBER_FORM
+          )
+        );
+      },
+      .None => ()
+    );
+  });
+  with_code(
+    format_error_message_with_help(
+      &tok,
+      &message,
+      Option(String).Some(`write \`${name} : T\` for a member that each \`impl\` gives, or define \`${name}\` with \`::\` beside the trait for a constant that every \`impl\` shares`)
+    ),
+    E_TRAIT_MEMBER_FORM
+  )
+});
+/// The argument that begins at `first`, with the comma behind it, when it
+/// stands on one line.
+_argument_span :: (fn(first : &Token, ensures(match(&span, .Some(s) => (s.row == usize(first.*.*.row)), .None => true))) -> (span : Option(Span)))({
+  start := usize(first.*.*.byte_offset);
+  end := match(source_expr_end_byte(&first.*.*.input.*, start), .Some(e) => e, .None => return(.None));
+  with_comma := ((end < first.*.*.input.*.len()) && (first.*.*.input.*.byte_at(end) == u8(44)));
+  source_span_from_anchor(first, start, if(with_comma, end + usize(1), end))
+});
 // ---------------------------------------------------------------------------
 // _evaluate_trait_field
 // ---------------------------------------------------------------------------
 /// Evaluate a single field expression inside a `trait(...)` definition.
 ///
-/// Parses the field syntax, evaluates the type, handles optional default/assigned
-/// values, sets expr info entries, and detects associated types.
+/// Parses the field syntax, evaluates the type and the default, sets expr info entries, and detects associated types.
 _evaluate_trait_field :: (
   fn(
     expr : &AstExpr,
@@ -798,49 +844,19 @@ _evaluate_trait_field :: (
 )({
   // Phase 1: detect `?=` outer wrapper
   (default_value_expr_opt : Option(AstExpr)) = Option(AstExpr).None;
-  (assigned_value_expr_opt : Option(AstExpr)) = Option(AstExpr).None;
   (expr_inner : AstExpr) = Rc.clone(expr.*);
   if(ast_expr_is_fn_call_of(expr, "?=", .Some(usize(2))), {
     inner_args := _fn_call_args(expr);
     default_value_expr_opt = .Some(match(inner_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
     expr_inner = match(inner_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
-  // Phase 2: detect `=` / `:=` / `::` assigned value
+  // A trait declares its members: `name : Type`, with a default behind it. A
+  // member with a value would be one that no impl has a say in, and that is a
+  // definition beside the trait.
   if(ast_expr_is_fn_call_of(&expr_inner, BK_ASSIGN, .Some(usize(2))) ||
     ast_expr_is_fn_call_of(&expr_inner, BK_INIT_ASSIGN, .Some(usize(2))) ||
       ast_expr_is_fn_call_of(&expr_inner, BK_CONST, .Some(usize(2))), {
-    if(ast_expr_is_fn_call_of(&expr_inner, BK_CONST, .Some(usize(2))), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&expr_inner),
-                String.from("Cannot use \"::\" for trait field. Use \":=\" instead.\nAll trait fields are compile-time only by default.")
-              )
-            )
-          )
-        )
-      );
-    });
-    av_args := _fn_call_args(&expr_inner);
-    assigned_value_expr_opt = .Some(match(av_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
-    expr_inner = match(av_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-  });
-  // Cannot have both default and assigned
-  if(default_value_expr_opt.is_some() && assigned_value_expr_opt.is_some(), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Cannot have both default value and required value for trait field.")
-            )
-          )
-        )
-      )
-    );
+    return(.Err(dyn(Box.new(_member_with_a_value_error(&expr_inner)))));
   });
   // Phase 3: parse label and type expr
   (label_str : String) = String.from("");
@@ -899,12 +915,20 @@ _evaluate_trait_field :: (
         )
       );
     });
-    // Must have default or assigned for no-colon form; e.g. `Output ?= Self`
-    if(default_value_expr_opt.is_none() && assigned_value_expr_opt.is_none(), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            if(
+              default_value_expr_opt.is_some() && is_valid_variable_name(&expr_inner),
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&expr_inner),
+                  `The member "${ast_expr_to_string(&expr_inner)}" of a trait has a default and no type.`,
+                  Option(String).Some(`write its type: \`(${ast_expr_to_string(&expr_inner)} : T) ?= ...\``)
+                ),
+                E_TRAIT_MEMBER_FORM
+              ),
               format_error_message(
                 ast_expr_token(expr),
                 `Expected label for trait field, got ${ast_expr_to_string(&expr_inner)}`
@@ -912,25 +936,8 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
-    });
-    // The expr_inner itself is the label
-    if(!is_valid_variable_name(&expr_inner), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&expr_inner),
-                `Expected identifier for trait field label, got ${ast_expr_to_string(&expr_inner)}`
-              )
-            )
-          )
-        )
-      );
-    });
-    label_str = ast_expr_text(&expr_inner).*.clone();
-    label_expr_opt = .Some(expr_inner);
+      )
+    );
   });
   // Determine expected field type from context
   (expected_field_ty_opt : Option(TypeValue)) = Option(TypeValue).None;
@@ -1055,120 +1062,26 @@ _evaluate_trait_field :: (
     }),
     .None => ()
   );
-  // Phase 5: evaluate assigned value if present
-  (assigned_val_opt : Option(EvalValue)) = Option(EvalValue).None;
-  match(
-    assigned_value_expr_opt,
-    .Some(av_expr) => {
-      field_expected_ty_opt := match(
-        field_ty_opt,
-        .Some(ft) => Option(TypeValue).Some(Rc.clone(ft)),
-        .None => expected_field_ty_opt.clone()
-      );
-      old_expected_type := ctx.expected_type.clone();
-      match(
-        &field_expected_ty_opt,
-        .Some(fet) => {
-          ctx.expected_type = .Some(ExpectedTypeCtx(Rc.clone(fet), Rc.clone(env_mut)));
-        },
-        .None => {
-          ctx.expected_type = Option(ExpectedTypeCtx).None;
-        }
-      );
-      old_self_type := ctx.self_type.clone();
-      old_self_trait_type := ctx.self_trait_type.clone();
-      ctx.self_type = .Some(Rc.clone(self_type));
-      ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      // A function value bound to the member implements it: it owes the
-      // member's contract.
-      old_inherited_contract := ctx.inherited_contract.clone();
-      ctx.inherited_contract = match(
-        trait_ty,
-        Rc(.TraitT(_, _, av_tid, _, _, _)) => inherited_contract_for(av_tid, &label_str, &field_expected_ty_opt, ast_expr_id(&av_expr)),
-        _ => Option(InheritedContract).None
-      );
-      evaluated_av_gout := ArrayList(AstExpr).new();
-      evaluated_av_gerr := evaluate_expression_guarded(&av_expr, env_mut, ctx, &mut evaluated_av_gout);
-      ctx.inherited_contract = old_inherited_contract;
-      ctx.expected_type = old_expected_type.clone();
-      ctx.self_type = old_self_type;
-      ctx.self_trait_type = old_self_trait_type;
-      match(evaluated_av_gerr, .Some(evaluated_av_ge) => return(.Err(evaluated_av_ge)), .None => ());
-      evaluated_av := match(evaluated_av_gout.get(usize(0)).cloned(), .Some(evaluated_av_g) => evaluated_av_g, .None => make_err_expr());
-      av_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_av));
-      av_info := match(
-        av_info_opt,
-        .Some(i) => Rc.clone(i),
-        .None => {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_eval_failure(
-                    ast_expr_token(&av_expr),
-                    `Failed to evaluate required value expression: ${ast_expr_to_string(&av_expr)}`
-                  )
-                )
-              )
+  // Phase 5: an associated type has no default. Each impl gives its own, and
+  // the members beside it are written over it.
+  if(default_value_expr_opt.is_some() && match(&field_ty_opt, .Some(ft) => (is_type_kind(ft) || is_type_hierarchy_type(ft)), .None => false), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_first_token(expr),
+                `The associated type "${label_str}" has a default: a trait gives none, each \`impl\` gives its own.`,
+                Option(String).Some(`declare it \`${label_str} : Type\`, and give it in each \`impl\` with \`${label_str} : ...\``)
+              ),
+              E_TRAIT_MEMBER_FORM
             )
           )
-        }
-      );
-      env_adopt(&env_mut.*, &av_info.env());
-      av := match(
-        av_info.value(),
-        .Some(v) => v,
-        .None => {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&av_expr),
-                    `Expected compile-time known value for required value, got ${ast_expr_to_string(&av_expr)}`
-                  )
-                )
-              )
-            )
-          )
-        }
-      );
-      match(
-        trait_ty,
-        Rc(.TraitT(_, _, av_cl_tid, _, _, _)) => try(
-          reject_clauseless_member_function(av_cl_tid, &label_str, &av, &av_expr, &String.from("In this trait,"), &ast_expr_token(&av_expr))
-        ),
-        _ => ()
-      );
-      // Validate type compatibility if expected type is set
-      av_ty := Rc.clone(av_info.ty());
-      match(
-        field_expected_ty_opt,
-        .Some(fet) => {
-          if(!are_types_compatible(&av_ty, &fet), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&av_expr),
-                      `Assigned value type mismatch:\nExpected type: ${type_to_string(&fet)}\nGiven type: ${type_to_string(&av_ty)}`
-                    )
-                  )
-                )
-              )
-            );
-          });
-          field_ty_opt = .Some(Rc.clone(fet));
-        },
-        .None => {
-          field_ty_opt = .Some(av_ty);
-        }
-      );
-      assigned_val_opt = .Some(av);
-    },
-    .None => ()
-  );
+        )
+      )
+    );
+  });
   // Phase 6: evaluate the default value if present. A function default is left
   // to `evaluate_trait_type`: its body may call a member declared after it.
   (default_val_opt : Option(EvalValue)) = Option(EvalValue).None;
@@ -1177,6 +1090,24 @@ _evaluate_trait_field :: (
     .Some(dv_expr) => if(!is_for_evaluating_trait_ty || !match(&field_ty_opt, .Some(ft) => is_function_type(ft), .None => false), {
       dv_declared := match(&field_ty_opt, .Some(ft) => Option(TypeValue).Some(Rc.clone(ft)), .None => expected_field_ty_opt);
       member_default := try(_evaluate_member_default(dv_expr, &label_str, &dv_declared, self_type, trait_ty, env_mut, ctx));
+      if(is_unknown_val(&member_default.value) && expr_names_self(dv_expr), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_first_token(dv_expr),
+                    `The default of the constant "${label_str}" names \`Self\`: a constant's default is one value, the same for every \`impl\`.`,
+                    Option(String).Some(`declare \`${label_str}\` without a default, or as a function: \`(${label_str.to_lowercase()} : (fn() -> T)) ?= (() -> ...)\``)
+                  ),
+                  E_TRAIT_MEMBER_FORM
+                )
+              )
+            )
+          )
+        );
+      });
       default_val_opt = .Some(member_default.value.clone());
       field_ty_opt = .Some(member_default.ty.clone());
     }),
@@ -1205,9 +1136,8 @@ _evaluate_trait_field :: (
   match(
     label_expr_opt,
     .Some(le) => {
-      label_val := match(assigned_val_opt.clone(), .Some(av) => Rc.clone(av), .None => create_unknown_val(&field_ty));
       le_info := new_expr_info(env_mut, &field_ty);
-      le_info.set_value(.Some(label_val));
+      le_info.set_value(.Some(create_unknown_val(&field_ty)));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&le), &le_info);
     },
     .None => ()
@@ -1216,9 +1146,9 @@ _evaluate_trait_field :: (
   unit_info := new_expr_info(env_mut, Rc.new(TypeValueNode.Unit));
   unit_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &unit_info);
-  // Phase 7: detect associated type (a `Type` or `?Sized` kind + !assignedValue + isForEvaluatingTraitType)
+  // Phase 7: detect associated type (a `Type` or `?Sized` kind + isForEvaluatingTraitType)
   (assoc_some_ty_opt : Option(TypeValue)) = Option(TypeValue).None;
-  if(is_for_evaluating_trait_ty && assigned_val_opt.is_none() && is_type_kind(&field_ty), {
+  if(is_for_evaluating_trait_ty && is_type_kind(&field_ty), {
     // Check if a SomeType for this label already exists in env
     existing_vars := get_variables_from_env(env_mut, &label_str);
     (found_existing : bool) = false;
@@ -1261,7 +1191,6 @@ _evaluate_trait_field :: (
       label_str,
       field_ty,
       assoc_some_ty_opt,
-      assigned_val_opt,
       default_val_opt,
       default_value_expr_opt.is_some()
     )
@@ -1516,7 +1445,7 @@ evaluate_trait_type :: (
     field_index = (field_index + usize(1));
     // `trait(Item : Tr, ...)` (VERDICTS-84 §4, E0624): an associated type's
     // kind is `Type`, and a bound on it is the trait's `where(Self.Item <: Tr)`.
-    if(field_result.assigned_value_opt.is_none() && is_bare_trait_type(&field_result.ty) && ast_expr_is_fn_call_of(&arg, ":", .Some(usize(2))), {
+    if(is_bare_trait_type(&field_result.ty) && ast_expr_is_fn_call_of(&arg, ":", .Some(usize(2))), {
       at_rhs := _fn_call_args(&arg)(usize(1)).clone();
       at_label := `Self.${field_result.label}`;
       at_text := ast_expr_to_string(&at_rhs);

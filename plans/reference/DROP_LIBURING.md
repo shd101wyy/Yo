@@ -13,6 +13,11 @@ ADD/DEL (now a one-shot interest re-armed with one MOD). It also updates the
 syscall budgets and bench numbers below. The ring layer and the backend
 ladder described here stand.
 
+**Later (v0.2.99):** the ring layer of Phase 1 followed liburing in its names and steps, and so might have owed it a
+notice in every Linux program. It has been written anew from the kernel's header and man pages, with names of its own
+(`__yo_kring_*`; [the question and its verdict](../../issues/fixed/2026-12-30-does-the-io-uring-layer-owe-liburing-a-notice.md)).
+Every `__yo_uring_*` and `__YO_IORING_*` name below is one of the old layer.
+
 **Closing outcomes (measured):**
 - **No liburing anywhere.** v0.2.45 is the first release built from Phase 1:
   - its portable C uses the vendored `__yo_uring_*` layer;

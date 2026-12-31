@@ -277,10 +277,9 @@ nothing to IR). So:
 
 Everything in §3.7 becomes such a row when its time comes.
 
-**Open, for `ll-debug`:** a function with `nounwind` and without `uwtable` gets no unwind table (M: clang 21.1.8 for
-x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C).
-clang's C front end adds the attribute there; the writer adds it on Windows alone. Whoever needs a backtrace without
-debug information elsewhere adds it as a row.
+**Unwind tables.** A function with `nounwind` and without `uwtable` gets none (M: clang 21.1.8 for x86_64 Linux writes
+no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C). The writer adds the
+attribute on Windows, with debug information and under a sanitizer. Whoever needs a backtrace in another build adds it.
 
 ### 3.7 Speed: what was missed, and why it waits
 
@@ -316,7 +315,11 @@ frame is laid out after optimization and is smaller, and the two backends would 
   and 10 per instruction).
   Rung 2: named locals with
   scalar and pointer types. Rung 3: aggregate types from `type_shape`. The flip needs rungs 1 and 2. The C path's
-  `#line` shows C-level variables under mangled names today, so rung 2 is not a loss.
+  `#line` shows C-level variables under mangled names today, so rung 2 is not a loss. **Written** for v0.2.98, the three
+  rungs (`debug.yo`), when `-g` is asked: DWARF, and CodeView for the MSVC targets. A local that is in no slot of its
+  frame, as a parameter passed by address or a local of a task, gets a slot with its address, and the debugger reads
+  through it. `scripts/check-debug-info.sh <yo>` tests breakpoints, callers, locals and fields in gdb or lldb, and the
+  lines of an ASan report. *Not written: a Yo enum is shown as its tag and its union, not as its active variant.*
 - **ASan and TSan**: the attribute on every function when `--sanitize` asks (`src/sanitizer.yo`; M: without it the
   overrun and the race are missed with rc 0; with it both are caught). Under ASan the printer also writes
   `llvm.lifetime.end` at each `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it
@@ -325,7 +328,8 @@ frame is laid out after optimization and is smaller, and the two backends would 
   YIR states no point for one.*
 - **UBSan**: none over IR. The overflow, shift, bounds and division checks are YIR's own and are always on. For the
   rest the printer has a **self-check mode** (`YO_IR_CHECK`): before a `load` or `store` through a computed pointer it
-  tests null and alignment and traps. It runs over the suite in CI. `ubsan.yml` stays on the C backend, where it
+  tests null and alignment and traps. **Written** for v0.2.98 (`Writer.self_check`), for `memcpy` and `memset` too; the
+  job `checks` of `backend-llvm.yml` runs the suite with it. `ubsan.yml` stays on the C backend, where it
   checks the lowering both printers share.
 - **LTO across the C unit** works (M: ThinLTO and full LTO inline C helpers into an IR function; with GNU ld and the
   plugin too; `zig cc -flto` too).
@@ -338,7 +342,11 @@ frame is laid out after optimization and is smaller, and the two backends would 
   keyed by content, a ThinLTO link. IR splits as C does (M: the compiler's bitcode cut in 8 by `llvm-split` compiles at
   `-O2` in 863 billion instructions in all against 1,564 whole, because no inlining crosses the pieces; the longest
   piece is 205, 27 s of CPU). The chunked C was not measured beside it.
-  [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed.
+  [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed. **Written** for v0.2.98 (`units.yo`): the module is
+  split as text, by the name or the Yo module of each function, as the C is. Nothing in a unit counts across the units,
+  so an edit changes the units it is in: a constant is named by what it holds and is private to each unit, a static is
+  one hidden object, the debug information is numbered from the unit's own first use, and a function of the C unit is
+  named by its text. *Not repeated yet: the attribute `static` that a C unit keeps for a function that only it calls.*
 - **What moves from C to IR after the first printer**, in the order measurement gives: the counts of a cell and the
   panic entry (hot, and calls without LTO), constant data, the `dyn` wrappers, atomics, the drop glue. Each is a
   printer of its own, with the C twin kept for the C backend.
@@ -513,10 +521,10 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-driver` | **Written** for v0.2.96 behind `YO_BACKEND=c\|auto\|llvm`: one module per program, beside the chunked C (`driver.yo`). Not yet: more than one IR unit, and its cache. The whole lane: chunk 0's `__yo_ll_check_failed`, which a failed `check` calls (its C prototype is the comment of `check_failed` in `ops.yo`), IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
 | `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). For v0.2.97: the facts probe and its cache (§3.3, `probe.yo`), so a body may hold a type that only a header lays out. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
 | `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame. **Written** for v0.2.97: `gen` and `coro`, that is the step, `next` or `resume`, `drop`, and the literal that makes a frame. The tasks of `io.async` too: the literal, a body that never waits, the step of one that does, the starts and the blocking waits. A wait, a start and the address of a field of a task's frame are functions of the C unit, which are inlined at the link; the run time's protocol is written once, by the C printer | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
-| `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
-| `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
+| `ll-debug` | rungs 1, 2 and 3. **Written** for v0.2.98 (§3.8) | `src/codegen/llvm/debug.yo`, `src/debug-info.yo` | the writer | 2,000 to 3,000 |
+| `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK`. **Written** for v0.2.98, but for the markers | `src/codegen/llvm/writer.yo` | `ll-body` | 300 to 600 |
 | `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. A `sym` of a header's function names a function of the C unit that calls it (v0.2.98). Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
-| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
+| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml`. **Written** for v0.2.98 as `backend-llvm.yml`, which is started by hand, with the generated programs (`scripts/backend-programs.py`) and the bisection. Not yet: `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
 14,000 to 23,000 lines, about one week of what the lanes add to `src/` (R: LOWERED_IR §14.2). As there, writing is
@@ -588,6 +596,8 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
     that of C printed from YIR. Both printers keep the lowered bodies, whose memory is the YIR's to cut, so this is the
     route that shows what LLVM adds. M (2026-12-31, Linux x64, one IR module): 7,752 MB, where C from the tree, which
     keeps no body, had 6,858; clang and the linker at most 2,387 against 2,612.
+11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
+    units it changes and no other.
 
 The flip is one commit per platform (a row of the default table), so it is reverted as one.
 
@@ -618,8 +628,8 @@ what it runs today, through LLVM, and the C work is `backend-c.yml`. The one-hou
 
 A test that fails through LLVM and passes through C: `YO_BACKEND_C=<range>` prints the functions whose name hashes
 into the range as C inside the LLVM build (LB-D3 makes that a legal link). `scripts/backend-bisect.sh` halves the
-range until one function is left, then prints its IR beside clang's IR for its C twin (`clang -S -emit-llvm`). A
-failure that needs two functions is found the same way with two ranges.
+range until one function is left and names it. The range is over the hash of the C name modulo 65,536. A failure that
+needs two functions ends with a range that cannot be halved. *Not written: its IR beside clang's for the C twin.*
 
 ### 7.5 What is left to C
 

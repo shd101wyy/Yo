@@ -610,6 +610,20 @@ Width is counted in CHARACTERS, and zero padding on a number goes between the
 sign or radix prefix and the digits (`${i32(-(42)):08}` is `-0000042`, not
 `000-0042`).
 
+A float without a precision (`${x}`, `x.to_string()`, `println(&x)`, its `Debug`, and the text of
+`json.stringify` and `toml.stringify`) has the fewest digits that read back as the same value at
+its own width, so nothing is lost. A value below 0.0001 in magnitude, or of 1e15 or more with fewer
+digits than places before the point, is written with an exponent; a whole number has no point (TOML
+adds `.0`). NaN and the infinities are `NaN`, `inf` and `-inf` (`null` in JSON).
+
+```yo
+`${f64(3.141592653589793)}`; // "3.141592653589793"
+`${f64(0.1) + f64(0.2)}`; // "0.30000000000000004"
+`${f32(0.1)}`; // "0.1"
+`${f64(1.0)} ${f64(1000000.0)}`; // "1 1000000"
+`${f64(0.00001)} ${f64(1e15)}`; // "1e-05 1e+15"
+```
+
 Numbers read the spec: sign, radix and zero fill as well as width, fill and alignment. Every other
 `Display` value (text, `bool`, `Option`, `Result`, `ArrayList`, a type of your own) is written as
 usual and then padded and truncated to the spec, so a type of your own needs only its `Display`:
