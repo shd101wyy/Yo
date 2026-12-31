@@ -130,6 +130,9 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names
 - `yo` never goes over to the other backend by itself. When the LLVM backend cannot
   compile a function yet, the build stops and names it (E1510); `--backend c`
   compiles the same program.
+- One thing only C can do: a struct of a C header with a bit-field, passed,
+  returned or read by value. The build stops with E1510, which names the struct;
+  use `--backend c` with clang.
 - `--emit-llvm <path>` writes the IR to `<path>` and the C that belongs to it
   beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to`,
   `--line-directives` and `--sanitize undefined` are for `--backend c`; the other
