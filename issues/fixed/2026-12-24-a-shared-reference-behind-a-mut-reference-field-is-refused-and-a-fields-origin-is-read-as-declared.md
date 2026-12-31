@@ -75,4 +75,4 @@ stored behind the `&mut`, so a reborrow of it stays E0923).
 
 A projection of the second form, `-> &(ArrayList(i32), q)` with the body
 `&x.r.*.*`, checks now, and its C does not compile:
-`issues/2026-12-22-a-result-that-reborrows-through-a-nested-reference-emits-a-const-pointer.md`.
+`issues/fixed/2026-12-22-a-result-that-reborrows-through-a-nested-reference-emits-a-const-pointer.md`.

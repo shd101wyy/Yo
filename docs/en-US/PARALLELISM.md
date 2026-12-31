@@ -489,7 +489,7 @@ pool.join_all();
 
 // Communication
 ch := Channel(i32).new(usize(10));
-ch.send(i32(42));
+_ := ch.send(i32(42)); // a `Result`: the channel may be closed
 val := ch.recv();
 ```
 

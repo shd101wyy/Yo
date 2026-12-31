@@ -414,7 +414,7 @@ lists that agree on `[0, n)` have the same members there", is stated once as a
 
 ```yo
 member :: logic(
-  (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
       true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
@@ -425,8 +425,8 @@ member :: logic(
 member_frame :: lemma(
   (
     fn(
-      a : ArrayList(i32),
-      b : ArrayList(i32),
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
       n : usize,
       v : i32,
       requires(n <= a.len()),
@@ -1179,8 +1179,8 @@ entry assert, with the clause in the message, rather than at the division.
 `yo` contains a proof kernel for the type theory of Lean 4: a small program that
 checks a finished proof and trusts nothing that produced it. It reads the file
 [`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
-from Lean v4.38 on). It never reads Yo source, and no Yo contract is proved with
-it.
+from Lean v4.38 on). The command reads no Yo source.
+The same kernel accepts the proofs that `--report` finds ([What is proved](#what-is-proved)).
 
 ```bash
 yo kernel check Nat.ndjson
