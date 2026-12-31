@@ -1,0 +1,39 @@
+// expect: accept
+// A downcast of a lent `Dyn`: a view of a value that holds a borrow, a `&mut` one of a value that holds none, and one of a type whose definition says `static`.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Tr :: trait(nop : (fn(self : &mut Self) -> unit));
+K :: struct(c : &str);
+P :: struct(n : i32);
+S :: struct(c : &(str, static));
+impl(K, Tr(nop : (fn(self : &mut Self) -> unit)(())));
+impl(P, Tr(nop : (fn(self : &mut Self) -> unit)(())));
+impl(S, Tr(nop : (fn(self : &mut Self) -> unit)(())));
+seen :: (fn(d : &Dyn(Tr)) -> usize)(
+  match(downcast(d, K), .Some(j) => j.c.len(), .None => match(downcast(d, S), .Some(j) => j.c.len(), .None => usize(0)))
+);
+main :: (fn() -> unit)({
+  x := String.from("hello");
+  k := K(c : x.as_str());
+  println(&seen(dyn(&k)));
+  mut(p) := P(n : i32(1));
+  (d : &mut Dyn(Tr)) = dyn(&mut p);
+  match(
+    downcast(d, P),
+    .Some(j) => {
+      j.n = i32(7);
+    },
+    .None => ()
+  );
+  println(&p.n);
+  (mut(b) : Box(Dyn(Tr))) = dyn(Box.new(S(c : "ab")));
+  match(
+    downcast(&mut b.*, S),
+    .Some(j) => {
+      j.c = "abc";
+    },
+    .None => ()
+  );
+  println(&seen(&b.*));
+});
+export(main);

@@ -1,0 +1,25 @@
+// expect: E0923
+// What is stored through a downcast of a `&mut Dyn` comes to be in the value behind it, and nothing says so where the `Dyn` was made: a type id has no origin. So a `&mut V` out of a `Dyn` has only `static` ones.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Tr :: trait(nop : (fn(self : &mut Self) -> unit));
+K :: struct(c : Option(&str));
+impl(K, Tr(nop : (fn(self : &mut Self) -> unit)(())));
+put :: (fn(generic(p : Origin), d : &mut Dyn(Tr), s : &(str, p)) -> unit)(
+  match(
+    downcast(d, K),
+    .Some(j) => {
+      j.c = .Some(s);
+    },
+    .None => ()
+  )
+);
+main :: (fn() -> unit)({
+  mut(k) := K(c : .None);
+  {
+    x := String.from("hello heap string");
+    put(dyn(&mut k), x.as_str());
+  };
+  match(k.c, .Some(s) => println(s), .None => ());
+});
+export(main);
