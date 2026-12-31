@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a right program passes `yo check` and fails in the C compiler.
 
-- Filed: 2026-12-25 by the lane of E0958. Status: open. Reproduced with a stage 1 of develop `29e52ed805` and three branches since merged (Linux, clang 21).
+- Filed: 2026-12-25 by the lane of E0958. Status: FIXED in v0.2.99. Reproduced with a stage 1 of develop `29e52ed805` and three branches since merged (Linux, clang 21).
 
 ## Reproducer
 
@@ -38,3 +38,9 @@ Not known. The link's type is the type in progress (`Box(recur_<id>)` in message
 ## Test
 
 A run of the reproducer in `tests/recursive-enum.test.yo`, beside the other recursive types.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a reference field read through the link of a recursive type". The link written `Box(Self)`, named above, still fails on the C backend alone: `issues/2026-12-31-a-link-written-self-in-a-struct-over-an-origin-gets-two-c-types.md`.

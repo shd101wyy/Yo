@@ -3,6 +3,8 @@
 **Severity:** S2 — a valid program does not compile: clang refuses the emitted C. Taking the elements by value
 (`into_iter()`) avoids it.
 
+**Status:** FIXED in v0.2.99.
+
 Found 2026-12-28 on Linux x86_64 with a compiler of v0.2.95, in a change to `src/cli.yo`.
 
 ## Reproducer
@@ -55,3 +57,9 @@ export(main);
 
 `l` is a `&&String`, printed as a pointer to a pointer to const, and the receiver is passed as `*l`. The parameter of `split` in the
 emitted C is not a pointer to const. `len` is handed the string itself there, so it compiles.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a closure whose parameter is a reference reads through it".
