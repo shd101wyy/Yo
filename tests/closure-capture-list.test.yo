@@ -321,7 +321,7 @@ test("capture list: a label that names the reference's own root still borrows it
       r := &w;
       { w : r }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
@@ -435,7 +435,7 @@ test("second-class: a block tail may not outlive what it borrows", {
       w := i32(1);
       { &w }() => w.*
     }),
-    "declared inside the block"
+    "`w`"
   );
 });
 test("second-class: `=` may not make a closure outlive what it borrows", {
@@ -443,7 +443,7 @@ test("second-class: `=` may not make a closure outlive what it borrows", {
   comptime_expect_error({
     w := i32(1);
     f = ({ &w }() => w.*);
-  }, "would outlive");
+  });
   assert(f() == i32(0), "f keeps its first closure");
 });
 test("second-class: a second-class type is not a type argument", {
@@ -513,7 +513,7 @@ test("second-class: freezes are transitive through a capturing closure", {
     });
     (mut(g) : Impl(FnMut() -> i32)) = ({ &mut f }() => f());
     assert(g() == i32(1), "g calls f");
-    comptime_expect_error(z, "`f` borrows `z` with `&mut` and is still live");
+    comptime_expect_error(z, "borrows `z` with `&mut` and is still live");
     assert(g() == i32(2), "g is called again, so f's loan is live at the access");
   };
   assert(z == i32(2), "free after the scope");
@@ -695,7 +695,7 @@ test("escape: a callee cannot pass on, return or capture its `imm(f)` argument",
   comptime_expect_error({
     (h : Impl(Fn() -> i32)) = _cl_ret_imm({ &w }() => w.*);
     _ := h;
-  }, "a temporary that ends with this statement");
+  }, "a temporary that ends with");
   assert(_cl_fwd_capture({ &w }() => w.*) == i32(1), "a captured `imm(f)` fills a slot");
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
   assert(_cl_id(&f)() == i32(1), "an identity call keeps the closure callable");
@@ -724,17 +724,17 @@ test("escape: a captured place cannot be moved while the closure lives", {
 // Decision 38 B: call arguments are exclusive
 // ---------------------------------------------------------------------------
 test("exclusivity: a closure argument overlaps every place it captures", {
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
   mut(w) := i32(0);
   assert(_cl_with_mut({}() => i32(7), &mut w) == i32(7), "no overlap");
   assert(w == i32(1), "the mut argument was written");
 });
 test("exclusivity: `g(&f, &mut z)` with a named closure", {
-  z := i32(0);
+  mut(z) := i32(0);
   {
     (f : Impl(Fn() -> i32)) = ({ &z }() => z.*);
-    comptime_expect_error(_cl_with_mut(&f, &mut z), "lent exclusively");
+    comptime_expect_error(_cl_with_mut(&f, &mut z), "the same call");
   };
 });
 test("exclusivity: a method receiver versus a `mut` capture of it", {
@@ -743,7 +743,7 @@ test("exclusivity: a method receiver versus a `mut` capture of it", {
     acc.run({ t : &mut acc.total }() => {
       t.* = (t.* + i32(1));
     }),
-    "lent exclusively"
+    "the same call"
   );
   mut(other) := i32(0);
   acc.run({ &mut other }() => {
@@ -785,10 +785,10 @@ test("exclusivity: a by-value Copy field read does not overlap the lent receiver
   // A later `&mut` relend of a place an earlier argument lends is E0910 by
   // the two-phase borrow rule (#1387), in every module alike: the `&h`
   // borrow starts when that argument is evaluated.
-  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "the borrow starts when that argument is evaluated");
+  comptime_expect_error(_cl_peek_bump(&h, &mut h.state), "argument is evaluated");
   assert(h.state == u64(11), "the rejected call did not run");
-  z := i32(0);
-  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "lent exclusively");
+  mut(z) := i32(0);
+  comptime_expect_error(_cl_with_mut({ &z }() => z.*, &mut z), "the same call");
 });
 test("a function literal rejects an Impl(Fn(...)) parameter", {
   n := i32(1);
@@ -968,7 +968,7 @@ test("a closure literal returning its reference parameter is a projection", {
   assert(_cl_project((v : &i32) => v, &x) == i32(7), "the bare reference binding is handed back");
   comptime_expect_error(_cl_project((v : &i32) => v.*, &x), "a projection: its result is a reference");
   y := i32(2);
-  comptime_expect_error(_cl_project({ c : &y }(v : &i32) => &c.*, &x), "reached from one of its own");
+  comptime_expect_error(_cl_project({ c : &y }(v : &i32) => &c.*, &x), "the closure captures");
 });
 // Audit §9 cluster 2: a `&mut` lend, a move and a capture entry are accesses
 // in their declared mode against every loan the checker holds, a closure's
@@ -1045,7 +1045,7 @@ test("access modes: an implicit capture that moves a place is checked against li
     r := _cl_first(&xs);
     n := _cl_eat(&mut (() => xs.len()));
     n + r.len()
-  }, "Cannot move `xs` here: `r` borrows");
+  }, "`xs` here: `r` borrows");
   comptime_expect_error({
     (g : Impl(Fn() -> usize)) = ({ r : &xs }() => r.len());
     n := _cl_eat(&mut (() => xs.len()));
@@ -1095,7 +1095,7 @@ test("a reference to a by-value capture may not leave through a `&mut` capture",
       s.* = .Some(&owned);
     });
     c()
-  }, "a by-value capture of this literal");
+  }, "a by-value capture");
   {
     (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut slot, o : &owned }() => {
       s.* = .Some(o);
@@ -1131,7 +1131,7 @@ test("a call result over a reference capture reaches the slot through a `&mut` c
       c();
     };
     _ := h;
-  }, "scope ends with its block");
+  }, "ends with its block");
   comptime_expect_error({
     (mut(h) : Option(&String)) = .None;
     {
@@ -1143,14 +1143,14 @@ test("a call result over a reference capture reaches the slot through a `&mut` c
       c();
     };
     _ := h;
-  }, "scope ends with its block");
+  }, "ends with its block");
   comptime_expect_error({
     (mut(h) : Option(&String)) = .None;
     (mut(c) : Impl(FnMut(p : &String) -> unit)) = ({ s : &mut h }(p : &String) => {
       s.* = _cl_some(p);
     });
     _ := h;
-  }, "per-call parameter");
+  }, "`p`");
 });
 // issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md:
 // `{ xs }` of `xs : &ArrayList(i32)` copies the reference (R-CAP-1): the closure

@@ -205,6 +205,31 @@ test("module-level globals are isolated per module", {
   assert(b_len() == usize(0), "module B's same-named global is a distinct variable");
 });
 
+// A module variable in the argument of a `comptime_expect_error` is no part of
+// the program, so its initializer does not run. The module that the argument is
+// the first to import is, with its variables and their initializers.
+mut(_refused_runs) := i32(0);
+_count_refused :: (fn(n : i32) -> i32)({
+  _refused_runs = (_refused_runs + i32(1));
+  n
+});
+test("the initializer of a refused module variable does not run", {
+  comptime_expect_error(
+    impl({
+      refused_var := _count_refused(i32(13));
+      export(refused_var);
+    })
+  );
+  assert(_refused_runs == i32(0), "refused code does not run");
+});
+test("a module that a refused argument imports first keeps its variables", {
+  comptime_expect_error({ c_bump } := import("./module-globals/global-c.yo"));
+  { c_bump, c_runs } :: import("./module-globals/global-c.yo");
+  g_count := i32(40);
+  assert(c_runs() == i32(1), "its initializer ran once");
+  assert((c_bump() + g_count) == i32(48), "its variable is not the local of that name");
+});
+
 // The `open(...)` builtin was removed on 2026-09-09
 // (plans/reference/REMOVE_OPEN_BUILTIN.md). A glob import is `{ ... } :: import("m")`
 // and a whole-struct destructure is `{ x, y } := s`; `open` itself is now an

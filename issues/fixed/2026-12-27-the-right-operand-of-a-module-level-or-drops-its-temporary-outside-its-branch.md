@@ -30,6 +30,8 @@ The right operand's `Option(String)` is a C local of the `if` that `||` becomes.
 whole initializer, after the `if` has closed. A function's block emits it inside the branch. Related, in a `match` arm and
 not at module level: `issues/fixed/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md`.
 
-## Workaround
+## Fixed
 
-Put the expression in a function and call it.
+In v0.2.98: the initializer of a module-level variable is printed from its lowered body, as a function's body is, and each
+branch drops what it made. Test: `asked` in `tests/cli-cases/emit-via-yir-prints-module-initializers`. The printer that
+walks the evaluated tree (`YO_EMIT_VIA=tree`) keeps the fault until it is deleted.
