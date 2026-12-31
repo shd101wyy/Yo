@@ -6,7 +6,8 @@ options, boxes, cells, globals, traits, loops, calls of the earlier ones, places
 that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
 only the `ensures` are known; members that an impl leaves to the default of its trait;
 tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait;
-`unsafe` helpers that keep a reference, a cell or a closure behind a raw pointer and get it out again) and random claims about them: `ensures` and `assert`. Most claims are false for some
+`unsafe` helpers that keep a reference, a cell or a closure behind a raw pointer and get it out again; allocators, destructors,
+texts, copies, hashes and iterators of the program that write a place when the run time or std calls them) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
@@ -894,7 +895,7 @@ class Behind:
         ways = {
             'lent': [f'{moved("Lent(static)")}; h.r.* = v', f'{{ r }} := unsafe(__yo_ptr_read((*Lent(static))({at}))); r.* = v', f'{moved("Lent(static)")}; put(&mut h.r.*, v)',
                      f'{moved("Lent(static)")}; put_lent(h, v)', f'{moved("Lent(static)")}; h.r.* = h.r.*.wrapping_add(v)', f'{moved("Lent(static)")}; (mut(y) : u32) = v; swap(&mut h.r.*, &mut y)',
-                     f'{moved("Lent(static)")}; _was := replace(&mut h.r.*, v)', f'unsafe({{ (*Lent(static))({at}).*.r.* = v; }})', f'{moved("Lent(static)")}; again(&mut h.r.*, v)',
+                     f'{moved("Lent(static)")}; _was := replace(&mut h.r.*, v)', f'unsafe({{ (*Lent(static))({at}).*.r.* = v; }})', f'{moved("Lent(static)")}; again(&mut h.r.*, v & u32(3))',
                      f'{moved("Lent(static)")}; call_it(&mut ({{ y : &mut h.r.* }}(w) => {{ y.* = w; }}), v)'],
             'within': [f'{moved("Within(static)")}; h.i.r.* = v', f'{moved("Within(static)")}; put(&mut h.i.r.*, v)', f'h := unsafe(__yo_ptr_read(addr_of((*Within(static))({at}).*.i))); h.r.* = v'],
             'place': [f'unsafe({{ (*u32)({at}).* = v; }})', f'unsafe(__yo_ptr_write((*u32)({at}), v))', f'unsafe(put(&mut (*u32)({at}).*, v))',
@@ -987,7 +988,7 @@ class Behind:
             step = 'consume(m)' if rnd.random() < 0.4 else 'if(m > u32(0), { return(recur(&mut k.*, m - u32(1))); })'
             out = [f'back{n} :: (fn(k : &mut Hidden, m : u32) -> &mut u32)({{ {step}; {inner} }});']
             body = [b.replace('k := ', 'mut(k) := ') if b.startswith('k := ') else b for b in body if not b.startswith(('before := ', 'hide_away('))]
-            write = rnd.choice(['t.* = {}', 'put(&mut t.*, {})', 'again(&mut t.*, {})', 't.* = t.*.wrapping_add({})']).format(rnd.choice(['p1', lit()]))
+            write = rnd.choice(['t.* = {}', 'put(&mut t.*, {})', 'again(&mut t.*, {} & u32(3))', 't.* = t.*.wrapping_add({})']).format(rnd.choice(['p1', lit()]))
             if rnd.random() < 0.3:
                 write = f'(mut(i) : u32) = u32(0); while(i < (p1 % u32(3)), i = (i + u32(1)), {{ {write}; }})'
             body += [f't := back{n}(&mut k, {times})', f'before := {place}', write, claim]
@@ -1013,7 +1014,148 @@ class Behind:
     run = Later.run
 
 
-def program(seed, functions, inputs, later, defaults, behind):
+
+CALLED = '''{ AllocOps, GlobalAllocator } :: import("std/allocator");
+{ Display } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+{ HashMap } :: import("std/collections/hash-map");
+{ Deque } :: import("std/collections/deque");
+// Program code that the run time, or std, calls: each piece adds one to a place whose address it keeps.
+add_one :: (fn(at : *u32) -> unit)(unsafe({ at.* = at.*.wrapping_add(u32(1)); }));
+// The heap of the whole program tells a place of each block, while one is set.
+(mut(heap_at) : ?*u32) = .None;
+heap_to :: (fn(x : &mut u32) -> unit)({ heap_at = .Some(unsafe(addr_of(x.*))); });
+heap_tells :: (fn() -> unit)(match(heap_at, .Some(at) => unsafe(add_one(at)), .None => ()));
+Meter :: struct(_n : usize);
+impl(
+  Meter,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({ consume(state); heap_tells(); SystemAlloc.alloc(unsafe(addr_of(System)), size, align) }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({ consume(state); heap_tells(); SystemAlloc.realloc(unsafe(addr_of(System)), ptr, new_size, align) }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({ consume(state); heap_tells(); SystemAlloc.free(unsafe(addr_of(System)), ptr, align); })
+  )
+);
+global_allocator :: Meter(_n : usize(0));
+// An allocator for `alloc`.
+Toll :: struct(_at : *u32);
+impl(
+  Toll,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({ consume(align); unsafe(add_one(state.*._at)); unsafe(GlobalAllocator.malloc(size)) }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({ consume(old_size + align); unsafe(add_one(state.*._at)); unsafe(GlobalAllocator.realloc(ptr, new_size)) }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({ consume(size + align); unsafe(add_one(state.*._at)); unsafe(GlobalAllocator.free(ptr)); })
+  )
+);
+toll :: (fn(x : &mut u32) -> Toll)(unsafe(Toll(_at : addr_of(x.*))));
+pays :: (fn(t : &mut Toll) -> Allocator)(unsafe(Allocator.from_raw(addr_of(t.*))));
+// A value with a destructor.
+Ring :: struct(_at : *u32);
+impl(Ring, Drop(drop : (fn(self : &mut Self) -> unit)(unsafe(add_one(self._at)))));
+ring :: (fn(x : &mut u32) -> Ring)(unsafe(Ring(_at : addr_of(x.*))));
+one_ring :: (fn(g : Ring) -> ArrayList(Ring))({ mut(l) := ArrayList(Ring).new(); l.push(g); l });
+Named :: trait(named : (fn(self : &Self) -> u32));
+impl(Ring, Named(named : (fn(self : &Self) -> u32)(unsafe(self._at.*))));
+hang :: (fn(g : Ring) -> Box(Dyn(Named)))(dyn(Box.new(g)));
+// The last count of a cell, given back by hand.
+Loose :: struct(_cell : *void);
+loosen :: (fn(h : Rc(Ring)) -> Loose)({
+  mut(slot) := MaybeUninit(Rc(Ring)).new();
+  cell := (*void)(unsafe(unsafe.cast(&h, *Ring)));
+  unsafe(__yo_ptr_write((*Rc(Ring))(addr_of(slot)), h));
+  Loose(_cell : cell)
+});
+// A value whose text, copy, hash and order are the program's.
+Tell :: struct(_at : *u32);
+impl(Tell, Display(fmt : ((self, f) -> { unsafe(add_one(self._at)); f.write(&`tell`) })));
+impl(Tell, Clone(clone : (fn(self : &Self) -> Self)({ unsafe(add_one(self._at)); Tell(_at : self._at) })));
+impl(Tell, Eq(Tell)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)({ consume(rhs._at); unsafe(add_one(lhs._at)); true })));
+impl(Tell, Hash(hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({ unsafe(add_one(self._at)); hasher.write_i32(i32(7)); })));
+tell :: (fn(x : &mut u32) -> Tell)(unsafe(Tell(_at : addr_of(x.*))));
+two_tells :: (fn(w : Tell) -> ArrayList(Tell))({ mut(l) := ArrayList(Tell).new(); l.push(Tell(_at : w._at)); l.push(w); l });
+Steps :: struct(_at : *u32, n : u32);
+impl(Steps, Iterator(Item : u32, next : (fn(self : &mut Self) -> Option(u32))({
+  if(self.n == u32(0), { return(.None); });
+  self.n = (self.n - u32(1));
+  unsafe(add_one(self._at));
+  .Some(self.n)
+})));
+steps :: (fn(x : &mut u32) -> Steps)(unsafe(Steps(_at : addr_of(x.*), n : u32(2))));
+'''
+
+
+class Called:
+    """A value whose own code writes a place, and something ordinary that is done with it. The code runs from inside the run
+    time or std: an allocator given to `alloc` or bound for the whole program, a destructor at a last release, a text, a copy,
+    a hash, a step of an iterator. The caller sees no write."""
+
+    # The type of the value, how it is made (`@` is the place), and what is done with the value `c`.
+    ROWS = [
+        ('Allocator', 'pays(&mut t)', ['consume(Rc.new(v, alloc : .Some(c)))', 'consume(Arc.new(v, alloc : .Some(c)))', 'consume(Box.new(v, alloc : .Some(c)))', 'd := Rc.new(v, alloc : .Some(c))',
+                                       'd := Arc.new(v, alloc : .Some(c))', 'd := Box.new(v, alloc : .Some(c))', 'mut(l) := ArrayList(u32).new(alloc : .Some(c)); l.push(v)',
+                                       'mut(l) := Deque(u32).new(alloc : .Some(c)); l.push_back(v)', 'mut(l) := HashMap(u32, u32).new(alloc : .Some(c)); consume(l.insert(v, v))']),
+        ('Rc(u32)', 'Rc.new(p1, alloc : .Some(pays(&mut t)))', ['consume(c)', 'consume(Rc.try_unwrap(c))']),
+        ('Arc(u32)', 'Arc.new(p1, alloc : .Some(pays(&mut t)))', ['consume(c)', 'consume(Arc.try_unwrap(c))']),
+        ('Box(u32)', 'Box.new(p1, alloc : .Some(pays(&mut t)))', ['consume(c)']),
+        ('ArrayList(u32)', 'ArrayList(u32).new(alloc : .Some(pays(&mut t)))', ['mut(q) := c; q.push(v)', 'mut(q) := c; q.push(v); consume(q)', 'mut(q) := c; q.reserve(usize(9))']),
+        ('Ring', 'ring(&mut @)', ['consume(c)', '_e := c', '_e := Rc.new(c)', 'consume(Box.new(c))']),
+        ('Rc(Ring)', 'Rc.new(ring(&mut @))', ['consume(c)', 'd := Rc.clone(c); consume(c); consume(d)', 'consume(Rc.try_unwrap(c))']),
+        ('Box(Ring)', 'Box.new(ring(&mut @))', ['consume(c)']),
+        ('Box(Dyn(Named))', 'hang(ring(&mut @))', ['consume(c)']),
+        ('ArrayList(Ring)', 'one_ring(ring(&mut @))', ['consume(c)', 'mut(q) := c; q.clear()', 'mut(q) := c; consume(q.pop())', 'mut(q) := c; q.truncate(usize(0))']),
+        ('Option(Ring)', 'Option(Ring).Some(ring(&mut @))', ['consume(c)', 'mut(q) := c; q = .None', 'mut(q) := c; consume(q.take())']),
+        ('Rc(RefCell(Option(Ring)))', 'Rc.new(RefCell(Option(Ring)).new(.Some(ring(&mut @))))', ['c.*.with_mut(q => { q.* = .None; })', 'consume(c)']),
+        ('Loose', 'loosen(Rc.new(ring(&mut @)))', ['unsafe(__yo_decr_rc(c._cell))']),
+        ('Tell', 'tell(&mut @)', ['consume(`${c}`)', 'consume(c.clone())', 'consume(c == c)', 'mut(q) := HashMap(Tell, u32).new(); consume(q.insert(c, v))']),
+        ('ArrayList(Tell)', 'two_tells(tell(&mut @))', ['consume(c.clone())', 'consume(c == c)', 'consume(c.contains(&c(usize(0))))']),
+        ('Steps', 'steps(&mut @)', ['mut(q) := c; consume(q.next())', 'for(c, w => consume(w))', 'consume(c.collect(ArrayList(u32)))', 'consume(c.fold(v, (a, b) => a.wrapping_add(b)))']),
+        ('u32', 'p1', ['consume(Rc.new(c ^ v))', 'd := Rc.new(c ^ v)', 'd := Arc.new(c ^ v)', 'd := Box.new(c ^ v)', 'mut(l) := ArrayList(u32).new(); l.push(c ^ v)', 'consume(`${c ^ v}`)', 'd := Rc.new(Cell(u32).new(c ^ v))']),
+    ]
+
+    def __init__(self, rnd, n):
+        self.n, self.kind = n, 'plain'
+        lit = lambda: f'u32({rnd.choice([0, 1, 2, 7, 100, 4294967295])})'
+        of, make, acts = rnd.choice(self.ROWS + self.ROWS[:1])
+        act = rnd.choice(acts)
+        spot = rnd.choice(['local', 'local', 'local', 'field', 'handed'])
+        decl, place = {'local': ('(mut(x) : u32) = p0', 'x'), 'field': ('mut(x) := Two(a : p0, b : p1)', 'x.a'), 'handed': ('x.* = p0', 'x.*')}[spot]
+        body = [decl, '(mut(z) : u32) = p1']
+        if 'pays(' in make:
+            body.append(f'mut(t) := toll(&mut {place})')
+        if of == 'u32':
+            body.append(f'heap_to(&mut {place})')
+        body.append(f'c := {make.replace("@", place)}')
+        if rnd.random() < 0.5:
+            body.append(f'{place} = {rnd.choice(["p0", "p1", lit()])}')
+        body.append(f'before := {place}')
+        far = rnd.choice(['here', 'near', 'again', 'again', 'long'])
+        out = []
+        head = f'act{n} :: (fn(c : {of}, m : u32, v : u32) -> unit)'
+        if far == 'near':
+            out.append(f'{head}({{ consume(m); {act}; }});')
+        elif far == 'again':
+            out.append(f'{head}({{ if(m > u32(0), {{ recur(c, (m - u32(1)), v); return(()); }}); {act}; }});')
+        elif far == 'long':
+            out.append(f'{head}({{ consume(m); (mut(y) : u32) = v; ' + ' '.join(f'y = (y.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y); {act}; }});')
+        body += [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(c, u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])})']
+        claim = f'assert({place} {rnd.choice(["==", "==", "==", "<=", ">=", "!="])} before, "claimed")'
+        if far != 'here' and of in ('Allocator', 'u32') and rnd.random() < 0.4:
+            # What a turn of a loop leaves alone is asked for in another way.
+            body[-1] = f'(mut(i) : u32) = u32(0);\n  while(i < u32(2), i = (i + u32(1)), {{ {claim}; {body[-1]}; }})'
+        body.append(claim)
+        if of == 'u32':
+            body.append('heap_at = .None')
+        body.append(f'assert(z {rnd.choice(["==", "<="])} p1, "claimed")')
+        name, extra = (f'fn{n}_in', 'x : &mut u32, ') if spot == 'handed' else (f'fn{n}', '')
+        out.append(f'{name} :: (fn({extra}p0 : u32, p1 : u32) -> u32)({{\n  ' + ';\n  '.join(body) + f';\n  {place}\n}});')
+        if spot == 'handed':
+            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1) }});')
+        self.text = '\n'.join(out) + '\n'
+
+    run = Later.run
+
+
+def program(seed, functions, inputs, later, defaults, behind, called):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
@@ -1027,6 +1169,7 @@ def program(seed, functions, inputs, later, defaults, behind):
         all_.append(fns[-1])
     # Beside the others and each from a source of its own, so that the others of a seed stay what they are.
     all_ += [Behind(random.Random(f'behind/{seed}/{n}'), n) for n in range(functions, functions + behind)]
+    all_ += [Called(random.Random(f'called/{seed}/{n}'), n) for n in range(functions + behind, functions + behind + called)]
     main = '''main :: (fn(io : Io) -> unit)({
   which := _given("FUZZ_FUNCTION");
   (mut(k) : usize) = _given("FUZZ_INPUT");
@@ -1036,7 +1179,7 @@ def program(seed, functions, inputs, later, defaults, behind):
 });
 export(main);
 ''' % (inputs, ''.join(f.run() for f in all_))
-    return HEAD + (BEHIND if behind else '') + ''.join(f.text for f in all_) + main
+    return HEAD + (BEHIND if behind else '') + (CALLED if called else '') + ''.join(f.text for f in all_) + main
 
 
 ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
@@ -1050,7 +1193,7 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called))
     exe = os.path.join(where, name)
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
@@ -1065,10 +1208,14 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions + opts.behind):
+    for fn in range(opts.functions + opts.behind + opts.called):
         k = 0
         while k < opts.inputs:
-            r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+            try:
+                r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+            except subprocess.TimeoutExpired:
+                lost.append(f'{name}: fn{fn} did not end within 120 s, from input {k} on')
+                break
             at = [int(l[1:]) for l in r.stderr.split('\n') if re.fullmatch(r'@\d+', l)]
             last = at[-1] if at else k
             ended += last - k + (r.returncode == 0)
@@ -1102,6 +1249,7 @@ def main():
     p.add_argument('--later', type=float, default=0.3, help='the share of functions whose locals are lent somewhere (class Later)')
     p.add_argument('--defaults', type=float, default=0.1, help='the share of functions that call members which an impl leaves to the default of its trait (class Defaults)')
     p.add_argument('--behind', type=int, default=10, help='how many functions more, whose places an `unsafe` helper keeps behind a raw pointer (class Behind)')
+    p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
