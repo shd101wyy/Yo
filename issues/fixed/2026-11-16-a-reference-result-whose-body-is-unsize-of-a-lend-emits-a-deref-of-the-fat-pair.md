@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program fails to compile in C: the function returns `(*pair)` on a `__yo_slice_t`; writing the body `&unsize(&x).*` avoids it.
 
+**Status:** FIXED in v0.2.99.
+
 Found 2026-11-16 by the deref-owner lane (VERDICTS-63 Generation A), while writing an owner whose `deref` is
 `unsize(&self.items)`. Develop `223b188f4` (built with `yo build --std-path ./std`).
 
@@ -42,3 +44,9 @@ place back to the pair.
 
 In the return lowering of a reference result, an unsized pointee's place code is folded to the pair
 (`unsized_lend_pair_code`) instead of being dereferenced, as `_apply_ref_amp` and `generate_address_of` do.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a reference result whose body is unsize of a lend".

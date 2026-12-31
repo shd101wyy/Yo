@@ -43,4 +43,4 @@ The same as `issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference
 
 `_specialized_pointer_borrows` in `src/evaluator/calls/helper.yo`; see that doc. Test: `tests/generic-ref-instance-param.test.yo`, which compiles and runs each form above.
 
-A generic body whose result is a reference field (`-> T` with body `x.v`, at `T = &X`) fails in the C compiler for another reason, with `x` by value too: `issues/2026-12-23-a-generic-result-that-is-a-reference-field-returns-its-referent-in-c.md`.
+A generic body whose result is a reference field (`-> T` with body `x.v`, at `T = &X`) fails in the C compiler for another reason, with `x` by value too: `issues/fixed/2026-12-23-a-generic-result-that-is-a-reference-field-returns-its-referent-in-c.md`.

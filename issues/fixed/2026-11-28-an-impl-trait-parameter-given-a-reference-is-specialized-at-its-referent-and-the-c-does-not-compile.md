@@ -4,6 +4,8 @@
 called with a reference (`r := &s; show(r)`, or `show(&s)` once a lend solves the binder) checks clean, but the
 specialization's C signature takes the referent by value while its body reads the parameter as a reference.
 
+**Status:** FIXED in v0.2.99.
+
 - Filed: 2026-11-28 by the `v81-infer-first` lane, found by a VERDICTS-90 PR B test row (`bs_show(&i)` with
   `v : Impl(Display)`).
 - Reproduces with the v0.2.80 seed under its `ToString` spelling, and under `Display` (develop `cd1d85ea4`,
@@ -44,3 +46,9 @@ Not located yet. The specialization's body is evaluated with `v` bound at `&i32`
 (`compute_compile_time_signature`'s `rtparam0`, `src/evaluator/calls/helper.yo`) is the referent `i32`. The
 written-binder form binds the binder from the argument's type and keys both the same way, so the disagreement is
 in how the anonymous binder of an `Impl(Trait)` parameter is resolved for the specialization's runtime parameter.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "the text of a value that holds a reference, and of an Impl(Display) given one".
