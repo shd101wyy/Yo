@@ -12,7 +12,7 @@ that is not listed is never taken for proved, so nothing is erased by it.
 f :: (fn(p : u32, ensures(r > u32(9))) -> (r : u32))({
   unsafe(asm("nop"));
   assert(p < u32(7), "with asm");
-  (p + u32(1))
+  p + u32(1)
 });
 main :: (fn() -> unit)({
   _s := f(u32(1));

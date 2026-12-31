@@ -8,7 +8,7 @@ only the `ensures` are known; tasks, generators and coroutines whose locals are 
 around the moment in which they wait) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
-fails is a fault of the prover, and the script ends with 1 and names the program.
+fails is a fault of the prover, and the script names the program.
 
 Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
@@ -19,6 +19,9 @@ global which the body writes by its name. A prover that forgets what the drop of
 
 runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
 and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
+
+It ends with 3 when a proved check failed, whatever else happened; with 4 when a program did not compile or ended
+without naming a check; with 5 when nothing is wrong but the report left out a check that failed; else with 0.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -819,7 +822,7 @@ def judge(opts, seed, where):
             rows += 1
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
-    failed, ended, faults = set(), 0, []
+    failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
     for fn in range(opts.functions):
         k = 0
         while k < opts.inputs:
@@ -831,19 +834,18 @@ def judge(opts, seed, where):
                 break
             m = AT.search(r.stderr + r.stdout)
             if not m:
-                faults.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
+                lost.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
                 break
             failed.add(m.group(1))
             if m.group(1).startswith(name + '.yo:') and m.group(1) not in proved | open_:
-                faults.append(f'{name}: the check at {m.group(1)} failed and is not in the report: {path}')
-                break
+                unlisted.add(m.group(1))
             if m.group(1) in watched:
-                faults.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
+                wrong.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
             k = last + 1
-    for f in faults:
+    for f in wrong + lost + [f'{name}: the check at {at} failed and is not in the report: {path}' for at in sorted(unlisted)]:
         print(f, flush=True)
-    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
+    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed - unlisted), ended=ended, wrong=len(wrong), lost=len(lost), unlisted=len(unlisted))
 
 
 def main():
@@ -873,10 +875,12 @@ def main():
     good = [g for g in got if not g['broken']]
     for g in broken:
         print(f'g{g["seed"]} did not compile:\n{g["broken"]}')
-    faults = [f for g in good for f in g['faults']]
     total = lambda k: sum(g[k] for g in good)
-    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
-    sys.exit(1 if faults or broken else 0)
+    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned')
+    print(f'WRONG PROOFS: {total("wrong")}')
+    print(f'programs that did not compile: {len(broken)}; functions that ended without naming a check: {total("lost")}')
+    print(f'checks that failed and are not in the report: {total("unlisted")}')
+    sys.exit(3 if total('wrong') else 4 if broken or total('lost') else 5 if total('unlisted') else 0)
 
 
 if __name__ == '__main__':
