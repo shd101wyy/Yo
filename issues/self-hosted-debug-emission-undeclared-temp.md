@@ -2,6 +2,8 @@
 
 **Severity:** S2 — -O0 emission assigns to never-declared temps — valid large programs fail C compilation
 
+**2026-12-31:** not run: it needs a `-O0` build of the compiler. The C is now printed from the lowered bodies (#3070), not by the emitter this was seen in.
+
 **Status: OPEN** (found 2026-08-10 by P2.2's first `yo build` self-build).
 Not on the P2 critical path — the canonical self-build compiles at
 `--release`, which is clean (stage-2/stage-3 fixpoint holds) — but debug

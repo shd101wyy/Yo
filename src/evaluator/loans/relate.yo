@@ -1153,7 +1153,8 @@ _Slot :: struct(
   /// Those of `from` that the outermost type around it with an argument's
   /// shape says.
   outer : ArrayList(usize),
-  /// It is in a part that is written as an argument of the frame, which `from` says.
+  /// It is in a part that is written as an argument of the frame, or in the
+  /// frame's own type where a field holds it: `from` says which position it is.
   told : bool
 );
 derive(_Slot, Clone);
@@ -1424,6 +1425,7 @@ _match_itself :: (fn(f : &_Frame, slots : &mut ArrayList(_Slot), ensures(slots.l
       slots(o).from.push(j);
       slots(o).outer.clear();
       slots(o).outer.push(j);
+      slots(o).told = true;
       j = (j + usize(1));
     });
   });
@@ -1484,10 +1486,11 @@ _mark_told :: (fn(f : &mut _Frame, slots : &ArrayList(ArrayList(ArrayList(_Slot)
 });
 /// Whether `s` is a reference that the definition writes and does not name: it
 /// has no mark, and every argument of its shape is one that the constructor
-/// marked (`_mark_told`).
+/// marked (`_mark_told`). The arguments of the frame's own type have no mark
+/// where a field holds it (`next : Option(Box(Self))`), and are the frame's.
 _is_own_elision :: (fn(f : &_Frame, s : &_Slot, ensures(!yes || !s.from.is_empty())) -> (yes : bool))({
   unmarked := match(&s.own.origin, Rc(.OriginSet(places, elided)) => (elided.* && places.is_empty()), _ => false);
-  if(!unmarked || s.variable.is_some() || (s.own.kind != PositionKind.Reference) || s.from.is_empty(), {
+  if(!unmarked || s.told || s.variable.is_some() || (s.own.kind != PositionKind.Reference) || s.from.is_empty(), {
     return(false);
   });
   (mut(a) : usize) = usize(0);

@@ -82,8 +82,8 @@ to do next (§3.0 is the ordered list). Move it to `archive/` with a banner once
      by #1121 — read its suspects first).
    - Make strict test-body checking the default (§3.3), after comparing the
      `closure_param_forwarding` memory peak and the `imm_*` SIGBUS against develop.
-   - `issues/yo-names-with-a-leading-underscore-are-emitted-bare-and-can-hit-header-macros.md` (S3).
-   - `issues/a-hung-test-binary-blocks-yo-test-forever.md` (S3): a per-batch run deadline.
+   - `issues/fixed/yo-names-with-a-leading-underscore-are-emitted-bare-and-can-hit-header-macros.md` (S3).
+   - `issues/fixed/a-hung-test-binary-blocks-yo-test-forever.md` (S3): a per-batch run deadline.
 
 **How this stretch gated** (see §4): one worktree per branch under `~/Workspace/Yo-wt`; never two
 `yo test` runs in one worktree (batch files collide); long legs (`fixpoint_only.sh`,

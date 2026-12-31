@@ -102,6 +102,7 @@
   may_be_a_bit_field,
   none_is_open,
   type_carries_origin,
+  type_is_bitwise_copy,
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
@@ -119,7 +120,7 @@
 { call_default_arg, open_instance_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
 { bound_member_sig, default_member_trait, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
-{ type_implements_future } :: import("../trait-checking.yo");
+{ is_callable_value_type, type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
 { BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
@@ -595,6 +596,22 @@ _untyped_at :: (fn(lx : &mut Lower, node : &AstExpr, ty : &TypeValue, ensures(lx
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `an untyped constant has no known value`, node))));
   .Ok(Operand.Const(id : lx.b.add_const(ast_expr_id(node), ty, text)))
 });
+/// The operand `value` of type `ty` as a by-value parameter takes it. A
+/// closure moves into one whatever it captures (the evaluator marks its
+/// variable moved, `is_callable_value_type`), also where its type alone, all
+/// of whose captures are `Copy`, asks for a copy.
+_taken_by_value :: (fn(lx : &Lower, value : Operand, ty : &TypeValue, ensures(match(value, .Copy(p) => match(taken, .Copy(q) => (q == p), .Move(q) => (q == p), _ => false), _ => (taken == value)))) -> (taken : Operand))(
+  match(
+    value,
+    .Copy(place) => {
+      at := lx.b.body.places(usize(place));
+      kind := lx.b.body.locals(usize(at.local)).kind;
+      owned := ((at.step_count == u32(0)) && ((kind == LocalKind.Param) || (kind == LocalKind.Named) || (kind == LocalKind.Temp)));
+      if(owned && is_callable_value_type(ty) && !type_is_bitwise_copy(Rc.clone(ty.*)), Operand.Move(place : place), value)
+    },
+    _ => value
+  )
+);
 /// The operands of the arguments `args`, in order, each as its slot takes
 /// it. An argument past the slots is one of a C variadic: it is read.
 _lower_args :: (
@@ -624,7 +641,7 @@ _lower_args :: (
         // A future's value at a slot that holds a cell is started here.
         value := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
         cond(
-          lx.reachable => try(lx.start_future(value, &arg_ty, &slot, &args(i))),
+          lx.reachable => try(lx.start_future(_taken_by_value(lx, value, &arg_ty), &arg_ty, &slot, &args(i))),
           true => value
         )
       }

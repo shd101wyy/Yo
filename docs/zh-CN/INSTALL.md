@@ -125,9 +125,10 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
+- 有一件事只有 C 能做：按值传递、返回或读取 C 头文件中带位域的结构体。构建会以 E1510 停止并指出该结构体；
+  请使用 `--backend c` 和 clang。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
   `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
-- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 

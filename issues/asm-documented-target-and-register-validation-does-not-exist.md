@@ -2,6 +2,8 @@
 
 **Severity:** S2 — documented asm validations absent: wasm compiles then aborts at runtime, MSVC gets `__asm__`, register names unvalidated
 
+**2026-12-31, yo-b1d:** symptom 1 is still there: `yo compile repros/asm-documented-target-and-register-validation-does-not-exist.yo --target wasm32-wasip1 --emit-c --skip-c-compiler` exits 0 with no error. A register with no constraint letter (`r8`) is now a Yo error.
+
 **Found**: 2026-09-04, by the std-API audit re-measurement, while checking
 whether `asm("", in(reg, x))` (Rust's `black_box`) is a portable mechanism for
 `std/testing/bench`. **Class**: api-lie — four separate claims in
