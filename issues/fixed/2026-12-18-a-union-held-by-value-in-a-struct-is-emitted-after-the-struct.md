@@ -42,4 +42,4 @@ its fields. The fifth pass emits only a union that is registered later.
 
 ## Test
 
-`tests/union-fields.test.yo`: in a struct, in another union, as an enum's payload, as an array's element.
+`tests/union-fields.test.yo`: in a struct, in another union, as an enum's payload.
