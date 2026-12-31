@@ -34,7 +34,7 @@ Given: "unit"
   |            ^^
 ```
 
-(The misleading E0601 is `issues/2026-12-16-a-tuple-comparison-without-an-eq-impl-is-e0601-expected-bool-given-unit.md`.)
+(The misleading E0601 is `issues/fixed/2026-12-16-a-tuple-comparison-without-an-eq-impl-is-e0601-expected-bool-given-unit.md`.)
 
 ## Root cause
 

@@ -139,7 +139,7 @@ export(main);
 call_later :: (fn(n : i32) -> i32)(later_helper(n) * i32(2));
 later_helper :: (fn(n : i32) -> i32)(n + i32(1));
 
-// 通过函数自己的名字自递归（`recur` 依然可用）
+// 通过函数自己的名字自递归（`recur` 也可以）
 fact :: (fn(n : i32) -> i32)(
   cond((n <= i32(1)) => i32(1), true => (n * fact(n - i32(1))))
 );

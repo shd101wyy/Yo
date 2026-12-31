@@ -13,8 +13,8 @@ typedef struct { int32_t _0; tup_int32_t_double _1; } tup_int32_t_tup_int32_t_do
 typedef struct { int32_t data[4]; } arr4_int32_t;
 int64_t __yo_sat_i64(double v, int64_t lo, int64_t hi) { return v != v ? 0 : v <= (double)lo ? lo : v >= (double)hi ? hi : (int64_t)v; }
 _Noreturn void check_failed(const uint8_t* message, size_t message_len, const uint8_t* detail, size_t detail_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) { exit(3); }
-typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } __yo_ir_report;
-_Noreturn void check_failed_with(const __yo_ir_report* report, uint64_t found, uint64_t limit) { exit(3); }
+_Noreturn void check_failed_with(const char* report, uint32_t site, uint64_t found, uint64_t limit) { exit(3); }
+_Noreturn void check_failed_at(const char* report, uint32_t site) { exit(3); }
 #define unsigned_difference(a, b, to) (*(to) = (a) - (b), (a) >= (b))
 tup_double_int32_t swap(tup_int32_t_double p0) {
  tup_double_int32_t __yo_l0;
@@ -212,8 +212,8 @@ int32_t guarded(__yo_slice_t p0, size_t p1, void* p2) {
  __yo_l3 = (void*)p2;
  __yo_l4 = __yo_l1.len; // 2
  __yo_l5 = ((bool)(__yo_l2 < __yo_l4)); // 2
- if (!__yo_l5) { static const __yo_ir_report __yo_report = { (const uint8_t*)"index out of bounds", 19, NULL, 0, (const uint8_t*)"spine.yo", 8, 2, 1, 1 }; check_failed_with(&__yo_report, (uint64_t)__yo_l2, (uint64_t)__yo_l4); } // 2
- if (!__yo_l5) { static const __yo_ir_report __yo_report = { (const uint8_t*)"requires failed: i < a.len()", 28, (const uint8_t*)"no such element", 15, (const uint8_t*)"spine.yo", 8, 2, 1, 0 }; check_failed_with(&__yo_report, 0, 0); } // 2
+ if (!__yo_l5) check_failed_with("8 19 0 1 spine.yo index out of bounds", 2u << 12 | 1, (uint64_t)__yo_l2, (uint64_t)__yo_l4); // 2
+ if (!__yo_l5) check_failed_at("8 28 16 0 spine.yo requires failed: i < a.len() no such element", 2u << 12 | 1); // 2
  __yo_l0 = ((int32_t (*)(int32_t))__yo_l3)(((int32_t*)__yo_l1.ptr)[(size_t)__yo_l2]); // 3
  return __yo_l0; // 4
 }

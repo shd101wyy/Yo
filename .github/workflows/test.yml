@@ -134,7 +134,7 @@ env:
   # firing was rejected by GH013 — RELEASE_PAT lacked the fine-grained
   # "Workflows: read and write" permission, which any push touching
   # .github/workflows/ requires (issues/fixed/release-seed-bump-needs-workflow-scope-pat.md).
-  SEED_VERSION: v0.2.97
+  SEED_VERSION: v0.2.98
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -1102,6 +1102,14 @@ jobs:
         run: |
           bash scripts/abi-oracle.sh "$S1"
 
+      # Random run-time programs against a model in Python: results, the order
+      # of calls and drops, and the values left alive. The seeds are fixed, so a
+      # red step is this commit's; generated-programs.yml takes new ones nightly.
+      - name: Generated programs against a model (program-fuzz)
+        shell: bash
+        run: |
+          python3 -I scripts/program-fuzz.py --yo "$S1" --std-path ./std --via yir,llvm --jobs 3 --seed 9 --programs 8
+
       # The compiler's own build runner (self-application) on a scratch
       # project: stage 2 is the generation whose C the tree's codegen emitted
       # (issues/fixed/build-smoke-hangs-registry-perturbation.md).
@@ -1214,6 +1222,16 @@ jobs:
           chmod +x /tmp/yo-test-stage2/yo-candidate
           export YO_STD="$PWD/std"
           /tmp/yo-test-stage2/yo-candidate test ./tests --exclude tests/internal --exclude tests/cli-cases \
+            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/12 \
+            --compile-timeout-ms 3600000
+
+      # They reach what no program of the suite calls. All of them take about 22 minutes of CPU, against 9 without the
+      # proofs, so each shard has a twelfth.
+      - name: The same for std's own tests
+        if: ${{ !cancelled() }}
+        run: |
+          export YO_STD="$PWD/std"
+          /tmp/yo-test-stage2/yo-candidate test ./std \
             --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/12 \
             --compile-timeout-ms 3600000
 

@@ -21,7 +21,7 @@
 { EvalValue, ValueCell, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
-{ get_func_type, fn_has_specializations } :: import("../../function-value.yo");
+{ get_func_type, fn_has_specializations, whole_function_of } :: import("../../function-value.yo");
 { get_all_some_types, is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
@@ -175,6 +175,17 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
   );
   false
 });
+/// func_id of a FuncVal EvalValue, or "".
+_func_val_id :: (fn(v : &EvalValue) -> FuncId)(
+  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => FuncId.empty())
+);
+/// body AstExpr of a FuncVal EvalValue, or an error placeholder. A call that
+/// named an instance while it was made holds a value without a body
+/// (`whole_function_of`).
+_func_val_body :: (fn(v : &EvalValue) -> AstExpr)({
+  whole := match(whole_function_of(_func_val_id(v)), .Some(made) => made, .None => Rc.clone(v.*));
+  match(whole, Rc(.FuncVal(__fvd4, _)) => Rc.clone(__fvd4.*.body), _ => make_err_expr())
+});
 /// Recursively collect function values from a compile-time record value (and
 /// nested records) so they compile standalone: a record's fn field is
 /// emitted as the address of its C function.
@@ -201,7 +212,7 @@ collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenCo
               func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
               if(!context.has_function(func_id.clone()), {
                 context.register_function(func_id.clone(), &fv, function_c_name(&func_id));
-                body := match(fv, Rc(.FuncVal(__fvd2, _)) => Rc.clone(__fvd2.*.body), _ => make_err_expr());
+                body := _func_val_body(&fv);
                 _call_find_function_calls_in_expr(&body, context, info);
               });
             },
@@ -425,14 +436,6 @@ register_all_ffi_decls :: (fn(context : &mut CodeGenContext, ensures(context.ffi
     });
   });
 });
-/// func_id of a FuncVal EvalValue, or "".
-_func_val_id :: (fn(v : &EvalValue) -> FuncId)(
-  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => FuncId.empty())
-);
-/// body AstExpr of a FuncVal EvalValue, or an error placeholder.
-_func_val_body :: (fn(v : &EvalValue) -> AstExpr)(
-  match(v, Rc(.FuncVal(__fvd4, _)) => Rc.clone(__fvd4.*.*.body), _ => make_err_expr())
-);
 /// True when this FuncVal is NOT emittable as a C function: a GENERIC +
 /// UNSPECIALIZED function (registered Func type still carries `generic` params —
 /// unresolved SomeTs crash get_type_string). Codegen skips it and emits only

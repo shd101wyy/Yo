@@ -745,6 +745,21 @@ c_function_value_code :: (
   });
   `_Generic((${c_name}), ${pointer}: (${c_name}), default: ${thunk})`
 });
+/// Declare the function `func_id` when it only calls a builtin and a value
+/// names it (`CodeGenContext.value_functions`). Whether it is such a function.
+declare_value_function :: (fn(func_id : &FuncId, context : &mut CodeGenContext, ensures(!is_one || context.value_functions.contains(func_id))) -> (is_one : bool))({
+  if(context.value_functions.contains(func_id), {
+    return(true);
+  });
+  entry := match(context.get_function_entry(func_id), .Some(found) => found, .None => return(false));
+  if(is_function_value_with_only_builtin_yo_inline_function_call(&entry.value).is_none() || !should_skip_function_codegen(func_id, &entry.c_name, &entry.value), {
+    return(false);
+  });
+  context.value_functions.push(func_id.clone());
+  is_exported := context.exported_function_labels.contains_key(func_id.clone());
+  generate_function_declaration(&get_func_type(func_id), &entry.c_name, false, is_exported, &_func_value_body(&entry.value), is_closure_fn(func_id), context);
+  true
+});
 /// The C name a function VALUE is passed, stored or returned as: its own name,
 /// or, when its prototype returns a concrete future, a thunk defined with the
 /// ERASED signature (`erased_future_result_type_string`).
@@ -761,6 +776,9 @@ c_function_value_code :: (
 /// `dispose_fn_thunk`
 /// (issues/fixed/2026-10-24-two-async-functions-through-one-function-typed-parameter-are-called-through-an-incompatible-pointer-type.md).
 /// `.None` when `func_id` has no registered entry.
+///
+/// A function that only calls a builtin is declared here, for its first value
+/// (`CodeGenContext.value_functions`).
 fn_value_c_name :: (fn(func_id : &FuncId, context : &mut CodeGenContext) -> Option(String))(
   match(
     context.get_function_entry(func_id.clone()),
@@ -768,6 +786,7 @@ fn_value_c_name :: (fn(func_id : &FuncId, context : &mut CodeGenContext) -> Opti
     .Some(entry) => {
       c_name := entry.c_name.clone();
       ft := get_func_type(func_id.clone());
+      _defined := declare_value_function(func_id, context);
       erased := if(is_function_type(&ft) && !is_closure_fn(func_id.clone()), erased_future_result_type_string(&_func_result_type(&ft), context), Option(String).None);
       match(
         erased,
@@ -1004,4 +1023,4 @@ generate_function_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   generate_closure_vtable_declarations(context);
   context.emitter.emit_declaration_line("");
 });
-export(prototype_param_name, generate_function_prototype, _return_type_override, fn_value_c_name, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, emitted_future_type, static_dispatch_callee_return_type, internal_function_linkage, c_function_value_code);
+export(prototype_param_name, generate_function_prototype, _return_type_override, fn_value_c_name, declare_value_function, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, emitted_future_type, static_dispatch_callee_return_type, internal_function_linkage, c_function_value_code);

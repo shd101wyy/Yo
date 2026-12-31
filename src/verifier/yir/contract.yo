@@ -7,12 +7,13 @@
 //! `contract_of`: a clause it lists was checked before every return, and
 //! nothing but drops ran after the check.
 { ArrayList } :: import("std/collections/array-list");
-{ Access, Body, CheckKind, ClauseId, LocalId, LocalKind, Operand, OperandList, PlaceId, Rvalue, Stmt, StmtId, stmt_accesses } :: import("../../yir/body.yo");
+{ Access, Body, CheckKind, ClauseId, FnRefId, LocalId, LocalKind, Operand, OperandList, PlaceId, Rvalue, Stmt, StmtId, stmt_accesses } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { has_drop_glue, place_type } :: import("../../yir/place-type.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
-{ leads_elsewhere, lends_of } :: import("./lends.yo");
+{ leads_elsewhere, lends_of, stored_place } :: import("./lends.yo");
 { type_to_string } :: import("../../types/string.yo");
+{ referent_of } :: import("./value.yo");
 /// The statements `from` up to the check at `check`, which are there for that
 /// check alone (rule V13).
 ClauseRange :: struct(clause : ClauseId, from : usize, check : usize);
@@ -39,6 +40,23 @@ _whole_local :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.
   pl := body.places(usize(place));
   if(pl.step_count == u32(0), .Some(pl.local), .None)
 });
+/// The local whose value `rv` is: a copy or a move of it, or a reborrow of all
+/// that a reference in it names, which is that reference.
+_value_of :: (fn(body : &Body, rv : &Rvalue, ensures(l.is_none() || match(rv, .Use(_) => true, .Ref(..) => true, _ => false))) -> (l : Option(LocalId)))(
+  match(
+    rv,
+    .Use(op) => match(op.*, .Copy(p) => _whole_local(body, p), .Move(p) => _whole_local(body, p), _ => .None),
+    .Ref(is_mut, p, _) => {
+      pl := body.places(usize(p.*));
+      same := (
+        (pl.step_count == u32(1)) && match(body.steps(usize(pl.first_step)), .DerefRef(_) => true, _ => false) &&
+          match(referent_of(&body.locals(usize(pl.local)).ty), .Some(to) => (to.is_mut == is_mut.*), .None => false)
+      );
+      if(same, Option(LocalId).Some(pl.local), Option(LocalId).None)
+    },
+    _ => .None
+  )
+);
 /// The last statement up to `t`, and after `from`, that control enters from
 /// outside them; `from` when there is none.
 _entered :: (fn(graph : &Graph, from : usize, t : usize, requires((from <= t) && ((t + usize(1)) < graph.pred_first.len())), ensures((from <= at) && (at <= t))) -> (at : usize))({
@@ -71,9 +89,9 @@ _exit_at :: (fn(body : &Body, graph : &Graph, t : usize, requires((t < body.stmt
         drops = (drops || match(place_type(body, place.*), .Ok(ty) => has_drop_glue(&ty), .Err(_) => true));
         Option(usize).Some(s)
       },
-      .Assign(.Some(d), .Use(op)) => if(stored.is_none() && (_whole_local(body, d.*) == Option(LocalId).Some(body.signature.result)), {
+      .Assign(.Some(d), rv) => if(stored.is_none() && (_whole_local(body, d.*) == Option(LocalId).Some(body.signature.result)) && match(rv, .Use(_) => true, .Ref(..) => true, _ => false), {
         stored = .Some(s);
-        given = match(op.*, .Copy(p) => _whole_local(body, p), .Move(p) => _whole_local(body, p), _ => Option(LocalId).None);
+        given = _value_of(body, rv);
         // The checks run before the result is stored. One after it is left out.
         checks.clear();
         Option(usize).Some(s)
@@ -113,6 +131,11 @@ _exit_at :: (fn(body : &Body, graph : &Graph, t : usize, requires((t < body.stmt
   if(match(held, .Some(g) => (body.locals(usize(g)).kind == LocalKind.Param), .None => false), passed.clear());
   _Exit(checks : passed, given : held, drops : drops)
 });
+/// Whether `f` and `g` name one instance of one function: each call has a row of
+/// its own.
+_one_function :: (fn(body : &Body, f : FnRefId, g : FnRefId, requires((usize(f) < body.fns.len()) && (usize(g) < body.fns.len())), ensures((f != g) || one)) -> (one : bool))(
+  (f == g) || match(&body.fns(usize(f)).instance, .Some(a) => match(&body.fns(usize(g)).instance, .Some(b) => (a.* == b.*), .None => false), .None => false)
+);
 /// Which local of one range stands for which of the other.
 _Pairs :: struct(a : ArrayList(LocalId), b : ArrayList(LocalId));
 impl(
@@ -189,7 +212,7 @@ impl(
       .Use(a) => match(y, .Use(b) => self.operand(body, a.*, b.*), _ => false),
       .Ref(m, a, _) => match(y, .Ref(n, b, _) => ((m.* == n.*) && self.place(body, a.*, b.*)), _ => false),
       .Aggregate(k, t, a) => match(y, .Aggregate(l, u, b) => ((k.* == l.*) && (type_to_string(t) == type_to_string(u)) && self.operands(body, a.*, b.*)), _ => false),
-      .Call(.Direct(f), a) => match(y, .Call(.Direct(g), b) => ((f.* == g.*) && self.operands(body, a.*, b.*)), _ => false),
+      .Call(.Direct(f), a) => match(y, .Call(.Direct(g), b) => (_one_function(body, f.*, g.*) && self.operands(body, a.*, b.*)), _ => false),
       .Discriminant(a) => match(y, .Discriminant(b) => self.place(body, a.*, b.*), _ => false),
       .Len(a) => match(y, .Len(b) => self.place(body, a.*, b.*), _ => false),
       .Prim(o, _, a) => match(y, .Prim(p, _, b) => ((o.* == p.*) && self.operands(body, a.*, b.*)), _ => false),
@@ -274,27 +297,21 @@ _unchanged :: (fn(body : &Body, made : &mut ArrayList(Option(usize)), ensures((s
   for(
     body.stmts.indices(),
     s => match(
-      &body.stmts(s),
-      .Assign(dest, _) => {
-        match(
-          dest,
-          .Some(d) => {
-            l := usize(body.places(usize(d.*)).local);
-            param := (body.locals(l).kind == LocalKind.Param);
-            cond(
-              leads_elsewhere(body, d.*) => (),
-              (!param && made(l).is_none() && _whole_local(body, d.*).is_some()) => {
-                made(l) = .Some(s);
-              },
-              true => {
-                same(l) = false;
-              }
-            );
+      stored_place(&body.stmts(s)),
+      .Some(d) => {
+        l := usize(body.places(usize(d)).local);
+        param := (body.locals(l).kind == LocalKind.Param);
+        cond(
+          leads_elsewhere(body, d) => (),
+          (!param && made(l).is_none() && _whole_local(body, d).is_some()) => {
+            made(l) = .Some(s);
           },
-          .None => ()
+          true => {
+            same(l) = false;
+          }
         );
       },
-      _ => ()
+      .None => ()
     )
   );
   same

@@ -33,7 +33,7 @@
 { is_target_linux, is_target_macos, is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
 { PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value } :: import("../utils/index.yo");
+{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
@@ -948,6 +948,23 @@ _needs_sys_runtime :: (fn(context : &FunctionGenerationContext, ensures(r || !co
   generate_sys_runtime(&mut helpers, target);
   context.base.runtime_functions.iter().any(name => helpers.code.contains(&`${name}(`))
 });
+/// Write the definition of the function `entry`.
+_write_function :: (fn(entry : &CodegenFunctionEntry, context : &mut FunctionGenerationContext, ensures(context.base.chunk_fn_ranges.len() >= old(context.base.chunk_fn_ranges.len()))) -> unit)({
+  // Chunked emission: record this function's `code`-buffer byte
+  // range AFTER the call returns — generate_function may truncate
+  // the buffer tail (superseded-stub rewrite), so the extent is
+  // final only then. Ranges are non-overlapping and ascending.
+  fn_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
+  generate_function(&entry.value, &entry.c_name, context);
+  // A function boundary: spill finished code (a no-op without a
+  // spill file, which chunk mode never opens).
+  context.base.emitter.spill_code_if_large();
+  if(context.base.chunk_mode, {
+    context.base.chunk_fn_ranges.push(
+      ChunkRange(c_name : entry.c_name.clone(), start_b : fn_start, end_b : context.base.emitter.code.len(), module : entry.def_module.clone())
+    );
+  });
+});
 /// Generate all collected functions.
 generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   context.base.emitter.emit_string_line(String.from("// Function implementations"));
@@ -1009,20 +1026,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
           // function" / "static declaration follows non-static" at call sites
           // preceding the definition.
           if(!should_skip_function_codegen(&fid, entry.c_name.clone(), &entry.value), {
-            // Chunked emission: record this function's `code`-buffer byte
-            // range AFTER the call returns — generate_function may truncate
-            // the buffer tail (superseded-stub rewrite), so the extent is
-            // final only then. Ranges are non-overlapping and ascending.
-            fn_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
-            generate_function(&entry.value, &entry.c_name, context);
-            // A function boundary: spill finished code (a no-op without a
-            // spill file, which chunk mode never opens).
-            context.base.emitter.spill_code_if_large();
-            if(context.base.chunk_mode, {
-              context.base.chunk_fn_ranges.push(
-                ChunkRange(c_name : entry.c_name.clone(), start_b : fn_start, end_b : context.base.emitter.code.len(), module : entry.def_module.clone())
-              );
-            });
+            _write_function(&entry, context);
           });
         },
         .None => ()
@@ -1940,6 +1944,19 @@ ${thread_exit}${dbg_mark}${heap_report_call}  return 0;
     });
   });
 });
-export(generate_function_body, generate_function, generate_all_functions, generate_main_wrapper);
+/// Write the functions that only a value needs (`CodeGenContext.value_functions`),
+/// after everything that can write a function value.
+generate_value_functions :: (fn(context : &mut FunctionGenerationContext, ensures(context.base.value_functions.len() >= old(context.base.value_functions.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < context.base.value_functions.len(), {
+    match(
+      context.base.functions.get(context.base.value_functions(i).text()).cloned(),
+      .Some(entry) => _write_function(&entry, context),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+});
+export(generate_function_body, generate_function, generate_all_functions, generate_value_functions, generate_main_wrapper);
 export(io_native_needs_reactor, emit_io_native_declarations, emit_io_native_definitions);
 export(ModuleLevelVarEntry, emit_module_level_variable_declarations, emit_thread_local_accessors);
