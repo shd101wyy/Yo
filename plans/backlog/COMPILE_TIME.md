@@ -807,7 +807,7 @@ same edits in `check src --watch`, which holds the evaluated modules: 2.4 s in t
 | --- | --- | ---: | --- |
 | 1 | A5, the project's image (§5.9) | about 120 G, debug and release | Large: the image's writer for a project, the changed files at the start, and first a test that compares the rounds with whole checks |
 | 2 | The C of an optimized program in units | 190 G of a release edit | The compiler can do it (`--emit-chunks`, `--no-chunk-lto`: 351 to 161 G). The program runs 11% more instructions without optimization across units, and with ThinLTO the edit stays at 339 G, since the link optimizes every unit again. **A question, not a repair**: `cargo build --release` does not compile incrementally either |
-| 3 | The text of the units | up to 18 G of a debug edit | Small. It is written byte by byte, and all of it for each edit |
+| 3 | The text of the units | up to 18 G of a debug edit, but 3 s of its 156 s (samples of CPU time) | Small. It is read and written byte by byte, seven times over, and all of it for each edit |
 | 4 | The keys of the shared build | up to 9 G | Small to middle: a build that will not be found is hashed in order to be kept |
 | 5 | Codegen for the functions that did not change | up to 10 G | Middle; only after A5, since the printed text of a function has to be kept with the image |
 
@@ -815,8 +815,9 @@ A call in a function's body costs the evaluator about 3 M instructions (M: progr
 function: 5.5 M at 3,200 calls in one. That is EVALUATOR_PERFORMANCE's subject. It shortens a clean build too, and a factor
 of two there is worth 60 G here.
 
-**Order.** 3 first, because it is small and every debug build pays it, the compiler's own too. Then A5, which is most of the edit.
-After both, what is left is about 25 G: 4 and 5 are ranked again then.
+**Order.** A5 first: it is most of the edit in both columns, and nothing else is a tenth of it in seconds. Its first step is the
+test that §5.9 asks for, random edits whose rounds are compared with whole checks. After A5 about 40 G are left, and 3, 4
+and 5 are ranked again then.
 
 ## 6. Disk
 
