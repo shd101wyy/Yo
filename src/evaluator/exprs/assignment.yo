@@ -52,6 +52,7 @@
   get_variables_from_env,
   get_all_variables_from_env,
   update_existing_variable,
+  note_compile_time_element_write,
   env_adopt,
   UndoneMove,
   SourceExtent,
@@ -2512,10 +2513,22 @@ evaluate_assignment :: (
             // goes through the cell's `with_mut` door (`set`).
             match(
               cr,
-              .ArrayRef(cr_elements, cr_index) => cr_elements.set(cr_index, cr_rhs_val),
-              .ComptimeListRef(cr_elements, cr_index) => cr_elements.set(cr_index, cr_rhs_val),
-              .StructRef(cr_field_values, cr_field_index) => cr_field_values.set(cr_field_index, cr_rhs_val),
-              .TupleRef(cr_fields, cr_field_index) => cr_fields.set(cr_field_index, cr_rhs_val)
+              .ArrayRef(cr_elements, cr_index) => {
+                note_compile_time_element_write(&cr_elements, cr_index);
+                cr_elements.set(cr_index, cr_rhs_val);
+              },
+              .ComptimeListRef(cr_elements, cr_index) => {
+                note_compile_time_element_write(&cr_elements, cr_index);
+                cr_elements.set(cr_index, cr_rhs_val);
+              },
+              .StructRef(cr_field_values, cr_field_index) => {
+                note_compile_time_element_write(&cr_field_values, cr_field_index);
+                cr_field_values.set(cr_field_index, cr_rhs_val);
+              },
+              .TupleRef(cr_fields, cr_field_index) => {
+                note_compile_time_element_write(&cr_fields, cr_field_index);
+                cr_fields.set(cr_field_index, cr_rhs_val);
+              }
             );
             is_comptime_only_prop = true;
           }

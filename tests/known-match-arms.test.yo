@@ -1,0 +1,448 @@
+//! A `match` on a value known at compile time takes one arm. The other arms are
+//! evaluated for their types and nothing they do at compile time stays: no
+//! write, no panic, no assertion, no `break` and no `return`
+//! (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
+{ assert } :: import("std/assert");
+_Kind :: enum(Num(x : i32), Empty);
+_Pair :: struct(a : i32, b : i32);
+_after_the_taken_arm :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(c) :: i32(1);
+  match(
+    k,
+    i32(3) => {
+      c = i32(6);
+    },
+    i32(4) => {
+      c = (c + i32(10));
+    },
+    _ => {
+      c = i32(5);
+    }
+  );
+  c
+});
+_Row :: struct(n : i32, xs : Array(i32, 2));
+_element_of_each_arm :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(xs) :: Array(i32, 2)(i32(0), i32(0));
+  match(
+    k,
+    i32(5) => {
+      xs(usize(0)) = i32(1);
+    },
+    i32(6) => {
+      xs(usize(0)) = i32(3);
+    },
+    _ => {
+      xs(usize(0)) = i32(2);
+    }
+  );
+  xs(usize(0))
+});
+_element_of_a_field :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(row) :: _Row(n : i32(0), xs : Array(i32, 2)(i32(1), i32(2)));
+  match(
+    k,
+    i32(3) => {
+      row.n = i32(10);
+    },
+    _ => {
+      row.xs(usize(1)) = i32(9);
+      row.n = i32(20);
+    }
+  );
+  row.n + row.xs(usize(1))
+});
+_field_and_element :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(p) :: _Pair(a : i32(1), b : i32(2));
+  mut(xs) :: Array(i32, 2)(i32(10), i32(20));
+  match(
+    k,
+    i32(0) => {
+      p.a = i32(3);
+      xs(usize(1)) = i32(30);
+    },
+    _ => {
+      p.b = i32(7);
+      xs(usize(0)) = i32(70);
+    }
+  );
+  p.a + p.b + xs(usize(0)) + xs(usize(1))
+});
+_payloads :: (fn(comptime(k) : _Kind) -> comptime(i32))({
+  mut(c) :: i32(0);
+  match(
+    k,
+    .Num(x : i32(1)) => {
+      c = i32(100);
+    },
+    .Num(x) => {
+      c = x;
+    },
+    _ => {
+      c = i32(-1);
+    }
+  );
+  c
+});
+_guards :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(c) :: i32(0);
+  match(
+    k,
+    (x && (x > i32(10))) => {
+      c = i32(1);
+    },
+    (x && (x > i32(5))) => {
+      c = i32(2);
+    },
+    _ => {
+      c = i32(3);
+    }
+  );
+  c
+});
+_declared_first :: (fn(comptime(k) : i32) -> comptime(i32))({
+  comptime(c) : i32;
+  match(
+    k,
+    i32(1) => {
+      c = i32(11);
+    },
+    _ => {
+      c = i32(12);
+    }
+  );
+  c
+});
+_nested :: (fn(comptime(a) : i32, comptime(b) : i32) -> comptime(i32))({
+  mut(c) :: i32(0);
+  match(
+    a,
+    i32(1) => match(
+      b,
+      i32(1) => {
+        c = i32(11);
+      },
+      _ => {
+        c = i32(12);
+      }
+    ),
+    _ => match(
+      b,
+      i32(1) => {
+        c = i32(21);
+      },
+      _ => {
+        c = i32(22);
+      }
+    )
+  );
+  c
+});
+_of_a_tuple :: (fn(comptime(a) : i32, comptime(b) : i32) -> comptime(i32))({
+  mut(c) :: i32(0);
+  match(
+    (a, b),
+    (i32(1), _) => {
+      c = i32(1);
+    },
+    (_, i32(2)) => {
+      c = i32(2);
+    },
+    _ => {
+      c = i32(3);
+    }
+  );
+  c
+});
+test("only the arm that is taken writes", {
+  comptime_assert(_after_the_taken_arm(i32(3)) == i32(6), "the first");
+  comptime_assert(_after_the_taken_arm(i32(4)) == i32(11), "one in the middle reads the value from before the match");
+  comptime_assert(_after_the_taken_arm(i32(9)) == i32(5), "the last");
+  comptime_assert(_field_and_element(i32(0)) == i32(45), "3 + 2 + 10 + 30");
+  comptime_assert(_field_and_element(i32(1)) == i32(98), "1 + 7 + 70 + 20");
+  comptime_assert(_element_of_each_arm(i32(5)) == i32(1), "an element, by the first arm");
+  comptime_assert(_element_of_each_arm(i32(6)) == i32(3), "by the second");
+  comptime_assert(_element_of_each_arm(i32(7)) == i32(2), "by the last");
+  comptime_assert(_element_of_a_field(i32(3)) == i32(12), "an element of a field keeps its value");
+  comptime_assert(_element_of_a_field(i32(4)) == i32(29), "and is written by its own arm");
+  comptime_assert(_payloads(_Kind.Num(x : i32(1))) == i32(100), "a payload that matches");
+  comptime_assert(_payloads(_Kind.Num(x : i32(8))) == i32(8), "a payload that is bound");
+  comptime_assert(_payloads(_Kind.Empty) == i32(-1), "another variant");
+  comptime_assert(_guards(i32(20)) == i32(1), "the first guard");
+  comptime_assert(_guards(i32(7)) == i32(2), "the second guard");
+  comptime_assert(_guards(i32(2)) == i32(3), "no guard");
+  comptime_assert(_declared_first(i32(1)) == i32(11), "a first value, by the first arm");
+  comptime_assert(_declared_first(i32(2)) == i32(12), "and by the last");
+  comptime_assert(_of_a_tuple(i32(1), i32(2)) == i32(1), "two arms fit, the first is the one");
+  comptime_assert(_of_a_tuple(i32(5), i32(2)) == i32(2), "the second");
+  comptime_assert(_of_a_tuple(i32(5), i32(5)) == i32(3), "the last");
+  comptime_assert(_nested(i32(1), i32(1)) == i32(11), "a match in the arm that is taken");
+  comptime_assert(_nested(i32(1), i32(2)) == i32(12), "and its other arm");
+  comptime_assert(_nested(i32(2), i32(1)) == i32(21), "a match in the last arm");
+});
+test("the same in a body that runs", {
+  mut(c) :: i32(1);
+  match(
+    i32(3),
+    i32(3) => {
+      c = i32(6);
+    },
+    _ => {
+      c = i32(5);
+    }
+  );
+  comptime_assert(c == i32(6), "while compiling");
+  assert(c == i32(6), "and when the program runs");
+});
+_stops :: (fn(comptime(k) : i32) -> comptime(i32))(
+  match(
+    k,
+    i32(3) => i32(1),
+    i32(4) => {
+      comptime_assert(k == i32(4), "checked only where it is taken");
+      i32(2)
+    },
+    _ => __yo_panic("no such k")
+  )
+);
+_checked :: (fn(comptime(k) : i32) -> comptime(i32))({
+  comptime_assert(k > i32(0), "k is positive");
+  k
+});
+_calls :: (fn(comptime(k) : i32) -> comptime(i32))(match(k, i32(0) => i32(0), _ => _checked(k)));
+_factorial :: (fn(comptime(n) : i32) -> comptime(i32))(match(n, i32(0) => i32(1), _ => (n * _factorial(n - i32(1)))));
+_at_module_level :: match(
+  _K,
+  i32(2) => i32(20),
+  _ => {
+    comptime_assert(_K == i32(3), "not taken");
+    i32(30)
+  }
+);
+test("an arm that is not taken neither panics nor asserts", {
+  comptime_assert(_stops(i32(3)) == i32(1), "the first arm");
+  comptime_assert(_stops(i32(4)) == i32(2), "the second");
+  comptime_expect_error(_stops(i32(5)), "no such k");
+  comptime_assert(_at_module_level == i32(20), "at module level");
+  comptime_assert(_calls(i32(5)) == i32(5), "an arm that calls a function");
+  comptime_assert(_calls(i32(0)) == i32(0), "and one that would call it, which asserts");
+  comptime_assert(_factorial(i32(5)) == i32(120), "a recursion ends where the arm that recurs is not taken");
+  comptime_expect_error(_checked(i32(0)), "k is positive");
+  // In an arm that is taken the assertion fails.
+  comptime_expect_error(match(i32(1), i32(1) => comptime_assert(_K == i32(1), "taken"), _ => ()), "taken");
+  match(
+    i32(1),
+    i32(1) => (),
+    _ => {
+      comptime_assert(_K == i32(1), "not taken, in code that runs");
+      comptime_expect_error(comptime_assert(_K == i32(1), "asked for"), "asked for");
+    }
+  );
+});
+_returns :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(c) :: i32(1);
+  match(
+    k,
+    i32(3) => {
+      c = i32(6);
+    },
+    _ => {
+      return(i32(9));
+    }
+  );
+  c
+});
+_all_return :: (fn(comptime(k) : i32) -> comptime(i32))({
+  match(k, i32(3) => return(i32(1)), _ => return(i32(2)));
+});
+_K :: i32(2);
+_find_two :: (fn() -> comptime(i32))({
+  mut(i) :: i32(0);
+  mut(odd) :: i32(0);
+  while(comptime(i < i32(9)), i = (i + i32(1)), {
+    match(
+      i,
+      i32(1) => {
+        continue;
+      },
+      _K => {
+        break;
+      },
+      _ => ()
+    );
+    odd = (odd + i32(1));
+  });
+  (i * i32(10)) + odd
+});
+// The same with `if`: the step does not run after the `break`
+// (issues/fixed/2026-12-31-a-compile-time-loop-with-a-continue-runs-its-step-once-more-after-a-break.md).
+_stops_at_two :: (fn() -> comptime(i32))({
+  mut(i) :: i32(0);
+  while(comptime(i < i32(9)), i = (i + i32(1)), {
+    if(i == i32(1), {
+      continue;
+    });
+    if(i == i32(2), {
+      break;
+    });
+  });
+  i
+});
+_run_time_loop :: (fn(n : i32) -> i32)({
+  mut(i) :: i32(0);
+  mut(sum) := n;
+  while(comptime(i < i32(5)), i = (i + i32(1)), {
+    match(
+      i,
+      _K => {
+        break;
+      },
+      _ => {
+        sum = (sum + i32(1));
+      }
+    );
+  });
+  (sum * i32(10)) + i
+});
+_leaves_early :: (fn(n : i32) -> i32)({
+  mut(i) :: i32(0);
+  mut(sum) := n;
+  while(comptime(i < i32(5)), i = (i + i32(1)), {
+    match(
+      i,
+      i32(1) => {
+        continue;
+      },
+      i32(3) => {
+        break;
+      },
+      _ => {
+        sum = (sum + i32(1));
+      }
+    );
+    sum = (sum + i32(100));
+  });
+  (sum * i32(10)) + i
+});
+test("the arm that is taken leaves the function or the loop", {
+  comptime_assert(_returns(i32(3)) == i32(6), "no return");
+  comptime_assert(_returns(i32(4)) == i32(9), "a return");
+  comptime_assert(_all_return(i32(3)) == i32(1), "every arm returns, the first");
+  comptime_assert(_all_return(i32(4)) == i32(2), "every arm returns, the last");
+  comptime_assert(_find_two() == i32(21), "a break and a continue");
+  comptime_assert(_stops_at_two() == i32(2), "a break by an `if`");
+  assert(_run_time_loop(i32(3)) == i32(52), "a break of an unrolled loop");
+  assert(_leaves_early(i32(3)) == i32(2053), "a continue and a break, each in one copy: 3 + 2 * 101, then 3");
+});
+_branches :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(c) :: i32(0);
+  if(k == i32(1), {
+    c = i32(1);
+  }, {
+    c = (c + i32(10));
+  });
+  cond(
+    (k == i32(1)) => {
+      c = (c + i32(100));
+    },
+    (k == i32(2)) => {
+      c = (c + i32(200));
+    },
+    true => {
+      c = (c + i32(300));
+    }
+  );
+  c
+});
+_operands :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(c) :: i32(0);
+  a :: (
+    (k == i32(1)) && {
+      c = (c + i32(1));
+      true
+    }
+  );
+  b :: (
+    (k == i32(1)) || {
+      c = (c + i32(10));
+      true
+    }
+  );
+  if(a && b, c + i32(100), c)
+});
+test("a known `if`, `cond`, `&&` and `||` evaluate what they take", {
+  comptime_assert(_branches(i32(1)) == i32(101), "the first arm of each");
+  comptime_assert(_branches(i32(2)) == i32(210), "the else and the second arm");
+  comptime_assert(_branches(i32(3)) == i32(310), "the last arms");
+  comptime_assert(_operands(i32(1)) == i32(101), "&& goes on, || stops");
+  comptime_assert(_operands(i32(2)) == i32(10), "&& stops, || goes on");
+});
+_same :: (fn(comptime(x) : i32) -> comptime(i32))(x);
+_same_bool :: (fn(comptime(x) : bool) -> comptime(bool))(x);
+_same_size :: (fn(comptime(x) : usize) -> comptime(usize))(x);
+// Each arm hands a value that it computes from a call to a `comptime` parameter.
+_computed_arguments :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(v) :: i32(3);
+  mut(b) :: true;
+  mut(u) :: usize(0);
+  mut(p) :: _Pair(a : i32(1), b : i32(2));
+  match(
+    k,
+    i32(1) => {
+      p.b = ((_same(v) + i32(9)) % i32(10));
+      v = _same(p.b % i32(10));
+    },
+    i32(2) => {
+      b = _same_bool((_same(v) != i32(3)) || (_same(v) > i32(5)));
+      v = _same(if(_same(v) == i32(3), i32(20), i32(30)));
+    },
+    i32(3) => {
+      u = _same_size(usize(_same(v)) + usize(1));
+      w :: (_same(v) + i32(1));
+      t :: (w, _same(w) * i32(2));
+      v = _same(-(t.0 + t.1));
+    },
+    _ => {
+      v = i32(7);
+    }
+  );
+  (v * i32(100)) + (p.b + (if(b, i32(10), i32(0)) + i32(u)))
+});
+_computed_arguments_if :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(v) :: i32(3);
+  if(k == i32(1), {
+    v = _same((_same(v) + i32(9)) % i32(10));
+  }, {
+    v = i32(7);
+  });
+  cond(
+    (k == i32(2)) => {
+      v = _same(_same(v) + i32(1));
+    },
+    true => {
+      v = _same(v * i32(2));
+    }
+  );
+  v
+});
+_runs :: (fn(x : i32) -> i32)(x + i32(1));
+_ONE :: i32(1);
+(g_of_the_taken_arm : i64) = match(_ONE, i32(2) => i64(_runs(_same(_ONE) + i32(1))), _ => i64(_runs(i32(4))));
+test("an arm that is not taken computes compile-time arguments", {
+  comptime_assert(_computed_arguments(i32(0)) == i32(712));
+  comptime_assert(_computed_arguments(i32(1)) == i32(212));
+  comptime_assert(_computed_arguments(i32(2)) == i32(2002));
+  comptime_assert(_computed_arguments(i32(3)) == i32(-1184));
+  comptime_assert(_computed_arguments_if(i32(0)) == i32(14));
+  comptime_assert(_computed_arguments_if(i32(1)) == i32(4));
+  comptime_assert(_computed_arguments_if(i32(2)) == i32(8));
+  // A variable of the module: the C holds each arm.
+  assert(g_of_the_taken_arm == i64(5), "module level");
+  // A value of the run time is none, in an arm that is taken or not.
+  n := _runs(i32(1));
+  comptime_expect_error(_same(n + i32(1)), "requires a compile-time argument");
+  comptime_expect_error(match(_ONE, i32(1) => _same(n + i32(1)), _ => i32(0)), "requires a compile-time argument");
+  comptime_expect_error(match(_ONE, i32(2) => _same(n + i32(1)), _ => i32(0)), "requires a compile-time argument");
+  comptime_expect_error(if(_ONE == i32(1), _same(n + i32(1)), i32(0)), "requires a compile-time argument");
+  comptime_expect_error(cond((_ONE == i32(1)) => _same(n + i32(1)), true => i32(0)), "requires a compile-time argument");
+});
