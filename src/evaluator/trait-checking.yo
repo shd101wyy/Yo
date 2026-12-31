@@ -3006,11 +3006,13 @@ _impl_item_implements :: (fn(item : &TypeValue, plain : &TypeValue, env : &Envir
 /// the bounds its trait puts on it, both read at the impl
 /// (`_check_associated_type_bounds`, values/impl.yo): it implements the
 /// bound's trait, and each associated type the bound names
-/// (`Iterator(Item := T)`) is the same type over the same origins.
+/// (`Iterator(Item := T)`) is the same type over the same origins. With
+/// `denied` the bound is `!bound`: a type variable has to deny it itself.
 associated_type_bound_violation_msg :: (
   fn(
     given_ty : &TypeValue,
     bound : &TypeValue,
+    denied : bool,
     env : &Environment,
     ensures(match(&r, .Some(v) => !v.message.is_empty(), .None => true))
   ) -> (r : Option(ImplRuleViolation))
@@ -3021,6 +3023,16 @@ associated_type_bound_violation_msg :: (
     _ => (Rc.clone(bound), no_labels(), no_types())
   );
   shown := type_to_string(given_ty);
+  if(denied, {
+    return(
+      cond(
+        _bounds_deny_trait(given_ty, &plain) => Option(ImplRuleViolation).None,
+        _impl_item_implements(given_ty, &plain, env) => _coded_violation(`\`${shown}\` implements it.`, E_TRAIT_NOT_IMPLEMENTED),
+        is_some_type(given_ty) => _coded_violation(`\`${shown}\` may implement it.`, E_TRAIT_NOT_IMPLEMENTED),
+        true => Option(ImplRuleViolation).None
+      )
+    );
+  });
   if(!_impl_item_implements(given_ty, &plain, env), {
     trait_name := match(bound, Rc(.TraitT({ name : tn })) => tn.clone(), _ => String.new());
     match(
