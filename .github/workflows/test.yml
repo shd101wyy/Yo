@@ -2821,10 +2821,7 @@ jobs:
       # The release stores std evaluated once beside the shipped binary
       # (src/std-image.yo), and only warns when that fails, since its tag is out
       # by then. So the failure has to show here: this libc copies the padding of
-      # a value with what lay on the stack, which a writer must not store. The
-      # binary of this job is emitted by the seed; while the seed does not emit
-      # the tables that a writer needs, the step says so and passes
-      # (plans/backlog/SEED_VERSION_AUTOMATION.md, "a static binary's image").
+      # a value with what lay on the stack, which a writer must not store.
       - name: Assert the static binary writes an image of std and uses it
         run: |
           docker run --rm -e YO_MAIN_STACK_MB=4096 \
@@ -2833,10 +2830,6 @@ jobs:
               printf "main :: (fn() -> unit)(());\nexport(main);\n" > main.yo
               if ! /w/yo-musl __std-image std.img check main.yo --std-path /w/std > write.log 2>&1; then
                 cat write.log
-                if grep -q "an older one built it" write.log; then
-                  echo "::notice::the seed emits no tables for an image of std yet: nothing was checked"
-                  exit 0
-                fi
                 echo "::error::the static binary writes no image of std: the release would ship without one"
                 exit 1
               fi

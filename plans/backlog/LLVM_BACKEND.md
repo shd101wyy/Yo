@@ -478,8 +478,8 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
 - `emcc` compiles for wasm alone, so it is no compiler of this backend until the wasm targets are.
 - `--emit-llvm <path>` names the IR file, and the C unit has its name: `<path without .ll>_chunk000.c`. It writes no
   second copy, as `--emit-c-to` does not.
-- In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
-  for every step.
+- In a build file it is the field `backend : build.Backend.Llvm` (`.C`, `.Default`) of a step's config.
+  `yo build --backend` goes before it for every step.
 - `--static-library` is refused for now
   ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
 - `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse

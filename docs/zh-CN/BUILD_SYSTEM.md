@@ -108,6 +108,7 @@ test_step.depend_on(tests);
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 | `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
 | `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### `StaticLibrary`
 
@@ -117,6 +118,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### `SharedLibrary`
 
@@ -126,6 +128,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
 
@@ -141,6 +144,7 @@ test_step.depend_on(tests);
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
 | `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
 | `timeout`  | `usize`        | `60`          | 每个测试的时间上限（秒，即 `yo test --timeout`）；`0` 表示不限时 |
+| `backend`  | `Backend`      | `Backend.Default` | 后端（见[后端](#后端)） |
 
 ### 优化级别
 
@@ -150,6 +154,17 @@ test_step.depend_on(tests);
 | `Optimize.ReleaseSafe`  | `-O2`      | 优化并保留安全检查   |
 | `Optimize.ReleaseFast`  | `-O3`      | 最大性能             |
 | `Optimize.ReleaseSmall` | `-Os`      | 优化二进制体积       |
+
+### 后端
+
+| 值                | C 编译器编译的内容                         |
+| ----------------- | ------------------------------------------ |
+| `Backend.Default` | 编译器的默认值，与不带该标志的 `yo compile` 相同 |
+| `Backend.C`       | C                                          |
+| `Backend.Llvm`    | LLVM IR（见 INSTALL.md 的“C 还是 LLVM IR”） |
+
+`yo build --backend <c|llvm>` 对每个步骤都优先于该字段。静态库目前还不能通过 LLVM IR 构建
+（E1509）：请给它设置 `Backend.C`。
 
 ### 堆
 
