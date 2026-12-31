@@ -45,3 +45,38 @@ test("a function's parameters", {
   g := Grid(usize(5), usize(2))(rows : Array(u8, usize(5)).fill(u8(1)), columns : Array(u8, usize(2)).fill(u8(1)));
   assert(rows_of(&g, Array(u8, usize(5)).fill(u8(1))) == usize(5), "5");
 });
+
+/// Arguments with parts.
+Tag :: trait(TAG : usize);
+
+Sized_as :: (fn(comptime(S) : Option(usize)) -> comptime(Type))(struct(v : i32));
+
+impl(Sized_as(.Some(usize(3))), Tag(TAG : usize(3)));
+
+impl(Sized_as(.Some(usize(4))), Tag(TAG : usize(4)));
+
+Point :: struct(x : i32, y : i32);
+
+derive(Point, Copy, Clone);
+
+At_point :: (fn(comptime(P) : Point) -> comptime(Type))(struct(v : i32));
+
+impl(At_point(Point(x : i32(1), y : i32(2))), Tag(TAG : usize(12)));
+
+impl(At_point(Point(x : i32(1), y : i32(3))), Tag(TAG : usize(13)));
+
+tag_of :: (fn(generic(X : Type), _x : &X, where(X <: Tag)) -> usize)(X.TAG);
+
+only_three :: (fn(s : Sized_as(.Some(usize(3)))) -> i32)(s.v);
+
+test("an instance over a value with parts", {
+  assert((Sized_as(.Some(usize(3))).TAG == usize(3)) && (Sized_as(.Some(usize(4))).TAG == usize(4)), "an enum");
+  p := At_point(Point(x : i32(1), y : i32(2)))(v : i32(0));
+  q := At_point(Point(x : i32(1), y : i32(3)))(v : i32(0));
+  assert((tag_of(&p) == usize(12)) && (tag_of(&q) == usize(13)), "a struct");
+  assert(only_three(Sized_as(.Some(usize(3)))(v : i32(9))) == i32(9), "the same parts, the same type");
+  comptime_expect_error({
+    four := Sized_as(.Some(usize(4)))(v : i32(1));
+    only_three(four)
+  }, "Cannot unify");
+});
