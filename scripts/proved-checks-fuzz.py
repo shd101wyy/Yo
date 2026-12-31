@@ -10,7 +10,7 @@ input. The program is compiled with `--report`, and each function is run on many
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
 
-Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
+Three faults of v0.2.97's prover are shown to be found by it, 14 times in six programs (`--seed 7700 --later 0 --defaults 0`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
 global which the body writes by its name. A prover that forgets what the drop of an argument writes after the callee's
 `ensures` were checked is found, too (tried by breaking it), and so is one that takes any
@@ -859,7 +859,7 @@ def program(seed, functions, inputs, later, defaults):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
-        if rnd.random() < later:
+        if later and rnd.random() < later:
             all_.append(Later(rnd, n))
             continue
         if defaults and rnd.random() < defaults:
