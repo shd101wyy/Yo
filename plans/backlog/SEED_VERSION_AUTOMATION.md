@@ -140,6 +140,12 @@ wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-ch
 `FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
 (the repository's own) has to wait for `SEED_VERSION`.
 
+## Seed-gated follow-up (2026-12-31): the heap reports' label is a `cond` value (v0.2.99)
+
+`std/heap/debug.yo` and `std/heap/tlsf.yo` write the label of their report line into a local buffer with `snprintf`.
+**Once `SEED_VERSION` is v0.2.99 or later:** `(label : *char) = cond(at_exit => "live at exit", true => "live");`
+(issues/fixed/2026-12-31-a-branch-over-string-literals-under-a-char-pointer-annotation-emits-c-that-does-not-compile.md).
+
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
