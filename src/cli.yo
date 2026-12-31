@@ -5844,11 +5844,13 @@ _print_warnings_of :: (fn(share : &mut BuildShare, ensures(share.inputs.len() >=
 });
 /// Where the compile itself writes the headers it reads (`-MD`), when they are
 /// asked for and it reads one C file. For others the preprocessor is run once
-/// more.
-_headers_file_of :: (fn(plan : &CcPlan, ensures(match(&r, .Some(path) => path.starts_with(&plan.output), .None => true))) -> (r : Option(String)))({
+/// more. The file stands in the cache, under a name of this process: a compile
+/// that is interrupted leaves nothing beside the program, and
+/// `prune_shared_cache` removes what it left there.
+_headers_file_of :: (fn(plan : &CcPlan, io : Io, ensures(match(&r, .Some(path) => path.ends_with(".tmp"), .None => true))) -> (r : Option(String)))({
   c_files := plan.argv.iter().filter(a => a.ends_with(".c")).count();
   asked := (!plan.deps_to.is_empty() || !plan.share.key.is_empty());
-  if(asked && (plan.mode == _CC_PLAN_EXE) && (c_files == usize(1)) && plan.c_path.ends_with(".c"), .Some(`${plan.output}.headers.d`), .None)
+  if(asked && (plan.mode == _CC_PLAN_EXE) && (c_files == usize(1)) && plan.c_path.ends_with(".c"), shared_objects_dir(io).map(dir => partial_name(&`${dir}/headers`)), .None)
 });
 /// After the C compiler made `artifact`: name the C headers in the file of
 /// `--emit-deps`, so that `yo build` compiles again when one is edited, and
@@ -5859,8 +5861,8 @@ _record_c_inputs :: (fn(plan : &CcPlan, made : &Output, artifact : &String, io :
   });
   mut(found) := ArrayList(String).new();
   c_text := if(plan.chunk_probe.is_empty(), plan.c_path.clone(), plan.chunk_probe.clone());
-  written := match(_headers_file_of(plan), .Some(path) => read_file_sync(&path).ok(), .None => .None);
-  match(&written, .Some(_) => _remove_batch_artifact(_headers_file_of(plan).unwrap(), io), .None => ());
+  written := match(_headers_file_of(plan, io), .Some(path) => read_file_sync(&path).ok(), .None => .None);
+  match(&written, .Some(_) => _remove_batch_artifact(_headers_file_of(plan, io).unwrap(), io), .None => ());
   (headers : Option(ArrayList(String))) = match(
     written,
     .Some(rule) => .Some(rule_files(&String.from_bytes(rule), &c_text)),
@@ -6034,16 +6036,20 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   // The linker names every file it reads, for the record of a shared build.
   shared := !plan.share.key.is_empty();
   if(shared, argv.push(String.from("-Wl,-t")));
+  headers_to := _headers_file_of(plan, io);
   match(
-    _headers_file_of(plan),
+    &headers_to,
     .Some(path) => {
       argv.push(String.from("-MD"));
       argv.push(String.from("-MF"));
-      argv.push(path);
+      argv.push(path.*.clone());
     },
     .None => ()
   );
-  linked := try(_run_c_compiler_for_output(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, shared, io));
+  ran := _run_c_compiler_for_output(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, shared, io);
+  // A compile that fails has written it too.
+  if(!match(&ran, .Ok(done) => done.status.success(), .Err(_) => false), match(headers_to, .Some(path) => if(file_exists_sync(&path), _remove_batch_artifact(&path, io)), .None => ()));
+  linked := try(ran);
   link_st := linked.status.clone();
   if(shared, {
     print(beside_the_list(&String.from_bytes(linked.stdout.clone())));
