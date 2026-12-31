@@ -2,9 +2,10 @@
 
 **Severity:** S3 — `yield_now` costs ~1.5 ms per turn inside a test batch (0 ms standalone) — in-harness timing measurements are blunted (perf)
 
-**Status:** OPEN — a PERFORMANCE observation, not a correctness bug. Recorded
-2026-09-11 while landing `std/async/waker.yo`, because it will otherwise mask
-the next piece of async performance work.
+**Status:** fixed (closed 2026-12-31): it no longer reproduces with v0.2.97. 400 turns of
+`yield_now` inside `yo test` took 0 ms in three runs, and 0 ms in a standalone program, also
+under AddressSanitizer. The commit that repaired it was not identified. `tests/async/waker.test.yo`
+now holds the turn's cost (400 turns under 100 ms; the 604 ms below would have failed).
 
 ## Measured
 
