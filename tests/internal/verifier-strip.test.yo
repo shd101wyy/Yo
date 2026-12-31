@@ -40,8 +40,8 @@
   _in_splice_order
 } :: import("../../src/verifier/driver.yo");
 { EvalValue, EvalValueNode } :: import("../../src/value.yo");
-{ emitted_block_statements, is_stripped_statement } :: import("../../src/expr-info.yo");
-{ AstExpr, ast_expr_to_string, ast_expr_token, ast_expr_id, make_err_expr } :: import("../../src/expr.yo");
+{ is_stripped_statement } :: import("../../src/expr-info.yo");
+{ AstExpr, ast_expr_id, make_err_expr } :: import("../../src/expr.yo");
 { VerifyTask } :: import("../../src/evaluator/builtins/contracts.yo");
 
 _have_z3 :: (fn() -> bool)(
@@ -88,8 +88,8 @@ _task_func_val :: (fn(tasks : &ArrayList(VerifyTask)) -> EvalValue)(
     .None => Rc.new(EvalValueNode.UnitVal)
   )
 );
-/// Count the spliced contract asserts of one label that the emitters emit
-/// from a wrapped body (`emitted_block_statements`).
+/// Count the spliced contract asserts of one label that the lowering keeps
+/// of a wrapped body.
 _count_contract_asserts :: (fn(func_val : &EvalValue, label : &String) -> usize)(
   match(
     func_val,
@@ -106,10 +106,14 @@ _count_contract_asserts_in_ast :: (fn(func_val : &EvalValue, label : &String) ->
     _ => usize(0)
   )
 );
+/// The statements that the lowering keeps (src/evaluator/yir-build/drops.yo).
+_kept_statements :: (fn(all : &ArrayList(AstExpr)) -> ArrayList(AstExpr))(
+  all.iter().filter(st => !is_stripped_statement(ast_expr_id(st.*))).map(st => Rc.clone(st)).collect(ArrayList(AstExpr))
+);
 _count_labeled_asserts_in_body :: (fn(body : &AstExpr, label : &String, emitted_only : bool) -> usize)(
   match(
     body,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => if(emitted_only, _count_labeled_asserts(&emitted_block_statements(args.clone()), label.clone()), _count_labeled_asserts(&args.*, label.clone())),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(emitted_only, _count_labeled_asserts(&_kept_statements(&args.*), label.clone()), _count_labeled_asserts(&args.*, label.clone())),
     Rc(.Atom(..)) => usize(0)
   )
 );

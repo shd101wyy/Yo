@@ -189,6 +189,9 @@ Yo 的许可证（`LICENSE.md`）中的 LLVM 例外为它免除了附带声明�
 | musl | 静态 musl 构建：`--target *-unknown-linux-musl`，或在 musl 机器上静态链接 | MIT |
 | Unicode 数据 | 自己或通过 `std` 调用了字符串的 `to_lowercase` 或 `to_uppercase` | Unicode License v3 |
 | WHATWG 的字符名称 | 使用了 `std/encoding/html` | BSD-3-Clause |
+| mingw-w64 的运行时 | 为 `*-pc-windows-gnullvm` 或 `-gnu` 构建 | Zope Public License 2.1，以及 MIT 和 BSD 声明 |
+
+mingw-w64 的文本在 C 工具链里：`yo toolchain path` 打印的目录中的 `NOTICES/mingw-w64*.txt`。
 
 你自己链接的库（包括 `std/crypto/tls` 用到的 OpenSSL）有它自己的许可证；静态链接会把它的代码放进程序。
 WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许可证文本在这些工具里。以上是我们对许可证的
@@ -216,6 +219,8 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `CompilationTarget.Aarch64_Pc_Windows_Msvc` | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `CompilationTarget.X86_64_Pc_Windows_Gnullvm` | `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `CompilationTarget.Aarch64_Pc_Windows_Gnullvm` | `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 
@@ -615,6 +620,8 @@ yo build --target wasm32-unknown-emscripten
 | `x86_64-apple-darwin`         | macOS Intel                |
 | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 

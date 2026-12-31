@@ -32,16 +32,13 @@
 { HashMap } :: import("std/collections/hash-map");
 { OrderedMap } :: import("std/collections/ordered-map");
 { fnv1a64, stable_id_module_path, map_type_variable_numbers, without_made_before_counts, TYPE_VARIABLE_MARK, names_no_directory, module_key_display, module_text } :: import("../../utils.yo");
-{ TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
   is_some_type,
   get_adopted_extern_c_type,
   is_atomic_counted_handle_type,
-  is_dyn_type,
-  unique_box_payload_type,
   is_dyn_cell_type,
-  cell_handle_view,
   is_box_future_type,
   is_unit_type,
   box_future_output
@@ -55,7 +52,6 @@
 { Emitter } :: import("../../emitter.yo");
 { Token } :: import("../../token.yo");
 { Diagnostic } :: import("../../diagnostics.yo");
-{ guard_site_is_proved } :: import("../../evaluator/builtins/contracts.yo");
 { is_std_module_path } :: import("../../evaluator/memory-safety.yo");
 { TargetInfo } :: import("../../target.yo");
 { MemberName, TypeShape, RuntimeStructField, get_runtime_struct_fields, can_optimize_as_simple_enum, some_t_requires_future, future_value_shape, register_named_shape, named_shape } :: import("../../layout/shape.yo");
@@ -111,23 +107,17 @@ take_lookups :: (fn(go_on : bool, ensures((g_notes_lookups == go_on) && (ids.len
   g_notes_lookups = go_on;
   g_lookups.with_mut(ids => replace(ids, HashSet(FuncId).new()))
 });
-{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   AstExpr,
   ast_expr_is_address_of_call,
   BF_UNSAFE,
-  BF_DROP,
-  BF_DOT,
   BK_BEGIN,
   BF_YO_AS,
   ExprId,
   ast_expr_id,
-  ast_expr_is_atom,
-  ast_expr_is_atom_of,
-  ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_token,
-  ast_expr_text,
   ast_rewritten_node,
   ast_transparent_node
 } :: import("../../expr.yo");
@@ -349,10 +339,6 @@ SmStructText :: struct(
   /// children's memory.
   ended_lines : ArrayList(String),
   result_line : String,
-  move_flags : ArrayList(String),
-  /// The step is printed from its lowered body: its state says whether an
-  /// embedded child runs.
-  lowered : bool,
   /// The block's position, for the `--max-frame-size` assertion.
   site : String
 );
@@ -423,16 +409,6 @@ CodeGenContext :: struct(
   is_library : bool,
   /// True when any asm block uses intel_syntax (`-masm=intel` needed).
   needs_intel_asm_syntax : bool,
-  /// Current loop label for break/continue in nested match (goto target);
-  /// `.None` outside a loop.
-  current_loop_label : Option(String),
-  /// Current continue label (the end of the loop's body, before a step);
-  /// `.None` outside a loop.
-  current_continue_label : Option(String),
-  /// True while emitting inside a match (a C switch), a copy of an unrolled
-  /// loop's body (no C loop) or a loop's test or step (whose exits belong to
-  /// the enclosing loop) — break needs goto, not plain break.
-  inside_match : bool,
   /// typeid static declarations: type id → the C static variable name whose
   /// address is the type's runtime id.
   type_id_statics : HashMap(String, String),
@@ -522,25 +498,8 @@ CodeGenContext :: struct(
   /// (`is_function_value_with_only_builtin_yo_inline_function_call`), which
   /// have no definition for that, and which a value names all the same: each is
   /// declared when the first value is written (`declare_value_function`), and
-  /// `define_value_functions` writes the definitions.
+  /// `generate_value_functions` writes the definitions.
   value_functions : ArrayList(FuncId),
-  /// C variable names actually emitted as declarations (recorded by
-  /// get_variable_type_string, the choke-point for every `<Type> <name>`
-  /// declaration). Read by generate_deferred_drop_expressions to skip a drop
-  /// whose target TEMP was never materialized (declaration elided while its
-  /// deferred-drop survived) — emitting `__yo_decr_rc(undeclared_temp)` is an
-  /// undeclared-identifier error. Temp names are globally unique, so this
-  /// accumulates across functions without needing a per-function reset.
-  declared_c_var_names : Rc(RefCell(HashSet(String))),
-  /// Block-scope stack of declared C var names (named locals + temps), encoded
-  /// as a flat list with `"{"` sentinels at block boundaries, maintained by the
-  /// emitter (`_emitter_track_scope`) during function-body emission. Read by the
-  /// exit-drop gate (return.yo `_keep_pending_drop`, `!use_env`) and the drop
-  /// emitters: a pending drop is kept iff its target's C name appears in the
-  /// list (declared-before AND still in scope). This is the block-scope-aware C-emission-order
-  /// signal that the flat set and source-token heuristics could not provide. See
-  /// issues/fixed/yo-self-fixpoint-eval-phase-leak.md.
-  declared_scopes : Rc(RefCell(ArrayList(String))),
   /// Resolved concrete capture-struct type id → its generated closure impl fn.
   /// Populated at closure construction; read at closure call sites to emit
   /// `fn(&(cb), args)`.
@@ -592,7 +551,7 @@ CodeGenContext :: struct(
   /// The future VALUE of each `io.async` instance, by its C name
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
-  /// future starts (`future_start_code`).
+  /// future starts (`future_start_code_of_c_type`).
   future_values : OrderedMap(String, FutureValueInfo),
   /// The frame of each `io.async` instance a parent may embed, by its future
   /// value's C name (`FrameInfo`, AFA-3).
@@ -659,9 +618,6 @@ impl(
       io_type : .None,
       is_library : is_library,
       needs_intel_asm_syntax : false,
-      current_loop_label : Option(String).None,
-      current_continue_label : Option(String).None,
-      inside_match : false,
       type_id_statics : HashMap(String, String).new(),
       type_id_static_names : HashSet(String).new(),
       comptime_pointer_statics : HashMap(String, String).new(),
@@ -680,8 +636,6 @@ impl(
       sm_pool_ids : HashMap(String, usize).new(),
       dispose_thunks : HashSet(String).new(),
       value_functions : ArrayList(FuncId).new(),
-      declared_c_var_names : Rc.new(RefCell(HashSet(String)).new(HashSet(String).new())),
-      declared_scopes : Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())),
       impl_closure_call_map : HashMap(String, ImplClosureCallInfo).new(),
       type_key_aliases : HashMap(String, String).new(),
       chunk_mode : false,
@@ -739,9 +693,7 @@ impl(
   /// `object` names the constant: two constants with one type and value are
   /// two statics, since a program may write through the address of one. A
   /// constant has one type and one value wherever it is addressed, except an
-  /// untyped number, which has a static for each type it is lent at. So the
-  /// two emitters of a program (`YO_EMIT_VIA=auto`) name one object, however
-  /// each spells the value. `object` is empty for a value that no constant
+  /// untyped number, which has a static for each type it is lent at. `object` is empty for a value that no constant
   /// names; that one is known by its content.
   comptime_pointer_static : (fn(self : &mut Self, object : &String, c_type : &String, init : &String) -> String)({
     key := if(object.is_empty(), `${c_type}=${init}`, `${object}\n${c_type}`);
@@ -1081,29 +1033,13 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 /// The number the names of this emission give to each expression, by its id.
 (g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
-/// ref_spill_counter_reset for the reasoning).
+/// `run_compile`).
 fresh_local_counts_reset :: (fn() -> unit)({
   g_fresh_local_counts.with_mut(m => m.clear());
   g_node_numbers.with_mut(m => m.clear());
   g_counted_names.with_mut(m => m.clear());
   ()
 });
-/// How a name in the C refers to the expression `id`: the first expression
-/// asked about in this emission is 0, the next one 1. The id itself never goes
-/// into a name: it counts every expression the compiler has made before this
-/// one, so the C would change with a module that the program does not use.
-node_number :: (fn(id : usize, ensures(n < g_node_numbers.with(_numbered_nodes))) -> (n : usize))(
-  match(
-    g_node_numbers.with({ id }(m) => m.get(&id).copied()),
-    .Some(n) => n,
-    .None => {
-      n := g_node_numbers.with(_numbered_nodes);
-      g_node_numbers.with_mut({ id, n }(m) => m.insert(id, n));
-      n
-    }
-  )
-);
-_numbered_nodes :: (fn(m : &HashMap(usize, usize), ensures(n == m.len())) -> (n : usize))(m.len());
 fresh_local_name :: (fn(prefix : &String, current_function_name : &String) -> String)({
   key := `${prefix}@${current_function_name}`;
   k := match(
@@ -1115,131 +1051,6 @@ fresh_local_name :: (fn(prefix : &String, current_function_name : &String) -> St
   flc_val := (k + usize(1));
   g_fresh_local_counts.with_mut({ flc_key, flc_val }(m) => m.insert(flc_key, flc_val));
   `${prefix}${k.to_string()}`
-});
-/// Pattern-payload literal classification, shared by the sync match emitter
-/// and the async state-machine emitter (plans/reference/MATCH_PATTERN_MATCHING.md P0).
-/// True for an atom whose token is a compared literal kind (bool, integer,
-/// float) — or `-1`, which parses as `-(1)`, a prefix-minus call over a
-/// numeric atom. String/char literals are deliberately NOT "literals": no
-/// path compares them, and the evaluator rejects them loudly (the evaluator
-/// twin is `_pattern_param_is_literal` in evaluator/exprs/match.yo).
-pattern_param_is_literal :: (fn(e : &AstExpr) -> bool)(
-  cond(
-    ast_expr_is_atom(e) => match(
-      ast_expr_token(e).*.kind,
-      .Bool => true,
-      .Integer => true,
-      .Float => true,
-      _ => false
-    ),
-    (ast_expr_is_fn_call(e) && ast_expr_is_fn_call_of(e, "-", Option(usize).Some(usize(1)))) => match(
-      e,
-      Rc(.FnCall(_, _, Rc(neg_args), _, _)) => match(
-        neg_args.get(usize(0)).cloned(),
-        .Some(op) => (
-          ast_expr_is_atom(&op) && match(
-            ast_expr_token(&op).*.kind,
-            .Integer => true,
-            .Float => true,
-            _ => false
-          )
-        ),
-        .None => false
-      ),
-      Rc(.Atom(..)) => false
-    ),
-    true => false
-  )
-);
-/// Render a compared-literal pattern payload DIRECTLY as C — bools, integer
-/// and float token text, `-` prefix for negated numerics. No
-/// `_call_generate_expr` (this module is imported below the expr emitters;
-/// a call-through would cycle, and these atoms need no evaluation).
-pattern_literal_param_code :: (fn(e : &AstExpr) -> String)({
-  neg := match(
-    e,
-    Rc(.FnCall(_, _, Rc(neg_args), _, _)) => match(
-      neg_args.get(usize(0)).cloned(),
-      .Some(op) => op,
-      .None => Rc.clone(e.*)
-    ),
-    Rc(.Atom(..)) => Rc.clone(e.*)
-  );
-  txt := ast_expr_token(&neg).*.value.*.clone();
-  negated := match(
-    e,
-    Rc(.FnCall(..)) => true,
-    Rc(.Atom(..)) => false
-  );
-  cond(
-    negated => `-${txt}`,
-    true => txt
-  )
-});
-/// The C guard conditions for a variant arm's literal payloads: one
-/// `<matched><access>data.<Variant>.<field> == <literal>` per literal
-/// parameter (positional index → field label), joined by `&&`. Empty string
-/// when the arm has none. The access uses the EnumT parallel arrays
-/// directly — no shared state, safe to call from either emitter.
-pattern_literal_arm_guards :: (
-  fn(
-    enum_type : &TypeValue,
-    variant_name : &String,
-    params : &ArrayList(AstExpr),
-    matched_value_code : &String,
-    access : &(str, static)
-  ) -> String
-)({
-  mut(out) := String.new();
-  match(
-    enum_type,
-    Rc(.EnumT({ variant_names : vns, variant_field_labels : vfls })) => {
-      cvariant := if(variant_name.starts_with("."), variant_name.substring(usize(1), variant_name.len()), variant_name.clone());
-      (mut(vi) : usize) = vns.len();
-      (mut(vk) : usize) = usize(0);
-      while(vk < vns.len(), {
-        match(
-          vns.get(vk),
-          .Some(vn) => if(vn == cvariant, {
-            vi = vk;
-          }),
-          .None => ()
-        );
-        vk = (vk + usize(1));
-      });
-      if(vi < vns.len(), {
-        labels := match(vfls.get(vi), .Some(l) => l, .None => no_labels());
-        (mut(pi2) : usize) = usize(0);
-        while(pi2 < params.len(), {
-          match(
-            params.get(pi2).cloned(),
-            .Some(pp) => {
-              if(pattern_param_is_literal(&pp), {
-                field_label := match(labels.get_cloned(pi2), .Some(fl) => fl, .None => String.from(""));
-                if(out.len() > usize(0), {
-                  out.push_str(" && ");
-                });
-                out.push_str("(");
-                out.push_str(matched_value_code.as_str());
-                out.push_str(access);
-                out.push_str("data.");
-                out.push_str(c_variant_member_name(cvariant.clone()).as_str());
-                out.push_str(".");
-                out.push_str(sanitize_for_c_identifier(field_label.clone(), false).as_str());
-                out.push_str(" == ");
-                out.push_str(pattern_literal_param_code(&pp).as_str());
-                out.push_str(")");
-              });
-            },
-            .None => ()
-          );
-          pi2 = (pi2 + usize(1));
-        });
-      });
-    },
-    _ => ()
-  );
-  out
 });
 /// The default C name for a func_id
 /// (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §5). Plain fids (`yo_id_<digits>`, `fn_yo_id_<digits>`,
@@ -1718,112 +1529,6 @@ is_function_value_with_only_builtin_yo_inline_function_call :: (
     return(.None);
   });
   Option(String).Some(op)
-});
-/// The variant name + destructuring params of a tagged-union arm pattern,
-/// handling both parse forms (`."(Variant, p...)` and `(.Variant)(p...)`).
-/// Returns ("", empty) if the pattern is not a variant.
-arm_variant_name :: (fn(case_value : &AstExpr) -> Option(String))(
-  match(case_value, Rc(.FnCall(_, func, Rc(args), _, _)) => match(func, Rc(.Atom(_, tok)) => if((tok.*.*.value.* == BF_DOT) && (args.len() >= usize(1)), match(args.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None), Rc(.FnCall(_, ffunc, Rc(fargs), _, _)) => if(match(ffunc, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BF_DOT), Rc(.FnCall(..)) => false) && (fargs.len() == usize(1)), match(fargs.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None)), Rc(.Atom(..)) => Option(String).None)
-);
-/// Whether `args`, the parentheses of a variant pattern, are the `..` of
-/// `.V(..)`, which stands for the whole payload (VERDICTS-88).
-_is_rest_payload :: (fn(args : &ArrayList(AstExpr), ensures(!r || (args.len() == usize(1)))) -> (r : bool))(
-  (args.len() == usize(1)) && ast_expr_is_atom_of(&args(usize(0)), "..")
-);
-/// The destructuring params of a tagged-union arm: `args[1..]` for form 1
-/// (func is the `.` atom) or all `args` for form 2 (func is `.Variant`).
-arm_params :: (fn(case_value : &AstExpr) -> ArrayList(AstExpr))(
-  match(
-    case_value,
-    Rc(.FnCall(_, func, Rc(args), _, _)) => match(
-      func,
-      Rc(.Atom(..)) => {
-        mut(out) := ArrayList(AstExpr).new();
-        n := args.len();
-        (mut(i) : usize) = usize(1);
-        while(i < n, {
-          match(
-            args.get(i).cloned(),
-            .Some(a) => {
-              out.push(a);
-            },
-            .None => ()
-          );
-          i = (i + usize(1));
-        });
-        out
-      },
-      // `.V(..)` has no sub-pattern: its `..` is no binder.
-      Rc(.FnCall(..)) => if(_is_rest_payload(args), ArrayList(AstExpr).new(), args.clone())
-    ),
-    Rc(.Atom(..)) => ArrayList(AstExpr).new()
-  )
-);
-/// The two variants of a nullable-pointer enum (`can_optimize_as_nullable_pointer`):
-/// the fieldless one (NULL) and the one carrying the pointer, as `(empty, payload)`.
-nullable_variant_names :: (fn(t : &TypeValue) -> Option(ArrayList(String)))(
-  match(
-    t,
-    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
-      (mut(empty_name) : String) = String.new();
-      (mut(payload_name) : String) = String.new();
-      (mut(i) : usize) = usize(0);
-      while(i < vns.len(), {
-        vn := match(vns.get_cloned(i), .Some(n) => n, .None => String.new());
-        nf := match(vfs.get(i), .Some(f) => f.len(), .None => usize(0));
-        if(nf == usize(0), {
-          empty_name = vn;
-        }, {
-          payload_name = vn;
-        });
-        i = (i + usize(1));
-      });
-      mut(out) := ArrayList(String).new();
-      out.push(empty_name);
-      out.push(payload_name);
-      Option(ArrayList(String)).Some(out)
-    },
-    _ => Option(ArrayList(String)).None
-  )
-);
-/// Which case of a nullable-pointer enum a match arm's pattern selects, by its
-/// VARIANT NAME: `.Some(true)` for the pointer variant (payload bound or not:
-/// `.Some(x)`, `.Some`, `.Node({ child })`), `.Some(false)` for the fieldless
-/// one, `.None` for a pattern that names neither (`_`, guards).
-nullable_arm_selects_payload :: (fn(enum_type : &TypeValue, case_value : &AstExpr) -> Option(bool))(
-  match(
-    arm_variant_name(case_value),
-    .Some(raw) => {
-      vname := if(raw.starts_with("."), raw.substring(usize(1), raw.len()), raw);
-      match(
-        nullable_variant_names(enum_type),
-        .Some(names) => cond(
-          (vname == match(names.get(usize(1)).cloned(), .Some(n) => n, .None => String.new())) => Option(bool).Some(true),
-          (vname == match(names.get(usize(0)).cloned(), .Some(n) => n, .None => String.new())) => Option(bool).Some(false),
-          true => Option(bool).None
-        ),
-        .None => Option(bool).None
-      )
-    },
-    .None => Option(bool).None
-  )
-);
-/// The binder of a nullable-pointer enum arm's payload: the variable a
-/// positional (`.Some(x)`), labeled (`.Node(child : c)`) or curly
-/// (`.Node({ child })`, `.Node({ child : c })`) pattern binds the single field
-/// to, or `.None` when it binds nothing (`.Some`, `.Some(_)`, a literal).
-nullable_arm_payload_binder :: (fn(case_value : &AstExpr) -> Option(AstExpr))({
-  params := arm_params(case_value);
-  is_curly := ((params.len() == usize(1)) && match(params.get(usize(0)).cloned(), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
-  dparams := if(is_curly, match(params.get(usize(0)).cloned(), .Some(p0) => match(p0, Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()), .None => params.clone()), params.clone());
-  match(
-    dparams.get(usize(0)).cloned(),
-    .Some(p) => {
-      var := if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), match(Rc.clone(p), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(1)).cloned(), .Some(v) => v, .None => Rc.clone(p)), Rc(.Atom(..)) => Rc.clone(p)), p);
-      if(ast_expr_is_atom(&var) && !(ast_expr_token(&var).*.value.* == "_") && !pattern_param_is_literal(&var), Option(AstExpr).Some(var), Option(AstExpr).None)
-    },
-    .None => Option(AstExpr).None
-  )
 });
 // ===========================================================================
 // Type lowering (get_type_string family). The optimizer helpers above
@@ -2361,33 +2066,6 @@ get_storage_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) ->
   s := get_type_string(t, context);
   if(s == `void`, String.from("uint8_t"), s)
 });
-/// True iff `cn` appears in the emitter-maintained block-scope stack
-/// (`CodeGenContext.declared_scopes`) — i.e. its C variable was declared before
-/// this emission point AND its enclosing C block is still open (a closed
-/// block's names are popped; see `_emitter_track_scope`, emitter.yo). This is
-/// the C-emission-order liveness signal every pending-drop gate must use:
-/// the recorded envs are END-of-scope snapshots, and the flat
-/// `declared_c_var_names` set is
-/// monotonic — a same-named local declared in an earlier, already-closed
-/// sibling block keeps its name in the set forever, so a set-only gate emits
-/// `__yo_decr_rc(x)` for an out-of-scope `x`. The `"{"` block sentinels never
-/// match a real C name.
-scope_stack_contains :: (fn(stack : &ArrayList(String), cn : &String) -> bool)({
-  n := stack.len();
-  (mut(i) : usize) = usize(0);
-  (mut(found) : bool) = false;
-  while((i < n) && !found, {
-    match(
-      stack.get(i).cloned(),
-      .Some(nm) => if(nm == cn.*, {
-        found = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
-});
 /// The future value `t` lowers to, when `t` is an `io.async` instance's
 /// future (`FutureValueInfo`, AFA-2). `.None` for every other type, a future
 /// whose value is already a cell included: an extern future (`IoFuture`) and
@@ -2398,25 +2076,13 @@ future_value_info :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> Optio
     context.future_values.get(&c_name).cloned()
   }, Option(FutureValueInfo).None)
 );
-/// The cell of the future `code` of type `t`, started: an instance's value is
-/// handed to its constructor, which allocates the cell and moves the captures
-/// in; any other future is a cell already.
-future_start_code :: (fn(t : &TypeValue, code : &String, context : &mut CodeGenContext) -> String)(
-  match(future_value_info(t, context), .Some(fv) => `${fv.constructor}(${code.*})`, .None => code.clone())
-);
-/// `future_start_code` for a future whose C type `c_type` is known.
+/// The code that starts the future `code`, whose C type is `c_type`: a call of
+/// its cell's constructor, or `code` itself for a future without a value struct.
 future_start_code_of_c_type :: (fn(c_type : &String, code : &String, context : &CodeGenContext) -> String)(
   match(context.future_values.get(c_type.clone()).cloned(), .Some(fv) => `${fv.constructor}(${code.*})`, .None => code.clone())
 );
-/// `future_start_code_of_c_type` placed by the allocator scope `alloc` (a
-/// `__yo_alloc_scope_t` expression): the value's placed constructor
-/// (`<constructor>_in`, AFA-4). `.None` when `c_type` is not a future value,
-/// whose cell, if any, already exists.
-future_placed_start_code_of_c_type :: (fn(c_type : &String, code : &String, alloc : &String, context : &CodeGenContext) -> Option(String))(
-  match(context.future_values.get(c_type.clone()).cloned(), .Some(fv) => Option(String).Some(`${fv.constructor}_in(${alloc.*}, ${code.*})`), .None => Option(String).None)
-);
 /// The C type of the cell a future whose C type is `c_type` starts as
-/// (`future_start_code`).
+/// (`future_start_code_of_c_type`).
 future_cell_c_type_of_c_type :: (fn(c_type : &String, context : &CodeGenContext) -> String)(
   match(context.future_values.get(c_type.clone()).cloned(), .Some(fv) => `${fv.cell_struct}*`, .None => c_type.clone())
 );
@@ -2507,29 +2173,8 @@ get_variable_type_string :: (
 )({
   mut(result) := get_type_string(t, context);
   result.push_str(" ");
-  c_name := sanitize_for_c_identifier(var_name, false);
-  // Record the declared C name (choke-point for every typed declaration) so the
-  // deferred-drop pass can skip drops for temps that were never materialized.
-  declare_c_var_name(context, c_name.clone());
-  result.push_str(c_name.as_str());
+  result.push_str(sanitize_for_c_identifier(var_name, false).as_str());
   result
-});
-/// Record `c_name` as a C declaration of the current function
-/// (`declared_c_var_names`). The set is shared, an `Rc(RefCell(...))`
-/// (decision 46), because the emitter holds the same set
-/// (`Emitter.declared_ref`) and writes it too.
-declare_c_var_name :: (fn(context : &CodeGenContext, c_name : &String) -> unit)({
-  name_owned := c_name.clone();
-  context.declared_c_var_names.*.with_mut({ name_owned }(names) => {
-    names.insert(name_owned);
-  })
-});
-/// Push `c_name` onto the current function's block-scope stack
-/// (`declared_scopes`), which the emitter shares the same way
-/// (`Emitter.scope_ref`).
-push_declared_scope :: (fn(context : &CodeGenContext, c_name : &String) -> unit)({
-  name_owned := c_name.clone();
-  context.declared_scopes.*.with_mut({ name_owned }(scopes) => scopes.push(name_owned))
 });
 /// Generate the C name for an enum variant: `<ENUM_CNAME>_<VARIANT>` (both
 /// upper-cased).
@@ -2663,13 +2308,6 @@ _codegen_name_of_variables :: (fn(variable_name : &String, variables : &ArrayLis
     true => sanitize_for_c_identifier(variable_name.clone(), false)
   )
 });
-get_variable_name_for_codegen :: (fn(variable_name : &String, env : &Option(Environment)) -> String)(
-  match(
-    env,
-    .None => sanitize_for_c_identifier(variable_name.clone(), false),
-    .Some(e) => _codegen_name_of_variables(variable_name, get_variables_from_env(&e.*, variable_name.clone()))
-  )
-);
 /// `get_variable_name_for_codegen` through node `key`'s recorded scope: the
 /// form every caller holding a recorded env (an `ExprInfo.env`) uses, so the
 /// lookup goes through `scope_variables`.
@@ -2680,202 +2318,6 @@ get_variable_name_for_codegen_at :: (fn(key : ExprId, variable_name : &String, e
     .Some(e) => _codegen_name_of_variables(variable_name, scope_variables(key, &e.*, variable_name.clone()))
   )
 );
-/// The target atom of a deferred drop `__yo_drop(x)`.
-get_deferred_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
-  match(
-    drop_expr,
-    Rc(.Atom(..)) => .None,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
-        match(
-          args.get(usize(0)).cloned(),
-          .Some(first_arg) => if(ast_expr_is_atom(&first_arg), {
-            return(.Some(first_arg));
-          }),
-          .None => ()
-        );
-      });
-      Option(AstExpr).None
-    }
-  )
-);
-/// The Variable a deferred drop's target atom resolves to (innermost match),
-/// read through that atom's own record (`scope_variables`).
-deferred_drop_target_variable :: (fn(drop_expr : &AstExpr, base : &CodeGenContext) -> Option(Variable))(
-  match(
-    get_deferred_drop_target_atom(drop_expr),
-    .Some(atom) => match(
-      base.get_expr_info(&atom),
-      .Some(aei) => scope_variables(ast_expr_id(&atom), &aei.env(), ast_expr_token(&atom).*.value.*).last().cloned(),
-      .None => Option(Variable).None
-    ),
-    .None => Option(Variable).None
-  )
-);
-get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String))(
-  match(
-    drop_expr,
-    Rc(.Atom(..)) => .None,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
-        match(
-          args.get(usize(0)).cloned(),
-          .Some(first_arg) => {
-            if(ast_expr_is_atom(&first_arg), {
-              return(.Some(match(first_arg, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from(""))));
-            });
-          },
-          .None => ()
-        );
-      });
-      Option(String).None
-    }
-  )
-);
-/// The pending deferred-drop list of a nested emission scope: `current`'s
-/// drops, then `prev`'s. A drop `prev` already holds is not added again, so
-/// the pending list holds each drop expression once. Two emitters can open
-/// the same node's list: a `cond` condition, a `while` condition and a
-/// `match` guard push the condition node's drops, and when that node is a
-/// block `generate_begin` pushes the same list again. The consumers that
-/// emit every matching pending entry in one pass (a short circuit's branch,
-/// an early exit) dropped each such value twice
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
-/// `prev` stays the list's suffix, so a loop's `loop_body_drops_baseline_count`
-/// still splits the list where it did.
-concat_pending_drops :: (
-  fn(
-    current : &Option(ArrayList(AstExpr)),
-    prev : &Option(ArrayList(AstExpr)),
-    ensures(r.len() >= match(prev, .Some(pp) => pp.len(), .None => usize(0)))
-  ) -> (r : ArrayList(AstExpr))
-)({
-  out := ArrayList(AstExpr).new();
-  prev_ids := HashSet(usize).new();
-  match(
-    prev,
-    .Some(pp) => {
-      (i : usize) = usize(0);
-      while(i < pp.len(), {
-        match(
-          pp.get(i).cloned(),
-          .Some(e) => {
-            prev_ids.insert(ast_expr_id(&e));
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  match(
-    current,
-    .Some(cd) => {
-      (i : usize) = usize(0);
-      while(i < cd.len(), {
-        match(
-          cd.get(i).cloned(),
-          .Some(e) => if(!prev_ids.contains(ast_expr_id(&e)), {
-            out.push(e);
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  match(
-    prev,
-    .Some(pp) => {
-      (i : usize) = usize(0);
-      while(i < pp.len(), {
-        match(
-          pp.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  out
-});
-/// True if a deferred drop targets a variable captured by the current
-/// closure: the closure, not its body, owns the capture. The one exception is
-/// a drop the evaluator scheduled for an `FnOnce` closure's own capture frame
-/// (`is_fnonce_capture_drop`): that body owns its captures and drops the ones
-/// it did not move (plans/reference/VALUES_AND_OWNERSHIP.md decision 37) — except in an
-/// `io.async` state machine that owns its capture list (`sm_owns_captures`,
-/// `InlineSmLowering.owns_fnonce_captures`): there the dispose drops them.
-///
-/// The target is the capture when the name resolves, at the drop, to a binding
-/// at or below the closure's capture frame `capture_frame_level`, the test a
-/// read of the name makes: a pattern binding of the body may shadow a capture's
-/// name, and its value is the body's to drop
-/// (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-capture-is-never-dropped-in-the-closure.md).
-is_deferred_drop_for_closure_capture :: (
-  fn(drop_expr : &AstExpr, current_closure_captures : &Option(ArrayList(String)), capture_frame_level : Option(usize), sm_owns_captures : bool, base : &CodeGenContext) -> bool
-)({
-  if(is_fnonce_capture_drop(ast_expr_id(drop_expr)), {
-    return(sm_owns_captures);
-  });
-  if(is_fnonce_post_call_release(ast_expr_id(drop_expr)), {
-    return(false);
-  });
-  target := get_deferred_drop_target_atom_name(drop_expr);
-  match(
-    target,
-    .None => false,
-    .Some(name) => match(
-      current_closure_captures,
-      .None => false,
-      .Some(captures) => (
-        captures.contains(&name) && match(
-          capture_frame_level,
-          .Some(level) => match(deferred_drop_target_variable(drop_expr, base), .Some(v) => (v.*.frame_level <= level), .None => true),
-          .None => true
-        )
-      )
-    )
-  )
-});
-/// ── Safe mode Phase 1 (plans/backlog/SAFE_MODE.md §4): bounds-checked
-/// subscripts ──
-/// Every emitted fixed-array / str element subscript must route its index
-/// through `_checked_index_expr`, which splices the `__yo_idx_chk` runtime
-/// guard (emitted unconditionally in c/collection.yo's header section).
-/// This is the codegen-wide rule: no `->data[` / `.ptr[` subscript outside
-/// these helpers (grep acceptance in the plan's Appendix A).
-///
-/// A bare-decimal index against a bare-decimal comptime length that is in
-/// range folds to the raw index, keeping comptime-shaped code identical.
-_is_decimal_literal :: (fn(s : &String) -> bool)({
-  ok := (s.len() > usize(0));
-  (i : usize) = usize(0);
-  while((i < s.len()) && ok, {
-    ch := s.byte_at(i);
-    if(!((ch >= u8(48)) && (ch <= u8(57))), {
-      ok = false;
-    });
-    i = (i + usize(1));
-  });
-  ok
-});
-_parse_decimal :: (fn(s : &String) -> usize)({
-  (v : usize) = usize(0);
-  (i : usize) = usize(0);
-  while(i < s.len(), {
-    // Wrapping keeps the pre-trap behaviour for absurdly long digit runs.
-    v = (v.wrapping_mul(usize(10)) + usize(s.byte_at(i) - u8(48)));
-    i = (i + usize(1));
-  });
-  v
-});
 /// The file of a compiler's guard (an index, an overflow) as a failure prints
 /// it. A module path is a URI, except the `auto-generated://` pseudo-path of
 /// code the compiler parsed from a string (a derived impl's body), which
@@ -2889,83 +2331,6 @@ guard_path_text :: (fn(path : &String, ensures(!names_no_directory(&text))) -> (
     names_no_directory(path) => module_key_display(path),
     true => path.clone()
   )
-);
-/// C string literal for the source location (`guard_path_text`).
-/// `"`, `\` and `?` are backslash-escaped (`?` so no trigraph forms, as in
-/// `c_string_literal`) and every control byte is a three-digit octal escape,
-/// so the literal stays on one line
-/// (issues/fixed/2026-10-23-checked-arithmetic-in-a-derive-generated-body-emits-c-that-does-not-compile.md).
-_idx_c_string_literal :: (fn(path : &String) -> String)({
-  s := guard_path_text(path);
-  bytes := ArrayList(u8).new();
-  bytes.push(u8(34));
-  (i : usize) = usize(0);
-  while(i < s.len(), {
-    ch := s.byte_at(i);
-    cond(
-      ((ch < u8(32)) || (ch == u8(127))) => {
-        bytes.push(u8(92));
-        bytes.push(u8(48) + (ch / u8(64)));
-        bytes.push(u8(48) + ((ch / u8(8)) % u8(8)));
-        bytes.push(u8(48) + (ch % u8(8)));
-      },
-      true => {
-        if((ch == u8(34)) || (ch == u8(92)) || (ch == u8(63)), {
-          bytes.push(u8(92));
-        });
-        bytes.push(ch);
-      }
-    );
-    i = (i + usize(1));
-  });
-  bytes.push(u8(34));
-  // ASCII we just built — the unchecked constructor is exact here.
-  String.from_bytes(bytes)
-});
-/// The guarded index sub-expression for a runtime-length receiver (`str`:
-/// the caller spells the length as `(<recv>).len`).
-_checked_index_expr :: (fn(index_code : String, length_code : &String, expr : &AstExpr) -> String)({
-  // 5b: the verifier proved this subscript in bounds (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
-  if(guard_site_is_proved(expr, "index-in-bounds"), {
-    return(index_code);
-  });
-  tok := ast_expr_token(expr);
-  if(_is_decimal_literal(index_code.clone()) && _is_decimal_literal(length_code.clone()), {
-    if(_parse_decimal(index_code.clone()) < _parse_decimal(length_code.clone()), {
-      return(index_code);
-    });
-  });
-  file_lit := _idx_c_string_literal(&tok.*.module_path.*);
-  `__yo_idx_chk((size_t)(${index_code}), (size_t)(${length_code}), ${file_lit}, ${(usize(tok.*.row) + usize(1)).to_string()}, ${(usize(tok.*.column) + usize(1)).to_string()})`
-});
-/// The comptime length of a fixed `Array(T, N)` as a decimal literal, or ""
-/// when the length is symbolic (a generic body pre-specialization — should
-/// never reach codegen; callers fail open to the raw subscript).
-_fixed_array_len_literal :: (fn(array_type : &TypeValue) -> String)(
-  match(
-    array_type,
-    Rc(.Array(_, nlen, nlvar)) => if(nlvar.len() == usize(0), nlen.to_string(), String.new()),
-    _ => String.new()
-  )
-);
-/// Guarded subscript for a FIXED array receiver: the bound is the array's
-/// comptime N. Symbolic-length arrays fail open (raw index).
-_checked_fixed_array_subscript :: (fn(index_code : String, array_type : &TypeValue, expr : &AstExpr) -> String)({
-  len_code := _fixed_array_len_literal(array_type);
-  if(len_code.len() == usize(0), {
-    return(index_code);
-  });
-  _checked_index_expr(index_code, &len_code, expr)
-});
-/// An atom whose recorded `variable_name` is the variable itself, not a minted
-/// temp. Its value is its own rendering (a C local, a `(*ref)` deref, or a
-/// state-machine slot `sm->var_…` under the single-pass async lowering), so
-/// materializing it as `T name = <rendering>;` would redefine the variable in
-/// its own scope.
-is_self_named_atom :: (fn(expr : &AstExpr, variable_name : &String) -> bool)(
-  // Read through an evaluator rewrite: `r.*` on a reference binding is the
-  // name `r` itself (decision 43 step 2 N1e-1, `note_rewritten_node`).
-  match(ast_rewritten_node(expr), Rc(.Atom(_, sn_tok)) => (variable_name.* == sn_tok.*.value.*), Rc(.FnCall(..)) => false)
 );
 /// The `fn(...)` type a `dyn(...)` payload's concrete type is, through its
 /// `SomeT` resolutions (an `Impl(Fn(...))` parameter bound to a named `fn`),
@@ -3036,151 +2401,9 @@ dyn_slot_result_abi_string :: (fn(ft : &TypeValue, context : &mut CodeGenContext
   rp := match(ft, Rc(.FnTraitT({ call_result : dsr_cr })) => t_slot_pointee(&dsr_cr.*), _ => fn_result_pointee(ft));
   if(fn_result_is_ref(ft), pointer_c_type_string(&rp, context), get_type_string(&rp, context))
 });
-/// The fat pointer `F` of an unsized place whose C code is `code`
-/// (decision 49): a place reached through a pointer is spelled `(*F)`, and a
-/// reference binding's read (`r.*` on `r : &Dyn(T)`) is `F` itself.
-unsized_place_fat_code :: (fn(code : &String) -> String)(
-  if(code.starts_with("(*") && code.ends_with(")"), code.substring(usize(2), code.len() - usize(1)), code.clone())
-);
-/// A borrow capture's field (`{ y : &p }`, or `{ y }` of a reference binding)
-/// points at its place. When the place, typed `place_ty`, is unsized (`str`,
-/// `[T]`, `Dyn(T)`) or is a reference to one read as that place (a `&str`
-/// binding), the pointer is the fat pair the place was read through
-/// (decision 49), whose C is `unsized_place_fat_code` of the place's code,
-/// never `&` of it. A capture-struct builder asks
-/// `borrow_capture_stores_pair`, which knows the field too.
-borrow_capture_place_is_fat :: (fn(place_ty : &TypeValue) -> bool)(
-  !type_is_sized(place_ty) || (t_slot_is_borrow(place_ty) && !type_is_sized(&t_slot_pointee(place_ty)))
-);
-/// A borrow capture of a place typed `place_ty` stores the place's fat pair in
-/// its field, typed `field_ty`. A field `& &str` does not: it borrows the
-/// storage that holds a `&str` (`{ &r }` of a `(r : &str)` binding, `{ q : &x.* }`
-/// of an `x : & &str` parameter), so it is a thin pointer to the pair and
-/// takes the place's address
-/// (issues/fixed/2026-12-22-a-borrow-capture-of-a-reference-to-a-str-reference-initializes-a-pointer-with-the-pair.md).
-/// Every capture-struct builder (a closure's, an `io.async` future's, a
-/// `gen`/`coro` frame's) asks this one question.
-borrow_capture_stores_pair :: (
-  fn(place_ty : &TypeValue, field_ty : &TypeValue, ensures(!r || borrow_capture_place_is_fat(place_ty))) -> (r : bool)
-)({
-  held := match(field_ty, Rc(.Pointer(bc_p)) => Rc.clone(bc_p), _ => t_slot_pointee(field_ty));
-  borrow_capture_place_is_fat(place_ty) && !(t_slot_is_borrow(&held) && !type_is_sized(&t_slot_pointee(&held)))
-});
-/// The C of the place a THIN pointer `code` points at, read as a value of
-/// type `value_ty`. A place of a FAT reference type (a `&str` element, a
-/// `&&str`'s referent, decision 49) is the pair stored there, spelled
-/// `((*p))`: the unsized-place spelling `(*F)` is a fat pointer's own
-/// convention, which `unsized_place_fat_code` folds back to `F`, and a pair
-/// read through a thin pointer must not be folded to that pointer.
-thin_deref_code :: (fn(code : &String, value_ty : &TypeValue) -> String)(
-  if(match(t_refine_inner(value_ty), Rc(.Reference(td_p, _, _)) => !type_is_sized(&td_p), _ => false), `((*${code}))`, `(*${code})`)
-);
-/// The thin pointer `p` of a `thin_deref_code` spelling `((*p))` of a place of
-/// fat reference type `place_ty`, whose address it is; `.None` for any other
-/// code or type. The type tells it from the identity spelling `(storage)` of
-/// an UNSIZED place (`h.*` on an `Rc(Dyn(T))`, whose storage may be `(*self)`).
-thin_place_pointer_code :: (fn(code : &String, place_ty : &TypeValue) -> Option(String))({
-  if(!(code.starts_with("((*") && code.ends_with("))")), {
-    return(.None);
-  });
-  if(!match(t_refine_inner(place_ty), Rc(.Reference(tp_p, _, _)) => !type_is_sized(&tp_p), _ => false), {
-    return(.None);
-  });
-  // The second `(` must close just before the last `)`: `((*a)) + ((*b))`
-  // is no place.
-  (depth : i64) = i64(0);
-  (k : usize) = usize(1);
-  n := (code.len() - usize(1));
-  while(k < n, k = (k + usize(1)), {
-    ch := code.byte_at(k);
-    cond(
-      (ch == u8(0x28)) => {
-        depth = (depth + i64(1));
-      },
-      (ch == u8(0x29)) => {
-        depth = (depth - i64(1));
-        if((depth == i64(0)) && ((k + usize(1)) < n), {
-          return(.None);
-        });
-      },
-      true => ()
-    );
-  });
-  .Some(code.substring(usize(3), code.len() - usize(2)))
-});
-/// The member of the fat C value of type `t` that holds its address word
-/// (decision 49): `data` for a pointer to a `Dyn` (a `*Dyn`, a `&Dyn`, a
-/// `Box(Dyn(...))`), `ptr` for one to a slice or a tail struct; `.None` for a
-/// thin value. A cast to a thin pointer reads that word, as Rust's
-/// `p as *const u8` drops the metadata.
-fat_address_member :: (fn(t : &TypeValue) -> Option(String))({
-  if(is_dyn_cell_type(t) || match(cell_handle_view(t), .Some(fv) => is_dyn_cell_type(&fv.cell), .None => false), {
-    return(.Some(String.from("data")));
-  });
-  pointee := match(
-    t_refine_inner(t),
-    Rc(.Pointer(pp)) => Option(TypeValue).Some(Rc.clone(pp)),
-    Rc(.Reference(rp, _, _)) => Option(TypeValue).Some(Rc.clone(rp)),
-    _ => unique_box_payload_type(t)
-  );
-  match(
-    pointee,
-    .Some(p) => cond(
-      type_is_sized(&p) => .None,
-      is_dyn_type(&p) => .Some(String.from("data")),
-      true => .Some(String.from("ptr"))
-    ),
-    .None => .None
-  )
-});
-/// The payload place of a unique `Box`, given the C code of its handle.
-/// `Box(T) :: newtype(_cell : *T)` is C-transparent, and bit 0 of the cell
-/// pointer is the handle's "placed" bit (`Box`'s layout L1,
-/// plans/reference/ALLOCATOR_PLACEMENT.md "Related: `Box`'s layout"): every
-/// cell is at least 16-byte aligned, so the payload address is the pointer
-/// with that bit cleared. Every projection of the payload (`b.*`, `b.field`,
-/// `&b.*`, `addr_of(b.*)`, a `Box` pattern) masks it once; a place that takes
-/// the address back strips the outer `(*…)` and keeps the masked pointer.
-///
-/// At an unsized payload (`Box(Dyn(T))`, `Box([T])`, decision 49 S2) the
-/// handle is the fat pointer and the placed bit sits in its address word:
-/// the place is `(*F)` over the fat pointer with that word masked.
-box_payload_place_code :: (fn(box_ty : &TypeValue, cell_code : &String, context : &mut CodeGenContext) -> String)(
-  match(
-    unique_box_payload_type(box_ty),
-    .Some(bp) => if(type_is_sized(&bp), `(*((${get_type_string(box_ty, context)})((uintptr_t)(${cell_code.clone()}) & ~(uintptr_t)1)))`, {
-      fat_c := pointer_c_type_string(&bp, context);
-      cond(
-        is_dyn_type(&bp) => `(*((${fat_c}){ .data = (void*)((uintptr_t)(${cell_code.clone()}).data & ~(uintptr_t)1), .vtable = (${cell_code.clone()}).vtable }))`,
-        true => `(*((${fat_c}){ .ptr = (void*)((uintptr_t)(${cell_code.clone()}).ptr & ~(uintptr_t)1), .len = (${cell_code.clone()}).len }))`
-      )
-    }),
-    .None => `(*((${get_type_string(box_ty, context)})((uintptr_t)(${cell_code.clone()}) & ~(uintptr_t)1)))`
-  )
-);
-/// [`#line` directives, plans/reference/LINE_DIRECTIVES.md] The statement
-/// flush point helper: attribute the C about to be emitted for `expr` to the
-/// `.yo` position of its token. A no-op unless the compile ran with
-/// `--line-directives` (one bool check inside the emitter), so every begin /
-/// function-body / loop-body / case-body statement loop can call it
-/// unconditionally.
-note_line_position :: (fn(em : &mut Emitter, expr : &AstExpr) -> unit)({
-  tok := ast_expr_token(expr);
-  em.set_yo_line_position(&tok.*.module_path.*, tok.*.row);
-});
 export(
-  is_self_named_atom,
-  _checked_index_expr,
   guard_path_text,
   take_lookups,
-  _idx_c_string_literal,
-  _fixed_array_len_literal,
-  _checked_fixed_array_subscript,
-  _is_decimal_literal,
-  _parse_decimal,
-  pattern_param_is_literal,
-  pattern_literal_param_code,
-  pattern_literal_arm_guards,
   mark_uses_tls,
   get_uses_tls,
   fresh_local_name,
@@ -3208,20 +2431,11 @@ export(
   ScopedSlot,
   SmStructText,
   future_value_info,
-  future_start_code,
   future_start_code_of_c_type,
-  future_placed_start_code_of_c_type,
   future_cell_c_type_of_c_type,
   register_future_value,
   ensure_future_value_field,
   flush_future_value_structs,
-  box_payload_place_code,
-  unsized_place_fat_code,
-  borrow_capture_place_is_fat,
-  borrow_capture_stores_pair,
-  thin_deref_code,
-  thin_place_pointer_code,
-  fat_address_member,
   pointer_c_type_string,
   is_unsized_pointee,
   erased_future_result_type_string,
@@ -3233,8 +2447,6 @@ export(
   dyn_concrete_c_name,
   dyn_impl_key_suffix,
   get_variable_type_string,
-  declare_c_var_name,
-  push_declared_scope,
   get_enum_variant_c_name,
   sanitize_for_c_identifier,
   c_symbol_name,
@@ -3242,20 +2454,10 @@ export(
   c_variant_member_name,
   member_c_name,
   extern_c_global_matches,
-  scope_stack_contains,
   is_function_value_with_only_builtin_yo_inline_function_call,
   can_optimize_as_nullable_pointer,
-  arm_variant_name,
-  arm_params,
-  nullable_variant_names,
-  nullable_arm_selects_payload,
-  nullable_arm_payload_binder,
   can_optimize_as_simple_enum,
-  get_variable_name_for_codegen,
   get_variable_name_for_codegen_at,
-  get_deferred_drop_target_atom_name,
-  concat_pending_drops,
-  is_deferred_drop_for_closure_capture,
   mark_needs_intel_asm_syntax,
   mark_uses_parallelism,
   get_uses_parallelism,
@@ -3267,11 +2469,7 @@ export(
   get_ffi_check_errors,
   set_on_demand_declare_fn,
   fresh_local_counts_reset,
-  node_number,
   emitted_minted_name,
   emitted_ids,
-  note_line_position,
-  get_deferred_drop_target_atom,
-  deferred_drop_target_variable,
   _codegen_name_of_variables
 );

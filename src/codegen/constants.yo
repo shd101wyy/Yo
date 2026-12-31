@@ -226,29 +226,6 @@ codegen_fatal :: (fn(message : &String) -> unit)({
   wrapped := `internal compiler error: ${message}\nThis is a bug in the Yo compiler, not in your program — please report it:\nhttps://github.com/shd101wyy/Yo/issues`;
   _record_codegen_error(dyn(Box.new(format_coded_error(E_INTERNAL_COMPILER_ERROR, &wrapped))));
 });
-/// `codegen_fatal` in EXPRESSION position — for the emitters, whose signatures
-/// return the C text they built.
-///
-/// Every call site used to return an "Error" **C COMMENT** instead.
-/// A comment in C statement position is skipped by the C compiler, so the
-/// emitted program silently lost that statement: clang reported nothing, the
-/// binary linked, and it ran with the failing expression simply absent — the
-/// same silent-hollowing mechanism as the "Failed to transpile" marker
-/// (issues/fixed/self-hosted-compile-swallows-undefined-call.md). A diagnostic the C
-/// compiler can skip is not a diagnostic.
-///
-/// Every one of those sites is an internal emitter precondition — a builtin
-/// reached codegen with the wrong arity, or an expression reached it with no
-/// type information — so none is reachable from source the evaluator accepted.
-/// Measured before making them fatal: emitting the WHOLE self-hosted compiler
-/// (115 MB of C, the largest program available) produces ZERO of these markers.
-///
-/// The `String` return never happens; `codegen_fatal` unwinds first. It exists
-/// so a site can keep its original shape (`.None => return(...)`).
-codegen_fatal_expr :: (fn(message : &String) -> String)({
-  codegen_fatal(message);
-  String.from("")
-});
 /// A USER error that only codegen can see. Unlike `codegen_fatal` it is not
 /// an internal error: it builds a `YoError` from the user's token, so the CLI
 /// renders it with its code, the caret and the source line, honouring
@@ -283,9 +260,9 @@ codegen_report_error :: (fn(err : AnyError) -> unit)({
 NO_POINTS_TO_ANALYSIS_IN_GCC :: "#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 14 || (__GNUC__ == 14 && __GNUC_MINOR__ < 4) || __GNUC__ == 15 || __GNUC__ == 16)\n#pragma GCC optimize (\"no-tree-pta\")\n#endif";
 /// The C refuses a pointer where a number is meant and the reverse, however it
 /// is compiled: the printer that writes one passed an address for a number
-/// (issues/2026-12-31-the-tree-emitter-passes-an-address-for-a-number-when-a-pattern-takes-the-name-of-a-variable.md),
+/// (issues/fixed/2026-12-31-the-tree-emitter-passes-an-address-for-a-number-when-a-pattern-takes-the-name-of-a-variable.md),
 /// and the C compiler's warning was read by nobody. A cast that is meant goes
 /// through `uintptr_t`. It stands after the `#include` lines, so a header of the
 /// user's answers to the flags of the command line alone.
 NO_POINTER_IS_A_NUMBER :: "#if defined(__GNUC__)\n#pragma GCC diagnostic error \"-Wpointer-to-int-cast\"\n#pragma GCC diagnostic error \"-Wint-to-pointer-cast\"\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic error \"-Wincompatible-pointer-types\"\n#endif";
-export(NO_POINTER_IS_A_NUMBER, NO_POINTS_TO_ANALYSIS_IN_GCC, is_builtin_yo_inline_function, clear_codegen_error, raise_codegen_error, codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error, codegen_coded_error);
+export(NO_POINTER_IS_A_NUMBER, NO_POINTS_TO_ANALYSIS_IN_GCC, is_builtin_yo_inline_function, clear_codegen_error, raise_codegen_error, codegen_fatal, codegen_user_error, codegen_report_error, codegen_coded_error);

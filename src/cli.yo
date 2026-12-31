@@ -151,7 +151,7 @@
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { unpack } :: import("./yir/pack.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, program_names_c, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -252,7 +252,7 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { ask_cc, cc_linker, cc_subcommand, cc_version, library_directories, own_lld } :: import("./cc-answers.yo");
@@ -267,8 +267,6 @@
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_uses_tls, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
-{ ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
-{ closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 { Cell } :: import("std/sync/cell");
@@ -4360,8 +4358,6 @@ _thin_link_args :: (fn(linker : &ThinLinker, jobs : usize, cache_dir : &String, 
             words.push(cache_dir.clone());
           });
         },
-        // The names of `lld` for MinGW are not tried.
-        is_target_windows(target) => (),
         true => {
           words.push(`--thinlto-jobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`--thinlto-cache-dir=${cache_dir.*}`));
@@ -4921,8 +4917,7 @@ _write_depfile :: (
 /// one process — the second pass with `--warm-reuse`, holding the first
 /// pass's module cache, prelude env and shared ExprInfoTable, exactly the
 /// state a resident `build`/`test` evaluator would hold — then require the
-/// two emitted C files to be byte-identical and the second to carry ZERO
-/// "Failed to transpile" markers. Exit 0 only when both hold. This is the
+/// two emitted C files to be byte-identical. Exit 0 only when they are. This is the
 /// red-first oracle for lifting run_compile's self-containment invariant;
 /// whatever it reports is the Phase-4 work list (issues found land in
 /// issues/warm-compile-selfcheck.md).
@@ -5031,18 +5026,10 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
   a := String.from_bytes(try(read_file_sync(out_a.clone())));
   b := String.from_bytes(try(read_file_sync(out_b.clone())));
   (identical : bool) = (a == b);
-  // Count "Failed to transpile" markers in the WARM emission.
-  (ftt : usize) = usize(0);
-  marker := String.from("Failed to transpile");
-  (scan : Option(usize)) = b.find(marker.clone());
-  while(scan.is_some(), {
-    ftt = (ftt + usize(1));
-    scan = b.find(marker.clone(), match(scan, .Some(k) => (k + marker.len()), .None => usize(0)));
-  });
   eprintln(
-    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} ftt_pass2=${ftt.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
+    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
   );
-  if(!identical || (ftt > usize(0)), {
+  if(!identical, {
     unsafe(exit(int(1)));
   });
   unsafe(exit(int(0)));
@@ -6571,9 +6558,6 @@ run_compile :: (
         if(erase && debug_knob(`YO_ERASE_PROVED_CHECKS`).is_none(), {
           return(.Err(dyn(Box.new(`compile: --proved-checks erase is not available yet: in this release every proved check still runs`))));
         });
-        if(erase && !yir_emits_all(), {
-          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
-        });
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--known-verdicts") => {
@@ -7259,8 +7243,6 @@ run_compile :: (
     // They are made from positions, and a clean build has the rows of the text.
     assert(!parses_have_rows(), "rows of a watch in a compile");
     fresh_local_counts_reset();
-    ref_spill_counter_reset();
-    closure_capture_counter_reset();
     if(!warm_reuse && !watch_mode && !starts_with_std(), {
       // Ids are mint-ordinal-shaped, so a COLD compile resets the counters
       // (fresh-process no-op; hygiene for multi-compile processes). A WARM
@@ -7903,6 +7885,8 @@ run_compile :: (
   });
   if(debug_symbols, {
     cmd.arg("-g");
+    // What Visual Studio and WinDbg read, as in a build for `-msvc`; the link writes it to a `.pdb` beside the program.
+    if(bundled.is_some() && is_target_mingw(&target), cmd.arg("-gcodeview"));
     if(line_directives, {
       for(module_key_directories(), named => cmd.arg(`-fdebug-prefix-map=${named.0}=${named.1}`.as_str()));
     });
@@ -8274,6 +8258,7 @@ run_compile :: (
     .Some(b) => {
       for(&b.link_flags, flag => cmd.arg(flag.as_str()));
       for(&nix_store_rpaths(&target, &cmd.recorded), flag => cmd.arg(flag.as_str()));
+      if(debug_symbols && is_target_mingw(&target), cmd.arg("-Wl,--pdb="));
     },
     .None => ()
   );
