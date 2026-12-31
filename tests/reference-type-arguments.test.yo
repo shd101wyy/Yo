@@ -1,0 +1,247 @@
+// A generic body at a type argument that is a reference (`T := &U`, `&mut U`,
+// `&str`), and a reference reached through another one: the C holds the
+// reference where the program does. Each shape passed `yo check` and its C did
+// not compile. The referents own memory, so that a sanitizer sees one that is
+// dropped with the reference.
+{ assert, assert_eq } :: import("std/assert");
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i32));
+impl(
+  generic(T : Type),
+  H(T),
+  lend : (fn(self : &Self) -> &T)(&self.v),
+  lend_mut : (fn(self : &mut Self) -> &mut T)(&mut self.v),
+  slot : (fn(self : &Self) -> *T)(unsafe(addr_of(self.v))),
+  take : (fn(self : Self) -> T)(self.v),
+  numbered : (fn(self : Self) -> Tuple(i32, T))((self.n, self.v)),
+  some : (fn(self : Self) -> Option(T))(.Some(self.v)),
+  listed : (fn(self : Self) -> Array(T, usize(1)))(Array(T, usize(1))(self.v)),
+  early : (fn(self : Self) -> T)({
+    if(self.n > i32(0), {
+      return(self.v);
+    });
+    self.v
+  }),
+  pick : (fn(self : Self, other : T) -> T)(cond((self.n > i32(0)) => self.v, true => other)),
+  choose : (fn(self : Self, other : T) -> T)(match(self.n, 1 => self.v, _ => other))
+);
+_copied :: (fn(generic(T : Type), x : &H(T), where(T <: Copy)) -> T)(x.v);
+_field :: (fn(generic(T : Type), x : H(T)) -> T)(x.v);
+_Two :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, t : Tuple(E, i32)));
+_stored :: (fn(generic(E : Type), a : _Two(E), o : _Two(E), c : bool) -> _Two(E))({
+  mut(r) := a;
+  r.v = cond(c => o.v, true => r.v);
+  r.t = (o.v, i32(1));
+  r
+});
+// The next argument is a constructor whose code runs before the call.
+_first :: (fn(generic(T : Type), v : T, x : H(T)) -> T)(v);
+_one :: (fn(generic(T : Type), e : T) -> Array(T, usize(1)))(Array(T, usize(1))(e));
+_shown_len :: (fn(v : Impl(Display)) -> usize)(v.to_string().len());
+// issues/fixed/2026-12-22-a-field-typed-by-a-type-parameter-returned-at-a-reference-type-emits-its-referent.md
+// issues/fixed/2026-12-23-a-generic-function-that-returns-a-field-typed-by-its-parameter-returns-the-referent-in-c.md
+// issues/fixed/2026-12-23-a-generic-result-that-is-a-reference-field-returns-its-referent-in-c.md
+test("a result that is a field typed by the type parameter", {
+  s := String.from("one");
+  t := String.from("two");
+  assert_eq(_field(H(&String)(v : &s, n : i32(1))).*.as_str(), "one", "a function");
+  h := H(&String)(v : &s, n : i32(1));
+  assert_eq(_copied(&h).*.as_str(), "one", "through a borrow");
+  assert_eq(H(&String)(v : &s, n : i32(1)).take().*.as_str(), "one", "a method");
+  assert_eq(H(&String)(v : &s, n : i32(0)).early().*.as_str(), "one", "the tail after a return");
+  assert_eq(H(&String)(v : &s, n : i32(1)).early().*.as_str(), "one", "a return");
+  assert_eq(H(&String)(v : &s, n : i32(1)).pick(&t).*.as_str(), "one", "the first arm of a cond");
+  assert_eq(H(&String)(v : &s, n : i32(0)).pick(&t).*.as_str(), "two", "its last arm");
+  assert_eq(H(&String)(v : &s, n : i32(1)).choose(&t).*.as_str(), "one", "the first arm of a match");
+  assert_eq(H(&String)(v : &s, n : i32(2)).choose(&t).*.as_str(), "two", "its last arm");
+});
+test("the field inside a tuple, a variant and an array", {
+  s := String.from("one");
+  pair := H(&String)(v : &s, n : i32(4)).numbered();
+  assert_eq(&pair.0, i32(4), "the number");
+  assert_eq(pair.1.*.as_str(), "one", "a tuple");
+  assert_eq(H(&String)(v : &s, n : i32(1)).some().unwrap().*.as_str(), "one", "a variant");
+  all := H(&String)(v : &s, n : i32(1)).listed();
+  assert_eq(all(usize(0)).*.as_str(), "one", "an array");
+});
+test("the field at a &str and at a &mut", {
+  assert_eq(H(&str)(v : "lit", n : i32(1)).take().*.len(), usize(3), "a &str");
+  assert_eq(H(&str)(v : "lit", n : i32(0)).pick("other").*.len(), usize(5), "an arm of a cond");
+  assert_eq(H(&str)(v : "lit", n : i32(0)).some().unwrap().*.len(), usize(3), "a variant");
+  mut(s) := String.from("one");
+  {
+    m := _field(H(&mut String)(v : &mut s, n : i32(1)));
+    m.push_str("+");
+  };
+  assert_eq(s.as_str(), "one+", "the write through the returned &mut");
+});
+test("the field in an arm that is stored, and in a tuple that is", {
+  a := String.from("one");
+  b := String.from("two");
+  for(usize(0) .. usize(2), i => {
+    done := _stored(_Two(&String)(v : &a, t : (&a, i32(0))), _Two(&String)(v : &b, t : (&a, i32(0))), i == usize(1));
+    assert_eq(done.v.*.as_str(), if(i == usize(1), "two", "one"), "the arm");
+    assert_eq(done.t.0.*.as_str(), "two", "the tuple");
+  });
+});
+// issues/fixed/2026-12-21-a-generic-field-lend-at-a-str-reference-type-argument-returns-the-field-value-in-c.md
+test("a lend of the field is of the slot that holds the reference", {
+  s := String.from("one");
+  t := String.from("two");
+  text := s.as_str();
+  a := H(&str)(v : text, n : i32(1));
+  assert_eq(a.lend().*.len(), usize(3), "a &str");
+  b := H(&String)(v : &s, n : i32(1));
+  assert_eq(b.lend().*.*.as_str(), "one", "a &String");
+  mut(c) := H(&String)(v : &s, n : i32(1));
+  c.lend_mut().* = &t;
+  assert_eq(c.v.*.as_str(), "two", "a store through the lend points the field elsewhere");
+  assert_eq(s.as_str(), "one", "and leaves what it referred to");
+});
+// issues/fixed/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md
+_N :: newtype(r : &i32);
+impl(_N, slot : (fn(self : &Self) -> *&i32)(unsafe(addr_of(self.r))));
+test("addr_of a field that holds a reference is the address of the field", {
+  x := i32(1);
+  n := _N(r : &x);
+  assert(unsafe(n.slot().*.* == i32(1)), "a newtype");
+  s := String.from("one");
+  h := H(&String)(v : &s, n : i32(1));
+  assert_eq(unsafe(h.slot().*.*.len()), usize(3), "a generic struct");
+  c := UnsafeCell(&i32).new(&x);
+  assert(unsafe(c.get().*.* == i32(1)), "a cell over a &");
+  mut(y) := i32(2);
+  {
+    d := UnsafeCell(&mut i32).new(&mut y);
+    unsafe(d.get().*.* = i32(3));
+  };
+  assert_eq(&y, i32(3), "a cell over a &mut");
+});
+// issues/fixed/2026-12-22-a-result-that-reborrows-through-a-nested-reference-emits-a-const-pointer.md
+_through :: (fn(generic(q : Origin), b : &mut&(i32, q)) -> &(i32, q))(&b.*.*);
+_through_return :: (fn(generic(q : Origin), b : & &(i32, q)) -> &(i32, q))({
+  return(&b.*.*);
+});
+R :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(String, p)));
+_apart :: (fn(generic(p : Origin), h : R(p)) -> &(String, p))({
+  { r } := h;
+  &r.*
+});
+_G :: i32(7);
+S :: struct(r : &(i32, static));
+_held :: (fn(h : &S) -> &(i32, static))(h.r);
+test("a reborrow through a reference that another one holds", {
+  x := i32(3);
+  mut(r) := &x;
+  assert_eq(_through(&mut r), i32(3), "through a &mut");
+  assert_eq(_through_return(&r), i32(3), "through a &, returned");
+  s := String.from("text");
+  a := _apart(R(s)(r : &s));
+  assert_eq(a.*.as_str(), "text", "a holder taken apart");
+  h := S(r : &_G);
+  assert(unsafe(addr_of(_held(&h).*) == addr_of(_G)), "the address of what a stored static reference refers to");
+});
+// issues/fixed/2026-12-23-a-lend-at-a-generic-by-value-slot-before-a-constructor-argument-is-stored-as-its-referent.md
+test("a lend at a by-value parameter before an argument that is built", {
+  s := String.from("one");
+  t := String.from("two");
+  assert_eq(_first(&s, H(&String)(v : &t, n : i32(1))).*.as_str(), "one", "a &");
+  assert_eq(_first("lit", H(&str)(v : "other", n : i32(1))).*.len(), usize(3), "a &str");
+  mut(m) := String.from("three");
+  mut(k) := String.from("four");
+  {
+    r := _first(&mut m, H(&mut String)(v : &mut k, n : i32(1)));
+    r.push_str("+");
+  };
+  assert_eq(m.as_str(), "three+", "a &mut");
+  assert_eq(k.as_str(), "four", "the other one");
+});
+// issues/fixed/2026-12-23-a-list-of-arrays-of-references-emits-alignof-with-no-c-type-name.md
+// issues/fixed/2026-12-22-resize-of-a-list-of-static-references-emits-invalid-c.md
+test("lists of references", {
+  a := String.from("one");
+  b := String.from("two");
+  mut(l) := ArrayList(Array(&String, usize(1))).new();
+  l.push(_one(&a));
+  l.push(_one(&b));
+  assert_eq(l(usize(1))(usize(0)).*.as_str(), "two", "a list of arrays");
+  mut(texts) := ArrayList(&(str, static)).new();
+  (fill : &(str, static)) = "fill";
+  texts.resize(usize(3), &fill);
+  assert_eq(texts.len(), usize(3), "resize makes the elements");
+  assert_eq(texts(usize(2)).*.len(), usize(4), "of the static reference");
+  mut(refs) := ArrayList(&String).new();
+  rb := &b;
+  refs.push(&a);
+  refs.resize(usize(3), &rb);
+  assert_eq(refs(usize(0)).*.as_str(), "one", "the first is kept");
+  assert_eq(refs(usize(2)).*.as_str(), "two", "the last is the given one");
+  again := refs.clone();
+  assert_eq(again(usize(1)).*.as_str(), "two", "a clone of the list");
+});
+// issues/fixed/2026-12-23-an-option-of-a-reference-printed-with-to-string-passes-the-wrong-pointer-in-c.md
+// issues/fixed/2026-11-28-an-impl-trait-parameter-given-a-reference-is-specialized-at-its-referent-and-the-c-does-not-compile.md
+test("the text of a value that holds a reference, and of an Impl(Display) given one", {
+  s := String.from("one");
+  n := i32(41);
+  assert_eq(Option(&i32).Some(&n).to_string().as_str(), "Some(41)", "a variant");
+  assert_eq(Option(&String).Some(&s).to_string().as_str(), "Some(one)", "one that owns memory");
+  assert_eq(_shown_len(&s), usize(3), "a lend");
+  r := &s;
+  assert_eq(_shown_len(r), usize(3), "a binding");
+  assert_eq(_shown_len(&n), usize(2), "a number");
+});
+// issues/fixed/2026-12-27-a-cond-of-reference-fields-inside-a-variant-is-invalid-c.md
+K :: struct(r : &String);
+test("a cond and a match of reference fields inside a variant", {
+  a := String.from("one");
+  b := String.from("two");
+  k := K(r : &a);
+  j := K(r : &b);
+  for(usize(0) .. usize(2), i => {
+    o := Option(&String).Some(cond((i == usize(0)) => k.r, true => j.r));
+    q := Option(&String).Some(match(i, 0 => k.r, _ => j.r));
+    want := if(i == usize(0), "one", "two");
+    assert_eq(o.unwrap().*.as_str(), want, "a cond");
+    assert_eq(q.unwrap().*.as_str(), want, "a match");
+  });
+});
+// issues/fixed/2026-12-27-an-element-of-a-field-read-in-a-closure-over-a-shared-reference-passes-a-const-pointer.md
+// issues/fixed/2026-12-28-a-method-on-a-field-of-a-borrowed-closure-parameter-gets-a-const-pointer.md
+V :: struct(vals : ArrayList(i32));
+test("a closure whose parameter is a reference reads through it", {
+  mut(xs) := ArrayList(V).new();
+  xs.push(V(vals : ArrayList(i32).from([i32(1), i32(2)])));
+  assert(xs.iter().all(one => (one.vals(usize(0)) == i32(1))), "an element of a field");
+  mut(pairs) := ArrayList(Tuple(String, String)).new();
+  pairs.push((String.from("a"), String.from("b")));
+  text := pairs.iter().fold(String.from("a c"), (out, named) => out.replace(named.0.clone(), named.1.as_str()));
+  assert_eq(text.as_str(), "b c", "a method of a tuple's element");
+  mut(lines) := ArrayList(String).new();
+  lines.push(String.from("a b"));
+  lines.push(String.from("c"));
+  assert_eq(lines.iter().filter(l => (l.split(" ").count() == usize(2))).count(), usize(1), "a method of what a && refers to");
+});
+// issues/fixed/2026-11-16-a-reference-result-whose-body-is-unsize-of-a-lend-emits-a-deref-of-the-fat-pair.md
+W :: struct(items : Array(i32, usize(3)));
+impl(W, view : (fn(self : &Self) -> &[i32])(unsize(&self.items)));
+_view :: (fn(a : &Array(i32, usize(3))) -> &[i32])(unsize(a));
+test("a reference result whose body is unsize of a lend", {
+  w := W(items : Array(i32, usize(3))(i32(1), i32(2), i32(3)));
+  assert_eq(w.view().len(), usize(3), "a method");
+  assert(w.view()(usize(2)) == i32(3), "its last element");
+  a := Array(i32, usize(3))(i32(4), i32(5), i32(6));
+  assert(_view(&a)(usize(1)) == i32(5), "a function");
+});
+// issues/fixed/2026-12-25-a-reference-field-read-through-a-recursive-link-of-an-origin-constructor-emits-invalid-c.md
+Nd :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(a : &(String, p), i : i32, next : Option(Box(Nd(p)))));
+test("a reference field read through the link of a recursive type", {
+  x := String.from("x");
+  y := String.from("yy");
+  n := Nd((x, y))(a : &x, i : i32(1), next : .None);
+  m := Nd((x, y))(a : &y, i : i32(2), next : .Some(Box.new(n)));
+  assert_eq(m.a.*.len(), usize(2), "the first");
+  assert(match(&m.next, .Some(k) => (k.*.*.a.*.len() == usize(1)), .None => false), "the one it links to");
+});

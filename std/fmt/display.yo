@@ -44,9 +44,8 @@
 //!
 //! ## Stability
 //!
-//! unstable, for one named reason rather than a release count: `f64` / `f32`
-//! rendering is not yet portable. A finite value is the host C library's `%g`
-//! output, so its exact digits are whatever that library prints.
+//! unstable: `Formatter` and the spec it holds may still change. The text of an
+//! `f64` or `f32` is the same on every platform: `std/fmt/float.yo` has its rule.
 //!
 //! This module holds no template literal. A module that holds one gets an
 //! `import("std/fmt")` from the parser, and `std/fmt` imports this module, so
@@ -55,6 +54,7 @@
 //! `write_str` and `write`, which is what a template lowers to.
 { String, rune, Alignment, StringBuilder, ParseIntError, ParseFloatError, ParseBoolError } :: import("../string");
 { FormatSpec } :: import("./spec.yo");
+{ float_text, FLOAT_TEXT_SIZE } :: import("./float.yo");
 { snprintf } :: import("../libc/stdio");
 { ArrayList } :: import("../collections/array-list");
 utf8 :: import("../encoding/utf8");
@@ -215,8 +215,7 @@ Debug :: trait(
 export(Debug);
 /// The one shared body behind every numeric `Display` impl. `fmt` is a
 /// `comptime_str` parameter, so it forwards into the extern call as a literal.
-/// 32 bytes covers every `%g`-family rendering (compact, exponent form) and
-/// every 64-bit integer; the digits go into `f` without a `String` of their own.
+/// 32 bytes covers every 64-bit integer; the digits go into `f` without a `String` of their own.
 _SNPRINTF_BUFFER_SIZE :: usize(32);
 _snprintf_into :: (fn(comptime(fmt) : comptime_str, comptime(T) : Type, v : &T, f : &mut Formatter) -> unit)({
   buffer := Array(u8, _SNPRINTF_BUFFER_SIZE).fill(0);
@@ -296,7 +295,7 @@ _fmt_int_spec :: (fn(f : &mut Formatter, neg : bool, mag : u64) -> unit)({
   f._pad_numeric_strings(_sign_of(neg, s.plus).as_str(), _prefix_of(radix, s.alt).as_str(), digits.as_str());
 });
 /// `f64` and `f32` under a non-empty spec: `.N` is that many decimal places.
-_fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
+_fmt_float_spec :: (fn(v : f64, is_f32 : bool, f : &mut Formatter, ensures(f._out.len() > old(f._out.len()))) -> unit)({
   s := f._spec;
   neg := (v < f64(0.0));
   body := match(
@@ -307,15 +306,9 @@ _fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
       sb.to_string()
     },
     .None => {
-      // The plain `%g` rendering of the magnitude, as `f64`'s own `fmt`
-      // writes it under an empty spec.
-      a := if(neg, -v, v);
+      // The magnitude as it is written under an empty spec.
       mut(g) := Formatter.new();
-      match(
-        _non_finite_str(a),
-        .Some(t) => g.write_str(t),
-        .None => _snprintf_into("%g", f64, &a, &mut g)
-      );
+      _fmt_float(if(neg, -v, v), is_f32, &mut g);
       g.finish()
     }
   );
@@ -440,9 +433,9 @@ impl(
 );
 // === Floating Point Implementations ===
 /// The platform-independent spelling of a non-finite double, or `.None` when
-/// `v` is finite and `%g` should render it.
+/// `v` is finite and `float_text` writes it.
 ///
-/// `%g` hands back whatever the host C library spells: `nan` or `-nan` on
+/// `%g` gave whatever the host C library spells: `nan` or `-nan` on
 /// glibc / Apple libc / musl, and `-nan(ind)` or `nan(snan)` on the MS CRT. So
 /// the same program logged a different token on Windows, JSON-encoded a
 /// different token, and compared differently against a fixture — silently, and
@@ -471,34 +464,36 @@ _non_finite_str :: (fn(v : f64) -> Option(&(str, static)))(
     true => Option(&(str, static)).None
   )
 );
+/// `v`, an `f32` widened when `is_f32`, under an empty spec.
+_fmt_float :: (fn(v : f64, is_f32 : bool, f : &mut Formatter, ensures(f._out.len() > old(f._out.len()))) -> unit)(
+  match(
+    _non_finite_str(v),
+    .Some(t) => f.write_str(t),
+    .None => {
+      mut(buf) := Array(u8, FLOAT_TEXT_SIZE).fill(u8(0));
+      n := float_text(v, is_f32, &mut buf);
+      f.write_str(unsafe(str.from_raw_parts(addr_of(buf(usize(0))), n)));
+    }
+  )
+);
 impl(
   f32,
-  // %g: general format, trailing zeros removed (widened to f64 for varargs)
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
       cond(
-        f._spec.is_empty() => match(
-          _non_finite_str(f64(self.*)),
-          .Some(t) => f.write_str(t),
-          .None => _snprintf_into("%g", f64, f64(self.*), f)
-        ),
-        true => _fmt_f64_spec(f64(self.*), f)
+        f._spec.is_empty() => _fmt_float(f64(self.*), true, f),
+        true => _fmt_float_spec(f64(self.*), true, f)
       )
     )
   )
 );
 impl(
   f64,
-  // %g: general format, trailing zeros removed
   Display(
     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
       cond(
-        f._spec.is_empty() => match(
-          _non_finite_str(self.*),
-          .Some(t) => f.write_str(t),
-          .None => _snprintf_into("%g", f64, self, f)
-        ),
-        true => _fmt_f64_spec(self.*, f)
+        f._spec.is_empty() => _fmt_float(self.*, false, f),
+        true => _fmt_float_spec(self.*, false, f)
       )
     )
   )

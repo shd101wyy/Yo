@@ -1,0 +1,102 @@
+// What a proof may not take for granted: that no other thread writes a shared
+// place, a clause that is only believed (one of an `assumed()` function that
+// cannot run), and what a C function gives back (PROOF_KERNEL section 11.5).
+// The marks are those of straight.yo; `main` runs one program, by its number,
+// and each stops at the check that is marked: 0 to 3 while a second thread
+// writes the place.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ Thread } :: import("std/thread");
+{ Mutex } :: import("std/sync/mutex");
+{ AtomicU32, MemoryOrder } :: import("std/sync/atomic");
+{ toupper } :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+read_twice_wrong :: (
+  fn(
+    a : &AtomicU32,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  x := a.load(MemoryOrder.SeqCst);
+  y := a.load(MemoryOrder.SeqCst);
+  x == y
+});
+read_back_wrong :: (
+  fn(
+    a : &AtomicU32,
+    ensures(r == u32(1)) // wrong
+  ) -> (r : u32)
+)({
+  a.store(u32(1), MemoryOrder.SeqCst);
+  a.load(MemoryOrder.SeqCst)
+});
+locked_twice_wrong :: (
+  fn(
+    m : &Mutex(u32),
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  x := m.with_lock(v => v.*);
+  y := m.with_lock(v => v.*);
+  x == y
+});
+written_under_a_lock_wrong :: (
+  fn(
+    m : &Mutex(u32),
+    ensures(r == u32(1)) // wrong
+  ) -> (r : u32)
+)({
+  m.with_lock(v => {
+    v.* = u32(1);
+  });
+  m.with_lock(v => v.*)
+});
+// It says something false, and nothing checks it: the clause cannot run.
+believed :: (fn(n : i32, ensures(forall(k : i32, (k > i32(0)) ==> (r > i32(100)))), assumed()) -> (r : i32))(n);
+believed_wrong :: (
+  fn(
+    n : i32,
+    ensures(r > i32(50)) // wrong
+  ) -> (r : i32)
+)(believed(n));
+from_c_wrong :: (
+  fn(
+    c : i32,
+    ensures(r == c) // wrong
+  ) -> (r : i32)
+)(unsafe(toupper(c)));
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  cond(
+    (which == "4") => {
+      println(`${believed_wrong(i32(5))}`);
+      return(());
+    },
+    (which == "5") => {
+      println(`${from_c_wrong(i32(97))}`);
+      return(());
+    },
+    true => ()
+  );
+  shared := Arc.new(AtomicU32.new(u32(0)));
+  locked := Arc.new(Mutex(u32).new(u32(0)));
+  _writer := Thread(unit).spawn({ shared : Arc.clone(shared), locked : Arc.clone(locked) }(_io) => {
+    mut(n) := u32(0);
+    while(true, n = n.wrapping_add(u32(1)), {
+      shared.*.store(n, MemoryOrder.SeqCst);
+      locked.*.with_lock({ n }(v) => {
+        v.* = n;
+      });
+    });
+  });
+  while(true, {
+    cond(
+      (which == "0") => println(`${read_twice_wrong(&shared.*)}`),
+      (which == "1") => println(`${read_back_wrong(&shared.*)}`),
+      (which == "2") => println(`${locked_twice_wrong(&locked.*)}`),
+      (which == "3") => println(`${written_under_a_lock_wrong(&locked.*)}`),
+      true => return(())
+    );
+  });
+});
+export(main);

@@ -20,6 +20,8 @@
   AstExpr,
   ExprId,
   ast_expr_token,
+  ast_expr_first_token,
+  ast_expr_text,
   ast_expr_id,
   ast_expr_is_atom,
   ast_expr_is_atom_of,
@@ -44,6 +46,7 @@
   BK_COLON,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
+  BK_COMPTIME,
   BK_TUPLE,
   BK_MUT,
   BK_IMM,
@@ -161,6 +164,7 @@
   format_error_message,
   format_error_message_with_help,
   format_error_message_with_repair,
+  format_error_message_with_repair_at,
   format_error_messages,
   format_error_messages_with_help,
   TokenAndError,
@@ -170,7 +174,7 @@
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation, raise_unowned_violation, raise_outlives_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { note_temporary_node } :: import("../lowering-records.yo");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
@@ -2548,6 +2552,72 @@ source_span_from_anchor :: (fn(anchor : &Token, start : usize, end : usize) -> O
     });
   });
   Option(Span).Some(Span(path : anchor.*.*.module_path.*.clone(), row : row, col : col, len : len))
+});
+/// E0647: the binding `typed op v`, where `typed` is `x : T` and `op` is `:=`
+/// or `::`. The repair writes `(x : T) = v` for `:=` and
+/// `(comptime(x) : T) = v` for `::`, when the name and the operator stand on one
+/// line and the name has no marker of its own.
+typed_binding_error :: (fn(typed : &AstExpr, op : &Token, requires(ast_expr_is_fn_call(typed)), ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_TYPED_BINDING_FORM.to_owned())), .None => false))) -> (r : YoError))({
+  message := String.from("A typed binding is written `(x : T) = v`, and a typed compile-time one `(comptime(x) : T) = v`: `:=` and `::` take the type from the value.");
+  name := match(typed, Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(usize(0)).cloned(), .Some(n) => n, .None => Rc.clone(typed.*)), Rc(.Atom(..)) => Rc.clone(typed.*));
+  if((op.*.*.value.* == ":=") || ast_expr_is_fn_call_of(&name, BK_COMPTIME, .Some(usize(1))), {
+    return(
+      with_code(
+        format_error_message_with_repair(op, &message, &Option(String).Some(String.from("write `=`: the type is written")), &String.from("="), &String.from("write `=`")),
+        E_TYPED_BINDING_FORM
+      )
+    );
+  });
+  name_tok := ast_expr_first_token(&name);
+  colon := ast_expr_token(typed);
+  input := name_tok.*.input.*.clone();
+  start := usize(name_tok.*.byte_offset);
+  written := match(input.try_substring(start, usize(colon.*.byte_offset)), .Some(t) => String.from(t.trim()), .None => String.new());
+  help := Option(String).Some(`write \`(comptime(${ast_expr_to_string(&name)}) : T) = v\`, or leave the type out: \`${ast_expr_to_string(&name)} :: v\``);
+  if(ast_expr_is_atom(&name) && (written == ast_expr_text(&name).*), {
+    end := (usize(op.*.*.byte_offset) + usize(2));
+    match(
+      source_span_from_anchor(&name_tok, start, end),
+      .Some(span) => {
+        behind := match(input.try_substring(usize(colon.*.byte_offset), usize(op.*.*.byte_offset)), .Some(t) => t, .None => String.new());
+        return(
+          with_code(
+            format_error_message_with_repair_at(op, &message, &help, &span, &`comptime(${written}) ${behind}=`, &`mark the name with \`comptime\` and write \`=\``),
+            E_TYPED_BINDING_FORM
+          )
+        );
+      },
+      .None => ()
+    );
+  });
+  with_code(format_error_message_with_help(op, &message, &help), E_TYPED_BINDING_FORM)
+});
+/// E0009: `comptime(x) :: v`, where `marked` is the left side. `::` says already
+/// that the name is compile time; the repair takes the marker off.
+marked_constant_error :: (fn(marked : &AstExpr, requires(ast_expr_is_fn_call(marked)), ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_DELETED_SPELLING.to_owned())), .None => false))) -> (r : YoError))({
+  tok := ast_expr_first_token(marked);
+  message := String.from("`comptime(x) :: v` says twice that `x` is compile time: `::` says it. It is spelled `x :: v`.");
+  input := tok.*.input.*.clone();
+  start := usize(tok.*.byte_offset);
+  open := (start + BK_COMPTIME.len());
+  match(
+    if((open < input.len()) && (input.byte_at(open) == u8(40)), source_matching_paren_byte(&input, open), Option(usize).None),
+    .Some(close) => match(
+      source_span_from_anchor(&tok, start, close + usize(1)),
+      .Some(span) => {
+        inner := match(input.try_substring(open + usize(1), close), .Some(t) => t, .None => String.new());
+        return(
+          with_code(
+            format_error_message_with_repair_at(&tok, &message, &Option(String).Some(`write \`${inner} :: v\``), &span, &inner, &`write \`${inner}\``),
+            E_DELETED_SPELLING
+          )
+        );
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  with_code(format_error_message(&tok, &message), E_DELETED_SPELLING)
 });
 /// The text after the infix operator `op` up to the end of its right
 /// operand (`: (A, B)` gives `(A, B)`, the parentheses the AST drops kept), with
@@ -5222,6 +5292,14 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
 /// through a `ref` handle the binding holds or through a borrow it is does
 /// not write the binding and is not listed.
 (g_audit_mut_bindings : bool) = debug_knob(`YO_AUDIT_MUT_BINDINGS`).is_some();
+/// `yo fix` repairs every E0917 of a file in one evaluation: a site that has
+/// a repair is recorded (`emit_deferred_error`) and the evaluation goes on. It
+/// stopped at the first one, and `fix` gives up after ten passes
+/// (issues/fixed/2026-12-31-fix-marks-one-binding-a-pass-and-stops-after-ten.md).
+(mut(g_mut_repairs_collect) : bool) = false;
+set_mut_repairs_collect :: (fn(v : bool) -> unit)({
+  g_mut_repairs_collect = v;
+});
 // ---------------------------------------------------------------------------
 // Decision 43 N1f/N3: a closure that is `FnMut` by its captures at an `Fn` slot
 // ---------------------------------------------------------------------------
@@ -5405,16 +5483,16 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
   // `mut(...)`. Lexical and unambiguous for a local, pattern, destructuring
   // or compile-time binding, whose declaration token IS the name; a
   // parameter-like binding takes no marker, so it gets none.
-  try(
-    raise_flow_violation(
-      if(
-        !is_param_like && (v.*.*.token.*.value.* == name),
-        with_primary_repair_at_token(&err, &v.*.*.token, &`mut(${name})`, &`declare \`${name}\` as \`mut(${name})\``),
-        err
-      ),
-      ctx
-    )
-  );
+  if(is_param_like || (v.*.*.token.*.value.* != name), {
+    try(raise_flow_violation(&err, ctx));
+    return(.Ok(()));
+  });
+  repaired := with_primary_repair_at_token(&err, &v.*.*.token, &`mut(${name})`, &`declare \`${name}\` as \`mut(${name})\``);
+  if(g_mut_repairs_collect, {
+    repaired.diagnostics.iter().for_each(d => emit_deferred_error(d));
+    return(.Ok(()));
+  });
+  try(raise_flow_violation(&repaired, ctx));
   .Ok(())
 });
 /// The binding whose own storage the place `place` names: `x`, a field of a
@@ -8662,7 +8740,7 @@ export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body, is_run_time_constant_address);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);
-export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
+export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after, typed_binding_error, marked_constant_error);
 export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);
@@ -8961,6 +9039,15 @@ _some_type_is_callable :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The position being evaluated expects a reference: its type is one, or a
+/// type variable bound to one.
+expects_a_reference :: (fn(ctx : &EvalContext, ensures(!expects || ctx.expected_type.is_some())) -> (expects : bool))(
+  match(
+    &ctx.expected_type,
+    .Some(rw_et) => (t_slot_is_borrow(&rw_et.ty) || (is_some_type(&rw_et.ty) && !_some_type_is_callable(&rw_et.ty) && t_slot_is_borrow(&get_value_of_some_type_from_env(&rw_et.env, &rw_et.ty)))),
+    .None => false
+  )
+);
 /// The read rule (decision 43 step 2 N1e-2b, VERDICTS-23 R1): a
 /// reference-typed expression read at `tok` is the reference VALUE where its
 /// position expects a reference — a `&T` slot, payload, field or element, or
@@ -8978,20 +9065,7 @@ reference_read_wanted :: (fn(tok : &Token, id : ExprId, at_binder : bool, ctx : 
   if(chain_ref_leaf_at(tok, id), {
     return(true);
   });
-  match(
-    &ctx.expected_type,
-    .Some(rw_et) => cond(
-      t_slot_is_borrow(&rw_et.ty) => {
-        return(true);
-      },
-      (is_some_type(&rw_et.ty) && !_some_type_is_callable(&rw_et.ty)) => if(t_slot_is_borrow(&get_value_of_some_type_from_env(&rw_et.env, &rw_et.ty)), {
-        return(true);
-      }),
-      true => ()
-    ),
-    .None => ()
-  );
-  at_binder && deref_rule_applies(tok, ctx) && !is_binder_value_read(tok)
+  expects_a_reference(ctx) || (at_binder && deref_rule_applies(tok, ctx) && !is_binder_value_read(tok))
 });
 /// The reference binding at `tok` is an operator module's argument that no
 /// `Call` candidate accepts as a reference, but one accepts as its referent
@@ -21138,6 +21212,7 @@ export(
   binder_read_clear,
   binder_read_take,
   reference_read_wanted,
+  expects_a_reference,
   note_reference_read,
   is_reference_read,
   reference_binding_read_type,
@@ -21214,4 +21289,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, set_mut_repairs_collect, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

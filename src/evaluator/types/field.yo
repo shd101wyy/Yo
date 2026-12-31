@@ -27,7 +27,8 @@ import("std/fmt");
   BK_COMPTIME,
   BK_IMPL_UPPER,
   BK_CONST,
-  BK_ASSIGN
+  BK_ASSIGN,
+  BK_INIT_ASSIGN
 } :: import("../../expr.yo");
 { ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_doc_comment } :: import("../../expr-info.yo");
 { Environment, snapshot_env, env_adopt } :: import("../../env.yo");
@@ -37,14 +38,14 @@ import("std/fmt");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { is_some_type, is_tuple_type, is_struct_type, is_module_type, is_trait_type } :: import("../../types/guards.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ E_FIELD_DEFAULT_CYCLE } :: import("../../diagnostics.yo");
+{ E_FIELD_DEFAULT_CYCLE, E_TYPED_BINDING_FORM } :: import("../../diagnostics.yo");
 { prohibit_void_type, type_mentions_some_type, fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help } :: import("../../types/utils.yo");
 { doc_comment_lookup_key_from_token } :: import("../utils.yo");
 { is_type_value } :: import("../../value.yo");
-{ is_valid_variable_name, param_default_in_type_expr, unusable_param_default_error } :: import("../utils.yo");
+{ is_valid_variable_name, param_default_in_type_expr, unusable_param_default_error, typed_binding_error, marked_constant_error } :: import("../utils.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -267,14 +268,14 @@ _evaluate_default :: (
   .Ok(EvaluatedDefault(expr : evaluated_dv, info : dv_info))
 });
 /// Whether `e` names `Self`.
-_names_self :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_text(e).* == "Self")))) -> (r : bool))(
+expr_names_self :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_text(e).* == "Self")))) -> (r : bool))(
   match(
     e,
     Rc(.Atom(..)) => (ast_expr_text(e).* == "Self"),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
-      (found : bool) = _names_self(&f.*);
+      (found : bool) = expr_names_self(&f.*);
       for(&args.*, a => {
-        found = (found || _names_self(a));
+        found = (found || expr_names_self(a));
       });
       found
     }
@@ -366,6 +367,28 @@ evaluate_type_field :: (
     default_value_expr = Option(AstExpr).Some(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
     expr_ = match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
+  // `struct(tag := v)`: a field has a type, and a constant of the type is `::`.
+  if((for_type.* == "struct") && ast_expr_is_fn_call_of(&expr_, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
+    named := match(&expr_, Rc(.FnCall(_, _, Rc(parts), _, _)) => ast_expr_to_string(&parts(usize(0))), Rc(.Atom(..)) => String.new());
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_repair(
+                ast_expr_token(&expr_),
+                `The field "${named}" of a struct has a value and no type.`,
+                Option(String).Some(`a constant of the type is \`${named} :: v\`; a field that each value holds is \`${named} : T\`, with a default \`(${named} : T) ?= v\``),
+                String.from("::"),
+                String.from("make it a constant of the type, with `::`")
+              ),
+              E_TYPED_BINDING_FORM
+            )
+          )
+        )
+      )
+    );
+  });
   // --- Check for assigned value: `x = val` or `x :: val` ---
   if(ast_expr_is_fn_call_of(&expr_, BK_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&expr_, BK_CONST, Option(usize).Some(usize(2))), {
     is_const := ast_expr_is_fn_call_of(&expr_, BK_CONST, Option(usize).Some(usize(2)));
@@ -373,6 +396,12 @@ evaluate_type_field :: (
       is_comptime = true;
       args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
       lhs_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+      if(ast_expr_is_fn_call_of(&lhs_expr, ":", Option(usize).Some(usize(2))), {
+        return(.Err(dyn(Box.new(typed_binding_error(&lhs_expr, &ast_expr_token(&expr_))))));
+      });
+      if(ast_expr_is_fn_call_of(&lhs_expr, BK_COMPTIME, Option(usize).Some(usize(1))), {
+        return(.Err(dyn(Box.new(marked_constant_error(&lhs_expr)))));
+      });
       if(!is_valid_variable_name(&lhs_expr), {
         return(
           .Err(
@@ -725,7 +754,7 @@ evaluate_type_field :: (
   // constructor's struct belongs to one instance: both are evaluated where a
   // struct is built (`instantiate_field_default`), the second one here too,
   // for its errors.
-  self_default := ((for_type.* == "struct") && field_type.is_some() && match(&default_value_expr, .Some(d) => _names_self(d), .None => false));
+  self_default := ((for_type.* == "struct") && field_type.is_some() && match(&default_value_expr, .Some(d) => expr_names_self(d), .None => false));
   if(default_value_expr.is_some() && (self_default || ((for_type.* == "struct") && (ctx.ctfe_depth > usize(0)))), {
     default_env = Option(Environment).Some(snapshot_env(&env));
   });
@@ -880,7 +909,7 @@ evaluate_type_field :: (
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
-export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index);
+export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index, expr_names_self);
 export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
 export(type_implements_fn);
 export(evaluate_type_field);

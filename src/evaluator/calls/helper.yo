@@ -86,7 +86,7 @@
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ variable_holds_reference_value, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, fn_result_pointee } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -246,6 +246,7 @@
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
 { note_open_instance, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
+{ enter_callee_body, leave_callee_body } :: import("../context.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -272,7 +273,6 @@
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, judge_mut_lend_value } :: import("../exprs/assignment.yo");
-{ synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_COMPTIME_ARGUMENT, E_TYPE_MISMATCH, Diagnostic, Span, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
@@ -283,6 +283,8 @@
   register_func_type,
   get_func_type,
   mark_fn_specialized,
+  note_instance_in_recursion,
+  note_instance_made,
   is_closure_fn,
   register_closure_capture_info,
   get_closure_capture_info,
@@ -310,48 +312,6 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 _c_len_2 :: (fn(xs : &ArrayList(SpecializedFunctionCacheEntry)) -> usize)(xs.len());
 /// `ArrayList(EvalValue)` (3 uses)
 _c_len_3 :: (fn(xs : &ArrayList(EvalValue)) -> usize)(xs.len());
-// ---------------------------------------------------------------------------
-// generate_deferred_drop_expressions
-// ---------------------------------------------------------------------------
-/// Generate `__yo_drop(varName)` expressions for variables that need RC cleanup.
-///
-/// Returns `None` (no variables qualify with the current stub for
-/// `type_needs_drop`).
-///
-generate_deferred_drop_expressions :: (
-  fn(
-    variables_to_drop : &ArrayList(Variable),
-    env : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(Option(ArrayList(AstExpr)), AnyError)
-)({
-  n := variables_to_drop.len();
-  if(n == usize(0), {
-    return(.Ok(Option(ArrayList(AstExpr)).None));
-  });
-  deferred := ArrayList(AstExpr).new();
-  (cur_env : Environment) = Rc.clone(env);
-  (i : usize) = usize(0);
-  while(i < n, {
-    match(
-      variables_to_drop.get(i).cloned(),
-      .Some(variable) => {
-        drop_expr := try(synthesized_drop_expr(&variable.*.name));
-        evaluated := try(evaluate_expression_raw(&drop_expr, &cur_env, ctx));
-        // Phase 3: env update from ExprInfo is skipped; cur_env stays unchanged.
-        evaluated;
-        deferred.push(evaluated);
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  if(
-    deferred.len() == usize(0),
-    .Ok(Option(ArrayList(AstExpr)).None),
-    .Ok(Option(ArrayList(AstExpr)).Some(deferred))
-  )
-});
 // ---------------------------------------------------------------------------
 // validate_function_return_type
 // ---------------------------------------------------------------------------
@@ -904,15 +864,25 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
 /// was peeled is a lend of that place (`g_peeled_lend_ids`). A slot whose
 /// pointee is itself that reference (`& &U`, §7 P3), a generic one other
 /// than the referent itself, a receiver (evaluated before its call, `node_is_preevaluated`) and a
-/// `&mut U` argument (not `Copy` below a `&`, E0901) keep `evaled_arg`.
-reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+/// `&mut U` below a `&` (not `Copy`, E0901) keeps `evaled_arg`.
+///
+/// A local that HOLDS a `&mut` reference, passed bare to a `&U` or a `&mut U`
+/// (`takes_mut`) parameter, is the same rewrite: the call borrows `t.*` for as
+/// long as it holds it, as for a reference binding, and `t` keeps the
+/// reference. Passed by value it would move.
+reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, takes_mut : bool, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   // `&r` / `&lhs.*` written with its marker lends that place (a `&&U`):
   // nothing coerces it to the referent (§7 P3's E0601 stays).
   if(peeled_lend_marker(ast_expr_id(written_arg)).is_some(), {
     return(.Ok(evaled_arg));
   });
   ra_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)), .Some(ra_info) => ra_info.ty(), .None => return(.Ok(evaled_arg)));
-  if(!t_slot_is_borrow(&ra_ty) || t_slot_is_mut_ref(&ra_ty) || node_is_preevaluated(ast_expr_id(&evaled_arg)), {
+  if(!t_slot_is_borrow(&ra_ty) || node_is_preevaluated(ast_expr_id(&evaled_arg)), {
+    return(.Ok(evaled_arg));
+  });
+  reborrows := (ast_expr_is_atom(&evaled_arg) && match(find_variable_in_env(env, &ast_expr_token(&evaled_arg).*.value.*), .Some(ra_v) => _holds_mut_reference(&ra_v), .None => false));
+  // Only that reborrow reads a `&mut` reference, or fills a `&mut U`.
+  if((takes_mut || t_slot_is_mut_ref(&ra_ty)) && !reborrows, {
     return(.Ok(evaled_arg));
   });
   // A `&str` value at a `&str` slot (decision 49 S2): the fat reference is
@@ -975,6 +945,10 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   ctx.expected_type = ra_saved_exp;
   .Ok(ra_out)
 });
+/// `v` is a local whose VALUE is a `&mut` reference, not a reference binding.
+_holds_mut_reference :: (fn(v : &Variable) -> bool)(
+  variable_holds_reference_value(v) && t_slot_is_mut_ref(&variable_value_type(v))
+);
 _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> _MarkerPlace)(
   match(
     e,
@@ -993,6 +967,10 @@ _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
           // `&` / `&mut` like the same parameter in a concrete body
           // (issues/fixed/2026-11-08-a-by-value-fn-parameter-in-a-generic-body-is-reported-as-a-read-only-borrow.md).
           (v.*.is_borrow_match_binding() || ((v.*.is_ref() || v.*.is_imm_borrow()) && !v.*.is_value_rebind())) => _MarkerPlace.Borrow,
+          // So is a local that holds a `&mut` reference (`t := ident(&mut y)`):
+          // passed bare it lends what it refers to again
+          // (`reference_argument_as_referent`).
+          _holds_mut_reference(&v) => _MarkerPlace.Borrow,
           true => _MarkerPlace.Place
         ),
         .None => _MarkerPlace.NotAPlace
@@ -2433,7 +2411,7 @@ check_if_function_parameter_matches_argument :: (
   if(!is_ct_only && !param_is_owning && !slot_of_reference, {
     try(reject_reference_to_a_reference(&evaled_arg0, &resolved_pt, param_is_ref, ctx));
   });
-  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &solved_pt, caller_env, ctx)));
+  evaled_arg := if(is_ct_only || param_is_owning || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &solved_pt, param_is_ref, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
   // takes it.
@@ -3870,78 +3848,6 @@ _impl_type_captures_sig :: (fn(fv : &EvalValue) -> String)({
   );
   out
 });
-/// Find the in-progress specialization for `fid` on the FULL specializing stack,
-/// used for the MUTUAL-recursion forward-reference. Returns None when `fid` is the
-/// innermost (top-slot) specialization — that DIRECT case is handled by the
-/// `recur` machinery, so it must NOT be forward-ref'd (only mutual recursion, where
-/// the single slot has been overwritten by an inner sibling, needs it). The
-/// returned info carries only the id/type
-/// fields (EvalValue has no clone; `original_func_value` is unused here).
-/// `bindings_sig` (see `_impl_type_captures_sig`) must ALSO match: a stack hit
-/// for the same func_id at a DIFFERENT impl instantiation is not recursion.
-_find_mutual_specializing_info :: (
-  fn(ctx : &EvalContext, fid : &FuncId, bindings_sig : &String) -> Option(SpecializingFunctionInfo)
-)({
-  top_is_fid := match(
-    &ctx.currently_specializing_function,
-    .Some(si) => ((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*)),
-    .None => false
-  );
-  if(
-    top_is_fid,
-    Option(SpecializingFunctionInfo).None,
-    match(
-      &ctx.currently_specializing_function_stack,
-      .Some(stk) => {
-        (i : usize) = usize(0);
-        (found : Option(SpecializingFunctionInfo)) = Option(SpecializingFunctionInfo).None;
-        while(i < stk.len(), {
-          match(
-            stk.get(i).cloned(),
-            .Some(si) => if((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*) && found.is_none(), {
-              found = Option(SpecializingFunctionInfo).Some(
-                SpecializingFunctionInfo(
-                  original_func_id : si.original_func_id.clone(),
-                  specialized_func_id : si.specialized_func_id.clone(),
-                  specialized_return_type : si.specialized_return_type.clone(),
-                  original_func_value : Rc.new(EvalValueNode.UnitVal),
-                  impl_bindings_sig : Rc.clone(si.impl_bindings_sig)
-                )
-              );
-            }),
-            .None => ()
-          );
-          i = (i + usize(1));
-        });
-        found
-      },
-      .None => Option(SpecializingFunctionInfo).None
-    )
-  )
-});
-/// Whether the function `fid` is being specialized anywhere: the innermost
-/// specialization or any entry of the specializing stack has it as its
-/// original. When it is not, no recursion guard can match a call to it,
-/// whatever the callee's impl-binding signature (`_impl_type_captures_sig`)
-/// says, so that signature is not built.
-_spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &FuncId) -> bool)({
-  if(match(&ctx.currently_specializing_function, .Some(si) => (si.original_func_id == fid.*), .None => false), {
-    return(true);
-  });
-  match(
-    &ctx.currently_specializing_function_stack,
-    .Some(stk) => {
-      mut(named) := false;
-      for(stk, si => {
-        if(!named && (si.original_func_id == fid.*), {
-          named = true;
-        });
-      });
-      named
-    },
-    .None => false
-  )
-});
 /// The specialization `specialized_func_id` (of the callee `callee_fv`) is
 /// being minted right now: its body is under evaluation somewhere up the
 /// specializing stack, at the callee's impl-binding signature
@@ -4921,27 +4827,25 @@ create_specialized_function_inline :: (
           });
           // Recursion at this very instantiation (the cache is stored only
           // once the body is evaluated): refer to the in-progress
-          // specialization, as the direct and mutual recursion guards of
-          // `try_to_call_function_with_arguments` do, on every call route.
-          if(sig.len() > usize(0), {
-            match(
-              _specialization_in_progress(ctx, &specialized_func_id, original_func_val),
-              .Some(ip_ret) => {
-                // The final signature is registered once the body is
-                // evaluated; until then the reference is typed by the
-                // in-progress one, or the call site types its callee `unit`.
-                if(!is_function_type(&get_func_type(&specialized_func_id)), {
-                  match(
-                    _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
-                    .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
-                    .None => ()
-                  );
-                });
-                return(.Ok(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id)));
-              },
-              .None => ()
-            );
-          });
+          // specialization, on every call route.
+          match(
+            _specialization_in_progress(ctx, &specialized_func_id, original_func_val),
+            .Some(ip_ret) => {
+              // The final signature is registered once the body is
+              // evaluated; until then the reference is typed by the
+              // in-progress one, or the call site types its callee `unit`.
+              if(!is_function_type(&get_func_type(&specialized_func_id)), {
+                match(
+                  _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
+                  .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
+                  .None => ()
+                );
+              });
+              note_instance_in_recursion(&specialized_func_id);
+              return(.Ok(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id)));
+            },
+            .None => ()
+          );
           // Register recursive self-reference in context so recursive calls
           // inside the body can find the specialized func_id.
           // Bind the inferred generic values (arg_values.forall_args, in
@@ -5222,7 +5126,10 @@ create_specialized_function_inline :: (
           // are EXCLUDED — re-evaluating those perturbed the closure-capture
           // era the closure-param rebind relies on (the
           // closure_where_clause_param corpus DIFF that reverted slice 2).
-          if(rte_has_ct_param, {
+          // An argument of type `never` (`panic(...)`) says nothing about its
+          // parameter: that one takes its declared type in every function.
+          pte_has_never := runtime_param_tys.iter().any(t => is_never_type(t));
+          if(rte_has_ct_param || pte_has_never, {
             pte_exprs := get_func_param_type_exprs(func_id.clone());
             if(pte_exprs.len() > usize(0), {
               pte_prev_fnty := ctx.is_evaluating_function_type;
@@ -5249,7 +5156,8 @@ create_specialized_function_inline :: (
                   .Some(pte_dpt) => extract_fn_trait_from_type(&pte_dpt).is_some(),
                   .None => false
                 );
-                if(!pte_ct && !pte_is_fn_carrier, {
+                pte_is_never := match(runtime_param_tys.get(pte_i), .Some(t) => is_never_type(t), .None => false);
+                if((rte_has_ct_param && !pte_ct && !pte_is_fn_carrier) || (pte_is_never && !pte_ct), {
                   match(
                     pte_exprs.get(pte_i).cloned(),
                     .Some(pte_e_opt) => match(
@@ -5259,7 +5167,7 @@ create_specialized_function_inline :: (
                         _trial_eval_ret_type_expr(clone_expr_fresh_ids(&pte_e), callee_env, ctx, &mut pte_out);
                         match(
                           pte_out.get(usize(0)).cloned(),
-                          .Some(pte_t) => if((get_all_some_types(&pte_t).len() == usize(0)) && !is_unit_type(&pte_t) && !_type_has_array_len_var(&pte_t), {
+                          .Some(pte_t) => if((get_all_some_types(&pte_t).len() == usize(0)) && (pte_is_never || !is_unit_type(&pte_t)) && !_type_has_array_len_var(&pte_t), {
                             runtime_param_tys(pte_i) = pte_t;
                           }),
                           .None => ()
@@ -5563,6 +5471,9 @@ create_specialized_function_inline :: (
                 )
               )
             };
+            // The call bound this one before its later arguments solved the
+            // declared type; `runtime_param_tys` holds the solved one.
+            arg_is_never := match(arg_values.args.get(rbp_i), .Some(ae) => is_never_type(&ae.arg_type), .None => false);
             // For a CLOSURE param (declared `Impl(Fn(...))`, a SomeT), the runtime
             // placeholder MUST be bound to that SomeT — NOT to runtime_param_tys[i]
             // (the concrete capture struct) — so the body's `cb(x)` stays a
@@ -6049,7 +5960,7 @@ create_specialized_function_inline :: (
                 .None => ()
               );
               _mark_value_rebind(&_rbc, &func_type.*, rbp_i);
-            }, if(cur_is_folded_const, {
+            }, if(cur_is_folded_const || arg_is_never, {
               match(
                 runtime_param_tys.get(rbp_i).cloned(),
                 .Some(p_ty) => {
@@ -6268,6 +6179,9 @@ create_specialized_function_inline :: (
           if(!spec_is_closure, {
             ctx.spec_context = own_spec_context_of(&func_id);
           });
+          prev_captures_owned := ctx.captures_owned_by_body;
+          ctx.captures_owned_by_body = (spec_is_closure && prev_captures_owned);
+          body_was := enter_callee_body();
           sb_err := _eval_and_check_specialized_body(
             &cloned_body,
             callee_env,
@@ -6278,6 +6192,8 @@ create_specialized_function_inline :: (
             &arg_values.forall_args,
             &mut sb_out
           );
+          leave_callee_body(body_was);
+          ctx.captures_owned_by_body = prev_captures_owned;
           pop_active_where_trait_ids();
           specialized_body := match(
             sb_out.get(usize(0)).cloned(),
@@ -6805,7 +6721,9 @@ create_specialized_function_inline :: (
                                     );
                                     cw_pvi = (cw_pvi + usize(1));
                                   });
+                                  cw_was := enter_callee_body();
                                   _reeval_closure_body_swallow(&cc_fvd.*.body, &cw_benv, ctx);
+                                  leave_callee_body(cw_was);
                                   // Phase 6 step 2 (census site #15): the
                                   // parameters are this specialization's
                                   // concrete types now, so a mismatch
@@ -7193,6 +7111,7 @@ create_specialized_function_inline :: (
             &runtime_param_tys,
             &specialized_func_val
           );
+          note_instance_made(&specialized_func_id, &specialized_func_val);
           specialized_func_val
         }
       )
@@ -11572,64 +11491,22 @@ try_to_call_function_with_arguments :: (
       );
       (spec_func_val : Option(EvalValue)) = Option(EvalValue).None;
       if(!skip_specialization && is_func_generic, {
-        callee_fid_g := match(
-          func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(__fvd14, _)) => __fvd14.*.*.func_id.clone(), _ => FuncId.empty()),
-          .None => FuncId.empty()
-        );
-        // The callee's impl-instantiation identity: one func_id is shared
-        // across generic-impl method instantiations and the bindings are
-        // injected as TypeVal captures,
-        // so both recursion guards below compare this signature TOO. Without it,
-        // `Eq(ArrayList(ArrayList(i32))).==` specializing and calling
-        // `Eq(ArrayList(i32)).==` on its elements was misread as self-recursion:
-        // the inner call skipped specialization and emitted the BARE generic fid
-        // ("call to undeclared function" — the collections batch residual).
-        // Built only when the callee is on the specializing stack: both
-        // guards first compare the func_id (`_spec_stack_names_fid`).
-        callee_bindings_sig := if(
-          _spec_stack_names_fid(ctx, &callee_fid_g),
-          match(
-            func_val,
-            .Some(fv_bs) => _impl_type_captures_sig(&fv_bs.*),
-            .None => String.new()
-          ),
-          String.new()
-        );
-        // Direct recursion (the callee is the innermost specialization) is the
-        // mint's to answer, below: it refers to the specialization being minted
-        // when the arguments ask for that one (`_specialization_in_progress`),
-        // and mints another when they do not
-        // (issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
+        // Recursion, direct or through other functions, is the mint's to answer:
+        // it refers to the specialization being minted when the arguments ask
+        // for that one (`_specialization_in_progress`), and mints another when
+        // they do not. A guard here once compared the function and its impl's
+        // bindings only, and gave `show(u8(1))` the unfinished `show(i32)`
+        // (issues/fixed/2026-11-27-a-generic-method-called-inside-a-generic-impl-reuses-one-instantiations-specialization.md,
+        // issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
         // `recur` does not come here (`skip_specialization`).
-        // MUTUAL recursion (callee is being specialized higher up, not innermost):
-        // forward-reference the in-progress specialization instead of re-specializing
-        // it (which never terminates and overflows the stack in the unified stage-2
-        // self-compile).
-        mutual_info := _find_mutual_specializing_info(ctx, &callee_fid_g, callee_bindings_sig.clone());
-        mutual_is_some := mutual_info.is_some();
-        is_concrete_fv := match(
-          func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(..)) => true, _ => false),
-          .None => false
-        );
         match(
-          mutual_info,
-          .Some(minfo) => if(is_concrete_fv, {
-            spec_func_val = Option(EvalValue).Some(
-              _build_forward_ref_funcval(func_val, minfo.specialized_func_id.clone())
-            );
-          }),
-          .None => ()
-        );
-        if(!mutual_is_some && is_concrete_fv, {
-          fv2 := match(func_val, .Some(v) => Rc.clone(v.*), .None => Rc.new(EvalValueNode.UnitVal));
-          if(spec_func_val.is_none(), {
-            try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
+          func_val,
+          .Some(fv2) => if(match(fv2, Rc(.FuncVal(..)) => true, _ => false), {
+            try(reject_runtime_comptime_arguments(fv2, &call_av.args, &tok, ctx));
             spec_func_val = Option(EvalValue).Some(
               try(
                 create_specialization_at_call(
-                  &fv2,
+                  fv2,
                   &spec_template_type,
                   &call_av,
                   &callee_env_m,
@@ -11641,8 +11518,9 @@ try_to_call_function_with_arguments :: (
                 )
               )
             );
-          });
-        });
+          }),
+          .None => ()
+        );
       });
       // D3: now that the (specialized) callee is known, an `inout` argument
       // rooted in an atomic object is rejected iff the callee may write
@@ -11724,7 +11602,6 @@ export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);
 
 export(validate_function_return_type);
-export(generate_deferred_drop_expressions);
 export(value_to_signature_string);
 export(compute_compile_time_signature);
 export(create_specialized_function_inline, create_specialization_at_call);

@@ -46,7 +46,7 @@ deadline aborts whichever operation is pending at that moment. The leaked
 block was not symbolized; the stack in the report is raw offsets into the
 test binary. Its size, 16 bytes, is the size of a `sockaddr_in`. The likely
 class is the one in
-`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`: a
+`issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`: a
 buffer that is held across an await and freed only after the await, so an
 aborted task never frees it. That is not confirmed. Rebuild the batch with
 symbols (`YO_KEEP_BATCH=1`, then compile the kept `.c` with `-g`) to name the

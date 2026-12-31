@@ -20,7 +20,7 @@
 { is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { FfiCheck, FfiCheckForm, get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
 { FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
-{ should_skip_function_codegen, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
+{ should_skip_function_codegen, declare_value_function, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
 { generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { emit_unsized_place_drop } :: import("../exprs/rc-fns.yo");
@@ -30,7 +30,7 @@
 { start_gen_frame, gen_member_name } :: import("../exprs/gen.yo");
 { emit_io_op_place } :: import("../async/state-machine.yo");
 { sig_is_variadic } :: import("../../yir/place-type.yo");
-{ CNames, CSymbol, CAwait, CHECK_REPORT } :: import("./names.yo");
+{ CNames, CSymbol, CAwait } :: import("./names.yo");
 { value_c_type, future_value_of, future_literal_of, runs_at_once_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of } :: import("./future-names.yo");
 /// The type `sig` of the function whose evaluated body is `root`, with the type
 /// of that body behind the `Impl(...)` that the result spells: the one its
@@ -54,7 +54,9 @@ returned_future :: (fn(context : &mut FunctionGenerationContext, instance : &Fun
 /// printed.
 _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
   entry := match(context.base.get_function_entry(instance), .Some(found) => found, .None => return(_member_symbol(context, instance.text())));
-  if((entry.c_name.len() == usize(0)) || should_skip_function_codegen(instance, &entry.c_name, &entry.value), {
+  // Calls of a function that only calls a builtin are the builtin: who asks
+  // for its symbol takes its address.
+  if((entry.c_name.len() == usize(0)) || (should_skip_function_codegen(instance, &entry.c_name, &entry.value) && !declare_value_function(instance, &mut context.base)), {
     return(.None);
   });
   result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
@@ -168,6 +170,7 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 _CHECK_FAILED_WITH :: "__yo_ir_check_failed_with";
+_CHECK_FAILED_AT :: "__yo_ir_check_failed_at";
 _UNSIGNED_DIFFERENCE :: "__yo_ir_unsigned_difference";
 /// The function a failed check calls, defined on its first use, so that a
 /// program printed by the tree emitter alone does not have it.
@@ -192,25 +195,26 @@ _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _
   });
   key
 });
-/// The function of a check whose report is a static record, and the record's
-/// type, defined on the first use.
-_check_failed_with :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED_WITH)) -> (name : String))({
-  key := String.from(_CHECK_FAILED_WITH);
+/// The function of a check whose report is one string (`fixed_report` in
+/// `values.yo` says what is in it), and the one without the numbers `shown`,
+/// each defined on its first use.
+_check_failed_with :: (fn(context : &mut FunctionGenerationContext, shown : bool, ensures(name == if(shown, _CHECK_FAILED_WITH, _CHECK_FAILED_AT))) -> (name : String))({
+  key := String.from(if(shown, _CHECK_FAILED_WITH, _CHECK_FAILED_AT));
   if(!context.base.drop_glue_names.contains_key(&key), {
     _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
-    failed := _check_failed(context);
-    params := `(const ${CHECK_REPORT}* r, uint64_t found, uint64_t limit)`;
-    context.base.value_enum_rc_protos.push_str(
-      `typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } ${CHECK_REPORT};
-__attribute__((cold, noinline)) static _Noreturn void ${key}${params};
-`.as_str()
+    params := if(shown, "(const char* report, uint32_t site, uint64_t found, uint64_t limit)", "(const char* report, uint32_t site)");
+    body := if(
+      shown,
+      `  size_t n[6] = { 0, 0, 0, 0, site >> 12, site & 4095 };
+  for (int i = 0; i < (site == 0 ? 6 : 4); i++, report++) for (; *report != ' '; report++) n[i] = n[i] * 10 + (size_t)(*report - '0');
+  const uint8_t* file = (const uint8_t*)report;
+  const uint8_t* message = file + n[0] + 1;
+  ${_check_failed(context)}(message, n[1], n[2] == 0 ? NULL : message + n[1] + 1, n[2] == 0 ? 0 : n[2] - 1, file, n[0], (uint32_t)n[4], (uint32_t)n[5], (uint32_t)n[3], found, limit);`,
+      `  ${_check_failed_with(context, true)}(report, site, 0, 0);`
     );
-    context.base.value_enum_rc_defs.push_str(
-      `__attribute__((cold, noinline)) static _Noreturn void ${key}${params} {
-  ${failed}(r->message, r->message_len, r->detail, r->detail_len, r->file, r->file_len, r->line, r->column, r->shown, found, limit);
-}
-`.as_str()
-    );
+    head := `__attribute__((cold, noinline)) static _Noreturn void ${key}${params}`;
+    context.base.value_enum_rc_protos.push_str(`${head};\n`.as_str());
+    context.base.value_enum_rc_defs.push_str(`${head} {\n${body}\n}\n`.as_str());
   });
   key
 });
@@ -299,7 +303,7 @@ impl(
     start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> start_gen_frame(ty, at, record, self._context())),
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self._context())),
     check_failed : ((self : &mut Self) -> _check_failed(self._context())),
-    check_failed_with : ((self : &mut Self) -> _check_failed_with(self._context())),
+    check_failed_with : ((self : &mut Self, shown : bool) -> _check_failed_with(self._context(), shown)),
     unsigned_difference : ((self : &mut Self) -> _unsigned_difference(self._context())),
     future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self._context(), ty)),
     future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self._context(), ty)),

@@ -1,0 +1,103 @@
+//! A write to a compile-time variable in an operand is made once, whatever the
+//! choice of an overload evaluates
+//! (issues/fixed/2026-12-31-a-compile-time-write-in-an-operand-is-made-by-the-trial-too.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_swap_on_the_right :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(a) :: i32(1);
+  mut(b) :: i32(2);
+  x :: (
+    n + {
+      t :: a;
+      a = b;
+      b = t;
+      1
+    }
+  );
+  (x * i32(100)) + ((a * i32(10)) + b)
+});
+_swap_under_a_prefix :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(a) :: i32(1);
+  mut(b) :: i32(2);
+  x :: -(
+    n + {
+      t :: a;
+      a = b;
+      b = t;
+      a
+    }
+  );
+  (x * i32(100)) - ((a * i32(10)) + b)
+});
+_an_element :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(xs) :: [i32(1), i32(2)];
+  x :: (
+    n + {
+      t :: xs(usize(0));
+      xs(usize(0)) = xs(usize(1));
+      xs(usize(1)) = t;
+      1
+    }
+  );
+  (x * i32(100)) + ((xs(usize(0)) * i32(10)) + xs(usize(1)))
+});
+// The constants are evaluated the first time an operand names them.
+_uses_later :: (fn(comptime(n) : i32) -> comptime(i32))(
+  -(
+    n + {
+      k :: _LATER;
+      k + _LATER
+    }
+  )
+);
+_first_use :: _uses_later(i32(1));
+_LATER :: {
+  mut(z) :: i32(4);
+  z = (z + i32(1));
+  z
+};
+test("in compile-time code", {
+  comptime_assert(_swap_on_the_right(i32(3)) == i32(421));
+  comptime_assert(_swap_under_a_prefix(i32(3)) == i32(-521));
+  comptime_assert(_an_element(i32(3)) == i32(421));
+  comptime_assert(_first_use == i32(-11));
+  comptime_assert(_LATER == i32(5));
+});
+_in_code_that_runs :: (fn(n : i32) -> i32)({
+  mut(a) :: i32(1);
+  mut(b) :: i32(2);
+  x := (
+    n + {
+      t :: a;
+      a = b;
+      b = t;
+      1
+    }
+  );
+  y := -(
+    n + {
+      a = (a + i32(1));
+      a
+    }
+  );
+  z := (
+    "ab" == {
+      b = (b + i32(5));
+      "ab"
+    }
+  );
+  assert(z, "the right operand has several overloads");
+  assert(
+    String.from("ab").contains({
+      b = (b + i32(1));
+      "b"
+    }),
+    "an argument of a method"
+  );
+  assert(x == (n + i32(1)), "the operand's value");
+  assert(y == -(n + i32(3)), "the prefix operator's operand");
+  (a * i32(10)) + b
+});
+test("in code that runs", {
+  assert(_in_code_that_runs(runtime(i32(10))) == i32(37), "each write is made once");
+});

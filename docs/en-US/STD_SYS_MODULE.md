@@ -6,11 +6,11 @@ Yo integrates platform-native async I/O APIs with the single-threaded async/awai
 
 | Platform    | Backend  | Status      | Description                                                                                    |
 | ----------- | -------- | ----------- | ---------------------------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ Complete | True async I/O with kernel-performed operations (kernel 5.6+; ring layer vendored, no library) |
+| **Linux**   | io_uring | ✅ Complete | True async I/O with kernel-performed operations (kernel 5.6+; own ring layer, no library)      |
 | **macOS**   | kqueue   | ✅ Complete | kqueue event loop with non-blocking I/O for sockets/pipes, sync pread/pwrite for regular files |
 | **Windows** | IOCP     | ✅ Complete | I/O Completion Ports with overlapped I/O                                                       |
 
-All async I/O operations run on the **same thread** as other async tasks — no worker threads involved.
+All async I/O operations run on the **same thread** as other async tasks, with one exception: `getaddrinfo` has no non-blocking form, so a DNS lookup of a name runs on a helper thread (at most four at once), and its answer is handled on the event loop.
 
 ### Why Native Backends?
 
@@ -33,7 +33,7 @@ Each platform's own API is used directly, without a portability library such as 
 3. **Cross-platform**: Unified API across Linux/macOS/Windows
 4. **Efficient**: Platform-native backends (io_uring/kqueue/IOCP)
 5. **Simple API**: async/await syntax, no callbacks
-6. **Memory efficient**: State machines (~200 bytes) per operation
+6. **Memory efficient**: an operation lives in the frame of the task that awaits it and allocates nothing
 
 ---
 
@@ -203,7 +203,9 @@ The C runtime is split into focused modules under `src/codegen/async/`:
 | `runtime-io-linux.yo`   | Linux io_uring async I/O                                                                 |
 | `runtime-io-macos.yo`   | macOS kqueue async I/O (non-blocking sockets/pipes, sync pread/pwrite for regular files) |
 | `runtime-io-windows.yo` | Windows IOCP async I/O                                                                   |
-| `runtime-io-common.yo`  | Cross-platform: stat helpers, timer, file extras, DNS, signals, TTY, FS events, poll     |
+| `runtime-io-common.yo`  | Cross-platform: stat helpers, timer, file extras, signals, TTY, FS events, poll          |
+| `runtime-dns.yo`        | `getaddrinfo` on helper threads                                                          |
+| `runtime-io-wasm.yo`    | The WebAssembly targets                                                                  |
 
 ### Per-Platform Feature Matrix
 
@@ -229,7 +231,7 @@ The C runtime is split into focused modules under `src/codegen/async/`:
 | **mkdtemp/mkstemp**         | ✅ (sync)             | ✅ (sync)              | ✅ (sync)                                             |
 | **copyfile/sendfile**       | ✅ (sync)             | ✅ (sync)              | ✅ (CopyFileW; sendfile via read/write)               |
 | **statfs**                  | ✅ (sync)             | ✅ (sync)              | ✅ (GetDiskFreeSpaceEx)                               |
-| **DNS**                     | ✅ (sync)             | ✅ (sync)              | ✅ (sync, WSAStartup auto-init)                       |
+| **DNS**                     | ✅ (helper thread)    | ✅ (helper thread)     | ✅ (helper thread, WSAStartup auto-init)              |
 | **Signals**                 | ✅ (sync)             | ✅ (sync)              | ✅ (local handlers + kill(pid=0) + kill(pid,SIGKILL)) |
 | **TTY**                     | ✅ (sync)             | ✅ (sync)              | ✅ (Console API, GetConsoleScreenBufferInfo)          |
 | **Unix sockets**            | ✅ (sockaddr_un)      | ✅ (sockaddr_un)       | ✅ (AF_UNIX Win10 1803+)                              |
@@ -315,7 +317,7 @@ io_uring is Linux's modern async I/O interface (introduced in kernel 5.1; this r
 - **Batching**: Multiple I/O operations per syscall
 - **True async**: Kernel performs I/O, not just notification
 
-**No library dependency**: the ring layer (setup/mmap, submission, completion, the SQE prep helpers) is vendored into the emitted C under the `__yo_uring_*` namespace. A compiled program links against libc only — nothing to install, and the kernel, not the build box, decides whether io_uring exists.
+**No library dependency**: the ring layer (setup/mmap, submission, completion, one function per operation) is Yo's own, written from the kernel's interface, and is part of the emitted C under the `__yo_kring_*` namespace. A compiled program links against libc only — nothing to install, and the kernel, not the build box, decides whether io_uring exists.
 
 **Kernel version requirements:**
 
@@ -327,7 +329,7 @@ io_uring is Linux's modern async I/O interface (introduced in kernel 5.1; this r
 | **5.19 / 6.0 / 6.1** | `COOP_TASKRUN` / `SINGLE_ISSUER` / `DEFER_TASKRUN` setup flags — requested together, retried without flags when the kernel refuses |
 | **6.14+**      | Async `ftruncate` (older kernels answer `-EINVAL` through the future) |
 
-On a kernel that has io_uring but predates an operation's row, the runtime completes that operation synchronously, the way the epoll fallback does. It asks the kernel once, at ring setup (`IORING_REGISTER_PROBE`), which opcodes exist, so the operation still works rather than failing with `-EINVAL`. Where io_uring cannot initialise at all (kernel < 5.6's ring, Docker's default seccomp profile, gVisor, hardened kernels), the runtime runs on the epoll fallback, which completes the name operations synchronously (`docs/en-US/ASYNC_AWAIT.md`, the backend ladder).
+On a kernel that has io_uring but predates an operation's row, the runtime completes that operation synchronously, the way the epoll fallback does. It asks the kernel once, at ring setup (`IORING_REGISTER_PROBE`), which opcodes exist, so the operation still works rather than failing with `-EINVAL`. Where io_uring cannot initialise at all (kernel < 5.6's ring, Docker's default seccomp profile, gVisor, hardened kernels), the runtime runs on the epoll fallback, which completes the name operations synchronously ([ASYNC_AWAIT.md](./ASYNC_AWAIT.md), the backend ladder).
 
 ### macOS: kqueue
 
@@ -382,11 +384,11 @@ backend's completion wakes it.
 
 | Resource                     | Cost                            |
 | ---------------------------- | ------------------------------- |
-| State machines               | 10,000 × ~200 bytes = **~2 MB** |
+| Small tasks                  | 10,000 × ~100 bytes = **~1 MB** |
 | io_uring SQEs (ring, reused) | 1024 × 64 bytes = **64 KB**     |
-| **Total**                    | **~2 MB**                       |
+| **Total**                    | **~1 MB**                       |
 
-Compare to 10,000 blocking threads × 1 MB stack = **10 GB** ❌
+10,000 threads that reserve a 1 MB stack each take 10 GB of address space.
 
 ### Throughput
 
@@ -419,7 +421,6 @@ Compare to 10,000 blocking threads × 1 MB stack = **10 GB** ❌
 ### Linux (io_uring)
 
 - [io_uring documentation](https://kernel.dk/io_uring.pdf)
-- [liburing](https://github.com/axboe/liburing)
 - [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
 
 ### macOS (kqueue)

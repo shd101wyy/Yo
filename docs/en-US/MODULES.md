@@ -151,7 +151,7 @@ sits at the end of the file.
 call_later :: (fn(n : i32) -> i32)(later_helper(n) * i32(2));
 later_helper :: (fn(n : i32) -> i32)(n + i32(1));
 
-// self-recursion through the function's own name (`recur` still works too)
+// self-recursion through the function's own name (`recur` works too)
 fact :: (fn(n : i32) -> i32)(
   cond((n <= i32(1)) => i32(1), true => (n * fact(n - i32(1))))
 );

@@ -1,0 +1,31 @@
+//! A function whose body is one call of a builtin has no definition in C for
+//! its own calls: each is the builtin itself. A value that names it needs one
+//! (issues/fixed/2026-12-31-a-function-that-only-calls-a-builtin-is-not-emitted-as-a-value.md).
+{ assert } :: import("std/assert");
+{ last_errno, ERANGE } :: import("std/libc/errno");
+{ strtol } :: import("std/libc/stdlib");
+{ String } :: import("std/string");
+/// Leaves the error number `ERANGE` behind, by the C library alone: WASI has
+/// few system calls.
+fail :: (fn() -> bool)({
+  text := String.from("99999999999999999999999999").to_cstr();
+  _n := unsafe(strtol((*char)(text.ptr().unwrap()), .None, int(10)));
+  last_errno() == i32(ERANGE)
+});
+ask :: (fn(f : (fn() -> i32)) -> i32)(f());
+ask_impl :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
+Asker :: struct(ask : (fn() -> i32));
+(g_ask : (fn() -> i32)) = last_errno;
+test("a function that only calls a builtin is a value", {
+  f := last_errno;
+  assert(fail(), "the call fails");
+  direct := i32(ERANGE);
+  assert(f() == direct, "a local");
+  assert(ask(last_errno) == direct, "an argument");
+  assert(ask_impl(last_errno) == direct, "an argument at an `Impl(Fn)` slot");
+  assert(Asker(ask : last_errno).ask() == direct, "a field");
+});
+test("the initializer of a module variable names it", {
+  assert(fail(), "the call fails");
+  assert(g_ask() == last_errno(), "the same number");
+});

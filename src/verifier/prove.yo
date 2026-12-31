@@ -27,16 +27,16 @@
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_file, canonical_module_path, row_in_text } :: import("../utils.yo");
-{ BodyKind, Callee, CheckKind, Rvalue, Stmt, StmtId, token_position } :: import("../yir/body.yo");
+{ BodyKind, CheckKind, StmtId, token_position } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse_from_row } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
 { source_display_path } :: import("../source-display.yo");
-{ Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, Question, body_obligations, held_guesses } :: import("./yir/gen.yo");
+{ Bodies, BodyObligations, CheckObligation, HeadEdge, Question, body_obligations, held_guesses } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file, SLICE_SHA256 } :: import("./lean/slice.yo");
-{ Prover, Outcome, Reason, Limits, default_limits } :: import("./lean/prove.yo");
+{ Prover, Limits, default_limits } :: import("./lean/prove.yo");
 { Writer } :: import("../kernel/writer.yo");
 { Erasable } :: import("./erasable.yo");
 /// `Proved`: the kernel accepted a proof. The check runs all the same, unless
@@ -107,6 +107,7 @@ _gap_text :: (fn(gap : &String, ensures((r.len() > usize(0)) || gap.is_empty()))
         (why == "raw pointer") => `what ${name} does with a raw pointer`,
         (why == "recursion") => `what ${name} does, which is recursive`,
         (why == "size") => `what ${name} does, which is too long to follow`,
+        (why == "contract") => `what ${name} does that its clauses do not say`,
         (why == "no body") => `what ${name} does, whose body is not at hand`,
         (why == "suspends") => `what ${name} does, which suspends`,
         true => `what ${name} does (${why})`
@@ -939,6 +940,12 @@ _field :: (fn(keys : &mut ArrayList(String), vals : &mut ArrayList(JsonValue), k
   keys.push(key.to_string());
   vals.push(val);
 });
+/// The sha256 of the obligation of `row`, the last word of its id: several are
+/// joined with "+", and it is "" when the prover was not asked. A clause that
+/// cannot run has an id of another form (`unchecked_rows`).
+_obligation_of :: (fn(row : &CheckRow, ensures(r.len() <= row.id.len())) -> (r : String))(
+  if(row.status == CheckStatus.CannotRun, String.new(), match(row.id.rfind(" "), .Some(n) => row.id.substring(n + usize(1), row.id.len()), .None => String.new()))
+);
 /// The report as one JSON object: `summary`, and `checks` with one object for
 /// each row.
 rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, ensures(r.starts_with("{"))) -> (r : String))({
@@ -955,6 +962,8 @@ rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, en
     _field(&mut keys, &mut vals, "why", JsonValue.Str(value : row.why.clone()));
     _field(&mut keys, &mut vals, "unknown", _strings_json(&row.unknown));
     _field(&mut keys, &mut vals, "through", _strings_json(&row.through));
+    asked := _obligation_of(row);
+    _field(&mut keys, &mut vals, "obligation", if(asked.is_empty(), JsonValue.Null, JsonValue.Str(value : asked)));
     checks.push(JsonValue.Object(keys : keys, values : vals));
   });
   mut(keys) := ArrayList(String).new();

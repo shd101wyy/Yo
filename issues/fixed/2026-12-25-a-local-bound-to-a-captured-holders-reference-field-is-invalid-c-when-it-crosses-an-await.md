@@ -37,7 +37,7 @@ Without the inner `await`, `r` is a C local and the program compiles and runs.
 
 ## Root cause
 
-Observed only. `r` becomes a field of the task's state machine when it lives across an `await`. The store into that field is emitted from the field read `h.r` as a place read, which dereferences the reference, where the slot takes the pointer. `issues/2026-12-22-a-field-typed-by-a-type-parameter-returned-at-a-reference-type-emits-its-referent.md` is the same mistake at a `return`.
+Observed only. `r` becomes a field of the task's state machine when it lives across an `await`. The store into that field is emitted from the field read `h.r` as a place read, which dereferences the reference, where the slot takes the pointer. `issues/fixed/2026-12-22-a-field-typed-by-a-type-parameter-returned-at-a-reference-type-emits-its-referent.md` is the same mistake at a `return`.
 
 ## What to write until then
 

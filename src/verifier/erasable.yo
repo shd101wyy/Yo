@@ -8,6 +8,10 @@
 //! every caller. Every other fact a proof uses is a branch or an earlier check, which
 //! runs or was proved.
 //!
+//! A check is known by the number of its statement in the body that was proved, and
+//! goes before anything else changes that body: codegen lays out the frame of a body
+//! that suspends later, from what is left.
+//!
 //! What stays has a reason, which the report gives.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -90,11 +94,15 @@ erasable_checks :: (fn(bodies : &Bodies, proved : &ArrayList(ArrayList(StmtId)),
     // A check stands after the checks among its own statements.
     for(body.stmts.indices(), s => {
       if(asker.proved(n)(s), {
-        why := match(
-          &body.stmts(s),
-          .Check(.Requires, _, _) => Option(String).Some(`the proofs of this body rest on it, for every caller`),
-          .Check(_, _, _) => match(range_of(body, u32(s)), .Some(from) => _what_stops(&mut asker, bodies, body, &gone, from, u32(s)), .None => .Some(`its statements are not known to be there for it alone`)),
-          _ => .Some(`it is the call of a function, which stays`)
+        why := if(
+          body.frame.is_some(),
+          Option(String).Some(`the frame of its body is laid out, which names statements by their numbers`),
+          match(
+            &body.stmts(s),
+            .Check(.Requires, _, _) => Option(String).Some(`the proofs of this body rest on it, for every caller`),
+            .Check(_, _, _) => match(range_of(body, u32(s)), .Some(from) => _what_stops(&mut asker, bodies, body, &gone, from, u32(s)), .None => .Some(`its statements are not known to be there for it alone`)),
+            _ => .Some(`it is the call of a function, which stays`)
+          )
         );
         match(why, .Some(w) => stays.push(Stay(stmt : u32(s), why : w)), .None => gone.push(u32(s)));
       });
