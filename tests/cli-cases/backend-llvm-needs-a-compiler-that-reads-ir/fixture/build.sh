@@ -1,5 +1,6 @@
-# build.sh <what is on PATH> <options>: ask for a build through LLVM on a machine whose C compilers are these. They say
-# their version and no more. One that is asked anything else was taken: then its name is all that is printed.
+# build.sh <what is on PATH> <options>: ask for a build through LLVM on a machine whose C compilers are these, or, with
+# `--by-default` first, for a build whose backend nobody names. The compilers say their version and no more. One that is
+# asked anything else was taken: then its name is all that is printed.
 gcc=$'gcc (GCC) 14.3.0\nCopyright (C) 2024 Free Software Foundation, Inc.'
 case $1 in
   gcc) set -- "$@" -- gcc "$gcc" cc "${gcc/gcc (/cc (}" ;;
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
 done
 for tool in cat sh; do ln -s "$(command -v $tool)" bin/$tool; done
 command=(compile main.yo --backend llvm -o app)
+if [ "${options[0]}" = --by-default ]; then command=(compile main.yo -o app); options=("${options[@]:1}"); fi
 if [ "${options[0]}" = --as-a-build ]; then command=(build --backend llvm); options=(); fi
 YO_STD="$REPO_ROOT/std" YO_OFFLINE=1 YO_TOOLCHAIN_DIR="$PWD/nowhere" PATH="$PWD/bin" "$YO_SELF_BIN" "${command[@]}" "${options[@]}" > log.txt 2>&1
 # The id of the bundled toolchain changes with each release of it.
