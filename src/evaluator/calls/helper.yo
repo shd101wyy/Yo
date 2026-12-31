@@ -246,6 +246,7 @@
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
 { note_open_instance, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
+{ enter_callee_body, leave_callee_body } :: import("../context.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -6168,6 +6169,9 @@ create_specialized_function_inline :: (
           if(!spec_is_closure, {
             ctx.spec_context = own_spec_context_of(&func_id);
           });
+          prev_captures_owned := ctx.captures_owned_by_body;
+          ctx.captures_owned_by_body = (spec_is_closure && prev_captures_owned);
+          body_was := enter_callee_body();
           sb_err := _eval_and_check_specialized_body(
             &cloned_body,
             callee_env,
@@ -6178,6 +6182,8 @@ create_specialized_function_inline :: (
             &arg_values.forall_args,
             &mut sb_out
           );
+          leave_callee_body(body_was);
+          ctx.captures_owned_by_body = prev_captures_owned;
           pop_active_where_trait_ids();
           specialized_body := match(
             sb_out.get(usize(0)).cloned(),
@@ -6705,7 +6711,9 @@ create_specialized_function_inline :: (
                                     );
                                     cw_pvi = (cw_pvi + usize(1));
                                   });
+                                  cw_was := enter_callee_body();
                                   _reeval_closure_body_swallow(&cc_fvd.*.body, &cw_benv, ctx);
+                                  leave_callee_body(cw_was);
                                   // Phase 6 step 2 (census site #15): the
                                   // parameters are this specialization's
                                   // concrete types now, so a mismatch
