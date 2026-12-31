@@ -7,6 +7,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { Body, linkage_is_extern } :: import("../../yir/body.yo");
 /// The instances of the program's functions that `body` calls or takes the
@@ -29,20 +30,25 @@ Calls :: struct(by : FuncId, names : HashSet(FuncId));
 /// The functions a program calls when it calls `known` and its bodies name
 /// what `calls` says.
 all_called :: (fn(known : HashSet(FuncId), calls : &ArrayList(Calls), ensures(called.len() >= old(known.len()))) -> (called : HashSet(FuncId)))({
+  mut(rows) := HashMap(FuncId, ArrayList(usize)).new();
+  for(calls.indices(), i => {
+    mut(of) := rows.remove(&calls.index(i).by).unwrap_or(ArrayList(usize).new());
+    of.push(i);
+    rows.insert(calls.index(i).by.clone(), of);
+  });
+  mut(work) := known.iter().cloned().collect(ArrayList(FuncId));
   mut(called) := known;
-  mut(followed) := HashSet(usize).new();
-  (mut(grows) : bool) = true;
-  while(grows, {
-    grows = false;
-    for(calls.indices(), i => {
-      row := calls.index(i);
-      if(called.contains(&row.by) && followed.insert(i), {
-        grows = true;
+  while(work.len() > usize(0), {
+    match(
+      rows.get(&work.pop().unwrap()),
+      .Some(of) => for(of, i => {
+        row := calls.index(i.*);
         for(&row.names, id => {
-          _new := called.insert(id.clone());
+          if(called.insert(id.clone()), work.push(id.clone()));
         });
-      });
-    });
+      }),
+      .None => ()
+    );
   });
   called
 });

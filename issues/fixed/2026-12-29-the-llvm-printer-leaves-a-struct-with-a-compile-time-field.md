@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the program is right, because the C printer writes the function; `YO_BACKEND=llvm`, which has no other printer, refuses it.
 
-**Status:** open. Found 2026-12-29 with the compiler of `v0297/yir-kinds-on-f5`.
+**Status:** fixed in v0.2.97 (#2932): `_aggregate` and `_parts` pass over the field (`is_compile_time_field` in `src/codegen/llvm/places.yo`). Found 2026-12-29 with the compiler of `v0297/yir-kinds-on-f5`, which did not have that yet. Test: the CLI case `backend-llvm-leaves-no-function`.
 
 ## Reproducer
 
