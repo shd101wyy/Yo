@@ -134,8 +134,6 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names
   beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to`,
   `--line-directives` and `--sanitize undefined` are for `--backend c`; the other
   sanitizers work with both.
-- Not there yet: `--static-library` (E1509), and the line numbers of Yo functions in
-  a debugger.
 
 ### macOS
 

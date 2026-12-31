@@ -22,7 +22,7 @@
 { AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
-{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string } :: import("./utils/index.yo");
+{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string, c_symbol_name } :: import("./utils/index.yo");
 { FunctionGenerationContext } :: import("./functions/context.yo");
 { collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr, collect_global_allocator_functions, register_all_ffi_decls } :: import("./functions/collection.yo");
 { collect_named_type, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type } :: import("./types/collection.yo");
@@ -37,7 +37,7 @@
 { dump_prototypes } :: import("./functions/abi-check.yo");
 { types_in_bodies } :: import("./yir/switch.yo");
 { Backend, backend_for } :: import("../backend.yo");
-{ c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
+{ c_half, ir_module_symbols, ir_own_symbols, name_symbols_as_written, rename_ir_symbols } :: import("./llvm/driver.yo");
 { CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
 { register_generate_expr } :: import("./exprs/generation.yo");
@@ -49,7 +49,7 @@
 { lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task, begin_emit_report, print_emit_report } :: import("./yir/switch.yo");
 { register_inline_await_emitter, register_fused_await_emitter } :: import("./async/fsm.yo");
 { emit_inline_await } :: import("./async/state-machine.yo");
-{ assemble_chunks } :: import("./chunk-assembly.yo");
+{ assemble_chunks, library_names } :: import("./chunk-assembly.yo");
 { registered_func_type_count } :: import("../function-value.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -745,6 +745,21 @@ static Slice_uint8_t_u42_ __yo_args;
         true => by_size
       );
     });
+    outside := ir_module_symbols();
+    if(is_library, {
+      names := library_names(
+        &ctx.base.emitter.declarations,
+        &ctx.base.emitter.code,
+        &ctx.base.chunk_globals,
+        &ir_own_symbols(),
+        &ctx.base.exported_function_labels.values().map(label => c_symbol_name(label)).collect(ArrayList(String))
+      );
+      rename_ir_symbols(&names);
+      // In C a macro renames: no header names a function of Yo's.
+      mut(lines) := names.iter().map((name, own) => `#define ${name} ${own}\n`).collect(ArrayList(String));
+      lines.sort();
+      ctx.base.emitter.headers = `${lines.join("")}${ctx.base.emitter.headers}`;
+    });
     asm2 := assemble_chunks(
       &ctx.base.emitter.headers,
       &ctx.base.emitter.declarations,
@@ -755,7 +770,7 @@ static Slice_uint8_t_u42_ __yo_args;
       n_chunks,
       ctx.base.chunk_by_module,
       .Some(chunk_name_base.clone()),
-      ir_module_symbols()
+      outside
     );
     chunk_parts_out.push(asm2.header_text.clone());
     (ci2 : usize) = usize(0);

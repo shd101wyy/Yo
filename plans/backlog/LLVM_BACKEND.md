@@ -480,8 +480,8 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
   second copy, as `--emit-c-to` does not.
 - In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
   for every step.
-- `--static-library` is refused for now
-  ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
+- A static library is an archive of two objects, the C and the IR, whose shared names end in a mark of the library's own
+  ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
 - `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse
   than a refusal. `YO_BACKEND=auto` makes C of the whole program for it. The other sanitizers work (§3.8), so
   `yo test --backend llvm` has ASan as with C.

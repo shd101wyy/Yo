@@ -113,7 +113,6 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
   可以编译同一个程序。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
   `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
-- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 
