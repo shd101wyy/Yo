@@ -4,16 +4,19 @@
 
 **Status:** fixed (v0.2.99)
 
-Without `--cc`, `yo` takes the first of `clang`, `cc`, `gcc` and `zig` on `PATH` (INSTALL.md). On a machine that has only Zig
-it took none:
+Without `--cc`, `yo` takes the first of `clang`, `cc`, `gcc` and `zig` on `PATH`, and the bundled toolchain when there is none
+(INSTALL.md). On a machine that has only Zig it did not take it. On Linux it went on to the bundled toolchain, and fetched it
+or, offline, failed:
 
 ```text
-Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.
+yo: error: compile: the bundled C toolchain (22.1.8-3) is not on this machine. Looked in:
 ```
+
+Where no toolchain is published it says that there is no C compiler.
 
 ## Reproducer
 
-`PATH=<a directory with zig alone> yo compile main.yo`
+`YO_OFFLINE=1 YO_TOOLCHAIN_DIR=/nowhere YO_CACHE_DIR=<empty> PATH=<a directory with zig, sh and ar> yo compile main.yo`
 
 ## Root cause
 
