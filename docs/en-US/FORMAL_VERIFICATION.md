@@ -930,7 +930,9 @@ function has its lines once for each instance whose checks differ.
   functions whose bodies a proof read.
 - `--format json` prints one object: `summary` (`checks`, `proved`,
   `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
-  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown`, `through`
+  and `obligation`, the hash of what the prover was asked. Several hashes are joined with `+`, and it is `null`
+  where the prover was not asked.
 
 Both are flags of `yo check`. `yo compile --report` and `yo build --report` print the same
 lines as `yo check --report`, one for each check, and the summary. `yo build` prints one
