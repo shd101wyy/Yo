@@ -39,6 +39,11 @@ if [ "$asked" = zig ]; then
   python -m pip install --quiet --target zig-wheel ziglang==0.16.0
   cygpath -w "$PWD/zig-wheel/ziglang" >> "$GITHUB_PATH"
   zig-wheel/ziglang/zig.exe cc --version | head -2
+  # zig alone, before any test: a job in which it stands still says so within minutes.
+  printf '#include <stdio.h>\nint main(void) { puts("through zig"); return 0; }\n' > zig-probe.c
+  start=$SECONDS
+  timeout -k 10 900 zig-wheel/ziglang/zig.exe cc zig-probe.c -o zig-probe.exe || { echo "::error::zig cc: rc=$? after $((SECONDS - start)) s"; exit 1; }
+  echo "$(./zig-probe.exe), $((SECONDS - start)) s"
 fi
 if [ -f "$llvm/bin/liblldb.dll" ]; then
   python=$(llvm-readobj --coff-imports "$llvm/bin/liblldb.dll" | grep -io -m1 'python3[0-9]*' | tr -dc 0-9) || true

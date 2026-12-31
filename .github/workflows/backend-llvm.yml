@@ -910,13 +910,17 @@ jobs:
         run: |
           CC=clang; [ "${{ matrix.cc }}" = zig ] && { CC=zig; SAN=--disable-sanitize; }
           r=0
-          # Once (arm64, 2026-12-31) the script of a job ended without a word: its code and the machine's room are said.
+          # On arm64 the script of one job ended without a word, and zig stood still for two hours in another (2026-12-31): a
+          # part has a time limit, and one that is red says its code, the machine's room and what still runs.
           part() { # part <log> <which tests>...
-            local log=logs/$1.log rc; shift
-            bash scripts/test-groups.sh ./yo-suite.exe 16 "$@" -- --verbose --c-compiler $CC $SAN > "$log" 2>&1; rc=$?
+            local log=logs/$1.log rc=0; shift
+            timeout -k 60 9000 bash scripts/test-groups.sh ./yo-suite.exe 16 "$@" -- --verbose --c-compiler $CC $SAN --compile-timeout-ms 1200000 > "$log" 2>&1 || rc=$?
             grep -v 'llvm: \(printed\|left\) \S*:' "$log" || true
             echo "$log: rc=$rc"
-            [ $rc = 0 ] || { r=1; df -h .; grep -E '^(Mem|Swap)' /proc/meminfo; }
+            [ $rc = 0 ] && return
+            r=1; df -h .; grep -E '^(Mem|Swap)' /proc/meminfo
+            ps -W | grep -iE 'zig|clang|lld|yo-' || true
+            for p in zig clang yo-suite; do taskkill //F //IM $p.exe > /dev/null 2>&1 || true; done
           }
           part std ./std
           part suite ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4
