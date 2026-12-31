@@ -1,11 +1,11 @@
-//! Repro for issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md (OPEN, S2).
+//! Repro for issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md (fixed in v0.2.99).
 //!
 //!   yo compile issues/repros/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.yo -o /tmp/r && timeout 10 /tmp/r; echo $?
 //!   YO_ASYNC_STRICT=1 timeout 10 /tmp/r; echo $?
 //!
-//! Today both exit 124 (deadlock). Through a pipe they print nothing (the
+//! Before the fix both exited 124 (deadlock). Through a pipe they print nothing (the
 //! buffered "spawning" line dies with the process); on a terminal "spawning"
-//! appears and nothing after it. Expected after the fix:
+//! appears and nothing after it. Since the fix
 //! the second panics ("a blocking await ran inside an async task", rc 134) at
 //! the first blocking await. The first may still deadlock: the blocking await
 //! is the program's bug, the guard is what names it.
@@ -28,7 +28,7 @@ impl(
         true => {
           self.left = (self.left - i32(1));
           // A blocking await: `next` is not an `io.async` body.
-          self.io.await(self.ch.recv(self.io), self.io)
+          self.io.await(self.ch.recv(self.io))
         }
       )
     )
@@ -36,7 +36,7 @@ impl(
 );
 main :: (fn(io : Io) -> unit)({
   ch := Channel(i32).new(usize(1));
-  task := io.async({ ch }(io : Io) => {
+  task := io.async({ ch : ch.clone() }(io : Io) => {
     (mut(sum) : i32) = i32(0);
     for(Feed(ch : ch, io : io, left : i32(3)), x => {
       sum = (sum + x);
@@ -44,14 +44,14 @@ main :: (fn(io : Io) -> unit)({
     sum
   });
   println("spawning");
-  h := io.spawn(task, io);
+  h := io.spawn(task);
   println("spawned; feeding");
   (mut(i) : i32) = i32(1);
   while(i <= i32(3), {
-    _r := io.await(ch.send(i, io), io);
+    _r := io.await(ch.send(i, io));
     i = (i + i32(1));
   });
-  r := h.await(io);
+  r := h.await();
   println(`sum ${match(r, .Some(s) => s, .None => i32(-1))}`);
 });
 export(main);
