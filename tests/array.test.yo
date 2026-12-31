@@ -752,3 +752,40 @@ test("a compile-time array given to a type parameter has its run-time size", {
   assert(_size_in_callee(_CT_NUMS) == size_of(Array(i32, usize(2))), "numbers");
   assert(_size_in_callee((1, "a")) == size_of(Tuple(i32, &(str, static))), "a tuple");
 });
+_Lengths :: struct(base : usize);
+_LengthOf :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  _Lengths,
+  of_array : (fn(generic(N : usize), self : &Self, a : &[i32 ; N]) -> usize)({
+    b := a;
+    self.base + usize(b(usize(0))) + N
+  }),
+  of_value : (fn(generic(N : usize), self : &Self, a : [i32 ; N]) -> usize)({
+    b := a;
+    self.base + usize(b(usize(1))) + N
+  }),
+  of_pair : (fn(generic(N : usize), self : &Self, a : &Tuple(i32, [i32 ; N])) -> usize)(
+    self.base + usize(a.*.1(usize(0))) + N
+  )
+);
+impl(
+  generic(T : Type),
+  _LengthOf(T),
+  of_array : (fn(generic(N : usize), self : &Self, a : &[i32 ; N]) -> usize)({
+    _borrowed := &self.v;
+    usize(a(usize(1))) + N
+  })
+);
+test("an array parameter of a generic method has its bound length", {
+  w := _Lengths(base : usize(10));
+  three := [i32(1), i32(2), i32(3)];
+  two := [i32(4), i32(5)];
+  assert(w.of_array(&three) == usize(14), "a borrowed array of three");
+  assert(w.of_array(&two) == usize(16), "a borrowed array of two");
+  assert(w.of_value(three) == usize(15), "an array by value");
+  pair := (i32(7), two);
+  assert(w.of_pair(&pair) == usize(16), "an array in a tuple");
+  g := _LengthOf(i64)(v : i64(1));
+  assert(g.of_array(&three) == usize(5), "a method of a generic type");
+  assert(g.of_array(&two) == usize(7), "and at another length");
+});
