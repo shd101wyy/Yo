@@ -25,7 +25,7 @@ cp -R pack "$name/pack"
 cp -R docs/en-US "$name/docs/en-US"
 cp LICENSE.md THIRD-PARTY-NOTICES.txt "$name/"
 bash scripts/check-notices.sh "$name"
-# std evaluated once (src/std-image.yo), used from beside std. Windows has no image of std yet.
-case "$exe" in *.exe) ;; *) bash scripts/bundle-std-image.sh write "$name" ;; esac
+# std evaluated once (src/std-image.yo), used from beside std.
+bash scripts/bundle-std-image.sh write "$name"
 ls -l "$name"
 tar -czf "$name.tar.gz" "$name"
