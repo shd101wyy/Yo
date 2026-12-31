@@ -61,12 +61,12 @@
   BF_LEMMA,
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
 { printed_code_hash, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text, line_of_row } :: import("../utils.yo");
-{ RefCell, cell_map_len } :: import("std/sync/refcell");
+{ RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -4789,48 +4789,8 @@ make_impl_pending_field :: (fn(label : &String, colon_expr : &AstExpr, top_index
     phase_a_registered : false
   )
 );
-/// The DIRECT field at impl argument `top_index`, if that argument is a
-/// pending colon pair.
-impl_direct_field_at :: (fn(index : usize, top_index : usize) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, top_index }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if(!xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// The INNER field `label` of the trait constructor at `top_index`.
-impl_inner_field_at :: (fn(index : usize, top_index : usize, label : &String) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if(xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index) && (xs(index).fields(i).label == label.*), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// `impl_inner_field_at`'s INDEX (see `impl_direct_field_index_at`).
+/// The index of the field `label` of the trait impl at impl argument
+/// `top_index` (see `impl_direct_field_index_at`).
 impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &String) -> Option(usize))(
   g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
     (found : Option(usize)) = Option(usize).None;
@@ -4850,29 +4810,8 @@ impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &Stri
     found
   })
 );
-/// The field a sibling miss on `label` may force: a direct field, or an inner
-/// field of the trait entry currently being evaluated.
-impl_forcible_field_at :: (fn(index : usize, label : &String) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, label : &label.* }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if((xs(index).fields(i).label == label.*) && (!xs(index).fields(i).is_inner || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// The DIRECT field at impl argument `top_index`, if that argument is a
-/// pending colon pair — `impl_direct_field_at`'s INDEX.
+/// The index of the DIRECT field at impl argument `top_index`, if that
+/// argument is a pending colon pair.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
   g_impls_in_flight.with({ index, top_index }(xs) => {
     (found : Option(usize)) = Option(usize).None;
@@ -5389,11 +5328,8 @@ export(
   _mutate_impl_in_flight_at,
   _in_flight_env_at,
   make_impl_pending_field,
-  impl_direct_field_at,
   impl_direct_field_index_at,
-  impl_inner_field_at,
   impl_inner_field_index_at,
-  impl_forcible_field_at,
   impl_forcible_field_index_at,
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
