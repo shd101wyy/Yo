@@ -662,6 +662,29 @@ and 35 of the 44 are trials of a generic definition. The two with an open type v
 `MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
 through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
 
+### 7.6 The CLI cases through LLVM
+
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the goldens of the default backend against LLVM. The first run
+(run 52878591858, 2026-12-31, Linux x64, 880 cases) had 808 that passed, 62 that differed and 9 whose pattern matched
+nothing. What each of the 71 is, and what became of it:
+
+| Cases | Why they differed | Now |
+| --- | --- | --- |
+| `build-link-static`, `build-dep-artifact`, `build-manifest-in-dependency`, `build-parallel-jobs`, `build-cache`, `build-system-root-frees-a-yo-librarys-string`, `build-declared-heap-links-a-yo-library`, `global-allocator-in-a-library` | a static library was refused | repaired: an archive of the C and the IR ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)) |
+| `units-fall-back-to-one-c-file` | the linker reads no bitcode, and `--chunk-fallback` did nothing for IR | repaired: one file of IR and no ThinLTO; its own case is `backend-llvm-needs-no-lto-linker`. This one is about one C file: C |
+| `audit-rc-write-census`, `compile-profile`, `unwrap-and-expect-need-no-unsafe`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
+| `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638 | repaired: `backend-llvm-calls-what-a-header-says` |
+| `a-constants-static-does-not-name-its-projects-directory`, `a-failed-body-gives-its-scopes-back`, `an-unused-module-leaves-the-c-unchanged`, `check-a-requires-over-compile-time-values-is-decided-at-the-call`, `compile-a-rest-pattern-binds-nothing`, `compile-asserts-every-runnable-clause`, `compile-erases-proved-checks`, `line-directives-c-error` | reads the C, or names the file for it | asks for C |
+| `an-edit-compiles-only-the-units-it-changes`, `compile-emit-chunks`, `compile-emit-chunks-memory-cap`, `chunk-cache-names-the-c-compiler`, `chunk-cache-names-the-c-headers`, `compile-verbose-prints-cc-line`, `shared-build-names-the-c-compiler`, `mimalloc-object-cache` | counts the C's units or the runs of the C compiler; the IR has its own files, and `backend-llvm-writes-units` counts those | asks for C |
+| `emit-via-auto-mixes-the-two-emitters`, `compile-prints-from-the-lowered-form`, `compile-report-prints-from-the-lowered-bodies`, `primitive-operator-lowering`, `async-await-fusion-lowered`, `-nested`, `-through-unsafe`, `-verdicts`, `the-evaluator-records-agree-with-the-emitter` | a report of the C emitters | asks for C |
+| `a-generator-consuming-its-own-recursive-call-compiles-under-gcc`, `gcc-keeps-the-count-of-a-cloned-option`, `build-watch-warns-of-gcc-once-a-round`, `cc-bundled-runs-the-toolchain`, `cc-zig-is-given-its-own-triple` | the C compiler is gcc, or a script that only prints its arguments: neither reads IR | asks for C |
+| `sanitize-undefined-accepted` | E1509: LLVM has no such check for IR | asks for C |
+| `emit-via-yir-lends-a-bit-field` | a header's struct with a bit-field, by value: its layout is known to C alone | accepted: E1510 names the struct, says why and names `--backend c`; gcc refuses the struct through C too (E0638). In both manuals |
+| 22 cases (`union-of-types`, `try-into-a-leaf-error-enum`, …) | the files a build leaves beside its output have other names: `<output>_ir.ll`, `<output>_chunk000.c`, `<output>_chunk_headers.c` where C leaves `<output>.c` | accepted: a run with another backend leaves them out of the comparison |
+| `heap-logging-allocator-logs-its-calls`, `fix-rest-patterns-writes-the-rest-pattern` | a line that counts functions, which `YO_BACKEND` prints and `--backend` does not, or one that counts files | accepted, in the same way |
+
+A case that asks for C has `backend=c` in its `opts` and runs through C in every run.
+
 ## 8. The schedule
 
 A row is a target, as in the roadmap. The dates of v0.2.95 to v0.2.99 are the chain of LOWERED_IR §14.2 counted from
