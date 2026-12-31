@@ -296,8 +296,8 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // not C at all (issues/fixed/comptime-float-infinity-emits-invalid-c.md).
       // They are reachable from any comptime arithmetic that overflows the
       // range, and `f64(1.0e400)` is the only spelling of `f64.INFINITY`
-      // available today. `HUGE_VAL`/`HUGE_VALF`/`NAN` are the C11 <math.h>
-      // spellings (7.12/4, 7.12/5); `(1.0/0.0)` is NOT a substitute, being a
+      // available today. gcc's and clang's builtins are constants, and what
+      // <math.h> gives `HUGE_VAL` and `NAN` for; `(1.0/0.0)` is NOT a substitute, being a
       // division by zero in a context that may require a constant expression.
       // Matched by PREFIX, not equality, because the spelling is the HOST C
       // library's and they disagree: glibc and Apple libc print `nan` /
@@ -311,20 +311,19 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // `-`, `+` or `.`, never with `i` or `n` after an optional sign.
       //
       // A NaN's SIGN and PAYLOAD are dropped on purpose. C offers no portable
-      // constant expression for either, `NAN` is the canonical quiet NaN, and
+      // constant expression for either, this is the canonical quiet NaN, and
       // no operation except `copysign`/`signbit` can observe the difference.
       lowered := raw.clone().to_lowercase();
       non_finite := cond(
-        (lowered.starts_with("inf") || lowered.starts_with("+inf")) => if(_is_f32(ty), String.from("HUGE_VALF"), String.from("HUGE_VAL")),
-        lowered.starts_with("-inf") => if(_is_f32(ty), String.from("(-HUGE_VALF)"), String.from("(-HUGE_VAL)")),
+        (lowered.starts_with("inf") || lowered.starts_with("+inf")) => if(_is_f32(ty), String.from("__builtin_huge_valf()"), String.from("__builtin_huge_val()")),
+        lowered.starts_with("-inf") => if(_is_f32(ty), String.from("(-__builtin_huge_valf())"), String.from("(-__builtin_huge_val())")),
         (
           lowered.starts_with("nan") || lowered.starts_with("+nan") || lowered.starts_with("-nan")
-        ) => if(_is_f32(ty), String.from("NAN"), String.from("((double)NAN)")),
+        ) => if(_is_f32(ty), String.from("__builtin_nanf(\"\")"), String.from("((double)__builtin_nanf(\"\"))")),
         true => String.from("")
       );
       // No `add_c_include` here: `emit_c_includes` has already run by the time
-      // any value is generated. `<math.h>` is in codegen_c's unconditional base
-      // include set for exactly this reason.
+      // any value is generated.
       if(non_finite.len() > usize(0), {
         return(non_finite);
       });
