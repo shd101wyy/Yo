@@ -389,3 +389,48 @@ test("a constant in a typed comptime slot has the slot's type", {
     (comptime(b) : u8) = 256;
   }, "does not fit in u8");
 });
+// A `comptime` field has its value from each construction, and a value in the
+// running program does not hold it
+// (issues/fixed/2026-12-23-a-comptime-struct-field-read-off-a-run-time-value-emits-invalid-c.md).
+_Sized :: struct(x : u64, comptime(n) : usize);
+_x_of :: (fn(h : &_Sized) -> u64)(h.x);
+test("a comptime field is read off a value that is known while compiling", {
+  h := _Sized(x : u64(1), n : usize(3));
+  comptime_expect_error({
+    k := h.n;
+  }, "`n` is a `comptime` field of `_Sized`, and `h` is a run-time value");
+  comptime_expect_error({
+    f :: (fn(s : &_Sized) -> usize)(s.n);
+    f(&h);
+  }, "`n` is a `comptime` field of `_Sized`");
+  assert((h.x == u64(1)) && (_x_of(&h) == u64(1)), "its other field");
+  c :: _Sized(x : u64(2), n : usize(4));
+  assert(c.n == usize(4), "off a constant");
+  (xs : Array(u8, c.n)) = Array(u8, usize(4)).fill(u8(1));
+  assert(xs.len() == usize(4), "in a type");
+});
+// An enum constant with an untyped number in its payload
+// (issues/fixed/2026-12-23-a-compile-time-option-of-comptime-int-used-at-run-time-aborts-the-compiler.md).
+_THREE :: Option(comptime_int).Some(3);
+_WIDE_OPTION :: Option(comptime_int).Some(300);
+_NOTHING :: Option(comptime_int).None;
+_FAILED :: Result(comptime_int, comptime_float).Err(1.5);
+_or_zero :: (fn(o : Option(u8)) -> u8)(match(o, .Some(v) => v, .None => u8(0)));
+test("an Option(comptime_int) constant", {
+  assert(match(_THREE, .Some(v) => i32(v), .None => i32(0)) == i32(3), "matched when the program runs");
+  assert(match(_NOTHING, .Some(v) => i32(v), .None => i32(7)) == i32(7), "the variant with no payload");
+  assert(match(_THREE, .Some(_) => true, .None => false), "the payload not read");
+  assert(match(_FAILED, .Ok(_) => f64(0), .Err(v) => f64(v)) == f64(1.5), "a float");
+  (y : Option(u8)) = _THREE;
+  assert(_or_zero(y) == u8(3), "in a typed slot");
+  assert(_or_zero(_THREE) == u8(3), "an argument");
+  assert(_or_zero(_NOTHING) == u8(0), "an argument with no payload");
+  comptime_expect_error({
+    (z : Option(u8)) = _WIDE_OPTION;
+  }, "does not fit in u8");
+  comptime_expect_error({
+    _or_zero(_WIDE_OPTION);
+  }, "does not fit in u8");
+  (w : Option(u16)) = _WIDE_OPTION;
+  assert(w.unwrap() == u16(300), "a type that holds it");
+});

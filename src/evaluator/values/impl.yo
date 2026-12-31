@@ -5124,12 +5124,19 @@ _find_methods_from_generic_impls_scan :: (
               results.push(
                 MethodCandidate(
                   method_type : fmg_spec_ty,
-                  method_value : _inject_forall_captures(
+                  method_value : match(
                     &fvalue,
-                    &entry.*.forall_names,
-                    &match_bindings,
-                    &match_binding_vals,
-                    Option(TypeValue).Some(Rc.clone(resolved))
+                    // An associated type (`Item : E`), for the types matched
+                    // here: `G.Item` of a call read the impl's own `E`
+                    // (issues/fixed/2026-12-22-a-bounds-associated-type-from-a-generic-impl-stays-unresolved-at-the-call.md).
+                    .Some(Rc(.TypeVal(fmg_assoc))) => Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(substitute(&mut spec_s, &_associated_type_for_callers(entry.as_ref(), fmg_assoc))))),
+                    _ => _inject_forall_captures(
+                      &fvalue,
+                      &entry.*.forall_names,
+                      &match_bindings,
+                      &match_binding_vals,
+                      Option(TypeValue).Some(Rc.clone(resolved))
+                    )
                   ),
                   source_trait_id : cond(
                     (names_instance && !entry.*.trait_key.is_empty() && !entry_trait_id.is_empty()) => entry_trait_id.clone(),
