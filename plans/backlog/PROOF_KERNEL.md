@@ -768,10 +768,29 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **`trivial`**: an `ensures` is proved with every fact of the body left out, as `nothing to prove` is for a `requires`.
 > - Found is certain, not found says nothing. Both are rows of the report from v0.3.1, and errors from K6 on. K6 also needs the
 >   third probe of DEFAULT_ON_VERIFICATION S2, `infeasible`: from then on a clause that nothing runs may be a premise.
-> - **False for some values.** A pass may propose values and evaluate the obligation at them. That refutes the obligation and
->   not yet the contract, because the generator assumes less than the program does (§11.5). So the report prints the
->   values as a hint and never says "refuted". A run refutes: `yo test --props` tries the values first, and a check that
->   fails is printed as a Yo test. This is K6's counter-example, and it is built after `--props`, in v0.3.3.
+> - **Values that break a check** (`PROOF_KERNEL.breaking-values`, 2026-12-31). When the search finds no proof, the prover tries a few values and
+>   evaluates the obligation at them. That breaks the obligation and not yet the contract, because the generator assumes less than the
+>   program does (§11.5). So the values are a hint, and what the report says depends on the row:
+>
+>   | The row | What is printed | Where |
+>   | --- | --- | --- |
+>   | names nothing unknown | `can fail for: a = 4294967295, b = 1` | the report |
+>   | names something unknown | `what is known allows: a = 4294967295, b = 1` | `--explain` alone: the program may never reach these values |
+>   | no values were found | what it says today | |
+>
+>   The report never says "refuted". A run does that: `yo test --props` tries the values first, and a check that fails is printed as a Yo
+>   test. This is K6's counter-example. The hint is in v0.3.1, before `--props`.
+>   - *The values:* 0, 1, the ends of the type, the constants of the obligation and their neighbours; then a value that breaks a premise is changed.
+>     They follow from the obligation, and the limit is a fixed count of evaluations, no clock (K-D11).
+>   - *Nothing trusts it.* It accepts nothing and changes no status. A fault in it can only print a wrong hint.
+>   - *Two tests are part of the piece:* Z3 confirms the values over `tests/spec` in CI, and an obligation that is proved never gets values.
+>   - *The first step is the names.* A hint has to name the variables as the source does. Whether those names reach the obligation is not
+>     checked yet. If they do not, that is repaired first, or the hint does not ship.
+>   - *Measured with a sketch in Python* over the 624 different obligations of std that stay open (§11.8), against `bv_decide`: it broke 393 of
+>     the 598 that are false as stated (66%), and none of the 22 that are provable nor of the 4 without an answer. Half took 14
+>     evaluations or fewer, 95% at most 509. The time inside the compiler is not measured.
+> - **Which obligation a row belongs to.** `--format json` gives each row the sha256 of its obligation in `obligation` (several are joined with
+>   `+`, `null` where there is none), so a tool can go from a row to what the prover was asked. The text report does not print it.
 >
 > **An author's way out of a true clause that the search does not prove** (`PROOF_KERNEL.way-out`). From K6 on such a clause can
 > fail a build, so these are there before it:
