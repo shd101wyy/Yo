@@ -145,7 +145,7 @@
   is_link_only_flag,
   is_shareable_cflag,
   shareable_options,
-  without_shell_output
+  leave_shell_output_out
 } :: import("./shared-cache.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
@@ -6866,6 +6866,7 @@ run_compile :: (
   if((cc == "") && target_triple.starts_with("wasm"), {
     cc = String.from("emcc");
   });
+  leave_shell_output_out();
   // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
   // asked for the types of C headers (src/codegen/llvm/probe.yo).
   ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
@@ -7005,14 +7006,6 @@ run_compile :: (
   if(no_cache, {
     _set := proc_env.set_var("YO_BUILD_NO_CACHE", "1");
   });
-  // The program names no directory of the shell it was built in.
-  match(
-    proc_env.var("NIX_LDFLAGS"),
-    .Ok(shell_flags) => {
-      _set := proc_env.set_var("NIX_LDFLAGS", without_shell_output(&shell_flags, &proc_env.var("out").unwrap_or(String.new())).as_str());
-    },
-    .Err(_) => ()
-  );
   artifact := if(static_library && !output.ends_with(".a"), `${output}.a`, output.clone());
   (share_key : String) = String.new();
   program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
@@ -9761,6 +9754,7 @@ run_test :: (
   // target alone (`bundled_sanitizer_problem`): elsewhere the default ASan is
   // left out and the run says so. A YO_TEST_SANITIZE is an order, and the
   // compile answers it.
+  leave_shell_output_out();
   (mut(batch_cc) : String) = test_cc.clone();
   if((test_cc == "") && !test_target.starts_with("wasm"), {
     batch_cc = default_cc(io).unwrap_or(String.new());

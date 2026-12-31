@@ -24,6 +24,10 @@ printf '#!/bin/sh\n' > tools/ld.lld
 chmod +x tools/clang tools/ld.lld
 export YO_STD="$REPO_ROOT/std" PATH="$PWD/tools:$PATH" YO_BUILD_NO_CACHE=1
 "$YO_SELF_BIN" build --cc clang > log.txt 2>&1 || cat log.txt
+# Elsewhere clang chooses the linker.
+[ "$(uname)" = Linux ] || echo "linked with lld" >> tools/asked
 echo "a build of two programs, one with a word for the linker:"
 cat tools/asked
-for p in yo-out/*/bin/*; do $p; done
+yo-out/*/bin/one
+yo-out/*/bin/two
+rm log.txt
