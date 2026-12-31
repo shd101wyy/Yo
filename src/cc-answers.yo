@@ -1,0 +1,203 @@
+//! What a C compiler says of itself: its version, the linker it runs and the
+//! directories that linker looks for libraries in. Each question starts the
+//! compiler, which is a tenth of the build of a small program, so clang is
+//! asked once: for the commands of a compile and a link that it does not run
+//! (`-###`). It prints its version before them. A process keeps the answers and
+//! gives them to the `yo` processes it starts.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ env } :: import("std/env");
+{ Command } :: import("std/process/command");
+{ RefCell } :: import("std/sync/refcell");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ platform, Platform } :: import("std/process");
+{ file_exists_sync } :: import("./manifest.yo");
+{ c_environment, tool_identity } :: import("./shared-cache.yo");
+/// The program's first argument, for a compiler that is one of several tools in its executable: `zig cc`,
+/// `yo-cc clang`.
+cc_subcommand :: (fn(program : &String) -> Option(String))(
+  cond(
+    (program.* == "zig") => .Some(String.from("cc")),
+    (program.ends_with("/yo-cc") || program.ends_with("/yo-cc.exe")) => .Some(String.from("clang")),
+    true => .None
+  )
+);
+/// The answers of the compiler `cc`: its version and, below it, the commands
+/// of a compile and a link when it was asked for those. `.None` for a program
+/// that is no C compiler, or is not there.
+_Answers :: struct(cc : String, text : Option(String), has_commands : bool);
+(g_answers : RefCell(ArrayList(_Answers))) = RefCell(ArrayList(_Answers)).new(ArrayList(_Answers).new());
+/// The variable a process gives its answers in: what `_asked_of` says of the
+/// compiler, and the text.
+_ANSWERS :: "YO_CC_ANSWERS";
+/// What the answers of `cc` depend on, as a hash: the file it is, and what the
+/// environment tells it.
+_asked_of :: (fn(cc : &String, io : Io, ensures(r.len() == usize(64))) -> (r : String))(
+  sha256_hex(`${tool_identity(cc, io)}\n${env.var("PATH").unwrap_or(String.new())}\n${c_environment()}`.to_bytes())
+);
+/// What `cc` prints for `questions`, on stderr for `-###`. `.None` when it
+/// cannot be run or fails.
+_ask :: (fn(cc : &String, questions : &str, io : Io) -> Option(String))({
+  mut(asked) := Command.new(cc.as_str());
+  match(
+    cc_subcommand(cc),
+    .Some(tool) => {
+      asked = asked.arg(tool.as_str());
+    },
+    .None => ()
+  );
+  for(questions.split(" "), word => {
+    asked = asked.arg(word);
+  });
+  match(
+    io.await(asked.output(io)),
+    .Ok(out) => if(out.status.success(), .Some(String.from_bytes(if(questions.starts_with("-###"), out.stderr.clone(), out.stdout.clone())).trim().to_string()), .None),
+    .Err(_) => .None
+  )
+});
+/// What `cc` prints for one question more; empty when it fails.
+ask_cc :: (fn(cc : &String, question : &str, io : Io) -> String)(_ask(cc, question, io).unwrap_or(String.new()));
+/// The commands of a compile and a link. Nothing is read or written.
+_COMMANDS :: "-### -x c - -o a.out";
+/// What clang says of itself and of the commands it would run, from the `yo`
+/// that started this one if it asked.
+_clang_answers :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(text) => text.contains("clang version"), .None => true))) -> (r : Option(String)))({
+  of := _asked_of(cc, io);
+  given := env.var(_ANSWERS).unwrap_or(String.new());
+  text := if(
+    given.starts_with(&`${of}\n`),
+    given.substring(of.len() + usize(1), given.len()),
+    match(_ask(cc, _COMMANDS, io), .Some(said) => said, .None => return(.None))
+  );
+  if(!text.contains("clang version"), {
+    return(.None);
+  });
+  _set := env.set_var(_ANSWERS, `${of}\n${text}`.as_str());
+  .Some(text)
+});
+/// The answers of `cc`, with the commands when `commands` asks for them and it
+/// is a clang.
+_answers :: (fn(cc : &String, commands : bool, io : Io, ensures(r.cc == cc.*)) -> (r : _Answers))({
+  known := g_answers.with({ cc }(all) => all.iter().find(a => a.cc == cc.*).map(a => _Answers(cc : a.cc.clone(), text : a.text.clone(), has_commands : a.has_commands)));
+  is_clang := match(&known, .Some(a) => match(&a.text, .Some(text) => text.contains("clang version"), .None => false), .None => ((cc.* == "clang") || cc.ends_with("/yo-cc")));
+  match(
+    known,
+    .Some(a) => if(a.has_commands || !commands || !is_clang, {
+      return(a);
+    }),
+    .None => ()
+  );
+  joined := if(is_clang && (platform != Platform.Windows), _clang_answers(cc, io), Option(String).None);
+  has_commands := joined.is_some();
+  text := match(joined, .Some(all) => .Some(all), .None => _ask(cc, "--version", io));
+  // An older answer is a shorter one: the new one is found first.
+  kept := _Answers(cc : cc.clone(), text : text.clone(), has_commands : has_commands);
+  g_answers.with_mut({ kept }(all) => all.insert(usize(0), kept));
+  _Answers(cc : cc.clone(), text : text, has_commands : has_commands)
+});
+/// The commands among a clang's answers, each with its words.
+commands_of :: (fn(answers : &String, ensures(r.iter().all(words => !words.is_empty()))) -> (r : ArrayList(ArrayList(String))))({
+  mut(out) := ArrayList(ArrayList(String)).new();
+  for(answers.lines(), line => {
+    mut(words) := ArrayList(String).new();
+    // Each word stands in quotes, with a backslash before a quote, a dollar
+    // and a backslash of its own.
+    mut(word) := String.new();
+    (mut(quoted) : bool) = false;
+    (mut(escaped) : bool) = false;
+    if(line.trim().starts_with("\""), for(line.bytes(), b => {
+      cond(
+        escaped => {
+          word.push_byte(b);
+          escaped = false;
+        },
+        (quoted && (b == u8(92))) => {
+          escaped = true;
+        },
+        (b == u8(34)) => {
+          if(quoted, {
+            words.push(word.clone());
+            word = String.new();
+          });
+          quoted = !quoted;
+        },
+        quoted => word.push_byte(b),
+        true => ()
+      );
+    }));
+    if(!words.is_empty(), out.push(words));
+  });
+  out
+});
+/// The version among them: the lines before the first command.
+version_of :: (fn(answers : &String, ensures(r.len() <= answers.len())) -> (r : String))({
+  mut(kept) := ArrayList(String).new();
+  for(answers.lines(), line => {
+    if(line.starts_with(" "), {
+      return(kept.join("\n"));
+    });
+    kept.push(line.to_string());
+  });
+  kept.join("\n")
+});
+/// What `cc --version` prints, or clang the same in other words; `.None` when `cc`
+/// is not there or fails.
+cc_version :: (fn(cc : &String, io : Io) -> Option(String))({
+  said := _answers(cc, false, io);
+  said.text.map(text => if(said.has_commands, version_of(&text), text))
+});
+/// The words of the command `cc` links a program with; none for a compiler that
+/// is no clang.
+_link_words :: (fn(cc : &String, io : Io) -> ArrayList(String))({
+  said := _answers(cc, true, io);
+  if(!said.has_commands, {
+    return(ArrayList(String).new());
+  });
+  commands := commands_of(&said.text.unwrap_or(String.new()));
+  commands.last().filter(words => !words.contains(String.from("-cc1"))).cloned().unwrap_or(ArrayList(String).new())
+});
+/// The linker `cc` runs when no option names one.
+cc_linker :: (fn(cc : &String, io : Io) -> String)(
+  match(_link_words(cc, io).first(), .Some(linker) => linker.clone(), .None => ask_cc(cc, "-print-prog-name=ld", io))
+);
+/// The directories the linker looks for libraries in, those of the options
+/// first.
+library_directories :: (fn(cc : &String, given : &ArrayList(String), io : Io, ensures(r.len() >= given.len())) -> (r : ArrayList(String)))({
+  mut(out) := given.clone();
+  words := _link_words(cc, io);
+  for(&words, word => {
+    match(word.strip_prefix("-L"), .Some(dir) => out.push(dir.to_string()), .None => ());
+  });
+  if(words.is_empty(), {
+    for(ask_cc(cc, "-print-search-dirs", io).lines(), line => {
+      match(
+        line.strip_prefix("libraries: ="),
+        .Some(dirs) => for(dirs.split(":"), dir => out.push(dir.to_string())),
+        .None => ()
+      );
+    });
+  });
+  out
+});
+/// The `ld.lld` that was installed with `cc`, beside the clang it runs; `.None`
+/// for another compiler, and for a clang without one.
+own_lld :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(path) => path.ends_with("/ld.lld"), .None => true))) -> (r : Option(String)))({
+  said := _answers(cc, true, io);
+  if(!said.has_commands, {
+    return(.None);
+  });
+  for(commands_of(&said.text.unwrap_or(String.new())), words => {
+    if(words.contains(String.from("-cc1")), {
+      match(
+        words(usize(0)).rfind("/"),
+        .Some(at) => {
+          lld := `${words(usize(0)).substring(usize(0), at)}/ld.lld`;
+          return(if(file_exists_sync(&lld), .Some(lld), .None));
+        },
+        .None => ()
+      );
+    });
+  });
+  .None
+});
+export(ask_cc, cc_subcommand, cc_version, cc_linker, library_directories, own_lld, commands_of, version_of);

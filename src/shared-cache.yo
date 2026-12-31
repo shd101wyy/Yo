@@ -87,6 +87,7 @@ _is_no_input_of_a_build :: (fn(name : &String, ensures(!r || name.starts_with("Y
   || (name.* == "YO_ASSUME_MEMORY_MB")
   || (name.* == "YO_CC_IN_PROCESS")
   || (name.* == "YO_CC_CHECKED")
+  || (name.* == "YO_CC_ANSWERS")
   // The same build with the image of std as without one.
   || (name.* == "YO_IMAGE")
   || (name.* == "YO_IMAGE_VERBOSE")
@@ -511,27 +512,6 @@ tool_identity :: (fn(name : &String, io : Io, ensures(r.len() >= name.len())) ->
   });
   name.clone()
 });
-/// What a C compiler prints for one question about its own directories.
-/// `tool` is the first argument of a compiler that is one of several tools.
-ask_compiler :: (fn(cc : &String, tool : &Option(String), question : &str, io : Io, ensures(!r.ends_with("\n"))) -> (r : String))({
-  mut(args) := ArrayList(String).new();
-  match(tool, .Some(t) => args.push(t.clone()), .None => ());
-  args.push(String.from(question));
-  match(_run_tool(cc, &args, io), .Some(out) => String.from_bytes(out).trim().to_string(), .None => String.new())
-});
-/// The directories the linker looks for libraries in, those of the options
-/// first.
-library_directories :: (fn(cc : &String, tool : &Option(String), given : &ArrayList(String), io : Io, ensures(r.len() >= given.len())) -> (r : ArrayList(String)))({
-  mut(out) := given.clone();
-  for(ask_compiler(cc, tool, "-print-search-dirs", io).split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
-    match(
-      line.strip_prefix("libraries: ="),
-      .Some(dirs) => out.extend(dirs.split(":").map(d => d.to_string()).collect(ArrayList(String))),
-      .None => ()
-    );
-  });
-  out
-});
 /// The files a rule of `cc -M` lists, the C file itself left out.
 rule_files :: (fn(rule : &String, c_file : &String, ensures(!r.contains(c_file))) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
@@ -717,7 +697,7 @@ share_build :: (
   base := `${dir}/${share.key}-${sha256_hex(text.to_bytes()).substring(usize(0), usize(32))}`;
   _put_copy(output, &`${base}.out`, io) && _put_text(&text, &`${base}.inputs`, io)
 });
-export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, library_directories, tool_identity, ask_compiler, compiler_content_id);
+export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, tool_identity, compiler_content_id);
 export(kept_text, keep_text);
 export(shared_objects_dir, partial_name, finish_shared, touch_shared, prune_shared_cache, nanoseconds_now, written_after);
 export(without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options);

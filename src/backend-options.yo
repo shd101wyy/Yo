@@ -6,14 +6,14 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AnyError } :: import("std/error");
-{ Command } :: import("std/process/command");
 { Backend, BUILD_THROUGH_C, backend_option_of, backend_asked, backend_for, backend_is_an_option, llvm_has_target } :: import("./backend.yo");
+{ cc_version } :: import("./cc-answers.yo");
 { CLANG_FLOOR } :: import("./codegen/llvm/text.yo");
 { E_BACKEND_COMPILER, E_BACKEND_TARGET, E_BACKEND_OPTION } :: import("./diagnostics.yo");
 { format_coded_error_with_help } :: import("./error.yo");
 { gcc_version_of } :: import("./gcc-fault.yo");
 { TargetInfo } :: import("./target.yo");
-{ BUNDLED_CC, cc_subcommand, find_toolchain, toolchain_pin } :: import("./toolchain.yo");
+{ BUNDLED_CC, find_toolchain, toolchain_pin } :: import("./toolchain.yo");
 /// Apple's numbers are its own: Apple clang 17 is made from LLVM 19, and 16
 /// from LLVM 17, which is below `CLANG_FLOOR`.
 APPLE_CLANG_FLOOR :: u32(17);
@@ -54,18 +54,7 @@ compiler_says :: (fn(output : &String, ensures(match(&r, .Some(says) => (!says.r
   );
   gcc_version_of(output).map(version => CompilerSays(name : `gcc ${version}`, reads_ir : false))
 });
-_ask :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(says) => !says.name.is_empty(), .None => true))) -> (r : Option(CompilerSays)))({
-  mut(probe) := Command.new(cc.as_str());
-  match(
-    cc_subcommand(cc),
-    .Some(tool) => {
-      probe = probe.arg(tool.as_str());
-    },
-    .None => ()
-  );
-  probe = probe.arg("--version");
-  match(io.await(probe.output(io)), .Ok(out) => if(out.status.success(), compiler_says(&String.from_bytes(out.stdout.clone())), .None), .Err(_) => .None)
-});
+_ask :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(says) => !says.name.is_empty(), .None => true))) -> (r : Option(CompilerSays)))(cc_version(cc, io).and_then(says => compiler_says(&says)));
 _no_ir_compiler :: (fn(found : &String, ensures(r.is_err())) -> (r : Result(String, AnyError)))({
   bundled := if(toolchain_pin().is_some(), " or run `yo toolchain install` and pass `--cc bundled`,", "");
   .Err(

@@ -31,8 +31,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { platform, Platform, arch, Arch : ProcessArch } :: import("std/process");
-{ Command } :: import("std/process/command");
 { file_exists_sync } :: import("./manifest.yo");
+{ cc_version } :: import("./cc-answers.yo");
 // ── Supported architectures ───────────────────────────────────────────
 Arch :: enum(X86_64, Aarch64, X86, Arm, Wasm32);
 derive(Arch, Copy, Clone);
@@ -502,16 +502,6 @@ is_target_posix :: (fn(target : &TargetInfo) -> bool)(
   !is_target_windows(target) && !is_target_wasm(target)
 );
 // ── Host C compiler discovery ─────────────────────────────────────────
-/// `compiler --version` probe — stdio ignored, availability = exit 0.
-_check_compiler_available :: (fn(compiler : &String, io : Io) -> bool)({
-  mut(probe) := Command.new(compiler.as_str());
-  probe = probe.arg("--version");
-  // A spawn failure (missing binary) is an `.Err` — treat it as
-  // "not available" rather than propagating.
-
-  out := match(io.await(probe.output(io)), .Ok(v) => v, .Err(_e) => return(false));
-  out.status.raw == i32(0)
-});
 /// First available C compiler — tries clang, cc, gcc, zig in that order.
 /// The one discovery both `yo compile` (`--cc` unset) and `yo build` (no
 /// `--cc`/`--c-compiler`) resolve their default through, so the two commands
@@ -528,7 +518,7 @@ _find_available_compiler :: (fn(io : Io) -> Option(String))({
   (fci : usize) = usize(0);
   while(fci < candidates.len(), {
     c := match(candidates.get(fci).cloned(), .Some(x) => x, .None => String.from(""));
-    if(_check_compiler_available(c.clone(), io), {
+    if(cc_version(&c, io).is_some(), {
       return(Option(String).Some(c));
     });
     fci = (fci + usize(1));

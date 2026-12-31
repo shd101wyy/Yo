@@ -51,7 +51,7 @@ OUTSIDE_EVALUATION = {
     # what the LLVM printer writes
     "YO_BACKEND_C YO_IR_CHECK",
     # the C compiler and the shared builds
-    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED",
+    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED YO_CC_ANSWERS",
     # the rounds of a watch
     "YO_BUILD_ROUND_NOTES YO_DEBUG_WATCH_PROCESSES",
     # `yo test`
