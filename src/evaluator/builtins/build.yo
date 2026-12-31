@@ -161,6 +161,14 @@ BuildModuleEntry :: struct(
   linked_system_libraries : ArrayList(String)
 );
 derive(BuildModuleEntry, Clone);
+/// `dep.module("x").link(sys)`: the module of a dependency that this build file
+/// attaches a system library to.
+DependencyModuleLink :: struct(
+  dependency_name : String,
+  module_name : String,
+  system_library_name : String
+);
+derive(DependencyModuleLink, Clone);
 BuildDocConfig :: struct(
   name : String,
   root : String,
@@ -201,6 +209,7 @@ BuildRegistry :: struct(
   system_libraries : ArrayList(BuildSystemLibrary),
   dependency_artifacts : ArrayList(DependencyArtifactRef),
   modules : ArrayList(BuildModuleEntry),
+  dependency_module_links : ArrayList(DependencyModuleLink),
   doc_configs : ArrayList(BuildDocConfig),
   cli_options : HashMap(String, String),
   declared_options : HashMap(String, BuildDeclaredOption),
@@ -223,6 +232,7 @@ impl(
       system_libraries : ArrayList(BuildSystemLibrary).new(),
       dependency_artifacts : ArrayList(DependencyArtifactRef).new(),
       modules : ArrayList(BuildModuleEntry).new(),
+      dependency_module_links : ArrayList(DependencyModuleLink).new(),
       doc_configs : ArrayList(BuildDocConfig).new(),
       cli_options : HashMap(String, String).new(),
       declared_options : HashMap(String, BuildDeclaredOption).new(),
@@ -604,6 +614,7 @@ impl(
     self.system_libraries = ArrayList(BuildSystemLibrary).new();
     self.dependency_artifacts = ArrayList(DependencyArtifactRef).new();
     self.modules = ArrayList(BuildModuleEntry).new();
+    self.dependency_module_links = ArrayList(DependencyModuleLink).new();
     self.doc_configs = ArrayList(BuildDocConfig).new();
     self.cli_options = HashMap(String, String).new();
     self.declared_options = HashMap(String, BuildDeclaredOption).new();
@@ -1002,7 +1013,7 @@ _build_erases_proved_checks :: (fn(args : &ArrayList(AstExpr), idx : usize, expr
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
 /// (system-library branch) and `__yo_build_link_system_library`.
-_build_attach_system_library :: (
+attach_system_library :: (
   fn(reg : &mut BuildRegistry, artifact_name : &String, library_name : &String) -> unit
 )({
   for(&mut reg.artifacts, art => {
@@ -1262,7 +1273,7 @@ evaluate_yo_build_functions :: (
     link_library := try(_build_extract_string(&args, usize(1), "library_name", expr, ctx));
     g_build_registry.with_mut({ link_artifact, link_library }(reg) => {
       if(reg.find_system_library(link_library.clone()).is_some(), {
-        _build_attach_system_library(reg, &link_artifact, &link_library);
+        attach_system_library(reg, &link_artifact, &link_library);
       }, {
         reg.register_link(&link_artifact, &link_library);
       });
@@ -1274,7 +1285,7 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(2), String.from("__yo_build_link_system_library expects 2 arguments (artifact_name, system_lib_name)"), expr));
     lsl_artifact := try(_build_extract_string(&args, usize(0), "artifact_name", expr, ctx));
     lsl_library := try(_build_extract_string(&args, usize(1), "system_lib_name", expr, ctx));
-    g_build_registry.with_mut({ lsl_artifact, lsl_library }(reg) => _build_attach_system_library(reg, &lsl_artifact, &lsl_library));
+    g_build_registry.with_mut({ lsl_artifact, lsl_library }(reg) => attach_system_library(reg, &lsl_artifact, &lsl_library));
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_TEST, Option(usize).None), {
@@ -1398,10 +1409,15 @@ evaluate_yo_build_functions :: (
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_MODULE_LINK, Option(usize).None), {
-    try(_build_require_args(&args, usize(2), String.from("__yo_build_module_link expects 2 arguments (module_name, system_library_name)"), expr));
+    try(_build_require_args(&args, usize(2), String.from("__yo_build_module_link expects at least 2 arguments (module_name, system_library_name)"), expr));
     ml_module := try(_build_extract_string(&args, usize(0), "module_name", expr, ctx));
     ml_library := try(_build_extract_string(&args, usize(1), "system_library_name", expr, ctx));
-    g_build_registry.with_mut({ ml_module, ml_library }(reg) => reg.register_module_link(&ml_module, &ml_library));
+    // The dependency the module is of, "" for a module of this package.
+    ml_dependency := try(_build_extract_string_or(&args, usize(2), "dependency_name", String.new(), expr, ctx));
+    if(ml_dependency.is_empty(), g_build_registry.with_mut({ ml_module, ml_library }(reg) => reg.register_module_link(&ml_module, &ml_library)), {
+      new_link := DependencyModuleLink(dependency_name : ml_dependency, module_name : ml_module, system_library_name : ml_library);
+      g_build_registry.with_mut({ new_link }(reg) => reg.dependency_module_links.push(new_link));
+    });
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   // Not in std/build.yo yet: the seed's evaluator does not know the builtin
@@ -1459,6 +1475,8 @@ export(
   BuildSystemLibrary,
   DependencyArtifactRef,
   BuildModuleEntry,
+  DependencyModuleLink,
+  attach_system_library,
   BuildDocConfig,
   BuildDeclaredOption,
   ResolvedDep,
