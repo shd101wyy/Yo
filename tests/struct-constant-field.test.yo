@@ -4,6 +4,7 @@
 { assert } :: import("std/assert");
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
 Tagged :: struct(a : i32, tag :: "counter", n :: i32(3), bare :: 7, b : i32);
 Of :: (fn(comptime(T) : Type, comptime(k) : i32) -> comptime(Type))(struct(value : T, twice :: (k * i32(2))));
 _tagged :: (fn(a : i32) -> Tagged)(Tagged(a : a, b : i32(2)));
@@ -59,4 +60,56 @@ test("a constant field stays a compile-time value", {
   comptime_assert(Tagged.n == i32(3));
   k :: Tagged(a : i32(1), b : i32(2));
   comptime_assert(k.n == i32(3));
+});
+_Parts :: struct(tag :: i64(7), x : i32, (n : i32) ?= i32(4), name :: "parts", y : i32);
+_Whole :: struct(a : _Parts, kind :: i32(9), text : String);
+_One :: struct(unit_name :: "m", value : i32);
+_order :: (fn(k : i32) -> i32)({
+  g_made = ((g_made * i32(10)) + k);
+  k
+});
+test("a constant field takes no argument of a construction", {
+  a := _Parts(x : runtime(i32(1)), y : i32(3));
+  assert((a.x == i32(1)) && (a.n == i32(4)) && (a.y == i32(3)), "a default beside a constant");
+  b := _Parts(runtime(i32(1)), i32(2), i32(3));
+  assert((b.x == i32(1)) && (b.n == i32(2)) && (b.y == i32(3)), "by position, past the constants");
+  c :: _Parts(i32(5), i32(6), i32(7));
+  comptime_assert((c.x + c.n + c.y) == i32(18), "while compiling");
+  assert(_One(runtime(i32(8))).value == i32(8), "one field beside a constant");
+  w := _Whole(b, `text`);
+  assert((w.a.y == i32(3)) && (w.text == `text`), "a field that owns its value");
+  g_made = i32(0);
+  d := _Parts(y : _order(i32(1)), x : _order(i32(2)));
+  assert((g_made == i32(12)) && (d.x == i32(2)) && ((d.y == i32(1)) && (d.n == i32(4))), "the arguments run as written");
+  h := Rc.new(_Parts(runtime(i32(1)), i32(2), i32(3)));
+  assert(h.*.n == i32(2), "in a cell");
+  comptime_expect_error(_Parts(i32(1), i32(2), i32(3), i32(4)), "Expected 3 arguments, got 4");
+  comptime_expect_error(_Parts(tag : i64(1), x : i32(1), y : i32(3)), "Cannot use label \"tag\"");
+});
+_parts :: (fn() -> _Parts)(_Parts(x : runtime(i32(1)), y : i32(3)));
+test("a value is taken apart without the constants of its type", {
+  { x, n, y } := _parts();
+  assert((x == i32(1)) && (n == i32(4)) && (y == i32(3)), "the fields it has");
+  { ... } := _One(runtime(i32(8)));
+  assert(value == i32(8), "a spread is of those too");
+  r := match(_parts(), { x : i32(1), y : b } => b, _ => i32(0));
+  assert(r == i32(3), "a pattern");
+  // While compiling a constant is a value like the others.
+  { tag, name } :: _Parts(i32(1), i32(2), i32(3));
+  comptime_assert(tag == i64(7));
+  comptime_assert(name == "parts");
+  comptime_expect_error({
+    { tag } := _parts();
+  }, "\"tag\" is a constant of _Parts");
+  comptime_expect_error({
+    { tag : t2 } := _parts();
+  }, "read it where it is used: `_Parts.tag`");
+  comptime_expect_error({
+    { mut(tag) } := _parts();
+  }, "\"tag\" is a constant of _Parts");
+  comptime_expect_error(
+    match(_parts(), { x : _, tag : k } => k),
+    "\"tag\" is a constant of _Parts"
+  );
+  comptime_expect_error(match(_parts(), _Parts(tag : i64(7)) => i32(1), _ => i32(0)), "\"tag\" is a constant of _Parts");
 });
