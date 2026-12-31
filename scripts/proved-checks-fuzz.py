@@ -4,8 +4,8 @@
 Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
 options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
 that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
-only the `ensures` are known; tasks, generators and coroutines whose locals are lent before, after or in a loop
-around the moment in which they wait) and random claims about them: `ensures` and `assert`. Most claims are false for some
+only the `ensures` are known; members that an impl leaves to the default of its trait;
+tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
@@ -13,7 +13,8 @@ fails is a fault of the prover, and the script names the program.
 Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
 global which the body writes by its name. A prover that forgets what the drop of an argument writes after the callee's
-`ensures` were checked is found, too (tried by breaking it).
+`ensures` were checked is found, too (tried by breaking it), and so is one that takes any
+function of a member's name for the member (4 times in 12 programs, `--seed 72000 --later 0 --defaults 1 --functions 20`).
 
     scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
 
@@ -776,12 +777,93 @@ class Later:
         return f'    if(which == usize({self.n}), {{ _r := fn{self.n}({a}, {b}{io}); }});\n'
 
 
-def program(seed, functions, inputs, later):
+class Defaults:
+    """Traits with members of one name and defaults for them, over types that write some of the members and leave
+    others: a call by name inside an impl means its own trait's member, and the default of its own type."""
+
+    def __init__(self, rnd, n):
+        self.n, self.kind = n, 'plain'
+        c = lambda: f'usize({rnd.randrange(1, 10)})'
+        out, calls = [], []
+        types = []
+        for t in range(rnd.randint(1, 2)):
+            if rnd.random() < 0.3:
+                out.append(f'Dt{n}_{t} :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));')
+                types.append((f'Dt{n}_{t}', [('u8', 'u8(1)'), ('u64', 'u64(1)')]))
+            else:
+                out.append(f'Dt{n}_{t} :: struct(a : usize);')
+                types.append((f'Dt{n}_{t}', None))
+        impls = []
+        # Members of one name in two traits of a type: a call that does not say which is E0616, but a trait's own clause means its own.
+        same = rnd.random() < 0.5
+        for k in range(rnd.randint(1, 3)):
+            generic = rnd.random() < 0.3
+            args = rnd.sample(['u8', 'u16', 'u64'], rnd.randint(1, 2)) if generic else [None]
+            m = '' if same else k
+            size = 'size_of(A)' if generic else c()
+            also, given = (', x : A', 'x, ') if generic else ('', '')
+            limit = not same and len(args) == 1 and rnd.random() < 0.7
+            bound = lambda: rnd.choice([f'self.lim{m}()'] * 3 + [c(), size]) if limit else rnd.choice([c(), size])
+            sign = f'(fn(self : &Self{also}, i : usize) -> bool)'
+            members = []
+            if limit:
+                lim = f'lim{m} : (fn(self : &Self) -> usize)'
+                members.append(f'({lim}) ?= (self -> {rnd.choice([c(), size])})' if rnd.random() < 0.5 else lim)
+            fits = f'fits{m} : {sign}'
+            default = rnd.random() < 0.8
+            members.append(f'({fits}) ?= ((self, {given}i) -> (i < {bound()}))' if default else fits)
+            clause = f', requires(self.fits{m}({given}i))' if rnd.random() < 0.9 else ''
+            after = f', ensures(self.fits{m}({given}r))' if rnd.random() < 0.3 else ''
+            res = '(r : usize)' if after else 'usize'
+            members.append(f'at{k} : (fn(self : &Self{also}, i : usize{clause}{after}) -> {res})')
+            rnd.shuffle(members)
+            head = f'Dr{n}_{k}'
+            body = ',\n  '.join(members)
+            out.append(f'{head} :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(\n  {body}\n));' if generic else f'{head} :: trait(\n  {body}\n);')
+            for name, insts in types:
+                for arg in args:
+                    a = f', x : {arg}' if arg else ''
+                    s = c() if not insts else rnd.choice([c(), 'size_of(T)'])
+                    got = []
+                    if limit and (')) ?= (self' not in ''.join(members) or rnd.random() < 0.4):
+                        got.append(f'lim{m} : (fn(self : &Self) -> usize)({s})')
+                    if not default or rnd.random() < 0.25:
+                        got.append(f'fits{m} : (fn(self : &Self{a}, i : usize) -> bool)(i < {rnd.choice([c(), s])})')
+                    claim = rnd.choice([f'assert(i < {c()}, "claimed"); '] * 3 + ([] if same else [f'assert(self.fits{m}({given}i), "claimed"); ']) + [''])
+                    got.append(f'at{k} : (fn(self : &Self{a}, i : usize) -> usize)({{ {claim}i }})')
+                    rnd.shuffle(got)
+                    tr = f'{head}({arg})' if arg else head
+                    impls.append(f'impl({"generic(T : Type), " if insts else ""}{name}{"(T)" if insts else ""}, {tr}(\n  ' + ',\n  '.join(got) + '\n));')
+                    for inst in insts or [None]:
+                        value = f'{name}({inst[0]})(a : {inst[1]})' if inst else f'{name}(a : usize(0))'
+                        calls.append((value, k, f'{arg}(1), ' if arg else ''))
+            if rnd.random() < 0.25:
+                plain = [t for t, i in types if not i]
+                if plain:
+                    impls.append(f'impl({rnd.choice(plain)}, own{k} : (fn(self : &Self) -> usize)({c()}));')
+        rnd.shuffle(impls)
+        rnd.shuffle(calls)
+        lines = []
+        for j, (value, k, x) in enumerate(calls[:4]):
+            lines.append(f'v{j} := {value};')
+            lines.append(f'if((p1 % u32({min(len(calls), 4)})) == u32({j}), {{ r{j} := v{j}.at{k}({x}{rnd.choice(['i', c()])}); assert(r{j} < {c()}, "claimed"); }});')
+        text = '\n'.join(out + impls)
+        body = '\n  '.join(lines)
+        self.text = f'{text}\nfn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{\n  i := usize(p0 % u32(11));\n  {body}\n  p0\n}});\n'
+
+    def run(self):
+        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}(u32(_mix(k, usize({self.n}), usize(1)) & u64(65535)), u32(_mix(k, usize({self.n}), usize(2)) & u64(65535))); }});\n'
+
+
+def program(seed, functions, inputs, later, defaults):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
         if rnd.random() < later:
             all_.append(Later(rnd, n))
+            continue
+        if defaults and rnd.random() < defaults:
+            all_.append(Defaults(rnd, n))
             continue
         fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
         all_.append(fns[-1])
@@ -808,7 +890,7 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults))
     exe = os.path.join(where, name)
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
@@ -858,6 +940,7 @@ def main():
     p.add_argument('--functions', type=int, default=50)
     p.add_argument('--inputs', type=int, default=40)
     p.add_argument('--later', type=float, default=0.3, help='the share of functions whose locals are lent somewhere (class Later)')
+    p.add_argument('--defaults', type=float, default=0.1, help='the share of functions that call members which an impl leaves to the default of its trait (class Defaults)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
