@@ -6,7 +6,8 @@ type-checked by every command, and asserted when the program runs: a
 `requires` on entry, an `ensures` at every return. A violated clause stops the
 program. `check`, `compile` and `build` can also try to prove those checks and
 report which ones they proved ([What is proved](#what-is-proved)); a proved
-check still runs. A clause that cannot run is counted
+check still runs, unless the build is asked to
+[leave it out](#leaving-proved-checks-out---proved-checks-erase). A clause that cannot run is counted
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
 
 What a section below says a proof owes is what the clause states: the
@@ -851,7 +852,8 @@ operation that does not overflow, a divisor that is not zero, a shift count in r
 A conversion to a narrower integer has no check and no line: `u8(n)` keeps the low bits.
 State the range in a clause where it matters.
 
-**The program is the same with and without `--report`.** A proved check still runs.
+**The program is the same with and without `--report`.** A proved check still runs, unless the build is asked to
+[leave it out](#leaving-proved-checks-out---proved-checks-erase).
 
 ```yo
 at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
@@ -975,6 +977,46 @@ the search is a number of steps.
 `yo test` proves nothing and runs every check. `yo test --prove-checks` proves the
 checks of the test program first and fails a test in which a proved check fails. Such a
 failure is a fault in the compiler, never in the test.
+
+### Leaving proved checks out: `--proved-checks erase`
+
+A proved check runs like every other. `--proved-checks erase` on `yo compile` or `yo build` proves
+the checks and leaves the proved ones out of the program. `keep` is the default.
+
+```yo
+{ println } :: import("std/fmt");
+half :: (fn(a : i32, requires(a >= i32(0)), ensures(r <= a)) -> (r : i32))(a / i32(2));
+main :: (fn() -> unit)({
+  println(`${half(i32(9))}`);
+});
+export(main);
+```
+
+```text
+$ yo compile src/half.yo --proved-checks erase --report -o half
+src/half.yo:2:33: half: requires: runs (it is checked at the function's entry, for every caller)
+src/half.yo:2:55: half: ensures: proved, erased
+src/half.yo:2:78: half: division: proved, erased
+src/half.yo:2:78: half: overflow: proved, erased
+src/half.yo:4:14: main: requires of half: proved (stays: the function that is called checks it, for every caller)
+contracts: 5 check(s): 4 proved (set 038fd56f), 1 not proved; erased 3 proved checks (set d829f10b), every other check still runs
+```
+
+What goes and what stays:
+
+- An `ensures`, an `invariant` and the guards the compiler adds (bounds, overflow, division, shift) go when they are
+  proved and nothing in them can end the program or change a value that is read later.
+- A `requires` always stays. The proofs of the function's own checks rest on it, and any caller may break it.
+- An `assert` stays, also a proved one.
+- A check stays when a function with a contract was called on the way to it and the proof went through the body of that
+  function. The line names the function.
+- A check that is not proved runs, as in every build.
+
+With `--report` each proved check says `erased`, or why it stays. Without it the build prints the summary alone.
+
+A build with `erase` has to find the proofs, so it takes longer. `yo test` leaves nothing out. An erased check that
+would have failed is a fault in the compiler, and the program does not stop there: choose `erase` where the speed
+or the size of the program is worth that trust.
 
 ## Written specs
 

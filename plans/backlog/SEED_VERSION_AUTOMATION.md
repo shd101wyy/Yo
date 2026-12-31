@@ -116,7 +116,7 @@ wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-ch
 **The library builtins (v0.2.99):** those of v0.2.98 count at most four arguments and refuse the fifth, which is this one
 (`issues/fixed/2026-12-31-a-library-of-a-build-file-cannot-be-told-to-erase-its-proved-checks.md`).
 
-**Generation B (parked, v0.2.100, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in
+**Generation B (parked, v0.2.100; the setting itself is public):** `Executable`, `StaticLibrary` and `SharedLibrary` in
 `std/build.yo` get `(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and
 `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` name it. All three get it together, once `SEED_VERSION` is v0.2.99: the builtins of
 v0.2.98 refuse it for the two libraries, the seed evaluates `std/build.yo`, and one refused call fails the whole module.

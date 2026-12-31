@@ -150,10 +150,6 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 To find what a wrong function should have done, read its lowered body: `YO_YIR=dump:<name> yo compile …`. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of that dump.
 
-### Leaving proved checks out: `YO_ERASE_PROVED_CHECKS`
-
-`--proved-checks erase` (PROOF_KERNEL step KE) is refused, whatever prints the C, until its gate is met: a wrong proof would take a check out of a program. `YO_ERASE_PROVED_CHECKS=1` lets the compiler's own tests and the runs of that gate use it. **A program built with it may lack a check that would have failed**, so nothing else is built that way. The variable goes away when the setting becomes public. The CLI case `compile-refuses-to-erase-proved-checks` holds the refusal. Opening the setting is its own decision; the default printer has no say in it.
-
 A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py --yo <binary> --std-path ./std --seed <n> --seconds 600`. It writes random `match` programs (or-patterns at any depth, guards, ranges, owned and lent values, values known at compile time), computes each answer itself and runs them through the C printer, and with `--via c,llvm` through LLVM too, with the address sanitizer. `--seed <seed> --programs 1` makes a failing program again.
 
 ### The LLVM backend: `YO_BACKEND`

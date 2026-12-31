@@ -198,7 +198,7 @@ checked when the program runs. An invariant is owed by the rule for loops, not b
 | Solver knobs | | `--rlimit`, the 20× retry, `:pattern` triggers and the `unknown` reasons go with Z3; a pass has a step limit, and names it |
 | A failed proof | the obligation's id and place | a counter-example only where a pass finds one (the SAT and arithmetic passes do); otherwise the open goal and its facts, in the form [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA6 proposes |
 | Proof steps | `ghost(lemma(...))` | `assert_by` and `calc` (§9) are needed sooner: the search is weaker than Z3, so an author splits a goal more often |
-| Erasing a proved check | | none until KE (§11.2; it read "until S6b, after K6"): every check stays in the binary. `--proved-checks` and `proved_checks` are deleted at K0 and return with KE, with `keep` as the default until S6b |
+| Erasing a proved check | | on request since KE (§11.2; it read "until S6b, after K6"): `--proved-checks erase`, with `keep` as the default until S6b |
 
 ## 5. Steps
 
@@ -726,16 +726,14 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 5. **The printer: written (2026-12-30).** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed
 >    from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
 >    evaluation and then go on to the printer, without the checks that may go. Each such body is validated again.
-> 6. **The setting: `yo compile` has it.** `yo compile a.yo --proved-checks erase` leaves the checks out, and
->    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. `--help` does not name it yet. `yo build` has it too: the three artifact builtins read `proved_checks`
+> 6. **The setting: public since v0.2.100.** `yo compile a.yo --proved-checks erase` leaves the checks out, and
+>    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. `yo build` has it too: the three artifact builtins read `proved_checks`
 >    (`"keep"` or `"erase"`), `yo build --proved-checks keep|erase` takes the place of what the build file says, and the build prints the
 >    same line, in which a check counts as erased when one of its programs left it out. Such a program is not taken from the shared cache
 >    and does not start from a copy of the watch. With `--report` a proved check says `erased`, or why it stays. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
->    with every check. Still to write: the field in `std/build.yo`'s configs, which comes with the manual when the setting is public
+>    with every check. Still to write: the field in `std/build.yo`'s configs, which waits for the seed
 >    ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)); and `assert`, a call of a std function and no `check` statement, whose
 >    proved ones all stay so far.
->    **It is refused with a message of its own until it is opened**; `YO_ERASE_PROVED_CHECKS=1` is for the
->    tests and for the runs of the gate (the CLI case `compile-refuses-to-erase-proved-checks`).
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a

@@ -3,7 +3,8 @@
 契约在运行时检查。`requires`、`ensures` 以及本页的其他子句写在函数签名（或循环头）中，
 每个命令都会对它们做类型检查，并在程序运行时断言它们：`requires` 在入口处，`ensures`
 在每次返回时。违反的子句会让程序停止。`check`、`compile` 与 `build` 还可以尝试证明这些检查，
-并报告证明了哪些（[证明了什么](#证明了什么)）；已证明的检查仍然运行。无法运行的子句只计数
+并报告证明了哪些（[证明了什么](#证明了什么)）；已证明的检查仍然运行，除非要求构建
+[省去它](#省去已证明的检查--proved-checks-erase)。无法运行的子句只计数
 （[运行与计数](#运行与计数)）。
 
 下文各节说某个证明欠下什么，说的就是该子句陈述了什么：以这种方式读取子句的验证器只在
@@ -720,7 +721,8 @@ not load`），无论是否带契约。
 `ensures`、它所做的每次调用的 `requires`、它的循环的 `invariant`、它的 `assert`，以及编译器添加的保护（下标在界内、运算不溢出、
 除数不为零、移位量在范围内）。向更窄整数的转换没有检查，也没有对应的行：`u8(n)` 只保留低位。需要时，请在子句中写明范围。
 
-**有没有 `--report`，程序都相同。** 已证明的检查仍然运行。
+**有没有 `--report`，程序都相同。** 已证明的检查仍然运行，除非要求构建
+[省去它](#省去已证明的检查--proved-checks-erase)。
 
 ```yo
 at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
@@ -823,6 +825,44 @@ copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
 
 `yo test` 不证明任何东西，并运行每个检查。`yo test --prove-checks` 先证明测试程序的检查，若某个已证明的
 检查失败，则该测试失败。这样的失败是编译器的错误，绝不是测试的错误。
+
+### 省去已证明的检查：`--proved-checks erase`
+
+已证明的检查与其他检查一样运行。在 `yo compile` 或 `yo build` 上加 `--proved-checks erase`，会先证明各项检查，
+再把已证明的检查从程序中省去。默认是 `keep`。
+
+```yo
+{ println } :: import("std/fmt");
+half :: (fn(a : i32, requires(a >= i32(0)), ensures(r <= a)) -> (r : i32))(a / i32(2));
+main :: (fn() -> unit)({
+  println(`${half(i32(9))}`);
+});
+export(main);
+```
+
+```text
+$ yo compile src/half.yo --proved-checks erase --report -o half
+src/half.yo:2:33: half: requires: runs (it is checked at the function's entry, for every caller)
+src/half.yo:2:55: half: ensures: proved, erased
+src/half.yo:2:78: half: division: proved, erased
+src/half.yo:2:78: half: overflow: proved, erased
+src/half.yo:4:14: main: requires of half: proved (stays: the function that is called checks it, for every caller)
+contracts: 5 check(s): 4 proved (set 038fd56f), 1 not proved; erased 3 proved checks (set d829f10b), every other check still runs
+```
+
+哪些省去，哪些保留：
+
+- `ensures`、`invariant` 以及编译器添加的保护（下标、溢出、除法、移位），在已被证明、并且其中没有任何东西能结束程序或
+  改变之后读取的值时省去。
+- `requires` 总是保留。函数自身检查的证明以它为依据，而任何调用者都可能违反它。
+- `assert` 保留，即使已被证明。
+- 若在到达某个检查的路上调用了带契约的函数，而证明经过了那个函数的函数体，则该检查保留，对应的行会写明是哪个函数。
+- 未证明的检查照常运行，与每次构建相同。
+
+加上 `--report`，每个已证明的检查会写明 `erased`，或者写明为什么保留。不加时，构建只打印汇总。
+
+带 `erase` 的构建必须找到证明，所以耗时更长。`yo test` 不省去任何检查。若一个被省去的检查本来会失败，那是编译器的
+错误，而程序不会在那里停下：只在程序的速度或大小值得这份信任时才选择 `erase`。
 
 ## 书面规约
 

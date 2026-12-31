@@ -734,6 +734,7 @@ Options:
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
+  --proved-checks <keep|erase>  erase: leave the proved checks out of every artifact (default: keep)
   --no-cache             Build everything again and take nothing from a cache
   --watch                Rebuild on source changes
   --poll-ms <ms>         Watch poll interval (default 200)
@@ -812,7 +813,8 @@ round that runs.
 From the second round on a build is faster than one without `--watch`: the watch
 evaluates the modules of the standard library that the project uses, and a round
 starts from them. This does not hold on Windows, for an artifact with a `target`
-other than the host, for an artifact of a dependency, or with `--report`.
+other than the host, for an artifact of a dependency, or with `--report` or
+`--proved-checks erase`.
 
 The watch looks at the `.yo` files below the current directory, `build.yo` among
 them, but not in `vendor/`, `node_modules/` or `.git/`; at `yo.toml` and `yo.lock`;
@@ -1017,7 +1019,9 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
 `yo build --report` also tries to prove the checks the package runs, and says in
 one line how many it proved
 ([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#what-is-proved)). The artifacts
-are the same, and no build calls an external solver. A dependency's clauses are its own package's: its
+are the same, and no build calls an external solver.
+`yo build --proved-checks erase` leaves the proved checks out of every artifact
+([what goes and what stays](FORMAL_VERIFICATION.md#leaving-proved-checks-out---proved-checks-erase)). A dependency's clauses are its own package's: its
 consumer asserts the ones that run, and counts none.
 
 ## Dependencies

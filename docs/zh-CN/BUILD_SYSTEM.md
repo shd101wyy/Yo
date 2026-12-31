@@ -723,6 +723,7 @@ Options:
   --locked               若解析依赖会改动 yo.lock 则失败
   --offline              若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen               同时 --locked 与 --offline
+  --proved-checks <keep|erase>  erase：从每个产物中省去已证明的检查（默认：keep）
   --no-cache             全部重新构建，不使用任何缓存
   --watch                源码变化时重新构建
   --poll-ms <ms>         监听轮询间隔（默认 200）
@@ -782,7 +783,7 @@ Copied the same build from the shared cache
 
 从第二轮起，构建比不带 `--watch` 时更快：监听进程会求值项目用到的标准库模块，每一轮都从这些
 已求值的模块开始。以下情况除外：Windows、`target` 不是本机的产物、依赖包的产物，以及使用
-`--report` 时。
+`--report` 或 `--proved-checks erase` 时。
 
 监听的文件包括：当前目录下的 `.yo` 文件（含 `build.yo`，但不含 `vendor/`、`node_modules/` 和
 `.git/` 里的文件）；`yo.toml` 和 `yo.lock`；以及编译读取的其他所有文件：`comptime_read_file` 的
@@ -962,7 +963,9 @@ contracts: 2 clause(s) unchecked — nothing checks them at run time, and no com
 ```
 
 `yo build --report` 还会尝试证明包中运行的检查，并用一行说明证明了多少
-（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。构建产物不变，也没有构建会调用外部求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
+（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。构建产物不变，也没有构建会调用外部求解器。
+`yo build --proved-checks erase` 会从每个产物中省去已证明的检查
+（[哪些省去，哪些保留](FORMAL_VERIFICATION.md#省去已证明的检查--proved-checks-erase)）。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
 
 ## 依赖管理
 
