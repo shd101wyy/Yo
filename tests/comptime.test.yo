@@ -3931,3 +3931,18 @@ test("a call a compile-time guard rules out makes no instance", {
 test("a requires that names a run-time parameter stays an entry check", {
   assert(_mj20_half(i32(8)) == i32(4), "the clause is checked when the program runs");
 });
+// issues/fixed/2026-12-25-a-compile-time-recur-called-from-a-function-body-is-an-internal-compiler-error.md
+_recur_factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(if(n <= 1, 1, n * recur(n - 1)));
+_recur_sum :: (fn(comptime(n) : i32, comptime(acc) : i32) -> comptime(i32))(
+  cond((n <= i32(0)) => acc, true => recur(n - i32(1), acc + n))
+);
+_calls_recur :: (fn(x : i32) -> i32)(x + i32(_recur_factorial(4)));
+test("a compile-time function that a function body calls runs itself with recur", {
+  x :: _recur_factorial(5);
+  assert(i32(x) == i32(120), "a `::` binding");
+  comptime_assert(_recur_factorial(6) == 720);
+  y := i32(_recur_factorial(3));
+  assert(y == i32(6), "a value of the run");
+  assert(_recur_sum(i32(4), i32(0)) == i32(10), "two arguments");
+  assert(_calls_recur(i32(1)) == i32(25), "in another function");
+});
