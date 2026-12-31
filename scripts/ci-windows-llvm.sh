@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# ci-windows-llvm.sh [<version of LLVM> | zig]
+#
+# For the Windows jobs of backend-llvm.yml: put a clang on the PATH of the job's later steps. Without an argument it is
+# the LLVM of the runner's image, or Chocolatey's; with a version, that release of the LLVM project; with `zig`, zig's
+# wheel and the image's LLVM. It says which Python that LLVM's lldb loads (the output `python`).
+set -euo pipefail
+asked=${1:-}
+llvm="/c/Program Files/LLVM"
+arch=x64
+[ "$RUNNER_ARCH" = ARM64 ] && arch=arm64
+
+again() { for _ in 1 2 3; do "$@" && return 0; sleep 60; done; return 1; }
+choco_llvm() { choco install llvm -y --no-progress > choco.txt || { tail -15 choco.txt; return 1; }; }
+
+case $asked in
+  "" | zig) again choco_llvm ;;
+  *)
+    file=LLVM-$asked-$([ $arch = arm64 ] && echo woa64 || echo win64)
+    ext=exe
+    [ "${asked%%.*}" -ge 23 ] && ext=msi
+    again curl -fsSL --retry 3 -o "$file.$ext" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$asked/$file.$ext"
+    llvm=/c/llvm-$asked
+    mkdir -p "$llvm"
+    # The installers are not run: 7-Zip unpacks the first kind, and `msiexec /a` the second.
+    if [ $ext = exe ]; then 7z x -y "-o$(cygpath -w "$llvm")" "$file.exe" > /dev/null
+    else MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$file.msi" /qn "TARGETDIR=$(cygpath -w "$llvm")"; fi
+    clang=$(find "$llvm" -name clang.exe | head -1)
+    [ -n "$clang" ] || { echo "::error::no clang.exe in $file.$ext"; find "$llvm" -maxdepth 3 | head -20; exit 1; }
+    llvm=$(dirname "$(dirname "$clang")")
+    ;;
+esac
+cygpath -w "$llvm/bin" >> "$GITHUB_PATH"
+export PATH="$llvm/bin:$PATH"
+clang --version | head -3
+# AddressSanitizer's DLL, for a program that `yo test` does not start.
+cygpath -w "$(clang --print-resource-dir)/lib/windows" >> "$GITHUB_PATH"
+if [ "$asked" = zig ]; then
+  python -m pip install --quiet --target zig-wheel ziglang==0.16.0
+  cygpath -w "$PWD/zig-wheel/ziglang" >> "$GITHUB_PATH"
+  zig-wheel/ziglang/zig.exe cc --version | head -2
+fi
+if [ -f "$llvm/bin/liblldb.dll" ]; then
+  python=$(llvm-readobj --coff-imports "$llvm/bin/liblldb.dll" | grep -io -m1 'python3[0-9]*' | tr -dc 0-9) || true
+  minor=${python#3}
+  echo "liblldb.dll loads python$python.dll"
+  echo "python=3.${minor:-13}" >> "$GITHUB_OUTPUT"
+fi

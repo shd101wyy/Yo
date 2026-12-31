@@ -36,7 +36,9 @@ if [ "${DEBUGGER:-gdb}" = gdb ] && command -v gdb > /dev/null; then
   want gdb d.log "scaled (at=0x" "by=5) at" "shown.yo:9" "= {x = 3, y = 4}" "sum = 7" "main (" "shown.yo:32" "= 4" \
     "shown.yo:16" "= 8" "= 16" "in twice (base=8)" "in main (" "shown.yo:25" "= 0" "shown.yo:38" "= 41"
 elif [ "${DEBUGGER:-}" = cdb ]; then
-  printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' 'bu `shown.yo:25`' 'bu `shown.yo:38`' g kn dv g dv g dv 'bc 2' g dv q > cdb.txt
+  command -v cdb > /dev/null || { echo "no cdb: it is in the Windows SDK's Debugging Tools"; ls "/c/Program Files (x86)/Windows Kits/10/Debuggers"; exit 1; }
+  # A stop prints no line, so each one asks for the callers; `dx` reads through the address that a frame has of a local.
+  printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' 'bu `shown.yo:25`' 'bu `shown.yo:38`' g kn dv 'dx *at' g kn dv g kn dv 'dx i' 'bc 2' g kn dv 'dx before' q > cdb.txt
   cdb -lines -y . -cf cdb.txt ./shown.exe > d.log 2>&1
   want cdb d.log "shown.yo @ 9" "by = 0n5" "sum = 0n7" "shown.yo @ 32" "shown.yo @ 16" "more = 0n8" "inside = 0n16" "shown.yo @ 25" "i = 0n0" \
     "shown.yo @ 38" "before = 0n41"

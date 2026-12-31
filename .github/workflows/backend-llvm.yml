@@ -14,8 +14,9 @@ name: LLVM backend
 #   - internal: tests/internal, each file a program with the compiler in it;
 #   - tsan: the thread corpus under ThreadSanitizer;
 #   - twins: the compiler built through LLVM against the one built through C,
-#     and the fixpoint through LLVM (scripts/backend-twins.sh), on Linux and on
-#     each Windows of `platforms`;
+#     and the fixpoint through LLVM (scripts/backend-twins.sh);
+#   - memory: the most memory of the compiler's own build through each backend
+#     (Windows);
 #   - clangs: std and a quarter of the suite with each clang from the oldest
 #     that is supported, and with zig;
 #   - repeat: the tests with threads, tasks, processes and sockets, many times
@@ -25,10 +26,12 @@ name: LLVM backend
 #   - programs: generated programs, through C and through LLVM, print the same
 #     (scripts/backend-programs.py);
 #   - debug: what gdb, lldb and AddressSanitizer say of a program built with -g
-#     (scripts/check-debug-info.sh); `programs` and `debug` run on each Windows
-#     of `platforms` too, where the debugger reads CodeView;
+#     (scripts/check-debug-info.sh); on Windows it is lldb or cdb and CodeView;
 #   - ledger: what was left to C on each platform, with its reason. A function
 #     that was left makes the run red.
+# `platforms` chooses where: Linux runs a part when a Linux is among them, and
+# each Windows of them runs all of `parts` but `tsan` (LLVM has none for it), as
+# jobs of its own with a compiler made there. macOS runs `suite` and `debug`.
 # With `auto` a function that the backend cannot print is made through C and
 # counted, so one run lists all of them. With `llvm` it is an error of its file.
 
@@ -41,11 +44,11 @@ on:
         options: ["auto", "llvm"]
         default: "auto"
       parts:
-        description: "The jobs to run, of: suite internal cli tsan twins clangs repeat checks programs debug"
+        description: "The jobs to run, of: suite internal cli tsan twins memory clangs repeat checks programs debug"
         type: string
-        default: "suite internal cli tsan twins clangs repeat checks programs debug"
+        default: "suite internal cli tsan twins memory clangs repeat checks programs debug"
       platforms:
-        description: "The platforms of the suite, and of twins, programs and debug on Windows, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+        description: "Where they run, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
         default: "linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
       times:
@@ -82,6 +85,7 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       linux: ${{ steps.plan.outputs.linux }}
       musl: ${{ steps.plan.outputs.musl }}
+      chips: ${{ steps.plan.outputs.chips }}
       windows: ${{ steps.plan.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
@@ -94,8 +98,6 @@ jobs:
           import json, os, re
           platforms, parts = (os.environ[n].replace(',', ' ').split() for n in ('PLATFORMS', 'PARTS'))
           asked = platforms if 'suite' in parts else []
-          # Windows runs these parts too, in jobs of its own: they need its C.
-          windows = [p for p in platforms if p.startswith('windows') and {'programs', 'debug', 'twins'} & set(parts)]
           TARGETS = {
               'linux-x64-musl': 'x86_64-unknown-linux-musl',
               'macos-arm64': 'aarch64-apple-darwin',
@@ -111,6 +113,23 @@ jobs:
               'windows-arm64': ('windows-11-arm', 4),
           }
           LINUX = {'linux-x64': 'ubuntu-latest', 'linux-arm64': 'ubuntu-24.04-arm'}
+          # The parts that Windows has beside the suite: a job for each of these, on each chip that is asked for.
+          numbered = lambda n: [{'label': str(i)} for i in range(n)]
+          THREADS = 'tests/sync/*.test.yo tests/thread.test.yo tests/thread-pool.test.yo tests/arc.test.yo tests/send-sync.test.yo tests/cross-thread-wake.test.yo tests/spawn-blocking.test.yo tests/parallelism-soundness.test.yo tests/async/mutex-threads.test.yo tests/async/wake-after-main.test.yo tests/async/channel.test.yo'
+          TASKS = 'tests/async/*.test.yo tests/async-*.test.yo tests/coroutines.test.yo tests/generators.test.yo tests/closure-inside-io-async.test.yo tests/match-async-arms.test.yo'
+          IO = 'tests/net/*.test.yo tests/io/*.test.yo tests/process/*.test.yo tests/process.test.yo tests/fs/*.test.yo tests/http/*.test.yo'
+          ON_WINDOWS = {
+              'internal': numbered(12),
+              'cli': numbered(6),
+              'twins': [{'label': 'compilers'}],
+              'memory': [{'label': 'peak'}],
+              'clangs': [{'label': cc, 'cc': cc} for cc in ('18.1.8', '22.1.8', '23.1.5', 'zig')],
+              'repeat': [{'label': f'{name}-O{o}', 'files': files, 'optimize': o} for name, files in (('threads', THREADS), ('tasks', TASKS), ('io', IO)) for o in (0, 2)],
+              'checks': numbered(4),
+              'programs': [{'label': seed} for seed in ('1000', '2000', '3000')],
+              'debug': [{'label': 'information'}],
+          }
+          windows = [p for p in platforms if p.startswith('windows') and p in NATIVE and set(ON_WINDOWS) & set(parts)]
           unknown = [p for p in platforms if p not in {**TARGETS, **LINUX}]
           if unknown:
               raise SystemExit(f'::error::unknown platforms: {unknown}')
@@ -118,7 +137,10 @@ jobs:
           print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in TARGETS if p in asked + windows]))
           print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in asked if p in NATIVE for i in range(NATIVE[p][1])]))
           print('linux=' + rows([{'platform': p, 'os': LINUX[p], 'shard': i} for p in asked if p in LINUX for i in range(4)]))
-          print('windows=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p]} for p in windows if p in NATIVE]))
+          if windows:
+              chips = [{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p]} for p in windows]
+              print('chips=' + rows(chips))
+              print('windows=' + rows([{**chip, 'part': part, **row} for part, some in ON_WINDOWS.items() if part in parts for row in some for chip in chips]))
           print('musl=' + rows([{'shard': i} for p in asked if p == 'linux-x64-musl' for i in range(4)]))
           # test.yml's pin: this workflow has none of its own for a release to raise.
           print('seed=' + re.search(r'^ +SEED_VERSION: (v\S+)', open('.github/workflows/test.yml').read(), re.M)[1])
@@ -377,7 +399,7 @@ jobs:
   internal:
     name: internal tests, shard ${{ matrix.shard }}/12
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'internal') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'internal') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -425,7 +447,7 @@ jobs:
   cli:
     name: CLI cases, shard ${{ matrix.shard }}/4
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'cli') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'cli') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -454,7 +476,7 @@ jobs:
   tsan:
     name: ThreadSanitizer
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'tsan') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'tsan') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -488,7 +510,7 @@ jobs:
   twins:
     name: twin compilers and the fixpoint (${{ matrix.os }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'twins') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'twins') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
     strategy:
@@ -525,7 +547,7 @@ jobs:
   clangs:
     name: std and a quarter of the suite (${{ matrix.cc }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'clangs') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'clangs') && contains(inputs.platforms, 'linux') }}
     # The newest Ubuntu for which apt.llvm.org has clang 18, 19 and 20.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -578,7 +600,7 @@ jobs:
   repeat:
     name: ${{ inputs.times }} runs (${{ matrix.os }}, ${{ matrix.name }}, -O${{ matrix.optimize }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'repeat') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'repeat') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
@@ -618,7 +640,7 @@ jobs:
   checks:
     name: suite with YO_IR_CHECK, shard ${{ matrix.shard }}/4
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'checks') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'checks') && contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -649,7 +671,7 @@ jobs:
   programs:
     name: generated programs (${{ matrix.os }}, from seed ${{ matrix.seed }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'programs') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'programs') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -678,7 +700,7 @@ jobs:
   debug:
     name: debug information (${{ matrix.platform }})
     needs: [plan, stage1]
-    if: ${{ !cancelled() && contains(inputs.parts, 'debug') }}
+    if: ${{ !cancelled() && contains(inputs.parts, 'debug') && contains(inputs.platforms, 'linux') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -701,115 +723,183 @@ jobs:
           chmod +x yo-stage1
           bash scripts/check-debug-info.sh ./yo-stage1
 
-  windows:
-    name: generated programs and lldb (${{ matrix.platform }})
+  # Windows. One compiler for each chip, made from its C, and then a job for each row of the plan's `windows`: a part,
+  # with a number where it is cut in several.
+  windows-compiler:
+    name: The compiler (${{ matrix.platform }})
     needs: [plan, cross-emit]
-    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && (contains(inputs.parts, 'programs') || contains(inputs.parts, 'debug')) }}
-    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
-    timeout-minutes: 180
+    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && needs.plan.outputs.chips != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.chips) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+      - run: bash scripts/ci-windows-llvm.sh
+      # The command of native.yml's test-native.
+      - name: Compile the compiler natively
+        run: |
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+          ./yo-suite.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-suite-${{ matrix.platform }}
+          path: yo-suite.exe
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    name: ${{ matrix.part }} ${{ matrix.label }} (${{ matrix.platform }})
+    needs: [plan, windows-compiler]
+    if: ${{ !cancelled() && needs.windows-compiler.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
     defaults:
       run:
         shell: bash
+    env:
+      YO_BACKEND_ASKED: ${{ inputs.backend }}
+      GITHUB_TOKEN: ${{ github.token }}
+      # LLVM has no sanitizer runtime for arm64.
+      SAN: ${{ matrix.platform == 'windows-arm64' && '--disable-sanitize' || '' }}
     steps:
       - uses: actions/checkout@v4
-        if: ${{ !matrix.none }}
         with:
           submodules: recursive
       - uses: actions/download-artifact@v8
-        if: ${{ !matrix.none }}
         with:
-          name: suite-c-${{ matrix.platform }}
-          path: cross
-      - id: llvm
-        name: Install LLVM, compile the compiler natively
-        if: ${{ !matrix.none }}
+          name: yo-suite-${{ matrix.platform }}
+      - name: Install ${{ matrix.cc || 'LLVM' }}
+        id: llvm
         run: |
-          for i in 1 2 3; do choco install llvm -y --no-progress | tail -15; [ "${PIPESTATUS[0]}" = 0 ] && break; sleep 60; done
-          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-          export PATH="/c/Program Files/LLVM/bin:$PATH"; clang --version | head -1
-          # AddressSanitizer's DLL, for a program that `yo test` does not start.
-          cygpath -w "$(clang --print-resource-dir)/lib/windows" >> "$GITHUB_PATH"
-          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
-            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
-          python=$(llvm-readobj --coff-imports "/c/Program Files/LLVM/bin/liblldb.dll" | grep -io -m1 'python3[0-9]*' | tr -dc 0-9)
-          minor=${python#3}
-          echo "liblldb.dll loads python$python.dll"; echo "python=3.${minor:-13}" >> "$GITHUB_OUTPUT"
+          bash scripts/ci-windows-llvm.sh ${{ matrix.cc }}
+          echo "YO_STD=$(cygpath -m "$PWD")/std" >> "$GITHUB_ENV"
+          mkdir -p logs
       # LLVM's lldb loads the Python it was built with, or any one where it asks for `python3.dll` (LLVM 23).
       - uses: actions/setup-python@v5
-        if: ${{ !matrix.none }}
+        if: ${{ matrix.part == 'debug' && matrix.platform == 'windows-x64' }}
         with:
           python-version: ${{ steps.llvm.outputs.python }}
           architecture: x64
       - name: Generated programs
-        if: ${{ !cancelled() && !matrix.none && contains(inputs.parts, 'programs') }}
+        if: ${{ matrix.part == 'programs' }}
         run: |
-          python -I scripts/backend-programs.py ./yo-suite.exe --seed 1000 --count 60 --jobs 3 --keep kept \
+          python -I scripts/backend-programs.py ./yo-suite.exe --seed ${{ matrix.label }} --count 60 --jobs 3 --keep logs \
             ${{ matrix.platform == 'windows-arm64' && '--no-sanitize' || '' }}
       # LLVM's arm64 build for Windows has no lldb, and the x64 one takes a breakpoint of an arm64 program for a signal.
-      # AddressSanitizer is on x64 alone.
       - name: A debugger and AddressSanitizer
-        if: ${{ !cancelled() && !matrix.none && contains(inputs.parts, 'debug') }}
+        if: ${{ matrix.part == 'debug' }}
         run: |
           if [ "${{ matrix.platform }}" = windows-arm64 ]; then
-            ls "/c/Program Files (x86)/Windows Kits/10/Debuggers" || true
             export PATH="/c/Program Files (x86)/Windows Kits/10/Debuggers/arm64:$PATH" DEBUGGER=cdb SANITIZE=no
           else export DEBUGGER=lldb; fi
           bash scripts/check-debug-info.sh ./yo-suite.exe
-      - uses: actions/upload-artifact@v4
-        if: ${{ failure() && !matrix.none }}
-        with:
-          name: programs-${{ matrix.platform }}
-          path: kept
-          if-no-files-found: ignore
-          retention-days: 14
-
-  windows-twins:
-    name: twin compilers and the fixpoint (${{ matrix.platform }})
-    needs: [plan, cross-emit]
-    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && contains(inputs.parts, 'twins') }}
-    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
-    timeout-minutes: 340
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        if: ${{ !matrix.none }}
-        with:
-          submodules: recursive
-      - uses: actions/download-artifact@v8
-        if: ${{ !matrix.none }}
-        with:
-          name: suite-c-${{ matrix.platform }}
-          path: cross
-      - name: Four emissions, compared
-        if: ${{ !matrix.none }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          YO_BACKEND_ASKED: ${{ inputs.backend }}
+      - name: Twin compilers and the fixpoint
+        if: ${{ matrix.part == 'twins' }}
         run: |
-          for i in 1 2 3; do choco install llvm -y --no-progress | tail -15; [ "${PIPESTATUS[0]}" = 0 ] && break; sleep 60; done
-          export PATH="/c/Program Files/LLVM/bin:$PATH"; clang --version | head -1
-          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
-            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
           ./yo-suite.exe install --locked
           bash scripts/backend-twins.sh ./yo-suite.exe logs
+      # Item 10: C printed from the lowered bodies, and LLVM, each with its clangs, twice.
+      - name: The most memory of the compiler's own build
+        if: ${{ matrix.part == 'memory' }}
+        run: |
+          ./yo-suite.exe install --locked
+          mkdir -p out; r=0
+          for n in 1 2; do
+            for backend in c llvm; do
+              echo "== $backend, round $n"
+              more=; [ $backend = c ] && more="--emit-chunks auto"
+              YO_BACKEND=$backend python -I scripts/peak-memory.py ./yo-suite.exe compile src/main.yo --std-path ./std --optimize 2 --cc clang \
+                --no-cache $more -o out/yo-$backend > "logs/$backend-$n.log" 2>&1 || { r=1; tail -20 "logs/$backend-$n.log"; }
+              grep '^peak: \|^chunks: ' "logs/$backend-$n.log"
+            done
+          done
+          out/yo-llvm.exe --version
+          exit $r
+      # A test that fails through C too says nothing about this backend: it is named, and the run stays green.
+      - name: Internal tests
+        if: ${{ matrix.part == 'internal' }}
+        env:
+          YO_EMIT_REPORT: "1"
+        run: |
+          ./yo-suite.exe install --locked
+          files=$(scripts/bootstrap/differential_shard.sh ${{ matrix.label }} 12); [ -n "$files" ]
+          one() { # one <backend> <file> <log>
+            YO_BACKEND=$1 ./yo-suite.exe test "$2" --parallel 1 --verbose --c-compiler clang --disable-sanitize --compile-timeout-ms 3600000 --timeout 3600 > "$3" 2>&1
+          }
+          r=0
+          for f in $files; do
+            log="logs/$(basename "$f" .test.yo).log"
+            if one "$YO_BACKEND_ASKED" "$f" "$log"; then echo "ok $f"
+            elif one c "$f" c.txt; then
+              r=1; echo "::error file=$f::failed with the LLVM backend alone"; grep -v 'llvm: \(printed\|left\) \S*:' "$log" | tail -60
+            else echo "::warning file=$f::fails on this Windows through C too"; tail -40 c.txt; fi
+          done
+          exit $r
+      # The goldens are Linux'. What a case says here through C is recorded first, and LLVM has to say the same.
+      - name: CLI cases
+        if: ${{ matrix.part == 'cli' }}
+        run: |
+          export YO_SELF_BIN="$PWD/yo-suite.exe"
+          ./yo-suite.exe install --locked
+          bash scripts/cli-backends-agree.sh ${{ matrix.label }}/6 "$YO_BACKEND_ASKED" 2>&1 | tee logs/cli-${{ matrix.label }}.log
+          exit "${PIPESTATUS[0]}"
+      - name: The language suite with YO_IR_CHECK, and std on shard 0
+        if: ${{ matrix.part == 'checks' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_IR_CHECK: "1"
+        run: |
+          r=0
+          bash scripts/test-groups.sh ./yo-suite.exe 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.label }}/4 \
+            -- --verbose --c-compiler clang --disable-sanitize || r=1
+          if [ "${{ matrix.label }}" = 0 ]; then ./yo-suite.exe test ./std --verbose --c-compiler clang --disable-sanitize || r=1; fi
+          exit $r
+      - name: std and a quarter of the suite
+        if: ${{ matrix.part == 'clangs' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_EMIT_REPORT: "1"
+        run: |
+          CC=clang; [ "${{ matrix.cc }}" = zig ] && { CC=zig; SAN=--disable-sanitize; }
+          set -o pipefail; r=0
+          bash scripts/test-groups.sh ./yo-suite.exe 16 ./std -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/std.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          bash scripts/test-groups.sh ./yo-suite.exe 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4 \
+            -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/suite.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          exit $r
+      - name: Repeat
+        if: ${{ matrix.part == 'repeat' }}
+        env:
+          YO_BACKEND: ${{ inputs.backend }}
+        run: |
+          python -I scripts/repeat-tests.py ./yo-suite.exe --times ${{ inputs.times }} --out logs ${{ matrix.files }} \
+            -- --c-compiler clang --optimize ${{ matrix.optimize }} --disable-sanitize --compile-timeout-ms 3600000
+      # `logs-…` is what the ledger counts.
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && !matrix.none }}
+        if: ${{ !cancelled() }}
         with:
-          name: logs-twins-${{ matrix.platform }}
-          path: logs/*.log
+          name: ${{ contains('internal twins clangs', matrix.part) && 'logs' || 'said' }}-${{ matrix.platform }}-${{ matrix.part }}-${{ matrix.label }}
+          path: |
+            logs/*.log
+            logs/*.yo
+          if-no-files-found: ignore
           retention-days: 7
 
   ledger:
     name: What stays in C
-    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, windows-twins, clangs]
+    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, clangs, windows]
     if: ${{ !cancelled() && inputs.backend != 'c' }}
     runs-on: ubuntu-latest
     steps:
