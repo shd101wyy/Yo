@@ -511,8 +511,8 @@ export(main);
 ```
 
 - **They run.** Each clause is an assert at its sites, as an `ensures` is,
-  in every build, and a violated one stops the program. No command proves
-  them in this release ([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)).
+  in every build, and a violated one stops the program. `--report`
+  lists them with the other checks of the file ([FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#what-is-proved)).
 - **Reading the arguments.** A clause reads the argument of the resume it is
   about. A `&mut` argument, and an owned one the body takes, is read through
   `old(...)`, taken where the resume enters: `old(buf.len())`. A clause reads a
