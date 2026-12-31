@@ -105,10 +105,6 @@ token_position :: (fn(tok : &Token, ensures(r.len() >= usize(4))) -> (r : String
 body_key :: (fn(root : &AstExpr, ensures(r.len() >= usize(6))) -> (r : String))(
   `${token_position(&ast_expr_token(root))}#${ast_expr_id(root)}`
 );
-/// The `BodyKey` of the body rooted at `root`, evaluated for `instance`.
-body_key_of :: (fn(root : &AstExpr, instance : String, ensures(k.root == ast_expr_id(root))) -> (k : BodyKey))(
-  BodyKey(root : ast_expr_id(root), at : ast_expr_token(root), instance : instance)
-);
 // ---------------------------------------------------------------------------
 // Kinds and phases
 // ---------------------------------------------------------------------------
@@ -1415,13 +1411,6 @@ stmt_accesses :: (
 prov :: (fn(node : ExprId, token : &Token, ensures(p.reason.is_none() && p.written.is_none())) -> (p : Provenance))(
   Provenance(node : .Some(node), written : .None, token : Rc.clone(token), reason : .None)
 );
-/// The provenance of a statement of a recorded lowering: `written` is the
-/// node as the program wrote it, `node` the node it became.
-prov_lowered :: (
-  fn(node : ExprId, written : ExprId, token : &Token, reason : Option(Reason), ensures(p.written.is_some() && p.node.is_some())) -> (p : Provenance)
-)(
-  Provenance(node : .Some(node), written : .Some(written), token : Rc.clone(token), reason : reason)
-);
 /// The provenance of a statement no node asked for: its reason, and the
 /// token where the reason arose.
 prov_synth :: (fn(token : &Token, reason : Reason, ensures(p.node.is_none() && p.reason.is_some())) -> (p : Provenance))(
@@ -2103,10 +2092,6 @@ impl(
     list := self.place_list(places);
     self.body.positions.push(PositionRow(local : local, position : position, what : PositionOrigin.Bound(list)));
   }),
-  /// Record a rejection of the checker in this body.
-  add_rejection : (fn(self : &mut Self, code : String, token : &Token, ensures(self.body.rejections.len() == (old(self.body.rejections.len()) + usize(1)))) -> unit)({
-    self.body.rejections.push(Rejection(code : code, token : Rc.clone(token)));
-  }),
   /// Open a region of kind `kind` inside the innermost open one. Its first
   /// statement is the next one pushed.
   open_region : (
@@ -2134,12 +2119,6 @@ impl(
     self.body.regions(usize(r)).end = u32(self.body.stmts.len());
     r
   }),
-  /// The innermost open region.
-  current_region : (fn(self : &Self, requires(self.open.len() > usize(0)), ensures(usize(r) < self.body.regions.len())) -> (r : RegionId))(
-    self.open(self.open.len() - usize(1))
-  ),
-  /// The id the next statement pushed will have.
-  next_stmt : (fn(self : &Self, ensures(usize(s) == self.body.stmts.len())) -> (s : StmtId))(u32(self.body.stmts.len())),
   /// A new jump target, not bound to a statement yet.
   new_label : (fn(self : &mut Self, ensures(usize(l) == old(self.labels.len()))) -> (l : Label))({
     self.labels.push(NO_STMT);
@@ -2402,7 +2381,7 @@ body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > us
   true
 });
 export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId, OriginId, Label, NO_STMT);
-export(BodyKey, token_position, body_key, body_key_of);
+export(BodyKey, token_position, body_key);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
@@ -2414,4 +2393,4 @@ export(FrameState, Frame);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, fit, Body, empty_body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
-export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
+export(prov, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
