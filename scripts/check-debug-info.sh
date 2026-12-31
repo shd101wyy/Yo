@@ -4,8 +4,11 @@
 # What a debugger and a sanitizer say of a program whose functions are LLVM IR (plans/backlog/LLVM_BACKEND.md §7.2,
 # item 4): a breakpoint on a Yo line, the callers with their Yo names and lines, named locals with their values, in a
 # plain function, a closure, a generator and a task; and a report of AddressSanitizer with Yo positions (the names in
-# it are the object file's symbols, as with C). gdb where there is one, else lldb. YO_BACKEND_ASKED=c shows how the C
-# backend does, which is not expected to pass.
+# it are the object file's symbols, as with C). gdb where there is one, else lldb.
+#   DEBUGGER=lldb        lldb, where there is a gdb too
+#   DEBUGGER=cdb         Microsoft's debugger, of the Windows SDK
+#   SANITIZE=no          no AddressSanitizer: there is none for Windows on arm64
+#   YO_BACKEND_ASKED=c   how the C backend does, which is not expected to pass
 set -uo pipefail
 YO=$(realpath "${1:?usage: check-debug-info.sh <yo> [compiler]}")
 CC=${2:-clang}
@@ -26,19 +29,24 @@ want() { # want <what> <file> <text …>
   done
 }
 YO_BACKEND=${YO_BACKEND_ASKED:-llvm} "$YO" compile shown.yo --std-path "$STD" --cc "$CC" -g -o shown > c.log 2>&1 || { cat c.log; exit 1; }
-if command -v gdb > /dev/null; then
+if [ "${DEBUGGER:-gdb}" = gdb ] && command -v gdb > /dev/null; then
   gdb -q -batch -ex "break shown.yo:9" -ex "break shown.yo:16" -ex "break shown.yo:25" -ex "break shown.yo:38" -ex run \
     -ex bt -ex "p *at" -ex "info locals" -ex up -ex "p at.y" \
     -ex c -ex "p more" -ex "p inside" -ex "bt 3" -ex c -ex "p i" -ex "delete 3" -ex c -ex "p before" -ex "bt 2" ./shown > d.log 2>&1
   want gdb d.log "scaled (at=0x" "by=5) at" "shown.yo:9" "= {x = 3, y = 4}" "sum = 7" "main (" "shown.yo:32" "= 4" \
     "shown.yo:16" "= 8" "= 16" "in twice (base=8)" "in main (" "shown.yo:25" "= 0" "shown.yo:38" "= 41"
+elif [ "${DEBUGGER:-}" = cdb ]; then
+  printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' 'bu `shown.yo:25`' 'bu `shown.yo:38`' g kn dv g dv g dv 'bc 2' g dv q > cdb.txt
+  cdb -lines -y . -cf cdb.txt ./shown.exe > d.log 2>&1
+  want cdb d.log "shown.yo @ 9" "by = 0n5" "sum = 0n7" "shown.yo @ 32" "shown.yo @ 16" "more = 0n8" "inside = 0n16" "shown.yo @ 25" "i = 0n0" \
+    "shown.yo @ 38" "before = 0n41"
 else
   lldb -b -o "b shown.yo:9" -o "b shown.yo:16" -o "b shown.yo:25" -o "b shown.yo:38" -o run -o bt -o "frame variable by sum" \
     -o c -o "frame variable more inside" -o c -o "frame variable i" -o "breakpoint delete 3" -o c -o "frame variable before" ./shown > d.log 2>&1
   want lldb d.log "shown.yo:9" "by = 5" "sum = 7" "shown.yo:32" "shown.yo:16" "more = 8" "inside = 16" "shown.yo:25" "i = 0" "shown.yo:38" "before = 41"
 fi
 [ $red = 0 ] || cat d.log
-if [ "$CC" != zig ]; then
+if [ "$CC" != zig ] && [ "${SANITIZE:-yes}" = yes ]; then
   YO_BACKEND=${YO_BACKEND_ASKED:-llvm} "$YO" compile freed.yo --std-path "$STD" --cc "$CC" -g --sanitize address -o freed > c.log 2>&1 || { cat c.log; exit 1; }
   ./freed > a.log 2>&1
   want "a use after free" a.log "heap-use-after-free" "freed.yo:5" "freed.yo:15" "freed.yo:14"

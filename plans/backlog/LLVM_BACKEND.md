@@ -480,8 +480,8 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
   second copy, as `--emit-c-to` does not.
 - In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
   for every step.
-- `--static-library` is refused for now
-  ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
+- A static library is an archive of two objects, the C and the IR, whose shared names end in a mark of the library's own
+  ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
 - `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse
   than a refusal. `YO_BACKEND=auto` makes C of the whole program for it. The other sanitizers work (§3.8), so
   `yo test --backend llvm` has ASan as with C.
@@ -524,7 +524,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-debug` | rungs 1, 2 and 3. **Written** for v0.2.98 (§3.8) | `src/codegen/llvm/debug.yo`, `src/debug-info.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK`. **Written** for v0.2.98, but for the markers | `src/codegen/llvm/writer.yo` | `ll-body` | 300 to 600 |
 | `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. A `sym` of a header's function names a function of the C unit that calls it (v0.2.98). Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
-| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml`. **Written** for v0.2.98 as `backend-llvm.yml`, which is started by hand, with the generated programs (`scripts/backend-programs.py`) and the bisection. Not yet: `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
+| `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml`. **Written** for v0.2.98 as `backend-llvm.yml`, which is started by hand, with the generated programs (`scripts/backend-programs.py`) and the bisection. `backend-c.yml` runs the same jobs through C, by hand until the flip gives it a push to develop | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
 14,000 to 23,000 lines, about one week of what the lanes add to `src/` (R: LOWERED_IR §14.2). As there, writing is
@@ -661,6 +661,29 @@ What is left to C: a body that was not lowered waits for the campaign ([the bodi
 and 35 of the 44 are trials of a generic definition. The two with an open type variable are trials too,
 `MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
 through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
+
+### 7.6 The CLI cases through LLVM
+
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the goldens of the default backend against LLVM. The first run
+(run 52878591858, 2026-12-31, Linux x64, 880 cases) had 808 that passed, 62 that differed and 9 whose pattern matched
+nothing. What each of the 71 is, and what became of it:
+
+| Cases | Why they differed | Now |
+| --- | --- | --- |
+| `build-link-static`, `build-dep-artifact`, `build-manifest-in-dependency`, `build-parallel-jobs`, `build-cache`, `build-system-root-frees-a-yo-librarys-string`, `build-declared-heap-links-a-yo-library`, `global-allocator-in-a-library` | a static library was refused | repaired: an archive of the C and the IR ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)) |
+| `units-fall-back-to-one-c-file` | the linker reads no bitcode, and `--chunk-fallback` did nothing for IR | repaired: one file of IR and no ThinLTO; its own case is `backend-llvm-needs-no-lto-linker`. This one is about one C file: C |
+| `audit-rc-write-census`, `compile-profile`, `unwrap-and-expect-need-no-unsafe`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
+| `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638 | repaired: `backend-llvm-calls-what-a-header-says` |
+| `a-constants-static-does-not-name-its-projects-directory`, `a-failed-body-gives-its-scopes-back`, `an-unused-module-leaves-the-c-unchanged`, `check-a-requires-over-compile-time-values-is-decided-at-the-call`, `compile-a-rest-pattern-binds-nothing`, `compile-asserts-every-runnable-clause`, `compile-erases-proved-checks`, `line-directives-c-error` | reads the C, or names the file for it | asks for C |
+| `an-edit-compiles-only-the-units-it-changes`, `compile-emit-chunks`, `compile-emit-chunks-memory-cap`, `chunk-cache-names-the-c-compiler`, `chunk-cache-names-the-c-headers`, `compile-verbose-prints-cc-line`, `shared-build-names-the-c-compiler`, `mimalloc-object-cache` | counts the C's units or the runs of the C compiler; the IR has its own files, and `backend-llvm-writes-units` counts those | asks for C |
+| `emit-via-auto-mixes-the-two-emitters`, `compile-prints-from-the-lowered-form`, `compile-report-prints-from-the-lowered-bodies`, `primitive-operator-lowering`, `async-await-fusion-lowered`, `-nested`, `-through-unsafe`, `-verdicts`, `the-evaluator-records-agree-with-the-emitter` | a report of the C emitters | asks for C |
+| `a-generator-consuming-its-own-recursive-call-compiles-under-gcc`, `gcc-keeps-the-count-of-a-cloned-option`, `build-watch-warns-of-gcc-once-a-round`, `cc-bundled-runs-the-toolchain`, `cc-zig-is-given-its-own-triple` | the C compiler is gcc, or a script that only prints its arguments: neither reads IR | asks for C |
+| `sanitize-undefined-accepted` | E1509: LLVM has no such check for IR | asks for C |
+| `emit-via-yir-lends-a-bit-field` | a header's struct with a bit-field, by value: its layout is known to C alone | accepted: E1510 names the struct, says why and names `--backend c`; gcc refuses the struct through C too (E0638). In both manuals |
+| 22 cases (`union-of-types`, `try-into-a-leaf-error-enum`, …) | the files a build leaves beside its output have other names: `<output>_ir.ll`, `<output>_chunk000.c`, `<output>_chunk_headers.c` where C leaves `<output>.c` | accepted: a run with another backend leaves them out of the comparison |
+| `heap-logging-allocator-logs-its-calls`, `fix-rest-patterns-writes-the-rest-pattern` | a line that counts functions, which `YO_BACKEND` prints and `--backend` does not, or one that counts files | accepted, in the same way |
+
+A case that asks for C has `backend=c` in its `opts` and runs through C in every run.
 
 ## 8. The schedule
 

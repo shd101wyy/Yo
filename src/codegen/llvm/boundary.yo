@@ -92,10 +92,11 @@ _named_object :: (fn(p : &Printer, body : &Body, operand : Operand, ensures(spel
   row := body.places(usize(place));
   if(row.step_count > u32(0), Option(String).None, p.outside.get(&row.local).map(object => object.spelling.clone()))
 });
-/// The constant `id` as a C string literal, when it is one that a pointer to
-/// bytes holds. C checks the format of a `printf` it can read, and refuses the
+/// The constant `id` as C spells it, when it is an integer or a string literal
+/// that a pointer to bytes holds. A macro of a header may ask for a constant
+/// there, and C checks the format of a `printf` it can read, and refuses the
 /// call under `-Werror=format-security` when it cannot.
-_c_literal :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(match(&literal, .Some(code) => code.contains("\""), .None => true))) -> (literal : Option(String)))({
+_c_constant :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(match(&spelled, .Some(code) => !code.is_empty(), .None => true))) -> (spelled : Option(String)))({
   row := body.consts.index(usize(id));
   at_bytes := match(step_base(&row.ty), Rc(.Pointer(to)) => match(integer_layout(&step_base(&to)), .Some(l) => (l.bits == u32(8)), .None => false), _ => false);
   known := match(
@@ -106,7 +107,7 @@ _c_literal :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usi
       match(&data.kind, .Bytes(_) => true, _ => false)
     }
   );
-  if(!(at_bytes && known), {
+  if(!(at_bytes && known) && integer_layout(&step_base(&row.ty)).is_none(), {
     return(.None);
   });
   match(constant(n, body, id), .Ok(.Code(code)) => .Some(code), _ => .None)
@@ -148,7 +149,7 @@ _bridge :: (
   for(
     operands.indices(),
     i => match(
-      match(operands(i), .Const(id) => _c_literal(n, body, id), other => _named_object(p, body, other)),
+      match(operands(i), .Const(id) => _c_constant(n, body, id), other => _named_object(p, body, other)),
       .Some(spelling) => texts.push(spelling),
       .None => {
         // One dead byte stands for a value without bytes.
