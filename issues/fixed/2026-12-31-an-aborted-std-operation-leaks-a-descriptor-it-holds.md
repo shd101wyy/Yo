@@ -2,7 +2,15 @@
 
 **Severity:** S3 (one descriptor for each aborted call that is pending at the abort; a long-lived server that races such calls runs out).
 
-**Status:** OPEN. Found by reading `std` while fixing the buffers of the same shape; not reproduced.
+**Status:** fixed (v0.2.99). Reproduced by `tests/async/aborted-std-descriptors.test.yo`: three aborted `Command.output` calls left 8
+descriptors open.
+
+## Fix
+
+`std/sys/file` has an owner, `OwnedFd`, whose `Drop` closes the descriptor; `take` hands it on. `read_dir`, `TcpListener.bind`,
+`UdpSocket.bind`, `UnixListener.bind`, `Command.output` and `Command.spawn` hold their descriptors in it, and the drain of a pipe owns
+the end it reads. A descriptor that an operation is still opening when its task is aborted is not reached by this:
+`issues/2026-12-31-an-aborted-open-loses-the-descriptor-the-kernel-delivers.md`.
 
 ## Where
 
@@ -16,7 +24,3 @@ e.await(IO_file.close(fd, e));
 
 `read_dir` (`std/fs/dir.yo`), `TcpListener.bind` (`std/net/tcp.yo`), `UdpSocket.bind` (`std/net/udp.yo`), `UnixListener.bind`
 (`std/net/unix.yo`) and the pipe ends of `Command.output` (`std/process/command.yo`).
-
-## Fix
-
-An owner whose `Drop` closes the descriptor, released from it when the operation hands the descriptor on.
