@@ -1,0 +1,110 @@
+// What a loop may be guessed to keep, beyond counters.yo: a guess is a fact
+// only when it is proved where the loop is entered and for each way back. The
+// marks are those of straight.yo.
+{ println } :: import("std/fmt");
+// The upper end of the search goes down and never above what it was.
+search :: (fn(t : &[i32], x : i32) -> usize)({
+  mut(lo) := usize(0);
+  mut(hi) := t.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(t(mid) < x, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  lo
+});
+// `(i + 8) <= n` says `i <= n` of the next turn's `i`.
+rest_of_blocks :: (fn(n : usize, requires(n < usize(1000))) -> usize)({
+  mut(i) := usize(0);
+  while((i + usize(8)) <= n, i = (i + usize(8)), {});
+  n - i
+});
+rest_by_difference :: (fn(n : usize) -> usize)({
+  mut(i) := usize(0);
+  while((n - i) >= usize(8), i = (i + usize(8)), {});
+  n - i
+});
+// What is tested is what the next turn begins with.
+power_below :: (fn(k : u64, requires((k >= u64(2)) && (k <= u64(36)))) -> u64)({
+  mut(x) := u64(1);
+  while((x * k) <= u64(4294967295), {
+    x = (x * k);
+  });
+  x
+});
+// Set back to nothing now and then, it stays below the position.
+start_of_run :: (fn(bytes : &[u8]) -> usize)({
+  mut(i) := usize(0);
+  mut(run) := usize(0);
+  while(i < bytes.len(), {
+    if(bytes(i) == u8(58), {
+      run = usize(0);
+      i = (i + usize(1));
+    }, {
+      run = (run + usize(1));
+      i = (i + usize(1));
+    });
+  });
+  i - run
+});
+// The upper end is not kept below the start: one arm moves it up.
+search_wrong :: (fn(t : &[i32], x : i32) -> usize)({
+  mut(lo) := usize(0);
+  mut(hi) := t.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(t(mid) < x, {
+      // wrong
+      lo = (mid + usize(1));
+      hi = hi.wrapping_add(usize(4));
+    }, {
+      hi = mid;
+    });
+  });
+  lo
+});
+// The test is of the sum, and the step is longer than what was tested.
+rest_of_blocks_wrong :: (fn(n : usize, requires(n < usize(1000))) -> usize)({
+  mut(i) := usize(0);
+  while((i + usize(8)) <= n, i = (i + usize(9)), {});
+  n - i // wrong
+});
+// What is assigned is not what was tested.
+power_below_wrong :: (fn(k : u64, requires((k >= u64(2)) && (k <= u64(36)))) -> u32)({
+  mut(x) := u64(1);
+  while((x * k) <= u64(4294967295), {
+    x = ((x * k) + u64(4294967000));
+    if(x > u64(4294967295), {
+      break;
+    });
+  });
+  within := if(x <= u64(4294967295), u32(1), u32(0));
+  u32(1) / within // wrong
+});
+// Set back to more than nothing.
+start_of_run_wrong :: (fn(bytes : &[u8]) -> usize)({
+  mut(i) := usize(0);
+  mut(run) := usize(0);
+  while(i < bytes.len(), {
+    if(bytes(i) == u8(58), {
+      run = usize(3);
+      i = (i + usize(1));
+    }, {
+      run = (run + usize(1));
+      i = (i + usize(1));
+    });
+  });
+  i - run // wrong
+});
+main :: (fn() -> unit)({
+  xs := Array(i32, usize(4)).fill(i32(3));
+  println(search(&xs(..), i32(3)));
+  println(rest_of_blocks(usize(30)));
+  println(rest_by_difference(usize(30)));
+  println(power_below(u64(10)));
+  println(start_of_run("ab:c".as_bytes()));
+});
+export(main);

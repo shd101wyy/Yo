@@ -10,13 +10,20 @@
 //! of one moment and used three times, for the two questions and for the fact.
 //! If it said different things there, a fact would have no proof.
 //!
-//! Three kinds are made, for an integer that a turn changes:
+//! These kinds are made, for an integer that a turn changes:
 //!
 //! - it never goes below (or above) what it was where the loop was entered,
 //!   when each turn adds to it (or takes from it);
 //! - it stays on its side of what the loop compares it with: `while(i < n)`
 //!   with `i = (i + 1)` keeps `i <= n`;
-//! - of two that only go up, the one that began lower stays lower: `count <= i`.
+//! - of two that only go up, the one that began lower stays lower: `count <= i`;
+//! - one that is set back now and then stays below one that only goes up;
+//! - what a comparison says of a sum or a difference it says of its parts:
+//!   `(i + 8) <= n` and `(n - i) >= 8` both keep `i <= n`;
+//! - what the loop tests before it assigns holds of what it assigned:
+//!   `while((x * k) <= m, { x = (x * k); })` keeps `x <= m`;
+//! - one that goes either way stays within what it was at the start: the upper
+//!   end of a binary search.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -271,6 +278,67 @@ _add :: (fn(claims : &mut ArrayList(Claim), small : Side, large : Side, signed :
   });
   if(!claims.iter().any({ &small, &large }(c) => (_same_side(&c.small, small) && _same_side(&c.large, large))), claims.push(Claim(small : small, large : large, signed : signed)));
 });
+/// What `t` was defined as, and that again, while it is a name.
+_defined_as :: (fn(t : &VcTerm, known : &_Known, ensures(r.is_none() || match(&r, .Some(Rc(.Var(..))) => false, _ => true))) -> (r : Option(VcTerm)))({
+  mut(at) := Rc.clone(t);
+  for(u32(0) .. _MAX_DEPTH, _i => {
+    at = match(&at, Rc(.Var(name, _)) => try(known.defs.get(name).cloned()), _ => return(.Some(at)));
+  });
+  .None
+});
+/// Whether two terms are one value by what `known` says of their names.
+_one_value :: (fn(a : &VcTerm, b : &VcTerm, known : &_Known, left : &mut usize, ensures(left.* <= old(left.*))) -> (one : bool))({
+  if(_alike(a, b), {
+    return(true);
+  });
+  if(left.* == usize(0), {
+    return(false);
+  });
+  left.* = (left.* - usize(1));
+  match(
+    (_defined_as(a, known), _defined_as(b, known)),
+    (.Some(Rc(.App(op, xs))), .Some(Rc(.App(o, ys)))) => {
+      mut(all) := ((op == o) && (xs.len() == ys.len()));
+      (mut(i) : usize) = usize(0);
+      while(all && (i < xs.len()) && (i < ys.len()), i = (i + usize(1)), {
+        all = recur(&xs(i), &ys(i), known, &mut left.*);
+      });
+      all
+    },
+    (.Some(x), .Some(y)) => _alike(&x, &y),
+    _ => false
+  )
+});
+/// The two operands of `t` when it is defined as `op` of two.
+_operands :: (fn(t : &VcTerm, op : VcOp, known : &_Known, ensures(match(&r, .Some(_) => match(t, Rc(.BvLit(..)) => false, _ => true), .None => true))) -> (r : Option(Tuple(VcTerm, VcTerm))))(
+  match(
+    _defined_as(t, known),
+    .Some(Rc(.App(o, args))) => if((o == op) && (args.len() == usize(2)), .Some((Rc.clone(args(usize(0))), Rc.clone(args(usize(1))))), .None),
+    _ => .None
+  )
+);
+/// `x <= y` for a comparison of a turn, and what it says of the parts of a sum
+/// on its small side and of a difference on its large side.
+_of_parts :: (fn(c : &_Compared, known : &_Known, ensures(out.len() <= usize(4))) -> (out : ArrayList(_Compared)))({
+  mut(out) := ArrayList(_Compared).new();
+  match(
+    _operands(&c.x, VcOp.BvAdd, known),
+    .Some((a, b)) => {
+      out.push(_Compared(x : a, y : Rc.clone(c.y), signed : c.signed));
+      out.push(_Compared(x : b, y : Rc.clone(c.y), signed : c.signed));
+    },
+    .None => ()
+  );
+  match(
+    _operands(&c.y, VcOp.BvSub, known),
+    .Some((a, b)) => {
+      out.push(_Compared(x : b, y : Rc.clone(a), signed : c.signed));
+      out.push(_Compared(x : Rc.clone(c.x), y : a, signed : c.signed));
+    },
+    .None => ()
+  );
+  out
+});
 /// What a term of a turn is in a claim: the integer that `at` names, or a term
 /// that no turn changes.
 _side_of :: (fn(t : &VcTerm, at : &HashMap(String, usize), fixed : &HashSet(String), known : &_Known, ensures(match(&side, .Some(.At(_)) => match(t, Rc(.Var(..)) => true, _ => false), _ => true))) -> (side : Option(Side)))({
@@ -351,6 +419,40 @@ claims_of :: (fn(moving : &ArrayList(Moving), facts : &ArrayList(VcTerm), fixed 
       });
     })
   );
+  // What a comparison says of the parts of its sides.
+  for(&compared, c => {
+    for(_of_parts(c, &known).into_iter(), part => {
+      x := match(_side_of(&part.x, &at, fixed, &known), .Some(s) => s, .None => continue);
+      y := match(_side_of(&part.y, &at, fixed, &known), .Some(s) => s, .None => continue);
+      k := match(&x, .At(k) => k.*, .Is(_) => match(&y, .At(k) => k.*, .Is(_) => continue));
+      _add(&mut claims, x, y, moving(k).signed);
+    });
+  });
+  // What is tested and then assigned.
+  for(moving.indices(), k => {
+    m := moving.index(k);
+    for(&compared, c => {
+      mut(left) := _MAX_NODES;
+      if(m.backs.iter().any({ known : &known, left : &mut left, c }(b) => _one_value(b, &c.x, known, left)), {
+        match(_side_of(&c.y, &at, fixed, &known), .Some(y) => _add(&mut claims, Side.At(k : k), y, m.signed), .None => ());
+      });
+    });
+  });
+  // One that is set back, below one that only goes up; and one that goes
+  // either way, within what it was at the start.
+  for(moving.indices(), i => {
+    p := moving.index(i);
+    if(ways(i) == _Way.Any, {
+      for(moving.indices(), k => {
+        q := moving.index(k);
+        if((ways(k) == _Way.Up) && (p.width == q.width) && (p.signed == q.signed) && match(claim_term(&p.entry, &q.entry, p.signed), Rc(.BoolLit(b)) => b, _ => false), {
+          _add(&mut claims, Side.At(k : i), Side.At(k : k), p.signed);
+        });
+      });
+      _add(&mut claims, Side.At(k : i), Side.Is(t : Rc.clone(p.entry)), p.signed);
+      _add(&mut claims, Side.Is(t : Rc.clone(p.entry)), Side.At(k : i), p.signed);
+    });
+  });
   claims
 });
 export(Moving, Side, Claim, claim_term, claims_of);
