@@ -999,8 +999,8 @@ note_default_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
 );
 default_member_trait :: (fn(def : &FuncId) -> Option(TypeValue))(_default_member_traits.with({ def }(m) => m.get(def).cloned()));
 /// A bound that a trait's own `where` puts on one of its associated types:
-/// `where(Self.X <: Bound)`.
-_AssocTypeBound :: struct(label : String, bound : TypeValue);
+/// `where(Self.X <: Bound)`, or `where(Self.X <: !Bound)` when `denied`.
+_AssocTypeBound :: struct(label : String, bound : TypeValue, denied : bool);
 derive(_AssocTypeBound, Clone);
 /// Those bounds by trait id, which `TraitT` stores nowhere and an impl of the
 /// trait must meet (`_check_associated_type_bounds`, impl.yo). They are not read
@@ -1013,26 +1013,28 @@ derive(_AssocTypeBound, Clone);
 reset_trait_assoc_bounds :: (fn(trait_id : &String) -> unit)({
   _ := _trait_assoc_bounds.with_mut({ trait_id }(m) => m.remove(trait_id));
 });
-register_trait_assoc_bound :: (fn(trait_id : &String, label : &String, bound : &TypeValue) -> unit)({
+register_trait_assoc_bound :: (fn(trait_id : &String, label : &String, bound : &TypeValue, denied : bool) -> unit)({
   owned_keys_record(&_trait_assoc_bound_owned, trait_id);
-  entry := _AssocTypeBound(label : label.clone(), bound : Rc.clone(bound));
+  entry := _AssocTypeBound(label : label.clone(), bound : Rc.clone(bound), denied : denied);
   _trait_assoc_bounds.with_mut({ trait_id, entry }(m) => {
     bounds := m.remove(trait_id).unwrap_or(ArrayList(_AssocTypeBound).new());
     bounds.push(entry);
     _ := m.insert(trait_id.clone(), bounds);
   });
 });
-/// The bounds that the trait `trait_id` puts on its associated type `label`.
+/// The bounds that the trait `trait_id` puts on its associated type `label`;
+/// with `denied`, those it must not meet.
 trait_assoc_bounds :: (
   fn(
     trait_id : &String,
     label : &String,
+    denied : bool,
     ensures(_trait_assoc_bounds.with({ trait_id }(m) => m.contains_key(trait_id)) || r.is_empty())
   ) -> (r : ArrayList(TypeValue))
 )({
   out := ArrayList(TypeValue).new();
   all := _trait_assoc_bounds.with({ trait_id }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(_AssocTypeBound).new());
-  for(&all, b => if(b.label == label.*, out.push(Rc.clone(b.bound))));
+  for(&all, b => if((b.label == label.*) && (b.denied == denied), out.push(Rc.clone(b.bound))));
   out
 });
 /// Registered trait defaults (the B2 plateau test's probe).
