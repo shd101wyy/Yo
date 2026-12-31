@@ -64,6 +64,7 @@
   EvalValue,
   EvalValueNode,
   create_unknown_val,
+  value_contains_unknown,
   value_waits_for_compile_time,
   is_runtime_only_unknown_val,
   is_enum_val,
@@ -143,6 +144,7 @@
   arm_is_classic,
   pattern_const_values
 } :: import("./pattern-compile.yo");
+{ literal_part_has_effect, object_must_be_built } :: import("../literal-read.yo");
 { AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -1564,6 +1566,15 @@ _evaluate_match_impl :: (
   // known yet, a `comptime` parameter while the function is defined, picks it
   // at the call.)
   picked_at_run_time := (!ct_known && match(&scrutinee_val_opt, .Some(sv) => (!is_unknown_val(sv) || is_runtime_only_unknown_val(sv)), .None => true));
+  // A known scrutinee that is built here and has to be, `Option(i32).Some(f())`:
+  // the value of the picked arm alone would leave it unbuilt, and `f` not called
+  // (issues/fixed/2026-12-31-a-match-on-a-variant-built-from-a-call-never-runs-the-call.md).
+  scrutinee_is_built := (
+    ct_known && !_is_compile_time_code(ctx) && {
+      built := ast_expr_strip_borrow_marker(&evaluated_scrutinee);
+      object_must_be_built(&built, ctx) || (match(&scrutinee_val_opt, .Some(sv) => value_contains_unknown(sv), .None => false) && literal_part_has_effect(&built, &env, ctx))
+    }
+  );
   // How the match takes its scrutinee (plans/reference/VALUES_AND_OWNERSHIP.md decision
   // 26): a consuming match moves it here, before any arm reads it.
   match_mode := try(_decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx));
@@ -1654,6 +1665,10 @@ _evaluate_match_impl :: (
   // drop
   // (issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md).
   (picked_arm_drops : bool) = false;
+  // The arm a known scrutinee picks leaves (`return`), in code that runs: the
+  // `match` runs, since the `return`'s own value is not the value of the `match`
+  // (issues/fixed/2026-12-31-a-return-in-the-picked-arm-of-a-match-on-a-known-value-is-dropped.md).
+  (picked_arm_leaves : bool) = false;
   (all_classic : bool) = true;
   // Sibling arms' initializations are invisible to each other (the
   // Impl(...) reassignment rule and the definite-initialization merge read
@@ -2931,7 +2946,8 @@ _evaluate_match_impl :: (
             matched_body_val = mbi.value();
             did_use_matched_body = true;
             // A diverging matched arm never reaches the join.
-            if(!has_any_control_flow(mbi.control_flow()), {
+            picked_arm_leaves = has_any_control_flow(mbi.control_flow());
+            if(!picked_arm_leaves, {
               join_arm_em = Option(AstExpr).Some(mb);
             });
           }
@@ -3003,12 +3019,13 @@ _evaluate_match_impl :: (
     // Judged just past the `match`'s last token, as an arm's end is.
     scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
     match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
-    picked_val_em := (matched_body_val.is_some() && !ct_undecidable && !picked_arm_drops);
+    runs_for_effect := (picked_arm_drops || picked_arm_leaves || scrutinee_is_built);
+    picked_val_em := (matched_body_val.is_some() && !ct_undecidable && !runs_for_effect);
     // Is the arm picked only when the program runs? A RUNTIME-ONLY scrutinee,
     // or a known one whose arm hangs on a guard known only at run time.
     picked_at_runtime_em := (
       !picked_val_em
-      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || (undecidable_at_runtime || picked_arm_drops))
+      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || (undecidable_at_runtime || runs_for_effect))
     );
     // A run-time value has a run-time type (the cond twin in exprs/cond.yo):
     // a match decided at run time whose arms are all literals takes their

@@ -13,7 +13,7 @@ base64 :: import("std/encoding/base64");
 { TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, elf_loader, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
 { TargetInfo, Os, host_target, is_target_musl, parse_target, zig_triple } :: import("../../src/target.yo");
 _target :: (fn(triple : &(str, static)) -> TargetInfo)(parse_target(String.from(triple)).unwrap());
-_write :: (fn(path : String, text : &(str, static), io : Io) -> unit)({
+_write :: (fn(path : String, text : &str, io : Io) -> unit)({
   dir := Path.new(path.as_str()).parent().unwrap();
   io.await(create_dir_all(&dir, io)).expect("the directory is made");
   io.await(write_string(Path.new(path.as_str()), text, io)).expect("the file is written");
@@ -72,8 +72,9 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
   assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false, io), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
   if((host.os == Os.Linux) && !is_target_musl(&host), {
     // The shell that runs this test may be one of Nix's.
-    shell := ArrayList(&(str, static)).from(["NIX_CC", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS"]);
-    before := shell.iter().map(name => env.var(name.*).unwrap_or(String.new())).collect(ArrayList(String));
+    cc := env.var("NIX_CC").unwrap_or(String.new());
+    includes := env.var("NIX_CFLAGS_COMPILE").unwrap_or(String.new());
+    libs := env.var("NIX_LDFLAGS").unwrap_or(String.new());
     _plain := env.set_var("NIX_CC", "");
     native := bundled_cc(&host, &none, false, false, io).unwrap();
     assert(native.flags.contains(&String.from("-idirafter/usr/include")), "the machine's headers come after the sysroot's");
@@ -88,9 +89,9 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
     assert(nix.flags.contains(&String.from("-idirafter/nix/store/a/include")) && !nix.flags.contains(&String.from("-idirafter/usr/include")), "a Nix shell has headers of its own");
     assert(nix.link_flags.contains(&String.from("-Wl,-L/nix/store/a/lib")), "and libraries");
     assert(nix.link_flags.contains(&`-Wl,--dynamic-linker=${loader}`), "and a loader");
-    for(usize(0) .. shell.len(), i => {
-      _back := env.set_var(shell(i), before(i).as_str());
-    });
+    _cc_back := env.set_var("NIX_CC", cc.as_str());
+    _includes_back := env.set_var("NIX_CFLAGS_COMPILE", includes.as_str());
+    _libs_back := env.set_var("NIX_LDFLAGS", libs.as_str());
   });
   _unset := env.set_var("YO_TOOLCHAIN_DIR", "");
 });
