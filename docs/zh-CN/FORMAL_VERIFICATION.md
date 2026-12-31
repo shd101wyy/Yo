@@ -352,7 +352,7 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 
 ```yo
 member :: logic(
-  (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
       true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
@@ -363,8 +363,8 @@ member :: logic(
 member_frame :: lemma(
   (
     fn(
-      a : ArrayList(i32),
-      b : ArrayList(i32),
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
       n : usize,
       v : i32,
       requires(n <= a.len()),
@@ -751,11 +751,20 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 | `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
 | `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
 
-函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
+函数自己调用的 `panic` 不是检查，没有对应的行。`unwrap` 和 `expect` 有一行：`requires of unwrap`。编译器还不能把
 函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
-`coro`）的检查有对应的行，但都不会被证明。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
+`coro`）的检查也在其中：函数体自己的局部变量在 `await` 或 `yield` 前后保持原值；`await` 得到的值，对证明器
+来说可以是任何值。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
 `ensures`。`logic` 函数和 `lemma`
-的函数体同样没有对应的行，因为它们从不运行。
+的函数体同样没有对应的行，因为它们从不运行。泛型函数如果在该命令的文件中没有被任何代码使用，也没有对应的行，
+汇总不计入它：把它和一个调用它的文件一起检查。
+
+`proved` 的意思是这个检查永远不会失败，并不是说函数一定会返回：带 `runs` 的行、`panic`、失败的内存分配以及
+不结束的循环都可能让它停下。如果某处写 `panic` 是因为那里不可能到达，就在那里写 `assert(false, "why")`：它有
+对应的行，当没有任何调用能到达那里时，这一行是 `proved`。
+
+一个证明只针对一个线程中的一次调用。对于其他线程可能写入的值（例如原子变量，或 `Mutex` 所保护的数据），证明器不作
+任何假定；对 C 函数的返回值也一样。在这些地方，请把需要的事实写成会运行的检查。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
@@ -780,6 +789,22 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 在“不可能发生”的地方多写一个返回某个值的分支，确实能让它后面的检查得到证明，但也会把错误变成一个错误的结果。请写出说明它为何不可能发生的子句，
 或者写 `panic`。
 
+一次可能通过裸指针写入的调用（例如 `out.push(x)`），可能改变任何引用所指的内容，包括 `&ArrayList(T)`
+背后那个列表的长度。切片的长度是引用本身的一部分，因此始终已知。所以，一个循环读取一个列表并填充另一个
+列表时，通过 `xs.as_slice()` 读取，就能证明它不越界：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+copy_into :: (fn(xs : &ArrayList(u8), out : &mut ArrayList(u8)) -> unit)({
+  bytes := xs.as_slice();
+  mut(i) := usize(0);
+  while(i < bytes.len(), i = (i + usize(1)), {
+    out.push(bytes(i));
+  });
+});
+```
+
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
 `requires of <被调用者>`，在那里它可以被证明。`ensures` 对函数的每个出口各占一行。泛型函数对检查
 不同的每个实例各列一次。
@@ -787,8 +812,8 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
 - `--format json` 打印一个对象：`summary`（`checks`、`proved`、`nothing_to_prove`、`set`、`unchecked`、
   `not_proving`）与
-  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
-  `through`。
+  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown`、
+  `through` 与 `obligation`。`obligation` 是向证明器所提问题的哈希；多个哈希以 `+` 连接，未向证明器提问时为 `null`。
 
 两者都是 `yo check` 的标志。`yo compile --report` 与 `yo build --report` 打印与 `yo check --report` 相同的
 内容：每个检查一行，再加汇总。`yo build` 为其所有产物打印一份列表和一个汇总，两个产物共享的检查只计一次。
@@ -978,7 +1003,7 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 `yo` 内含一个 Lean 4 类型论的证明内核：一个小程序，它检查已经完成的证明，
 而不信任产生该证明的任何东西。它读取
 [`lean4export`](https://github.com/leanprover/lean4export) 写出的文件（格式 3.2，
-Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它证明。
+Lean v4.38 起）。这个命令不读取 Yo 源码。`--report` 找到的证明由同一个内核接受（[证明了什么](#证明了什么)）。
 
 ```bash
 yo kernel check Nat.ndjson

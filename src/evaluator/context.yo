@@ -22,7 +22,7 @@
 { type_key } :: import("../types/type-key.yo");
 { TypeMark } :: import("../types/compatibility.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
-{ Environment, make_environment, Variable, next_variable_id, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
+{ Environment, make_environment, Variable, next_variable_id, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment, compile_time_writes_pause, compile_time_writes_resume } :: import("../env.yo");
 {
   AstExpr,
   ExprId,
@@ -61,12 +61,12 @@
   BF_LEMMA,
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
 { printed_code_hash, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text, line_of_row } :: import("../utils.yo");
-{ RefCell, cell_map_len } :: import("std/sync/refcell");
+{ RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -3904,11 +3904,13 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
   // (empty stack) record nothing.
   record_def_dependency(def_key(&walk.*.*.module_path, def.*.*.index, &def.*.*.name));
   push_forcing_def(def);
+  writes_kept := compile_time_writes_pause();
   ran := match(
     g_force_pending_def_fn,
     .Some(f) => f(walk, def),
     .None => Option(String).Some(String.from("internal error: pending-definition forcer not installed"))
   );
+  compile_time_writes_resume(writes_kept);
   pop_forcing_def();
   result := cond(
     (ran.is_none() && def.*.*.is_impl) => match(after_impl_statement(), .Ok(_) => Option(String).None, .Err(e) => Option(String).Some(e.to_string())),
@@ -4789,48 +4791,8 @@ make_impl_pending_field :: (fn(label : &String, colon_expr : &AstExpr, top_index
     phase_a_registered : false
   )
 );
-/// The DIRECT field at impl argument `top_index`, if that argument is a
-/// pending colon pair.
-impl_direct_field_at :: (fn(index : usize, top_index : usize) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, top_index }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if(!xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// The INNER field `label` of the trait constructor at `top_index`.
-impl_inner_field_at :: (fn(index : usize, top_index : usize, label : &String) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if(xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index) && (xs(index).fields(i).label == label.*), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// `impl_inner_field_at`'s INDEX (see `impl_direct_field_index_at`).
+/// The index of the field `label` of the trait impl at impl argument
+/// `top_index` (see `impl_direct_field_index_at`).
 impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &String) -> Option(usize))(
   g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
     (found : Option(usize)) = Option(usize).None;
@@ -4850,29 +4812,8 @@ impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &Stri
     found
   })
 );
-/// The field a sibling miss on `label` may force: a direct field, or an inner
-/// field of the trait entry currently being evaluated.
-impl_forcible_field_at :: (fn(index : usize, label : &String) -> Option(ImplPendingField))(
-  g_impls_in_flight.with({ index, label : &label.* }(xs) => {
-    (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
-    match(
-      index < xs.len(),
-      true => {
-        (i : usize) = usize(0);
-        while((i < xs(index).fields.len()) && found.is_none(), {
-          if((xs(index).fields(i).label == label.*) && (!xs(index).fields(i).is_inner || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
-            found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
-          });
-          i = (i + usize(1));
-        });
-      },
-      false => ()
-    );
-    found
-  })
-);
-/// The DIRECT field at impl argument `top_index`, if that argument is a
-/// pending colon pair — `impl_direct_field_at`'s INDEX.
+/// The index of the DIRECT field at impl argument `top_index`, if that
+/// argument is a pending colon pair.
 impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(usize))(
   g_impls_in_flight.with({ index, top_index }(xs) => {
     (found : Option(usize)) = Option(usize).None;
@@ -4947,6 +4888,25 @@ set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
 in_suspendable_body :: (fn(ensures(r == g_in_suspendable_body)) -> (r : bool))(g_in_suspendable_body);
 set_in_suspendable_body :: (fn(v : bool, ensures(g_in_suspendable_body == v)) -> unit)({
   g_in_suspendable_body = v;
+});
+/// How many bodies of called functions are being evaluated, each in the middle
+/// of its caller's (`enter_callee_body`).
+(mut(g_callee_bodies) : usize) = usize(0);
+callee_bodies :: (fn(ensures(n == g_callee_bodies)) -> (n : usize))(g_callee_bodies);
+/// A call evaluates the body of the function it calls: a generic function's at
+/// its first use with these arguments, a compile-time function's at every
+/// execution. That body is one of its own, so a `recur`, a `try` or a `yield`
+/// in it is not the calling `gen` or `coro` body's. Returns what
+/// `leave_callee_body` takes.
+enter_callee_body :: (fn(ensures(was == old(g_in_suspendable_body))) -> (was : bool))({
+  g_callee_bodies = (g_callee_bodies + usize(1));
+  before := g_in_suspendable_body;
+  g_in_suspendable_body = false;
+  before
+});
+leave_callee_body :: (fn(was : bool, requires(g_callee_bodies > usize(0)), ensures(g_in_suspendable_body == was)) -> unit)({
+  g_callee_bodies = (g_callee_bodies - usize(1));
+  g_in_suspendable_body = was;
 });
 /// The id of the instance being evaluated, `""` outside one: the innermost
 /// function specialization, or an `impl`'s copy of a trait default. A body may
@@ -5277,6 +5237,9 @@ export(
   set_in_def_time_trial,
   in_suspendable_body,
   set_in_suspendable_body,
+  callee_bodies,
+  enter_callee_body,
+  leave_callee_body,
   set_module_walk,
   set_module_walk_index,
   restore_module_walk,
@@ -5389,11 +5352,8 @@ export(
   _mutate_impl_in_flight_at,
   _in_flight_env_at,
   make_impl_pending_field,
-  impl_direct_field_at,
   impl_direct_field_index_at,
-  impl_inner_field_at,
   impl_inner_field_index_at,
-  impl_forcible_field_at,
   impl_forcible_field_index_at,
   flag_pending_impl_force_error,
   take_pending_impl_force_error,

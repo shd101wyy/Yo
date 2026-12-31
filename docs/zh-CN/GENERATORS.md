@@ -459,7 +459,7 @@ export(main);
 ```
 
 - **它们会运行。** 在每次构建中，每个子句都像 `ensures` 一样，是其位置上的断言，违反时程序会停止。
-  本版本中没有命令证明它们（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)）。
+  `--report` 把它们与文件的其他检查一起列出（[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md#证明了什么)）。
 - **读取实参。** 子句读取它所针对的那次恢复的实参。`&mut` 实参，以及函数体接过去的自有实参，要通过
   `old(...)` 读取，它在恢复进入时取一次：`old(buf.len())`。子句直接读取函数体按原样捕获的参数（`{ limit }`），
   其他参数只能通过 `old(...)` 读取。

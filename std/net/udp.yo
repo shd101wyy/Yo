@@ -37,11 +37,12 @@
 import("../string");
 import("../fmt");
 { IoError } :: import("../sys/errors");
+{ OwnedFd } :: import("../sys/file");
 { SocketAddr } :: import("./addr");
 IO_udp :: import("../sys/udp");
 IO_tcp :: import("../sys/tcp");
 SockInfo :: import("../sys/sockinfo");
-{ make_sockaddr, sockaddr_to_socket_addr } :: import("./tcp");
+{ make_sockaddr, sockaddr_to_socket_addr, _OwnedSockAddr } :: import("./tcp");
 { AF_INET, AF_INET6, SOL_SOCKET, SO_BROADCAST } :: import("../sys/socket");
 { snprintf } :: import("../libc/stdio");
 // ============================================================================
@@ -91,23 +92,23 @@ _recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Res
   io.async(e => {
     // `sockaddr_storage` is 128 bytes on both POSIX platforms this targets,
     // which is what `accept` and the `bind` read-back also use.
-    sa_buf := (*u8)(malloc(usize(128)).unwrap());
-    sa_len := (*u32)(malloc(usize(4)).unwrap());
-    unsafe(sa_len.* = u32(128));
+    // Owned, so an abort at the await releases them.
+    mut(sa_bytes) := ArrayList(u8).new();
+    sa_bytes.resize(usize(128), &u8(0));
+    mut(sa_size) := ArrayList(u32).new();
+    sa_size.push(u32(128));
+    sa_buf := sa_bytes.ptr().unwrap();
+    sa_len := sa_size.ptr().unwrap();
     r := e.await(unsafe(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e)));
-    // Free the address buffers before returning an error: on an error there
-    // is nothing to decode, and `check` turns the errno into the `.Err`.
+    // On an error there is nothing to decode, and `check` turns the errno into
+    // the `.Err`.
     cond(
       (r < i32(0)) => {
-        unsafe(free(.Some((*void)(sa_buf))));
-        unsafe(free(.Some((*void)(sa_len))));
         try(IoError.check(r));
       },
       true => ()
     );
     from := unsafe(sockaddr_to_socket_addr(sa_buf));
-    unsafe(free(.Some((*void)(sa_buf))));
-    unsafe(free(.Some((*void)(sa_len))));
     .Ok((usize(r), from))
   })
 );
@@ -122,12 +123,12 @@ impl(
       );
       raw_fd := e.await(IO_udp.socket(domain, i32(0), e));
       fd := try(IoError.check(raw_fd));
-      saddr := make_sockaddr(addr);
-      bind_r := e.await(unsafe(IO_udp.bind(fd, saddr.buf, saddr.len, e)));
-      unsafe(IO_tcp.free_sockaddr(saddr));
+      mut(held) := OwnedFd.new(fd);
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      bind_r := e.await(unsafe(IO_udp.bind(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (bind_r < i32(0)) => {
-          e.await(IO_udp.close(fd, e));
+          e.await(IO_udp.close(held.take(), e));
           try(_throw_net_io(i32(0) - bind_r));
         },
         true => ()
@@ -146,7 +147,7 @@ impl(
       );
       unsafe(free(.Some((*void)(la_buf))));
       unsafe(free(.Some((*void)(la_len))));
-      return(.Ok(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : fd, _local_addr : local, _is_closed : false)))));
+      return(.Ok(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : held.take(), _local_addr : local, _is_closed : false)))));
     })
   ),
   /// Set the default destination for `send` and filter `recv` to datagrams
@@ -156,9 +157,8 @@ impl(
   connect : (fn(self : &Self, addr : SocketAddr, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, addr }(e : Io) => {
       fd := self._cell.*._fd;
-      saddr := make_sockaddr(addr);
-      r := e.await(unsafe(IO_tcp.connect(fd, saddr.buf, saddr.len, e)));
-      unsafe(IO_tcp.free_sockaddr(saddr));
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      r := e.await(unsafe(IO_tcp.connect(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (r < i32(0)) => {
           try(_throw_net_io(i32(0) - r));
@@ -173,9 +173,8 @@ impl(
   send_to : (fn(self : &Self, data : &ArrayList(u8), addr : SocketAddr, io : Io) -> Impl(Future(Result(usize, IoError))))(
     io.async({ self : &self.*, data : &data.*, addr }(e : Io) => {
       fd := self._cell.*._fd;
-      saddr := make_sockaddr(addr);
-      r := e.await(unsafe(IO_udp.sendto(fd, data.ptr().unwrap(), data.len(), i32(0), saddr.buf, saddr.len, e)));
-      unsafe(IO_tcp.free_sockaddr(saddr));
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      r := e.await(unsafe(IO_udp.sendto(fd, data.ptr().unwrap(), data.len(), i32(0), saddr._addr.buf, saddr._addr.len, e)));
       .Ok(usize(try(IoError.check(r))))
     })
   ),

@@ -1,16 +1,11 @@
 //! Name resolution — `getaddrinfo` behind typed lookup functions.
 //!
-//! **These calls BLOCK the event loop.** They are spelled like every other
-//! awaited I/O operation, but the runtime calls `getaddrinfo` synchronously
-//! on the loop thread and hands back an already-resolved future
-//! (`src/codegen/async/runtime-io-common.yo`), so no other task makes
-//! progress for the duration of the lookup — which is the resolver's own
-//! timeout, seconds, when a nameserver is unreachable. `getaddrinfo` has no
-//! non-blocking kernel counterpart, which is why libuv, tokio and Go all run
-//! it on a thread pool; Yo does not yet have the `spawn_blocking` that would
-//! let it do the same
-//! (`issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`). Resolve
-//! once at startup rather than per request.
+//! A lookup of a name does not block the event loop: `getaddrinfo` has no
+//! non-blocking form, so it runs on a helper thread while other tasks go on,
+//! at most four lookups at once and the rest queued. A numeric address is
+//! answered without one. Aborting the task gives the lookup up: its answer is
+//! dropped when the resolver returns, and the program does not wait for it.
+//! On WASM the call is made on the loop thread.
 //!
 //! A failure is the call's `.Err(NetError.DNSFailed)` (D1). Nothing here caches: every call
 //! is a fresh resolver query, subject to the system resolver's own cache.
@@ -23,10 +18,7 @@
 //!
 //! ## Stability
 //!
-//! unstable, and it is the least finished module in `std/net`. One thing has
-//! to be decided before the two functions here can be frozen: the
-//! blocking-on-the-loop behaviour above (a fix changes no signature, but it
-//! is the reason this surface should not attract callers yet). The
+//! unstable, and it is the least finished module in `std/net`. The
 //! error carries its reason (`NetError.DNSFailed(host, reason)`, `DnsError`).
 //! Reverse lookup is absent even though `getnameinfo` is plumbed one layer
 //! down in `std/sys/dns`.
@@ -46,8 +38,7 @@ IO_dns :: import("../sys/dns");
 /// `ToSocketAddrs`/`lookup_host`, minus the port. Accepts a numeric literal
 /// too (`::1` and `127.0.0.1` resolve without a query).
 ///
-/// BLOCKS the event loop for the duration of the lookup (see the module
-/// doc). Throws `NetError.DNSFailed(host, reason)` on a resolver failure;
+/// The event loop goes on during the lookup (see the module doc). Throws `NetError.DNSFailed(host, reason)` on a resolver failure;
 /// `reason` tells a retryable `DnsError.TryAgain` from a permanent
 /// `DnsError.NotFound`.
 ///
@@ -61,6 +52,20 @@ _dns_error_of :: (fn(code : i32) -> DnsError)(
     (code == IO_dns.DNS_ERR_FAIL) => DnsError.Fail,
     (code == IO_dns.DNS_ERR_NO_MEMORY) => DnsError.NoMemory,
     true => DnsError.Other
+  )
+);
+/// The C buffers a lookup holds across its await: the hints, the result slot and
+/// the list the resolver put in it. `Drop` frees them on every exit, an abort at
+/// the await included.
+_LookupBuffers :: struct(_result : *?*u8, _hints : ?*u8);
+impl(
+  _LookupBuffers,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(self._hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
+      match(unsafe(IO_dns.get_result(self._result)), .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)), .None => ());
+      unsafe(IO_dns.free_result(self._result));
+    })
   )
 );
 lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), NetError))))({
@@ -79,11 +84,10 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
       unsafe((*i32)(h.add(usize(8))).* = SOCK_STREAM);
       hints = .Some(h);
     });
+    _buffers := _LookupBuffers(_result : result_ptr, _hints : hints);
     ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, hints, result_ptr, e)));
-    match(hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
     cond(
       (ret != i32(0)) => {
-        unsafe(IO_dns.free_result(result_ptr));
         return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))));
       },
       true => ()
@@ -129,13 +133,6 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
         }
       );
     });
-    // Free the result
-    match(
-      unsafe(IO_dns.get_result(result_ptr)),
-      .Some(ai) => unsafe(IO_dns.freeaddrinfo(ai)),
-      .None => ()
-    );
-    unsafe(IO_dns.free_result(result_ptr));
     return(.Ok(addrs));
   })
 });

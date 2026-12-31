@@ -1,0 +1,234 @@
+//! runtime_dns — `getaddrinfo` off the event-loop thread.
+//!
+//! `getaddrinfo` has no non-blocking form, so a lookup of a name runs on a
+//! helper thread, at most four at once, the rest queued. The request is a plain
+//! heap object that owns copies of the host, the service and the hints. The
+//! helper writes the answer into it and hands it to the loop that asked through
+//! that loop's inbox, the channel a cross-thread waker already uses; the loop
+//! fills the caller's result on its own thread. An aborted operation gives the
+//! request up and the helper frees it. A numeric address is answered on the
+//! loop thread, which reads no network. Emitted for every target but WASM.
+{ Emitter } :: import("../../emitter.yo");
+/// Emit `__yo_async_getaddrinfo_op` and the helpers under it.
+generate_dns_runtime :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() >= old(emitter.code.len()))) -> unit)({
+  emitter.emit_string_line(
+    `
+// ============================================================================
+// getaddrinfo on helper threads
+// ============================================================================
+#define __YO_DNS_MAX_HELPERS 4
+
+#ifdef _WIN32
+static SRWLOCK __yo_dns_lock = SRWLOCK_INIT;
+#define __YO_DNS_LOCK() AcquireSRWLockExclusive(&__yo_dns_lock)
+#define __YO_DNS_UNLOCK() ReleaseSRWLockExclusive(&__yo_dns_lock)
+#else
+static pthread_mutex_t __yo_dns_lock = PTHREAD_MUTEX_INITIALIZER;
+#define __YO_DNS_LOCK() pthread_mutex_lock(&__yo_dns_lock)
+#define __YO_DNS_UNLOCK() pthread_mutex_unlock(&__yo_dns_lock)
+#endif
+
+typedef struct __yo_dns_req_t {
+  struct __yo_dns_req_t* next;
+  char* node;
+  char* service;
+  struct addrinfo hints;
+  bool has_hints;
+  int ret;
+  struct addrinfo* res;
+  // Loop thread only.
+  uint8_t** result;
+  __yo_io_future_t* future;
+  // The helper's waker handle on the park the operation waits on, and its loop.
+  __yo_waker_token_t* token;
+  __yo_loop_t* loop;
+  // Both under __yo_dns_lock: who frees the request.
+  bool given_up;  // the operation was aborted: the helper frees it
+  bool posted;    // the helper let go of it: the loop frees it
+} __yo_dns_req_t;
+
+// Under __yo_dns_lock.
+static __yo_dns_req_t* __yo_dns_head = NULL;
+static __yo_dns_req_t* __yo_dns_tail = NULL;
+static int __yo_dns_helpers = 0;
+
+static void __yo_dns_free(__yo_dns_req_t* req) {
+  if (req->res) freeaddrinfo(req->res);
+  free(req->node);
+  free(req->service);
+  free(req);
+}
+
+// Answer requests until the queue is empty, then end.
+static void __yo_dns_run(void) {
+  while (true) {
+    __YO_DNS_LOCK();
+    __yo_dns_req_t* req = __yo_dns_head;
+    if (!req) {
+      __yo_dns_helpers--;
+      __YO_DNS_UNLOCK();
+      return;
+    }
+    __yo_dns_head = req->next;
+    if (!__yo_dns_head) __yo_dns_tail = NULL;
+    bool skip = req->given_up;
+    __YO_DNS_UNLOCK();
+    if (!skip) {
+      req->ret = getaddrinfo(req->node, req->service, req->has_hints ? &req->hints : NULL, &req->res);
+    }
+    // The hand-over, under the lock: an abort either took the request back
+    // before this, or finds it posted and leaves the loop alone to the helper
+    // no longer. After the unlock this thread touches nothing of the loop.
+    __YO_DNS_LOCK();
+    if (req->given_up) {
+      __YO_DNS_UNLOCK();
+      __yo_dns_free(req);
+      continue;
+    }
+    __yo_waker_token_t* token = req->token;
+    __yo_loop_t* loop = req->loop;
+    req->posted = true;
+    __yo_waker_post(token);
+    __yo_waker_release(token);
+    __yo_async_blocking_end(loop);
+    __YO_DNS_UNLOCK();
+  }
+}
+
+#ifdef _WIN32
+static DWORD WINAPI __yo_dns_thread(LPVOID arg) {
+  (void)arg;
+  __yo_dns_run();
+  return 0;
+}
+static bool __yo_dns_spawn(void) {
+  HANDLE thread = CreateThread(NULL, 0, __yo_dns_thread, NULL, 0, NULL);
+  if (!thread) return false;
+  CloseHandle(thread);
+  return true;
+}
+#else
+static void* __yo_dns_thread(void* arg) {
+  (void)arg;
+  __yo_dns_run();
+  return NULL;
+}
+static bool __yo_dns_spawn(void) {
+  pthread_attr_t attr;
+  pthread_t thread;
+  if (pthread_attr_init(&attr) != 0) return false;
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int failed = pthread_create(&thread, &attr, __yo_dns_thread, NULL);
+  pthread_attr_destroy(&attr);
+  return failed == 0;
+}
+#endif
+
+// The answer, on the loop that asked: run by the inbox's drain.
+static void __yo_dns_answered(__yo_waker_token_t* token) {
+  __yo_dns_req_t* req = (__yo_dns_req_t*)token->on_fire_data;
+  if (req->ret == 0) {
+    *req->result = (uint8_t*)req->res;
+    req->res = NULL;
+  }
+  req->future->result = __yo_gai_to_result(req->ret);
+  req->future->cancel_fn = NULL;
+  token->on_fire_data = NULL;
+  __yo_dns_free(req);
+}
+
+// An aborted lookup: the request is given up, not waited for.
+static bool __yo_dns_cancel(__yo_io_future_t* f) {
+  __yo_waker_token_t* token = (__yo_waker_token_t*)f->backend_link;
+  __yo_dns_req_t* req = token ? (__yo_dns_req_t*)token->on_fire_data : NULL;
+  if (req) {
+    __YO_DNS_LOCK();
+    bool posted = req->posted;
+    if (!posted) req->given_up = true;
+    __YO_DNS_UNLOCK();
+    if (posted) {
+      __yo_dns_free(req);
+    } else {
+      // The helper will not touch the token or the loop: take back its handle
+      // and the loop's count of it. 'req' is the helper's now.
+      __yo_waker_release(token);
+      atomic_fetch_sub(&__yo_loop_self()->blocking_inflight, 1);
+    }
+    token->on_fire = NULL;
+    token->on_fire_data = NULL;
+  }
+  return __yo_park_op_cancel(f);
+}
+
+static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* node, const uint8_t* service,
+                                      const uint8_t* hints, uint8_t** result) {
+  __yo_io_init();
+  struct addrinfo asked;
+  memset(&asked, 0, sizeof(asked));
+  if (hints) {
+    const struct addrinfo* from = (const struct addrinfo*)hints;
+    asked.ai_flags = from->ai_flags;
+    asked.ai_family = from->ai_family;
+    asked.ai_socktype = from->ai_socktype;
+    asked.ai_protocol = from->ai_protocol;
+  }
+  // A numeric address (or none at all) is answered here.
+  struct addrinfo numeric = asked;
+  numeric.ai_flags |= AI_NUMERICHOST;
+  struct addrinfo* res = NULL;
+  int ret = getaddrinfo((const char*)node, (const char*)service, &numeric, &res);
+  if (!node || ret != EAI_NONAME) {
+    if (ret == 0) *result = (uint8_t*)res;
+    __yo_io_op_init(future);
+    future->result = __yo_gai_to_result(ret);
+    atomic_store(&future->state, -1);
+    return;
+  }
+  __yo_dns_req_t* req = (__yo_dns_req_t*)calloc(1, sizeof(__yo_dns_req_t));
+  char* node_copy = strdup((const char*)node);
+  char* service_copy = service ? strdup((const char*)service) : NULL;
+  if (!req || !node_copy || (service && !service_copy)) {
+    free(req);
+    free(node_copy);
+    free(service_copy);
+    __yo_io_op_init(future);
+    future->result = __yo_gai_to_result(EAI_MEMORY);
+    atomic_store(&future->state, -1);
+    return;
+  }
+  req->node = node_copy;
+  req->service = service_copy;
+  req->hints = asked;
+  req->has_hints = hints != NULL;
+  req->result = result;
+  req->future = future;
+  // The operation waits on a park; the helper holds its waker.
+  __yo_waker_token_t* token = (__yo_waker_token_t*)__yo_waker_park_new();
+  __yo_async_park_op(future, token);
+  __yo_waker_park_waker(token);
+  __yo_waker_token_unref(token);
+  token->on_fire = __yo_dns_answered;
+  token->on_fire_data = req;
+  future->cancel_fn = __yo_dns_cancel;
+  req->token = token;
+  req->loop = __yo_loop_self();
+  __yo_async_blocking_begin();
+  __YO_DNS_LOCK();
+  if (__yo_dns_tail) {
+    __yo_dns_tail->next = req;
+  } else {
+    __yo_dns_head = req;
+  }
+  __yo_dns_tail = req;
+  bool start = __yo_dns_helpers < __YO_DNS_MAX_HELPERS;
+  if (start) __yo_dns_helpers++;
+  __YO_DNS_UNLOCK();
+  if (start && !__yo_dns_spawn()) {
+    // No thread to be had: answer on this one, as a helper would.
+    __yo_dns_run();
+  }
+}
+`
+  );
+});
+export(generate_dns_runtime);

@@ -1,0 +1,19 @@
+// expect: E0912
+// Two live results of one `FnMut` would be made from one `&mut` capture: refused at the literal. The capture leads to a holder, whose method makes the reborrow.
+{ println } :: import("std/fmt");
+M :: struct(p : &mut i32);
+impl(M, take_ref : (fn(self : &mut Self) -> &mut i32)(&mut self.p.*));
+use2 :: (fn(a : &mut i32, b : &mut i32) -> unit)({
+  a.* = i32(5);
+  b.* = i32(6);
+  println(&a.*);
+});
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(m) := M(p : &mut x);
+  (mut(g) : Impl(FnMut() -> Option(&mut i32))) = ({ m : &mut m }() => .Some(m.take_ref()));
+  a := g();
+  b := g();
+  match((a, b), (.Some(c), .Some(d)) => use2(c, d), _ => ());
+});
+export(main);

@@ -168,19 +168,19 @@ _backend_of_step :: (fn(ctx : &ExecutionContext, own : &String, ensures(ctx.back
 /// Whether the step's own command looks for its C compiler: the one that was
 /// found for the build may not read LLVM IR (`ir_compiler`).
 _finds_its_own_compiler :: (fn(ctx : &ExecutionContext, backend : &String, ensures(!finds || !ctx.c_compiler_given)) -> (finds : bool))((backend.* == "llvm") && !ctx.c_compiler_given);
-/// `git describe --tags --always` in the project dir, or `.None` when that fails
-/// for any reason (not a repo, no git, non-zero exit, empty output) — the
-/// version is decoration on the "Building …"
-/// line, never a reason to fail a build.
-_git_version :: (
+/// The output of `git -C <dir> describe --tags <args>`, or `.None` when it fails
+/// for any reason (not a repo, no git, no matching tag, empty output).
+_git_describe :: (
   fn(
     project_dir : &String,
+    args : &ArrayList(String),
     io : Io
   ) -> Impl(Future(Option(String)))
 )({
-  // The task owns its copy of the directory: a borrowed parameter cannot be
-  // captured by the task.
+  // The task owns its copies: a borrowed parameter cannot be captured by the
+  // task.
   git_dir := project_dir.clone();
+  extra := args.clone();
   io.async((e : Io) => {
     // `git -C <dir>` rather than a cwd on the Command — `std/process/command.yo`
     // has no `current_dir`. A missing git or a failed spawn is `.None`, never
@@ -190,11 +190,43 @@ _git_version :: (
     cmd = cmd.arg(git_dir.as_str());
     cmd = cmd.arg("describe");
     cmd = cmd.arg("--tags");
-    cmd = cmd.arg("--always");
+    (i : usize) = usize(0);
+    while(i < extra.len(), i = (i + usize(1)), {
+      cmd = cmd.arg(extra(i).as_str());
+    });
     out := match(e.await(cmd.output(e)), .Ok(o) => o, .Err(_e) => return(Option(String).None));
     if(!out.status.success(), return(Option(String).None));
     v := String.from_bytes(out.stdout.clone()).trim().to_string();
     if(v.len() == usize(0), Option(String).None, Option(String).Some(v))
+  })
+});
+/// The project's version for the "Building …" line: `git describe` from the
+/// nearest tag that looks like a version (`v1.2`, `1.2`), so that another kind
+/// of tag nearer to HEAD (`toolchain-3`) is not taken for one. A project without
+/// such a tag is described by any tag, else by the commit (`--always`). `.None`
+/// is fine: the version is decoration, never a reason to fail a build.
+_git_version :: (
+  fn(
+    project_dir : &String,
+    io : Io
+  ) -> Impl(Future(Option(String)))
+)({
+  git_dir := project_dir.clone();
+  io.async((e : Io) => {
+    mut(versions) := ArrayList(String).new();
+    versions.push(String.from("--match"));
+    versions.push(String.from("v[0-9]*"));
+    versions.push(String.from("--match"));
+    versions.push(String.from("[0-9]*"));
+    match(
+      e.await(_git_describe(&git_dir, &versions, e)),
+      .Some(v) => Option(String).Some(v),
+      .None => {
+        mut(any) := ArrayList(String).new();
+        any.push(String.from("--always"));
+        e.await(_git_describe(&git_dir, &any, e))
+      }
+    )
   })
 });
 /// The compiler binary to invoke for sub-steps (artifact compiles, test runs).

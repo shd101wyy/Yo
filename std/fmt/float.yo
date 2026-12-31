@@ -1,0 +1,52 @@
+//! The text of a finite float: the fewest digits that read back as the value.
+//!
+//! One rule for every writer of a float in std: `Display` and `Debug` of `f64`
+//! and `f32`, `json.stringify` and `toml.stringify`. The value is rounded to
+//! the fewest significant digits that read back as the same value at its own
+//! width: up to 17 for an `f64`, up to 9 for an `f32`. One below 0.0001 in
+//! magnitude, or of 1e15 or more with fewer digits than places before the
+//! point, has an exponent of at least two digits (`1e-05`, `1e+15`); every
+//! other is decimal, a whole number without a point (`1`, `1000000`).
+//!
+//! ## Stability
+//!
+//! std-internal: `Display` is the public way to this text.
+{ snprintf } :: import("../libc/stdio");
+{ atof } :: import("../libc/stdlib");
+/// Room for every text of `float_text`, with C's end of a string: a sign, 17
+/// digits, a point and four zeros after it or an exponent of five.
+FLOAT_TEXT_SIZE :: usize(32);
+export(FLOAT_TEXT_SIZE);
+/// The smallest value with all the digits of its type: a smaller one (a
+/// subnormal) may be told by fewer than `least_digits`.
+_SMALLEST_NORMAL_F64 :: f64(2.2250738585072014e-308);
+_SMALLEST_NORMAL_F32 :: f64(1.1754943508222875e-38);
+_reads_back :: (fn(text : *char, v : f64, is_f32 : bool, ensures(!r || (v == v))) -> (r : bool))({
+  back := unsafe(atof(text));
+  if(is_f32, f32(back) == f32(v), back == v)
+});
+/// Write into `buf` the text of the finite value `v`, an `f32` widened when
+/// `is_f32`, and return its length in bytes.
+float_text :: (fn(v : f64, is_f32 : bool, buf : &mut Array(u8, FLOAT_TEXT_SIZE), ensures((r > usize(0)) && (r < FLOAT_TEXT_SIZE))) -> (r : usize))({
+  text := unsafe((*char)(addr_of(buf(usize(0)))));
+  a := if(v < f64(0.0), -v, v);
+  // Each decimal number of 15 digits (6 for an `f32`) comes back from the
+  // nearest value of the type, so `%g`, which drops the zeros at the end,
+  // finds a shorter text at 15 already, the subnormals excepted.
+  is_subnormal := (a < if(is_f32, _SMALLEST_NORMAL_F32, _SMALLEST_NORMAL_F64));
+  most := if(is_f32, i32(9), i32(17));
+  mut(digits) := cond(is_subnormal => i32(1), is_f32 => i32(6), true => i32(15));
+  mut(n) := unsafe(snprintf(text, FLOAT_TEXT_SIZE, "%.*g", digits, v));
+  while((digits < most) && !unsafe(_reads_back(text, v, is_f32)), {
+    digits = (digits + i32(1));
+    n = unsafe(snprintf(text, FLOAT_TEXT_SIZE, "%.*g", digits, v));
+  });
+  // The digits of an `f32` are written again as those of an `f64`, which has
+  // the same text at 15 digits: when an exponent is written does not depend on
+  // the width.
+  if(is_f32, {
+    n = unsafe(snprintf(text, FLOAT_TEXT_SIZE, "%.15g", atof(text)));
+  });
+  usize(n)
+});
+export(float_text);

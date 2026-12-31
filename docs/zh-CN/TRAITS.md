@@ -62,6 +62,26 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+trait 声明它的成员 `name : Type`，由每个 `impl` 给出它们。函数或常量可以有默认值 `(name : Type) ?= value`；没有写出该成员的 `impl` 取用它：
+
+```yo
+Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+Pool :: struct(id : i32);
+Page :: struct(id : i32);
+impl(Pool, Limited(Item : i32)); // Pool.LIMIT 是 8
+impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
+```
+
+- 关联类型没有默认值：每个 `impl` 给出自己的类型。
+- 常量的默认值对每个类型都是同一个值，因此不能写 `Self`。函数的默认实现可以。
+- 不允许任何 `impl` 改变的常量不是成员。请在 trait 旁边用 `::` 定义它。
+
+用其他方式写的成员，例如 `LIMIT := usize(8)` 或 `Item ?= i32`，是错误 E0646。
+
 在接收者之后，`impl` 接受：
 
 - 类型自身的成员 `name : value`；
@@ -359,6 +379,8 @@ result := use_id(42); // 打印 "i32: 42"，返回 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` 是静态分发：每条路径必须返回同一个具体类型，由编译器推断。
 // 一个分支返回 `bool`、另一个返回 `i32` 无法通过编译。
@@ -446,7 +468,7 @@ perform :: (
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### Index 特征定义
@@ -778,7 +800,7 @@ c := s.get_byte(usize(9)); // .None — 带检查的形式
 
 ### 错误处理
 
-`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
+`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(&T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

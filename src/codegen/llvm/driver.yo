@@ -20,22 +20,31 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
+{ panic } :: import("std/assert");
+{ replace } :: import("std/mem");
 { Emitter } :: import("../../emitter.yo");
+{ debug_knob, module_fs_path } :: import("../../utils.yo");
+{ debug_info_asked } :: import("../../debug-info.yo");
 { Body } :: import("../../yir/body.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
-{ Unprinted } :: import("../shared/unprinted.yo");
-{ Printer } :: import("./places.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
-{ write_text, CLANG_FLOOR } :: import("./text.yo");
+{ Writer } :: import("./writer.yo");
+{ IrUnits, unit_count, split_module, unit_text } :: import("./units.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
 /// The module of the program being compiled, `.None` while nothing is in it.
 (g_module : RefCell(Option(Printer))) = RefCell(Option(Printer)).new(Option(Printer).None);
 SitePath :: (fn(module_path : &String, written : bool) -> String);
 /// The module so far, or a new one, taken out of `g_module`.
 _open_module :: (fn(site_path : SitePath, ensures(p.mixed)) -> (p : Printer))({
-  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => Printer.new(site_path));
+  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => return(found), .None => Printer.new(site_path));
   p.mixed = true;
+  p.w.self_check = debug_knob(`YO_IR_CHECK`).is_some();
+  if(debug_info_asked(), {
+    p.debug = .Some(DebugState.new(module_fs_path));
+  });
   p
 });
 _close_module :: (fn(p : Printer, ensures(g_module.with(m => m.is_some()))) -> unit)(
@@ -43,9 +52,32 @@ _close_module :: (fn(p : Printer, ensures(g_module.with(m => m.is_some()))) -> u
     m.* = .Some(p);
   })
 );
+/// The functions `YO_BACKEND_C` leaves to C, to find the one that is wrong as IR
+/// (`scripts/backend-bisect.sh`): `<from>-<to>`, the names whose hash is from
+/// `from` up to but not including `to`, of 65536; or names with a `,` between.
+(g_in_c : Option(String)) = debug_knob(`YO_BACKEND_C`);
+_name_hash :: (fn(name : &String, ensures(h < u32(65536))) -> (h : u32))({
+  mut(h) := u32(0);
+  for(name.bytes(), b => {
+    h = (((h * u32(31)) + u32(b)) % u32(65536));
+  });
+  h
+});
+_is_left :: (fn(name : &String, ensures(!asked_c || g_in_c.is_some())) -> (asked_c : bool))({
+  asked := match(g_in_c.clone(), .Some(text) => text, .None => return(false));
+  match(
+    asked.split_once("-"),
+    .Some((from, to)) => match((from.parse(u32), to.parse(u32)), (.Ok(low), .Ok(high)) => ((low <= _name_hash(name)) && (_name_hash(name) < high)), _ => panic("YO_BACKEND_C is <from>-<to> or names")),
+    .None => asked.split(",").any(one => (one == name.as_str()))
+  )
+});
+_left_to_c :: (fn(name : &String, ensures(left.why == Why.Reach)) -> (left : Unprinted))(unprinted(Why.Reach, `YO_BACKEND_C asks for ${name.*}, ${_name_hash(name)}, in C`));
 /// Print `body` as the function `symbol` of the module. `site_path` spells the
 /// path of a module as a failure prints it (`report_site`).
 print_as_ir :: (fn(n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, site_path : SitePath, ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+  if(_is_left(&symbol.name), {
+    return(.Err(_left_to_c(&symbol.name)));
+  });
   mut(p) := _open_module(site_path);
   r := print_body(&mut p, n, body, symbol).map(_f => ());
   _close_module(p);
@@ -57,6 +89,10 @@ derive(FrameFn, Copy, Clone, Eq(FrameFn));
 /// Print the function `which` of the type `of`, whose body is `body`, into the
 /// module.
 print_frame_fn :: (fn(n : &mut Dyn(CNames), body : &Body, of : &FrameType, which : FrameFn, site_path : SitePath, ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+  // The three stay together.
+  if(_is_left(&of.name), {
+    return(.Err(_left_to_c(&of.name)));
+  });
   mut(p) := _open_module(site_path);
   r := match(which, .Step => print_step(&mut p, n, body, of), .Next => print_next(&mut p, of), .Drop => print_drop(&mut p, n, body, of));
   _close_module(p);
@@ -65,6 +101,9 @@ print_frame_fn :: (fn(n : &mut Dyn(CNames), body : &Body, of : &FrameType, which
 /// Print the step of the task `body`, whose frame has the name `frame` in C,
 /// into the module. What C writes as its step: the call of it.
 print_task_fn :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &String, site_path : SitePath, ensures(match(&r, .Ok(text) => text.starts_with("  "), .Err(left) => !left.detail.is_empty()))) -> (r : Result(String, Unprinted)))({
+  if(_is_left(frame), {
+    return(.Err(_left_to_c(frame)));
+  });
   mut(p) := _open_module(site_path);
   r := print_task_step(&mut p, n, body, frame);
   _close_module(p);
@@ -105,8 +144,24 @@ name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len(
   });
   g_module.with_mut({ names }(m) => match(m, .None => (), .Some(p) => p.w.rename_symbols(&names)));
 });
-/// The module as text, and a new one is begun. `.None` when nothing was
-/// printed.
-take_ir_module :: (fn() -> Option(String))(match(g_module.with_mut(m => m.take()), .Some(p) => .Some(write_text(&p.w, CLANG_FLOOR)), .None => .None));
+/// The module in the files it is written as, and a new one is begun: `asked` of
+/// them, or when that is 0, what its length needs and at most `most`. `.None`
+/// when nothing was printed. `unit_text` writes one.
+take_ir_units :: (fn(asked : usize, most : usize, by_module : bool, ensures(match(&r, .Some(units) => (units.fns.len() > usize(0)), .None => true))) -> (r : Option(IrUnits)))({
+  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => return(.None));
+  mut(ids) := HashMap(u32, String).new();
+  for(
+    &p.objects,
+    (id, object) => match(
+      &p.w.values(usize(object.at.id)).def,
+      .DataAddr(row) => {
+        ids.insert(row.*, id.clone());
+      },
+      _ => ()
+    )
+  );
+  n := unit_count(&p.w, asked, most);
+  .Some(split_module(replace(&mut p.w, Writer.new()), &ids, n, by_module))
+});
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
-export(print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_module);
+export(print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_units, unit_text);

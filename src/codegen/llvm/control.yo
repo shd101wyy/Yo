@@ -12,7 +12,7 @@
 //! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, stmt_token, BodyKind, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
+{ Body, stmt_token, BodyKind, StmtId, Operand, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
@@ -22,6 +22,7 @@
 { Convention, convention, emitted_sig, declare, name_functions, take_params, give_result, give_cell, cell_of_result, call, convert_in_c, type_id_in_c, future_of_value, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
 { asm_statement } :: import("./asm.yo");
+{ begin_debug, stand_at, hold_addresses, end_debug } :: import("./debug.yo");
 { FrameType, start_frame, step_fn, enter_step, suspend_yield, task_step_fn, enter_task, suspend_await, finish } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
 // Statements
@@ -156,6 +157,7 @@ _write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Conve
     .Fn(symbol) => {
       p.makes_cell = try(cell_of_result(p, n, body, symbol, way));
       try(take_params(p, body, way));
+      hold_addresses(p, body);
       try(name_functions(p, n, body));
     }
   );
@@ -172,6 +174,7 @@ _write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Conve
         },
         .None => ()
       );
+      stand_at(p, body, s);
       try(_statement(p, n, body, way, u32(s), &blocks));
     });
   });
@@ -221,9 +224,14 @@ _define :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : IrFn, w
   name_objects(p, n, body);
   from := p.c_functions.len();
   p.own_bridges.clear();
+  p.w.module = body.key.at.*.module_path.*.clone();
   p.w.begin_fn(f);
+  begin_debug(p, body, f);
   r := _write(p, n, body, way, g, shape);
-  if(r.is_ok(), p.w.end_fn(), {
+  if(r.is_ok(), {
+    end_debug(p, body);
+    p.w.end_fn();
+  }, {
     p.w.abandon_fn();
     p.drop_own_bridges(from);
   });

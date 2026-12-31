@@ -1,0 +1,27 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+{ Shape, area, name, see, WEIGHTS, weight } :: import("./shapes.yo");
+total :: (fn(shapes : &ArrayList(Shape)) -> i64)({
+  (mut(sum) : i64) = i64(0);
+  for(shapes, s => {
+    sum = (sum + area(s));
+  });
+  sum
+});
+later :: (fn(n : i64, io : Io) -> Impl(Future(i64)))(
+  io.async(io => {
+    io.await(yield_now(io));
+    n * i64(2)
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  shapes := ArrayList(Shape).from([.Square(i64(3)), .Rect(i64(2), i64(5))]);
+  for(&shapes, s => println(`${name(s)} ${area(s)}`));
+  (mut(heavy) : i64) = i64(0);
+  for(usize(0) .. shapes.len(), i => {
+    heavy = (heavy + (WEIGHTS(i) * weight(i + usize(1))));
+  });
+  println(`total ${total(&shapes)}, later ${io.await(later(i64(21), io))}, seen ${see()}, heavy ${heavy}`);
+});
+export(main);

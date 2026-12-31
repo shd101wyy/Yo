@@ -1,0 +1,57 @@
+// `:=` and `::` take the type from the value. A binding whose type is written
+// has `=`: `(x : T) = v`, and `(comptime(x) : T) = v` for a constant, as a
+// statement and as a field of a struct (E0647). `comptime(x) := v` is a
+// constant; `comptime(x) :: v` says it twice (E0009).
+{ assert } :: import("std/assert");
+test("a typed binding has `=`", {
+  comptime_expect_error({
+    (n : i32) := i32(3);
+  }, "A typed binding is written `(x : T) = v`");
+  comptime_expect_error({
+    (n : i32) :: i32(3);
+  }, "a typed compile-time one `(comptime(x) : T) = v`");
+  comptime_expect_error({
+    (comptime(n) : i32) :: i32(3);
+  }, "`:=` and `::` take the type from the value");
+  comptime_expect_error({
+    (mut(n) : i32) :: i32(3);
+  }, "`:=` and `::` take the type from the value");
+  (a : i32) = i32(1);
+  (comptime(b) : i32) = 2;
+  (mut(c) : i32) = i32(3);
+  c = (c + a);
+  assert((c + b) == i32(6), "the forms that stand");
+});
+test("a constant is marked once", {
+  comptime_expect_error({
+    comptime(n) :: i32(3);
+  }, "It is spelled `x :: v`");
+  comptime_expect_error({
+    comptime(mut(n)) :: i32(3);
+  }, "It is spelled `x :: v`");
+  a :: i32(1);
+  comptime(b) := i32(2);
+  comptime(mut(c)) := i32(3);
+  c = (c + i32(1));
+  comptime_assert((a + b + c) == i32(7), "the forms that stand");
+});
+_Ring :: struct(capacity :: usize(8), (comptime(tag) : i64) = 7, (align : usize) ?= usize(4), head : usize);
+test("a constant of a struct is `name :: value`", {
+  comptime_expect_error(struct(x : i32, (tag : i64) :: 7), "a typed compile-time one `(comptime(x) : T) = v`");
+  comptime_expect_error(struct(x : i32, tag := i64(7)), "The field \"tag\" of a struct has a value and no type");
+  comptime_expect_error(struct(x : i32, comptime(tag) :: i64(7)), "It is spelled `x :: v`");
+  comptime_assert(_Ring.capacity == usize(8), "without a type");
+  comptime_assert(_Ring.tag == i64(7), "with a type");
+  r := _Ring(head : usize(2));
+  assert((r.head == usize(2)) && (r.align == usize(4)), "the fields");
+  assert(size_of(_Ring) == (size_of(usize) * usize(2)), "a value holds no constant");
+});
+test("a discriminant is written with `=`", {
+  comptime_expect_error(enum(A, B := 3), "The discriminant of a variant is written `B = 3`");
+});
+test("a member of `extern` has a type", {
+  comptime_expect_error(extern("C", abs :: (fn(x : int) -> int)), "is declared with its type, `f : T`");
+  comptime_expect_error(extern("C", abs := (fn(x : int) -> int)), "is declared with its type, `f : T`");
+  comptime_expect_error(extern("C", abs = (fn(x : int) -> int)), "is declared with its type, `f : T`");
+  comptime_expect_error(extern("C", abs ?= (fn(x : int) -> int)), "is declared with its type, `f : T`");
+});

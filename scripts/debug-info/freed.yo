@@ -1,0 +1,18 @@
+{ println } :: import("std/fmt");
+{ malloc, free } :: import("std/libc/stdlib");
+// check-debug-info.sh looks for lines 5, 10, 14 and 15 in the report.
+/// Reads the freed block.
+read_at :: (fn(p : *i32) -> i32)(unsafe(p.*));
+main :: (fn() -> unit)({
+  block := unsafe(malloc(usize(16))).unwrap();
+  p := (*i32)(block);
+  unsafe({
+    p.* = i32(7);
+  });
+  println(`before ${unsafe(read_at(p))}`);
+  // Freed here, read on the next line.
+  unsafe(free(.Some(block)));
+  k := unsafe(read_at(p));
+  println(`after ${k}`);
+});
+export(main);

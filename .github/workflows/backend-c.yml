@@ -1,0 +1,109 @@
+name: C backend
+
+# The language suite and std through the C backend, on Linux, and one program
+# that gcc compiles (plans/backlog/LLVM_BACKEND.md §7.3). What else keeps C
+# working is in the battery: the C fixpoint in test.yml, the compilers of
+# native.yml, the musl leg, the two wasm targets.
+#
+# By hand while C is the default everywhere, since test.yml runs the same then.
+# When LLVM becomes the default on Linux it also runs on every develop push, and
+# a release needs it green.
+#
+#   gh workflow run backend-c.yml --ref <branch>
+
+on:
+  workflow_dispatch:
+
+# As native.yml: a running battery finishes, a burst of pushes is one pending run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # See test.yml's APT_OPTS: every apt-get call needs these.
+  APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
+  YO_MAIN_STACK_MB: "4096"
+  # Leak verdicts come from the ASan legs of test.yml.
+  YO_TEST_LEAK_VERDICT: "0"
+
+jobs:
+  stage1:
+    name: Build stage 1 (seed `yo build`, cached)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Swap, OpenSSL headers
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+      # test.yml's pin: this workflow has none of its own for a release to raise.
+      - id: seed
+        run: |
+          echo "version=$(grep -hE '^ +SEED_VERSION: v' .github/workflows/test.yml | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      # Without YO_BACKEND: the entry of the cache is shared, and the backend that
+      # built this compiler is not what is tested here.
+      - name: Stage 1 (cached on the compiler's inputs, the entry of test.yml and native.yml)
+        uses: ./.github/actions/stage1-cached
+        with:
+          seed-version: ${{ steps.seed.outputs.version }}
+          disable-cache: ${{ vars.YO_CI_NO_BUILD_CACHE }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-stage1
+          path: yo-stage1
+          retention-days: 1
+          if-no-files-found: error
+
+  suite:
+    name: The language suite through C (shard ${{ matrix.shard }}/4)
+    needs: [stage1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1
+      - name: The language suite, and std on shard 0
+        env:
+          YO_BACKEND: "c"
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; export YO_STD="$PWD/std"; r=0
+          bash scripts/test-groups.sh ./yo-stage1 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4 \
+            -- --verbose --c-compiler clang || r=1
+          if [ "${{ matrix.shard }}" = 0 ]; then ./yo-stage1 test ./std --verbose --c-compiler clang || r=1; fi
+          exit $r
+      - name: A program that gcc compiles
+        if: ${{ !cancelled() && matrix.shard == 0 }}
+        run: |
+          printf '{ println } :: import("std/fmt");\nmain :: (fn() -> unit)(println("through gcc"));\nexport(main);\n' > hello.yo
+          YO_STD="$PWD/std" ./yo-stage1 compile hello.yo --backend c --cc gcc --optimize 2 -o hello
+          [ "$(./hello)" = "through gcc" ]
+
+  backend-c-gate:
+    name: C backend gate (all checks)
+    needs: [stage1, suite]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job must be success
+        run: |
+          results="${{ join(needs.*.result, ' ') }}"
+          echo "$results"
+          for r in $results; do [ "$r" = success ] || { echo "::error::a job ended with $r"; exit 1; }; done
