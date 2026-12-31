@@ -738,6 +738,19 @@ _type_parameter_receiver_of :: (
     true => Option(TypeParameterReceiver).None
   )
 });
+/// The record of a receiver typed `Impl(Tr)`. Its variable has no name in
+/// scope, so a specialization has the receiver's own type alone to go by, and
+/// that is what the variable is there: `v : Impl(Tr)` given a `&U` calls what
+/// `v : F` at `F = &U` does.
+_opaque_receiver_of :: (fn(t : &TypeValue, ensures(r.is_none() || _is_type_parameter_receiver(t))) -> (r : Option(TypeParameterReceiver)))({
+  (cur : TypeValue) = Rc.clone(t);
+  (n : usize) = usize(0);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    n = (n + usize(1));
+  });
+  if(is_some_type(&cur) && is_opaque_impl_type(&cur), Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).None, exact : false)), Option(TypeParameterReceiver).None)
+});
 /// What `Self` is for a receiver at a specialization
 /// (`_type_parameter_self`).
 TypeParameterSelf :: enum(
@@ -2976,7 +2989,16 @@ _find_receiver_method_of :: (
           );
           return(Option(ReceiverMethodResult).None);
         },
-        .NotAParameter => ()
+        // An opaque receiver is recorded by the body's own check alone.
+        .NotAParameter => if(enclosing_instance(ctx).is_empty(), {
+          match(
+            _opaque_receiver_of(&tp_own),
+            .Some(op_rec) => g_type_parameter_receivers.with_mut({ tp_site, op_rec }(m) => if(m.get(&tp_site).is_none(), {
+              m.insert(tp_site.clone(), op_rec.clone());
+            })),
+            .None => ()
+          );
+        })
       );
     });
     match(
