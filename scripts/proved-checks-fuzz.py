@@ -704,6 +704,13 @@ class Later:
             if k < 0.25 and not self.moves:
                 return f'{v} := {self.expr()};\n  io.await(io.async({{ y : &mut {x}, {v} }}(_io) => {{ y.* = {v}; }}))'
             if k < 0.4:
+                # A second task writes, or polls the future that does.
+                f, h = self.name(), self.name()
+                held = f'{f} := io.async({{ {v} }}(_io) => poke({v}))'
+                inner = f'io.spawn(io.async({{ {f} }}(io) => {{ io.await({f}); }}))' if rnd.random() < 0.5 else f'io.spawn({f})'
+                stop = '' if rnd.random() < 0.7 else f'{h}.abort();\n  '
+                return f'{v} := {self.expr()};\n  {held};\n  {h} := {inner};\n  io.await(io.async(_io => ()));\n  {stop}consume({h}.await())'
+            if k < 0.5:
                 return f'{x} = io.await(io.async(_io => _edge(u64(11)) as_u32))'.replace('_edge(u64(11)) as_u32', 'u32(4294967295)')
             return f'{v} := {self.expr()};\n  io.await(io.async({{ {v} }}(_io) => poke({v})))'
         if self.kind == 'coro' and rnd.random() < 0.5:
