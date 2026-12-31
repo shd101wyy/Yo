@@ -396,6 +396,8 @@ A function leaves only through its own `return` (ERRORS_AS_VALUES E-5), so no ca
 
 ## JoinHandle(T) codegen
 
+A task that `JoinHandle.abort()` stops enters `FutureState.Aborted`, state -2. C's `abort()`, which ends the process on a panic, has nothing to do with it.
+
 `JoinHandle(T)` is returned by `io.spawn`; it is a move-only value struct in the prelude that OWNS one reference to the future.
 
 **`io.spawn(task)`** (`_generate_io_spawn`, `src/codegen/exprs/generation.yo`):
