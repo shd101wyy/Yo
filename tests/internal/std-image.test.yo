@@ -1,0 +1,150 @@
+/// Two writings of std's image become one (`src/std-image.yo`): what is no data
+/// in them is cleared by the types of the values (`src/image-padding.yo`), the
+/// words that moved with the executable are recorded, and any other difference is
+/// refused. Whether an image gives the same C as none needs a compiler that
+/// writes its own tables: `scripts/check-std-image.sh`, in CI's stage-3 job.
+{ join_images } :: import("../../src/std-image.yo");
+{ PaddingRows, ROW_RECORD, ROW_ENUM, STEP_GAP, STEP_LIST } :: import("../../src/image-padding.yo");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read, write } :: import("std/fs/file");
+{ temp_dir } :: import("std/env");
+{ assert } :: import("std/assert");
+/// The place in the file of the one variable, of the heap (a page of every target)
+/// and of the one block of 64 bytes in it: the first of the slab in the region's
+/// third 64 KB.
+_VARIABLE :: usize(80);
+_HEAP :: usize(16384);
+_BLOCK :: (_HEAP + usize(131072 + 16));
+_BLOCK_ADDRESS :: u64(0x200000000000 + 131072 + 16);
+/// The bytes of an image with one variable, `variable`, and one block, `block`,
+/// of an executable whose table of variables is at `anchor`. The image keeps the
+/// variable when `kept` is 1, and leaves it out when it is 0.
+_image :: (fn(anchor : u64, kept : u64, variable : &ArrayList(u64), block : &ArrayList(u64)) -> ArrayList(u8))({
+  mut(out) := ArrayList(u8).new();
+  out.resize(_HEAP + usize(3 * 65536), u8(0));
+  put := (fn(to : &mut ArrayList(u8), at : usize, words : &ArrayList(u64)) -> unit)(
+    for(words.indices(), n => {
+      for(usize(0) .. usize(8), b => {
+        to(at + (n * usize(8)) + b) = u8((words(n) >> u64(b * usize(8))) & u64(255));
+      });
+    })
+  );
+  // The magic number, no key, one variable, where it is, where the heap is and
+  // its size, the anchor, no fixes, the region; then the flag of the variable.
+  put(&mut out, usize(0), &ArrayList(u64).from([u64(0x31474d495f4f59), u64(0), u64(1), u64(_VARIABLE), u64(_HEAP), u64(3 * 65536), anchor, u64(0), u64(0x200000000000), kept]));
+  put(&mut out, _VARIABLE, variable);
+  // The third 64 KB are a slab of blocks of 64 bytes.
+  put(&mut out, _HEAP + usize(65536), &ArrayList(u64).from([u64(0x10000),]));
+  put(&mut out, _HEAP + usize(131072), &ArrayList(u64).from([u64(64),]));
+  put(&mut out, _BLOCK, block);
+  out
+});
+/// The answer of the join of two images, each a variable and a block, of an
+/// executable that lies `0x1000` higher in the second, and the joined file.
+///
+/// The variable is a `Holder`: a field of 4 bytes, 4 bytes of padding, and a list
+/// (its buffer, its length) of `Choice`s of 16 bytes. A `Choice` has a tag of 4
+/// bytes; with the tag 0 nothing follows, with 1 a word at the 8th byte.
+_joined :: (fn(name : &str, kept : u64, a : Tuple(ArrayList(u64), ArrayList(u64)), b : Tuple(ArrayList(u64), ArrayList(u64)), io : Io) -> Tuple(Result(usize, String), ArrayList(u8)))({
+  pa := `${temp_dir()}/yo-std-image-${name}.1`;
+  pb := `${temp_dir()}/yo-std-image-${name}.2`;
+  io.await(write(Path.new(pa.as_str()), _image(u64(0x555500000000), kept, &a.0, &a.1), io)).unwrap();
+  io.await(write(Path.new(pb.as_str()), _image(u64(0x555500001000), kept, &b.0, &b.1), io)).unwrap();
+  (z : i64) = i64(0);
+  words := ArrayList(i64).from(
+    [
+      i64(24),
+      ROW_RECORD,
+      i64(2),
+      STEP_GAP,
+      i64(4),
+      i64(4),
+      z,
+      z,
+      STEP_LIST,
+      i64(8),
+      i64(1),
+      i64(16),
+      z,
+      i64(16),
+      ROW_ENUM,
+      z,
+      i64(4),
+      i64(2),
+      z,
+      i64(1),
+      STEP_GAP,
+      i64(4),
+      i64(12),
+      z,
+      z,
+      i64(1),
+      i64(1),
+      STEP_GAP,
+      i64(4),
+      i64(4),
+      z,
+      z
+    ]
+  );
+  starts := ArrayList(i64).from([z, i64(13)]);
+  (holder, choice) := (`Holder`.to_cstr(), `Choice`.to_cstr());
+  names := ArrayList(?*u8).from([holder.ptr(), choice.ptr()]);
+  roots := ArrayList(i64).from([z,]);
+  rows := PaddingRows(words : words.ptr().unwrap(), starts : starts.ptr().unwrap(), names : names.ptr().unwrap(), roots : roots.ptr().unwrap(), n_words : words.len(), n_rows : starts.len(), n_roots : roots.len());
+  r := unsafe(join_images(&pa, &pb, &ArrayList(usize).from([usize(24),]), rows));
+  (r, io.await(read(Path.new(pa.as_str()), io)).unwrap())
+});
+_holder :: (fn(first : u64, len : u64) -> ArrayList(u64))(ArrayList(u64).from([first, _BLOCK_ADDRESS, len]));
+_word_at :: (fn(file : &ArrayList(u8), at : usize) -> u64)({
+  (mut(w) : u64) = u64(0);
+  for(usize(0) .. usize(8), b => {
+    w = (w | (u64(file(at + b)) << u64(b * usize(8))));
+  });
+  w
+});
+test("std image: a word that moved with the executable is recorded", {
+  a := (_holder(u64(7), u64(1)), ArrayList(u64).from([u64(1), u64(0x555500000400)]));
+  b := (_holder(u64(7), u64(1)), ArrayList(u64).from([u64(1), u64(0x555500001400)]));
+  (r, file) := _joined("moved", u64(1), a, b, io);
+  assert(r.unwrap() == usize(1), "one word is recorded");
+  end := (_HEAP + usize(3 * 65536));
+  assert(file.len() == (end + usize(8)), "the image, its heap and one place");
+  assert(_word_at(&file, usize(56)) == u64(1), "the header has the count");
+  assert(_word_at(&file, end) == u64(_BLOCK + usize(8)), "the place is the word of the first element");
+});
+test("std image: a word that points anywhere else is refused by its type", {
+  a := (_holder(u64(7), u64(2)), ArrayList(u64).from([u64(0), u64(0), u64(1), u64(0x7ffd00000400)]));
+  b := (_holder(u64(7), u64(2)), ArrayList(u64).from([u64(0), u64(0), u64(1), u64(0x7ffe12345400)]));
+  (r, _file) := _joined("stack", u64(1), a, b, io);
+  assert(match(&r, .Err(why) => why.contains("byte 8 of a value of Choice"), .Ok(_) => false), "the answer names the word");
+});
+test("std image: padding, unused bytes of a variant and the rest of a buffer become zero", {
+  // The upper halves of the first words are padding. The first element has no
+  // word after its tag, and the third is past the list's length.
+  a := (_holder(u64(0x7ffd00000003), u64(2)), ArrayList(u64).from([u64(0x7ffd00000000), u64(0x7ffd00000400), u64(0x7ffd00000001), u64(9), u64(0x7ffd00000001), u64(0x7ffd00000400)]));
+  b := (_holder(u64(0x123400000003), u64(2)), ArrayList(u64).from([u64(0x555500000000), u64(1), u64(1), u64(9), u64(0), u64(0x555512345678)]));
+  (r, file) := _joined("padding", u64(1), a, b, io);
+  assert(r.unwrap() == usize(0), "no word points into the executable");
+  assert(_word_at(&file, _VARIABLE) == u64(3), "the field stays, its padding does not");
+  got := (usize(0) .. usize(8)).map(n => _word_at(&file, _BLOCK + (n * usize(8)))).collect(ArrayList(u64));
+  assert(got == ArrayList(u64).from([u64(0), u64(0), u64(1), u64(9), u64(0), u64(0), u64(0), u64(0)]), "one element with a word");
+});
+test("std image: a value that its type does not allow is refused", {
+  a := (_holder(u64(7), u64(1)), ArrayList(u64).from([u64(5),]));
+  (r, _file) := _joined("tag", u64(1), a.clone(), a, io);
+  assert(match(&r, .Err(why) => why.contains("has the tag 5"), .Ok(_) => false), "no variant has this tag");
+  long := (_holder(u64(7), u64(5)), ArrayList(u64).from([u64(1),]));
+  (other, _other_file) := _joined("long", u64(1), long.clone(), long, io);
+  assert(match(&other, .Err(why) => why.contains("do not fit"), .Ok(_) => false), "a list longer than its buffer");
+});
+test("std image: a variable that is left out goes, with the padding of what it owns", {
+  a := (_holder(u64(0x7ffd00000003), u64(1)), ArrayList(u64).from([u64(0x7ffd00000001), u64(9)]));
+  b := (_holder(u64(0x123400000004), u64(1)), ArrayList(u64).from([u64(1), u64(9)]));
+  (r, file) := _joined("left-out", u64(0), a, b, io);
+  assert(r.unwrap() == usize(0), "what the variable itself holds does not count");
+  assert((_word_at(&file, _VARIABLE) == u64(0)) && (_word_at(&file, _VARIABLE + usize(8)) == u64(0)), "nothing of the variable stays");
+  assert((_word_at(&file, _BLOCK) == u64(1)) && (_word_at(&file, _BLOCK + usize(8)) == u64(9)), "its block does, without padding");
+});
