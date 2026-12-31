@@ -6847,6 +6847,10 @@ evaluate_function_parameter_type_again :: (
 )(
   _resolve_some_types_deep(param_type, callee_env)
 );
+/// Whether `a` and `b` are one type variable.
+_same_type_variable :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || is_some_type(a))) -> (r : bool))(
+  match(a, Rc(.SomeT({ id : aid })) => match(b, Rc(.SomeT({ id : bid })) => (aid.* == bid.*), _ => false), _ => false)
+);
 // ---------------------------------------------------------------------------
 /// Has `cta_id` already been walked on this branch? Mirrors
 /// `_id_already_visited` in types/utils.yo (not exported, so re-stated here):
@@ -6890,11 +6894,14 @@ _collect_type_arg_somes :: (
               cta_in := get_all_some_types(&cta_at);
               if(!cta_in.is_empty(), {
                 cta_of_fields := get_all_some_types(ty);
-                for(cta_in, cta_s => {
-                  cta_sid2 := match(&cta_s, Rc(.SomeT({ id })) => id.clone(), _ => String.new());
-                  if(!cta_of_fields.iter().any({ cta_sid2 : &cta_sid2 }(f) => match(f, Rc(.SomeT({ id })) => (id.* == cta_sid2.*), _ => false)), {
-                    acc.push(cta_s);
+                (cta_k : usize) = usize(0);
+                while(cta_k < cta_in.len(), cta_k = (cta_k + usize(1)), {
+                  (cta_held : bool) = false;
+                  (cta_h : usize) = usize(0);
+                  while((cta_h < cta_of_fields.len()) && !cta_held, cta_h = (cta_h + usize(1)), {
+                    cta_held = _same_type_variable(&cta_in(cta_k), &cta_of_fields(cta_h));
                   });
+                  if(!cta_held, acc.push(Rc.clone(cta_in(cta_k))));
                 });
               });
             });

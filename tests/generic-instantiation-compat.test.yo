@@ -11,6 +11,7 @@
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
 AErr :: enum(Boom(code : i32), Quiet);
 derive(AErr, Copy, Clone);
 BErr :: enum(Boom(code : i32), Quiet);
@@ -281,4 +282,34 @@ test("a generic constructor that names itself by its call", {
 test("a type constructor over a count calls itself by name", {
   (a : _ct_deep(usize(2))) = .Some(.Some(i32(7)));
   assert(match(a, .Some(.Some(v)) => (v == i32(7)), _ => false), "two levels of Option");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-28-two-recursive-origin-structs-of-one-shape-share-a-method-instance-and-emit-invalid-c.md:
+// two recursive constructors of one shape are two types inside their own
+// fields, by `Self`, by name and under an origin.
+// ---------------------------------------------------------------------------
+_Tagged :: trait(tag : (fn() -> i32));
+_La :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(Self))));
+_Lb :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(Self))));
+_Lc :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(_Lc(T)))));
+impl(generic(T : Type), _La(T), _Tagged(tag : (() -> i32(1))));
+impl(generic(T : Type), _Lb(T), _Tagged(tag : (() -> i32(2))));
+impl(generic(T : Type), _Lc(T), _Tagged(tag : (() -> i32(3))));
+_tag_of :: (fn(generic(T : Type), x : &Option(Box(T)), where(T <: _Tagged)) -> i32)(cond(x.*.is_some() => (T.tag() + i32(100)), true => T.tag()));
+test("two recursive constructors of one shape", {
+  a := _La(i32)(v : i32(1), next : .None);
+  b := _Lb(i32)(v : i32(1), next : .Some(Box.new(_Lb(i32)(v : i32(2), next : .None))));
+  c := _Lc(i32)(v : i32(1), next : .None);
+  assert(_tag_of(&a.next) == i32(1), "the first");
+  assert(_tag_of(&b.next) == i32(102), "the second");
+  assert(_tag_of(&c.next) == i32(3), "one that names itself by its call");
+});
+_NodeA :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(_NodeA(p), p)))));
+_NodeB :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(_NodeB(p), p)))));
+test("two recursive constructors of one shape under an origin", {
+  k := i32(0);
+  a := _NodeA(k)(v : i32(1), link : Cell(Option(&(_NodeA(k), k))).new(.None));
+  b := _NodeB(k)(v : i32(2), link : Cell(Option(&(_NodeB(k), k))).new(.None));
+  assert(match(a.link.get(), .Some(_) => a.link.get().unwrap().v, .None => i32(10)) == i32(10), "the first");
+  assert(match(b.link.get(), .Some(_) => b.link.get().unwrap().v, .None => i32(20)) == i32(20), "the second");
 });
