@@ -12,9 +12,10 @@
 //!
 //! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
 //! alone, every rejection is raised and the pass does not run. `errors`: as
-//! with the knob unset. `pass`: the pass alone, whose accept drops the
-//! checker's rejections. Any other value: neither decides, and each body that
-//! one of them refuses has a `[loan-facts]` line with both verdicts.
+//! with the knob unset. `pass`: the pass alone. The checker refuses nothing, and a
+//! body that the pass has no verdict on is an error where the evaluation ends. Any other value: neither
+//! decides, and each body that one of them refuses has a `[loan-facts]` line with
+//! both verdicts.
 //!
 //! The raise sites come here through `raise_flow_violation` and
 //! `raise_rejection` (types/flowability.yo) and `_raise` (builtins/gen.yo).
@@ -26,11 +27,12 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 { env } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
-{ AstExpr, ExprId, ast_expr_id, ast_transparent_node } :: import("../../expr.yo");
-{ YoError, primary_diagnostic_code } :: import("../../error.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_transparent_node } :: import("../../expr.yo");
+{ YoError, primary_diagnostic_code, format_error_message_with_help } :: import("../../error.yo");
 { display_module_path, line_of_row } :: import("../../utils.yo");
 { body_key } :: import("../../yir/body.yo");
 { Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
@@ -40,7 +42,9 @@
 /// The loan-facts pass runs: always, but under `YO_BORROW_FACTS=off`.
 borrow_facts_on :: (fn(ensures(on == g_borrow_facts)) -> (on : bool))(g_borrow_facts);
 (g_both_decide : bool) = (g_knob == "errors");
-(g_pass_decides : bool) = ((g_knob == "errors") || (g_knob == "pass"));
+// The pass alone: the checker refuses nothing, in a body, outside of one and in an argument.
+(g_alone : bool) = (g_knob == "pass");
+(g_pass_decides : bool) = (g_both_decide || g_alone);
 /// The pass's rejections are the program's errors: with the knob unset,
 /// `errors` or `pass`.
 pass_decides :: (fn(ensures(on == g_pass_decides)) -> (on : bool))(g_pass_decides);
@@ -65,6 +69,41 @@ loan_errors_take :: (fn(ensures(first.is_none() || pass_decides(), g_loan_errors
   first_error := g_loan_errors.with(xs => xs.get(usize(0)).cloned());
   g_loan_errors.with_mut(xs => xs.clear());
   first_error
+});
+/// How many errors are kept.
+loan_errors_kept :: (fn(ensures(n == g_loan_errors.with(xs => xs.len()))) -> (n : usize))(g_loan_errors.with(xs => xs.len()));
+/// The errors kept past the first `kept`, which alone stay.
+loan_errors_past :: (fn(kept : usize, ensures((g_loan_errors.with(xs => xs.len()) <= kept) && (errors.is_empty() || (g_loan_errors.with(xs => xs.len()) == kept)))) -> (errors : ArrayList(YoError)))(
+  g_loan_errors.with_mut({ kept }(xs) => {
+    mut(past) := ArrayList(YoError).new();
+    while(xs.len() > kept, {
+      past.push(xs.remove(kept));
+    });
+    past
+  })
+);
+// The faults of the bodies without a verdict where the pass decides alone, in the
+// order they were evaluated.
+(g_without_verdict : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+/// The pass decides alone and has no verdict on the body rooted at `root`, for the
+/// reason `why`: a fault of the compiler.
+note_no_verdict :: (fn(root : &AstExpr, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+  fault := format_error_message_with_help(
+    ast_expr_token(root),
+    &`internal compiler error: the borrow checker has no verdict on this body (${why.*})`,
+    &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
+  );
+  g_without_verdict.with_mut({ fault }(xs) => xs.push(fault));
+});
+/// How many faults are kept.
+no_verdict_mark :: (fn(ensures(n == g_without_verdict.with(xs => xs.len()))) -> (n : usize))(g_without_verdict.with(xs => xs.len()));
+/// The bodies since `mark` are no part of the program: the argument of a
+/// `comptime_expect_error` that failed, or the trial of a test's body.
+drop_no_verdict_since :: (fn(mark : usize, ensures(no_verdict_mark() <= mark)) -> unit)(g_without_verdict.with_mut({ mark }(xs) => xs.truncate(mark)));
+/// The first fault, where the evaluation of a program ends without an error.
+no_verdict_error :: (fn(ensures((no_verdict_mark() == usize(0)) && (err.is_some() == (old(no_verdict_mark()) > usize(0))))) -> (err : Option(YoError)))({
+  faults := g_without_verdict.with_mut(xs => replace(xs, ArrayList(YoError).new()));
+  faults.get(usize(0)).cloned()
 });
 /// Whether a rejection with `code` is the loan-facts pass's to judge
 /// (LOAN_FACTS_PASS.md §6.6).
@@ -234,7 +273,7 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
 /// the body's error where the pass has no verdict on it, so that such a body is
 /// never accepted in silence, and where the pass accepts it and both decide.
 loan_body_checker_error :: (fn(root : ExprId, instance : &String, ensures(err.is_none() || g_borrow_facts)) -> (err : Option(YoError)))({
-  if(!g_borrow_facts, {
+  if(!g_borrow_facts || g_alone, {
     return(.None);
   });
   ended := g_ended_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance));
@@ -295,7 +334,7 @@ _settle_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance : 
 /// once no body is open, since a literal is judged when the body around it
 /// ends; the bodies it answers for are settled.
 loan_bodies_unsettled :: (fn(ensures(errors.is_empty() || g_pass_decides)) -> (errors : ArrayList(YoError)))({
-  if(!g_pass_decides || !g_open_bodies.with(xs => xs.is_empty()), {
+  if(!g_both_decide || !g_open_bodies.with(xs => xs.is_empty()), {
     return(ArrayList(YoError).new());
   });
   g_ended_bodies.with_mut(xs => {
@@ -333,7 +372,7 @@ loan_argument_begin :: (fn(arg : &AstExpr, ensures(mark.open <= g_open_bodies.wi
 /// `mark` are answered for too.
 loan_argument_end :: (fn(mark : LoanMark, failed : bool, ensures(err.is_none() || (!failed && g_pass_decides))) -> (err : Option(YoError)))({
   g_open_bodies.with_mut({ kept : mark.open }(xs) => xs.truncate(kept));
-  found := if(failed || !g_pass_decides, Option(YoError).None, g_ended_bodies.with({ from : mark.ended }(xs) => _unsettled_from(xs, from)));
+  found := if(failed || !g_both_decide, Option(YoError).None, g_ended_bodies.with({ from : mark.ended }(xs) => _unsettled_from(xs, from)));
   if(failed || found.is_some(), {
     kept := if(mark.open == usize(0), usize(0), mark.ended);
     g_ended_bodies.with_mut({ kept }(xs) => xs.truncate(kept));
@@ -354,10 +393,11 @@ _unsettled_from :: (fn(bodies : &ArrayList(_LoanBody), from : usize, ensures(err
 });
 /// The evaluator drops `err` because the pass asks the same question of the
 /// body being evaluated: it is kept in case the pass has no verdict there.
-/// False when no body is evaluated that the pass judges: then it is not kept.
-note_dropped_rejection :: (fn(err : &YoError, in_trial : bool, ensures(!kept || !g_open_bodies.with(xs => xs.is_empty()))) -> (kept : bool))({
+/// False when no body is evaluated that the pass judges: then it is not kept, and
+/// raised unless the pass decides alone.
+note_dropped_rejection :: (fn(err : &YoError, in_trial : bool, ensures(!kept || g_alone || !g_open_bodies.with(xs => xs.is_empty()))) -> (kept : bool))({
   if(!_in_recorded_body(), {
-    return(false);
+    return(g_alone);
   });
   match(_first_rejection(err), .Some(r) => _record_rejection(r, in_trial), .None => ());
   true
@@ -431,7 +471,8 @@ _record_rejection :: (fn(rejection : LoanRejection, in_trial : bool) -> unit)(
 );
 /// What every rejection of the checker asks before it is raised: whether
 /// evaluation goes on past it. True only under the knob, for a code the pass
-/// owns, inside a body: `err` is then recorded for the innermost one. An
+/// owns, inside a body: `err` is then recorded for the innermost one; where the
+/// pass decides alone, outside of one too. An
 /// overload trial (`in_trial`) goes on and records nothing, since the call
 /// that follows it evaluates the same operands.
 rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_borrow_facts)) -> (goes_on : bool))({
@@ -450,7 +491,7 @@ rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_
         if(!in_trial, {
           _report_raised(if(g_open_bodies.with(xs => xs.is_empty()), "signature", "executed"), &r);
         });
-        false
+        g_alone
       }
     ),
     .None => false
@@ -497,4 +538,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(note_no_verdict, no_verdict_mark, drop_no_verdict_since, no_verdict_error, loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);

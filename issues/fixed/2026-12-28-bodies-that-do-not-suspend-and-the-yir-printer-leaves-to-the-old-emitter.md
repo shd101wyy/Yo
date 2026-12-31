@@ -54,6 +54,13 @@ The test of all of them is the CLI case `emit-via-yir-lowers-every-instance`: a 
 
 Two more came up on the way: a body that is `{ ... }`, and a compile-time function that is declared before its value is given.
 
+A count over the 49 files that hold or adjoin such functions, on 2026-12-30 with that fix, found these, which v0.2.98 lowers. They are in the same CLI case.
+
+- A function whose type variable is an async function (`id(f)`), and one with a `&Impl(Fn(...) -> Impl(Future(T)))` parameter: only the future that the function type returns is not known.
+- A call of `(fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)` where `T` is a future: the call and the definition passed the closure differently, because the call's signature did not keep the by-value slot of the result.
+- A result that names an associated type (`Option(I.Item)`) whose type is opaque.
+- A call of a function that a field holds, when the function has a compile-time type parameter (`h.f(i32, x)`): the field's holder was counted as the first argument.
+
 ## Expected
 
 Each of them lowers, `YO_EMIT_VIA=yir` compiles these files, and the CI leg passes with no reason but `suspend`.

@@ -24,6 +24,7 @@
 { tls_available } :: import("std/crypto/tls");
 { sha256_hex } :: import("std/crypto/sha256");
 { platform, Platform } :: import("std/process");
+{ Backend, backend_asked } :: import("./backend.yo");
 { file_exists_sync, read_file_sync } :: import("./manifest.yo");
 { get_global_cache_dir, get_global_versions_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
 { yo_releases_download_url } :: import("./version.yo");
@@ -113,10 +114,12 @@ find_toolchain :: (fn(ensures(match(&r, .Some(found) => file_exists_sync(&toolch
 /// Why there is no toolchain and what to do about it.
 missing_toolchain_message :: (fn(ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
   looked := `the bundled C toolchain (${TOOLCHAIN_ID}) is not on this machine. Looked in:\n  ${toolchain_places().join("\n  ")}\n`;
+  // gcc does not read LLVM IR (E1507).
+  others := if(backend_asked() == Backend.Llvm, "clang|zig", "clang|gcc|zig");
   match(
     toolchain_pin(),
-    .Some(pin) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(&pin)}\n  SHA-256 ${pin.sha256}\nOr name a C compiler of the system with --cc clang|gcc|zig.`,
-    .None => `${looked}Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc clang|gcc|zig.`
+    .Some(pin) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(&pin)}\n  SHA-256 ${pin.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
+    .None => `${looked}Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
   )
 });
 /// Put the toolchain of the archive `file` at `dest`: the file's SHA-256 is compared with the pin before a byte of it is

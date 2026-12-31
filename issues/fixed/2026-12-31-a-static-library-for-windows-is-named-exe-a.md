@@ -3,7 +3,7 @@
 **Severity:** S3
 
 ```text
-$ yo compile lib.yo --static-library --target x86_64-pc-windows-gnullvm -o libhello
+$ yo compile lib.yo --static-library --target x86_64-pc-windows-msvc -o libhello
 $ ls
 libhello.exe.a
 ```
@@ -14,5 +14,5 @@ is not there.
 
 **Found by** the gate G-T of the bundled toolchain on Windows, x64 and arm64 (run 52880472449: `FAIL: no libhello.a`).
 
-> **Fixed 2026-12-31:** only an executable gets `.exe` (`src/cli.yo`). The CLI case `cc-bundled-runs-the-toolchain` builds one, and
-> `scripts/toolchain/gate-windows.sh` does on Windows.
+> **Fixed 2026-12-31:** only an executable gets `.exe` (`src/cli.yo`). The CLI case `a-static-library-for-windows-is-named-a` names
+> one of each.

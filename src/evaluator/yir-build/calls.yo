@@ -90,7 +90,7 @@
 { closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
 { EvalValue, EvalValueNode, c_function_known_as, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee, t_value_slot } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
@@ -341,6 +341,9 @@ _sig_at :: (
   open_result := cond(
     (future_open || _same_hidden_type(&declared_result, &node_ty)) => t_slot_with_pointee(&declared_result, &t_slot_pointee(&node_ty)),
     (_is_resolved_impl(&declared_result) && _is_unresolved_impl(&node_ty)) => declared_result,
+    // `-> T` stays a by-value slot, as the definition has it: how a `&`
+    // parameter is passed is read off the result's slot (`fn_abi_param_is_ptr`).
+    (match(&declared_result, Rc(.ValueSlot(_)) => true, _ => false) && !none_is_open(kept_some_types(&declared_result))) => t_value_slot(&node_ty),
     true => _closed_slot(&declared_result, &node_ty)
   );
   result := stored_type(&open_result, true);
@@ -1544,7 +1547,9 @@ _enter_function :: (
   ) -> (r : Result(FnRefId, Stop))
 )({
   fid := _func_id_of(value);
-  base := specialized_base_of(&fid);
+  // An instance that calls itself is still open: it is one of its definition's
+  // all the same.
+  base := open_instance_base_of(&fid);
   def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
   match(
     _trait_signature(lx, node, value, &def, sig, &name),
@@ -1788,7 +1793,7 @@ _call_self :: (
   if(instance.is_empty(), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
-  def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
+  def := match(open_instance_base_of(&instance), .Some(base) => base, .None => instance.clone());
   registered := get_func_type(&def);
   def_ty := cond(
     is_function_type(&registered) => registered,

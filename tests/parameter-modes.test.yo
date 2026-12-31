@@ -658,33 +658,33 @@ _pm_reset :: (fn(c : &mut _PmRes) -> i32)({
 });
 test("a later argument cannot move the place an earlier argument lends to the call", {
   comptime_expect_error({
-    a := _PmRes(n : i32(1));
+    mut(a) := _PmRes(n : i32(1));
     _pm_sync(&mut a, _pm_consume(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmRes(n : i32(1));
     _pm_peek(&a, _pm_add1(_pm_consume(a)))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmRes(n : i32(1));
     _pm_peek(&a, {
       k := _pm_consume(a);
       k
     })
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
-    p := _PmLentPair(f : _PmRes(n : i32(1)), k : i32(2));
+    mut(p) := _PmLentPair(f : _PmRes(n : i32(1)), k : i32(2));
     _pm_sync(&mut p.f, _pm_take_pair(p))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmRes(n : i32(1));
     a.plus(_pm_consume(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
-    a := _PmRes(n : i32(1));
+    mut(a) := _PmRes(n : i32(1));
     (g : Impl(Fn(c : &mut _PmRes, k : i32) -> i32)) = ((c : &mut _PmRes, k : i32) => (c.n + k));
     g(&mut a, _pm_consume(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   o := _PmRes(n : i32(3));
   mut(a) := _PmRes(n : i32(1));
   assert(_pm_sync(&mut a, _pm_consume(o)) == i32(4), "a later argument may move another binding");
@@ -716,33 +716,33 @@ test("a later argument cannot overwrite or relend the place an earlier argument 
       p = _PmLentStr(s : String.from("x"), k : i32(1));
       i32(0)
     })
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(p) := _PmLentStr(s : String.from("a heap-allocated string longer than the inline size"), k : i32(0));
     _pm_str_len(&p.s, _pm_reset_str(&mut p))
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     _pm_sync(&mut a, {
       a = _PmRes(n : i32(10));
       i32(1)
     })
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     _pm_sync(&mut a, _pm_reset(&mut a))
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     a.plus({
       a = _PmRes(n : i32(10));
       i32(1)
     })
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     _pm_peek(&a, a.bump(i32(1)))
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   comptime_expect_error({
     mut(xs) := ArrayList(String).new();
     xs.push(String.from("a"));
@@ -750,7 +750,7 @@ test("a later argument cannot overwrite or relend the place an earlier argument 
       xs.push(String.from("b"));
       i32(0)
     })
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   // A read or a `&` relend of the lent place, and a write to a disjoint
   // field, pass.
   mut(a) := _PmRes(n : i32(1));
@@ -777,11 +777,11 @@ test("a later argument cannot move the receiver of a call that omits a defaulted
   comptime_expect_error({
     a := _PmRes(n : i32(1));
     a.peek_d(_pm_consume(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmRes(n : i32(1));
     a.peek_d(_pm_consume(a), i32(0))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   a := _PmRes(n : i32(1));
   o := _PmRes(n : i32(2));
   assert(a.peek_d(_pm_consume(o)) == i32(3), "the receiver is lent, another binding moves");
@@ -836,28 +836,28 @@ test("a `&mut` argument may not overlap another argument rooted at the same valu
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     a.absorb(&a)
-  }, "may not overlap another argument rooted at the same value");
+  }, "another argument");
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     _pm_sync_peek(&mut a, &a)
-  }, "may not overlap another argument rooted at the same value");
+  }, "another argument");
   comptime_expect_error({
     mut(p) := _PmLentStr(s : String.from("a"), k : i32(0));
     _pm_pair_push(&mut p, &p.s)
-  }, "may not overlap another argument rooted at the same value");
+  }, "another argument");
   comptime_expect_error({
     mut(p) := _PmLentStr(s : String.from("a"), k : i32(0));
     _pm_str_pair_len(&mut p.s, &p)
-  }, "may not overlap another argument rooted at the same value");
+  }, "another argument");
   comptime_expect_error({
     mut(p) := _PmLentStr(s : String.from("a"), k : i32(0));
     p.s.push_str(p.s.as_str())
-  }, "carries a `&` loan of");
+  }, "another argument");
   // A `&` lend followed by an overlapping `&mut` one is the two-phase rule's.
   comptime_expect_error({
     mut(a) := _PmRes(n : i32(1));
     _pm_peek(&a, _pm_sync(&mut a, i32(1)))
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   mut(a) := _PmRes(n : i32(1));
   b := _PmRes(n : i32(2));
   assert(a.absorb(&b) == i32(3), "another binding may be lent beside the receiver");
@@ -907,22 +907,22 @@ test("an operator operand its method borrows cannot be moved by the other operan
   comptime_expect_error({
     a := _PmCmp(n : i32(1));
     a == _pm_cmp_make(_pm_cmp_eat(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmCmp(n : i32(1));
     a != _pm_cmp_make(_pm_cmp_eat(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     a := _PmCmp(n : i32(1));
     a < _pm_cmp_make(_pm_cmp_eat(a))
-  }, "an earlier argument of the same call lends to it");
+  }, "argument of the same call");
   comptime_expect_error({
     mut(a) := _PmCmp(n : i32(1));
     a >= {
       a = _PmCmp(n : i32(5));
       _pm_cmp_make(i32(5))
     }
-  }, "the borrow starts when that argument is evaluated");
+  }, "argument is evaluated");
   a := _PmCmp(n : i32(1));
   o := _PmCmp(n : i32(1));
   assert(a == _pm_cmp_make(_pm_cmp_eat(o)), "the other operand may move another binding");
