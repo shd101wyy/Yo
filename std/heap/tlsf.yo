@@ -763,10 +763,17 @@ _format_size :: (fn(buf : *char, bytes : usize) -> unit)({
     true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
   );
 });
-// The report line, on stderr. Nothing here allocates.
+// The report line, on stderr. Nothing here allocates. The label is written
+// into a local buffer: a `cond` of literals under a `*char` annotation emits C
+// that does not compile
+// (issues/2026-12-31-a-branch-over-string-literals-under-a-char-pointer-annotation-emits-c-that-does-not-compile.md).
 _print_report :: (fn(g : *_TlsfGlobal, at_exit : bool) -> unit)({
   mut(peak) := Array(u8, 32).fill(u8(0));
-  (label : *char) = cond(at_exit => "live at exit", true => "live");
+  mut(label) := Array(u8, 16).fill(u8(0));
+  _ := cond(
+    at_exit => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live at exit")),
+    true => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live"))
+  );
   mut(total) := Array(u8, 32).fill(u8(0));
   unsafe(_lock(g));
   h := unsafe(addr_of(g.*.heap));
@@ -780,7 +787,7 @@ _print_report :: (fn(g : *_TlsfGlobal, at_exit : bool) -> unit)({
       (*char)(addr_of(peak(usize(0)))),
       (*char)(addr_of(total(usize(0)))),
       TlsfHeap.allocations(h),
-      label,
+      (*char)(addr_of(label(usize(0)))),
       TlsfHeap.live_blocks(h),
       TlsfHeap.live_bytes(h)
     )
