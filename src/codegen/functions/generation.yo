@@ -29,8 +29,8 @@
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
-{ is_temp_variable_name, debug_knob, site_text, trace_warm, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
-{ is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
+{ is_temp_variable_name, debug_knob, site_text, trace_warm, program_names_c, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
+{ is_target_linux, is_target_macos, is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
 { PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value } :: import("../utils/index.yo");
@@ -936,12 +936,24 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
     _ => ()
   )
 );
+/// Whether the C needs the synchronous system helpers: a runtime calls them, or
+/// the program does. The C of a program that names something of C itself always
+/// has them, since the C may lean on one of their headers.
+_needs_sys_runtime :: (fn(context : &FunctionGenerationContext, ensures(r || !context.uses_async)) -> (r : bool))({
+  target := &context.base.target_info;
+  if(context.uses_async || context.uses_parallelism || get_uses_tls() || program_names_c() || !(is_target_linux(target) || is_target_macos(target)), {
+    return(true);
+  });
+  mut(helpers) := Emitter.new();
+  generate_sys_runtime(&mut helpers, target);
+  context.base.runtime_functions.iter().any(name => helpers.code.contains(&`${name}(`))
+});
 /// Generate all collected functions.
 generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   context.base.emitter.emit_string_line(String.from("// Function implementations"));
-  // Always emit the synchronous system helpers (stat/sync ops/signal/TTY); they
-  // have no async dependency and unused ones are dead-code-eliminated.
-  generate_sys_runtime(&mut context.base.emitter, &context.base.target_info);
+  // The synchronous system helpers (stat/sync ops/signal/TTY). To read their
+  // headers is a third of what the C compiler does for a small program.
+  if(_needs_sys_runtime(context), generate_sys_runtime(&mut context.base.emitter, &context.base.target_info));
   // The async/await runtime is emitted only when the program uses async code
   // (avoids ~8K lines of C for non-async programs).
   if(context.uses_async, {
