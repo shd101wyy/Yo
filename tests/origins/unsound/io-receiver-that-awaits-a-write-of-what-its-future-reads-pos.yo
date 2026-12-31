@@ -1,0 +1,21 @@
+// expect: accept
+// As io-receiver-that-writes-what-its-future-borrows-pos, with a write that is awaited, and one that replaces an owner.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+count :: (fn(s : &ArrayList(i32), io : Io) -> Impl(Future(usize)))(io.async({ s }(io : Io) => s.len()));
+push :: (fn(s : &mut ArrayList(i32), io : Io) -> Impl(Future(unit)))(io.async({ s : &mut s.* }(io : Io) => s.push(i32(8))));
+main :: (fn(io : Io) -> unit)({
+  mut(s) := ArrayList(i32).new();
+  s.push(i32(7));
+  two := ({
+    io.await(push(&mut s, io));
+    io
+  }).await(count(&s, io));
+  println(&two);
+  none := ({
+    s = ArrayList(i32).new();
+    io
+  }).await(count(&s, io));
+  println(&none);
+});
+export(main);
