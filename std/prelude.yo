@@ -43,14 +43,12 @@
 /// Examples: `i32`, `bool`, `Type`, `comptime_int`, `comptime_float`, `comptime_str`.
 /// Non-examples: `int`, `ushort` (runtime-only types).
 Comptime :: trait(
-  id := "Comptime"
 );
 export(Comptime);
 /// Runtime trait — indicates a type that can be used at runtime.
 /// Examples: `i32`, `bool`, `*(i32)`, `void`.
 /// Non-examples: `comptime_int`, `comptime_float`, `comptime_str`, `Type` (compile-time-only types).
 Runtime :: trait(
-  id := "Runtime"
 );
 export(Runtime);
 
@@ -215,7 +213,6 @@ export(unsafe);
 /// its copies share one payload. Raw pointers are neither `Send` nor `Sync`
 /// unless a type that holds one opts in, with `unsafe(impl(T, Send()))`.
 Send :: trait(
-  id := "Send"
 );
 export(Send);
 /// Sync trait — copies of a value of this type may be READ from several
@@ -227,7 +224,6 @@ export(Send);
 /// unless a type that holds one opts in with `unsafe(impl(T, Sync()))`. A closure is `Sync` iff its captured state
 /// is. `Dyn(Trait)` is `Sync` only as `Dyn(Trait, Sync)`.
 Sync :: trait(
-  id := "Sync"
 );
 export(Sync);
 /// Acyclic — a type whose values cannot reach a reference cycle: no cycle of
@@ -238,7 +234,6 @@ export(Sync);
 /// `impl(T, !Acyclic)` opts a type out. A `where(T <: Acyclic)` bound is how
 /// an API promises its values cannot leak a cycle; nothing in std requires it.
 Acyclic :: trait(
-  id := "Acyclic"
 );
 export(Acyclic);
 /// Drop trait — the destructor, Rust's `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md
@@ -257,7 +252,6 @@ export(Acyclic);
 /// Calling `drop` by hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error
 /// E0915, as it is in Rust; the free function `drop(x)` ends a value early.
 Drop :: trait(
-  id := "Drop",
   /// Release the resources `self` owns. Called automatically, exactly once,
   /// when the value's owner drops it or the last reference to it goes away;
   /// never called directly (E0915). The receiver is `self : &mut Self`, as
@@ -321,8 +315,8 @@ AllocatorVTable :: struct(
 /// itself need an allocator. The words are private to std: `Allocator.from` and
 /// `Allocator.from_raw` (`std/allocator`) build one over an `AllocOps` state.
 Allocator :: struct(
-  ctx : ?*void,
-  vtable : *AllocatorVTable
+  _ctx : ?*void,
+  _vtable : *AllocatorVTable
 );
 // The audited base (plans/reference/PARALLELISM_RULES.md D1/D9): a bare `fn`
 // field is never `Send` on its own, so without this no allocator could cross
@@ -1066,7 +1060,6 @@ export(Clone);
 /// impl; `[T]` does where `T` is `Clone`, and a `Dyn` whose trait list names
 /// `Clone` does through its vtable.
 CloneInto :: trait(
-  id := "CloneInto",
   /// Write a clone of `self` into the uninitialized slot `dst`, which has
   /// room for `size_of_val(self)` bytes at `align_of_val(self)`.
   clone_into : (fn(self : &Self, dst : *Self) -> unit)
@@ -1115,7 +1108,6 @@ impl(
 /// rule: a named type without it is then moved at its last use, and a later
 /// use is E0901.
 Copy :: trait(
-  id := "Copy",
   where(Self <: Clone)
 );
 export(Copy);
@@ -5790,7 +5782,6 @@ impl(
 /// covers all ten. It declares unary `-` (`Neg`), which only the signed half
 /// has.
 SignedInteger :: trait(
-  id := "SignedInteger",
   where(Self <: Neg(Output := Self))
 );
 export(SignedInteger);
@@ -5844,7 +5835,6 @@ impl(
 /// `u64(255)` (the receiver's own bits, never sign-extended), and
 /// `i8.from_bits_u64(u64(511))` is `i8(-1)` (the low 8 bits).
 UnsignedCounterpart :: trait(
-  id := "UnsignedCounterpart",
   Unsigned : Type,
   /// The same bits as the unsigned type — Rust's `cast_unsigned`.
   cast_unsigned : (fn(self : Self) -> Self.Unsigned),
@@ -6011,7 +6001,7 @@ _rotate_right_u64 :: (fn(x : u64, n : u32, bits : u32) -> u64)(
 /// constant and works in a VALUE position; an inherent constant did NOT
 /// resolve as an `Array` length when this was declared through a trait
 /// (issues/fixed/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md).
-ByteWidth :: trait(id := "ByteWidth", BYTES : usize);
+ByteWidth :: trait(BYTES : usize);
 export(ByteWidth);
 _USIZE_BYTES :: cond((usize.MAX == usize(4294967295)) => usize(4), true => usize(8));
 impl(u8, ByteWidth(BYTES : usize(1)));
@@ -6078,7 +6068,6 @@ impl(
 /// defines it on. `is_power_of_two` on a signed type would have to answer for
 /// negative receivers, and Rust simply does not offer it there.
 UnsignedInteger :: trait(
-  id := "UnsignedInteger"
 );
 export(UnsignedInteger);
 impl(u8, UnsignedInteger());
@@ -10042,7 +10031,7 @@ impl(
 /// `Result(T, E)` is `Copy` when both payloads are (decision 36).
 impl(generic(T : Type, E : Type), where(T <: Copy), where(E <: Copy), Result(T, E), Copy());
 // These types take `Copy` here: a `derive` is an ordered statement, so it
-// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator.ctx` is a
+// waits for `Option`'s and `Result`'s `Clone` impls (`Allocator._ctx` is a
 // `?*void`).
 derive(Pragma, Copy, Clone);
 derive(AllocatorVTable, Copy, Clone);
@@ -10520,7 +10509,7 @@ impl(
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
       unsafe(__yo_rc_owner_vtable(cell)),
-      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -10868,7 +10857,7 @@ impl(
         span := _box_owner_span(al);
         raw := unsafe(
           match(
-            a.vtable.*.alloc(a.ctx, span + size_of(T), span),
+            a._vtable.*.alloc(a._ctx, span + size_of(T), span),
             .Some(b) => b,
             .None => __yo_panic("Box.new: out of memory")
           )
@@ -10877,7 +10866,7 @@ impl(
         // SAFETY: `raw` is a fresh block of `span + size_of(T)` bytes
         // aligned to `span`, so the record and the payload lie inside it,
         // each aligned.
-        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+        unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
         unsafe(unsafe.cast(addr_of(payload), *usize).*)
       },
       .None => cond(
@@ -10885,15 +10874,15 @@ impl(
         true => {
           raw := match(
             cond(
-              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, (((size_of(T) + al) - usize(1)) / al) * al),
+              (al > _BOX_MALLOC_ALIGN) => __yo_aligned_alloc(al, size_of(T)),
               true => __yo_malloc(size_of(T))
             ),
             .Some(b) => b,
             .None => __yo_panic("Box.new: out of memory")
           );
           // SAFETY: `raw` is a fresh block of at least `size_of(T)` bytes
-          // aligned to `max(16, al)` (the aligned family's size is rounded
-          // up to a multiple of `al`, as C11's `aligned_alloc` requires).
+          // aligned to `max(16, al)`. C11's `aligned_alloc` requires a size
+          // that is a multiple of `al`, and the size of a type is one.
           unsafe(unsafe.cast(addr_of(raw), *usize).*)
         }
       )
@@ -10957,7 +10946,7 @@ impl(
       Self._is_placed(self) => {
         // SAFETY: a placed payload's owner record is the 16 bytes before it.
         owner := unsafe((*_BoxOwner)(unsafe((*u8)(Self._payload(self)).sub(_BOX_OWNER_SIZE))).*);
-        .Some(Allocator(ctx : owner.ctx, vtable : owner.vtable))
+        .Some(Allocator(_ctx : owner.ctx, _vtable : owner.vtable))
       },
       true => .None
     )
@@ -11043,7 +11032,7 @@ impl(
           span := _box_owner_span(al);
           raw := unsafe(
             match(
-              a.vtable.*.alloc(a.ctx, span + sz, span),
+              a._vtable.*.alloc(a._ctx, span + sz, span),
               .Some(b) => b,
               .None => __yo_panic("Box.clone: out of memory")
             )
@@ -11051,7 +11040,7 @@ impl(
           payload := unsafe((*u8)(raw).add(span));
           // SAFETY: `raw` is a fresh block of `span + sz` bytes aligned to
           // `span`.
-          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a.ctx, vtable : a.vtable)));
+          unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = _BoxOwner(ctx : a._ctx, vtable : a._vtable)));
           unsafe(unsafe.cast(addr_of(payload), *usize).*)
         },
         .None => cond(
@@ -11464,7 +11453,7 @@ impl(
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
       unsafe(__yo_rc_owner_vtable(cell)),
-      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
+      .Some(v) => .Some(Allocator(_ctx : unsafe(__yo_rc_owner_ctx(cell)), _vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -11727,7 +11716,6 @@ export(ArcWeak);
 /// assert(v.len() == usize(3), "an array's view is a slice");
 /// ```
 Deref :: trait(
-  id := "Deref",
   /// The place type `w.*` names; usually unsized.
   Target : ?Sized,
   /// The place `w.*` names, lent shared.
@@ -11737,7 +11725,6 @@ Deref :: trait(
 /// exclusively. A `DerefMut` impl needs a `Deref` impl with the same
 /// `Target`, as `IndexMut` shares `Index`'s `Output`.
 DerefMut :: trait(
-  id := "DerefMut",
   /// The place type `w.*` names: the `Deref` impl's.
   Target : ?Sized,
   /// The place `w.*` names, lent exclusively.
@@ -12891,10 +12878,6 @@ export(IterFilterMap);
 // ---------------------------------------------------------------------------
 // IterCloned / IterCopied
 // ---------------------------------------------------------------------------
-/// `&A` as a type function, until `SEED_VERSION` reads `Item := &A` as a type, not as a local borrow
-/// `y := &place` (fixed in v0.2.83,
-/// issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
-_RefTo :: (fn(comptime(A) : Type) -> comptime(Type))(&A);
 /// Lazy iterator over an iterator of references that yields a clone of each
 /// referent — Rust's `Cloned`. Created by `.cloned()`:
 /// `m.keys().cloned().collect(ArrayList(K))`.
@@ -12905,7 +12888,7 @@ derive(generic(I : Type), where(I <: Clone), IterCloned(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCloned(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := _RefTo(A))),
+  where(I <: Iterator(Item := &A)),
   where(A <: Clone),
   IterCloned(I),
   Iterator(
@@ -12929,7 +12912,7 @@ derive(generic(I : Type), where(I <: Clone), IterCopied(I), Clone);
 derive(generic(I : Type), where(I <: Copy), IterCopied(I), Copy);
 impl(
   generic(I : Type, A : Type),
-  where(I <: Iterator(Item := _RefTo(A))),
+  where(I <: Iterator(Item := &A)),
   where(A <: Copy),
   IterCopied(I),
   Iterator(
@@ -14559,7 +14542,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := _RefTo(A))),
+      where(Self <: Iterator(Item := &A)),
       where(A <: Clone)
     ) -> IterCloned(Self)
   )(
@@ -14571,7 +14554,7 @@ impl(
     fn(
       generic(A : Type),
       self : Self,
-      where(Self <: Iterator(Item := _RefTo(A))),
+      where(Self <: Iterator(Item := &A)),
       where(A <: Copy)
     ) -> IterCopied(Self)
   )(
@@ -15181,7 +15164,7 @@ export(IoOp);
 /// The operations behind an `Io`: an immortal table of functions, each
 /// taking the `Io`'s `ctx` first (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §2). `std/sys` is the one caller: every operation there takes `io` and
-/// calls `io.vtable.*.<op>(io.ctx, …)`. The native table is the compiler's
+/// calls `io._vtable.*.<op>(io._ctx, …)`. The native table is the compiler's
 /// (`Io.native()`); the entries below are the ones it fills.
 ///
 /// The executor entries take a task's future prefix pointer (§3): `spawn`
@@ -15279,9 +15262,9 @@ export(IoVTable);
 /// private to std, and `Io.from_raw` is the one way to build one from them.
 Io :: struct(
   /// The loop this `Io` names, opaque to everyone but its table.
-  ctx : ?*void,
+  _ctx : ?*void,
   /// The operations, each called with `ctx` first.
-  vtable : *IoVTable
+  _vtable : *IoVTable
 );
 // Io is NOT Send: the event loop it names is per-thread (AGENTS.md), so an Io
 // sent to another thread would submit to a loop that thread does not run.
@@ -15306,14 +15289,14 @@ impl(
   /// started under it, and must not move while either exists. It takes raw
   /// pointers, so a call is written inside `unsafe(...)`.
   from_raw : (
-    fn(ctx : ?*void, vtable : *IoVTable, ensures(r.ctx == ctx, r.vtable == vtable)) -> (r : Io)
-  )(Io(ctx : ctx, vtable : vtable)),
+    fn(ctx : ?*void, vtable : *IoVTable, ensures(r._ctx == ctx, r._vtable == vtable)) -> (r : Io)
+  )(Io(_ctx : ctx, _vtable : vtable)),
   /// The loop this `Io` names: the first argument of every operation of
   /// `raw_vtable()`.
-  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  raw_ctx : (fn(self : Self, ensures(r == self._ctx)) -> (r : ?*void))(self._ctx),
   /// The operations of this `Io`:
   /// `unsafe(io.raw_vtable().*.now(io.raw_ctx()))`.
-  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *IoVTable))(self.vtable),
+  raw_vtable : (fn(self : Self, ensures(r == self._vtable)) -> (r : *IoVTable))(self._vtable),
   /// Create a `Future` from an async closure. Nothing runs until the future
   /// is awaited or spawned. The closure takes the `Io` the task runs under,
   /// the one that awaits or spawns it (`io : Io`, by value).
@@ -15539,7 +15522,6 @@ __yo_arc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?
 /// `where(T <: Escapable)`, so a caller passing an origin-carrying type is
 /// rejected at the call (E0909) instead of inside the specialization.
 Escapable :: trait(
-  id := "Escapable"
 );
 export(Escapable);
 /// TrivialDrop trait — a type whose values own nothing an arena's reset or
@@ -15558,7 +15540,6 @@ export(Escapable);
 /// `where(T <: TrivialDrop)`, so a caller passing an owning type is rejected
 /// at the call (E0950) instead of inside the specialization.
 TrivialDrop :: trait(
-  id := "TrivialDrop"
 );
 export(TrivialDrop);
 /// Sized trait — a type whose values have a size known at compile time
@@ -15571,7 +15552,6 @@ export(TrivialDrop);
 /// binder carries `where(T <: Sized)` implicitly; `generic(T : ?Sized)` drops
 /// it, and `where(T <: Sized)` restates it on one method of a `?Sized` impl.
 Sized :: trait(
-  id := "Sized"
 );
 export(Sized);
 /// `try(expr)`'s error conversion: the `.Err` of a `Result(T, S)` operand

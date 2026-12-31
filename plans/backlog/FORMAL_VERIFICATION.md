@@ -2194,3 +2194,18 @@ Five verification studies were archived on 2026-12-22, each with a banner that s
 | LP3 | `owed()`: an unwritten body is a stated state, not a `panic` stub | Not built; question open: [`a contract whose body is a panic stub`](../../issues/questions/2026-11-21-a-contract-whose-body-is-a-panic-stub-passes-yo-verify-strict.md) | none |
 | LP4 | One goal table for trait obligations | Not built; parked by the study with a trigger | none |
 | LP5a | A manual section on the compile-time search pattern | Not written; the bug that gated it is fixed: [`a comptime assert over a promoted call`](../../issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md) | none |
+
+## What threads share (2026-12-31, issue #3021; no release)
+
+No clause speaks of what a thread sees of another's work. Safe code has no data race, by `Send` and `Sync`, and a proof is about one call in one
+thread: it takes nothing for granted about a place that another thread may write (`tests/prove-yir/shared.yo`). Two rows of
+[`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md) are what is missing: THR-1, what is known of a value that `join` returns, and
+THR-2, what holds of the data that a lock guards.
+
+- **THR-1 is the small one, and the first fixture.** The closure that a thread runs has a body, so an `ensures` of the function it calls could be a
+  fact about what `join` gives. It needs no new logic, only a contract on a closure (FUN-3).
+- **THR-2 needs a clause and a logic.** The usual form is an invariant of the lock: whoever takes the lock may assume it, and whoever releases it has
+  proved it. RustBelt and Iris are the work to start from, and Rattle's rule in the same line: "under threads memory changes hands only through a
+  release and an acquire" ([`RATTLE_ADOPTION_CANDIDATES`](RATTLE_ADOPTION_CANDIDATES.md) §3). Atomics come after locks.
+- **Trigger:** S7 is done, or a program of ours has a bug between threads that such a clause would have caught. Until then a check inside `with_lock` is the
+  way to state it: it runs while nobody else writes.

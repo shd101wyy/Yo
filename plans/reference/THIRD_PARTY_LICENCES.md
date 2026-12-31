@@ -30,7 +30,6 @@ readings of licence texts, not legal advice.
 | markdown-yo 0.0.40 | `bin/yo` (`src/doc/render-html.yo`) | the same author | MIT | the notice | notices §7 | met |
 | linkify-it, markdown-it and its plugins, mime-db, uc.micro, crossnote | in markdown-yo: ports and generated tables | npm | MIT; crossnote NCSA | the notice in all copies | notices §7 | met |
 | markdown-it-html5-embed 1.0.0 | in markdown-yo: `src/inline/html5-embed.yo` is written after it | npm | MPL-2.0 | the source of the file under the MPL, and where to get it | that file is MPL-2.0, with the header; notices §7 says where it is, §9 has the text | met, [verdict](../../issues/questions/2026-12-30-is-the-html5-embed-of-markdown-yo-under-the-mpl.md): the header comes with markdown-yo's next release |
-| io_uring layer | the C runtime of a Linux program (`src/codegen/async/runtime-io-linux.yo`), so `bin/yo` and users' programs | our code; the names and the order of steps follow liburing, the structures are the kernel's | liburing: MIT or LGPL-2.1 | the MIT notice, if it counts as derived | notices §10 for our downloads; the manual does not name it for users' programs | unclear; the layer is written anew in v0.2.99 ([verdict](../../issues/questions/2026-12-30-does-the-io-uring-layer-owe-liburing-a-notice.md)) |
 | Portable C (`.c.gz`) | the C of `bin/yo` | - | Yo's, and §4 to §7 of the notices | as above | the comment on top | met from v0.2.98 |
 | VS Code extension | `yolang-*.vsix` | our grammar and client; vscode-languageclient and 7 more npm packages | MIT, ISC | the notice | each package has its licence file in the `.vsix` | met |
 
@@ -47,8 +46,10 @@ readings of licence texts, not legal advice.
 Written from a specification or a paper, with no code taken, so no duty: SHA-1, SHA-2, MD5, HMAC, CRC-32, base64, UTF-8,
 JSON, TOML and CSV (RFCs, FIPS), LZMA in `src/xz.yo` (a specification in the public domain), SipHash-1-3 (its reference is
 CC0), PCG in `std/rand.yo` (the published algorithm), FNV-1a, TLSF in `std/heap/tlsf.yo`, Knuth's Algorithm D in
-`std/big-nat.yo`, Thompson's construction in `std/regex`, Maranget's match check. The ranges in `std/regex/unicode.yo` are
-written by hand.
+`std/big-nat.yo`, Thompson's construction in `std/regex`, Maranget's match check, and the io_uring layer in
+`src/codegen/async/runtime-io-linux.yo` (from v0.2.99 on: the kernel's `<linux/io_uring.h>`, which offers MIT, and the man
+pages; names, comments and code are ours, [record](../../issues/fixed/2026-12-30-does-the-io-uring-layer-owe-liburing-a-notice.md)).
+The ranges in `std/regex/unicode.yo` are written by hand.
 
 ## Published beside the releases
 

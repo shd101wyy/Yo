@@ -44,6 +44,11 @@ The E1106 count works (`grow` frames are counted, depth climbs one per level), b
 A growing VALUE binder (`up(generic(N + 1), …)`) has no nested type and is stopped at 128 in about 6 s, which is
 what `tests/generic-instantiation-compat.test.yo` and the cli-case `a-growing-polymorphic-recursion-is-e1106` pin.
 
+Since 2026-12-31 a pair of METHODS that call each other at a growing type costs the same as a pair of functions. Before, the second
+call got the first one's instance, which was a wrong value
+(`issues/fixed/2026-11-27-a-generic-method-called-inside-a-generic-impl-reuses-one-instantiations-specialization.md`). With a growing
+number they end in E1106 (CLI case `a-growing-method-recursion-is-e1106`).
+
 ## Root cause (to confirm)
 
 Probably a render or key computed per nested level without a memo: `type_identity_cacheable`

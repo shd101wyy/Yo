@@ -24,7 +24,7 @@ Should the language switch to `ctl(ps) -> never` and retire the polymorphic-resu
 ## What blocks it today
 
 - `issues/fixed/2026-11-27-a-ctl-returning-never-in-statement-position-emits-a-void-temp.md` (S2): a `-> never` `ctl` call in statement position emits invalid C.
-- `issues/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md` (S3): a `-> never` call through a field or a parameter where a value is expected is E0601.
+- `issues/fixed/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md` (S3): a `-> never` call through a field or a parameter where a value is expected is E0601.
 
 ## Options
 

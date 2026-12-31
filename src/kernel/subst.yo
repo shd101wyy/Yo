@@ -185,6 +185,47 @@ instantiate_range :: (
 instantiate :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, args : &ArrayList(u32), ensures((st.term(t).lbr != u32(0)) || (r == t))) -> (r : u32))(
   instantiate_range(st, sc, t, args, usize(0), args.len())
 );
+_occurring :: (fn(st : &Store, sc : &mut Scratch, t : u32, off : u32, xs : &mut ArrayList(u32), ensures(xs.len() == old(xs.len()))) -> unit)({
+  n := st.term(t);
+  if(n.lbr <= off, {
+    return(());
+  });
+  if(n.kind == T_BVAR, {
+    at := (xs.len() - usize(1) - usize(n.a - off));
+    xs(at) = u32(0);
+    return(());
+  });
+  sc.visits = (sc.visits + u32(1));
+  if(sc.visits > _FREE_VISITS, {
+    if(sc.inst.get(t, off) != NONE, {
+      return(());
+    });
+    sc.inst.put(t, off, t);
+  });
+  cond(
+    (n.kind == T_PROJ) => _occurring(st, sc, n.c, off, xs),
+    (n.kind == T_APP) => {
+      _occurring(st, sc, n.a, off, xs);
+      _occurring(st, sc, n.b, off, xs);
+    },
+    (n.kind == T_LET) => {
+      _occurring(st, sc, n.a, off, xs);
+      _occurring(st, sc, n.b, off, xs);
+      _occurring(st, sc, n.c, off + u32(1), xs);
+    },
+    true => {
+      _occurring(st, sc, n.a, off, xs);
+      _occurring(st, sc, n.b, off + u32(1), xs);
+    }
+  );
+});
+/// Sets `xs(i)` to 0 for each loose variable of `t` that occurs. `xs` has a place for each
+/// that may, the outermost first.
+occurring :: (fn(st : &Store, sc : &mut Scratch, t : u32, xs : &mut ArrayList(u32), requires(xs.len() == usize(st.term(t).lbr)), ensures(xs.len() == old(xs.len()))) -> unit)({
+  if(sc.visits > _FREE_VISITS, sc.inst.clear());
+  sc.visits = u32(0);
+  _occurring(st, sc, t, u32(0), xs);
+});
 /// The body `t` of one binder with `x` for its variable.
 instantiate1 :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, x : u32, ensures((st.term(t).lbr != u32(0)) || (r == t))) -> (r : u32))({
   if(st.term(t).lbr == u32(0), {
@@ -461,6 +502,7 @@ export(
   instantiate_range,
   abstract_n,
   has_loose_bvar,
+  occurring,
   bind,
   subst_levels,
   subst_level_list,

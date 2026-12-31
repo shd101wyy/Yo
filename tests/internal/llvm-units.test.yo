@@ -1,0 +1,111 @@
+//! The module of the LLVM printer as several files (src/codegen/llvm/units.yo):
+//! what each defines, what it names, and what an edit leaves alone.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ assert } :: import("std/assert");
+{ I32, IrFn, IrValue, AbiAttr, Slot, FnAttr, DataPart, MetaRow, Writer } :: import("../../src/codegen/llvm/writer.yo");
+{ IrUnits, split_module, unit_count, unit_text } :: import("../../src/codegen/llvm/units.yo");
+_declare :: (fn(w : &mut Writer, name : &str) -> IrFn)({
+  sig := w.signature(&ArrayList(Slot).new(), Slot(ty : I32, abi : AbiAttr.None), false);
+  w.declare_fn(name, sig, &ArrayList(FnAttr).new())
+});
+/// Functions `f0`, `f1`, … of a module each. All read one static and one
+/// constant and call `f0`; each has a place of its own for a debugger, and
+/// `f<edited>` does one thing more.
+_module :: (fn(functions : usize, edited : usize, n : usize) -> IrUnits)({
+  mut(w) := Writer.new();
+  shared := w.object_data(&ArrayList(DataPart).from([DataPart.Bytes(ArrayList(u8).from([u8(1), u8(0), u8(0), u8(0)])),]), usize(4), true);
+  mut(ids) := HashMap(u32, String).new();
+  ids.insert(u32(0), String.from("a static"));
+  text := w.bytes_data("text".as_bytes(), usize(1));
+  first := _declare(&mut w, "f0");
+  file := w.meta(MetaRow.File(String.from("a.yo")));
+  unit_ := w.meta(MetaRow.Unit(file));
+  for(usize(0) .. functions, i => {
+    f := _declare(&mut w, `f${i}`.as_str());
+    w.module = `module ${i}`;
+    w.begin_fn(f);
+    described := w.meta(MetaRow.Function(f, `f${i}`, file, u32(i + usize(1)), unit_));
+    nowhere := w.meta(MetaRow.Location(u32(0), u32(0), described));
+    w.describe_fn(described, nowhere);
+    at := w.meta(MetaRow.Location(u32(i + usize(1)), u32(1), described));
+    w.set_location(.Some(at));
+    if(i == edited, {
+      nine := w.const_int(I32, i64(9));
+      w.emit_store(nine, shared, usize(4));
+    });
+    own := w.bytes_data(`own ${i}`.as_bytes(), usize(1));
+    _a := w.emit_load(I32, text, usize(1));
+    _b := w.emit_load(I32, own, usize(1));
+    v := w.emit_load(I32, shared, usize(4));
+    if(i > usize(0), {
+      w.emit_call(first, &ArrayList(IrValue).new());
+    });
+    w.emit_ret(v);
+    w.end_fn();
+  });
+  split_module(w, &ids, n, true)
+});
+_count :: (fn(texts : &ArrayList(String), part : &str) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(texts, t => {
+    n = (n + (t.split(part).count() - usize(1)));
+  });
+  n
+});
+_texts :: (fn(units : &IrUnits) -> ArrayList(String))({
+  mut(texts) := ArrayList(String).new();
+  for(units.fns.indices(), u => texts.push(unit_text(units, u)));
+  texts
+});
+/// How many of the files differ.
+_changed :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(
+    a.indices(),
+    u => if(a(u) != b(u), {
+      n = (n + usize(1));
+    })
+  );
+  n
+});
+test("llvm units: each function and each static is defined once, a constant in each file that names it", {
+  units := _module(usize(12), usize(99), usize(4));
+  texts := _texts(&units);
+  for(usize(0) .. usize(12), i => assert(_count(&texts, `define i32 @f${i}()`.as_str()) == usize(1), `f${i} is not defined once`));
+  (mut(with_code) : usize) = usize(0);
+  for(
+    &texts,
+    t => if(t.contains("define "), {
+      with_code = (with_code + usize(1));
+    })
+  );
+  assert(with_code > usize(1), "the functions are in one file");
+  assert(_count(&texts, " = hidden global [4 x i8]") == usize(1), "the static is not defined once");
+  assert(_count(&texts, "external hidden global i8") >= (with_code - usize(1)), "a file does not name the static");
+  assert(_count(&texts, "private constant [4 x i8] c\"text\"") == with_code, "a constant is not private to each file");
+  assert(_count(&texts, "declare i32 @f0()") >= (with_code - usize(1)), "f0 is not declared where it is called");
+  for(
+    &texts,
+    t => if(!t.is_empty() && t.contains("define "), {
+      assert(t.contains("!0 = distinct !DISubprogram("), "the debug information of a file is not numbered from its own start");
+      assert(t.contains("!llvm.dbg.cu = "), "a file with places has no unit for them");
+    })
+  );
+});
+test("llvm units: an edit changes the file it is in, and a new function no other one", {
+  before := _texts(&_module(usize(12), usize(99), usize(4)));
+  edited := _texts(&_module(usize(12), usize(7), usize(4)));
+  changed := _changed(&before, &edited);
+  assert(changed == usize(1), `an edit of one function changes ${changed} files`);
+  longer := _texts(&_module(usize(13), usize(99), usize(4)));
+  grown := _changed(&before, &longer);
+  assert(grown == usize(1), `a new function changes ${grown} files`);
+});
+test("llvm units: the number of files", {
+  units := _module(usize(2), usize(99), usize(1));
+  assert(unit_count(&units.w, usize(0), usize(8)) == usize(1), "a small module is one file");
+  assert(unit_count(&units.w, usize(5), usize(8)) == usize(5), "the number that was asked for");
+  assert(_texts(&units).len() == usize(1), "one file");
+});

@@ -102,7 +102,7 @@ its connect), so it is the aborted-connect bug and is fixed with it
 (`issues/fixed/2026-11-14-tests-http-http-limits-with-timeout-fails-the-local-leak-verdict-when-the-deadline-catches-the-fetch-mid-operation.md`).
 `tests/net/unix.test.yo` fails "aborting a task whose accept is pending
 releases it", which is
-`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3,
+`issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3,
 open). In all, 4,845 tests passed in those 320 files and 1,856 in the 42; the three failures are the three leak verdicts above.
 
 **On the branch's stage 1** (`6855dc78a`), same settings: `tests/net/tcp.test.yo`
@@ -120,7 +120,7 @@ machines, the `own`-param-of-a-generic and block-result classes) no longer
 reproduce anywhere in the language suite. What still leaks under a local leak
 verdict is filed on its own:
 
-- `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3)
+- `issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3)
   and, until v0.2.80, `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`
   (S2): abort paths, at the time the last language-suite failures.
 - `issues/2026-10-18-four-compile-test-cases-fail-the-local-leak-verdict-on-develop.md`

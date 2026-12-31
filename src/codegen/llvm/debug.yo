@@ -1,0 +1,276 @@
+//! Debug information (plans/backlog/LLVM_BACKEND.md §3.8, lane `ll-debug`): what
+//! `-g` adds to a module. Each function has its name and its line, each
+//! instruction the place in the Yo source that its statement comes from, and
+//! each local that has a name in the source its slot and its type.
+//!
+//! The rows are `Writer.metas`; this file says what they say of a body, and
+//! `text.yo` how LLVM spells them. `Printer.debug` is `.None` without `-g`, and
+//! nothing here does anything then.
+//!
+//! **A local is found through a slot of the frame.** One that is not in a slot
+//! (a parameter in the caller's memory, a local in the frame of a task) has its
+//! address in a slot of its own, stored where the function begins: at `-O0` a
+//! register holds it no longer than the block that uses it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ integer_layout } :: import("../../types/utils.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName, ScalarKind, TypeShape } :: import("../../layout/shape.yo");
+{ TypeLayout } :: import("../../layout/layout.yo");
+{ Body, LocalId, LocalKind, RegionKind, StmtId, stmt_token } :: import("../../yir/body.yo");
+{ Encoding, IrFn, IrValue, MetaId, MetaMember, MetaRow, VariableRow } :: import("./writer.yo");
+{ DebugState, PlaceInScope, Printer, as_stored, own_shape, shape_layout_at } :: import("./places.yo");
+// ---------------------------------------------------------------------------
+// Files and places
+// ---------------------------------------------------------------------------
+/// The module of `at`, when a person can open it: a token that the compiler made
+/// for itself is in no file.
+_written_in :: (fn(at : &Token, ensures(match(&path, .Some(p) => !p.is_empty(), .None => true))) -> (path : Option(String)))({
+  path := at.*.*.module_path.*.clone();
+  if(path.is_empty() || (path == "_") || (path == "drop") || path.starts_with("auto-generated"), .None, .Some(path))
+});
+_file :: (fn(p : &mut Printer, d : &mut DebugState, path : &String, ensures(usize(file.id) < p.w.metas.len())) -> (file : MetaId))(
+  match(
+    d.files.get(path).copied(),
+    .Some(known) => known,
+    .None => {
+      made := p.w.meta(MetaRow.File(path : (d.file_path)(path)));
+      d.files.insert(path.clone(), made);
+      made
+    }
+  )
+);
+/// The place `line`:`column` of `scope`, one row for equal ones.
+_place :: (fn(p : &mut Printer, d : &mut DebugState, scope : MetaId, line : u32, column : u32, ensures(usize(place.id) < p.w.metas.len())) -> (place : MetaId))({
+  key := PlaceInScope(scope : scope, line : line, column : column);
+  match(
+    d.places.get(&key).copied(),
+    .Some(known) => known,
+    .None => {
+      made := p.w.meta(MetaRow.Location(line : line, column : column, scope : scope));
+      d.places.insert(key, made);
+      made
+    }
+  )
+});
+/// The place of `at` in `scope`, whose text is in the file of the function.
+_place_of :: (fn(p : &mut Printer, d : &mut DebugState, scope : MetaId, at : &Token, ensures(usize(place.id) < p.w.metas.len())) -> (place : MetaId))({
+  path := match(_written_in(at), .Some(found) => found, .None => return(_place(p, d, scope, u32(0), u32(0))));
+  file := _file(p, d, &path);
+  // What another module wrote, as the clause of a trait: text of its file.
+  within := if(
+    file == d.file,
+    scope,
+    match(
+      d.elsewhere.get(&PlaceInScope(scope : scope, line : file.id, column : u32(0))).copied(),
+      .Some(known) => known,
+      .None => {
+        made := p.w.meta(MetaRow.Elsewhere(parent : scope, file : file));
+        d.elsewhere.insert(PlaceInScope(scope : scope, line : file.id, column : u32(0)), made);
+        made
+      }
+    )
+  );
+  _place(p, d, within, at.*.*.row + u32(1), at.*.*.column + u32(1))
+});
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+/// What a scalar of the kind `kind` is. `ty` is its type where it has one: the
+/// sign of an integer and the target of a pointer are not in the kind.
+_scalar_row :: (fn(p : &mut Printer, d : &mut DebugState, name : &String, kind : ScalarKind, size : usize, ty : Option(TypeValue), ensures(p.w.metas.len() >= old(p.w.metas.len()))) -> MetaRow)({
+  signed := match(&ty, .Some(t) => match(integer_layout(t), .Some(l) => l.signed, .None => false), .None => false);
+  number := (fn(name : &String, size : usize, encoding : Encoding) -> MetaRow)(MetaRow.Basic(name : name.clone(), size : size, encoding : encoding));
+  match(
+    kind,
+    .Bool => number(name, size, Encoding.Boolean),
+    (.Float(_) | .CLongDouble) => number(name, size, Encoding.Float),
+    (.Int(_) | .CLong | .Size) => number(name, size, if(signed, Encoding.Signed, Encoding.Unsigned)),
+    .Tag(_) => number(name, size, Encoding.Unsigned),
+    .Pointer => {
+      target := match(
+        &ty,
+        .Some(Rc(.Reference(to, _, _))) => Option(TypeValue).Some(Rc.clone(to)),
+        .Some(Rc(.Pointer(to))) => Option(TypeValue).Some(Rc.clone(to)),
+        _ => Option(TypeValue).None
+      );
+      to := match(&target, .Some(t) => Option(MetaId).Some(describe_type(p, d, t)), .None => .None);
+      MetaRow.Pointer(to : to, size : size)
+    }
+  )
+});
+/// The row of a type with members.
+_record_row :: (
+  fn(p : &mut Printer, d : &mut DebugState, name : &String, names : &ArrayList(MemberName), members : &ArrayList(TypeShape), layout : &TypeLayout, overlaid : bool, requires(names.len() == members.len()), ensures(p.w.metas.len() >= old(p.w.metas.len()))) -> MetaRow
+)({
+  mut(list) := ArrayList(MetaMember).new();
+  for(members.indices(), i => {
+    member := members.index(i);
+    named := names.index(i);
+    label := match(named, .Yo(text) => text.clone(), .Fixed(text) => text.clone());
+    size := match(shape_layout_at(p, member), .Ok(l) => l.size, .Err(_) => usize(0));
+    of := match(
+      member,
+      .Same(inner) => describe_type(p, d, inner),
+      _ => {
+        inside := p.w.meta(MetaRow.Pointer(to : .None, size : size));
+        _describe_shape(p, d, inside, &label, member, .None);
+        inside
+      }
+    );
+    list.push(MetaMember(name : label, ty : of, size : size, offset : if(overlaid, usize(0), layout.offsets(i))));
+  });
+  MetaRow.Record(name : name.clone(), size : layout.size, align : layout.align, members : list, overlaid : overlaid)
+});
+/// Describe the shape `shape`, of `name`, in the row `row`.
+_describe_shape :: (fn(p : &mut Printer, d : &mut DebugState, row : MetaId, name : &String, shape : &TypeShape, ty : Option(TypeValue), requires(usize(row.id) < p.w.metas.len()), ensures(p.w.metas.len() >= old(p.w.metas.len()))) -> unit)({
+  layout := match(shape_layout_at(p, shape), .Ok(l) => l, .Err(_) => return(()));
+  said := match(
+    shape,
+    .Scalar(kind) => _scalar_row(p, d, name, kind.*, layout.size, ty),
+    .Elements(elem, count) => MetaRow.Elements(of : describe_type(p, d, elem), count : count.*, size : layout.size),
+    .Record(names, members) => _record_row(p, d, name, names, members, &layout, false),
+    .Overlay(names, members) => _record_row(p, d, name, names, members, &layout, true),
+    _ => MetaRow.Record(name : name.clone(), size : layout.size, align : layout.align, members : ArrayList(MetaMember).new(), overlaid : false)
+  );
+  p.w.set_meta(row, said);
+});
+/// The row of the type `ty`. It is made before the rows of the members, one of
+/// which may point back at it.
+describe_type :: (fn(p : &mut Printer, d : &mut DebugState, ty : &TypeValue, ensures(usize(m.id) < p.w.metas.len())) -> (m : MetaId))({
+  stored := as_stored(ty);
+  key := type_key(&stored);
+  match(d.types.get(&key).copied(), .Some(known) => return(known), .None => ());
+  name := type_to_string_for_message(&stored);
+  row := p.w.meta(MetaRow.Record(name : name.clone(), size : usize(0), align : usize(1), members : ArrayList(MetaMember).new(), overlaid : false));
+  d.types.insert(key, row);
+  shape := own_shape(&stored);
+  _describe_shape(p, d, row, &name, &shape, .Some(stored));
+  row
+});
+// ---------------------------------------------------------------------------
+// A body
+// ---------------------------------------------------------------------------
+/// What a debugger calls the function of `body`: the name that its definition
+/// gives it. An instance of a generic one has only its position as a name
+/// (`_body_name` in `build.yo`), whose directories say nothing here.
+_function_name :: (fn(body : &Body, ensures(name.len() > usize(0))) -> (name : String))({
+  if(!body.name.is_empty() && !body.name.contains(":"), {
+    return(body.name.clone());
+  });
+  match(
+    body.kind,
+    .Async => String.from("async block"),
+    .Generator => String.from("gen block"),
+    .Coroutine => String.from("coro block"),
+    .Closure => String.from("closure"),
+    _ => {
+      mut(parts) := body.name.rsplit("/");
+      match(parts.next(), .Some(last) => if(last.is_empty(), String.from("function"), String.from(last)), .None => String.from("function"))
+    }
+  )
+});
+/// Whether a debugger shows the local `l`: one that the source names, in the
+/// frame of the function or of a task.
+_is_shown :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!r || body.locals(usize(l)).name.is_some())) -> (r : bool))({
+  row := body.locals.index(usize(l));
+  named := match(&row.name, .Some(n) => (!n.is_empty() && !n.starts_with("__yo_")), .None => false);
+  named && match(row.kind, (.Param | .Named | .Frame) => true, _ => false)
+});
+/// Begin the function `f` of `body`: its row, and the scope of each statement. A
+/// region that owns a local with a name is a block of the function.
+begin_debug :: (fn(p : &mut Printer, body : &Body, f : IrFn, ensures(p.debug.is_some() == old(p.debug.is_some()))) -> unit)({
+  mut(d) := match(p.debug.take(), .Some(found) => found, .None => return(()));
+  at := Rc.clone(body.key.at);
+  path := _written_in(&at).unwrap_or(String.from("<generated>"));
+  file := _file(p, &mut d, &path);
+  d.file = file;
+  unit_row := match(d.unit_, .Some(known) => known, .None => p.w.meta(MetaRow.Unit(file : file)));
+  d.unit_ = .Some(unit_row);
+  line := (at.*.row + u32(1));
+  function := p.w.meta(MetaRow.Function(f : f, name : _function_name(body), file : file, line : line, unit : unit_row));
+  nowhere := _place(p, &mut d, function, u32(0), u32(0));
+  p.w.describe_fn(function, nowhere);
+  mut(owns) := ArrayList(bool).new();
+  for(body.regions.indices(), _r => owns.push(false));
+  for(body.locals.indices(), l => {
+    if(_is_shown(body, u32(l)) && (body.locals.index(l).kind != LocalKind.Param), {
+      r := usize(body.locals.index(l).storage);
+      if(r < owns.len(), {
+        owns(r) = true;
+      });
+    });
+  });
+  d.scopes.clear();
+  d.stmt_scopes.clear();
+  for(body.stmts.indices(), _s => d.stmt_scopes.push(function));
+  // A region comes after the one it is in.
+  for(body.regions.indices(), r => {
+    region := body.regions(r);
+    outer := match(region.parent, .Some(up) => d.scopes.get(usize(up)).copied().unwrap_or(function), .None => function);
+    first := usize(region.first);
+    scope := if(owns(r) && (region.kind != RegionKind.Body) && (first < body.stmts.len()), {
+      at_first := stmt_token(body, StmtId(first));
+      p.w.meta(MetaRow.Block(parent : outer, file : file, line : (at_first.*.row + u32(1)), column : (at_first.*.column + u32(1))))
+    }, outer);
+    d.scopes.push(scope);
+    for(first .. usize(region.end).min(body.stmts.len()), s => {
+      d.stmt_scopes(s) = scope;
+    });
+  });
+  d.held.clear();
+  p.debug = .Some(d);
+});
+/// The instructions from here on are those of the statement `s`.
+stand_at :: (fn(p : &mut Printer, body : &Body, s : usize, requires(s < body.stmts.len()), ensures(p.debug.is_some() == old(p.debug.is_some()))) -> unit)({
+  mut(d) := match(p.debug.take(), .Some(found) => found, .None => return(()));
+  scope := d.stmt_scopes(s);
+  place := _place_of(p, &mut d, scope, &stmt_token(body, StmtId(s)));
+  p.w.set_location(.Some(place));
+  p.debug = .Some(d);
+});
+/// Give each local that is placed now and that is in no slot of the frame a
+/// slot with its address. The open block is on the way to every statement.
+hold_addresses :: (fn(p : &mut Printer, body : &Body, ensures(p.slots.len() == old(p.slots.len()))) -> unit)({
+  mut(d) := match(p.debug.take(), .Some(found) => found, .None => return(()));
+  bytes := usize(p.target.pointer_size_bits / u32(8));
+  for(body.locals.indices(), l => {
+    match(
+      p.slots(l),
+      .Some(at) => if(_is_shown(body, u32(l)) && !p.w.is_slot(at), {
+        slot := p.w.emit_alloca(bytes, bytes);
+        p.w.emit_store(at, slot, bytes);
+        d.held.push((u32(l), slot));
+      }),
+      .None => ()
+    );
+  });
+  p.debug = .Some(d);
+});
+/// Say where the locals are, once every statement is written.
+end_debug :: (fn(p : &mut Printer, body : &Body, ensures(p.debug.is_some() == old(p.debug.is_some()))) -> unit)({
+  mut(d) := match(p.debug.take(), .Some(found) => found, .None => return(()));
+  for(body.locals.indices(), l => {
+    row := body.locals.index(l);
+    held := d.held.iter().find(h => (h.0 == u32(l))).map(h => h.1);
+    slot := match(held, .Some(at) => Option(IrValue).Some(at), .None => match(p.slots(l), .Some(at) => if(p.w.is_slot(at), .Some(at), .None), .None => .None));
+    match(
+      slot,
+      .Some(at) => if(_is_shown(body, u32(l)), {
+        number := body.signature.params.iter().position(q => (q.* == u32(l))).map(i => (u32(i) + u32(1))).unwrap_or(u32(0));
+        scope := d.scopes.get(usize(row.storage)).copied().unwrap_or(d.scopes(usize(0)));
+        ty := describe_type(p, &mut d, &row.ty);
+        file := d.file;
+        variable := p.w.meta(MetaRow.Variable(name : row.name.clone().unwrap(), argument : number, scope : scope, file : file, line : (row.decl.*.row + u32(1)), ty : ty));
+        place := _place_of(p, &mut d, scope, &row.decl);
+        p.w.describe_variable(VariableRow(slot : at, variable : variable, through : held.is_some(), location : place));
+      }),
+      .None => ()
+    );
+  });
+  p.debug = .Some(d);
+});
+export(begin_debug, stand_at, hold_addresses, end_debug);

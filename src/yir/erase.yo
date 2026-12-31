@@ -184,8 +184,17 @@ impl(
 );
 /// `body` without the checks `gone` and their ranges. Each of them names a range
 /// that rule V13 accepts. A local that only a range used is left with no storage
-/// to end. Clause rows, places and constants stay as they are.
-erase_checks :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.len() + gone.len()) <= body.stmts.len())) -> (r : Body))({
+/// to end. Clause rows, places and constants stay as they are. The frame of a body
+/// that suspends names statements by their numbers, so it is laid out afterwards.
+erase_checks :: (
+  fn(
+    body : &Body,
+    gone : &ArrayList(StmtId),
+    requires(body.frame.is_none()),
+    requires(gone.iter().all({ body }(s) => ((usize(s.*) < body.stmts.len()) && match(&body.stmts(usize(s.*)), .Check(..) => true, _ => false)))),
+    ensures((r.stmts.len() + gone.len()) <= body.stmts.len())
+  ) -> (r : Body)
+)({
   n := body.stmts.len();
   mut(out) := ArrayList(bool).new();
   out.resize(n, &false);

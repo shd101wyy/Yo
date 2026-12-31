@@ -64,6 +64,26 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+A trait declares its members, `name : Type`, and each `impl` gives them. A function or a constant may have a default, `(name : Type) ?= value`; an `impl` that does not write the member takes it:
+
+```yo
+Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+Pool :: struct(id : i32);
+Page :: struct(id : i32);
+impl(Pool, Limited(Item : i32)); // Pool.LIMIT is 8
+impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
+```
+
+- An associated type has no default: each `impl` gives its own.
+- A constant's default is one value for every type, so it does not name `Self`. A function's may.
+- A constant that no `impl` may change is no member. Define it with `::` beside the trait.
+
+A member that is written another way, `LIMIT := usize(8)` or `Item ?= i32`, is error E0646.
+
 An `impl` takes, after its receiver:
 
 - a member of the type itself, `name : value`;
@@ -402,6 +422,8 @@ result := use_id(42); // Prints "i32: 42", returns 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` is STATIC dispatch: every path must return the SAME concrete
 // type, which the compiler infers. Returning `bool` from one arm and `i32` from
@@ -493,7 +515,7 @@ The `Index` trait provides a unified interface for accessing elements of a colle
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### The Index Trait
@@ -825,7 +847,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(&T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

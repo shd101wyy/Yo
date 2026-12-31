@@ -547,7 +547,7 @@ API that promises not to leak — and a possible `yo check` lint under
      `tests/net/tcp.test.yo`'s non-routable connect
      (`issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`)
      and `tests/net/unix.test.yo`'s aborted accept
-     (`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`).
+     (`issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`).
      `yo test ./std --allocator debug`: 7/7. **No test outside the
      collector's own file leaks a cycle without the collector.**
    - **The compiler built without the collector** (`check src/main.yo`,
