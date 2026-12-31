@@ -22,10 +22,10 @@ cc_subcommand :: (fn(program : &String) -> Option(String))(
     true => .None
   )
 );
-/// The answers of the compiler `cc`: its version and, below it, the commands
-/// of a compile and a link when it was asked for those. `.None` for a program
-/// that is no C compiler, or is not there.
-_Answers :: struct(cc : String, text : Option(String), has_commands : bool);
+/// The answers of the compiler that `of` tells (`_asked_of`): its version and,
+/// below it, the commands of a compile and a link when it was asked for those.
+/// `.None` for a program that is no C compiler, or is not there.
+_Answers :: struct(of : String, text : Option(String), has_commands : bool);
 derive(_Answers, Clone);
 (g_answers : RefCell(ArrayList(_Answers))) = RefCell(ArrayList(_Answers)).new(ArrayList(_Answers).new());
 /// The variable a process gives its answers in: what `_asked_of` says of the
@@ -62,8 +62,7 @@ ask_cc :: (fn(cc : &String, question : &str, io : Io) -> String)(_ask(cc, questi
 _COMMANDS :: "-### -x c - -o a.out";
 /// What clang says of itself and of the commands it would run, from the `yo`
 /// that started this one if it asked.
-_clang_answers :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(text) => text.contains("clang version"), .None => true))) -> (r : Option(String)))({
-  of := _asked_of(cc, io);
+_clang_answers :: (fn(cc : &String, of : &String, io : Io, ensures(match(&r, .Some(text) => text.contains("clang version"), .None => true))) -> (r : Option(String)))({
   given := env.var(_ANSWERS).unwrap_or(String.new());
   text := if(
     given.starts_with(&`${of}\n`),
@@ -78,8 +77,9 @@ _clang_answers :: (fn(cc : &String, io : Io, ensures(match(&r, .Some(text) => te
 });
 /// The answers of `cc`, with the commands when `commands` asks for them and it
 /// is a clang.
-_answers :: (fn(cc : &String, commands : bool, io : Io, ensures(r.cc == cc.*)) -> (r : _Answers))({
-  known := g_answers.with({ cc }(all) => all.iter().find(a => (a.cc == cc.*)).cloned());
+_answers :: (fn(cc : &String, commands : bool, io : Io, ensures(!r.of.is_empty())) -> (r : _Answers))({
+  of := _asked_of(cc, io);
+  known := g_answers.with({ of : &of }(all) => all.iter().find(a => (a.of == of.*)).cloned());
   is_clang := match(&known, .Some(a) => match(&a.text, .Some(text) => text.contains("clang version"), .None => false), .None => ((cc.* == "clang") || cc.ends_with("/yo-cc")));
   match(
     known,
@@ -88,13 +88,13 @@ _answers :: (fn(cc : &String, commands : bool, io : Io, ensures(r.cc == cc.*)) -
     }),
     .None => ()
   );
-  joined := if(is_clang && (platform != Platform.Windows), _clang_answers(cc, io), Option(String).None);
+  joined := if(is_clang && (platform != Platform.Windows), _clang_answers(cc, &of, io), Option(String).None);
   has_commands := joined.is_some();
   text := joined.or_else(() => _ask(cc, "--version", io));
   // An older answer is a shorter one: the new one is found first.
-  kept := _Answers(cc : cc.clone(), text : text.clone(), has_commands : has_commands);
+  kept := _Answers(of : of.clone(), text : text.clone(), has_commands : has_commands);
   g_answers.with_mut({ kept }(all) => all.insert(usize(0), kept));
-  _Answers(cc : cc.clone(), text : text, has_commands : has_commands)
+  _Answers(of : of, text : text, has_commands : has_commands)
 });
 /// The commands among a clang's answers, each with its words.
 commands_of :: (fn(answers : &String, ensures(r.iter().all(words => !words.is_empty()))) -> (r : ArrayList(ArrayList(String))))({
