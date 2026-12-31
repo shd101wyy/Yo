@@ -21,7 +21,7 @@ Receiver slot types probed: *(i32), &*(i32), &mut *(i32), &&*(i32).
 
 The `impl` itself gives no error. A bound and a `Dyn` do not find it either
 (`where(T <: P)` at `T := *(i32)` is E0602, `dyn(Box.new(q))` says that `*(i32)` does
-not implement `P`). It is the same for `*(bool)` and `*(void)`. `impl(generic(T : Type), *(T), P(...))` is found.
+not implement `P`). The method is not found on `*(bool)` and `*(void)` either. `impl(generic(T : Type), *(T), P(...))` is found.
 
 With the two of them, `impl(*(i32), P(...))` and `impl(generic(T : Type), *(T), P(...))`,
 the program prints what the second one returns. Two such impls on `i32` and `T`, or on
