@@ -9,7 +9,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | Area                             | Instruction file                                     |
 | -------------------------------- | ---------------------------------------------------- |
 | C code generation                | `.github/instructions/c-codegen.instructions.md`     |
-| Debugging evaluator / C output   | `.github/instructions/debugging.instructions.md`     |
+| Debugging, and traps in the code | `.github/instructions/debugging.instructions.md`     |
 | Running / writing tests, gates   | `.github/instructions/testing.instructions.md`       |
 | Yo language design & std library | `.github/instructions/yo-design.instructions.md`     |
 | Yo syntax rules                  | `.github/instructions/yo-syntax.instructions.md`     |
@@ -31,6 +31,8 @@ Yo source → Lexer → Parser → AST (expr.yo)
                                   ↓
                              Evaluator   ← compile-time evaluation, type checking, CTFE
                                   ↓
+                          YIR (lowered bodies)   ← borrow facts, proofs
+                                  ↓
                              Codegen     ← emits C11 code
                                   ↓
                           C compiler (clang/gcc/zig)
@@ -42,6 +44,7 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | --- | --- |
 | `src/` | The compiler; [`src/README.md`](src/README.md) maps its files. Entry: `src/main.yo` (heap and `main`), `src/cli.yo` (subcommands) |
 | `src/evaluator/`, `src/codegen/`, `src/verifier/` | Type checking and CTFE; C11 emission; the verifier (`check`, `compile` and `build` count unchecked clauses with it, and prove with `--report` alone) |
+| `src/yir/`, `src/evaluator/yir-build/`, `src/codegen/yir/` | YIR, the lowered form of a body: its tables and rules, how it is made, and the C printer that reads it, the default (`plans/backlog/LOWERED_IR.md`). `YO_EMIT_VIA=tree` is the old printer, for comparing only; v0.2.99 deletes it |
 | `src/expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
 | `std/` | Standard library; `std/build.yo` is the build API, `std/spec/` the verification vocabulary |
 | `tests/` | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler) |
@@ -61,17 +64,17 @@ The linked doc is authoritative.
 - **Brace groups**: `.{ … }` builds a record, `{ names }` on a binding side picks fields, every other `{ … }` is a block (`{ e }` yields `e`, `{}` is unit) (`plans/reference/BRACE_BLOCKS.md`).
 - **No function overloading** (`plans/reference/FUNCTION_OVERLOADING_POLICY.md`); the prelude's operator pairs are the only exported multi-candidate `Call` tuples.
 - **No operator precedence**: parenthesize mixed adjacent operators (`a && b || c` is a parse error). A chain of ONE operator left-associates (`a - b - c` is `((a - b) - c)`) and `yo fmt` drops the redundant parens; parens on a RIGHT operand are kept (`plans/reference/OPERATOR_SET_AND_PRECEDENCE.md`).
-- **No macros** (`plans/reference/REMOVE_MACROS.md`): no value becomes code. A signature that takes unevaluated code (`quote(x) : Expr`) or returns code (`-> unquote(Expr)`) is E0011; `quote`, `Expr`, `gensym`, `comptime_eval` and `derive_rule` are unbound names (RM-3). `if(...)` desugars to `cond(...)` at parse time; `if`, `for` and `try` are builtin forms. `derive(T, …)` is a compiler builtin over seven std traits (`Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`); any other trait is a written `impl` (E0635). Registry: `REMOVE_MACROS.D1`–`D15`.
+- **No macros** (`plans/reference/REMOVE_MACROS.md`; `REMOVE_MACROS.D1`–`D15`): no value becomes code. A signature that takes or returns unevaluated code is E0011; `quote`, `Expr`, `gensym`, `comptime_eval` and `derive_rule` are unbound names. `if(...)` desugars to `cond(...)` at parse time; `if`, `for` and `try` are builtin forms. `derive(T, …)` is a compiler builtin over seven std traits (`Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`); any other trait is a written `impl` (E0635).
 - **`::` definitions and `impl` registration are order-independent within a module** (`plans/reference/LAZY_TOPLEVEL_BINDINGS.md`).
 - **`--target` is the canonical Rust triple**, no aliases (`plans/reference/TARGET_TRIPLES.md`).
 - **The root module's `global_allocator :: <value>;` chooses the heap**, no compile flag does: `std/heap`'s `System`, `Mimalloc`, `Tlsf` (TLSF over a root `::` static region) or `Debug` (`plans/backlog/ZIG_STYLE_ALLOCATORS.md`).
 - **Dependencies live in `yo.toml`, not `build.yo`**; `import("dep")` resolves through the nearest manifest; only `yo build` fetches, so other commands need `yo install` first on a fresh clone (`plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md`).
 - **No runtime dependent types**; runtime properties go through the verifier (`plans/reference/DEPENDENT_TYPES_POSITION.md`).
-- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19). A contract is a check at run time, and a clause that cannot run is counted `unchecked`; `--report` (step KR) says which checks Yo's kernel proved, and a proved one still runs until step KE. Z3 is CI's oracle over `tests/spec`, `std/spec` and `std/collections` until K4. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
+- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19). A contract is a check at run time, and a clause that cannot run is counted `unchecked`; `--report` says which checks the kernel proved, and a proved one still runs until step KE. Z3 is CI's oracle until K4. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
 - **`match` is real pattern matching** (`plans/reference/MATCH_PATTERN_MATCHING.md`): exhaustiveness is usefulness (integer constants and ranges are intervals); an arm covered only collectively by earlier arms is a warning, single-arm subsumption an error; every infix pattern is parenthesized (`(p && (g))`, `(x := p)`); a bare identifier binds unless it names a literal/enum `::` constant.
 - **The language is never frozen**, at any release (maintainer, 2026-12-25; registry: `AGENTS.never-freeze`): a breaking change lands when it is ready, with a `yo fix` migration or a coded diagnostic, the docs, and a bullet under `### Breaking changes`. Never schedule, rush or drop an item because of a freeze.
 - **No backward-compatibility scaffolding** (no external users): no deprecation windows, aliases or shims; the only gate is the seed (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
-- **One kind of exit** (`plans/reference/ERRORS_AS_VALUES.md`, E-5): a function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives; a failure is a `Result`, and a handler is a trait value passed as a parameter that cannot end its caller (`docs/en-US/CAPABILITIES.md`). `ctl` and `unwind` are ordinary unbound names (registry: `ERRORS_AS_VALUES.no-handlers`). An aborted async task (`JoinHandle.abort()`) enters `FutureState.Aborted`, state -2; C's `abort()` (process termination on panic) is unrelated. A panic ends the process in every thread and task; no join returns one.
+- **One kind of exit** (`plans/reference/ERRORS_AS_VALUES.md`, E-5): a function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives; a failure is a `Result`, and a handler is a trait value passed as a parameter that cannot end its caller (`docs/en-US/CAPABILITIES.md`). `ctl` and `unwind` are ordinary unbound names. A panic ends the process in every thread and task; no join returns one. C's `abort()` (that end) and `JoinHandle.abort()` (which stops one async task) are unrelated.
 - **Async is single-threaded per thread** (like JavaScript's event loop or tokio's `current_thread`, not C#): one event-loop thread owns all I/O submissions and completions, and a started task never migrates. No mutexes or atomics on async runtime variables. The parallelism runtime (`src/codegen/parallelism/`) is a separate, multi-threaded concern.
 
 ---
@@ -196,14 +199,12 @@ The question is always: does the battery I am about to trust cover the code I am
 
 ## Common pitfalls
 
+Traps for a change to the evaluator or codegen are in `debugging.instructions.md`; a new build builtin (`__yo_build_*`) lands before `std/build.yo` uses it (`yo-design.instructions.md`, "A new build builtin").
+
 - **`ExprInfo.value == .None`** is a runtime value; `EvalValue.UnknownVal` is a known type with an unknown value.
 - **Never compare module paths with `==`**: a module's key is `std:/…`, `root:/…` (the project), `store:/<hash>/…` or `file://<abs>`, and a command without a project root (the LSP, `yo fix`) carries an entry's path as typed. Canonicalize (`canonical_module_path`) first; `module_fs_path` gives the file. Nothing that reaches the C, an id or a cache key may hold a checkout's directory (`COMPILE_TIME.path-free`, `scripts/bootstrap/worktree_gate.sh`). No text for a reader holds such a name: a message, a report or a debug line writes `module_text(&path)` or `site_text(&key)`, a text the user's program prints takes `source_display_path`, and `scripts/cli-diff-test.sh` fails a case whose output holds a name.
 - **A `-O0` binary that SIGSEGVs (rc=139) on deep recursion is stack exhaustion**, not heap corruption: `main` runs on a worker thread with a 1 GiB stack and `-O0` evaluator frames are multi-MB. Use `--optimize 2`, or `YO_MAIN_STACK_MB=4096 <binary> check ./src`.
-- **gcc and clang disagree on emitted-C warnings**: CI builds with clang; `-Werror=return-type` stays load-bearing under gcc, so C clean under clang can fail a gcc build. `--cc` takes only `cc|gcc|clang|zig|emcc`.
-- **A tree walk over evaluated code must follow `ExprInfo.lowered_to` for lowered calls**: `try`, the clone and cast lowerings, a rewritten assignment, a `match` arm's test and the borrow pin record the nodes codegen emits there (`record_lowering` writes the durable `g_lowerings` table, `lookup_lowering` reads it when a re-evaluation overwrote the node's `ExprInfo`); the call keeps its own head in the AST, and only the recorded lowering shows the branches and carries their deferred dup and drop lists (`issues/fixed/where-constraints-arraylist-96b-leak.md`).
-- **A single-expression begin block shares its AST node id with its tail expr**: the epilogue must concat, not replace, the tail's deferred lists; drop emission is idempotent through `FunctionGenerationContext.emitted_deferred_drop_ids`, never list removal.
-- **A parameter is bound in three places** (`_build_def_time_body_env`, `_evaluate_funcval_runtime_call`, `check_if_function_parameter_matches_argument`). A `generic(...)` function defers its body to call time, so a new binding site must mirror the def-time binder's `own` flags; a leak reproducing only through a generic callee is this before it is codegen (`issues/fixed/dyn-box-dispose-is-emitted-with-an-empty-body.md`).
-- **A new build builtin**: any use of it in `std/build.yo` (a `::` value or a wrapper body) fails the whole module under the seed (E0401, in `check ./std` and `yo build`). Land the builtin first (build files call `__yo_build_*` directly; a cli-case covers it), park the std wrapper in `plans/backlog/SEED_VERSION_AUTOMATION.md`, add it once `SEED_VERSION` carries the builtin. The repo's own `build.yo` waits for the seed too.
+- `--cc` takes only `cc|gcc|clang|zig|emcc`, and C that is clean under clang can fail under gcc (`testing.instructions.md`).
 - **`yo install` auto-prunes stale lock entries**; the store is content-addressed (`<cache>/store/sha256/<integrity>`), reclaimed only by `yo cache gc`. Git children run with `GIT_TERMINAL_PROMPT=0` and `GIT_ASKPASS=echo`.
 - **Plans state their status up top**; `plans/archive/` numbers are frozen, `plans/reference/` is authoritative.
 

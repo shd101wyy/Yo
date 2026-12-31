@@ -454,6 +454,8 @@ export(main);
 
 An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
 `q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
+A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
+a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.
 
 ### Impl with Multiple Traits
 

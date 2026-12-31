@@ -1,0 +1,26 @@
+// expect: accept
+// Each `yield` gives a `Watcher` that its `Drop` reads through. The one that the `cond` gives is a temporary, which ends with its
+// statement, so the next `yield` meets no borrow of what was lent for one resume.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+World :: struct(name : String);
+Watcher :: struct(w : &World);
+impl(Watcher, Drop(drop : (fn(self : &mut Self) -> unit)(println(`gone ${self.w.name}`))));
+watch :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+  coro((first : Watcher) => {
+    drop(first);
+    k := i64(1);
+    cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
+    yield(i64(12));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  mut(i) := i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    w := World(name : `a world on the heap, number ${i}`);
+    _s := c.resume(Watcher(w : &w));
+    println(`resumed ${i}`);
+  });
+});
+export(main);

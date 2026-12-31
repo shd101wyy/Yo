@@ -1,0 +1,20 @@
+// expect: E0923
+// `k` keeps a view in its state that it was given through `h`, a closure that hands on what it is given; `k` is called after the
+// view's owner is gone.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+hand :: (fn(generic(q : Origin), f : &mut Impl(FnMut(a : &(str, q)) -> unit)) -> Impl(FnMut(a : &(str, q)) -> unit))({ f : &mut f.* }(a : &(str, q)) => f(a));
+run :: (fn(generic(p : Origin), text : &(str, p)) -> unit)({
+  (mut(k) : Impl(FnMut(a : &(str, p)) -> unit)) = ({ last : Option(&(str, p)).Some(text) }(a : &(str, p)) => {
+    match(last, .Some(t) => println(t), .None => ());
+    last = .Some(a);
+  });
+  {
+    s := String.from("hello heap string");
+    mut(h) := hand(&mut k);
+    h(s.as_str());
+  };
+  k("end");
+});
+main :: (fn() -> unit)(run("x"));
+export(main);

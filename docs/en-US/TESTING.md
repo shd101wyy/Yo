@@ -84,6 +84,9 @@ Use it for files that import the same large program.
 level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
 value nothing uses can go unreported above `0`.
 
+`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
+address sanitizer as well.
+
 ## Time Limit
 
 `yo test` stops a test that runs longer than 60 seconds, reports it as failed,
@@ -175,6 +178,21 @@ test("Expected compile errors", {
   }, "Cannot reassign variable");
 });
 ```
+
+The borrow rules are checked in a whole function body. An argument that breaks one of them is judged together with the body around it,
+as if it stood there:
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` is used after the call, so the write is refused
+});
+```
+
+A generic function that nobody calls has no such body. An argument in it whose evaluation raises no error is judged by nothing, and that
+is an error of its own: call the function, or take the `comptime_expect_error` out of it.
 
 ## Test Organization
 

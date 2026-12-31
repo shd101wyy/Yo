@@ -1,0 +1,41 @@
+{ ArrayList } :: import("std/collections/array-list");
+// Every argument is refused where it stands: by what lives on after the call, by
+// what it lends itself, by a closure of the body or of its own.
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _s := r.*;
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  e := xs.index(usize(0));
+  comptime_expect_error(xs.push(i32(2)));
+  _t := e.*;
+  mut(q) := &x;
+  comptime_expect_error({
+    y := i32(4);
+    q = &y;
+  });
+  _u := q.*;
+  (mut(f) : Impl(FnMut() -> unit)) = ({ r2 : &mut x }() => {
+    r2.* = i32(4);
+  });
+  comptime_expect_error(x = i32(9));
+  f();
+  comptime_expect_error({
+    (mut(g) : Impl(FnMut() -> unit)) = ({ p : &mut xs }() => p.push(i32(3)));
+    xs.push(i32(2));
+    g();
+  });
+  // The argument of the inner one is right, so the inner one is what the outer
+  // one expects.
+  comptime_expect_error({
+    mut(z) := i32(1);
+    rz := &z;
+    comptime_expect_error({
+      _v := rz.*;
+    });
+  }, "evaluated successfully");
+  x = i32(3);
+});
+export(main);

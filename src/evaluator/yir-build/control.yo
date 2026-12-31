@@ -44,10 +44,11 @@
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
 { is_never_type } :: import("../../types/guards.yo");
-{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId } :: import("../../yir/body.yo");
-{ operand_type } :: import("../../yir/place-type.yo");
+{ type_carries_origin } :: import("../../types/utils.yo");
+{ PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind, RegionId, Step } :: import("../../yir/body.yo");
+{ operand_type, step_base } :: import("../../yir/place-type.yo");
 { StmtForm } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_place, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
 { place_drop, scope_end_drops, exit_drops, lower_scoped, drop_own_temporaries, home_of, want_of, answer, branch_bool } :: import("./drops.yo");
 /// The arguments of a call; none for an atom (a bare `return`).
 _args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (args : ArrayList(AstExpr)))(
@@ -139,6 +140,21 @@ _cond_arms :: (
   });
   .Err(lx.fault("shape", `no condition of a \`cond\` is known to be true`, node))
 });
+/// The value of the `cond` at `node` is what the reference `body` refers to:
+/// `cond(false => c, true => b)` with `b : &&T` where a `&T` is wanted, which
+/// the evaluator takes for the only arm that can run.
+_through_reference :: (
+  fn(lx : &mut Lower, node : &AstExpr, body : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
+)({
+  given := step_base(&try(lx.type_of(body)));
+  wanted := step_base(&try(lx.type_of(node)));
+  (is_mut, deeper) := match(&given, Rc(.Reference(pointee, is_mut, _)) => (is_mut.*, step_base(pointee)), _ => return(.Ok(.None)));
+  if(!match(&deeper, Rc(.Reference(..)) => true, _ => false) || match(&wanted, Rc(.Reference(pointee, _, _)) => match(&step_base(pointee), Rc(.Reference(..)) => true, _ => false), _ => true), {
+    return(.Ok(.None));
+  });
+  at := try(lower_place(lx, body));
+  .Ok(.Some(lx.b.project(at, Step.DerefRef(is_mut : is_mut))))
+});
 /// `cond(t1 => v1, …, true => vn)`: per arm its test as a one-expression
 /// block, a `branch` into the arm or past it, and the arm, which stores its
 /// value in the `cond`'s home and leaves for the end. The last arm needs no
@@ -151,6 +167,7 @@ lower_cond :: (
   home := try(home_of(lx, node, want));
   arm_want := want_of(home);
   if(arms(usize(0)).always, {
+    match(try(_through_reference(lx, node, &arms(usize(0)).body)), .Some(referent) => return(lx.deliver(node, Lowered.At(place : referent), want)), .None => ());
     _got := try(lower_scoped(lx, &arms(usize(0)).body, RegionKind.Block, arm_want));
     return(.Ok(answer(lx, node, home, want)));
   });
@@ -182,6 +199,33 @@ lower_cond :: (
   _c := lx.close_region();
   lx.patch(end);
   .Ok(answer(lx, node, home, want))
+});
+/// Lower `node` on a path beside the one the body goes on with: it may run, and the
+/// statements after it follow both. A value that can hold a borrow is read once where
+/// `node` ends, so that `{ y := i32(1); &y }` hands out what ends with its block.
+lower_beside :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+)({
+  entry := lx.forward_target();
+  past := lx.forward_target();
+  tested := _bool_const(lx, node, true);
+  branch_bool(lx, node, tested, entry, past);
+  lx.patch(entry);
+  if(type_carries_origin(&try(lx.type_of(node))), {
+    _r := lx.open_region(RegionKind.Arm, node);
+    match(
+      try(lower_scoped(lx, node, RegionKind.Block, Want.Value)),
+      .At(value) => {
+        _s := lx.eval(Rvalue.Use(Operand.Copy(value)), lx.node_prov(node));
+      },
+      _ => ()
+    );
+    _c := lx.close_region();
+  }, {
+    _got := try(lower_scoped(lx, node, RegionKind.Arm, Want.Effect));
+  });
+  lx.patch(past);
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // while
@@ -590,4 +634,4 @@ lower_control :: (
     _ => .Err(lx.fault("reach", `\`${head_of(node)}\` is no form of the control family`, node))
   )
 });
-export(lower_control);
+export(lower_control, lower_beside);

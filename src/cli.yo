@@ -171,7 +171,7 @@
 { Erasable, erasable_checks } :: import("./verifier/erasable.yo");
 { Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name, leave_out } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
-{ Environment, new_environment } :: import("./env.yo");
+{ Environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
 // ExprInfoTable and std-path resolution all live in `module-manager.yo` so that
 // every subcommand that needs to evaluate a `.yo` file (build, fetch, install,
@@ -228,12 +228,11 @@
   register_std_export,
   flush_stdout
 } :: import("./diagnostics.yo");
-{ eval_context_new, set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
+{ set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
 { set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
-{ register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
-{ evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
+{ set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
 { clear_module_cache, module_cache_keys, module_cache_has } :: import("./evaluator/module-loader.yo");
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
@@ -260,7 +259,9 @@
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
+{ BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
+{ take_ir_module } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -279,153 +280,6 @@
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// `ExprInfoPages` (1 use)
 _c_len_2 :: (fn(m : &ExprInfoPages) -> usize)(m.len());
-// Temporary C source path used during compilation.
-C_TMP :: "/tmp/yo_self_out.c";
-extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
-  match(
-    e,
-    Rc(.Atom(..)) => Option(String).None,
-    Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => cond(
-      is_infix.* => Option(String).None,
-      (fn_imp_args.len() != usize(1)) => Option(String).None,
-      !match(
-        func_box,
-        Rc(.Atom(_, tok)) => (tok.*.*.value.* == BK_IMPORT),
-        Rc(.FnCall(..)) => false
-      )
-      => Option(String).None,
-      true => match(
-        fn_imp_args.get(usize(0)).cloned(),
-        .None => Option(String).None,
-        .Some(path_arg) => match(
-          path_arg,
-          Rc(.FnCall(..)) => Option(String).None,
-          Rc(.Atom(_, ptok)) => {
-            raw := ptok.*.value.*.clone();
-            n := raw.len();
-            cond(
-              (n < usize(2)) => Option(String).None,
-              true => .Some(raw.substring(usize(1), n - usize(1)))
-            )
-          }
-        )
-      )
-    )
-  )
-);
-/// Extract the import path from any import form:
-///   - `{ Names } :: import("path")` (infix `::`, RHS is import call)
-///   - `import("path")` (bare import call)
-/// Returns the path without surrounding quotes, or .None if not an import expression.
-extract_import_path :: (fn(expr : &AstExpr) -> Option(String))(
-  match(
-    expr,
-    Rc(.Atom(..)) => Option(String).None,
-    Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => {
-      fval := match(
-        func_box,
-        Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(),
-        Rc(.FnCall(..)) => String.new()
-      );
-      cond(
-        // Pattern: { Names } :: import("path") (infix ::)
-        ((fval == "::") && is_infix.* && (fn_imp_args.len() >= usize(2))) =>
-          match(
-            fn_imp_args.get(usize(1)).cloned(),
-            .None => Option(String).None,
-            .Some(rhs) => extract_bare_import_path(&rhs)
-          ),
-        // Pattern: bare import("path")
-        true => extract_bare_import_path(expr)
-      )
-    }
-  )
-);
-export(extract_bare_import_path, extract_import_path);
-/// Recursively collect every `import(...)` path reachable from `expr`,
-/// including imports NESTED inside `impl({...})` / module / `begin`
-/// bodies. `extract_import_path` only inspects a single expression, so a
-/// top-level-only walk misses e.g. `env :: impl({ { getenv, setenv } ::
-/// import("./libc/stdlib"); ... })` — the import lives inside the impl
-/// body, not at module top level. The preload step (main.yo) needs these
-/// nested imports cached, otherwise `evaluate_import` fails with
-/// "module not preloaded" when the impl body is evaluated.
-///
-/// Paths may appear more than once (e.g. a `{ ... } :: import(p)` node
-/// yields `p`, and recursing into its `import(p)` child yields `p`
-/// again); callers dedup by resolved path.
-collect_import_paths_recursive :: (
-  fn(expr : &AstExpr, out : &mut ArrayList(String)) -> unit
-)({
-  match(
-    extract_import_path(expr),
-    .Some(p) => {
-      out.push(p);
-    },
-    .None => ()
-  );
-  match(
-    expr,
-    Rc(.Atom(..)) => (),
-    Rc(.FnCall(_, fb, Rc(walk_args), _, _)) => {
-      recur(&fb.*, out);
-      (i : usize) = usize(0);
-      while(i < walk_args.len(), {
-        match(
-          walk_args.get(i).cloned(),
-          .Some(a) => recur(&a, out),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    }
-  );
-});
-export(collect_import_paths_recursive);
-// Temporary binary path used for test execution.
-TEST_BIN_TMP :: "/tmp/yo_self_test_bin";
-/// Derive a simple module ID string from a file path String.
-/// Returns a fixed safe C identifier — sufficient for compilation.
-module_id_from_path :: (fn(path : &String) -> String)(
-  // path reserved for future use (filename stem extraction)
-  String.from("yo_module")
-);
-/// Stream A: try to populate the typed AST metadata table by running the
-/// proper evaluator over the parsed top-level expressions. On any failure
-/// (the evaluator's coverage of real source files is still incomplete),
-/// return `.None` so the codegen dispatcher uses its AST-only bootstrap
-/// heuristics. See `plans/archive/BOOTSTRAPPING.md` Path Forward Stream A.
-try_populate_expr_info_table :: (
-  fn(
-    exprs : &ArrayList(AstExpr),
-    module_path : &String
-  ) -> Option(ExprInfoTable)
-)({
-  // Build a fresh Environment + EvalContext for this compilation. std_path
-  // is resolved from `YO_STD` (or `./std` fallback) so the modular import
-  // handler can find `std/...` modules.
-  env := new_environment(Rc.new(module_path.clone()));
-  ctx := eval_context_new(resolve_std_path(), module_path);
-  ctx.is_executing = true;
-  // Wire the proper expression-evaluator function pointer.
-  register_evaluate_expression();
-  // Drive the module body through the proper evaluator. We discard the
-  // returned AnonModuleResult and just keep the table that
-  // `ctx.expr_info_table` accumulated as a side effect.
-  _r := match(
-    evaluate_anonymous_module_begin_exprs(
-      exprs,
-      &env,
-      &mut ctx,
-      false,
-      false,
-      true
-    ),
-    .Ok(v) => v,
-    .Err(_err) => return(Option(ExprInfoTable).None)
-  );
-  Option(ExprInfoTable).Some(ctx.expr_info_table.clone())
-});
 /// Extract the test name string from a `test("name", { body })` expression.
 /// Returns None if the expression is not a 2-arg test call.
 extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
@@ -467,153 +321,6 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
     )
   )
 );
-// ---------------------------------------------------------------------------
-// import resolution helpers
-// ---------------------------------------------------------------------------
-/// Normalize an import path: append `.yo` if not already present.
-normalize_import_path :: (fn(path_str : &String) -> String)(
-  cond(
-    (path_str.ends_with(".yo") || path_str.ends_with(".test.yo")) => path_str.clone(),
-    true => `${path_str}.yo`
-  )
-);
-/// Recursively collect all transitive module declarations for a given import.
-///
-/// - `path_str`: unquoted import path (e.g. `"../types/tags.yo"`)
-/// - `base_dir`: directory of the importing file (for relative path resolution)
-/// - `visited`: pointer to set of already-visited absolute paths (deduplication)
-/// - `all_exprs`: pointer to accumulator; declarations are appended in post-order
-///
-/// Skips `std/` imports — those are provided by the C preamble headers.
-/// Uses DFS post-order so each module's dependencies appear before it.
-collect_module_deps :: (
-  fn(
-    path_str : &String,
-    base_dir : &String,
-    std_base : &String,
-    visited : &mut ArrayList(String),
-    all_exprs : &mut ArrayList(AstExpr),
-    io : Io
-  ) -> Result(unit, AnyError)
-)({
-  // Standard library imports: when std_base is empty, skip (legacy behavior —
-  // codegen handles std symbols via the C preamble). When std_base is set,
-  // rewrite `std/foo` → `{std_base}/foo` and follow it like a regular dep so
-  // the evaluator can see prelude/std declarations.
-  (effective_path : String) = path_str.clone();
-  (effective_base : String) = base_dir.clone();
-  if(path_str.starts_with("std/"), {
-    if(std_base.len() == usize(0), {
-      return(.Ok(()));
-    });
-    rest := path_str.substring(usize(4), path_str.len());
-    effective_path = rest.clone();
-    effective_base = std_base.clone();
-  });
-  // Normalize extension: append .yo if missing
-  norm_path := normalize_import_path(effective_path.clone());
-  // Resolve absolute path by normalizing base_dir/norm_path as one string.
-  // The explicit `normalize()` folds ".." for relative imports like
-  // "../types/tags.yo": `Path` records ".." as written (folding it is wrong
-  // over symlinks), and this string has to match resolve_module_path's cache
-  // key, which folds the same way.
-  abs_path_raw := Path.new(`${effective_base}/${norm_path}`.as_str()).normalize().to_string();
-  // When std_base is empty, also skip paths that resolve into std/ (e.g.
-  // relative imports like "../string" from within std/imm/). With std_base
-  // set, std/ resolves into std_base and these paths should be followed.
-  if((std_base.len() == usize(0)) &&
-    abs_path_raw.clone().starts_with(String.from("std/")), {
-    return(.Ok(()));
-  });
-  // Handle directory modules: if path.yo doesn't exist but path/index.yo does, use the latter.
-  (abs_path : String) = abs_path_raw.clone();
-  (file_found : bool) = io.await(exists(Path.new(abs_path_raw.as_str()), io));
-  if(!file_found, {
-    // Strip the trailing .yo (3 chars) to get the base name, then try index.yo
-    base_len := abs_path_raw.len();
-    base_no_ext := abs_path_raw.substring(usize(0), base_len - usize(3));
-    index_path := `${base_no_ext}/index.yo`;
-    index_found := io.await(exists(Path.new(index_path.as_str()), io));
-    cond(
-      index_found => {
-        abs_path = index_path;
-      },
-      true => {
-        return(.Ok(()));
-      }
-    );
-  });
-  // Deduplication: skip if already visited (also handles import cycles)
-  nv := visited.len();
-  (iv : usize) = usize(0);
-  (already_visited : bool) = false;
-  while((iv < nv) && !already_visited, {
-    iv = (iv + usize(1));
-    match(
-      visited.get(iv - usize(1)).cloned(),
-      .None => (),
-      .Some(v) => {
-        if(v == abs_path, {
-          already_visited = true;
-        });
-      }
-    );
-  });
-  if(already_visited, {
-    return(.Ok(()));
-  });
-  // Mark as visited before recursing (prevents infinite loops on cycles)
-  visited.push(abs_path.clone());
-  // Compute the base directory of the imported module for recursive resolution
-  mod_base_dir := match(
-    Path.new(abs_path.as_str()).parent(),
-    .None => String.from("."),
-    .Some(p) => p.to_string()
-  );
-  // Read and parse the imported module
-  src_bytes := try(io.await(read(Path.new(abs_path.as_str()), io)));
-  src := source_text(src_bytes);
-  mod_exprs := try(parse(&src, mod_base_dir.clone()));
-  // Recursively collect dependencies of this module first (post-order DFS)
-  nm := mod_exprs.len();
-  (im : usize) = usize(0);
-  while(im < nm, {
-    im = (im + usize(1));
-    match(
-      mod_exprs.get(im - usize(1)).cloned(),
-      .None => (),
-      .Some(e) => match(
-        extract_import_path(&e),
-        .None => (),
-        .Some(child_path) => {
-          try(
-            recur(
-              child_path.clone(),
-              mod_base_dir.clone(),
-              std_base,
-              visited,
-              all_exprs,
-              io
-            )
-          );
-        }
-      )
-    );
-  });
-  // Append this module's declarations to all_exprs (after its deps)
-  im = usize(0);
-  while(im < nm, {
-    im = (im + usize(1));
-    match(
-      mod_exprs.get(im - usize(1)).cloned(),
-      .None => (),
-      .Some(e) => {
-        all_exprs.push(e);
-      }
-    );
-  });
-  .Ok(())
-});
 /// Resolve a path for exclude comparison: make it absolute against the cwd,
 /// normalize separators to `/`, and fold `.`/`..` segments.
 _resolve_for_match :: (fn(p : &String) -> String)({
@@ -5222,7 +4929,6 @@ _write_depfile :: (
 // §7 step 2: `--compile-watch-mode` failure plumbing. The flag is read by
 // `yo test` after each in-process compile.
 (mut(g_compile_watch_failed) : bool) = false;
-compile_watch_failed :: (fn() -> bool)(g_compile_watch_failed);
 // The four in-run_compile failure exits become RETURNS in watch mode (the
 // test runner goes on with the next file and keeps the warm universe); standalone compiles still exit the process with the code.
 _compile_fail :: (fn(watch_mode : bool, code : int) -> unit)({
@@ -6526,7 +6232,6 @@ run_compile :: (
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
-  yir_emit_c();
   started := nanoseconds_now();
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
@@ -6567,6 +6272,12 @@ run_compile :: (
   // `--emit-c-to <path>`: write the single generated C file to exactly this
   // path instead of the `<output>.c` sidecar. "" = unset.
   (emit_c_to : String) = String.new();
+  // `--backend c|llvm` (plans/backlog/LLVM_BACKEND.md §3.11): which printer
+  // writes the functions. `.None` = the default, or `YO_BACKEND`.
+  (backend : Option(Backend)) = Option(Backend).None;
+  // `--emit-llvm <path>`: where the IR goes, and the C unit beside it, instead
+  // of the names made from the output. "" = unset.
+  (emit_llvm_to : String) = String.new();
   // `--emit-deps <path>`: write one line per file the EVALUATION opened — the
   // `-MD` idea (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9). The build
   // runner hashes exactly that list on the next build instead of walking the
@@ -6895,6 +6606,14 @@ run_compile :: (
         emit_c_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
+      (a_name == "--backend") => {
+        backend = .Some(try(parse_backend("compile", &try(_opt_value(argv, ai, a_name.clone(), a_val.clone())))));
+        ai = (ai + _opt_step(&a_val));
+      },
+      (a_name == "--emit-llvm") => {
+        emit_llvm_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        ai = (ai + _opt_step(&a_val));
+      },
       (a_name == "--skip-c-compiler") => {
         skip_cc = true;
         ai = (ai + usize(1));
@@ -7112,11 +6831,22 @@ run_compile :: (
   if(jobs == usize(0), {
     jobs = cond((chunk_auto_cap >= usize(1)) => chunk_auto_cap, true => usize(8));
   });
+  set_backend_option(backend);
+  // IR has no UBSan, and `YO_BACKEND=auto` leaves to C what the LLVM backend
+  // cannot do: here the whole program.
+  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), set_backend_option(.Some(Backend.C)));
+  yir_emit_c();
   // ----- C compiler resolution ---------------------
   // Auto-select emcc for wasm targets when --cc was not given; otherwise probe
   // for the first available compiler instead of assuming clang.
   if((cc == "") && target_triple.starts_with("wasm"), {
     cc = String.from("emcc");
+  });
+  // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
+  // asked for the types of C headers (src/codegen/llvm/probe.yo).
+  ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
+  if((ir_target != Backend.C) && (cc != "emcc"), {
+    cc = try(ir_compiler(&cc, io));
   });
   if((cc == "") && !skip_cc, {
     match(
@@ -7157,10 +6887,24 @@ run_compile :: (
     .Ok(t) => t,
     .Err(e) => return(.Err(dyn(Box.new(`compile: ${e}`))))
   );
+  try(check_backend_target(&target));
+  try(
+    check_backend_options(
+      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, static_library : static_library, sanitize : sanitize.clone()),
+      &target
+    )
+  );
+  // Functions printed as LLVM IR are a unit of their own beside the chunks of
+  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
+  // one clang compiles both halves.
+  with_ir := (backend_for(&target) != Backend.C);
+  if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
+    emit_chunks = usize(1);
+  });
   // The bundled toolchain says at once what it cannot build: before the
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
-  if((cc == BUNDLED_CC) && !skip_cc, {
+  if((cc == BUNDLED_CC) && (!skip_cc || with_ir), {
     try(fetch_missing_toolchain(&target, &sysroot, io));
     bundled = match(
       bundled_cc(&target, &sysroot, static_link, shared_library, io),
@@ -7175,21 +6919,6 @@ run_compile :: (
         .None => ()
       )
     );
-  });
-  // Functions printed as LLVM IR are a unit of their own beside the chunks of
-  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
-  // one clang compiles both halves.
-  with_ir := (backend_for(&target) != Backend.C);
-  if(with_ir, {
-    if((emit_c_to.len() > usize(0)) || static_library, {
-      return(.Err(dyn(Box.new(String.from("compile: YO_BACKEND writes C and LLVM IR, which --emit-c-to and --static-library have no place for")))));
-    });
-    if(!skip_cc && ((cc == "gcc") || ((cc == "cc") && (_cc_probe_lto_family(&cc, io) != _CC_LTO_FAMILY_CLANG))), {
-      return(.Err(dyn(Box.new(`compile: YO_BACKEND needs clang, and ${cc} does not read LLVM IR (pass --cc clang)`))));
-    });
-    if((emit_chunks == usize(0)) && !emit_chunks_auto, {
-      emit_chunks = usize(1);
-    });
   });
   // Publish the resolved target BEFORE the module is evaluated, so the
   // comptime `__yo_process_platform`/`_arch`/`_pointer_size_bits` builtins
@@ -7211,7 +6940,7 @@ run_compile :: (
   if((cc == "emcc") && !_path_has_extension(&output), {
     output = if(is_target_standalone_wasi(&target), `${output}.wasm`, `${output}.html`);
   });
-  if(is_target_windows(&target) && !shared_library && !_path_has_extension(&output), {
+  if(is_target_windows(&target) && !shared_library && !static_library && !_path_has_extension(&output), {
     output = `${output}.exe`;
   });
   // A shared library carries the platform's extension, the way the static
@@ -7673,7 +7402,18 @@ run_compile :: (
     // `app.html.c` (hoisted above the compile: `--line-directives` needs the
     // sidecar/chunk names the C will be written to BEFORE emission starts —
     // restore directives embed them).
-    (c_base : String) = _without_extension(&output);
+    // `--emit-llvm` names the IR, and the C unit has its name too.
+    (c_base : String) = cond(emit_llvm_to.is_empty() => _without_extension(&output), emit_llvm_to.ends_with(".ll") => emit_llvm_to.substring(usize(0), emit_llvm_to.len() - usize(3)), true => emit_llvm_to.clone());
+    if(
+      !emit_llvm_to.is_empty(),
+      match(
+        Path.new(emit_llvm_to.as_str()).parent(),
+        .Some(dir) => {
+          try(io.await(create_dir_all(&dir, io)));
+        },
+        .None => ()
+      )
+    );
     // `--line-directives` (plans/reference/LINE_DIRECTIVES.md): `#line`
     // directives map the emitted C back to `.yo` sources. The restore
     // directives need the C file's name up front; chunked emission gets the
@@ -7778,7 +7518,7 @@ run_compile :: (
         match(
           take_ir_module(),
           .Some(ir) => {
-            ll := `${c_base}_ir.ll`;
+            ll := if(emit_llvm_to.is_empty(), `${c_base}_ir.ll`, emit_llvm_to.clone());
             try(io.await(write_string(Path.new(ll.as_str()), ir.as_str(), io)));
             chunk_c_files.push(ll);
             chunk_text_hashes.push(sha256_hex(ir.to_bytes()));
@@ -9590,6 +9330,8 @@ run_test :: (
   // once (`test_part_program`). Several paths may be given with it.
   (together : bool) = false;
   mut(more_paths) := ArrayList(String).new();
+  // `--backend c|llvm`, for the compile of every batch.
+  (test_backend : Option(Backend)) = Option(Backend).None;
   // `--optimize`: the C optimization level of the test binaries; empty = the
   // default, -O0 (-O2 for wasm).
   (test_optimize : String) = String.new();
@@ -9597,6 +9339,11 @@ run_test :: (
   while(ai < argv.len(), {
     a := argv(ai).clone();
     cond(
+      ((a == "--backend") || a.starts_with("--backend=")) => {
+        attached := a.strip_prefix("--backend=").map(v => v.to_string());
+        test_backend = .Some(try(parse_backend("test", &try(_opt_value(argv, ai, String.from("--backend"), attached.clone())))));
+        ai = (ai + _opt_step(&attached));
+      },
       (a == "--prove-checks") => {
         test_prove = true;
         ai = (ai + usize(1));
@@ -9825,13 +9572,14 @@ run_test :: (
     fork_workers = usize(0);
   });
   // A batch compiled in a process of its own lowers every body it has.
-  if(test_prove, {
+  own_process := (test_prove || (test_backend == .Some(Backend.Llvm)));
+  if(own_process, {
     fork_workers = usize(0);
   });
   if(fork_workers > usize(0), {
     test_in_process = true;
   });
-  test_in_process = (test_in_process && !test_prove);
+  test_in_process = (test_in_process && !own_process);
   // What the prover said in the batches so far (`--known-verdicts`).
   mut(verdicts) := String.new();
   // §7 step 3 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md): the batch
@@ -9927,6 +9675,13 @@ run_test :: (
     if(batch_cc == BUNDLED_CC, {
       test_cc = String.from(BUNDLED_CC);
     });
+  });
+  // A compiler that reads the IR is found once, for all batches.
+  if(!list_only && (test_backend == .Some(Backend.Llvm)), {
+    set_backend_option(test_backend);
+    try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
+    test_cc = try(ir_compiler(&test_cc, io));
+    batch_cc = test_cc.clone();
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -10492,6 +10247,14 @@ run_test :: (
         if(verbose, {
           cargv.push(String.from("--verbose"));
         });
+        match(
+          test_backend,
+          .Some(b) => {
+            cargv.push(String.from("--backend"));
+            cargv.push(if(b == Backend.Llvm, String.from("llvm"), String.from("c")));
+          },
+          .None => ()
+        );
         // The test runner is a RUNTIME harness: the unchecked count is
         // check's, compile's and build's report, not a test batch's. Opt the
         // batch out.
@@ -12650,6 +12413,7 @@ run_build_cmd :: (
   (c_compiler : Option(String)) = Option(String).None;
   (target_triple : Option(String)) = Option(String).None;
   (sysroot : Option(String)) = Option(String).None;
+  (backend : Option(String)) = Option(String).None;
   (build_file : String) = String.from("./build.yo");
   (list_steps : bool) = false;
   (list_options : bool) = false;
@@ -12699,6 +12463,15 @@ run_build_cmd :: (
         });
         sysroot = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
+      },
+      ((arg == "--backend") || arg.starts_with("--backend=")) => {
+        attached := arg.strip_prefix("--backend=").map(v => v.to_string());
+        value := try(_opt_value(argv, ai, String.from("--backend"), attached.clone()));
+        _chosen := try(parse_backend("build", &value));
+        backend = .Some(value);
+        if(attached.is_none(), {
+          ai = (ai + usize(1));
+        });
       },
       (arg == "--build-file") => {
         if((ai + usize(1)) >= argv.len(), {
@@ -12837,6 +12610,7 @@ run_build_cmd :: (
     c_compiler : c_compiler,
     target_triple : target_triple,
     sysroot : sysroot,
+    backend : backend,
     build_file : build_file,
     list_steps : list_steps,
     list_options : list_options,
@@ -13994,10 +13768,13 @@ _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
       tr(
         `Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11).
+Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
 
 Options:
   -o <path>                 Output binary path
+  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
+                            LLVM IR, which needs clang 18 or newer, zig or bundled.
+                            Never falls back to the other one
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
@@ -14021,6 +13798,8 @@ Options:
   --max-frame-size <bytes>  Fail the C compile when an async frame is larger
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
+  --emit-llvm <path>        With --backend llvm: write the LLVM IR to <path>, and the C
+                            that belongs to it beside it (app.ll: app_chunk000.c, ...)
   --emit-deps <path>        Write the files this compile read, one per line
   --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
@@ -14058,10 +13837,12 @@ Examples:
   $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`,
         `用法：yo compile <file.yo> [options]
 
-把 '.yo' 源文件编译为原生可执行文件（经 C11）。
+把 '.yo' 源文件编译为原生可执行文件（经 C11 或 LLVM IR）。
 
 选项：
   -o <path>                 输出二进制路径
+  --backend <c|llvm>        函数的编译方式：C（默认），或 LLVM IR（需要 clang 18 或更新
+                            版本、zig 或 bundled）。从不自行改用另一个
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
@@ -14084,6 +13865,8 @@ Examples:
   --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
+  --emit-llvm <path>        与 --backend llvm 一起使用：把 LLVM IR 写到 <path>，
+                            属于它的 C 写在旁边（app.ll：app_chunk000.c 等）
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
   --report                  列出入口文件的每一项检查：proved、runs 或 cannot run
   --contracts-notice <path> 把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
@@ -14134,6 +13917,7 @@ Options:
   --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
+  --backend <c|llvm>        Backend of every step, whatever build.yo says (default c)
   --cc, --c-compiler <cc>   C compiler to use
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
@@ -14166,6 +13950,7 @@ Examples:
   --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
+  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认 c）
   --cc, --c-compiler <cc>   使用的 C 编译器
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
@@ -14219,6 +14004,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
+  --backend <c|llvm>        Backend for test binaries (default c)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14273,6 +14059,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
+  --backend <c|llvm>        测试二进制的后端（默认 c）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，
