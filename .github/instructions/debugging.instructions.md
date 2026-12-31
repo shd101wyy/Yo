@@ -124,6 +124,12 @@ variable is used prints one line:
 - **Environment frames**: `variable.frame_level` is the defining frame index; a function type's captured env is its definition-site env (minus the parameters frame); an impl's definition env is captured AFTER the generic frame is popped. `_reject_runtime_write_of_comptime_binding` (`src/evaluator/exprs/assignment.yo`) compares `frame_level` against the body's `eval_env` frame count to detect "declared outside this body", so a frame-count mismatch between the two envs gives false positives there.
 - **A capture-list entry stored as a pointer field has two kinds**, and a reader of a capture's mode must serve both. A borrow (`{ r : &p }`) records its outer place (`BorrowCaptureOuter`, `borrow_capture_outer`); a reference copy (`{ r }`, `{ c : r }` of a reference binding, R-CAP-1) has none and is marked `is_reference_capture_binding`. Both bind `is_ref`, whose flags alone read as `&mut`; the mode is in the binding's slot type. `variable_is_mut_borrow` (`src/evaluator/utils.yo`) is the one predicate: a receiver's mode, a `match` mode and E0926's text read it. Never derive a reference binding's mode from `is_ref()` / `is_imm_borrow()` yourself.
 
+## Traps in the evaluator and codegen
+
+- **A tree walk over evaluated code must follow `ExprInfo.lowered_to` for lowered calls**: `try`, the clone and cast lowerings, a rewritten assignment, a `match` arm's test and the borrow pin record the nodes codegen emits there (`record_lowering` writes the durable `g_lowerings` table, `lookup_lowering` reads it when a re-evaluation overwrote the node's `ExprInfo`); the call keeps its own head in the AST, and only the recorded lowering shows the branches and carries their deferred dup and drop lists (`issues/fixed/where-constraints-arraylist-96b-leak.md`).
+- **A single-expression begin block shares its AST node id with its tail expr**: the epilogue must concat, not replace, the tail's deferred lists; drop emission is idempotent through `FunctionGenerationContext.emitted_deferred_drop_ids`, never list removal.
+- **A parameter is bound in three places** (`_build_def_time_body_env`, `_evaluate_funcval_runtime_call`, `check_if_function_parameter_matches_argument`). A `generic(...)` function defers its body to call time, so a new binding site must mirror the def-time binder's `own` flags; a leak reproducing only through a generic callee is this before it is codegen (`issues/fixed/dyn-box-dispose-is-emitted-with-an-empty-body.md`).
+
 ## `YO_DEBUG_CAPTURE=1`: the closure-capture channels
 
 stderr only:

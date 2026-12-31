@@ -2,6 +2,10 @@
 
 **Severity:** S2
 
+**Status:** fixed (v0.2.98, when the lowered bodies became the default printer, `plans/backlog/LOWERED_IR.md` step 4a). The tree
+emitter, which `YO_EMIT_VIA=tree` still asks for in v0.2.98, keeps the fault until step 4b deletes it. Test:
+`tests/async/self-abort.test.yo` (three shapes; each fails under AddressSanitizer with v0.2.97 and with the tree emitter).
+
 A task that reaches its own `JoinHandle` can abort itself between two awaits. The abort walk drops the locals of
 its frame at once, and the body goes on with them. This program prints `after the abort: ` and no text:
 

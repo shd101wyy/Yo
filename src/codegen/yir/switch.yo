@@ -53,7 +53,7 @@
 { Body, BodyKind, Callee, PlaceId, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { unpack } :: import("../../yir/pack.yo");
-{ clone_some_fresh } :: import("../../types/creators.yo");
+{ clone_some_fresh, t_func_simple, t_unit } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Kept, kept_key, same_body, yir_emits, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
 { record_id } :: import("../../evaluator/yir-build/walk.yo");
@@ -294,8 +294,8 @@ settle_left :: (fn(by : &FuncId, dead : bool, ensures(!g_left_waits)) -> unit)({
     if(left.never_closed, g_never_closed.with_mut({ left }(list) => list.push(left)), _report_left(&left));
   });
 });
-/// `settle_left` for a step of the literal `closure`: nothing names the literal
-/// itself, so what its step names counts as called.
+/// `settle_left` for a step of the literal `closure`, or for an initializer:
+/// nothing names the literal itself, so what its step names counts as called.
 _settle_left_step :: (fn(closure : &FuncId, ensures(!g_left_waits)) -> unit)({
   _note_called(&take_lookups(_asks_who_is_named()));
   settle_left(closure, false);
@@ -700,6 +700,61 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
   // The list ends with the tree emitter.
   false
 });
+/// Write the C function `<head>(void)`, which runs `stmt`, the initializer of
+/// the module-level variable `c_name`, from its lowered form. False when
+/// nothing was written and the tree emitter has to: under `tree` always.
+///
+/// The program runs every initializer, so what one names is called.
+print_initializer_via_yir :: (fn(stmt : &AstExpr, c_name : &String, head : &String, context : &mut FunctionGenerationContext, ensures(!written || (_via() != EmitVia.Tree))) -> (written : bool))({
+  if(_via() == EmitVia.Tree, {
+    return(false);
+  });
+  name := `the initializer of ${c_name}`;
+  by := FuncId.new(name.clone());
+  lines := match(
+    _body_of(stmt, &by),
+    .Ok(lowered) => {
+      mut(body) := lowered;
+      _note_called(&_names_of(&body));
+      mut(names_of_context) := ContextNames.over(&mut context.*);
+      _settle_futures(dyn(&mut names_of_context), &mut body);
+      frame := CFrame(sig : t_func_simple(ArrayList(String).new(), ArrayList(TypeValue).new(), &t_unit()), param_names : ArrayList(String).new(), result : String.from("void"), takes_captures : false);
+      printed := print_body(dyn(&mut names_of_context), &body, &frame);
+      if(printed.is_ok(), {
+        for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+      });
+      printed
+    },
+    .Err(why) => .Err(ArrayList(Unprinted).from([why,]))
+  );
+  match(
+    lines,
+    .Ok(text) => {
+      // No function names an initializer: the program calls what its text names.
+      _note_called(&take_lookups(_asks_who_is_named()));
+      context.base.emitter.emit_string_line(`${head}(void) {`);
+      _write(&text, context);
+      context.base.emitter.clear_yo_line_position();
+      context.base.emitter.emit_string_line(String.from("}"));
+      g_report.with_mut(r => {
+        r.functions = (r.functions + usize(1));
+        r.printed = (r.printed + usize(1));
+      });
+      if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+        eprintln(`[emit] yir: printed ${token_position(&ast_expr_token(stmt))}: ${name}`);
+      });
+      true
+    },
+    .Err(missing) => {
+      _leave("yir", stmt, &by, &name, &missing, _via() == EmitVia.Yir);
+      _settle_left_step(&by);
+      g_named.with_mut({ by }(named) => {
+        _new := named.insert(by);
+      });
+      false
+    }
+  )
+});
 // ---------------------------------------------------------------------------
 // The steps
 // ---------------------------------------------------------------------------
@@ -986,5 +1041,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, begin_emit_report, settle_left, types_in_bodies, compiles_again, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, print_initializer_via_yir, begin_emit_report, settle_left, types_in_bodies, compiles_again, print_emit_report);
 export(lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task);

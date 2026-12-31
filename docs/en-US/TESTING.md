@@ -179,6 +179,21 @@ test("Expected compile errors", {
 });
 ```
 
+The borrow rules are checked in a whole function body. An argument that breaks one of them is judged together with the body around it,
+as if it stood there:
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` is used after the call, so the write is refused
+});
+```
+
+A generic function that nobody calls has no such body. An argument in it whose evaluation raises no error is judged by nothing, and that
+is an error of its own: call the function, or take the `comptime_expect_error` out of it.
+
 ## Test Organization
 
 Organize related tests in the same file:

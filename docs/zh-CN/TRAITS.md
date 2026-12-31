@@ -407,6 +407,8 @@ export(main);
 
 迭代器写作 `Box(Dyn(Iterator(Item := T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
 `q : Option(Impl(Tr))` 是 E0644，而 `generic(T : Type), q : Option(T), where(T <: Tr)` 接收同样的值。
+参数可以是对它的引用 `v : &Impl(Tr)`，结果则不可以，`-> &Impl(Tr)` 是 E0644：把收到的引用交还的函数要写出类型的名字，
+`fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`。
 
 ### Impl 与多个 Trait
 

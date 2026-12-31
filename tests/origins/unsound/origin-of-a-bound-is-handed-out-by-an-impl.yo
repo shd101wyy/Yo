@@ -1,0 +1,21 @@
+// expect: E0911
+// The bound stands in the `where` of an impl over the origin.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
+Over :: (fn(comptime(I) : Type, comptime(q) : Origin) -> comptime(Type))(struct(i : I, d : &(str, q)));
+impl(generic(I : Type, q : Origin), where(I <: Give(Option(&(str, q)))), Over(I, q), Give(Option(&(str, q)))(give : (fn(self : &Self) -> Option(&(str, q)))(self.i.give())));
+over :: (fn(generic(I : Type), i : I, d : &str) -> Over(I, d))(Over(I, d)(i : i, d : d));
+main :: (fn() -> unit)({
+  mut(x) := String.from("a string long enough for the heap, quite long");
+  y := String.from("y, long enough to be on the heap");
+  r := {
+    o := over(K(Option(&str))(c : .Some(x.as_str())), y.as_str());
+    o.give()
+  };
+  x = String.from("another string that is long enough too");
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);

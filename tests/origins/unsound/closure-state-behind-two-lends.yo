@@ -1,0 +1,20 @@
+// expect: E0923
+// The state of a closure keeps a view that it was given through two functions, each of which hands on what it was lent.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+hand :: (fn(generic(q : Origin), f : &mut Impl(FnMut(a : &(str, q)) -> unit)) -> Impl(FnMut(a : &(str, q)) -> unit))({ f : &mut f.* }(a : &(str, q)) => f(a));
+view :: (fn(generic(q : Origin), f : &mut Impl(FnMut(a : &(str, q)) -> unit)) -> Impl(FnMut(a : &(str, q)) -> unit))(hand(f));
+run :: (fn(generic(p : Origin), text : &(str, p)) -> unit)({
+  (mut(k) : Impl(FnMut(a : &(str, p)) -> unit)) = ({ last : Option(&(str, p)).Some(text) }(a : &(str, p)) => {
+    match(last, .Some(t) => println(t), .None => ());
+    last = .Some(a);
+  });
+  {
+    s := String.from("hello heap string");
+    mut(h) := view(&mut k);
+    h(s.as_str());
+  };
+  k("end");
+});
+main :: (fn() -> unit)(run("x"));
+export(main);

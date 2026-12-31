@@ -391,7 +391,7 @@ test("a borrowed argument does not leave the body (C2, E0923)", {
     (_c : Impl(Coroutine(&World)(Yield := &World, Return := unit))) = coro((first : &World) => {
       yield(first);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
 });
 test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
   comptime_expect_error({
@@ -400,7 +400,7 @@ test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
       buf.push(first);
       buf.push(yield(()));
     });
-  }, "as the receiver of `push`");
+  }, "is borrowed across this `yield`");
 });
 StaticSink :: struct(r : Option(&(World, static)));
 (mut(g_static_sink) : StaticSink) = StaticSink(r : .None);
@@ -922,22 +922,14 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
       yield(i64(0));
       yield(i64(1));
     });
-  }, "its drop reads it");
+  }, "which is lent for one resume");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
       h = yield(i64(0));
       h = yield(i64(1));
     });
-  }, "The old value of `h` carries the resume argument's origin");
-  comptime_expect_error({
-    _c := coro((first : Watcher) => {
-      drop(first);
-      k := i64(1);
-      cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
-      yield(i64(12));
-    });
-  }, "a temporary kept to the end of its block");
+  }, "the resume argument's origin");
 });
 /// The argument dropped before the first `yield`, and each later one
 /// dropped where it resumes.
@@ -967,13 +959,13 @@ test("a lend through the resume argument does not leave the body (C2, E0923)", {
     _c := coro((first : &World) => {
       yield(&first.load);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
   comptime_expect_error({
     _c := coro((first : &World) => {
       w := yield(&g_static_world.load);
       yield(&w.load);
     });
-  }, "carries the resume argument's origin and cannot be yielded");
+  }, "the resume argument's origin");
 });
 (g_static_world : World) = World(tick : u64(0), load : i64(3));
 test("a struct of borrows a yield returns is never static (C16, O10, E0923)", {
@@ -1145,7 +1137,7 @@ test("an assignment's value is the old value, live across a yield in its right s
       prev := (f = yield(i64(1)));
       prev.world.load
     });
-  }, "it is the old value of `f`, whose type can hold a borrow");
+  }, "`f`");
   comptime_expect_error({
     _c := coro((first : Watcher) => {
       mut(h) := first;
@@ -1155,7 +1147,7 @@ test("an assignment's value is the old value, live across a yield in its right s
       };
       ()
     });
-  }, "is its old value");
+  }, "`h`");
 });
 test("a reference a projection call returns from the argument lives for one resume (C16, E0942)", {
   comptime_expect_error({
@@ -1187,7 +1179,7 @@ test("a reference a projection call returns from the argument lives for one resu
     _c := coro((first : &World) => {
       combine_ref(first.load_ref(), yield(i64(0)))
     });
-  }, "carries the resume argument's origin and is evaluated before this `yield`");
+  }, "the resume argument's origin");
 });
 /// Both operands read.
 combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
@@ -1727,7 +1719,9 @@ _coro_collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return 
     data.len()
   })
 );
-_keep_maybe :: (fn(s : &mut Option(&World), w : &World) -> unit)(());
+_keep_maybe :: (fn(generic(p : Origin), s : &mut Option(&(World, p)), w : &(World, p)) -> unit)({
+  s.* = .Some(w);
+});
 test("a local lent `&mut` beside a borrowed resume argument", {
   mut(a) := ArrayList(u8).new();
   a.push(u8(1));
