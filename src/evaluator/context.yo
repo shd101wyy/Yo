@@ -4887,6 +4887,25 @@ in_suspendable_body :: (fn(ensures(r == g_in_suspendable_body)) -> (r : bool))(g
 set_in_suspendable_body :: (fn(v : bool, ensures(g_in_suspendable_body == v)) -> unit)({
   g_in_suspendable_body = v;
 });
+/// How many bodies of called functions are being evaluated, each in the middle
+/// of its caller's (`enter_callee_body`).
+(mut(g_callee_bodies) : usize) = usize(0);
+callee_bodies :: (fn(ensures(n == g_callee_bodies)) -> (n : usize))(g_callee_bodies);
+/// A call evaluates the body of the function it calls: a generic function's at
+/// its first use with these arguments, a compile-time function's at every
+/// execution. That body is one of its own, so a `recur`, a `try` or a `yield`
+/// in it is not the calling `gen` or `coro` body's. Returns what
+/// `leave_callee_body` takes.
+enter_callee_body :: (fn(ensures(was == old(g_in_suspendable_body))) -> (was : bool))({
+  g_callee_bodies = (g_callee_bodies + usize(1));
+  before := g_in_suspendable_body;
+  g_in_suspendable_body = false;
+  before
+});
+leave_callee_body :: (fn(was : bool, requires(g_callee_bodies > usize(0)), ensures(g_in_suspendable_body == was)) -> unit)({
+  g_callee_bodies = (g_callee_bodies - usize(1));
+  g_in_suspendable_body = was;
+});
 /// The id of the instance being evaluated, `""` outside one: the innermost
 /// function specialization, or an `impl`'s copy of a trait default. A body may
 /// depend on a type or `comptime` parameter, or in a default on `Self`, that
@@ -5216,6 +5235,9 @@ export(
   set_in_def_time_trial,
   in_suspendable_body,
   set_in_suspendable_body,
+  callee_bodies,
+  enter_callee_body,
+  leave_callee_body,
   set_module_walk,
   set_module_walk_index,
   restore_module_walk,
