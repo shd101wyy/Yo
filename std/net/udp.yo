@@ -91,23 +91,23 @@ _recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Res
   io.async(e => {
     // `sockaddr_storage` is 128 bytes on both POSIX platforms this targets,
     // which is what `accept` and the `bind` read-back also use.
-    sa_buf := (*u8)(malloc(usize(128)).unwrap());
-    sa_len := (*u32)(malloc(usize(4)).unwrap());
-    unsafe(sa_len.* = u32(128));
+    // Owned, so an abort at the await releases them.
+    mut(sa_bytes) := ArrayList(u8).new();
+    sa_bytes.resize(usize(128), &u8(0));
+    mut(sa_size) := ArrayList(u32).new();
+    sa_size.push(u32(128));
+    sa_buf := sa_bytes.ptr().unwrap();
+    sa_len := sa_size.ptr().unwrap();
     r := e.await(unsafe(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e)));
-    // Free the address buffers before returning an error: on an error there
-    // is nothing to decode, and `check` turns the errno into the `.Err`.
+    // On an error there is nothing to decode, and `check` turns the errno into
+    // the `.Err`.
     cond(
       (r < i32(0)) => {
-        unsafe(free(.Some((*void)(sa_buf))));
-        unsafe(free(.Some((*void)(sa_len))));
         try(IoError.check(r));
       },
       true => ()
     );
     from := unsafe(sockaddr_to_socket_addr(sa_buf));
-    unsafe(free(.Some((*void)(sa_buf))));
-    unsafe(free(.Some((*void)(sa_len))));
     .Ok((usize(r), from))
   })
 );

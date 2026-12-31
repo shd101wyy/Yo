@@ -21,7 +21,7 @@ The published v0.2.92 with that tag's test file fails the same way, and so do se
 
 ## Root cause
 
-The leak of `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`: `UnixListener.accept` took two buffers
+The leak of `issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`: `UnixListener.accept` took two buffers
 for the peer's address from `malloc` and freed them after its await, which an aborted task never reaches. With
 `--sanitize address -g` the report names both, 128 and 4 bytes, allocated in the accept's step function. The same test
 failed in a `debian:stable-slim` container on a hosted runner (kernel 7.0.0-azure), so it is no matter of the kernel: the

@@ -90,7 +90,7 @@ separate files).
   Linux emission does not include this runtime, so those runs guard against
   accidental cross-platform damage only. Without the knob tcp and unix still
   fail their LeakSanitizer verdict, from the two abort-leak issues known then
-  (`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`, still open,
+  (`issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`, still open,
   `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`);
   CI sets the knob for these, and neither leak involves this change.
 - `yo compile --target x86_64-pc-windows-msvc --emit-c` (a sleep-only `main`)
