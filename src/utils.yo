@@ -1899,6 +1899,14 @@ set_std_module_root :: (fn(root : &String, ensures(root.is_empty() || !g_std_mod
   g_display_module_path_memo.with_mut(m => m.clear());
 });
 is_std_module_key :: (fn(p : &String, ensures(!r || (p.len() >= _STD_KEY_PREFIX.len()))) -> (r : bool))(p.starts_with(_STD_KEY_PREFIX));
+/// Whether a module outside std declares something of C (`c_include`, `extern`).
+(mut(g_program_names_c) : bool) = false;
+note_c_declaration :: (fn(module : &String, ensures(g_program_names_c || !old(g_program_names_c))) -> unit)({
+  if(!is_std_module_key(&canonical_module_path(module)), {
+    g_program_names_c = true;
+  });
+});
+program_names_c :: (fn() -> bool)(g_program_names_c);
 /// The key of the module at the absolute path `abs`, when it lies in std.
 std_module_key :: (fn(abs : &String, ensures(match(&r, .Some(k) => is_std_module_key(k), .None => true))) -> (r : Option(String)))(
   g_std_module_root.with({ abs : &abs.* }(root) => _path_below(abs, root)).map(rest => `${_STD_KEY_PREFIX}${rest}`)
@@ -2253,6 +2261,6 @@ _hidden_from :: (
   )
 });
 export(ROWS_PER_PARSE, PARSES_PER_FILE, give_every_parse_its_rows, parses_have_rows, rows_of_next_parse, parses_left, parse_of_row, row_in_text, line_of_row, parse_mark);
-export(PRELUDE_MODULE_KEY, set_std_module_root, is_std_module_key, std_module_key, module_key_of_path, module_fs_path, std_module_display, canonical_module_file);
+export(PRELUDE_MODULE_KEY, set_std_module_root, is_std_module_key, note_c_declaration, program_names_c, std_module_key, module_key_of_path, module_fs_path, std_module_display, canonical_module_file);
 export(set_project_module_root, has_project_module_root, project_module_root, forget_project_module_root, names_no_directory, name_entry_module, forget_entry_spelling, entry_spelling, module_shown_path, module_names_state, restore_module_names, module_key_display, module_key_directories, module_names_beside);
 export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked, module_text, site_text);

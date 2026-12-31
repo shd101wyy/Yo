@@ -795,8 +795,8 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
 - `--format json` 打印一个对象：`summary`（`checks`、`proved`、`nothing_to_prove`、`set`、`unchecked`、
   `not_proving`）与
-  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
-  `through`。
+  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown`、
+  `through` 与 `obligation`。`obligation` 是向证明器所提问题的哈希；多个哈希以 `+` 连接，未向证明器提问时为 `null`。
 
 两者都是 `yo check` 的标志。`yo compile --report` 与 `yo build --report` 打印与 `yo check --report` 相同的
 内容：每个检查一行，再加汇总。`yo build` 为其所有产物打印一份列表和一个汇总，两个产物共享的检查只计一次。

@@ -109,6 +109,18 @@ test("rows survive the way from a compile to the build, each once", {
   none := ArrayList(String).new();
   assert(report_text(&to, &none, true, &Option(String).None).ok() == report_text(&from, &none, true, &Option(String).None).ok(), "the report is the same");
 });
+test("a row in JSON names the obligation that the prover was asked, and null when it was not asked", {
+  mut(p) := _two();
+  p.rows(usize(0)).id = `src/a.yo:12:5 overflow 0 HashMap(i32, u8) 00ff+a1b2`;
+  p.rows(usize(1)).id = `src/a.yo:3:7 requires 1 HashMap(i32, u8) `;
+  _ := p.rows.pop();
+  // The id of a clause that cannot run has another form.
+  mut(unchecked) := ArrayList(String).new();
+  unchecked.push(`fn@src/b.yo:1:1 ensures#0`);
+  text := report_text(&p, &unchecked, true, &Option(String).None).ok().expect("a report");
+  assert(text.contains("\"obligation\":\"00ff+a1b2\""), &text);
+  assert(text.split("\"obligation\":null").count() == usize(3), &text);
+});
 test("the summary says that every check still runs, and why nothing could be proved", {
   mut(p) := _two();
   said := proofs_summary(&p, usize(4));

@@ -452,7 +452,8 @@ after each.
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
-asks for the C with `--emit-c-to`.
+asks for the C with `--emit-c-to`. A program with less than 512 KB of C is neither looked up nor kept when std comes from an
+image: a test of the cache sets `YO_IMAGE=off`.
 
 **A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
 without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
@@ -727,6 +728,9 @@ An invalid proof that is accepted is an S1. Each rule's negative tests are in `t
 The checker keeps what it knows from one declaration to the next (`Checker.keep`, `PROOF_KERNEL.kept-tables`). A table, or a
 new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
 one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
+
+A `match` goes straight to its branch (`Checker._straight`). `Checker.both` takes the ordinary steps too and counts the results
+that differ: `scripts/kernel-trial/trial.yo --both` runs it over an export. Run that after a change to either way.
 
 ## CLI cases (`tests/cli-cases/`)
 

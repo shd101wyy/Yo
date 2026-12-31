@@ -222,11 +222,18 @@ shared() { # shared <image or empty> <source> <expected: copied or built>
   if grep -q "same build from the shared cache" "$T/shared.log"; then got=copied; else got=built; fi
   [ $got = "$3" ] || bad "a build of ${2##*/} with YO_IMAGE='$1' was $got, not $3"
 }
-shared "$T/compile.img" "$T/p/main.yo" built
-shared "" "$T/p/main.yo" copied
-shared "$T/compile.img" "$T/p/main.yo" copied
-shared "" "$T/p/linux-only.yo" built
-shared "$T/compile.img" "$T/p/linux-only.yo" copied
+# A program with little C is made sooner than it is found again: with the image it is not shared.
+for p in main linux-only; do
+  { [ $p = main ] || echo '{ String } :: import("std/string");'
+    printf 'text :: "%s";\n' "$(head -c 600000 /dev/zero | tr '\0' x)"
+    sed 's/(println("hello"))/(println(text))/; s/`on the heap`/String.from(text)/' "$T/p/$p.yo"; } > "$T/p/large-$p.yo"
+done
+shared "$T/compile.img" "$T/p/large-main.yo" built
+shared "" "$T/p/large-main.yo" copied
+shared "$T/compile.img" "$T/p/large-main.yo" copied
+shared "" "$T/p/large-linux-only.yo" built
+shared "$T/compile.img" "$T/p/large-linux-only.yo" copied
+for _ in 1 2; do shared "$T/compile.img" "$T/p/main.yo" built; done
 unset YO_CACHE_DIR
 
 (cd "$R" && YO_SELF_BIN=$Y YO_IMAGE=$T/compile.img scripts/cli-diff-test.sh "${CASES[@]}") > "$T/cases" 2>&1 || bad "the CLI cases with the image: $(grep -E '^ *── ' "$T/cases" | head -20)"
