@@ -16,5 +16,5 @@ _Odd :: struct(pad : u8, data : Array(u8, 1024));
 ```
 
 for one. The struct has the alignment 1, so it may start at an address that is 63 modulo 64, and then `data` starts at a
-multiple of 64. `std/heap/fixed-buffer-raw.test.yo` had the same struct. Both now look at the address of the array and
-start one byte later when it is a multiple of 64 (`_misaligned_from`): one of two neighbouring addresses always is none.
+multiple of 64. `std/heap/fixed-buffer-raw.test.yo` had the same struct. Both now run over an array
+and over its tail one byte later: one of two neighbouring addresses is no multiple of 64.
