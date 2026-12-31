@@ -580,7 +580,7 @@ export(main);
 
 Without a declaration the heap is the C library's, the one `System` names.
 
-- **The value is the allocator's state.** The compiler emits it once, as the C
+- **The value is the allocator's state.** The compiler emits it once, as the
   static `__yo_global_allocator`, before anything runs: the runtime and the
   module-level initializers allocate through it. So it must be known at compile
   time and hold no heap value, and a pointer in it must be null, a function or
@@ -766,8 +766,8 @@ export(main);
   header, so once a later allocation has reused that memory, a second free of
   the old pointer cannot be told from a live block and is not detected.
 - **A large region costs compile time.** The compiler builds the array as a
-  constant and writes it into the C: each MiB adds about 0.2 s and 34 MB to the
-  compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
+  constant and writes it into its output: with `--backend c`, each MiB adds about
+  0.2 s and 34 MB to the compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
   are cheap; for a large heap prefer `System` or `Mimalloc`.
 
 ### `Debug` (`std/heap/debug`)

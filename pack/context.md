@@ -7,8 +7,8 @@ It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 
 ## What Yo is
 
-A statically typed, expression-oriented language compiled to C11, with no
-garbage collector: one owner per value, the last use moves it, copies are
+A statically typed, expression-oriented compiled language with no garbage
+collector: one owner per value, the last use moves it, copies are
 explicit (`.clone()`) unless `Copy`; a borrow checker checks every reference
 (`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. No operator
 precedence, no overloading.
@@ -19,7 +19,7 @@ precedence, no overloading.
 yo check main.yo           # type-check; run after EVERY edit
 yo fix main.yo             # apply diagnostics' repairs
 yo explain E0901           # a diagnostic's full explanation, offline
-yo compile main.yo -o app  # emit C, run the C compiler
+yo compile main.yo -o app  # build an executable
 yo test ./tests            # run *.test.yo files
 yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)

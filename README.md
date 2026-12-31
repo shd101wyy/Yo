@@ -11,8 +11,8 @@ https://shd101wyy.github.io/Yo
 **Written by models. Checked by the compiler. Read by people.**
 
 Yo is a compiled systems language designed for LLMs to write safe, correct and
-fast programs, and for people to read them. It compiles to LLVM IR and C, and
-lets your C compiler finish the job. The compiler is written in Yo and builds itself.
+fast programs, and for people to read them. It compiles through LLVM or C to
+native code and WebAssembly. The compiler is written in Yo and builds itself.
 
 <img src="./docs/assets/yo-mascot.svg" alt="Youyou, the Yo panda" width=120 align="right" />
 
@@ -53,7 +53,10 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing.
+`%LOCALAPPDATA%\Yo` on Windows) and gets what is missing: git, and clang (on
+Linux and macOS a program needs clang 18 or newer, Apple clang 17, or `zig`; on
+Linux the script fetches Yo's own C toolchain when the release has one, and on
+macOS it asks for the Xcode Command Line Tools).
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options: a specific `--version`, a `--prefix`, or `--from-source` on
 platforms without a prebuilt bundle (NixOS, Alpine). Manual setup of the C

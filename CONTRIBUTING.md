@@ -5,8 +5,9 @@ The `Yo` compiler is **self-hosted**: it is written in Yo and lives in
 (get one from the [install script](./README.md#installation)) plus
 a C compiler.
 
-Yo is primarily developed on the Steam Deck LCD (Linux). The compiler currently transpiles Yo to C; to produce
-machine code you must have a C compiler (for example `gcc`, `clang`, `zig`, `emcc`, etc).
+Yo is primarily developed on the Steam Deck LCD (Linux). The compiler writes LLVM IR and C for Linux and macOS,
+and C for other targets; to produce machine code you need clang 18 or newer or `zig` (`gcc` and `emcc` work
+for what goes through C, with `--backend c`).
 
 Please install [nix](https://nixos.org/download.html) and [direnv](https://direnv.net/) before proceeding.
 

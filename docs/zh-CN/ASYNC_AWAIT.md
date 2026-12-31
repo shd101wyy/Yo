@@ -1237,7 +1237,7 @@ future 再次调用则复用其中一份。
    - 任务运行期间，事件循环持有自己的一个引用，任务结束时释放
    - 持有者释放后 `refcount = 0`：dispose 函数运行，单元被释放
 
-3. **C 表示**：在生成的 C 代码中，`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
+3. **表示**：`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
 
 4. **Dispose 函数**：每个状态机类型都有一个自定义的 dispose 函数：
 

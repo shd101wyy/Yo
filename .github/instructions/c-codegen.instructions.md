@@ -5,6 +5,8 @@ description: "Use when working on C code generation, the codegen transpiler, emi
 
 # C Codegen Conventions
 
+- A Linux or macOS build writes its functions as LLVM IR, through `src/codegen/llvm/`
+  (`llvm-codegen.instructions.md`). To see or debug the C of a program there, pass `--backend c`.
 - Stick with **C11 standard**. No GNU extensions (`__builtin_*` included): we target multiple C compilers, and MSVC makes C11 the ceiling.
 - No `setjmp`/`longjmp` for state machine generation (async/await).
 - Do not call `emitter.emitLine` several times when one `emitter.emitLine(multi-line string)` does.

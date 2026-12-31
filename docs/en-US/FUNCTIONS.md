@@ -621,7 +621,7 @@ export(main);
 ## Local definitions
 
 A function defined inside another function's body,
-`name :: (fn(...) -> R)(body)`, is a compile-time item: one C function with no
+`name :: (fn(...) -> R)(body)`, is a compile-time item: one function with no
 environment, whether it is bound with `::` or `:=`. Its body sees module-level
 names, the compile-time names of the enclosing scope (a `comptime` parameter, a
 `generic(...)` binder, an earlier local `::` constant or type) and its own

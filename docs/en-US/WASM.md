@@ -14,7 +14,7 @@ The examples below run with Emscripten 4.0.12, Node.js 24 and wasmtime 38.
 
 ## Setup
 
-Yo compiles to C, so targeting WebAssembly means installing
+For WebAssembly Yo compiles to C, so targeting it means installing
 [Emscripten](https://emscripten.org/) and pointing Yo at it:
 
 ```bash

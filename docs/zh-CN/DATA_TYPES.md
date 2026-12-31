@@ -170,7 +170,7 @@ my_point := Point(
 );
 ```
 
-编译为 C
+内存布局与下面的 C 代码相同
 
 ```c
 struct Point {
@@ -506,7 +506,7 @@ my_number.j = 1.2;
 j := unsafe(my_number.j);
 ```
 
-编译为 C
+内存布局与下面的 C 代码相同
 
 ```c
 union MyNumber {

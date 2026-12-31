@@ -80,7 +80,7 @@ Use it for files that import the same large program.
 - `--test-name-pattern`, `--exclude`, `--shard`, `--bail`, `--list` and `--json` work as without it.
 - A file that does not compile fails the whole run, because there is only one binary.
 
-`--optimize 0|1|2|3|s` sets the level at which the C of the test binary is compiled; the default is `0`. A higher
+`--optimize 0|1|2|3|s` sets the level at which the test binary is compiled; the default is `0`. A higher
 level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
 value nothing uses can go unreported above `0`.
 

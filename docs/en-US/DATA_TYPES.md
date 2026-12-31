@@ -177,7 +177,7 @@ my_point := Point(
 );
 ```
 
-Compiles to C
+Laid out as this C
 
 ```c
 struct Point {
@@ -522,7 +522,7 @@ my_number.j = 1.2;
 j := unsafe(my_number.j);
 ```
 
-Compiles to C
+Laid out as this C
 
 ```c
 union MyNumber {
