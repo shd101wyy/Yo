@@ -10,7 +10,7 @@
 
 ```yo
 { println } :: import("std/fmt");
-up :: (fn(generic(N : usize), acc : usize) -> usize)((acc + N));
+up :: (fn(generic(N : usize), acc : usize) -> usize)(acc + N);
 main :: (fn() -> unit)({
   (n : usize) = usize(4);
   println(&up(generic(n + usize(1)), usize(5)));
