@@ -10,8 +10,9 @@ name: Proved checks, a second kernel and generated programs
 #
 #   gh workflow run proved-checks.yml --ref <branch> [-f parts=generated] [-f programs=50] [-f seed=20000]
 #
-# `planted` shows that the generator still finds what it is there for: a compiler whose prover has a fault on purpose
-# (scripts/planted-faults/) must be caught by it. The patch is applied in that job alone.
+# `planted` shows that the generator still finds what it is there for: each compiler whose prover has a fault on purpose
+# (a patch of scripts/planted-faults/) must be caught by it. The patches are applied in that job alone. When one no
+# longer applies, plant the fault again in the new text; when one is not found, the generator has lost a shape.
 #
 # `erased`, by hand only, is net N8 for the compiler: a compiler that is built without its proved checks prints the same C
 # of the compiler as one that has them, and passes the language suite, std's tests and the CLI cases. The proofs of src/ take hours.
@@ -205,10 +206,15 @@ jobs:
           retention-days: 30
 
   planted:
-    name: A planted fault of the prover is found
+    name: A planted fault of the prover is found (${{ matrix.fault }})
     if: github.event_name == 'schedule' || contains(inputs.parts, 'planted')
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each patch of scripts/planted-faults/, with a compiler of its own.
+        fault: [drop-after-ensures, member-of-another-trait, a-wait-forgets-nothing, a-loan-starts-where-it-is-written]
     steps:
       - name: Checkout develop, or the branch of a run by hand
         uses: actions/checkout@v4
@@ -232,7 +238,7 @@ jobs:
           v=$(grep -hE '^[[:space:]]*SEED_VERSION: v' .github/workflows/test.yml | head -1 | awk '{print $2}')
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Plant the fault
-        run: git apply scripts/planted-faults/drop-after-ensures.patch
+        run: git apply "scripts/planted-faults/${{ matrix.fault }}.patch"
       # The cache's key has the content of src/, so this compiler is never taken for the sound one.
       - name: Stage 1 (seed `yo build`, cached on the compiler's inputs)
         uses: ./.github/actions/stage1-cached
