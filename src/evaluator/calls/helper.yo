@@ -1236,6 +1236,22 @@ t9_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, actual_arg : &AstE
     _ => Option(TypeValue).None
   )
 );
+/// The receiver `evaled_arg` is a value that no binding holds (`mk().m()`),
+/// and `self : Self` is a reference to it at `Self = &C`: a receiver is lent
+/// where its method takes a reference, a temporary too. The lend is recorded as
+/// `_t9_lend_over_place` records one, so a result that holds it is refused past
+/// the statement. `.None` for a receiver that is a reference, and for a slot of
+/// another type.
+_temporary_receiver_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, arg_info : &ExprInfo, ctx : &EvalContext, ensures(match(&r, .Some(lent) => (t_slot_is_borrow(lent) && t_slot_is_borrow(slot)), .None => true))) -> (r : Option(TypeValue)))({
+  receiver := arg_info.ty();
+  if(!node_is_preevaluated(ast_expr_id(evaled_arg)) || !t_slot_is_borrow(slot) || t_slot_is_borrow(&receiver) || !are_types_compatible_exact(&t_slot_pointee(slot), &receiver), {
+    return(Option(TypeValue).None);
+  });
+  lent := Option(TypeValue).Some(t_reference(&receiver, t_slot_is_mut_ref(slot)));
+  expr_info_set_converted_runtime_type(arg_info, &lent);
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(evaled_arg), arg_info);
+  lent
+});
 /// `e`, evaluated to `info`, names a binding that holds a reference, and was
 /// read as the place that one refers to.
 _reads_the_place_of_a_binding :: (fn(e : &AstExpr, info : &ExprInfo, ensures(!r || ast_expr_is_atom(e))) -> (r : bool))(
@@ -2542,7 +2558,11 @@ check_if_function_parameter_matches_argument :: (
   // own type. A string literal is a `&(str, static)` VALUE (decision 49 S2),
   // never a place to lend: at a `&str` field it is the reference itself.
   (t9_lend_ty : Option(TypeValue)) = cond(
-    (!param_is_ref && !is_ct_only && !slot_of_reference && !is_comptime_string_type(&arg_info.ty())) => t9_lend_type(&t9_slot, &evaled_arg, &actual_arg, &arg_info, ctx),
+    (!param_is_ref && !is_ct_only && !slot_of_reference && !is_comptime_string_type(&arg_info.ty())) => match(
+      t9_lend_type(&t9_slot, &evaled_arg, &actual_arg, &arg_info, ctx),
+      .Some(t9_l) => Option(TypeValue).Some(t9_l),
+      .None => if(param_label.* == "self", _temporary_receiver_lend_type(&t9_slot, &evaled_arg, &arg_info, ctx), Option(TypeValue).None)
+    ),
     true => Option(TypeValue).None
   );
   // R4: what a by-value reference slot takes is a lend of a place.
@@ -3944,6 +3964,12 @@ specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &Func
 _ref_value_arg_takes_declared_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue) -> bool)(
   (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(..)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(..)) => true, _ => false)
 );
+/// `declared`, the slot of `v : Impl(Tr)`, is given the reference `ty`: the
+/// binder with no name keeps its by-value slot, as one with a name does
+/// (`t_slot_is_binder_slot`).
+_is_opaque_slot_of_reference :: (fn(declared : &TypeValue, ty : &TypeValue, ensures(!r || t_slot_is_borrow(ty))) -> (r : bool))(
+  t_slot_is_borrow(ty) && is_opaque_impl_type(declared)
+);
 /// The signature of a specialization whose body is still being evaluated:
 /// `func_type` with its binders dropped, each parameter slot over the
 /// argument type the specialization is keyed on, and the in-progress return
@@ -3969,7 +3995,7 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
               .Some(ip_t) => cond((t_slot_is_borrow(&ip_slot) && _ref_value_arg_takes_declared_pointee(&ip_t, &ip_decl)) => ip_decl, true => ip_t),
               .None => ip_decl
             );
-            ip_slots.push(t_slot_with_pointee(&ip_slot, &ip_arg));
+            ip_slots.push(if(_is_opaque_slot_of_reference(&ip_slot, &ip_arg), t_value_slot(&ip_arg), t_slot_with_pointee(&ip_slot, &ip_arg)));
           },
           .None => ()
         );
@@ -7098,7 +7124,7 @@ create_specialized_function_inline :: (
                           // A binder-typed by-value slot keeps its mode at the
                           // specialization (`v : T` at `T := &U`, R3), and so
                           // does the binder with no name of `v : Impl(Tr)`.
-                          match(sp_slot_f.get(sp_si).cloned(), .Some(os) => (t_slot_is_binder_slot(&os) || (is_opaque_impl_type(&os) && t_slot_is_borrow(&sp_st))), .None => false) => t_value_slot(&sp_st),
+                          match(sp_slot_f.get(sp_si).cloned(), .Some(os) => (t_slot_is_binder_slot(&os) || _is_opaque_slot_of_reference(&os, &sp_st)), .None => false) => t_value_slot(&sp_st),
                           true => t_slot(&sp_st, match(sp_pir_f.get(sp_si).copied(), .Some(b) => b, .None => false), match(sp_pio_f.get(sp_si).copied(), .Some(b) => b, .None => false))
                         )
                       )
