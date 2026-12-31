@@ -1,8 +1,9 @@
 # Direct WebAssembly backend: `yo` writes the `.wasm` itself
 
-**Status: BACKLOG. Research and feasibility study, written 2026-12-13 at the
-maintainer's request. Not scheduled. Nothing here is adopted until a verdict
-rules on §3.**
+**Status: BACKLOG, ruled on 2027-01-01
+([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)). W0 and W4 are scheduled
+and §9 holds their phases; W2 is done as [`LOWERED_IR`](LOWERED_IR.md); W1, W3, W5 and D1 are void. The study
+below, written 2026-12-13 at the maintainer's request, stays a record.**
 
 > **Amended 2026-12-23 (issue #2681; [`LOWERED_IR.md`](LOWERED_IR.md)):** the YIR of D3 and W2 is decided and
 > has its own plan. It is built for the loan-facts pass first (v0.3.1), and the C emitter moves onto it through
@@ -24,6 +25,21 @@ rules on §3.**
 > LLVM takes any control-flow graph. W0 (the runtime without Emscripten's POSIX) and W1 (the runtime in Yo) are
 > unchanged, and W0 is what the LLVM route needs first. Both wasm targets stay on the C backend until that plan's
 > gate holds for them, after v0.3.0. The study below stays a record.
+
+> **Amended 2027-01-01, third time ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)):**
+> the maintainer asked for WebAssembly without Emscripten and adopted the ruling. What it changes here:
+>
+> - **Targets.** `wasm32-wasip1` (wasi-libc, the bundled toolchain) and a new `wasm32-unknown-unknown` (no OS, the
+>   first target of [`FREESTANDING`](FREESTANDING.md)). `wasm32-unknown-emscripten` is deleted at E1. **D15 is
+>   answered.** Emscripten is never fetched (`BUNDLED_TOOLCHAIN.BT-D7` is superseded).
+> - **Q1:** the libm subset is C, the vendored musl one, on every target. **Q2:** a host import is
+>   `extern("wasm:<module>", …)`, as D6 recommended. **Q3:** yes, a second triple, and the loader serves
+>   `wasm32-wasip1` modules too. **Q4** has no reader.
+> - **Void:** D1 (`--backend wasm`: the backends are `c` and `llvm`), W1 as written (wasip1 keeps the C runtime
+>   over wasi-libc, and the floor has no preview1; what is left of it is NO_LIBC's P2, P3 and P8, and EX-3), W3 and
+>   W5 (an encoder of Yo's own stays under "Research" in the roadmap). D12's `--wasm-opt auto` is void too: a build
+>   does not differ by what is installed.
+> - **Scheduled:** W0 and W4, as the phases of §9. D2, D9 and D11 stand.
 
 Touches: TARGET_TRIPLES.rust-triple
 
@@ -408,3 +424,23 @@ during W2 lands on a moving lowering.
   (`5562`, `6406`): the code the findings cite.
 - The WebAssembly core specification and the WASI preview1 interface
   (`wasi_snapshot_preview1`), for D2, D6 and D8.
+
+## 9. The phases after the ruling of 2027-01-01
+
+Every gate is one commit with every listed check green. Sizes are judgment. A release is a target; a phase lands
+in the first release that has it. Proof work and compile time come first on the roadmap. VERDICTS-140 has the
+measurements (§0), the host interface (part B), the driver and the tests (part D) and the reasons.
+
+| Id | What | Needs | Gate | Size | Release |
+| --- | --- | --- | --- | --- | --- |
+| **W0** | `wasm32-wasip1` on `yo-cc` and wasi-libc, on the C backend. The runtime's POSIX gaps against wasi-libc (measured: `termios`, the `sigaction` family, `kill`, `mkstemp`, `mkdtemp`, `umask`, the `chown` family, `dirent.d_reclen`, and the field names of the `poll_oneoff` subscription). The link line: `--stack-first`, a 1 MiB stack. `--cc emcc` with this target is a coded error. A wasm step writes `<name>.wasm`. The function-pointer audit (D9). CI's WASI shards lose emsdk | | both WASI shards green with no emsdk step; CLI cases for the default compiler, `--cc emcc` and the extension; the toolchain gate's wasm items 1 and 2 ([`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) §10) | S to M, 3 to 5 days | v0.3.1; earlier if someone is free, since nothing ties it to v0.3.0 |
+| **W0b** | files on wasip1 through wasi-libc's preopened directories; the path operations' `ENOSYS` branch deleted; the skip list made again | W0 | each un-skipped file green under wasmtime; the tables of `plans/reference/WASM_SUPPORT.md` made from the pragmas | S, 2 to 3 days | v0.3.1 |
+| **W4a** | the loader (`yo-loader.mjs`, a preview1 subset); `build.shared_library` on wasm (a reactor); `std/wasm/abi`'s `yo_alloc` and `yo_free`; the `loader` field of a build step (the builtin first, by the seed rule); `WASM.md` and `INSTALL.md` in both languages | W0 | a CLI case: a library module has `_initialize` and exactly the root's exports; the loader's tests under node (a string in and out, a missing import, a trap, the dead flag); the manual's examples run; the toolchain gate's item 3 | M, 4 to 6 days | v0.3.1 or v0.3.2 |
+| **X1** | the example repositories: markdown-yo's npm package and demo; raylib-yo on raylib 6.2 with the memory platform and a platform file of its own; tetris-yo's loop as `init` and `frame` | W4a released | each repository's CI green with no emsdk; a headless Chromium loads markdown-yo's demo | M, 4 to 7 days | no Yo release |
+| **E1** | `wasm32-unknown-emscripten` deleted: the triple, `--cc emcc`, `Platform.Emscripten`, `Pragma.SkipWasm32Emscripten` (`yo fix` deletes the line), the Emscripten branch of the runtime, three CI jobs | X1. If tetris-yo's build fails (a frame over 16 ms, or raylib drops its memory platform), E1 does not happen and the target stays as bring-your-own `emcc` with one build smoke | develop's battery green with the target and its jobs gone; a CLI case for the retired triple | S to M, 2 to 3 days | the release after X1; target v0.3.2 |
+| **WL** | `wasm32-wasip1`'s default backend is LLVM | W0; LLVM the default on native | G-L of [`LLVM_BACKEND`](LLVM_BACKEND.md) §7.2 with wasmtime, for one triple | M | after v0.3.0; target v0.3.3 |
+| **W4b** | `wasm32-unknown-unknown`: the triple, `extern("wasm:…")` and the boundary types, `yo_start`, `global_console`, `std/wasm/host`, the loader's `yo` module and `yo_abi`, the test runner on node | WL; F1 to F4 of [`FREESTANDING`](FREESTANDING.md) | the floor subset of the language suite green under node on the LLVM backend; an assertion that a module with no `std/wasm/host` has no imports; markdown-yo's module built for it with no imports; the toolchain gate's item 4 | M | v0.3.4 or v0.3.5 |
+| **FA** | tasks on the floor: `JsLoop`, tokens, `yo_complete` | GI ([`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md)), W4b | FREESTANDING's | M | after GI |
+
+**What each wasm target promises** is VERDICTS-140's part A. **Breaking changes**, each with its coded
+diagnostic or its `yo fix`, are its part F.

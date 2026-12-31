@@ -389,14 +389,14 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
 | Homebrew, Scoop, deb, rpm and nix channels ([`PACKAGE_MANAGER_DISTRIBUTION`](PACKAGE_MANAGER_DISTRIBUTION.md)) | Each waits for a first request; `install.sh` and `yo version` serve until then |
 | [`STABLE_C_ABI`](STABLE_C_ABI.md) | Waits for the first Yo library shipped to another language |
 | [`GITHUB_LINGUIST_SUPPORT`](GITHUB_LINGUIST_SUPPORT.md) | Linguist's popularity bar is not met |
-| [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) | Its emitter (W3) is superseded: WebAssembly without Emscripten goes through LLVM ([`LLVM_BACKEND`](LLVM_BACKEND.md) §3.10). Its W2, the lowered form, is LOWERED_IR, in v0.2.95 to v0.2.99. W0 and W1 (its runtime) stay with it |
+| [`DIRECT_WASM_BACKEND`](DIRECT_WASM_BACKEND.md) | Its emitter (W3) is superseded: WebAssembly without Emscripten goes through LLVM ([`LLVM_BACKEND`](LLVM_BACKEND.md) §3.10). Its W2, the lowered form, is LOWERED_IR, in v0.2.95 to v0.2.99. W0 and W4 are scheduled in its §9, and W1 is void (VERDICTS-140, 2027-01-01) |
 | [`COALESCING_OPERATOR`](COALESCING_OPERATOR.md) (`a ?? b`) | Paused by the maintainer on 2026-12-24 |
 | [`SICP_IN_YO`](../archive/SICP_IN_YO.md) | A writing project, not language work; archived, its open std gaps are in LANGUAGE_FEATURE_CANDIDATES §9 |
 | [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) | Parked by VERDICTS-99 until a real trait with many implementing types asks |
 | COMPOSABLE_EFFECTS beyond the error channel and CE-1 | Undecided, and it must not weaken verification |
 | Must-consume types (N3), `defer` and `errdefer`, error return traces, half-open ranges (N14), `Secret(T)` (N11), lock ranks (N12), a static stack bound (N10), a restricted `Io` (N7) | Open questions or investigations: each adds surface and none has its evidence yet. One that is adopted enters a release |
 | [`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C1, C2, C4, C7 and C8 | No consumer; C3's premise went with the quote layer. The `Comptime` storage exclusion comes before C4 and is an [open S3](../../issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md) |
-| A threaded evaluator (PARALLEL_COMPILATION P5), a migrating executor (USER_DEFINED_IO_EXECUTORS EX-4), Windows without the CRT and freestanding targets (NO_LIBC_BY_DEFAULT P10) | Each waits for the measurement its plan names |
+| A threaded evaluator (PARALLEL_COMPILATION P5), a migrating executor (USER_DEFINED_IO_EXECUTORS EX-4), Windows without the CRT (NO_LIBC_BY_DEFAULT P10) | Each waits for the measurement its plan names. Freestanding targets left this row on 2027-01-01: they are planned in [`FREESTANDING`](FREESTANDING.md) |
 | The async runtime written in Yo ([`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) §5) | One epoll backend as an experiment, after NO_LIBC_BY_DEFAULT P9 |
 | Async coroutines | Not planned ([`COROUTINES`](../reference/COROUTINES.md) Q7) |
 | The candidate catalogues ([`plans/README.md`](../README.md)) and LANGUAGE_FEATURE_CANDIDATES §2 (SIMD), §4 (rest and prefix patterns), §6 (`Soa`) and §9; the last section of [`FORMAL_VERIFICATION`](FORMAL_VERIFICATION.md) | Pull-only: an item enters a release when a release needs it |
