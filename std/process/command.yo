@@ -91,7 +91,7 @@ import("../async");
 { __yo_sync_fcntl_getfl, __yo_sync_fcntl_setfl, __yo_sync_fcntl_setfd } :: import("../sys/externs.yo");
 { O_NONBLOCK, FD_CLOEXEC } :: import("../libc/fcntl");
 { stdout, fflush } :: import("../libc/stdio");
-{ close_sync } :: import("../sys/file");
+{ close_sync, OwnedFd } :: import("../sys/file");
 IoTraits :: import("../io");
 // ============================================================================
 // ExitStatus
@@ -559,6 +559,8 @@ _owned_bytes :: (fn(n : usize, ensures(bytes.len() == n)) -> (bytes : ArrayList(
 // until EOF (read returns 0).
 _drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError))))(
   io.async(e => {
+    // The drain owns the descriptor from its start to the end it reads.
+    mut(held) := OwnedFd.new(fd);
     buf_size := usize(4096);
     buf_bytes := _owned_bytes(buf_size);
     buf := buf_bytes.ptr().unwrap();
@@ -579,6 +581,7 @@ _drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError
         }
       );
     });
+    e.await(IO_file.close(held.take(), e));
     .Ok(out)
   })
 );
@@ -616,32 +619,31 @@ impl(
       pr1 := unsafe(IO_pipe.pipe(out_fd));
       try(IoError.check(pr1));
       ();
-      out_read := unsafe((out_fd.add(usize(0))).*);
-      out_write := unsafe((out_fd.add(usize(1))).*);
+      // Each end has an owner until it is closed or handed on.
+      mut(out_read) := OwnedFd.new(unsafe((out_fd.add(usize(0))).*));
+      mut(out_write) := OwnedFd.new(unsafe((out_fd.add(usize(1))).*));
       mut(err_fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       err_fd := (*i32)(err_fd_buf.as_ptr());
       pr2 := unsafe(IO_pipe.pipe(err_fd));
       cond(
         (pr2 < i32(0)) => {
-          e.await(IO_file.close(out_read, e));
-          e.await(IO_file.close(out_write, e));
           return(.Err(IoError.from_errno(i32(0) - pr2)));
         },
         true => ()
       );
-      err_read := unsafe((err_fd.add(usize(0))).*);
-      err_write := unsafe((err_fd.add(usize(1))).*);
-      try(_mark_parent_end(out_read));
-      try(_mark_parent_end(err_read));
+      mut(err_read) := OwnedFd.new(unsafe((err_fd.add(usize(0))).*));
+      mut(err_write) := OwnedFd.new(unsafe((err_fd.add(usize(1))).*));
+      try(_mark_parent_end(out_read.fd()));
+      try(_mark_parent_end(err_read.fd()));
       // Spawn child with the write ends of both pipes.
       pid := try(
         e.await(
-          _spawn_with_fds(&cmd, i32(-1), out_write, err_write, io)
+          _spawn_with_fds(&cmd, i32(-1), out_write.fd(), err_write.fd(), io)
         )
       );
       // Close write ends in parent so reads see EOF when child exits.
-      e.await(IO_file.close(out_write, e));
-      e.await(IO_file.close(err_write, e));
+      e.await(IO_file.close(out_write.take(), e));
+      e.await(IO_file.close(err_write.take(), e));
       // Drain both pipes CONCURRENTLY. Draining stdout to EOF first deadlocked
       // on any child that filled the 64 KiB stderr pipe before closing stdout
       // (it blocks in write(2); we block in read) —
@@ -650,8 +652,8 @@ impl(
       // handle is then JOINED — a suspension of this task, not a blocking
       // JoinHandle.await, which would nest the event loop from inside a task
       // (C37; plans/archive/ASYNC_IO_API_AUDIT.md A1).
-      err_task := e.spawn(_drain_fd(err_read, io));
-      stdout_buf := try(e.await(_drain_fd(out_read, io)));
+      err_task := e.spawn(_drain_fd(err_read.take(), io));
+      stdout_buf := try(e.await(_drain_fd(out_read.take(), io)));
       // The drain task's `Result` comes back through its `JoinHandle`;
       // `.None` (the task never finished) reports the pipe as unreadable.
       stderr_buf := match(
@@ -659,8 +661,6 @@ impl(
         .Some(r) => try(r),
         .None => return(.Err(IoError.from_errno(i32(5))))
       );
-      e.await(IO_file.close(out_read, e));
-      e.await(IO_file.close(err_read, e));
       raw := e.await(IO_process.waitpid(pid, i32(0), e));
       try(IoError.check(raw));
       .Ok(
@@ -1071,41 +1071,51 @@ impl(
     // The future owns a copy of the command, as `status`'s does.
     cmd := self.clone();
     io.async({ cmd, io }(e : Io) => {
+      // Each end has an owner until it is closed or the `Child` holds it.
       in_pair := try(_stdio_fds(cmd._stdin, true));
+      mut(child_in) := OwnedFd.new(in_pair(usize(0)));
+      mut(parent_in) := OwnedFd.new(in_pair(usize(1)));
       out_pair := try(_stdio_fds(cmd._stdout, false));
+      mut(child_out) := OwnedFd.new(out_pair(usize(0)));
+      mut(parent_out) := OwnedFd.new(out_pair(usize(1)));
       err_pair := try(_stdio_fds(cmd._stderr, false));
+      mut(child_err) := OwnedFd.new(err_pair(usize(0)));
+      mut(parent_err) := OwnedFd.new(err_pair(usize(1)));
       pid := try(
         e.await(
-          _spawn_with_fds(&cmd, in_pair(usize(0)), out_pair(usize(0)), err_pair(usize(0)), io)
+          _spawn_with_fds(&cmd, child_in.fd(), child_out.fd(), child_err.fd(), io)
         )
       );
       // Close the CHILD ends in the parent (the child holds its own copies).
       cond(
-        (in_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(in_pair(usize(0)), e));
+        (child_in.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_in.take(), e));
         },
         true => ()
       );
       cond(
-        (out_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(out_pair(usize(0)), e));
+        (child_out.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_out.take(), e));
         },
         true => ()
       );
       cond(
-        (err_pair(usize(0)) >= i32(0)) => {
-          e.await(IO_file.close(err_pair(usize(0)), e));
+        (child_err.fd() >= i32(0)) => {
+          e.await(IO_file.close(child_err.take(), e));
         },
         true => ()
       );
+      stdin_end := parent_in.take();
+      stdout_end := parent_out.take();
+      stderr_end := parent_err.take();
       .Ok(
         Child(
           _cell : Box.new(
             _ChildState(
               _pid : pid,
-              _stdin_fd : cond((in_pair(usize(1)) >= i32(0)) => Option(i32).Some(in_pair(usize(1))), true => Option(i32).None),
-              _stdout_fd : cond((out_pair(usize(1)) >= i32(0)) => Option(i32).Some(out_pair(usize(1))), true => Option(i32).None),
-              _stderr_fd : cond((err_pair(usize(1)) >= i32(0)) => Option(i32).Some(err_pair(usize(1))), true => Option(i32).None),
+              _stdin_fd : cond((stdin_end >= i32(0)) => Option(i32).Some(stdin_end), true => Option(i32).None),
+              _stdout_fd : cond((stdout_end >= i32(0)) => Option(i32).Some(stdout_end), true => Option(i32).None),
+              _stderr_fd : cond((stderr_end >= i32(0)) => Option(i32).Some(stderr_end), true => Option(i32).None),
               _reaped : false
             )
           )

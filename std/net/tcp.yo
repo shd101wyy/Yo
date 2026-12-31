@@ -32,6 +32,7 @@
 { malloc, free } :: GlobalAllocator;
 import("../fmt");
 { IoError } :: import("../sys/errors");
+{ OwnedFd } :: import("../sys/file");
 { IpAddr, SocketAddr } :: import("./addr");
 IO_tcp :: import("../sys/tcp");
 IoTraits :: import("../io");
@@ -354,6 +355,7 @@ impl(
       // Create socket
       raw_fd := e.await(IO_tcp.socket(domain, SOCK_STREAM, i32(0), e));
       fd := try(IoError.check(raw_fd));
+      mut(held) := OwnedFd.new(fd);
       // Set SO_REUSEADDR
       reuse_val := i32(1);
       reuse_ptr := unsafe(addr_of(reuse_val));
@@ -363,7 +365,7 @@ impl(
       bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (bind_result < i32(0)) => {
-          e.await(IO_tcp.close(fd, e));
+          e.await(IO_tcp.close(held.take(), e));
           try(_throw_io(i32(0) - bind_result));
         },
         true => ()
@@ -372,7 +374,7 @@ impl(
       listen_result := e.await(IO_tcp.listen(fd, i32(128), e));
       cond(
         (listen_result < i32(0)) => {
-          e.await(IO_tcp.close(fd, e));
+          e.await(IO_tcp.close(held.take(), e));
           try(_throw_io(i32(0) - listen_result));
         },
         true => ()
@@ -381,7 +383,8 @@ impl(
       // from the kernel; echoing the bind argument reported port 0
       // (plans/archive/STD_API_AUDIT.md C2). The bind argument IS a meaningful
       // fallback here, unlike on a connected socket.
-      return(.Ok(TcpListener(_cell : Box.new(_TcpListenerState(_fd : fd, _local_addr : _read_local_addr(fd, addr), _is_closed : false)))));
+      local := _read_local_addr(fd, addr);
+      return(.Ok(TcpListener(_cell : Box.new(_TcpListenerState(_fd : held.take(), _local_addr : local, _is_closed : false)))));
     })
   ),
   /// Accept an incoming connection, returning a new `TcpStream`.
