@@ -139,7 +139,7 @@ This means:
 
 ### Scope of documented items
 
-Only **exported** declarations are documented by default. Internal declarations can be included with `--document-private` flag.
+Only **exported** declarations are documented. (An option `--document-private` was planned and accepted until v0.2.97; it never did anything and is gone.)
 
 Documentable items:
 
@@ -299,7 +299,6 @@ yo doc [path]              # Generate docs for project or file
   --output, -o <dir>       # Output directory (default: yo-out/doc)
   --format <html|markdown|json>  # Output format (default: html)
   --version <version>      # Release version (auto-detects from git if omitted)
-  --document-private       # Include non-exported declarations
   --no-deps                # Don't document dependencies
   --open                   # Open in browser after generation
   --module <name>          # Document specific module only
@@ -345,7 +344,7 @@ yo doc [path]              # Generate docs for project or file
 
 - Added `yo doc [path]` command to `src/yo-cli.ts`
 - `src/doc-command.ts` orchestrates file discovery → evaluation → extraction → rendering
-- Options: `-o` output dir, `--name` project name, `--document-private`, `-v` verbose
+- Options: `-o` output dir, `--name` project name, `-v` verbose
 - Auto-discovers `.yo` files (skips test files, build files, hidden dirs)
 - Infers project name from package.json, build.yo, or directory name
 - Reports timing and item counts
@@ -387,7 +386,6 @@ DocConfig :: struct(
   root : comptime_string,                        // Root source file or directory
   (output : comptime_string) ?= "yo-out/doc",    // Output directory
   (format : DocFormat) ?= DocFormat.Html,         // Output format
-  (include_private : bool) ?= false,             // Document non-exported items
   (title : comptime_string) ?= "",                // Custom site title (default: project name)
   (version : comptime_string) ?= "",              // Release version (auto-detects from git if empty)
   (logo : comptime_string) ?= "",                 // Path to logo image
@@ -404,7 +402,7 @@ doc :: (fn(comptime(config) : DocConfig) -> comptime(Step)) {
   );
   __yo_build_doc(
     config.name, config.root, config.output, fmt_str,
-    config.include_private, false,
+    false, false,
     config.title, config.logo, config.favicon,
     config.version
   );
