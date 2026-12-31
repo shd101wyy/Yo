@@ -25,7 +25,7 @@ error: unexpected type name '__yo_t_15277567695744244280': expected expression
 
 `K.tag` is a compile-time value and the C struct has no such member. In a run-time expression the read is not replaced by
 the constant, and codegen emits a member access on the C name of the type. The read off a value of the struct is
-`issues/2026-12-23-a-comptime-struct-field-read-off-a-run-time-value-emits-invalid-c.md`: there the field is `comptime`
+`issues/fixed/2026-12-23-a-comptime-struct-field-read-off-a-run-time-value-emits-invalid-c.md`: there the field is `comptime`
 and belongs to one value. Here it is one constant for the type, so the read can always be folded.
 
 The same field read off a value (`x := k.tag`, `k.tag + 1`, `h.*.tag`) failed in the same way, by the same cause: the

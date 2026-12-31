@@ -134,3 +134,38 @@ test("an associated type of the trait that a trait builds on", {
   assert((t.peek().unwrap_or(i32(0)) == i32(5)) && (t.both(.None).unwrap_or(i32(0)) == i32(6)), "beside a type variable of its name");
   assert(t.again().unwrap_or(i32(0)) == i32(5), "in a default beside it");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-22-a-bounds-associated-type-from-a-generic-impl-stays-unresolved-at-the-call.md:
+// `G.Item` in a result is the associated type of the argument's impl, a generic
+// impl's too, and an opaque argument's is what its bound says.
+// ---------------------------------------------------------------------------
+_Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+_Cur :: trait(Item : Type, cur : (fn(self : &Self) -> Self.Item));
+impl(generic(E : Type), where(E <: Copy), _Bx(E), _Cur(Item : E, cur : (fn(self : &Self) -> E)(self.v)));
+_Opt :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(generic(E : Type), where(E <: Copy), _Opt(E), _Cur(Item : Option(E), cur : (fn(self : &Self) -> Option(E))(.Some(self.v))));
+_cur_of :: (fn(generic(G : Type), g : &G, where(G <: _Cur)) -> G.Item)(g.cur());
+_some_cur :: (fn(generic(G : Type), g : &G, where(G <: _Cur)) -> Option(G.Item))(.Some(g.cur()));
+_twice_cur :: (fn(generic(G : Type), g : &G, where(G <: _Cur)) -> Option(G.Item))(_some_cur(g));
+test("the associated type of a generic impl in a call's result", {
+  a := _Bx(i32)(v : i32(7));
+  b := _Bx(bool)(v : true);
+  o := _Opt(i64)(v : i64(9));
+  assert(_cur_of(&a) == i32(7), "bare");
+  assert(_cur_of(&b), "at a second type");
+  assert(_some_cur(&a).unwrap_or(i32(0)) == i32(7), "in an Option");
+  assert(_twice_cur(&a).unwrap_or(i32(0)) == i32(7), "through two generic functions");
+  assert(_cur_of(&o).unwrap_or(i64(0)) == i64(9), "an associated type over the impl's parameter");
+});
+_first_of :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+_numbers :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+test("the associated type of an opaque argument in a call's result", {
+  assert(_first_of(_numbers(i64(3))).unwrap_or(i64(0)) == i64(3), "from its bound");
+});

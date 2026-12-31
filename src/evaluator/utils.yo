@@ -8698,6 +8698,41 @@ generic_fn_item_uninferred_error :: (fn(token : &Token, ty : &TypeValue, fn_text
     E_CANNOT_INFER
   )
 });
+/// The first `comptime(...)` parameter of the function value `value` of type
+/// `ty`, when a program can call the function: each call makes an instance for
+/// the argument, and a run-time binding holds none
+/// (issues/fixed/2026-10-27-a-local-function-value-with-a-comptime-type-parameter-is-called-through-a-c-function-pointer.md).
+fn_item_comptime_parameter :: (fn(ty : &TypeValue, value : &Option(EvalValue), ensures(value.is_some() || r.is_none())) -> (r : Option(String)))(
+  match(
+    value,
+    .Some(Rc(.FuncVal(cp_fvd, _))) => match(
+      t_refine_inner(ty),
+      Rc(.Func({ meta : cp_meta })) => {
+        if(is_function_type_and_returns_comptime_value(ty), return(Option(String).None));
+        flags := get_func_param_comptime(&cp_fvd.*.*.func_id);
+        (cp_i : usize) = usize(0);
+        while(cp_i < flags.len(), cp_i = (cp_i + usize(1)), {
+          if(flags(cp_i), return(cp_meta.*.param_labels.get_cloned(cp_i)));
+        });
+        Option(String).None
+      },
+      _ => Option(String).None
+    ),
+    _ => Option(String).None
+  )
+);
+/// E0613 for a function with the `comptime(...)` parameter `label` at a
+/// run-time binding.
+comptime_parameter_fn_bound_error :: (fn(token : &Token, label : &String, fn_text : &String, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_CANNOT_INFER.to_owned())), .None => false))) -> (r : YoError))(
+  with_code(
+    &format_error_message_with_help(
+      token,
+      &`\`${fn_text}\` takes \`${label}\` at compile time, so only a call makes an instance of it: a run-time binding cannot hold it`,
+      &Option(String).Some(String.from("bind it with `::`"))
+    ),
+    E_CANNOT_INFER
+  )
+);
 /// Rejects a generic fn item reaching a run-time slot of type `slot`: E0601
 /// with `generic_fn_item_slot_help` when the slot is `Fn`-shaped (an
 /// `Impl(Fn…)`, a `Dyn(Fn…)`, a fn type), E0613 when nothing in it names
@@ -8804,7 +8839,7 @@ unusable_param_default_error :: (fn(d : &AstExpr, position : &(str, static)) -> 
     E_UNUSABLE_PARAM_DEFAULT
   )
 );
-export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, reject_generic_fn_item_at_slot);
+export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, fn_item_comptime_parameter, comptime_parameter_fn_bound_error, reject_generic_fn_item_at_slot);
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body, is_run_time_constant_address);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);

@@ -1492,10 +1492,10 @@ What the probe showed:
   load-bearing twice: for the lifetime and for the address.
 - **The checker already guards the door** (§8.6): a local is E0923, a
   `mut(G)` binding is E0916, a state that is not `Sync` is E0602.
-- **The table must be built in the generic body.** The same table returned
+- **The table is built in the generic body.** The same table returned
   from a `(fn(comptime(T) : Type) -> comptime(AllocatorVTable))` function
-  passes `yo check` and fails in the C compiler
-  (`issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
+  passed `yo check` and failed in the C compiler before v0.2.99
+  (`issues/fixed/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
 
 `from_raw` is the same body over `state : *T`, with no `Sync` bound.
 

@@ -272,6 +272,8 @@
   _substitute_wrapper_carriers,
   _resolve_wrapper_carriers_from_env,
   _collect_type_arg_somes,
+  somes_and_type_args,
+  _open_lengths_into,
   evaluate_origin_argument
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
@@ -4455,6 +4457,18 @@ _eval_and_check_specialized_body :: (
   );
   Option(AnyError).None
 });
+/// The type that a call gives the parameter `name`, a `comptime(name) : Type`
+/// one, or `.None`: `name` is no such parameter, or its argument is a type
+/// variable.
+_comptime_type_given :: (fn(name : &String, params : &ArrayList(String), comptime_flags : &ArrayList(bool), args : &ArrayList(ArgEntry), ensures(r.is_none() || params.contains(name))) -> (r : Option(TypeValue)))({
+  (i : usize) = usize(0);
+  while((i < params.len()) && (i < args.len()), i = (i + usize(1)), {
+    if((params(i) == name.*) && match(comptime_flags.get(i).copied(), .Some(c) => c, .None => false), {
+      return(match(&args(i).value, .Some(Rc(.TypeVal(t))) => if(is_type_variable(t), .None, .Some(Rc.clone(t))), _ => .None));
+    });
+  });
+  .None
+});
 create_specialized_function_inline :: (
   fn(
     original_func_val : &EvalValue,
@@ -5058,6 +5072,26 @@ create_specialized_function_inline :: (
                   _ => ()
                 );
                 zrsi = (zrsi + usize(1));
+              });
+              // A `comptime(T) : Type` parameter stands in a wrapper's carriers
+              // as a binder does (`-> Impl(Fn() -> T)`)
+              // (issues/fixed/2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md).
+              if(zret_is_wrapper, {
+                for(
+                  &zret_somes,
+                  zc_some => match(
+                    zc_some,
+                    Rc(.SomeT({ name : zc_name, frame_level : zc_level })) => match(
+                      _comptime_type_given(zc_name, params, &spec_param_ct_flags, &arg_values.args),
+                      .Some(zc_type) => {
+                        subst_add(&mut zs_ret, zc_name, zc_level.*, &zc_type);
+                        zs_any = true;
+                      },
+                      .None => ()
+                    ),
+                    _ => ()
+                  )
+                );
               });
               if(zs_any, {
                 // A wrapper keeps its identity (the async state machine is
@@ -8278,11 +8312,11 @@ _is_fn_literal_arg :: (fn(arg : &AstExpr) -> bool)({
   });
   ast_expr_is_fn_call_of(&a, "=>", .Some(usize(2))) || ast_expr_is_fn_call_of(&a, "->", .Some(usize(2)))
 });
-/// Does `t` mention a SomeT named after one of `forall_names`?
 /// Every SomeT `t` mentions, including those inside an `Impl(Fn(...))`
-/// SomeT's signature constraint, which the structural walk does not enter.
+/// SomeT's signature constraint, which the structural walk does not enter, and
+/// those that only a type argument names (`v : Tag(A)`, with no field over `A`).
 collect_somes_with_fn_sigs :: (fn(t : &TypeValue) -> ArrayList(TypeValue))({
-  somes := get_all_some_types(t);
+  somes := somes_and_type_args(t);
   // An `Impl(Fn(...))` SomeT carries its signature as a constraint, which the
   // structural walk does not enter.
   match(
@@ -8301,7 +8335,7 @@ collect_somes_with_fn_sigs :: (fn(t : &TypeValue) -> ArrayList(TypeValue))({
         while(fi < ft_parts.len(), {
           part := match(ft_parts.get(fi).cloned(), .Some(x) => x.clone(), .None => t_unit());
           match(&part, Rc(.SomeT(..)) => somes.push(Rc.clone(part)), _ => ());
-          part_somes := get_all_some_types(&part);
+          part_somes := somes_and_type_args(&part);
           (pk : usize) = usize(0);
           while(pk < part_somes.len(), {
             match(part_somes.get(pk).cloned(), .Some(x) => somes.push(x), .None => ());
@@ -8316,7 +8350,7 @@ collect_somes_with_fn_sigs :: (fn(t : &TypeValue) -> ArrayList(TypeValue))({
   );
   somes
 });
-/// Does `t` mention a SomeT named after one of `forall_names`?
+/// Does `t` mention a SomeT, or an array length, named after one of `forall_names`?
 _mentions_forall_binder :: (fn(t : &TypeValue, forall_names : &ArrayList(String)) -> bool)({
   somes := collect_somes_with_fn_sigs(t);
   (i : usize) = usize(0);
@@ -8331,20 +8365,33 @@ _mentions_forall_binder :: (fn(t : &TypeValue, forall_names : &ArrayList(String)
     });
     i = (i + usize(1));
   });
-  false
+  mut(lengths) := ArrayList(String).new();
+  _open_lengths_into(t, &mut lengths, u32(0));
+  lengths.iter().any({ forall_names : &forall_names.* }(name) => forall_names.contains(name))
 });
-/// Is argument `i` a function literal (`=>` closure or `->` function) whose
-/// parameter is an `Impl(Fn(...))` mentioning one of the callee's binders?
+/// Is `arg` (a colon label stripped) a `dyn(v)`, lent (`&dyn(v)`) or not? It
+/// takes the type it builds from the expected one.
+_is_dyn_arg :: (fn(arg : &AstExpr, ensures(!r || ast_expr_is_fn_call(arg))) -> (r : bool))({
+  a := _unlabeled_argument(arg);
+  ast_expr_is_fn_call_of(&a, "dyn", .Some(usize(1))) || (
+    ast_expr_is_fn_call_of(&a, "&", .Some(usize(1))) && match(&a, Rc(.FnCall(_, _, Rc(lent), _, _)) => ast_expr_is_fn_call_of(&lent(usize(0)), "dyn", .Some(usize(1))), _ => false)
+  )
+});
+/// Is argument `i` one that takes its type from a parameter type mentioning one
+/// of the callee's binders: a function literal (`=>` closure or `->` function)
+/// at an `Impl(Fn(...))`, or a `dyn(v)` at a `Dyn(Fn(...))`?
 /// Such an argument is matched AFTER the others, against its parameter type
 /// with the binders they fixed (Phase 2.4): in source order it met
 /// `Impl(Fn(x : T) -> T)` with `T` unbound, so a closure-first call was
 /// rejected (`Cannot unify unit and i32`) or its body was never checked against
 /// the solved `T`
-/// (issues/fixed/closure-result-type-is-not-checked-against-the-expected-fn-type.md).
+/// (issues/fixed/closure-result-type-is-not-checked-against-the-expected-fn-type.md),
+/// and a `dyn(&f)` built a vtable over the open `T`
+/// (issues/fixed/2026-12-23-a-dyn-fn-built-at-a-generic-parameters-slot-keeps-the-type-variable.md).
 fn_literal_arg_is_deferred :: (fn(args : &ArrayList(AstExpr), i : usize, n_p : usize, param_types : &ArrayList(TypeValue), forall_names : &ArrayList(String)) -> bool)({
   a := match(args.get(i).cloned(), .Some(x) => x, .None => make_err_expr());
   pt := match(param_types.get(i).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit());
-  (i < n_p) && _is_fn_literal_arg(&a) && is_some_type(&pt) && extract_fn_trait_from_type(&pt).is_some() && _mentions_forall_binder(&pt, forall_names)
+  (i < n_p) && ((_is_fn_literal_arg(&a) && is_some_type(&pt) && extract_fn_trait_from_type(&pt).is_some()) || (_is_dyn_arg(&a) && !is_some_type(&pt))) && _mentions_forall_binder(&pt, forall_names)
 });
 /// Step 7's parameter order: every parameter in order, the deferred function
 /// literals (`fn_literal_arg_is_deferred`) last.
