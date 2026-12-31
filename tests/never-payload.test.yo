@@ -1,0 +1,37 @@
+// A variant whose payload is `never` cannot be built, and its type is still a
+// type: `Option(never)` has `.None` alone
+// (issues/fixed/2026-12-31-awaiting-a-handle-of-a-task-that-never-returns-is-invalid-c.md).
+{ assert } :: import("std/assert");
+{ panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+_count :: (fn(x : &Option(never)) -> i32)(
+  match(
+    x,
+    .Some(_) => i32(2),
+    .None => i32(1)
+  )
+);
+test("an Option of never is built and matched", {
+  none := Option(never).None;
+  assert(_count(&none) == i32(1), "it is None");
+});
+test("a Result whose error is never holds its value", {
+  r := Result(i32, never).Ok(i32(7));
+  v := match(
+    r,
+    .Ok(n) => n,
+    .Err(_) => i32(0)
+  );
+  assert(v == i32(7), "the Ok value");
+});
+test("the handle of a task that never returns can be awaited", {
+  h := io.spawn(
+    io.async((io : Io) => {
+      io.await(yield_now(io));
+      panic("not run")
+    })
+  );
+  h.abort();
+  r := h.await();
+  assert(match(r, .Some(_) => false, .None => true), "an aborted task has no result");
+});

@@ -257,6 +257,18 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
 
+### Generated run-time programs
+
+- `python3 -I scripts/program-fuzz.py --yo <yo> --std-path ./std --seed 1 --seconds 600`: random functions, `Result`
+  functions with `try`, generators and tasks, made of nested blocks, `match`, loops, early exits, lends and values with a
+  destructor. Python computes what each call gives, the order of its calls and drops, and how many values stay alive. Run
+  it with new seeds after a change to how a body is lowered, printed or dropped. `--via yir,llvm` compiles each program
+  with the YIR printer (a body it cannot print is then an error) and with the LLVM backend. A failing program stays in
+  the directory it names. `--seed <seed> --programs 1` makes it again, and with `--trace F,A,B` it prints the first event at
+  which the program and the model part in the call `fnF(A, B)`.
+- CI runs eight fixed seeds on every battery (`test` job) and fifty minutes of new ones each night
+  (`generated-programs.yml`, not a `merge-gate` need). A red night is an older bug: file it.
+
 ### Generated programs for compile-time code
 
 - `scripts/comptime-writes-fuzz.py --yo <yo> --seed 1 --seeds 4`: random functions that write scalars, elements,
@@ -264,6 +276,17 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   once with run-time ones, against the answer Python computes. Run it with new seeds after a change to compile-time
   assignments, to `match` on a known value or to how a compile-time call runs. `--only <i> --keep <dir>` leaves one
   function's program.
+
+### std against a model
+
+Both make random programs or steps, compute the answers in Python and exit with 1 on a difference. Run them with new
+seeds after a change to the part of std they cover, or to how its code is compiled.
+
+- `scripts/std-values-fuzz.py --yo <yo> --seed 1 --seeds 4`: the integer methods, `parse`, the string methods, format
+  specs and the text of floats.
+- `scripts/std-collections-fuzz.py --yo <yo> --seeds 300`: `HashMap`, `BTreeMap`, `OrderedMap`, `Deque`,
+  `PriorityQueue` and `ArrayList` against dict and list, under AddressSanitizer. Its Yo half is
+  `scripts/std-collections-fuzz.yo`.
 
 ### Partial application (`_`)
 
@@ -441,7 +464,8 @@ after each.
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
-asks for the C with `--emit-c-to`.
+asks for the C with `--emit-c-to`. A program with less than 512 KB of C is neither looked up nor kept when std comes from an
+image: a test of the cache sets `YO_IMAGE=off`.
 
 **A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
 without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
@@ -717,6 +741,9 @@ The checker keeps what it knows from one declaration to the next (`Checker.keep`
 new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
 one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
 
+A `match` goes straight to its branch (`Checker._straight`). `Checker.both` takes the ordinary steps too and counts the results
+that differ: `scripts/kernel-trial/trial.yo --both` runs it over an export. Run that after a change to either way.
+
 ## CLI cases (`tests/cli-cases/`)
 
 `scripts/cli-diff-test.sh` runs each case in a sandbox and compares rc, stdout and trees; `--record`
@@ -836,6 +863,8 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
   hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
   `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
+- **`backend-c.yml`** (by hand; in no gate) runs the language suite and std through C on Linux, and a program that gcc
+  compiles. When LLVM is the default there it joins develop's battery (`plans/backlog/LLVM_BACKEND.md` §7.3).
 - A release needs both workflows green on the exact tip (release.yml checks both).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
@@ -1104,7 +1133,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
   instructions per iteration (perf, else callgrind) for a two-await await chain, `select`, `timeout`,
   spawn + join and a channel round trip (`scripts/bench/async-chain.yo`, `BENCH_MODE`/`BENCH_COUNT`). A
   count, so it is stable on a shared box; the plan's baseline table is `plans/reference/ALLOCATION_FREE_ASYNC.md` §5.
-- Nothing in the Linux pipeline links liburing (the ring layer is vendored).
+- Nothing in the Linux pipeline links liburing (the ring layer is Yo's own).
 
 ## macOS async-runtime testing and prototyping
 

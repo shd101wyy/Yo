@@ -179,6 +179,10 @@ typedef struct __yo_waker_token_t {
   // Owner only.
   struct __yo_waker_token_t* park_next;
   struct __yo_waker_token_t** park_link;
+  // Run by the owner loop when the token fires, before the waiting operation
+  // completes: what a wake from outside brings with it (runtime-dns.yo).
+  void (*on_fire)(struct __yo_waker_token_t*);
+  void* on_fire_data;
 } __yo_waker_token_t;
 
 // This thread's recycled park tokens (plans/backlog/ALLOCATION_FREE_ASYNC.md
@@ -814,6 +818,8 @@ static void* __yo_waker_park_new(void) {
   atomic_init(&t->handles, 0);
   t->op = NULL;
   atomic_init(&t->pstate, 0);
+  t->on_fire = NULL;
+  t->on_fire_data = NULL;
   return (void*)t;
 }
 
@@ -924,6 +930,11 @@ static void __yo_waker_fire_local(__yo_waker_token_t* t) {
   int expected = 0;
   if (!atomic_compare_exchange_strong(&t->pstate, &expected, -1)) {
     return;
+  }
+  if (t->on_fire) {
+    void (*on_fire)(__yo_waker_token_t*) = t->on_fire;
+    t->on_fire = NULL;
+    on_fire(t);
   }
   __yo_io_future_t* op = t->op;
   if (op) {

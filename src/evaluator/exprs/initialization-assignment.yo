@@ -134,6 +134,7 @@
 { E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path, module_text, line_of_row } :: import("../../utils.yo");
+{ typed_binding_error, marked_constant_error } :: import("../utils.yo");
 { _type_origin_names_into, note_written_impl_types, reject_annotation_naming_its_binding } :: import("../types/function.yo");
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
@@ -2706,7 +2707,7 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
       )
     );
   });
-  dr := try(destructure_type(lhs, rhs, &src_ty, &Option(EvalValue).None, env, false, false, true, ctx));
+  dr := try(destructure_type(lhs, rhs, &src_ty, &Option(EvalValue).None, env, false, false, true, &ast_expr_token(expr), ctx));
   rds := match(&dr.runtime_destructurings, .Some(r) => r.clone(), .None => ArrayList(RuntimeDestructuring).new());
   (i : usize) = usize(0);
   while(i < rds.len(), i = (i + usize(1)), {
@@ -3016,6 +3017,7 @@ evaluate_initialization_assignment :: (
   // assignment not supported for the right-hand type"
   // (issues/fixed/comptime-name-colon-equals-is-parsed-as-destructuring.md).
   if(is_comptime_wrapped, {
+    if(is_const, return(.Err(dyn(Box.new(marked_constant_error(&lhs))))));
     is_compile_time_only = true;
     should_convert_to_runtime_type = false;
     actual_lhs = match(
@@ -3109,20 +3111,7 @@ evaluate_initialization_assignment :: (
   });
   // Prevent declaring variable type using :: or :=.
   if(ast_expr_is_fn_call(&actual_lhs) && ast_expr_is_fn_call_of(&actual_lhs, BK_COLON, .None), {
-    op_str := ast_expr_token(expr).*.value.*.clone();
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_lhs),
-              `Unexpected use of ":" in type declaration with "${op_str}". Please consider using "=":
-(${ast_expr_to_string(&actual_lhs)}) = ${ast_expr_to_string(&rhs)}`
-            )
-          )
-        )
-      )
-    );
+    return(.Err(dyn(Box.new(typed_binding_error(&actual_lhs, &ast_expr_token(expr))))));
   });
   // A lending destructuring (VERDICTS-76 Q2, `match`'s `&`/`&mut` rows):
   // `{ a, b } := &x`, `{ a, b } := &mut x`, or a reference binding read bare
@@ -3492,13 +3481,16 @@ evaluate_initialization_assignment :: (
         .Err(
           dyn(
             Box.new(
-              format_error_message(
+              format_error_message_with_repair(
                 ast_expr_token(expr),
                 `Expected "::" instead of ":=" for compile-time known value assignment:
 ${expr_str}
 
 Type:
-${lhs_type_str}`
+${lhs_type_str}`,
+                Option(String).None,
+                String.from("::"),
+                String.from("bind it while compiling, with `::`")
               )
             )
           )
@@ -3543,15 +3535,22 @@ ${expr_str}`
     if(rhs_has_no_ct_value && effective_is_compile_time_only, {
       lhs_tok_val := ast_expr_token(&actual_lhs).*.value.*.clone();
       rhs_str := ast_expr_to_string(&rhs);
+      got_runtime := `Expected compile-time value for "${lhs_tok_val}".
+Got runtime value. Please consider using ":=" instead of "::":
+${rhs_str}`;
       return(
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                ast_expr_token(&actual_lhs),
-                `Expected compile-time value for "${lhs_tok_val}".
-Got runtime value. Please consider using ":=" instead of "::":
-${rhs_str}`
+              cond(
+                is_const => format_error_message_with_repair(
+                  ast_expr_token(expr),
+                  &got_runtime,
+                  Option(String).None,
+                  String.from(":="),
+                  String.from("bind it when the program runs, with `:=`")
+                ),
+                true => format_error_message(ast_expr_token(&actual_lhs), &got_runtime)
               )
             )
           )
@@ -3995,6 +3994,7 @@ Use \`::\` for compile-time definitions inside impl.`
         &env,
         effective_is_compile_time_only,
         destr_consumes,
+        &ast_expr_token(expr),
         ctx
       )
     );

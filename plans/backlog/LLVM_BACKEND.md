@@ -611,7 +611,7 @@ It has seven jobs after the flip, and each one fails loudly if the C backend rot
 | The seed chain and CI's cross-emit for the native legs | every battery: the native compilers are born as C |
 | The C unit of every LLVM build | every build: the header and chunk 0 are the C backend's printers |
 | The twin compilers (OL5) | every battery, one job |
-| The suite through C | `backend-c.yml`: on every develop push, not in `merge-gate`, green for a release cut, as `native.yml` is. The language suite, std and the C fixpoint, on Linux only. *Judgment:* 200 to 300 runner-minutes against the core battery's 1,700 |
+| The suite through C | `backend-c.yml`: the language suite and std on Linux, and a program that gcc compiles. By hand until the flip of Linux, then on every develop push, not in `merge-gate`, green for a release cut, as `native.yml` is. The C fixpoint stays in `test.yml`. *Judgment:* 200 to 300 runner-minutes against the core battery's 1,700 |
 | UBSan, gcc | `ubsan.yml` and the gcc legs are C by nature |
 | The two wasm targets | their legs, until they flip |
 

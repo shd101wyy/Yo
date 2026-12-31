@@ -51,7 +51,7 @@ diagnosing a failed install.
 
 ### Linux
 
-Install **Clang** (recommended) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through a ring layer vendored into the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
+Install **Clang** (recommended) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
 
 ```bash
 # Ubuntu/Debian
@@ -72,7 +72,7 @@ these versions (the points-to analysis) can make wrong code of a correct program
 ([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
 switches it off in its first lines, so your program is right and may run slower.
 The worst case that we measured is a loop that pushes to an `ArrayList`: three
-times the cycles. C sources of your own (`add_c_source`) are compiled as your
+times the cycles. C sources of your own (`--extern`) are compiled as your
 flags say.
 Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
 only on a machine without it: install `clang`, or use

@@ -1,0 +1,56 @@
+// A std operation that holds a descriptor across an await closes it when the
+// task is aborted there. A leaked descriptor shows as a higher number for the
+// next one opened, which is the lowest free one.
+pragma(Pragma.SkipWasm32Emscripten); // no processes in WASM
+pragma(Pragma.SkipWasm32Wasi); // no processes in WASM
+pragma(Pragma.SkipWindows); // descriptors and handles are numbered apart
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ Path } :: import("std/path");
+{ read_dir } :: import("std/fs/dir");
+{ Command } :: import("std/process/command");
+{ sleep } :: import("std/sys/timer");
+{ yield_now } :: import("std/async/waker");
+IO_file :: import("std/sys/file");
+_next_fd :: (fn() -> i32)({
+  path := `/dev/null`.to_cstr();
+  fd := unsafe(IO_file.open_sync(path.ptr().unwrap(), i32(0), i32(0)));
+  IO_file.close_sync(fd);
+  fd
+});
+// The loop opens descriptors of its own at its first operation, so each case
+// runs the operation once before it counts.
+/// Start `task`, let it run `turns` turns of the loop, abort it and wait until
+/// what it started has ended.
+_abort_after :: (fn(generic(T : Type), turns : usize, task : Impl(Future(T)), io : Io) -> unit)({
+  h := io.spawn(task);
+  (mut(i) : usize) = usize(0);
+  while(i < turns, i = (i + usize(1)), {
+    io.await(yield_now(io));
+  });
+  h.abort();
+  _r := h.await();
+  io.await(sleep(u64(400), io));
+});
+test("an aborted command closes its pipes", {
+  cmd := Command.new("sleep").arg("0.2");
+  _w := io.await(cmd.output(io));
+  before := _next_fd();
+  (mut(turns) : usize) = usize(0);
+  while(turns < usize(3), turns = (turns + usize(1)), {
+    _abort_after(turns, cmd.output(io), io);
+  });
+  after := _next_fd();
+  assert(after == before, `descriptors leaked: the next one was ${before}, now ${after}`);
+});
+test("an aborted read_dir closes its directory", {
+  here := Path.new(".");
+  _w := io.await(read_dir(&here, io));
+  before := _next_fd();
+  (mut(turns) : usize) = usize(1);
+  while(turns < usize(4), turns = (turns + usize(1)), {
+    _abort_after(turns, read_dir(&here, io), io);
+  });
+  after := _next_fd();
+  assert(after == before, `descriptors leaked: the next one was ${before}, now ${after}`);
+});

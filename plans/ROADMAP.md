@@ -45,7 +45,7 @@ v0.2.100; "G-L" is its gate for one platform
 | v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
 | v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
-| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. `README.md` loses its line "Work in Progress :) Not Ready!" in the release PR (maintainer, 2026-12-31). | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
 **LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
 by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
@@ -66,6 +66,10 @@ become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as 
 Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
+
+**Intel Macs stay supported until GitHub drops its Intel runners** (maintainer,
+2026-12-31): the download, the tests and `x86_64-apple-darwin`. Their bundled
+toolchain ships only if its gate is green; without it they use Apple's clang.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
@@ -110,13 +114,13 @@ its gates, and counts as part of this roadmap.
 else** (maintainer, 2026-12-29; `SERIES_0_3.order`). When lanes or build slots
 are short, a higher rank is staffed first. The goal under it has not changed: a
 program that a model wrote is right. A contract is an assert, and an assert
-checks only the inputs some run supplies; a proof covers them all. So what a
-proof stands on is proof work too: an S1 that breaks what a proof assumes, and
+checks only the inputs some run supplies; a proof covers them all, for one call
+in one thread. So what a proof stands on is proof work too: an S1 that breaks what a proof assumes, and
 the tests that look for a false one.
 
 | Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
 | --- | --- | --- | --- | --- |
-| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. A check that is not proved says for which values it can fail, where that is found. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,494 checks of std that are not proved (3,149 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
 | v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check of your package is not in the program" |
 | v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). `assert_by` and `calc` let an author help the search. The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 

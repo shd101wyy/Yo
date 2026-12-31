@@ -147,6 +147,35 @@ file_size :: (fn(fd : i32) -> i64)(
 fstat :: (fn(fd : i32, statxbuf : *u8) -> i32)(
   unsafe(__yo_fstat(fd, statxbuf))
 );
+/// A descriptor an async body holds across an await: its `Drop` closes it on
+/// every exit, an abort at the await included. `-1` holds nothing. `take` hands
+/// the descriptor on, to a close that is awaited or to the value that owns it
+/// from then on.
+OwnedFd :: struct(_fd : i32);
+impl(
+  OwnedFd,
+  /// The owner of `fd`.
+  new : (fn(raw : i32) -> Self)(Self(_fd : raw)),
+  /// The descriptor, which the value goes on owning.
+  fd : (fn(self : &Self) -> i32)(self._fd),
+  take : (fn(self : &mut Self, ensures(self._fd == i32(-1))) -> (handed : i32))({
+    handed := self._fd;
+    self._fd = i32(-1);
+    handed
+  })
+);
+impl(
+  OwnedFd,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(
+      cond(
+        (self._fd >= i32(0)) => close_sync(self._fd),
+        true => ()
+      )
+    )
+  )
+);
+export(OwnedFd);
 export(
   openat,
   close,
