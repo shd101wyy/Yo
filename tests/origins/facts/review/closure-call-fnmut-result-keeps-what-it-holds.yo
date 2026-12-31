@@ -1,0 +1,26 @@
+// expect: E0911
+// The result holds everything the closure holds: `x`, which the captured `D` borrows with `&mut` and writes when dropped, is not read while the result lives.
+{ println } :: import("std/fmt");
+M :: struct(p : &mut i32);
+id :: (fn(m : &mut i32) -> M)(M(p : m));
+D :: struct(p : &mut i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.p.* = i32(9);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(s) := i32(2);
+  mut(out) := Option(&i32).None;
+  {
+    (mut(g) : Impl(FnMut() -> Option(&i32))) = ({ d : D(p : &mut x), r : &s }() => Option(&i32).Some(&r.*));
+    out = g();
+  };
+  println(&x);
+  match(out, .Some(v) => println(&v.*), .None => ());
+});
+export(main);

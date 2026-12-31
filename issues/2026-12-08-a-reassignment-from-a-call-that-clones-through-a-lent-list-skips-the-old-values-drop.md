@@ -2,6 +2,8 @@
 
 **Severity:** S2. With P-1's text, the compiler drops nothing for the old list when it restores the argument order of a call. Each time that path runs, one argument list leaks. A user program with the same shape has not reproduced it.
 
+**2026-12-31:** not reproduced; the report has no standalone program. `_fv_restore_order_exprs` is still in `src/evaluator/calls/function.yo`.
+
 Found 2026-12-08 by lane v86-p1p4 while gating STD_RUST_ALIGNMENT P-1 (the getters lend). Status: open, worked around in the P-1 PR. The root cause is not isolated (see "What is not known").
 
 ## What the emitted C shows

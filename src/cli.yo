@@ -153,7 +153,7 @@
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { unpack } :: import("./yir/pack.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, program_names_c, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -231,7 +231,7 @@
   flush_stdout
 } :: import("./diagnostics.yo");
 { set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
-{ set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
+{ set_generic_bounds_check, gbc_is_duck_binder, set_mut_repairs_collect } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
 { set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
@@ -254,8 +254,8 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -268,8 +268,6 @@
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_uses_tls, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
-{ ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
-{ closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 { Cell } :: import("std/sync/cell");
@@ -3319,6 +3317,12 @@ run_fix :: (
     return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   try(_index_std_exports(std_path.clone(), io));
+  set_mut_repairs_collect(true);
+  // The files asked for, by where they are: a repair names its module.
+  targets := HashMap(String, String).new();
+  for(&files, f => {
+    targets.insert(module_fs_path(&mm_resolve_entry_abs(f.clone(), std_path.clone())), f.clone());
+  });
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -3395,32 +3399,46 @@ run_fix :: (
           ddj = (ddj + usize(1));
         });
       });
-      pending := ArrayList(_PendingFix).new();
+      // The repairs, one group a file: an evaluation reports the sites of the
+      // modules it imports too, and every one of them that was asked for is
+      // repaired now.
+      paths := ArrayList(String).new();
+      mut(groups) := ArrayList(ArrayList(_PendingFix)).new();
       // One entry per repair (its first span), for the report and the count:
       // a rename's `also_at` edits belong to the one repair.
       announced := ArrayList(_PendingFix).new();
+      announced_in := ArrayList(String).new();
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
           diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
-            .Some(r) => if(r.span.path == file, {
-              pending.push(
-                _PendingFix(
-                  row : r.span.row,
-                  col : r.span.col,
-                  len : r.span.len,
-                  replacement : r.replacement.clone(),
-                  description : r.description.clone()
-                )
+            .Some(r) => {
+              target := if(r.span.path == file, Option(String).Some(file.clone()), targets.get(module_fs_path(&r.span.path)).cloned());
+              match(
+                target,
+                .Some(tf) => {
+                  (gi : usize) = usize(0);
+                  while((gi < paths.len()) && !(paths(gi) == tf), gi = (gi + usize(1)), ());
+                  if(gi == paths.len(), {
+                    paths.push(tf.clone());
+                    groups.push(ArrayList(_PendingFix).new());
+                  });
+                  // Two writes of one binding carry the same repair: one edit.
+                  if(!groups(gi).iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
+                    groups(gi).push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced_in.push(tf.clone());
+                    // A rename's other edits (E0407): the uses of the binder.
+                    for(&r.also_at, sp => {
+                      groups(gi).push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    });
+                  });
+                },
+                .None => ()
               );
-              announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              // A rename's other edits (E0407): the uses of the binder.
-              for(&r.also_at, sp => {
-                pending.push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              });
-            }),
+            },
             .None => ()
           ),
           .None => ()
@@ -3431,7 +3449,7 @@ run_fix :: (
       while(pi < announced.len(), {
         match(
           announced.get(pi).cloned(),
-          .Some(p) => println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
+          .Some(p) => println(`fix: ${announced_in(pi)}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
         pi = (pi + usize(1));
@@ -3448,38 +3466,44 @@ run_fix :: (
       // error; issues/fixed/evaluator-diagnostics-are-flattened-to-strings-before-the-typed-stash.md).
       // Both paths are pinned: fix-applies-an-evaluator-rename asserts the
       // repair lands, fix-says-what-it-cannot-repair asserts this message.
-      if(pending.len() == usize(0), {
+      if(paths.len() == usize(0), {
         println(
           `fix: ${file} has errors, but no machine-applicable repair was available — run \`yo check ${file}\` for the diagnostics`
         );
       });
-      if(!dry_run && (pending.len() > usize(0)), {
-        n_applied := try(_apply_fixes_to_file(file.clone(), &mut pending, io));
+      (wi : usize) = usize(0);
+      while(!dry_run && (wi < paths.len()), wi = (wi + usize(1)), {
+        target := paths(wi).clone();
+        mut(pending) := groups(wi).clone();
+        n_applied := try(_apply_fixes_to_file(target.clone(), &mut pending, io));
         if(n_applied > usize(0), {
-          total_applied = (total_applied + announced.len());
           progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            module_fs_path(&mm_resolve_entry_abs(file.clone(), std_path.clone()))
+            module_fs_path(&mm_resolve_entry_abs(target.clone(), std_path.clone()))
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
-          if(_parse_or_none(&fixed_src, &file).is_some(), {
+          fixed_src := source_text(try(io.await(read(Path.new(target.as_str()), io))));
+          if(_parse_or_none(&fixed_src, &target).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
             fmt_argv.push(String.from("fmt"));
-            fmt_argv.push(file.clone());
+            fmt_argv.push(target.clone());
             try(run_fmt(&fmt_argv, io));
           });
         });
       });
+      if(!dry_run, {
+        total_applied = (total_applied + announced.len());
+      });
     });
   });
+  set_mut_repairs_collect(false);
   cond(
     dry_run => println(`fix: dry run — nothing written`),
     (total_applied == usize(0)) => println(`fix: no repairs applied`),
@@ -4361,8 +4385,13 @@ _thin_link_args :: (fn(linker : &ThinLinker, jobs : usize, cache_dir : &String, 
           words.push(`/opt:lldltojobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`/lldltocache:${cache_dir.*}`));
         },
-        // The names of `lld` for MinGW are not tried.
-        is_target_windows(target) => (),
+        is_target_macos(target) => {
+          words.push(`--thinlto-jobs=${jobs}`);
+          if(!cache_dir.is_empty(), {
+            words.push(String.from("-cache_path_lto"));
+            words.push(cache_dir.clone());
+          });
+        },
         true => {
           words.push(`--thinlto-jobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`--thinlto-cache-dir=${cache_dir.*}`));
@@ -4439,9 +4468,11 @@ _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : S
     .None => ()
   );
   probe = probe.arg("--version");
+  // An update of Apple's SDK comes with another Apple clang, and with the same bundled one.
+  sdk := match(macos_sdk(io), .Some(dir) => tool_identity(&`${dir}/SDKSettings.json`, io), .None => String.new());
   match(
     io.await(probe.output(io)),
-    .Ok(out) => `${tool_identity(cc, io)}\n${String.from_bytes(out.stdout.clone())}`,
+    .Ok(out) => `${tool_identity(cc, io)}\n${sdk}\n${String.from_bytes(out.stdout.clone())}`,
     .Err(_) => cc.clone()
   )
 });
@@ -4933,8 +4964,7 @@ _write_depfile :: (
 /// one process — the second pass with `--warm-reuse`, holding the first
 /// pass's module cache, prelude env and shared ExprInfoTable, exactly the
 /// state a resident `build`/`test` evaluator would hold — then require the
-/// two emitted C files to be byte-identical and the second to carry ZERO
-/// "Failed to transpile" markers. Exit 0 only when both hold. This is the
+/// two emitted C files to be byte-identical. Exit 0 only when they are. This is the
 /// red-first oracle for lifting run_compile's self-containment invariant;
 /// whatever it reports is the Phase-4 work list (issues found land in
 /// issues/warm-compile-selfcheck.md).
@@ -5043,18 +5073,10 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
   a := String.from_bytes(try(read_file_sync(out_a.clone())));
   b := String.from_bytes(try(read_file_sync(out_b.clone())));
   (identical : bool) = (a == b);
-  // Count "Failed to transpile" markers in the WARM emission.
-  (ftt : usize) = usize(0);
-  marker := String.from("Failed to transpile");
-  (scan : Option(usize)) = b.find(marker.clone());
-  while(scan.is_some(), {
-    ftt = (ftt + usize(1));
-    scan = b.find(marker.clone(), match(scan, .Some(k) => (k + marker.len()), .None => usize(0)));
-  });
   eprintln(
-    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} ftt_pass2=${ftt.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
+    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
   );
-  if(!identical || (ftt > usize(0)), {
+  if(!identical, {
     unsafe(exit(int(1)));
   });
   unsafe(exit(int(0)));
@@ -6158,7 +6180,7 @@ _is_small :: (fn(units : &ArrayList(String), io : Io, ensures(r || !units.is_emp
 /// compiler and `pkg-config` are asked for the rest once there is a build to
 /// share.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), bundled : &Option(BundledCc), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6214,6 +6236,15 @@ _share_key :: (
     match(f.strip_prefix("-L"), .Some(d) => dirs.push(d.to_string()), .None => ());
     match(f.strip_prefix("-l"), .Some(n) => names.push(n.to_string()), .None => ());
   });
+  // What the bundled toolchain takes from the machine: its libraries, its loader, Apple's SDK.
+  match(
+    bundled,
+    .Some(b) => {
+      text.push(`${b.flags.join(" ")} ${b.link_flags.join(" ")}`);
+      for(&b.link_flags, f => match(f.strip_prefix("-Wl,-L"), .Some(d) => dirs.push(d.to_string()), .None => ()));
+    },
+    .None => ()
+  );
   text.push(_cc_identity(cc, io));
   linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
   text.push(tool_identity(&linker, io));
@@ -6550,9 +6581,6 @@ run_compile :: (
         erase = try(_erases_proved_checks(`compile`, &asked));
         if(erase && debug_knob(`YO_ERASE_PROVED_CHECKS`).is_none(), {
           return(.Err(dyn(Box.new(`compile: --proved-checks erase is not available yet: in this release every proved check still runs`))));
-        });
-        if(erase && !yir_emits_all(), {
-          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
         });
         ai = (ai + _opt_step(&a_val));
       },
@@ -7005,9 +7033,9 @@ run_compile :: (
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
   if((cc == BUNDLED_CC) && (!skip_cc || with_ir), {
-    try(fetch_missing_toolchain(io));
+    try(fetch_missing_toolchain(&target, &sysroot, io));
     bundled = match(
-      bundled_cc(&target, &sysroot, static_link, shared_library),
+      bundled_cc(&target, &sysroot, static_link, shared_library, io),
       .Ok(found) => .Some(found),
       .Err(why) => return(.Err(dyn(Box.new(`compile: ${why}`))))
     );
@@ -7137,7 +7165,7 @@ run_compile :: (
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, true, io),
+      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, true, io),
       .Some(key) => {
         found := if(key.len() == usize(64), find_shared_build(&key, &program, io), Option(SharedBuild).None);
         match(
@@ -7245,8 +7273,6 @@ run_compile :: (
     // They are made from positions, and a clean build has the rows of the text.
     assert(!parses_have_rows(), "rows of a watch in a compile");
     fresh_local_counts_reset();
-    ref_spill_counter_reset();
-    closure_capture_counter_reset();
     if(!warm_reuse && !watch_mode && !starts_with_std(), {
       // Ids are mint-ordinal-shaped, so a COLD compile resets the counters
       // (fresh-process no-op; hygiene for multi-compile processes). A WARM
@@ -7889,6 +7915,8 @@ run_compile :: (
   });
   if(debug_symbols, {
     cmd.arg("-g");
+    // What Visual Studio and WinDbg read, as in a build for `-msvc`; the link writes it to a `.pdb` beside the program.
+    if(bundled.is_some() && is_target_mingw(&target), cmd.arg("-gcodeview"));
     if(line_directives, {
       for(module_key_directories(), named => cmd.arg(`-fdebug-prefix-map=${named.0}=${named.1}`.as_str()));
     });
@@ -8008,7 +8036,7 @@ run_compile :: (
       share.key = String.new();
     });
     if(share.key.len() == usize(16), {
-      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, false, io).unwrap_or(String.new());
+      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, false, io).unwrap_or(String.new());
     });
   });
   for(&_target_flags(&cc, &bundled, &target_triple, &target, &sysroot), flag => cmd.arg(flag.as_str()));
@@ -8252,7 +8280,15 @@ run_compile :: (
     cmd.arg("-lsecur32");
     cmd.arg("-lcrypt32");
   });
-  match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  match(
+    &bundled,
+    .Some(b) => {
+      for(&b.link_flags, flag => cmd.arg(flag.as_str()));
+      for(&nix_store_rpaths(&target, &cmd.recorded), flag => cmd.arg(flag.as_str()));
+      if(debug_symbols && is_target_mingw(&target), cmd.arg("-Wl,--pdb="));
+    },
+    .None => ()
+  );
   // The runtime names this function weakly, for a C library that has none, and
   // a linker takes no member out of a static library for a weak name: without
   // this, a child process with a directory of its own is ENOSYS in every static
@@ -8853,6 +8889,37 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
   c := path.to_cstr();
   _r := unsafe(unlink((*char)(c.ptr().unwrap())));
 });
+/// The name of signal `n`: `SIGSEGV (11)`. The numbers are those of Linux and
+/// macOS, which differ only for SIGBUS; the Windows runtime maps its crash
+/// codes onto them.
+_signal_text :: (fn(n : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  name := cond(
+    (n == i32(1)) => "SIGHUP",
+    (n == i32(2)) => "SIGINT",
+    (n == i32(3)) => "SIGQUIT",
+    (n == i32(4)) => "SIGILL",
+    (n == i32(5)) => "SIGTRAP",
+    (n == i32(6)) => "SIGABRT",
+    (n == if(platform == Platform.Macos, i32(10), i32(7))) => "SIGBUS",
+    (n == i32(8)) => "SIGFPE",
+    (n == i32(9)) => "SIGKILL",
+    (n == i32(11)) => "SIGSEGV",
+    (n == i32(13)) => "SIGPIPE",
+    (n == i32(14)) => "SIGALRM",
+    (n == i32(15)) => "SIGTERM",
+    true => ""
+  );
+  if(name == "", `signal ${n.to_string()}`, `${name} (${n.to_string()})`)
+});
+/// How a process with the raw wait status `status` ended: `exit code 1`, or
+/// `killed by signal SIGABRT (6)`.
+_process_end_text :: (fn(status : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  { exit_status, term_signal } :: import("std/sys/process");
+  cond(
+    (term_signal(status) > i32(0)) => `killed by signal ${_signal_text(term_signal(status))}`,
+    true => `exit code ${exit_status(status).to_string()}`
+  )
+});
 /// Read back one finished worker: replay its captured stdout and stderr (when
 /// `replay`), read its verdict and remove its three files. A worker that ended
 /// without a verdict counts as one failed test, and the runner says so: it
@@ -8861,7 +8928,6 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
 _test_fork_collect :: (
   fn(base : &String, file : &String, status : i32, replay : bool, bail : bool) -> _TestForkVerdict
 )({
-  { exit_status, term_signal } :: import("std/sys/process");
   out_p := `${base}.out`;
   err_p := `${base}.err`;
   res_p := `${base}.res`;
@@ -8896,10 +8962,7 @@ _test_fork_collect :: (
     .None => ()
   );
   if(replay, {
-    why := cond(
-      (term_signal(status) > i32(0)) => `killed by signal ${term_signal(status).to_string()}`,
-      true => `exit ${exit_status(status).to_string()}`
-    );
+    why := _process_end_text(status);
     eprintln(`yo: error: test: ${file} — the forked worker ended without a verdict (${why}); counted as one failed test`);
   });
   _TestForkVerdict(passed : usize(0), failed : usize(1), bailed : bail)
@@ -10734,7 +10797,7 @@ run_test :: (
               broken.is_some() => `a proved check failed: ${broken.clone().unwrap_or(String.new())}\n${combined}`,
               timed_out => `${_test_timeout_message(&t.name, &file, test_timeout_s, outlived_exit)}\n${combined}`,
               has_leak => `Memory leak detected:\n${combined}`,
-              true => `Test failed with exit code ${t_status.to_string()}\n${combined}`
+              true => `Test failed: ${_process_end_text(t_status)}\n${combined}`
             );
             first_line := match(err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
@@ -12123,7 +12186,8 @@ _cache_gc :: (
   context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
   report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
-  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
+  toolchains := try(gc_toolchains(io));
+  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s), ${toolchains.to_string()} C toolchain(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
   .Ok(())
 });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
@@ -13174,7 +13238,8 @@ run_version_cmd :: (
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        bring_toolchain_of(&cached_binary_path(&dir), io);
       });
     },
     (action == "list") => {
@@ -13561,6 +13626,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
     _dir := try(io.await(download_version_to(&latest.version, &dest, io)));
+    bring_toolchain_of(&new_exe, io);
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(
@@ -14744,6 +14810,7 @@ Examples:
 
 The bundled C toolchain: clang and lld in one program, with the C library of
 each Linux target, so that '--cc bundled' needs no C compiler on the machine.
+A macOS program is built on a Mac, with the SDK of Apple's Command Line Tools.
 
 Actions:
   path                      Print the toolchain's directory
@@ -14753,10 +14820,11 @@ Actions:
 
 It is looked for in $YO_TOOLCHAIN_DIR, then beside the installed versions of
 yo (<prefix>/lib/yo/toolchains/<id>), then in the cache
-(<cache>/toolchains/<id>). '--cc bundled' fetches it into the cache when it is
+(<cache>/toolchains/<id>). The first build fetches it into the cache when it is
 in none of them, unless YO_OFFLINE=1.
 
-Without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
+On Linux yo compiles with it unless --cc names another compiler. Elsewhere, and
+without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
 bundled toolchain when there is none.
 
 Examples:
@@ -14766,7 +14834,7 @@ Examples:
         `用法：yo toolchain <action>
 
 自带的 C 工具链：一个程序里的 clang 和 lld，加上每个 Linux 目标的 C 库，因此
-'--cc bundled' 不需要机器上有 C 编译器。
+'--cc bundled' 不需要机器上有 C 编译器。macOS 程序在 Mac 上构建，使用 Apple 命令行工具里的 SDK。
 
 动作：
   path                      打印工具链所在目录
@@ -14775,11 +14843,11 @@ Examples:
                             缺少工具链时的错误信息会给出该文件
 
 查找顺序：$YO_TOOLCHAIN_DIR，然后是已安装的 yo 版本旁边
-（<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，'--cc bundled' 会把它下载到缓存，除非
+（<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，第一次构建会把它下载到缓存，除非
 YO_OFFLINE=1。
 
-不带 --cc 时，yo 使用 PATH 上 clang、cc、gcc、zig 中的第一个；都没有时使用自带的
-工具链。
+在 Linux 上，除非用 --cc 指定别的编译器，yo 都用它编译。在其他系统上不带 --cc 时，yo 使用 PATH 上
+clang、cc、gcc、zig 中的第一个；都没有时使用自带的工具链。
 
 示例：
   $ yo toolchain path

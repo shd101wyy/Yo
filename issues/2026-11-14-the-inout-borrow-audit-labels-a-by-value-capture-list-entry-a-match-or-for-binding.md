@@ -2,6 +2,8 @@
 
 **Severity:** S3 — under `YO_AUDIT_INOUT_BORROW=1`, a write through a by-value CAPTURE-LIST entry (`{ seen }() => { seen.push(...) }`, an `FnMut` closure's own copy, decision 47) is listed as `[inout-borrow]` with the noun "a `match` or `for` binding" — the entry is neither — instead of the capture row the audit's vocabulary promises (`-capture`, "a captured variable"). Audit-mode output only; no effect on any verdict the compiler gives.
 
+**2026-12-31:** changed. with yo-b1c (961fe83f18) the write through the by-value capture-list entry is itself refused with E0908 ("`seen` is a `match` or `for` binding"), the fault of `issues/2026-11-11-an-fnmut-closure-cannot-write-its-own-non-copy-state-through-a-mut-self-method.md`.
+
 Found 2026-11-14 while migrating `tests/cli-cases/audit-inout-borrow-lists-collection-writes` off #1932's E0913 (`fix/develop-1932-cli-goldens`): the implicit-capture spelling keeps the capture row, which is why that fixture chose it.
 
 ## Reproducer

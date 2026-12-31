@@ -1,5 +1,9 @@
 # VERDICTS-138: Yo bundles its own clang and lld, with the C library of every target it supports
 
+**Changed on 2026-12-30: the maintainer overturned the darwin set. `libSystem.tbd` and the darwin headers are not shipped,
+and a macOS program needs Apple's Command Line Tools ([`BUNDLED_TOOLCHAIN`](../backlog/BUNDLED_TOOLCHAIN.md) §5.5). The
+text below is the record of 2026-12-25.**
+
 **Status: decided by the design adviser, 2026-12-25, on a goal and a shape the maintainer had already decided; the
 maintainer may overturn any point ("What the maintainer may overturn" lists them).** The plan is
 [`BUNDLED_TOOLCHAIN`](../backlog/BUNDLED_TOOLCHAIN.md). This file holds the ruling and its reasons. It amends

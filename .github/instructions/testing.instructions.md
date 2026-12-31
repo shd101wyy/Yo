@@ -24,7 +24,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
-  `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected
+  `Test failed: killed by signal SIGABRT (6)` remains). CI passes `--verbose`, so a missing expected
   diagnostic line in a CI log is evidence that the code printing it never ran.
 - **The fast language suite needs both excludes**:
   `yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail` (~30 min).
@@ -86,13 +86,7 @@ both numbers are equal.
   reaches the child through the environment.
 - A tree-built stage-1 walks up to the repo's `./std` and needs no override. Codegen changes in `src/`
   are only observable under it: the seed emits the old code whatever std it reads.
-- `YO_KEEP_BATCH=1` keeps each batch's `.c` and binary beside the test file, to confirm a batch really
-  transpiled:
-
-  ```bash
-  YO_KEEP_BATCH=1 YO_STD=$PWD/std yo test ./tests/sync/atomic.test.yo --parallel 1
-  bash scripts/count-transpile-failures.sh tests/sync/.yo_selftest_batch_*_1_0.bin.c
-  ```
+- `YO_KEEP_BATCH=1` keeps each batch's `.c` and binary beside the test file.
 
 ## Building a stage-1, and the C compiler
 
@@ -220,10 +214,6 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
 
 ### Test shapes that silently pass
 
-- **A drop-on-escape regression test can be hidden by DEFINITION ORDER.** The escape-drop lists compare
-  source tokens (`_variable_initialized_after_cleanup_point`), so a callee (awaited wrapper, fused site)
-  defined ABOVE its caller can hide the drop. Define it BELOW the caller or in another file
-  (`issues/fixed/2026-11-07-a-fused-block-that-throws-drops-its-by-value-capture-twice.md`).
 - **A platform-gated arm is never type-checked on other platforms.**
   `if(platform == Platform.Linux, { ... })` is folded before evaluation, so a type error in it passes
   locally and fails the WHOLE batch on Linux ("0 of N tests in this batch ran"). Force the arm on in a
@@ -263,7 +253,7 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   functions with `try`, generators and tasks, made of nested blocks, `match`, loops, early exits, lends and values with a
   destructor. Python computes what each call gives, the order of its calls and drops, and how many values stay alive. Run
   it with new seeds after a change to how a body is lowered, printed or dropped. `--via yir,llvm` compiles each program
-  with the YIR printer (a body it cannot print is then an error) and with the LLVM backend. A failing program stays in
+  with the C printer and with the LLVM backend; a body without a lowered form is an error in both. A failing program stays in
   the directory it names. `--seed <seed> --programs 1` makes it again, and with `--trace F,A,B` it prints the first event at
   which the program and the model part in the call `fnF(A, B)`.
 - CI runs eight fixed seeds on every battery (`test` job) and fifty minutes of new ones each night
@@ -403,7 +393,7 @@ From an edit in `src/` to a tested binary, in this order:
    reaches, so do not run `check ./src` just before it.
 2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
    share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file:
-   `yir-build-bindings`, `binding`, `types-guards` and `match-binding-shadow` together took 592 s where the first
+   `yir-build-bindings`, `binding`, `types-guards` and a fourth file together took 592 s where the first
    alone took 492 s (2026-12-28).
    `--shard`, `--test-name-pattern`, `--bail` and `--json` work as they do without it. Each file is a module of
    its own, so two files may use one name; each test is still a process of its own, under ASan, with the same
@@ -488,8 +478,6 @@ restart per file. Use it one file at a time:
 ```bash
 YO_TEST_IN_PROCESS=1 YO_TEST_MAX_RSS_MB=12000 yo test ./tests/internal/<file>.test.yo --parallel 1
 ```
-
-The hollow-batch check stays mandatory: an in-process regression presents as hollow batches.
 
 **`YO_TEST_FORK=N`** (Linux, macOS) runs the first file in process, then forks one copy-on-write worker
 per later file, at most N at a time; output, totals and exit code are the sequential runner's. Shared
@@ -704,11 +692,9 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   run only while the repository variable `YO_CI_YIR_LEDGERS` is 1). `YO=<binary> bash
   scripts/yir-facts-gate.sh` checks every program of the three corpora under `YO_BORROW_FACTS` and compares
   the pass's rejections with the checker's against `DISAGREEMENTS.tsv` (`--ablation` for the rules each
-  program needs); `scripts/yir-drop-compare.sh` compiles the accepted programs and the language tests under
-  `YO_DROP_TRACE` and `YO_YIR` and compares the emitter's drops with the lowered body's against `DROPS.tsv`;
-  `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests. Each
-  keeps its logs under `OUT=<dir>`; the first two take `SHARD=i/n` and `JOBS=<n>`, and their comparison
-  tools (`yir-facts-compare.py`, `yir-drop-compare.py`) have a `--self-test`.
+  program needs); `scripts/yir-lower-all.sh` adds up the builder's `[yir]` counts over `./src`, `./std` and the tests. Each
+  keeps its logs under `OUT=<dir>`; the first takes `SHARD=i/n` and `JOBS=<n>`, and its comparison
+  tool (`yir-facts-compare.py`) has a `--self-test`.
 
 ### Platform branches of std
 
@@ -828,8 +814,6 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 - **Read the diff before believing the verdict.** Uniform type-id renumbering (`__yo_t796` →
   `__yo_t614`) is generation skew, a different count of instantiations; a real break shows localized,
   structural differences.
-- `fixpoint_only.sh` and `chunked_gate.sh` score stage-2 with `scripts/count-transpile-failures.sh` and
-  the fixpoint GATES on it (see "Counting untranspiled bodies" below).
 
 ## The image of std (`YO_IMAGE`)
 
@@ -842,7 +826,7 @@ bash scripts/check-std-image.sh <stage 2>
 ```
 
 - The compiler must be a **stage 2**: codegen writes the two tables that the image is made from (the module variables, the padding of their types), so a compiler that an older one built has none and says so.
-- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable.
+- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable. It fails too for a `key` or a `mode` whose type needs more than a word and that `_SAID_BY_THE_KEY` (`src/std-image.yo`) does not name, and for a `key` that comes from a variable evaluation does not read.
 - A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
 - `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
 - `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.
@@ -875,8 +859,8 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   `vendor/`, the seed, the runner image, clang and the recipe file are all unchanged. A suspected stale
   entry: set the repository variable `YO_CI_NO_BUILD_CACHE=1` and re-run.
 - Striping knobs the jobs use, all defaulting to the whole set locally: `yo test --shard i/n`,
-  `scripts/test-name-shard.sh`, `SHARD=i/n` for `scripts/origins-unsound.sh` and
-  `scripts/bootstrap/hollow_sweep69.sh`, `cli-diff-test.sh --shard I/N`,
+  `scripts/test-name-shard.sh`, `SHARD=i/n` for `scripts/origins-unsound.sh`,
+  `cli-diff-test.sh --shard I/N`,
   `SIDE=single|chunked|compare` for `scripts/bootstrap/chunked_gate.sh`.
 
 ## The outside project (`outside-project` job)
@@ -1073,38 +1057,14 @@ yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --togethe
   test inputs small (`fib(1)`, `countdown(1)`). `ASAN_OPTIONS=stack_size=N` sets the fake stack, not the
   real one.
 
-### A hollow batch voids EVERY test in it, not one
+### A batch is one program
 
 The runner inlines all test bodies of a batch into one `__yo_user_main` (a `match` on `YO_TEST_INDEX`,
-synthesized in `src/cli.yo`). One expression codegen cannot transpile turns the whole function into a
-`// Failed to transpile` comment: the binary runs nothing and every test in the batch "passes". The
-`__yo_user_main` marker gate in `src/codegen/functions/generation.yo` makes this a hard error. **Never
-weaken that gate to get a job green.** Debugging one:
-
-- A batch is the test file itself, compiled with `--test-harness <ordinals>` (the 0-based positions of
-  the batch's tests among the file's top-level `test(...)` forms): `yo compile tests/x.test.yo
-  --test-harness 0,2 -o x` builds that batch, and `YO_TEST_INDEX=1 ./x` runs its second test. Every
-  location in it is the test file's own.
-- To read the marker text you need a pre-gate binary (with the gate, the compile aborts before writing C).
-
-### Counting untranspiled bodies: never anchor to start-of-line
-
-Use `scripts/count-transpile-failures.sh <emitted.c>`; a hand-rolled `grep` is wrong both ways:
-
-- **Overcount:** codegen spells its own markers as string literals, so stage-2 carries a nonzero
-  string-literal floor that moves with codegen.
-- **Undercount:** markers also appear mid-line (`return // Failed to transpile <expr>;`,
-  `__yo_tN tmp = // Failed to transpile <expr>;`); `^\s*//` misses them.
-- **Abort stubs:** an untranspilable body in a value-returning function becomes
-  `abort(); /* untranspilable body in a value-returning fn: ... */` with no marker, and dies rc=134 at
-  runtime. The script prints `N real (F string-literal floor, S abort-stub)`: **`0 real` alone is not
-  clean; read the stub count**, and for an async change run the binary.
-- A missing file exits 2 with `MISSING FILE`: check that first when a gate reports a suspiciously clean
-  number.
-
-The discriminator (shared with codegen's abort-stub detector): a string-literal occurrence is preceded by
-`"`, an emitted marker never is. A stage-2 carrying an untranspiled body is broken even when
-stage2 == stage3 byte-for-byte.
+synthesized in `src/cli.yo`). A body the compiler cannot write is an error of the compile, so the whole
+batch fails. A batch is the test file itself, compiled with `--test-harness <ordinals>` (the 0-based
+positions of the batch's tests among the file's top-level `test(...)` forms): `yo compile
+tests/x.test.yo --test-harness 0,2 -o x` builds that batch, and `YO_TEST_INDEX=1 ./x` runs its second
+test. Every location in it is the test file's own.
 
 ## Formatting
 
