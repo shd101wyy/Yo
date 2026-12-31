@@ -1247,7 +1247,10 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. **A body on which the
    pass has no verdict keeps the checker's first rejection** and is never accepted unjudged (ruled 2026-12-26;
    `_no_verdict` in `yir-build/build.yo`). With `YO_BORROW_FACTS` or `YO_YIR` set each is named on standard error and
-   counted (`[yir] pass: no verdict`); with neither, a user sees the checker's error and no line of ours. And
+   counted (`[yir] pass: no verdict`); with neither, a user sees the checker's error and no line of ours. A body
+   that the checker accepts and the pass has no verdict on is E1301 where the evaluation ends (`note_no_verdict`;
+   2026-12-31: until then it was accepted, and a program that read freed memory with it,
+   `issues/fixed/2026-12-31-a-type-in-its-own-field-has-one-origin-too-many.md`). And
    `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. The same holds for a
    body the pass says nothing of: one the hook does not lower, or a literal in a body that no walk reached
    (`loan_bodies_unsettled`, asked when the outermost body ends). So does a body
