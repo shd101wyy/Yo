@@ -2990,8 +2990,9 @@ dyn_concrete_func_type :: (fn(t : &TypeValue) -> Option(TypeValue))({
 /// The C name of a `dyn(...)` impl's CONCRETE type: its registered C type
 /// name, else, for a `fn(...)` payload (`dyn(f)` of a named function, which has
 /// no registered C type: its value is a code pointer), `__yo_fn_<hash>` of the
-/// function type. `.None` for any other unregistered type, which each caller
-/// names by its own fallback. Every emitter that names a dyn impl (the impl key
+/// function type, and for a reference (`&(str, static)`, whose key is no C
+/// name) `__yo_ref_<hash>`. `.None` for any other unregistered type, which each
+/// caller names by its own fallback. Every emitter that names a dyn impl (the impl key
 /// at the `dyn(...)` site and in `fixup_dyn_impl_keys`, the box typedef and
 /// constructor, the TypeId static and vtable) goes through this, so one `fn`
 /// payload keys one impl (issues/fixed/dyn-of-a-named-function-value-emits-invalid-c.md).
@@ -3002,7 +3003,11 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     .None => match(
       dyn_concrete_func_type(t),
       .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_ids(&type_key(&ft))).to_string()}`),
-      .None => Option(String).None
+      .None => match(
+        t_refine_inner(t),
+        Rc(.Reference(..)) => Option(String).Some(`__yo_ref_${fnv1a64(emitted_ids(&type_key(t))).to_string()}`),
+        _ => Option(String).None
+      )
     )
   )
 );
