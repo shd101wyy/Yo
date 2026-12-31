@@ -30,6 +30,8 @@ c = open(c_path, errors="replace").read()
 def resolve(mod):
     if mod.startswith("file://"):
         mod = mod[len("file://"):]
+    # A module of the project or of std names no directory.
+    mod = re.sub(r"^root:/", "", re.sub(r"^std:/", "std/", mod))
     if os.path.exists(mod):
         return mod
     return None

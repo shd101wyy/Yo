@@ -782,6 +782,42 @@ The parts of a compile without the cache (M):
   functions of C in every program with `io.async`, compiled again each time. In a shared object the program that reads a
   file costs 1.27 G instead of 1.68 G in `cc1`, and 4.80 G instead of 8.24 G with `--optimize 2` (M, by hand).
 
+### 5.12 An edit of one line in a project: the ranking for v0.3.1
+
+markdown-yo 0.0.42 (70,530 lines, 45,000 of them generated tables), one number changed in the body of one function of a leaf
+module (`block/hr.yo`), std from its image, the bundled toolchain (M, 2027-01-01, x86_64 Linux, instructions of `yo` and all
+its children):
+
+| | Debug (`-g`, C in 4 units) | `ReleaseFast` (one C file) |
+| --- | ---: | ---: |
+| The project's modules are evaluated | 123 G | 123 G |
+| Codegen: collect and emit | 10 G | 10 G |
+| The C is cut into units, each with the declarations it reaches | 18 G | |
+| The keys of the shared build, the link | 9 G | 225 G, with the C compiler |
+| The C compiler | 3 G, 1 unit of 4 | |
+| **The edit** | **163 G**, 156 s CPU | **359 G**, 268 s CPU |
+| A clean build | 204 G | 358 G |
+| Nothing to do | 0.6 G | 0.6 G |
+
+68 of the 102 seconds of evaluation are the two largest tables (`emoji-data.yo`, `entities.yo`), which nobody edits. The
+same edits in `check src --watch`, which holds the evaluated modules: 2.4 s in the leaf module, 5.2 s in one that most import
+(`common/utils.yo`; it was 14 s in v0.2.95).
+
+| Rank | Item | An edit saves | What it is |
+| --- | --- | ---: | --- |
+| 1 | A5, the project's image (§5.9) | about 120 G, debug and release | Large: the image's writer for a project, the changed files at the start, and first a test that compares the rounds with whole checks |
+| 2 | The C of an optimized program in units | 190 G of a release edit | The compiler can do it (`--emit-chunks`, `--no-chunk-lto`: 351 to 161 G). The program runs 11% more instructions without optimization across units, and with ThinLTO the edit stays at 339 G, since the link optimizes every unit again. **A question, not a repair**: `cargo build --release` does not compile incrementally either |
+| 3 | The text of the units | up to 18 G of a debug edit | Small. It is written byte by byte, and all of it for each edit |
+| 4 | The keys of the shared build | up to 9 G | Small to middle: a build that will not be found is hashed in order to be kept |
+| 5 | Codegen for the functions that did not change | up to 10 G | Middle; only after A5, since the printed text of a function has to be kept with the image |
+
+A call in a function's body costs the evaluator about 3 M instructions (M: programs of 400 to 3,200 calls), and more in a very long
+function: 5.5 M at 3,200 calls in one. That is EVALUATOR_PERFORMANCE's subject. It shortens a clean build too, and a factor
+of two there is worth 60 G here.
+
+**Order.** 3 first, because it is small and every debug build pays it, the compiler's own too. Then A5, which is most of the edit.
+After both, what is left is about 25 G: 4 and 5 are ranked again then.
+
 ## 6. Disk
 
 | | Yo | Rust |
