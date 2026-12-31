@@ -59,7 +59,7 @@ OUTSIDE_EVALUATION = {
     # what the printers write, and the check of the types before them
     "YO_BACKEND_C YO_IR_CHECK YO_BODY_TYPES",
     # the C compiler and the shared builds
-    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED",
+    "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED YO_CC_ANSWERS",
     # the rounds of a watch
     "YO_BUILD_ROUND_NOTES YO_DEBUG_WATCH_PROCESSES",
     # `yo test`

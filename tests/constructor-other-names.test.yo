@@ -1,0 +1,78 @@
+//! A prelude type whose instances the compiler tells by name is the same type
+//! under another name of its constructor
+//! (issues/fixed/2026-12-31-another-name-of-box-gives-a-type-whose-star-never-ends.md).
+{ assert } :: import("std/assert");
+B :: Box;
+R :: Rc;
+A :: Arc;
+U :: UnsafeCell;
+O :: Option;
+Res :: Result;
+(mut(_drops) : i32) = i32(0);
+Counted :: struct(n : i32);
+impl(
+  Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _drops = (_drops + self.n);
+    })
+  )
+);
+Speaks :: trait(say : (fn(self : &Self) -> i32));
+impl(Counted, Speaks(say : (fn(self : &Self) -> i32)(self.n)));
+Hold :: (fn(comptime(F) : (fn(comptime(T) : ?Sized) -> comptime(Type))) -> comptime(Type))(struct(v : F(Counted)));
+Slot :: struct(n : U(i32));
+impl(
+  Slot,
+  set : (fn(self : &Self, v : i32) -> unit)(unsafe(consume(self.n.get().* = v))),
+  read : (fn(self : &Self) -> i32)(unsafe(self.n.get().*))
+);
+Tree :: enum(Leaf, Node(left : B(Self), v : i32));
+test("a box by another name is read, written and dropped once", {
+  before := _drops;
+  {
+    mut(b) := B(Counted).new(Counted(n : i32(1)));
+    assert(b.*.n == i32(1), "read");
+    b.*.n = i32(5);
+    (same : Box(Counted)) = b;
+    assert(same.*.n == i32(5), "the same type as Box");
+  };
+  assert((_drops - before) == i32(5), "dropped once");
+});
+test("a box by the name of a parameter", {
+  h := Hold(Box)(v : Box(Counted).new(Counted(n : i32(2))));
+  assert(h.v.*.n == i32(2), "a field of it");
+});
+test("a box by another name in a type of its own and behind a dyn", {
+  t := Tree.Node(left : B(Tree).new(Tree.Leaf), v : i32(3));
+  assert(match(&t, .Node(l, v) => (match(&l.*, .Leaf => true, _ => false) && (v.* == i32(3))), .Leaf => false), "recursion");
+  (d : Box(Dyn(Speaks))) = dyn(B(Counted).new(Counted(n : i32(4))));
+  assert(d.*.say() == i32(4), "dyn");
+});
+test("the shared cells and the interior-mutability cell by another name", {
+  r := R(Counted).new(Counted(n : i32(6)));
+  (r2 : Rc(Counted)) = R.clone(r);
+  a := A(i32).new(i32(7));
+  s := Slot(n : U(i32).new(i32(8)));
+  s.set(i32(9));
+  assert((r2.*.n == i32(6)) && (a.* == i32(7)) && (s.read() == i32(9)), "each holds its value");
+});
+_half :: (fn(n : i32) -> Res(i32, i32))(if((n % i32(2)) == i32(0), .Ok(n / i32(2)), .Err(n)));
+_quarter :: (fn(n : i32) -> Res(i32, i32))({
+  h := try(_half(n));
+  _half(h)
+});
+_first :: (fn(o : O(u16)) -> O(u16))({
+  x := try(o);
+  O(u16).Some(x + u16(1))
+});
+test("try takes a Result and an Option by another name", {
+  assert(match(_quarter(i32(8)), .Ok(v) => (v == i32(2)), .Err(_) => false), "each step");
+  assert(match(_quarter(i32(6)), .Ok(_) => false, .Err(e) => (e == i32(3))), "the second fails");
+  assert(match(_first(.Some(u16(1))), .Some(v) => (v == u16(2)), .None => false) && _first(.None).is_none(), "an option");
+});
+test("a Result by another name that nobody uses is E0617", {
+  comptime_expect_error({
+    _half(i32(3));
+  }, "This statement drops a Result");
+});

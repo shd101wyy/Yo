@@ -215,7 +215,8 @@ the ordinary suspension/resume machinery.
 Neither `match` nor a pattern reads through a raw pointer (E0623): `.*` is the
 only dereference, so write `match(p.*, …)` inside `unsafe(...)`, or
 `match(&p.*, …)` when the value is not `Copy`. A binding or `_` at a raw
-pointer position, inside a payload or a field, takes the pointer itself.
+pointer position (as the scrutinee, or inside a payload or a field) takes the
+pointer itself.
 
 ## How a `match` takes its scrutinee
 
@@ -271,7 +272,7 @@ The rules of a consuming `match`:
   selected, so a guard that fails leaves the payload for the next arm.
 - The parts an arm does not bind (`_`, a field it does not list) are dropped
   when the arm is entered. A binding the arm still owns at its end is dropped
-  there; one it moves is gone.
+  there, the last one first; one it moves is gone.
 - A value of a type with a `Drop` impl of its own ends whole: its destructor
   runs once, then its fields are dropped. An arm that binds none of its parts
   (`_ => …`, `.Closed => …`) drops it when the arm is entered, and one that

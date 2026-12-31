@@ -116,9 +116,7 @@
   object_key,
   file_hash,
   libraries_seen,
-  library_directories,
   tool_identity,
-  ask_compiler,
   compiler_content_id,
   kept_text,
   keep_text,
@@ -147,7 +145,7 @@
   is_link_only_flag,
   is_shareable_cflag,
   shareable_options,
-  without_shell_output
+  leave_shell_output_out
 } :: import("./shared-cache.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
@@ -254,9 +252,10 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, name_host_compiler, named_compiler, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple, _check_compiler_available } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
+{ host_target, name_host_compiler, named_compiler, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
+{ ask_cc, cc_linker, cc_subcommand, cc_version, library_directories, own_lld } :: import("./cc-answers.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
@@ -1017,7 +1016,9 @@ _apply_fixes_to_file :: (
       fixes.get(fi).cloned(),
       .Some(f) => if(f.row < lines.len(), {
         old_line := match(lines.get(f.row).cloned(), .Some(l) => l, .None => String.new());
-        lines(f.row) = _splice_runes(&old_line, f.col, f.len, f.replacement.clone());
+        // A diagnostic counts the columns of the first line without a byte order mark.
+        bom := cond(((f.row == usize(0)) && old_line.chars().next().is_some_and(c => (c.char == u32(0xFEFF)))) => usize(1), true => usize(0));
+        lines(f.row) = _splice_runes(&old_line, f.col + bom, f.len, f.replacement.clone());
         applied = (applied + usize(1));
       }),
       .None => ()
@@ -3855,12 +3856,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
     match(
       ve,
       .Some(vname) => {
-        // Concatenated, not one template: a backtick template does not
-        // interpolate `${...}` when a backslash precedes the `$`, so
-        // `${clang_lib}\\${vname}\\lib\\windows` built a LITERAL `${vname}`
-        // into the path and the probe silently found nothing
-        // (issues/backslash-then-interpolation-in-a-template-is-not-interpolated.md).
-        win_lib := (`${clang_lib}\\` + vname + String.from("\\lib\\windows"));
+        win_lib := `${clang_lib}\\${vname}\\lib\\windows`;
         win_found := io.await(exists(Path.new(win_lib.as_str()), io));
         if(win_found, {
           return(Option(String).Some(win_lib));
@@ -4233,7 +4229,7 @@ _chunk_obj_path :: (fn(cf : &String) -> String)(
 // externalizes), and NO flag for zig and emcc (as wasm had already; their
 // LTO story is separate). For `--cc cc` — a driver whose backend is
 // whatever the OS points `cc` at — the family is learned ONCE from
-// `cc --version` and cached process-wide (`_cc_probe_lto_family`). When the
+// `cc --version` (`cc_version`, src/cc-answers.yo). When the
 // family cannot be learned (the probe fails, or the version output names
 // neither), NO flag is passed: the chunked build then behaves like
 // `--no-chunk-lto` instead of gambling a spelling the compiler may reject.
@@ -4324,39 +4320,6 @@ _cc_version_lto_family :: (
   );
   _CC_LTO_FAMILY_NONE
 });
-(mut(g_cc_lto_family) : Option(u8)) = Option(u8).None;
-/// The LTO family of the driver literally named `cc` (the `--cc cc` case),
-/// learned once from `cc --version` and cached process-wide. Any probe or
-/// spawn failure is NONE — a build then runs without the chunk LTO flag
-/// rather than with a guess.
-_cc_probe_lto_family :: (
-  fn(cc : &String, io : Io, ensures((r == _CC_LTO_FAMILY_GCC) || (r == _CC_LTO_FAMILY_CLANG) || (r == _CC_LTO_FAMILY_NONE))) -> (r : u8)
-)({
-  match(
-    g_cc_lto_family,
-    .Some(f) => {
-      return(f);
-    },
-    .None => ()
-  );
-  (family : u8) = _CC_LTO_FAMILY_NONE;
-  mut(probe) := Command.new(cc.as_str());
-  probe = probe.arg("--version");
-  out := match(
-    io.await(probe.output(io)),
-    .Ok(v) => v,
-    .Err(_e) => {
-      g_cc_lto_family = Option(u8).Some(_CC_LTO_FAMILY_NONE);
-      return(_CC_LTO_FAMILY_NONE);
-    }
-  );
-  if(out.status.raw == i32(0), {
-    ver := String.from_bytes(out.stdout.clone());
-    family = _cc_version_lto_family(&ver);
-  });
-  g_cc_lto_family = Option(u8).Some(family);
-  family
-});
 /// What links the units of an optimized build with ThinLTO.
 ThinLinker :: enum(
   /// LLVM's, which the C compiler finds. The only one on Windows.
@@ -4440,7 +4403,7 @@ _find_thin_linker :: (fn(base : &String, cc : &String, family : u8, target : &Ta
   if(family != _CC_LTO_FAMILY_CLANG, {
     return(.Missing(`${cc.*} has no ThinLTO`));
   });
-  if(is_target_windows(target) || (is_target_linux(target) && ask_compiler(cc, &Option(String).None, "-print-prog-name=ld.lld", io).contains("/")), {
+  if(is_target_windows(target) || (is_target_linux(target) && ask_cc(cc, "-print-prog-name=ld.lld", io).contains("/")), {
     if(_links_thin(base, cc, &_thin_link_args(&ThinLinker.Lld, usize(1), &String.new(), target), io), {
       return(.Lld);
     });
@@ -4459,22 +4422,9 @@ _object_cache_off :: (fn() -> bool)(
 /// directory). The name alone when the command cannot be run; the compile that
 /// follows then fails and stores nothing.
 _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : String))({
-  mut(probe) := Command.new(cc.as_str());
-  match(
-    cc_subcommand(cc),
-    .Some(tool) => {
-      probe = probe.arg(tool.as_str());
-    },
-    .None => ()
-  );
-  probe = probe.arg("--version");
   // An update of Apple's SDK comes with another Apple clang, and with the same bundled one.
   sdk := match(macos_sdk(io), .Some(dir) => tool_identity(&`${dir}/SDKSettings.json`, io), .None => String.new());
-  match(
-    io.await(probe.output(io)),
-    .Ok(out) => `${tool_identity(cc, io)}\n${sdk}\n${String.from_bytes(out.stdout.clone())}`,
-    .Err(_) => cc.clone()
-  )
+  match(cc_version(cc, io), .Some(says) => `${tool_identity(cc, io)}\n${sdk}\n${says}`, .None => cc.clone())
 });
 /// `-I` and `-D` of a compile.
 _include_and_define_flags :: (fn(include_paths : &ArrayList(String), defines : &ArrayList(String), ensures(r.len() == (include_paths.len() + defines.len()))) -> (r : ArrayList(String)))({
@@ -5965,8 +5915,8 @@ _archiver :: (fn(cc : &String, target : &TargetInfo, io : Io, ensures(!r.is_empt
       words.push(String.from(if(tool == "clang", "llvm-ar", "ar")));
     },
     .None => {
-      llvm := if(is_target_windows(target), ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=llvm-ar", io), String.new());
-      words.push(if(!llvm.is_empty() && _check_compiler_available(&llvm, io), llvm, String.from("ar")));
+      llvm := if(is_target_windows(target), ask_cc(cc, "-print-prog-name=llvm-ar", io), String.new());
+      words.push(if(!llvm.is_empty() && cc_version(&llvm, io).is_some(), llvm, String.from("ar")));
     }
   );
   words
@@ -6186,19 +6136,42 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
   try(_print_compile_profile(profile_json.clone(), io));
   .Ok(())
 });
-/// A program whose C is smaller than this, in bytes, is compiled sooner than a
-/// finished build of it is found again, compared and copied, once std comes
-/// from its image. Measured with `println` in one line (135 KB of C): 1.1 G
-/// instructions, and 3.5 G when the build is shared too.
-_TOO_SMALL_TO_SHARE :: usize(524288);
-/// Whether the C in `units` is that small.
-_is_small :: (fn(units : &ArrayList(String), io : Io, ensures(r || !units.is_empty())) -> (r : bool))({
+/// A program with less C than this, in bytes, is not shared: to keep a build
+/// costs more than one that finds it saves, once std comes from its image.
+/// Measured on x86_64 Linux with clang 21, in instructions (2026-12-31): to
+/// keep a build costs 1.5 G, and one that is found costs 1.6 G instead of the
+/// whole compile, so a compile must cost 3.1 G for one hit to pay for one miss.
+/// A program that reads a file has 860 KB of C and costs 3.0 G, an HTTP server
+/// has 1.2 MB and costs 8.0 G. clang needs three to five times as much for the
+/// same C with optimization, and the first of the two costs 9.1 G then.
+_too_small_to_share :: (fn(optimize : &String, ensures((r == usize(1048576)) || (r == usize(524288)))) -> (r : usize))(
+  if(optimize.is_empty() || (optimize.* == "0"), usize(1048576), usize(524288))
+);
+/// Whether the C in `units` is less than `limit`.
+_is_small :: (fn(units : &ArrayList(String), limit : usize, io : Io, ensures(r || (limit == usize(0)) || !units.is_empty())) -> (r : bool))({
   mut(bytes) := usize(0);
   for(units, u => {
-    bytes = (bytes + match(io.await(metadata(Path.new(u.as_str()), io)), .Ok(md) => usize(md.len()), .Err(_) => _TOO_SMALL_TO_SHARE));
+    bytes = (bytes + match(io.await(metadata(Path.new(u.as_str()), io)), .Ok(md) => usize(md.len()), .Err(_) => limit));
   });
-  bytes < _TOO_SMALL_TO_SHARE
+  bytes < limit
 });
+/// Whether a word of `--cflags` speaks to the linker, or chooses it.
+_speaks_to_the_linker :: (fn(word : &String, ensures(!r || word.starts_with("-"))) -> (r : bool))(
+  word.starts_with("-Wl,") || (word.* == "-Xlinker") || word.starts_with("-T") || word.starts_with("-fuse-ld") || word.starts_with("--ld-path") || word.starts_with("-B")
+);
+/// The `ld.lld` that a program is linked with in place of the linker its C
+/// compiler runs: the one that was installed with a clang, on Linux. To link a
+/// small program costs it a quarter of what GNU's `ld` needs. `.None` leaves
+/// the choice to the C compiler: for gcc, for another target than this machine,
+/// and when `--cflags` has a word for the linker, which may be one that `lld`
+/// has not.
+_quick_linker :: (fn(cc : &String, other_target : bool, cflags : &String, io : Io, ensures(r.is_none() || !other_target)) -> (r : Option(String)))(
+  if(
+    (platform != Platform.Linux) || other_target || !((cc.* == "clang") || (cc.* == "cc")) || cflags.split(" ").any(word => _speaks_to_the_linker(&word.to_string())),
+    .None,
+    own_lld(cc, io)
+  )
+);
 /// The key of the build `argv` asks for: everything that is known before the
 /// evaluation and that the artifact depends on. `.None` when it cannot be
 /// shared. Its first 16 digits are of what this process knows by itself. When
@@ -6206,7 +6179,7 @@ _is_small :: (fn(units : &ArrayList(String), io : Io, ensures(r || !units.is_emp
 /// compiler and `pkg-config` are asked for the rest once there is a build to
 /// share.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), bundled : &Option(BundledCc), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, other_target : bool, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), bundled : &Option(BundledCc), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6272,19 +6245,19 @@ _share_key :: (
     .None => ()
   );
   text.push(_cc_identity(cc, io));
-  linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
+  linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(_quick_linker(cc, other_target, cflags, io).unwrap_or(cc_linker(cc, io)));
   text.push(tool_identity(&linker, io));
   text.push(
     match(
       thin_linker,
-      .Lld => tool_identity(&ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld.lld", io), io),
+      .Lld => tool_identity(&ask_cc(cc, "-print-prog-name=ld.lld", io), io),
       .Own => String.new(),
       .Missing(why) => why.clone()
     )
   );
   text.push(tool_identity(&String.from("ar"), io));
   text.push(tool_identity(&String.from("llvm-ar"), io));
-  text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
+  text.push(libraries_seen(&library_directories(cc, &dirs, io), &names));
   text.push(g_openssl_includes.with(xs => xs.join("\n")));
   .Some(`${first_half}${sha256_hex(text.join("\n").to_bytes()).substring(usize(0), usize(48))}`)
 });
@@ -6981,6 +6954,7 @@ run_compile :: (
   if((cc == "") && target_triple.starts_with("wasm"), {
     cc = String.from("emcc");
   });
+  leave_shell_output_out();
   // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
   // asked for the types of C headers (src/codegen/llvm/probe.yo).
   ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
@@ -7124,17 +7098,10 @@ run_compile :: (
   if(no_cache, {
     _set := proc_env.set_var("YO_BUILD_NO_CACHE", "1");
   });
-  // The program names no directory of the shell it was built in.
-  match(
-    proc_env.var("NIX_LDFLAGS"),
-    .Ok(shell_flags) => {
-      _set := proc_env.set_var("NIX_LDFLAGS", without_shell_output(&shell_flags, &proc_env.var("out").unwrap_or(String.new())).as_str());
-    },
-    .Err(_) => ()
-  );
   artifact := if(static_library && !output.ends_with(".a"), `${output}.a`, output.clone());
   (share_key : String) = String.new();
   program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
+  other_target := ((target_triple != "") && (target_triple != host_target().triple));
   // Units of an optimized build are linked with ThinLTO, and the linker for it
   // is looked for here: the emission writes units or one file by the answer.
   // The bundled toolchain's linker is lld. For another target nothing is tried.
@@ -7142,7 +7109,7 @@ run_compile :: (
   thin_linker := cond(
     !optimized_units => ThinLinker.Own,
     bundled.is_some() => ThinLinker.Lld,
-    ((target_triple != "") && (target_triple != host_target().triple)) => ThinLinker.Missing(`nothing is known of the linker for ${target_triple}`),
+    other_target => ThinLinker.Missing(`nothing is known of the linker for ${target_triple}`),
     true => {
       // The directory of the artifact may not be there yet.
       match(
@@ -7154,7 +7121,7 @@ run_compile :: (
       );
       family := cond(
         (cc == "clang") => _CC_LTO_FAMILY_CLANG,
-        (cc == "cc") => _cc_probe_lto_family(&cc, io),
+        (cc == "cc") => _cc_version_lto_family(&cc_version(&cc, io).unwrap_or(String.new())),
         true => _CC_LTO_FAMILY_NONE
       );
       _find_thin_linker(&output, &cc, family, &target, io)
@@ -7192,7 +7159,7 @@ run_compile :: (
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, true, io),
+      _share_key(argv, &input_path, &artifact, &program, other_target, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, true, io),
       .Some(key) => {
         found := if(key.len() == usize(64), find_shared_build(&key, &program, io), Option(SharedBuild).None);
         match(
@@ -7745,7 +7712,7 @@ run_compile :: (
     if(c_spill_exists, {
       try(io.await(remove_file(Path.new(code_spill_path.as_str()), io)));
     });
-    small = (std_from_image && _is_small(&c_units, io));
+    small = (std_from_image && _is_small(&c_units, _too_small_to_share(&optimize), io));
     // One small unit is compiled and linked by one command: keeping its object
     // takes a run of the preprocessor and a command for the link.
     if(small && emit_chunks_auto && (chunk_c_files.len() == usize(1)), {
@@ -7921,7 +7888,7 @@ run_compile :: (
   mut(chunk_lto_link) := ArrayList(String).new();
   if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(&target)), {
     probed_family := cond(
-      (cc == "cc") => _cc_probe_lto_family(&cc, io),
+      (cc == "cc") => _cc_version_lto_family(&cc_version(&cc, io).unwrap_or(String.new())),
       true => _CC_LTO_FAMILY_NONE
     );
     lto_arg := _chunk_lto_arg(&cc, probed_family, &optimize, emit_chunks, chunk_no_lto, &target);
@@ -8063,7 +8030,7 @@ run_compile :: (
       share.key = String.new();
     });
     if(share.key.len() == usize(16), {
-      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, false, io).unwrap_or(String.new());
+      share.key = _share_key(argv, &input_path, &artifact, &program, other_target, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, false, io).unwrap_or(String.new());
     });
   });
   for(&_target_flags(&cc, &bundled, &target_triple, &target, &sysroot), flag => cmd.arg(flag.as_str()));
@@ -8256,6 +8223,9 @@ run_compile :: (
     );
     ei = (ei + usize(1));
   });
+  quick := if(is_target_linux(&target), _quick_linker(&program, other_target, &cflags, io), Option(String).None);
+  if(quick.is_some() && !cmd.recorded.contains(String.from("-fuse-ld=lld")), cmd.arg("-fuse-ld=lld"));
+  if(verbose, match(quick, .Some(linker) => println(`Linking with: ${linker}`), .None => ()));
   cmd.arg("-o");
   cmd.arg(output.as_str());
   // POSIX-only: MSVC has no m.lib (math lives in the CRT — LNK1181 on the
@@ -9934,6 +9904,7 @@ run_test :: (
   // target alone (`bundled_sanitizer_problem`): elsewhere the default ASan is
   // left out and the run says so. A YO_TEST_SANITIZE is an order, and the
   // compile answers it.
+  leave_shell_output_out();
   (mut(batch_cc) : String) = test_cc.clone();
   if((test_cc == "") && !test_target.starts_with("wasm"), {
     batch_cc = default_cc(io).unwrap_or(String.new());

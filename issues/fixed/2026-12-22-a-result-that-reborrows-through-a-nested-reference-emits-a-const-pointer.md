@@ -81,6 +81,28 @@ error: initializing 'int32_t *' (aka 'int *') with an expression of type 'const 
 
 `r := give(&h); addr_of(r.*)` fails the same way. `addr_of(x.*)` for a parameter `x : &(i32, static)` compiles, and `tests/ref-of-ref.test.yo` compares addresses that way until this is fixed.
 
+## The same error at a comparison
+
+Found 2026-12-30. `==` on two `&&i32` calls the blanket `Eq(&T)` at `T := &i32`, whose body passes `*lhs` on. The C of v0.2.97 is refused; the lowered body prints `true`.
+
+```yo
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  a := i32(3);
+  b := i32(3);
+  ra := &a;
+  rb := &b;
+  ra2 := &ra;
+  rb2 := &rb;
+  println(ra2 == rb2);
+});
+export(main);
+```
+
+```text
+error: passing 'const int32_t *const *' (aka 'const int *const *') to parameter of type 'const int32_t **' (aka 'const int **') discards qualifiers
+```
+
 ## Fixed
 
 The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.

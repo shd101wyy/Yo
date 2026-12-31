@@ -152,7 +152,7 @@ test("Test asm variable target output", {
   // out(reg, variable) — write directly to a variable
   cond(
     (arch == Arch.Aarch64) => {
-      x := i32(0);
+      mut(x) := i32(0);
       unsafe(
         asm(
           "mov {0}, #99",
@@ -162,7 +162,7 @@ test("Test asm variable target output", {
       assert(x == i32(99), "asm variable target should set x to 99");
     },
     (arch == Arch.X86_64) => {
-      x := i32(0);
+      mut(x) := i32(0);
       unsafe(
         asm(
           "mov {0}, 99",
@@ -174,6 +174,13 @@ test("Test asm variable target output", {
     },
     true => ()
   );
+});
+// A write needs `mut`, as an assignment does
+// (issues/fixed/2026-12-23-an-asm-out-writes-an-immutable-binding.md).
+test("Test asm variable target needs mut", {
+  x := i32(0);
+  comptime_expect_error(unsafe(asm("nop", out(reg, x))), "it is a binding declared without `mut`");
+  assert(x == i32(0), "x is untouched");
 });
 test("Test asm multiple outputs", {
   // Two outputs → tuple return

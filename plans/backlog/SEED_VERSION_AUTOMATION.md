@@ -103,8 +103,8 @@ ACTION: add the Workflows permission to `RELEASE_PAT`.
 `r == self._slot.get()`. The seed takes it since v0.2.92, and `check ./std` passes.
 
 **Tried and reverted on 2026-12-31** (batch 2 of v0.2.98): `tests/sync/refcell.test.yo` then gives C that names a type
-nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
-with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
+nobody declares (`issues/fixed/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
+with every printer and with v0.2.97. The fix is in v0.2.99. **Once `SEED_VERSION` carries it:** respell the five
 accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
 
 ## Seed-gated follow-up (2026-12-30): `proved_checks` in the configs of `std/build.yo` (PROOF_KERNEL KE)

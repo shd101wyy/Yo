@@ -104,7 +104,7 @@ Filed this cycle and still open:
 | `issues/retired/the-wrapper-payload-clash-is-not-reported-inside-a-generic-body.md` | S3 | Decision 32 gap |
 | `issues/fixed/derive-clone-costs-17-ms-per-type.md` | S3 | Compile time |
 | `issues/tests-declared-under-src-are-never-run-by-ci.md` | S3 | |
-| `issues/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md` | S3 | Filed during Gen B |
+| `issues/fixed/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md` | S3 | Filed during Gen B |
 
 Older VBD-relevant S1s still open: `issues/fixed/a-borrowing-future-can-carry-an-imm-borrow-across-an-rc-deref-with-no-mark.md` (V3 async), `issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md`, and `issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`. `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md` is input to V2b (decision 39). For the full categorized list, run `python scripts/gen-issue-triage.py` locally; the generated `issues/TRIAGE.md` is untracked.
 
