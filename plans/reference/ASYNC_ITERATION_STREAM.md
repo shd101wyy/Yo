@@ -134,7 +134,7 @@ still broken there, so `flat_map` should be LAST).
 > and an `io.await` inside a function the task calls BLOCKS instead of
 > suspending (probed: an `Iterator.next` that awaits, driven by a plain `for`
 > inside a task, compiles silently and runs serialised or deadlocks,
-> `issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
+> `issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
 > `for_await` was pure sugar for the written-out loop and the only std
 > construct that hid a suspension point behind a name, which is its whole bug
 > history. The loop is written out:

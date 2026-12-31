@@ -523,7 +523,7 @@ function the task calls, it blocks" (`pack/context.md:479`), and
 blocking await nests the event loop and can deadlock. The check is dynamic:
 `YO_ASYNC_STRICT=1` panics at the first one, `yo test` sets it, and it has a
 known hole
-(`issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
+(`issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md`).
 
 ```yo
 settle :: (fn(io : Io) -> unit)({
