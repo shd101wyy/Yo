@@ -8957,6 +8957,37 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
   c := path.to_cstr();
   _r := unsafe(unlink((*char)(c.ptr().unwrap())));
 });
+/// The name of signal `n`: `SIGSEGV (11)`. The numbers are those of Linux and
+/// macOS, which differ only for SIGBUS; the Windows runtime maps its crash
+/// codes onto them.
+_signal_text :: (fn(n : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  name := cond(
+    (n == i32(1)) => "SIGHUP",
+    (n == i32(2)) => "SIGINT",
+    (n == i32(3)) => "SIGQUIT",
+    (n == i32(4)) => "SIGILL",
+    (n == i32(5)) => "SIGTRAP",
+    (n == i32(6)) => "SIGABRT",
+    (n == if(platform == Platform.Macos, i32(10), i32(7))) => "SIGBUS",
+    (n == i32(8)) => "SIGFPE",
+    (n == i32(9)) => "SIGKILL",
+    (n == i32(11)) => "SIGSEGV",
+    (n == i32(13)) => "SIGPIPE",
+    (n == i32(14)) => "SIGALRM",
+    (n == i32(15)) => "SIGTERM",
+    true => ""
+  );
+  if(name == "", `signal ${n.to_string()}`, `${name} (${n.to_string()})`)
+});
+/// How a process with the raw wait status `status` ended: `exit code 1`, or
+/// `killed by signal SIGABRT (6)`.
+_process_end_text :: (fn(status : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  { exit_status, term_signal } :: import("std/sys/process");
+  cond(
+    (term_signal(status) > i32(0)) => `killed by signal ${_signal_text(term_signal(status))}`,
+    true => `exit code ${exit_status(status).to_string()}`
+  )
+});
 /// Read back one finished worker: replay its captured stdout and stderr (when
 /// `replay`), read its verdict and remove its three files. A worker that ended
 /// without a verdict counts as one failed test, and the runner says so: it
@@ -8965,7 +8996,6 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
 _test_fork_collect :: (
   fn(base : &String, file : &String, status : i32, replay : bool, bail : bool) -> _TestForkVerdict
 )({
-  { exit_status, term_signal } :: import("std/sys/process");
   out_p := `${base}.out`;
   err_p := `${base}.err`;
   res_p := `${base}.res`;
@@ -9000,10 +9030,7 @@ _test_fork_collect :: (
     .None => ()
   );
   if(replay, {
-    why := cond(
-      (term_signal(status) > i32(0)) => `killed by signal ${term_signal(status).to_string()}`,
-      true => `exit ${exit_status(status).to_string()}`
-    );
+    why := _process_end_text(status);
     eprintln(`yo: error: test: ${file} — the forked worker ended without a verdict (${why}); counted as one failed test`);
   });
   _TestForkVerdict(passed : usize(0), failed : usize(1), bailed : bail)
@@ -10833,7 +10860,7 @@ run_test :: (
               broken.is_some() => `a proved check failed: ${broken.clone().unwrap_or(String.new())}\n${combined}`,
               timed_out => `${_test_timeout_message(&t.name, &file, test_timeout_s, outlived_exit)}\n${combined}`,
               has_leak => `Memory leak detected:\n${combined}`,
-              true => `Test failed with exit code ${t_status.to_string()}\n${combined}`
+              true => `Test failed: ${_process_end_text(t_status)}\n${combined}`
             );
             first_line := match(err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
