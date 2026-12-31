@@ -184,7 +184,7 @@ rm -rf "$WORK/o" "$WORK/toolchain" "$WORK/ssl"
 mkdir -p "$WORK/o" "$WORK/toolchain" "$WORK/ssl/include" "$WORK/ssl/lib"
 tar xf "$ARCHIVE" -C "$WORK/toolchain" --strip-components=1
 network=none
-if [ -n "${YO_TAG:-}" ]; then network=bridge; fi
+if [ -n "${YO_TAG:-}" ]; then network="host -e http_proxy -e https_proxy"; fi
 if [ "$1" = self ]; then
   docker run --rm --network host -e http_proxy -e https_proxy -v "$WORK/ssl:/s" "$ALPINE" sh -euc \
     "apk add --no-cache -q openssl-dev openssl-libs-static; cp -R /usr/include/openssl /s/include/;
@@ -196,6 +196,7 @@ if [ "$1" = self ]; then
 fi
 # ThreadSanitizer starts itself again with no address randomization, and io_uring is what the runtime uses first: docker's
 # default profile refuses both.
+# shellcheck disable=SC2086 # a list of options
 docker run --rm --network $network --security-opt seccomp=unconfined --user "$(id -u):$(id -g)" -e YO_TAG \
   -v "$PWD:/w:ro" -v "$BUNDLE:/yo:ro" -v "$ARCHIVE:/toolchain.tar.xz:ro" -v "$WORK/toolchain:/toolchain:ro" \
   -v "$WORK/ssl:/ssl:ro" -v "$WORK/o:/o" "$tag" sh /w/scripts/toolchain/gate.sh --inside "$@"

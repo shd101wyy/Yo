@@ -1,0 +1,38 @@
+//! What a `match` over a borrowed value does with the value and with the
+//! names of its patterns, in the C that is printed from lowered bodies
+//! (issues/fixed/2026-12-29-a-match-over-a-lent-field-of-a-temporary-drops-the-temporary-first.md,
+//! issues/fixed/2026-12-31-the-tree-emitter-passes-an-address-for-a-number-when-a-pattern-takes-the-name-of-a-variable.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Display } :: import("std/fmt/display");
+{ String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
+/// What happened, in order: the number of an arm that ran, 100 for a drop.
+(g_order : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+note :: (fn(n : i32) -> unit)(g_order.with_mut({ n }(xs) => xs.push(n)));
+Noisy :: struct(n : i32);
+impl(Noisy, Drop(drop : (fn(self : &mut Self) -> unit)(note(i32(100)))));
+one :: (fn() -> Noisy)(Noisy(n : i32(7)));
+test("a match over a lent field of a call's result drops the result after the arm", {
+  match(&one().n, k => note(k.*));
+  order := g_order.with(xs => xs.clone());
+  assert(order.len() == usize(2), "one arm, one drop");
+  assert(order(usize(0)) == i32(7), "the arm runs first");
+  assert(order(usize(1)) == i32(100), "then the value is dropped");
+});
+text_of :: (fn(generic(T : Type), x : &T, where(T <: Display)) -> String)(`${x}`);
+twice :: (fn(x : i32) -> i32)(x * i32(2));
+/// The pattern's `v` is a `&i32`; the parameter's is an `i32`.
+lent :: (fn(v : i32, o : &Option(i32)) -> String)({
+  inner := match(o, .Some(v) => text_of(v), .None => String.from("none"));
+  `${inner} ${v}`
+});
+copied :: (fn(v : i32, o : &Option(i32)) -> i32)({
+  inner := match(o, .Some(v) => twice(v.*), .None => i32(0));
+  (inner * i32(10)) + v
+});
+test("a pattern's name may be the name of a parameter", {
+  o := Option(i32).Some(i32(9));
+  assert(lent(i32(3), &o) == String.from("9 3"), "the payload, then the parameter");
+  assert(copied(i32(3), &o) == i32(183), "the payload's copy, then the parameter");
+});

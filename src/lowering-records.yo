@@ -1,66 +1,11 @@
-//! Records the evaluator writes because only the C emitter knew the fact
-//! (plans/backlog/LOWERED_IR.md §14.15). The lowering reads them. The emitter
-//! still decides on its own, and under `YO_CHECK_RECORDS` it compares its
-//! decision with the record at every site and aborts on a difference
-//! (codegen/utils/record-check.yo).
-{ String } :: import("std/string");
+//! What only the evaluation of a function's body tells about its signature, for
+//! the C prototype (codegen/functions/declarations.yo).
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { ExprId } :: import("./expr.yo");
-{ ExprInfoTable, expr_info_table_get } :: import("./expr-info.yo");
 { TypeValue } :: import("./types/definitions.yo");
 { is_some_type } :: import("./types/guards.yo");
 { get_all_some_types, opaque_types_text } :: import("./types/utils.yo");
-/// Per variable id: the node an owning temporary was made for.
-(g_temporary_nodes : RefCell(HashMap(usize, ExprId))) = RefCell(HashMap(usize, ExprId)).new(HashMap(usize, ExprId).new());
-/// The temporary of id `variable_id` was made to own the value of `node`
-/// (`attach_temp_variable_to_expr`).
-note_temporary_node :: (
-  fn(
-    variable_id : usize,
-    node : ExprId,
-    ensures(g_temporary_nodes.with({ variable_id }(m) => m.contains_key(&variable_id)))
-  ) -> unit
-)(
-  g_temporary_nodes.with_mut({ variable_id, node }(m) => {
-    _prev := m.insert(variable_id, node);
-  })
-);
-/// The node the temporary of id `variable_id` was made for, `.None` when the id
-/// is not a recorded temporary's.
-temporary_node :: (
-  fn(
-    variable_id : usize,
-    ensures(r.is_some() == g_temporary_nodes.with({ variable_id }(m) => m.contains_key(&variable_id)))
-  ) -> (r : Option(ExprId))
-)(
-  g_temporary_nodes.with({ variable_id }(m) => m.get(&variable_id).copied())
-);
-/// Whether the temporary `name` of id `variable_id` never holds a value,
-/// because its node was evaluated again and the value is in the temporary the
-/// node names now. A scope still lists a drop of the first one. `.None` when
-/// the id is not a recorded temporary's. Read it after evaluation ends: a
-/// trial that is undone gives the node its earlier temporary back.
-temporary_is_superseded :: (
-  fn(
-    variable_id : usize,
-    name : &String,
-    table : &ExprInfoTable,
-    ensures(r.is_some() == g_temporary_nodes.with({ variable_id }(m) => m.contains_key(&variable_id)))
-  ) -> (r : Option(bool))
-)(
-  match(
-    g_temporary_nodes.with({ variable_id }(m) => m.get(&variable_id).copied()),
-    .None => Option(bool).None,
-    .Some(node) => Option(bool).Some(
-      match(
-        expr_info_table_get(table, node),
-        .Some(info) => match(&info.variable_name(), .Some(now) => !(now.* == name.*), .None => true),
-        .None => true
-      )
-    )
-  )
-);
 /// Per function body (its root node): the type of the value it returns, for a
 /// function whose declared result is or holds an `Impl(...)`. The body is the
 /// key, not the function id: one specialization can be evaluated twice, each
@@ -102,4 +47,4 @@ opaque_result_of :: (
 )(
   g_opaque_results.with({ body }(m) => m.get(&body).cloned())
 );
-export(note_temporary_node, temporary_node, temporary_is_superseded, note_opaque_result, opaque_result_of, result_is_opaque);
+export(note_opaque_result, opaque_result_of, result_is_opaque);

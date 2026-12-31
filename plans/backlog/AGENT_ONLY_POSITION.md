@@ -55,7 +55,7 @@ What it does not mean:
 | The verifier's reach | outside the subset: 175 of 179 functions in `std/string`, 78 of 78 in `std/fmt`, 52 of 52 in `src/parser.yo`; 0 solver queries on each | cited: [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) §2.2 |
 | Written contracts | std's non-test files: 9 `ensures(` lines, 7 `requires(`, 10 `assumed()`, against 4,418 `(fn(` sites; 2 std files carry a verify pragma (`array-list.yo`, `hash-map.yo`) | measured |
 | A precondition in prose | 164 `///` lines in std say "panics"; 7 lines are a `requires` | measured |
-| Goldens | 557 CLI cases, four recorded files each; two open issues are wrong or stale goldens (`issues/a-wrong-cli-golden-reached-develop-between-two-gates.md`, `issues/five-cli-goldens-are-stale-against-the-current-compiler.md`) | measured |
+| Goldens | 557 CLI cases, four recorded files each; two open issues are wrong or stale goldens (`issues/a-wrong-cli-golden-reached-develop-between-two-gates.md`, `issues/retired/five-cli-goldens-are-stale-against-the-current-compiler.md`) | measured |
 | Decisions | about 350 numbered rows (`D7`, `G4`, `Q3` and the like) in `plans/`; 103 verdict files; 10 `scripts/check-*` scripts | measured |
 | The surface a model must load | `pack/context.md` is 24,542 bytes of a 24,576 cap; the full syntax rules are 1,348 lines | measured |
 | Two languages | `docs/en-US` 38 pages, 20,000 lines; `docs/zh-CN` 18,407 lines, held equal by a blocking gate (`scripts/check-docs.py`, `parity`); 911 source lines of Chinese text in 6 `src/` files | measured |

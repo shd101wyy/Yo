@@ -50,9 +50,10 @@
 //! with it what the arm owes (rule V8). An arm before it can fail after its
 //! first test, so the way into the last arm does not say it.
 //!
-//! **What a guard sees.** The bindings are made before the guard runs. A part
-//! a consuming arm moves out goes back to the scrutinee when the guard fails
-//! (`guard-rebind`), and the next arm binds again.
+//! **What a guard sees.** The bindings are made before the guard runs, the
+//! parts the arm leaves unbound among them, so that an exit in the guard can
+//! drop them all. A part a consuming arm moves out goes back to the scrutinee
+//! when the guard fails (`guard-rebind`), and the next arm binds again.
 //!
 //! **An or-pattern that binds.** The alternative that matched is held in a
 //! hidden `usize`: its bindings are made with the arm's others, after every
@@ -666,7 +667,7 @@ _name :: (
     .Declare => try(_declare(lx, &v, part, atom)),
     .Bind => if(!is_unbound, try(_store_part(lx, &v, part, atom, false))),
     .Enter => if(is_unbound, try(_store_part(lx, &v, part, atom, false))),
-    .GiveBack => if(!is_unbound, try(_store_part(lx, &v, part, atom, true)))
+    .GiveBack => try(_store_part(lx, &v, part, atom, true))
   );
   how := try(_how(&lx.*, &v, part, atom));
   if(how != _How.Move, {
@@ -828,12 +829,12 @@ _run_arm :: (
   match(
     &guard,
     .Some(g) => {
+      try(_pass(lx, t, arm, all.scrut, _Pass.Enter));
       operand := try(_test_operand(lx, g));
       _enter_if(lx, t, g, operand);
     },
-    .None => ()
+    .None => try(_pass(lx, t, arm, all.scrut, _Pass.Enter))
   );
-  try(_pass(lx, t, arm, all.scrut, _Pass.Enter));
   match(
     lookup_arm_entry_drops(ast_expr_id(&arm.arm_expr)),
     .Some(drops) => {

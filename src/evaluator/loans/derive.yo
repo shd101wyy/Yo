@@ -1688,17 +1688,16 @@ _function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id
   });
   .None
 });
-/// The loan that the closure `recv` is lent by for its call, and what it holds.
-/// Only an `FnMut` call has the loan: two of its results may both be made from
-/// one `&mut` capture. An `Fn` call gives no reference to the closure itself:
-/// its literal was refused if it returns one to a by-value capture (E0912), and
-/// is an `FnMut` if it returns one made from a `&mut` capture (E0913).
+/// What the closure `recv` holds, which the result of its call holds too. A call
+/// does not lend the closure to its result, `Fn` or `FnMut`: the literal of a
+/// closure whose result would point into its own record is refused (E0912, and
+/// E0923 for a reborrow of one capture stored behind another).
 _closure_receiver :: (fn(recv : &Option(_Value), ensures(recv.is_some() || r.holds.is_empty())) -> (r : _Receiver))(
   match(
     recv,
     .Some(v) => match(
       step_base(&v.view.ty),
-      Rc(.Reference(_, mutable, _)) => _Receiver(loan : if(mutable, v.at(usize(0)).clone(), _Vars.new()), holds : _all_of(v, usize(1))),
+      Rc(.Reference(..)) => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(1))),
       _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
     ),
     .None => _no_receiver()

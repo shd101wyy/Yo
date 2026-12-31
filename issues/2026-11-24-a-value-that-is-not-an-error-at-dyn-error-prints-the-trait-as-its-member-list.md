@@ -2,6 +2,8 @@
 
 **Severity:** S3: a misleading diagnostic. `exn.throw(dyn(Box.new("bad")))` is correctly rejected (a string is not an `Error`), but the message never names `Error`: it prints the trait as its one member's signature, and the required `Dyn` as `Dyn(ToString, (source : …), Clone)`. It carries no error code, so `yo explain` cannot help.
 
+**2026-12-31:** half repaired. with yo-b1c (961fe83f18) the message names the trait: "Type i32 does not implement the trait Error required by Dyn(Display, Error).". It still has no error code.
+
 - Filed: 2026-11-24 (lane akc-k2k3k6, re-verifying the pack's "`dyn(Box.new(e))` needs an `Error`" sharp edge with a tree binary built from develop `34359627e`).
 - Related: `issues/2026-11-23-e0623-at-a-template-part-names-append-to-and-prints-dyn-with-an-empty-slot.md` records the same type printer's empty slot (`Dyn(ToString, , Clone)`) at a different site.
 - 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `Exception` is deleted, so the reproducer below no longer compiles. The same message comes from any value that is not an `Error` at a `Dyn(Error)` slot; checked with the E-5b stage 1:

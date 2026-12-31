@@ -1,0 +1,243 @@
+//! Right programs whose C, printed from the syntax tree, was refused by the C
+//! compiler or ran in another order. The C comes from the lowered body now;
+//! each test names the document of its fault in issues/fixed/.
+{ assert } :: import("std/assert");
+import("std/fmt");
+{ Display } :: import("std/fmt/display");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+/// What ran, in order: 1 for a target, 2 for a right side.
+(g_order : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+note :: (fn(n : i32) -> unit)(g_order.with_mut({ n }(xs) => xs.push(n)));
+/// Whether the right side ran first, then the target, and nothing else.
+right_first :: (fn() -> bool)(
+  g_order.with_mut(xs => {
+    r := ((xs.len() == usize(2)) && (xs(usize(0)) == i32(2)) && (xs(usize(1)) == i32(1)));
+    xs.clear();
+    r
+  })
+);
+index :: (fn() -> usize)({
+  note(i32(1));
+  usize(0)
+});
+right :: (fn() -> i32)({
+  note(i32(2));
+  i32(4)
+});
+Holder :: struct(a : i32);
+place :: (fn(s : &mut Holder) -> &mut i32)({
+  note(i32(1));
+  &mut s.a
+});
+// 2026-12-24-an-assignment-to-an-indexed-place-runs-the-index-before-its-right-side
+test("the right side of an assignment runs before a call in its target", {
+  mut(s) := Holder(a : i32(0));
+  place(&mut s).* = right();
+  assert(right_first(), "a call's reference");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs(index()) = right();
+  assert(right_first(), "the index of a list");
+  mut(ar) := Array(i32, usize(2)).fill(i32(0));
+  ar(index()) = right();
+  assert(right_first(), "the index of an array");
+  xs(index()) = {
+    note(i32(2));
+    s.a
+  };
+  assert(right_first(), "a block on the right");
+  assert((s.a == i32(4)) && (xs(usize(0)) == i32(4)) && (ar(usize(0)) == i32(4)), "the values");
+});
+// 2026-12-30-a-for-binding-with-the-name-of-an-outer-local-gives-invalid-c
+test("a for binding has the name of an outer local", {
+  mut(l) := ArrayList(String).new();
+  l.push(String.from("a"));
+  l.push(String.from("b"));
+  wanted := String.from("a");
+  mut(others) := i32(0);
+  mut(t) := usize(0);
+  while(t < usize(2), t = (t + usize(1)), {
+    for(
+      &l,
+      t => if(t.* != wanted, {
+        others = (others + i32(1));
+      })
+    );
+  });
+  assert(others == i32(2), "one other string in each round");
+});
+_small :: (fn(ps : &ArrayList(i32)) -> bool)(ps.iter().all(p => (p.* > i32(0))));
+build :: (fn(n : i32, ensures(match(&r, .Some(ps) => _small(ps), .None => true))) -> (r : Option(ArrayList(i32))))({
+  mut(ps) := ArrayList(i32).new();
+  if(n > i32(5), {
+    return(.None);
+  });
+  ps.push(n);
+  .Some(ps)
+});
+// 2026-12-30-a-name-that-an-ensures-binds-and-a-local-share-gives-invalid-c
+test("a name that an ensures binds is the name of a local", {
+  assert(build(i32(4)).is_some(), "at the end");
+  assert(build(i32(9)).is_none(), "at the return");
+});
+H :: struct(r : &i32);
+// 2026-12-27-a-cond-of-reference-fields-inside-a-variant-is-invalid-c
+test("a cond of reference fields inside a variant", {
+  a := i32(1);
+  b := i32(2);
+  k := H(r : &a);
+  j := H(r : &b);
+  first := Option(&i32).Some(cond((b == i32(2)) => k.r, true => j.r));
+  second := Option(&i32).Some(cond((b == i32(1)) => k.r, true => j.r));
+  assert(match(first, .Some(r) => (r.* == i32(1)), .None => false), "the first arm");
+  assert(match(second, .Some(r) => (r.* == i32(2)), .None => false), "the last arm");
+});
+// 2026-12-23-an-option-of-a-reference-printed-with-to-string-passes-the-wrong-pointer-in-c
+test("an Option of a reference has a text", {
+  a := i32(41);
+  o := Option(&i32).Some(&a);
+  assert(o.to_string() == String.from("Some(41)"), "the referent's text");
+});
+// 2026-12-28-a-method-on-a-field-of-a-borrowed-closure-parameter-gets-a-const-pointer
+test("a method on a field of a borrowed closure parameter, and on the parameter", {
+  mut(pairs) := ArrayList(Tuple(String, String)).new();
+  pairs.push((String.from("a"), String.from("b")));
+  text := pairs.iter().fold(String.from("a c"), (out, named) => out.replace(named.0.clone(), named.1.as_str()));
+  assert(text == String.from("b c"), "a field's view");
+  mut(lines) := ArrayList(String).new();
+  lines.push(`a b`);
+  lines.push(`c`);
+  n := lines.iter().filter(l => (l.split(" ").count() == usize(2))).count();
+  assert(n == usize(1), "a reference to a reference");
+});
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  get : (fn(self : &Self) -> E)(self.v),
+  either : (fn(self : &Self, o : &Self, own : bool) -> E)(cond(own => self.v, true => o.v)),
+  both : (fn(self : &Self) -> Tuple(E, i32))((self.v, i32(1)))
+);
+field_of :: (fn(generic(E : Type), x : Bx(E), where(E <: Copy)) -> E)(x.v);
+field_through :: (fn(generic(E : Type), x : &Bx(E), where(E <: Copy)) -> E)(x.v);
+// 2026-12-22-a-field-typed-by-a-type-parameter-returned-at-a-reference-type-emits-its-referent
+// 2026-12-23-a-generic-function-that-returns-a-field-typed-by-its-parameter-returns-the-referent-in-c
+// 2026-12-23-a-generic-result-that-is-a-reference-field-returns-its-referent-in-c
+test("a field typed by a type parameter is returned at a reference type", {
+  mut(x) := ArrayList(i32).new();
+  x.push(i32(1));
+  b := Bx(&ArrayList(i32))(v : &x);
+  assert(b.get()(usize(0)) == i32(1), "a method");
+  p := i32(5);
+  q := i32(6);
+  l := Bx(&i32)(v : &p);
+  r := Bx(&i32)(v : &q);
+  assert(l.either(&r, true).* == i32(5), "one arm of a cond");
+  assert(l.either(&r, false).* == i32(6), "the other arm");
+  assert(l.both().0.* == i32(5), "a part of a tuple");
+  assert(field_through(&r).* == i32(6), "of a borrowed parameter");
+  assert(field_of(l).* == i32(5), "of a parameter by value");
+});
+second_of :: (fn(generic(E : Type), v : E, x : Bx(E)) -> E)(x.v);
+// 2026-12-23-a-lend-at-a-generic-by-value-slot-before-a-constructor-argument-is-stored-as-its-referent
+test("a lend at a generic by-value slot stands before a constructor", {
+  a := i32(41);
+  b := i32(42);
+  assert(second_of(&a, Bx(&i32)(v : &b)).* == i32(42), "the second argument");
+});
+length_of :: (fn(v : Impl(Display)) -> usize)(v.to_string().len());
+// 2026-11-28-an-impl-trait-parameter-given-a-reference-is-specialized-at-its-referent-and-the-c-does-not-compile
+test("an Impl(Trait) parameter is given a reference", {
+  s := String.from("abc");
+  r := &s;
+  assert(length_of(r) == usize(3), "a string's");
+  i := i32(12);
+  assert(length_of(&i) == usize(2), "a number's");
+});
+Nd :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(a : &(String, p), i : i32, next : Option(Box(Nd(p)))));
+// 2026-12-25-a-reference-field-read-through-a-recursive-link-of-an-origin-constructor-emits-invalid-c
+test("a reference field is read through the link of a recursive type with an origin", {
+  x := String.from("x");
+  y := String.from("y");
+  n := Nd((x, y))(a : &x, i : i32(1), next : .None);
+  m := Nd((x, y))(a : &y, i : i32(2), next : .Some(Box.new(n)));
+  match(
+    &m.next,
+    .Some(k) => {
+      assert(k.*.*.a.* == String.from("x"), "the reference");
+      assert(k.*.*.i == i32(1), "the number beside it");
+    },
+    .None => assert(false, "there is a link")
+  );
+});
+W :: struct(items : Array(i32, 3));
+impl(W, view : (fn(self : &Self) -> &[i32])(unsize(&self.items)));
+all_of :: (fn(a : &Array(i32, 3)) -> &[i32])(unsize(a));
+// 2026-11-16-a-reference-result-whose-body-is-unsize-of-a-lend-emits-a-deref-of-the-fat-pair
+test("a function that returns a slice has unsize of a lend as its body", {
+  w := W(items : Array(i32, 3)(1, 2, 3));
+  assert(w.view().len() == usize(3), "a method");
+  a := Array(i32, 3)(4, 5, 6);
+  r := all_of(&a);
+  assert((r.len() == usize(3)) && (r(usize(2)) == i32(6)), "a function");
+});
+Cell1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+impl(generic(T : Type), Cell1(T), get : (fn(self : &Self) -> &T)(&self.x));
+// 2026-12-21-a-generic-field-lend-at-a-str-reference-type-argument-returns-the-field-value-in-c
+test("a generic lend of a field at a string view", {
+  s := String.from("hey");
+  c := Cell1(&str)(x : s.as_str());
+  r := c.get();
+  assert(r.*.len() == usize(3), "the view behind the reference");
+});
+closure_through :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),
+    true => {
+      g := closure_through(n - i64(1));
+      g
+    }
+  )
+);
+countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => {
+      f := countdown(n - i32(1), io);
+      io.await(BoxFuture.new(f)) + i32(1)
+    }
+  ))
+);
+ping :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(1)) => n,
+    true => (io.await(BoxFuture.new(pong(n - i32(1), io))) + i32(1))
+  ))
+);
+pong :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    g := ping(n, io);
+    io.await(g)
+  })
+);
+never_awaited :: (fn(s : &String, n : i32, io : Io) -> Impl(Future(usize)))({
+  if(n > i32(0), {
+    mut(t) := String.from("hello heap string");
+    g := never_awaited(&t, n - i32(1), io);
+    t = String.from("other");
+    assert(t == String.from("other"), "the local after the future");
+  });
+  io.async({ s }(_io : Io) => s.len())
+});
+// 2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type
+test("a local is bound to a recursive call", {
+  f := closure_through(i64(2));
+  assert(f(i64(10)) == i64(10), "a closure");
+  assert(io.await(countdown(i32(5), io)) == i32(5), "a future");
+  assert(io.await(ping(i32(5), io)) == i32(5), "two functions that call each other");
+  s := String.from("outer heap string");
+  assert(io.await(never_awaited(&s, i32(1), io)) == usize(17), "a future that nothing awaits");
+});

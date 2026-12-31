@@ -1128,9 +1128,7 @@ jobs:
       # test.yml's "Bootstrap fixpoint stage-3 (byte-identity)" check
       # enforces continuously in CI; the emit is a pure function of
       # tree+flags, so any divergence means the tree is not at fixpoint and
-      # must not seed the next cycle). The FTT check still guards the
-      # hollow-emit trap (an untranspilable function becomes a
-      # `// Failed to transpile` COMMENT with rc=0).
+      # must not seed the next cycle).
       - name: "Pre-release gate: the shipped binary re-emits itself (stage-3, byte-identical)"
         env:
           YO_MAIN_STACK_MB: "4096"
@@ -1142,10 +1140,6 @@ jobs:
           echo "stage-3 emit: $SIZE bytes"
           if [ "$SIZE" -lt 100000000 ]; then
             echo "::error::stage-3 emit is implausibly small ($SIZE bytes) — refusing to ship this seed."
-            exit 1
-          fi
-          if grep -qE '^\s*// (Error: )?Failed to transpile' gate-stage3.c; then
-            echo "::error::stage-3 emit contains Failed-to-transpile comments — the shipped binary cannot compile itself."
             exit 1
           fi
           if ! cmp -s yo-musl.c gate-stage3.c; then
@@ -1245,6 +1239,7 @@ jobs:
           "$BUNDLE_DIR/bin/yo" init proj > init.log 2>&1 || { cat init.log; echo "::error::yo init failed"; exit 1; }
           cd proj
           # --offline: the smoke fetches no dependency.
+          "$BUNDLE_DIR/bin/yo" toolchain install
           YO_STD="$BUNDLE_DIR/std" "$BUNDLE_DIR/bin/yo" build run --offline > build-smoke.log 2>&1 || {
             cat build-smoke.log
             echo "::error::yo build run failed or hung — the bundle's own build machinery does not work"

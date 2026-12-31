@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a shared reference read in a value position (a tuple element, a field read, a nested block's tail) is E0926 for every `&T` except `&str`, so code that copies a `&i32` or a `&Point` must spell around a rule the language already has
 
+**2026-12-31, yo-b1d, C backend and `--backend llvm`:** narrowed. `field-read.yo`, `nested-block-tail.yo` and `nested-block-tail-str.yo` compile and run; `tuple-destructure.yo` is still E0926.
+
 Filed 2026-11-30 by S3b-`str` PR B (lane s3b-b), per V0282-VERDICTS Q-A2.
 
 ## The rule and where it is implemented
@@ -64,7 +66,7 @@ of PR B (Q-A2: "do NOT generalize A2 in PR B").
 
 ## Related
 
-- `issues/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md`
-- `issues/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`
+- `issues/fixed/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md`
+- `issues/fixed/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`
 - `issues/fixed/2026-11-22-a-shared-reference-field-read-bare-is-e0926-instead-of-a-copy.md`
 - `issues/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.md`

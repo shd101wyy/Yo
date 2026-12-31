@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program is refused, with a message about raw pointers and no code.
 
+**Still there** (2026-12-31, yo-b1d, C backend and `--backend llvm`). The program is `repros/2026-12-23-a-local-borrow-through-a-nested-reference-is-refused-as-a-pointer-dereference.yo`.
+
 - Filed: 2026-12-23, by lane `v0293/mut-reborrow`, on a build of develop `2f247cc007`.
 - Status: open.
 

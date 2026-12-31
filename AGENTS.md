@@ -44,12 +44,12 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | --- | --- |
 | `src/` | The compiler; [`src/README.md`](src/README.md) maps its files. Entry: `src/main.yo` (heap and `main`), `src/cli.yo` (subcommands) |
 | `src/evaluator/`, `src/codegen/`, `src/verifier/` | Type checking and CTFE; C11 emission; the verifier (`check`, `compile` and `build` count unchecked clauses with it, and prove with `--report` alone) |
-| `src/yir/`, `src/evaluator/yir-build/`, `src/codegen/yir/` | YIR, the lowered form of a body: its tables and rules, how it is made, and the C printer that reads it, the default (`plans/backlog/LOWERED_IR.md`). `YO_EMIT_VIA=tree` is the old printer, for comparing only; v0.2.99 deletes it |
+| `src/yir/`, `src/evaluator/yir-build/`, `src/codegen/yir/` | YIR, the lowered form of a body: its tables and rules, how it is made, and the C printer that reads it (`plans/backlog/LOWERED_IR.md`) |
 | `src/expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
 | `std/` | Standard library; `std/build.yo` is the build API, `std/spec/` the verification vocabulary |
 | `tests/` | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler) |
 | `tests/cli-cases/`, `scripts/cli-diff-test.sh` | CLI goldens, each case sandboxed (own project dir and `HOME`), comparing rc + stdout + trees; `--record` writes goldens |
-| `scripts/bootstrap/` | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh`, `hollow_sweep69.sh`, `known-failing.tsv` |
+| `scripts/bootstrap/` | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh` |
 | `plans/` | Design docs: root = active, `reference/` = landed (authoritative), `backlog/` = not started, `archive/` = closed, `verdicts/` = rulings, `DECISIONS.tsv` = the registry. `plans/README.md`, `plans/ROADMAP.md` |
 | `issues/` | Root = open bugs (each with `**Severity:**`); `questions/` = design decisions awaiting a verdict; `fixed/`, `retired/`, `repros/`, `patches/` (`issues/README.md`) |
 | `docs/en-US/`, `docs/zh-CN/` | User docs, always both languages |
@@ -103,7 +103,7 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 
 - `yo compile` on a `*.test.yo` synthesizes no `main` (link fails). Extract the case into a standalone file with `main` and `export(main);`.
-- Self-hosted gate batteries (`S1=<stage-1 binary> P=<prefix>`): `scripts/bootstrap/gates_fast.sh`, `fixpoint_only.sh`; `BIN=… OUT=… hollow_sweep69.sh` runs every language test through a built binary against `known-failing.tsv`.
+- Self-hosted gate batteries (`S1=<stage-1 binary> P=<prefix>`): `scripts/bootstrap/gates_fast.sh`, `fixpoint_only.sh`.
 - Project commands: `yo init`, `yo build [step] [--list-steps] [-Dname=value]`, `yo add|remove|install|update`, `yo cache path|clean|gc`, `yo version pin|install|list|clean`, `yo doc`, `yo explain E0xxx`, `yo fix <path>`, `yo context` (the language pack / API index). `yo <cmd> --help` for flags.
 
 ---
