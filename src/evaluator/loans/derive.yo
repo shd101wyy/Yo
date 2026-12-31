@@ -24,7 +24,7 @@
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
-{ impl_bounds, ImplsFn, named_stores, own_ties, ties_of } :: import("./ties.yo");
+{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -858,7 +858,8 @@ _variable_of :: (
 /// The variable of the origin `name` in an instance's body whose signature does
 /// not have it: a name of the place the instance was made in, which a type
 /// argument brought in (`self._f(item)` in `IterMap(I, B, F).next`, with `item` a
-/// `&(str, p)`). The body knows nothing of it, so the call has one variable for
+/// `&(str, p)`), or in a function read out of a field, whose type names the origin
+/// parameter of the struct. The body knows nothing of it, so the call has one variable for
 /// it in every slot, as for a type variable's position; one that the result
 /// alone names holds what the parameters hold.
 _foreign_var :: (fn(d : &mut _Derive, c : &mut _Call, name : &String, is_result : bool, ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))) -> VarId)({
@@ -908,7 +909,7 @@ _named :: (
               if(c.in_scope, _of_param(d, body, &name), Option(_Vars).None),
               .Some(vs) => vs,
               .None => {
-                if(!c.in_scope || body.key.instance.is_empty(), {
+                if(!c.in_scope, {
                   return(.Err(_fault(c.stmt, .UnknownOrigin(name))));
                 });
                 mut(one) := _Vars.new();
@@ -1098,8 +1099,8 @@ _bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
   });
   .Ok(())
 });
-/// What the callee may store of an origin that its signature `sig` declares, for what the
-/// bounds name (`named_stores`).
+/// What the callee may store of an origin that its signature `sig` declares, and hand out
+/// as one, for what the bounds name (`named_stores`).
 _named_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   if(c.declared.len() == usize(0), {
     return(.Ok(()));
@@ -1111,8 +1112,24 @@ _named_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
       _label_at(&c.declared, &s.*.name),
       .Some(k) => {
         held := c.params(s.*.param)(s.*.position).clone();
-        for(&held, into => _one_into(d, c.declared_vars(k), into.*, c.stmt));
+        for(&held, v => if(s.*.is_given, _one_into(d, v.*, c.declared_vars(k), c.stmt), _one_into(d, c.declared_vars(k), v.*, c.stmt)));
       },
+      .None => ()
+    )
+  );
+  .Ok(())
+});
+/// What a member of a trait gives out of its `Self` as what has an origin that the
+/// trait's arguments name: `give` of `S <: Give(Option(&(str, q)))`, called in a body
+/// that declares `q`. `sig` is the trait's own signature of the member, whose `Self` is
+/// a variable. An origin that the member declares itself is another one at every call. The signature that an impl writes says it of its own type.
+_named_gives :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  names := match(names_given_by(&mut d.walk, sig), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  for(
+    &names,
+    n => match(
+      _label_at(&c.declared, n),
+      .Some(k) => for(&c.variables, v => if(v.*.slot.name == "Self", _one_into(d, v.*.is_, c.declared_vars(k), c.stmt))),
       .None => ()
     )
   );
@@ -1270,6 +1287,7 @@ _call_by :: (
   _cell_stores(d, &c, &params);
   try(_bound_stores(d, &c, sig));
   try(_named_stores(d, &c, sig));
+  if(of_trait.is_some(), try(_named_gives(d, &c, sig)));
   try(_impl_ties(d, &c, sig, &of_trait));
   d.writing = false;
   match(
