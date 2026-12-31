@@ -1021,6 +1021,25 @@ _values_contain_unknown :: (fn(vs : &ArrayList(EvalValue)) -> bool)({
   });
   found
 });
+/// Does `v` stand for a compile-time value, known or not? A run-time one is
+/// absent, a run-time-only unknown, or a run-time binding.
+stands_for_compile_time_value :: (fn(v : &Option(EvalValue), ensures(!r || v.is_some())) -> (r : bool))(
+  match(v, .None => false, .Some(Rc(.UnknownVal(_, runtime_only))) => !runtime_only.*, .Some(Rc(.VarRef(_))) => false, .Some(_) => true)
+);
+/// Does `v` have a part that a later compile-time evaluation makes known (a
+/// `comptime` parameter while its function is defined)?
+value_waits_for_compile_time :: (fn(v : &EvalValue, ensures(!r || value_contains_unknown(v))) -> (r : bool))(
+  match(
+    v,
+    Rc(.UnknownVal(_, run_time_only)) => !run_time_only.*,
+    Rc(.LentVal(target, _)) => value_waits_for_compile_time(&target.*),
+    Rc(.EnumVal(_, fields)) => fields.*.*.items.iter().any(f => value_waits_for_compile_time(f)),
+    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    Rc(.TupleVal(fields)) => fields.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    Rc(.ArrayVal(elements)) => elements.*.*.with(vs => vs.iter().any(f => value_waits_for_compile_time(f))),
+    _ => false
+  )
+);
 /// Is `v` a RUNTIME-ONLY unknown (see `UnknownVal.is_runtime_only`)?
 is_runtime_only_unknown_val :: (fn(v : &EvalValue) -> bool)(
   match(v, Rc(.UnknownVal(_, ro)) => ro.*, _ => false)
@@ -1140,7 +1159,7 @@ export(value_to_string, extern_function_name, c_function_known_as);
 export(is_unit_val, is_bool_val, is_int_lit, is_float_lit, is_str_lit, is_var_ref);
 export(is_enum_val, is_func_val, is_return_val, is_type_val, is_struct_val, is_module_val);
 export(is_tuple_val, is_array_val, is_ptr_val, is_trait_val);
-export(is_comptime_list_val, is_unknown_val, value_contains_unknown);
+export(is_comptime_list_val, is_unknown_val, value_contains_unknown, value_waits_for_compile_time);
 export(
   is_number_val,
   is_comptime_string_value
@@ -1151,7 +1170,8 @@ export(
   create_runtime_unknown_val,
   create_unknown_val_with_name,
   create_runtime_unknown_val_with_name,
-  is_runtime_only_unknown_val
+  is_runtime_only_unknown_val,
+  stands_for_compile_time_value
 );
 export(eval_value_eq);
 export(eval_value_marks);

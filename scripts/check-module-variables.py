@@ -54,6 +54,8 @@ OUTSIDE_EVALUATION = {
     "YO_BUILD_ROUND_NOTES YO_DEBUG_WATCH_PROCESSES",
     # `yo test`
     "YO_TEST_FORK YO_TEST_INDEX YO_TEST_IN_PROCESS YO_TEST_LEAK_VERDICT YO_TEST_MAX_RSS_MB YO_TEST_PART YO_TEST_SANITIZE YO_KEEP_BATCH",
+    # what is left out of the C, after evaluation
+    "YO_ERASE_PROVED_CHECKS",
     # `yo context`, `yo fix` and the solver
     "YO_CONTEXT_CACHE YO_CONTEXT_DOCS YO_CONTEXT_PACK YO_DEBUG_FIX YO_VERIFY_CACHE_DIR YO_Z3_PATH",
     # read by the program that is compiled

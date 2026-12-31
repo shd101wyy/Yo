@@ -41,7 +41,7 @@
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { generate_implicit_return_statement } :: import("../exprs/return.yo");
 { generate_deferred_drop_expressions } :: import("../exprs/drop-dup.yo");
-{ _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
+{ _flush_stmt_temp_drops } :: import("../exprs/begin.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { eprintln } :: import("std/fmt");
 { generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
@@ -253,7 +253,7 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
                 context.base.get_expr_info(&arg),
                 .Some(aei) => {
                   nxt := args.get(i + usize(1)).cloned();
-                  _flush_stmt_lent_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
+                  _flush_stmt_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
                 },
                 .None => ()
               );
@@ -542,6 +542,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       // A function the LLVM module has is a prototype here and no definition.
       if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), {
+        settle_left(false, &Option(FuncId).Some(func_id.clone()));
         return(());
       });
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
@@ -807,7 +808,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         );
       });
       stub_is_superseded := fid_fully_specialized(func_id.clone());
-      settle_left(stub_found_ftt || stub_is_superseded);
+      settle_left(stub_found_ftt || stub_is_superseded, &Option(FuncId).Some(func_id.clone()));
       stub_ret_unit := match(
         &function_type,
         Rc(.Func({ result : stub_r })) => (!fn_result_is_ref(&function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r.*)))),
@@ -987,7 +988,11 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
     match(
       context.base.function_order.get(fi).cloned(),
       .Some(fid) => match(
-        context.base.get_function_entry(&fid),
+        // Not by `get_function_entry`: this is the list and no use of the
+        // function, and what is asked there counts as named by the C
+        // (`take_lookups`). A refused `coro` literal, which is skipped here,
+        // was taken for one that the next function calls.
+        context.base.functions.get(fid.text()).cloned(),
         .Some(entry) => {
           // Skip function bodies using the SAME predicate as the prototype loop
           // (declarations.yo). The two MUST agree: a function whose prototype is

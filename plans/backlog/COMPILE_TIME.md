@@ -628,6 +628,14 @@ are of a shared machine):
 | `yo test tests/try.test.yo` | 32.5 s | 12.5 s |
 | `yo test tests/closure.test.yo` | 35.0 s | 17.6 s |
 
+`yo build` takes std for `build.yo` from the image too (M; stage 2 on v0.2.98's first batch, x86_64 Linux, three runs each,
+the compiler and what it starts, C compiler and linker included):
+
+| `yo build` of a `println` program | Without an image | An image for the compile alone | For `build.yo` too |
+| --- | ---: | ---: | ---: |
+| Nothing to do | 9.5 G instructions | 9.5 G | 0.26 G |
+| After an edit | 31 G | 14.6 G | 5.4 G |
+
 An image for `check` is 202 MB on disk, one for `compile` 490 MB (269 and 560 MB before captured scopes shared their
 lists); writing one takes two evaluations of std. The mapped pages count as resident memory once they are read, which is
 the 30 and 130 MB more. The 490 MB are why no image ships yet (§5.4).
@@ -831,6 +839,8 @@ lld 21, 8 jobs; Ryzen with 32 threads at a load of 20 to 45, one run each; the l
   string in `src/cli.yo` 1.4 s and 10 s. The compiler from units runs 3.4% more instructions (`check src/token.yo`: 32.5 G and
   31.5 G). The build never held more than 4.0 GB, in the emission; with one file 5.1 GB.
 - A real `yo build -Dunits=512` on Linux at a load of 25: 1,628 s, of them about 90 s for the compiles and 185 s for the link.
+- The default build of 512 units on Linux, in a cgroup of 8 GB without swap (`yo build --cc clang`, clang and lld 21, 8 jobs,
+  2026-12-30): it finishes without an OOM kill, and the cgroup's peak, page cache included, was 7.7 GB.
 - **An edit makes the link work again** for each unit that takes a function from the edited one: LLVM keys the result of a unit by the
   whole content of every unit it takes from. Nearly all of 32 units take from each other. So more units help, although the
   declarations that each carries grow the C from 161 to 184 MB (another emission of nearly the same source; the seconds are compile +
@@ -852,8 +862,8 @@ What follows from it:
 
 - **`yo build -Dunits=512`** builds the compiler that way (`build.yo`). `yo build` passes `--chunk-by module --chunk-fallback` for an
   optimized artifact with `emit_chunks`: with gcc, or where no linker of clang reads bitcode, it is one file, and a line says why. The
-  link runs on `lld` where clang finds one and keeps its results among the shared objects. It becomes the default with the next seed
-  ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)). What is released and what CI measures stays one file.
+  link runs on `lld` where clang finds one and keeps its results among the shared objects. Since the seed v0.2.97 it is the
+  default on Linux and macOS, where it was measured. What is released and what CI measures stays one file (`-Dunits=1`).
 - **For a user's `yo build`** nothing changes: a debug build has units and no LTO, an optimized one is one file unless its build file says
   otherwise. For clang and the link on
   the same machine: 140 KB of C (`println`) take 1.8 s as one file and 2.4 s in 8 units, 3.7 MB (a program that reads `src/parser.yo`)

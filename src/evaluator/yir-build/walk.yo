@@ -2610,6 +2610,23 @@ impl(
     });
     .Some(self.b.place(pl.local, &steps))
   }),
+  /// What the reference in `place` refers to, when `dest` is a slot for that and
+  /// it is a reference too.
+  referent_for : (
+    fn(self : &mut Self, place : PlaceId, dest : PlaceId, requires((usize(place) < self.b.body.places.len()) && (usize(dest) < self.b.body.places.len())), ensures(match(r, .Some(p) => (usize(p) < self.b.body.places.len()), .None => true))) -> (r : Option(PlaceId))
+  )({
+    held := match(place_type(&self.b.body, place), .Ok(ty) => step_base(&ty), .Err(_) => return(.None));
+    wanted := match(place_type(&self.b.body, dest), .Ok(ty) => ref_depth(&ty), .Err(_) => return(.None));
+    if((wanted == usize(0)) || (ref_depth(&held) != (wanted + usize(1))), {
+      return(.None);
+    });
+    is_mut := match(&held, Rc(.Reference(_, is_mut, _)) => is_mut.*, _ => return(.None));
+    pl := self.b.body.places(usize(place));
+    mut(steps) := ArrayList(Step).new();
+    for(pl.first_step .. (pl.first_step + pl.step_count), i => steps.push(self.b.body.steps(usize(i))));
+    steps.push(Step.DerefRef(is_mut : is_mut));
+    .Some(self.b.place(pl.local, &steps))
+  }),
   /// Whether `dest` is a slot for the reference itself where the evaluator
   /// typed `node` as what the reference refers to: the slot's type has one
   /// `&` more than the node's (`r := xs.first()` with `r : &T` and the call
@@ -2762,8 +2779,13 @@ impl(
             _r := self.assign(dest, Rvalue.Ref(is_mut : false, place : place, activation : .None), self.node_prov(node));
             return(.Ok(Lowered.Done));
           });
-          // A slot for the reference itself takes it, not what it refers to.
-          from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
+          // A slot for the reference itself takes it, not what it refers to, and
+          // a slot for a `&T` takes `b.*` of `b : &&T`.
+          from := match(
+            self.referent_for(place, dest),
+            .Some(referent) => referent,
+            .None => if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place)
+          );
           operand := try(self.read(from, node));
           stored := try(self._started_for(operand, dest, node));
           _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));

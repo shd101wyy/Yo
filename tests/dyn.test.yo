@@ -1705,3 +1705,54 @@ test("`.()` after a value names no member and is a compile-time error", {
     "names no member"
   );
 });
+// The box owns its object, so a write of the object writes the binding
+// (issues/fixed/2026-11-15-an-immutable-box-dyn-binding-is-written-through-its-object.md).
+_DmSpeak :: trait(speak : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit));
+_DmCat :: struct(n : i32);
+impl(
+  _DmCat,
+  _DmSpeak(
+    speak : (self -> self.n),
+    bump : (
+      self -> {
+        self.n = (self.n + i32(1));
+      }
+    )
+  )
+);
+_dm_cat :: (fn() -> Box(Dyn(_DmSpeak)))(dyn(Box.new(_DmCat(n : i32(3)))));
+_dm_bump :: (fn(d : &mut Dyn(_DmSpeak)) -> unit)({
+  d.*.bump();
+});
+_DmHolder :: struct(d : Box(Dyn(_DmSpeak)));
+test("the object of a Box(Dyn) is written through a mut(...) binding only", {
+  comptime_expect_error({
+    d := _dm_cat();
+    d.*.bump();
+  }, "`d`: it is a binding declared without `mut`");
+  comptime_expect_error({
+    d := _dm_cat();
+    _dm_bump(&mut d.*);
+  }, "`d`: it is a binding declared without `mut`");
+  comptime_expect_error({
+    h := _DmHolder(d : _dm_cat());
+    h.d.*.bump();
+  }, "`h`: it is a binding declared without `mut`");
+  comptime_expect_error({
+    _f :: (fn(d : Box(Dyn(_DmSpeak))) -> unit)({
+      d.*.bump();
+    });
+    _f(_dm_cat());
+  }, "`d`: it is a parameter");
+  mut(d) := _dm_cat();
+  d.*.bump();
+  _dm_bump(&mut d.*);
+  assert(d.*.speak() == i32(5), "both writes ran");
+  mut(c) := _DmCat(n : i32(1));
+  {
+    (v : &mut Dyn(_DmSpeak)) = dyn(&mut c);
+    v.*.bump();
+    _dm_bump(&mut v.*);
+  };
+  assert(c.n == i32(3), "a `&mut Dyn` binding is written through, not written");
+});

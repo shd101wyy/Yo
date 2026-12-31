@@ -3,7 +3,7 @@
 **Severity:** S2 (an impl applies to types that its bound excludes, and a right program is refused)
 
 **Status:** fixed in v0.2.97 for a bound and a `Type.impls`, together with the ties of an impl. A direct method call still finds the member of an impl whose
-function bound does not hold: the program of section 1 compiles and prints 2. That is open in `issues/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`.
+function bound does not hold: the program of section 1 compiles and prints 2. That is open in `issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`.
 
 `impl(generic(F : Type), where(F <: (Fn(v : i32) -> i32)), W(F), ...)`: the bound is evaluated and then forgotten.
 `_try_lookup_trait_type` (`src/evaluator/values/impl.yo`) gives a type only for a trait (`TraitT`), and a function bound is
@@ -69,6 +69,6 @@ error[E0923]: Cannot return a value that holds what `A` may hold: the type there
   the result, and not the kind: an `FnOnce` closure still passes for an `Fn`.
 
 Not repaired: a direct call, `w.tag()` on a `W(bool)`, does not ask for the trait and still finds the member, as with a bound that is a trait
-(`issues/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`).
+(`issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`).
 
 Tests: `tests/impl-function-bound.test.yo`.
