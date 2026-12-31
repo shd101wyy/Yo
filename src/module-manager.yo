@@ -48,7 +48,7 @@ env_mod :: import("std/env");
 { test_part_program } :: import("./test-harness.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
-{ Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
+{ Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment, compile_time_writes_pause, compile_time_writes_resume } :: import("./env.yo");
 {
   EvalContext,
   eval_context_new,
@@ -2445,8 +2445,11 @@ _eval_module_exprs_capturing_error :: (
     out_tys : &mut ArrayList(TypeValue)
   ) -> bool
 )({
+  writes_kept := compile_time_writes_pause();
+  evaluated := evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true);
+  compile_time_writes_resume(writes_kept);
   result := match(
-    evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true),
+    evaluated,
     .Ok(v) => v,
     .Err(err) => {
       _stash_load_error(render_any_error(&err));
