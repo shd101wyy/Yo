@@ -22,14 +22,15 @@
   BK_TUPLE
 } :: import("../../expr.yo");
 { ExprInfo, expr_info_table_get, expr_info_set_closure_function_value } :: import("../../expr-info.yo");
-{ EvalValue, EvalValueNode } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, create_type_value } :: import("../../value.yo");
+{ type_of_type } :: import("../../types/hierarchy.yo");
 { get_func_param_comptime } :: import("../../function-value.yo");
 { Token } :: import("../../token.yo");
 { type_contains_some_type } :: import("../../types/utils.yo");
-{ instance_function_type } :: import("../values/impl.yo");
+{ instance_function } :: import("../values/impl.yo");
 { String } :: import("std/string");
 import("std/fmt");
-{ Environment } :: import("../../env.yo");
+{ Environment, add_variable_to_env, snapshot_env } :: import("../../env.yo");
 { TypeValue, TypeValueNode, no_labels } :: import("../../types/definitions.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { format_error_message } :: import("../../error.yo");
@@ -91,8 +92,8 @@ evaluate_closure_of_type :: (
 /// function that makes the call, `(a, ...) -> _Cell(i32).make(a, ...)`, under
 /// the id of `expr`
 /// (issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md).
-/// The type is the instance's, its origins too (`instance_function_type`). Any
-/// other `expr` stays as it is: a function of an impl whose only binders are
+/// Its type is the member's at the instance (`instance_function`). Any other
+/// `expr` stays as it is: a function of an impl whose only binders are
 /// origins is one function, and one with a type parameter of its own is given it
 /// by a call alone.
 hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))))) -> (r : Result(unit, AnyError)))({
@@ -111,7 +112,7 @@ hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Ev
   held_by := match(object, .Some(o) => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .None => Option(ExprInfo).None);
   holder := match(held_by, .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
   name := match(member, .Some(m) => ast_expr_token(&m).*.value.*.clone(), .None => return(.Ok(())));
-  held_ty := match(instance_function_type(&holder, &name, &ty, env), .Some(at_instance) => at_instance, .None => return(.Ok(())));
+  stands_for := match(instance_function(&holder, &name, &ty, env), .Some(made) => made, .None => return(.Ok(())));
   tok := ast_expr_token(expr);
   mut(names) := ArrayList(AstExpr).with_capacity(slots.len());
   mut(given) := ArrayList(AstExpr).with_capacity(slots.len());
@@ -121,7 +122,17 @@ hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Ev
     names.push(name_atom_at(&label, &tok));
     given.push(name_atom_at(&label, &tok));
   });
-  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), clone_expr_fresh_ids(expr), Rc.new(given), false, tok.clone()));
-  _function_of_type(id, "->", names, call, &held_ty, &tok, env, ctx)
+  // `holder.member`, with `holder` bound to the instance.
+  bound := snapshot_env(env);
+  _frame := bound.push_frame(false);
+  holder_name := String.from("__yo_holder");
+  holder_value := create_type_value(&stands_for.holder);
+  _ := add_variable_to_env(&bound, &holder_name, &type_of_type(&stands_for.holder), &Option(EvalValue).Some(holder_value), true, false, false, false, &tok);
+  mut(path) := ArrayList(AstExpr).with_capacity(usize(2));
+  path.push(name_atom_at(&holder_name, &tok));
+  match(expr, Rc(.FnCall(_, _, Rc(parts), _, _)) => path.push(clone_expr_fresh_ids(&parts(usize(1)))), Rc(.Atom(..)) => ());
+  callee := synthesized_call(BF_DOT, path, &tok);
+  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), callee, Rc.new(given), false, tok.clone()));
+  _function_of_type(id, "->", names, call, &stands_for.ty, &tok, &bound, ctx)
 });
 export(evaluate_closure_of_type, hold_instance_function);

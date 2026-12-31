@@ -106,7 +106,7 @@
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
+{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
@@ -7833,86 +7833,100 @@ _box_payload_at_instance :: (
     _ => Option(TypeValue).None
   )
 });
-/// `slot`, a parameter's or a result, with its origins read by `map`
-/// (`_with_origins_mapped`).
-_slot_with_origins_mapped :: (fn(slot : &TypeValue, map : &_OriginNameMap, ensures(match(&r, .Some(mapped) => (t_slot_is_borrow(mapped) == t_slot_is_borrow(slot)), .None => true))) -> (r : Option(TypeValue)))(
+/// What a function that stands for a member of the instance of a generic impl
+/// is made of (`instance_function`): the instance and the member's type there.
+InstanceFunction :: struct(holder : TypeValue, ty : TypeValue);
+derive(InstanceFunction, Clone);
+/// `holder`, an instance the impl over `pattern` matches, with each origin
+/// under a name that a function's own type may say: the impl's binder where
+/// `pattern` has one, and a name no source can write inside a type argument.
+/// `static` there stays. `next` counts the names made.
+_over_binders :: (fn(holder : &TypeValue, pattern : &TypeValue, next : &mut usize, depth : u32, ensures(next.* >= old(next.*))) -> TypeValue)({
+  if(depth > u32(16), {
+    return(Rc.clone(holder));
+  });
+  if(_is_origin(holder), {
+    if(_is_origin(pattern), {
+      return(Rc.clone(pattern));
+    });
+    if(is_static_origin(holder), {
+      return(Rc.clone(holder));
+    });
+    names := ArrayList(String).new();
+    names.push(`o${next.*}#@`);
+    next.* = (next.* + usize(1));
+    return(t_origin_named(&shared_list(names)));
+  });
   match(
-    slot,
-    Rc(.ValueSlot(held)) => match(_with_origins_mapped(held, map, u32(0)), .Some(mapped) => Option(TypeValue).Some(t_value_slot(&mapped)), .None => Option(TypeValue).None),
-    Rc(.Reference(..)) => match(_with_origins_mapped(slot, map, u32(0)), .Some(mapped) => if(t_slot_is_borrow(&mapped), Option(TypeValue).Some(mapped), Option(TypeValue).None), .None => Option(TypeValue).None),
-    _ => match(_with_origins_mapped(slot, map, u32(0)), .Some(mapped) => if(t_slot_is_borrow(&mapped), Option(TypeValue).None, Option(TypeValue).Some(mapped)), .None => Option(TypeValue).None)
+    holder,
+    Rc(.Reference(ob_p, ob_m, ob_o)) => {
+      (over_p, over_o) := match(pattern, Rc(.Reference(pp_p, _, pp_o)) => (Rc.clone(pp_p), Rc.clone(pp_o)), _ => (Rc.clone(pattern), Rc.clone(pattern)));
+      own := recur(&ob_o.*, &over_o, next, depth + u32(1));
+      pointee := recur(&ob_p.*, &over_p, next, depth + u32(1));
+      t_reference_with_origin(&pointee, ob_m.*, &own)
+    },
+    Rc(.Struct(ws_id, ws_n, ws_fl, ws_ft, ws_rs, ws_ar, ws_nt, ws_ctor, ws_tas, ws_ns)) => {
+      over := match(pattern, Rc(.Struct({ type_arguments : pt })) => Rc.clone(pt), _ => no_types());
+      Rc.new(TypeValueNode.Struct(ws_id.clone(), ws_n.clone(), Rc.clone(ws_fl), Rc.clone(ws_ft), ws_rs.*, ws_ar.*, ws_nt.*, ws_ctor.clone(), _list_over_binders(ws_tas, &over, pattern, next, depth), ws_ns.*))
+    },
+    Rc(.EnumT(we_id, we_n, we_vn, we_vf, we_sel, we_vfl, we_ds, we_rs, we_ar, we_tas)) => {
+      over := match(pattern, Rc(.EnumT({ type_arguments : pt })) => Rc.clone(pt), _ => no_types());
+      Rc.new(TypeValueNode.EnumT(we_id.clone(), we_n.clone(), Rc.clone(we_vn), Rc.clone(we_vf), we_sel.clone(), Rc.clone(we_vfl), Rc.clone(we_ds), we_rs.*, we_ar.*, _list_over_binders(we_tas, &over, pattern, next, depth)))
+    },
+    Rc(.Tuple(wt_fl, wt_ft)) => {
+      over := match(pattern, Rc(.Tuple({ field_types : pt })) => Rc.clone(pt), _ => no_types());
+      Rc.new(TypeValueNode.Tuple(Rc.clone(wt_fl), _list_over_binders(wt_ft, &over, pattern, next, depth)))
+    },
+    _ => Rc.clone(holder)
   )
-);
-/// The type of the function `name` that a generic impl gives the type `holder`,
-/// for a function that stands for that instance (`f := _Slot(i32, a).put`): the
-/// impl's origin binders are what `holder` has at their places, so `v : &(T, p)`
-/// is `&(i32, a)`. `ty`, the member's type as it was read, where that cannot be
-/// said. `.None` when no function has to stand for it: no generic impl gives the
-/// function, or its impl has only origins for binders, which make no instance.
-///
-/// The scan and not its cache, whose key holds no origin: `_Slot(i32, b)` would
-/// be answered with the origins of `_Slot(i32, a)`.
-instance_function_type :: (fn(holder : &TypeValue, name : &String, ty : &TypeValue, env : &Environment, ensures(r.is_none() || any_generic_impl())) -> (r : Option(TypeValue)))({
+});
+/// `_over_binders` of each type of `ts` against the same one of `over`, or
+/// against `other`, which is no origin, where there is none.
+_list_over_binders :: (fn(ts : &SharedList(TypeValue), over : &SharedList(TypeValue), other : &TypeValue, next : &mut usize, depth : u32, ensures(r.len() <= ts.len())) -> (r : SharedList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(ts.get(i), .Some(t) => out.push(_over_binders(&t, &match(over.get(i), .Some(o) => o, .None => Rc.clone(other)), next, depth + u32(1))), .None => ());
+  });
+  shared_list(out)
+});
+/// The function `name` that a generic impl gives the type `holder`, for a
+/// function that stands for that instance (`f := _Slot(i32, a).put`). A
+/// function's type names no local of the frame it is made in, so the instance
+/// is `_Slot(i32, p)`, over the impl's binder, and each call says what `p` is,
+/// as for any function. `ty` is the member's type as it was read, and is
+/// right where `holder` holds no origin. `.None` when no function has to stand
+/// for it: no generic impl gives the function, or its impl has only origins for
+/// binders, which make no instance.
+instance_function :: (fn(holder : &TypeValue, name : &String, ty : &TypeValue, env : &Environment, ensures(r.is_none() || any_generic_impl())) -> (r : Option(InstanceFunction)))({
   if(!any_generic_impl(), {
-    return(Option(TypeValue).None);
+    return(Option(InstanceFunction).None);
   });
   (makes_instances : bool) = false;
-  mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
+  mut(patterns) := ArrayList(TypeValue).new();
   lists := g_impl_registry_entry_lists.with(xs => xs.clone());
   for(
     &lists,
     list => for(list, entry => {
       if(entry.*.*.field_names.contains(name) && try_match_generic_impl(holder, entry.*.as_ref(), env, false).is_some(), {
         makes_instances = (makes_instances || entry.*.*.forall_some_types.iter().any(b => !_is_origin(b)));
-        _origin_name_map_into(&entry.*.*.receiver_type_pattern, holder, &mut map, u32(0));
+        patterns.push(Rc.clone(entry.*.*.receiver_type_pattern));
       });
     })
   );
   if(!makes_instances, {
-    return(Option(TypeValue).None);
+    return(Option(InstanceFunction).None);
   });
-  as_read := Option(TypeValue).Some(Rc.clone(ty));
+  as_read := InstanceFunction(holder : Rc.clone(holder), ty : Rc.clone(ty));
+  if((patterns.len() != usize(1)) || !type_carries_origin(holder), {
+    return(Option(InstanceFunction).Some(as_read));
+  });
+  (names_made : usize) = usize(0);
+  over := _over_binders(holder, &patterns(usize(0)), &mut names_made, u32(0));
+  // The scan and not its cache, whose key holds no origin.
   (hidden : bool) = false;
-  found := _find_methods_from_generic_impls_scan(holder, name, &Option(TypeValue).None, env, &mut hidden);
-  if((found.len() != usize(1)) || map.names.is_empty(), {
-    return(as_read);
-  });
-  fresh := Rc.clone(found(usize(0)).method_type);
-  // An origin that is not the impl's stands for itself. One of `holder`'s with
-  // the name of a binder that stands for another is told from it by nothing.
-  own := type_origin_names(holder);
-  spelled := type_origin_names(&fresh);
-  for(&own, n => spelled.push(n.*.clone()));
-  (i : usize) = usize(0);
-  while(i < spelled.len(), i = (i + usize(1)), {
-    itself := ArrayList(String).new();
-    itself.push(spelled(i).clone());
-    (at : usize) = usize(0);
-    while((at < map.names.len()) && (map.names(at) != spelled(i)), at = (at + usize(1)), ());
-    if(at == map.names.len(), {
-      map.names.push(spelled(i).clone());
-      map.origins.push(t_origin_named(&shared_list(itself)));
-    }, if(own.contains(&spelled(i)) && (_o7b_origin_names(&map.origins(at)) != itself), {
-      return(as_read);
-    }));
-  });
-  match(
-    &fresh,
-    Rc(.Func({ forall_types, param_types, implicit_types, where_types, result, meta, variadic_types })) => {
-      slots := ArrayList(TypeValue).with_capacity(param_types.len());
-      (k : usize) = usize(0);
-      while(k < param_types.len(), k = (k + usize(1)), {
-        match(
-          param_types.get(k),
-          .Some(slot) => match(_slot_with_origins_mapped(&slot, &map), .Some(mapped) => slots.push(mapped), .None => return(as_read)),
-          .None => ()
-        );
-      });
-      given := match(_slot_with_origins_mapped(result, &map), .Some(mapped) => mapped, .None => return(as_read));
-      Option(TypeValue).Some(Rc.new(TypeValueNode.Func(Rc.clone(forall_types), shared_list(slots), Rc.clone(implicit_types), Rc.clone(where_types), given, Rc.clone(meta), Rc.clone(variadic_types))))
-    },
-    _ => as_read
-  )
+  found := _find_methods_from_generic_impls_scan(&over, name, &Option(TypeValue).None, env, &mut hidden);
+  match(found.get(usize(0)), .Some(member) => .Some(InstanceFunction(holder : over, ty : Rc.clone(member.*.method_type))), .None => .Some(as_read))
 });
 /// The type of the part of a value of type `start` that a place path's
 /// `steps` reach (field names, `*` for a dereference; a field read through a
@@ -12728,7 +12742,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
+export(InstanceFunction, instance_function, find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered, concrete_impls_being_registered, any_generic_impl);
 export(mark_concrete_impl_being_registered);
