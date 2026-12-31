@@ -33,3 +33,9 @@ E0926 check and `unsafe.cast` does not reach it. `unsafe.cast` of a `&Rc(T)` is 
 
 The lowering is right not to lower the body: `YO_YIR=survey` counts it `unlowered (call)`, and the loans pass says
 `skip:unlowered`. A cast to `&(X, static)` is counted the same way.
+
+## Fix (v0.2.99)
+
+`unsafe.cast` takes `self : &_Self` and gives the referent's bits as another scalar, so `unsafe.cast(r, *X)` asks a struct for a
+pointer. A struct, a tuple or an array that is no pointer in C has no cast: E0601 names the type, and the help is `addr_of`
+(`_reject_cast_of_an_aggregate`, `src/evaluator/calls/function.yo`). Test: `tests/unsafe.test.yo`.

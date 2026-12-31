@@ -3,7 +3,7 @@
 **Severity:** S3 — a valid program is rejected, with a diagnostic that names a method the program never calls. The workaround is a helper method that returns the reference from its tail.
 
 - Filed: 2026-11-29, found while writing a corpus twin for the coroutine design ([`plans/backlog/COROUTINES.md`](../plans/backlog/COROUTINES.md) §7; VERDICTS-98 probes `t9b`, `u1`–`u9`).
-- Status: open.
+- Status: fixed in v0.2.99.
 - Seen on: the v0.2.80 seed and a develop-built binary (`yo 0.2.80`), 2026-11-29, with the same text.
 - No duplicate found under `issues/` for an indexed element borrowed inside a variant payload.
 
@@ -60,3 +60,11 @@ All on a struct with a field `xs : &ArrayList(i64)`; `k` is a `usize` local.
 ## Test
 
 The test lands with the fix: the reproducer as a case in `tests/` (expected `7 7`).
+
+## Fix (v0.2.99)
+
+On develop of 2026-12-31 the program passed `yo check` and the C called a function that nothing emits. The callee `self.xs` was
+evaluated with the type that the payload expects, `&i64`, so the read rule took the field as the reference itself. The call was then
+rewritten to `self.xs.*(k)`, and the second evaluation, which specializes the index method, read `.*` on the list. A field that is
+called or indexed no longer sees a reference expected of the call (`expects_a_reference`, `src/evaluator/utils.yo`;
+`src/evaluator/calls/function.yo`). Test: `tests/ref-field-borrow.test.yo`.
