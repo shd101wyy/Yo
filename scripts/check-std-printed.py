@@ -116,7 +116,7 @@ def compile_(modules, target):
                 f.write(f"  {{ _ := {e}; }};\n" if "(" in n else f"  v{k} := {e}; v{k};\n")
             f.write("});\nexport(main);\n")
         env = dict(os.environ, YO_EMIT_REPORT="1", YO_MAIN_STACK_MB="4096")
-        cmd = [a.yo, "compile", f"{stem}.yo", "--std-path", "./std", "--target", target, "--skip-c-compiler", "--emit-c-to", f"{stem}.c"]
+        cmd = [a.yo, "compile", f"{stem}.yo", "--std-path", "./std", "--target", target, "--backend", "c", "--skip-c-compiler", "--emit-c-to", f"{stem}.c"]
         p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         with open(f"{stem}.log", "w") as f:
             f.write(p.stdout)

@@ -57,7 +57,7 @@ OUTSIDE_EVALUATION = {
     # how a message is printed
     "YO_COLOR YO_ERROR_FORMAT YO_LANG",
     # which printer writes the functions, and what the LLVM printer writes
-    "YO_BACKEND YO_BACKEND_C YO_IR_CHECK",
+    "YO_BACKEND YO_BACKEND_C YO_IR_CHECK YO_BODY_TYPES",
     # the C compiler and the shared builds
     "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED",
     # the rounds of a watch
