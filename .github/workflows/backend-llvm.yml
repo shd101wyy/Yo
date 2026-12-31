@@ -54,6 +54,10 @@ on:
         description: "Where they run, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
         default: "linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+      files:
+        description: "The test files of the part `files`, which runs on Windows alone and only when it is asked for"
+        type: string
+        default: ""
       times:
         description: "How often `repeat` runs each test"
         type: string
@@ -127,6 +131,7 @@ jobs:
               'checks': numbered(4),
               'programs': [{'label': seed} for seed in ('1000', '2000', '3000')] + [{'label': '4000', 'cc': 'bundled'}],
               'debug': [{'label': 'information'}],
+              'files': [{'label': 'as asked'}],
               # LLVM's own release: on arm64 Chocolatey's clang is an x64 program, and builds raylib for x64.
               'examples': [{'label': f'with {build}', 'cc': '22.1.8', 'build': build} for build in ('clang', 'bundled')],
           }
@@ -831,6 +836,19 @@ jobs:
         with:
           python-version: ${{ steps.llvm.outputs.python }}
           architecture: x64
+      - name: The test files that were asked for
+        if: ${{ matrix.part == 'files' }}
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          r=0
+          for f in $FILES; do
+            for b in c llvm; do
+              echo "== $f, $b"
+              YO_BACKEND=$b ./yo-suite.exe test "$f" --parallel 1 --c-compiler clang $SAN --compile-timeout-ms 3600000 2>&1 || r=1
+            done
+          done
+          exit $r
       - name: Generated programs
         if: ${{ matrix.part == 'programs' }}
         run: |
