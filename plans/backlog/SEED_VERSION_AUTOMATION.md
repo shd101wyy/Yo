@@ -120,6 +120,17 @@ nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells
 with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
 accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
 
+## Seed-gated follow-up (2026-12-30): `proved_checks` in the configs of `std/build.yo` (PROOF_KERNEL KE)
+
+**Generation A (v0.2.98):** the artifact builtins take a last argument `"keep"` or `"erase"`
+(`_build_erases_proved_checks`, `src/evaluator/builtins/build.yo`), and `std/build.yo` passes none. A build file that
+wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-checks`).
+
+**Generation B (parked, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in `std/build.yo` get
+`(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
+`FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
+(the repository's own) has to wait for `SEED_VERSION`.
+
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
