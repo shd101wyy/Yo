@@ -607,8 +607,9 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
 10. The compiler builds itself through LLVM on a machine with 16 GB, and the peak of `yo` and clang together is not above
     that of C printed from YIR. Both printers keep the lowered bodies, whose memory is the YIR's to cut, so this is the
-    route that shows what LLVM adds. M (2026-12-31, Linux x64, one IR module): 7,752 MB, where C from the tree, which
-    keeps no body, had 6,858; clang and the linker at most 2,387 against 2,612.
+    route that shows what LLVM adds. **Met on Linux** (2026-12-31, run 52945461289, three rounds of each route in
+    turn): x64, C 6,552, 6,547 and 6,459 MB, LLVM 6,290, 6,299 and 6,291; arm64, C 6,921, 6,982 and 6,990 MB, LLVM
+    6,333, 6,307 and 6,325. The time is the same (753 to 866 s and 686 to 726 s, either route).
 11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
     units it changes and no other.
 
