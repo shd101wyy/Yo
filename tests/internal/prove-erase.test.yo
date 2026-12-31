@@ -16,7 +16,7 @@
 { BodyKind, CheckKind, Phase, StmtId } :: import("../../src/yir/body.yo");
 { erase_checks } :: import("../../src/yir/erase.yo");
 { kind_suspends, lay_out_frame } :: import("../../src/yir/frames.yo");
-{ validate, report_v8 } :: import("../../src/yir/validate.yo");
+{ validate, report_v8, rule_name } :: import("../../src/yir/validate.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies } :: import("../../src/verifier/yir/gen.yo");
 { prove_checks } :: import("../../src/verifier/prove.yo");
@@ -155,7 +155,8 @@ test("prove erase: a check goes before the frame of its body is laid out, and fr
       name := without.name.clone();
       assert(lay_out_frame(&mut without, &ArrayList(StmtId).new()).is_ok(), `${name}: the frame is laid out without the checks`);
       without.phase = Phase.Emit;
-      for(validate(&without, Phase.Emit), v => assert(false, `${name} with its frame: ${v.message}`));
+      // A two-phase reference is a mark of phase `built` (rule V9).
+      for(validate(&without, Phase.Emit), v => assert(rule_name(v.rule).* == "V9", `${name} with its frame: ${v.message}`));
       assert(lay_out_frame(bodies.all.index_mut(n), &ArrayList(StmtId).new()).is_ok(), `${name}: the frame is laid out`);
       laid_out = (laid_out + usize(1));
     })
