@@ -229,7 +229,17 @@ for leg in "${legs[@]}"; do
   case "$leg" in
     src) YO_YIR=$MODE "$YO" check ./src --std-path ./std >"$log" 2>&1 ;;
     std) YO_YIR=$MODE "$YO" check ./std --std-path ./std >"$log" 2>&1 ;;
-    tests) YO_YIR=$MODE "$YO" test ./tests --exclude tests/internal --exclude tests/cli-cases --std-path ./std >"$log" 2>&1 ;;
+    tests)
+      # The leg runs for hours, so one small file first shows that a count
+      # comes out at all.
+      YO_YIR=$MODE "$YO" test ./tests/assert-eq.test.yo --std-path ./std >"$log" 2>&1
+      if ! LC_ALL=C grep -aq '^\[yir\] lowered: [0-9]' "$log"; then
+        echo "  FAIL $leg: \`yo test\` of one file prints no \`[yir] lowered: <n>\`; its last lines:"
+        tail -5 "$log" | sed 's/^/    /'
+        rc=1
+        continue
+      fi
+      YO_YIR=$MODE "$YO" test ./tests --exclude tests/internal --exclude tests/cli-cases --std-path ./std >"$log" 2>&1 ;;
     *) echo "--only is src, std or tests, got '$leg'" >&2; exit 2 ;;
   esac
   leg_rc=$?

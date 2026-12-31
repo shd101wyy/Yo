@@ -144,9 +144,11 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 ### Which printer wrote a function: `YO_EMIT_VIA`
 
-`YO_EMIT_VIA=auto` writes a function's C from its lowered body where the C printer (`src/codegen/yir/`) has text for all of it, and from the tree emitter elsewhere; `yir` makes a function the printer leaves an error; `tree` is the default. Under `auto` and `yir` stderr gets `[emit] yir: printed N of M` and one line per reason: `left check: 201, alone 88` is 201 bodies that hold a `check`, 88 of which hold nothing else that is missing. `YO_EMIT_REPORT=1` adds a line for each body: printed, or each reason it was left.
+`yo compile` writes a function's C from its lowered body (`src/codegen/yir/`), and from the tree emitter where the printer has no text for all of it (`YO_EMIT_VIA=auto`, the default). `yir` makes a function the printer leaves an error; `tree` asks for the tree emitter alone. When the knob is set to `auto` or `yir`, or `YO_EMIT_REPORT=1` is, stderr gets `[emit] yir: printed N of M` and one line per reason: `left check: 201, alone 88` is 201 bodies that hold a `check`, 88 of which hold nothing else that is missing. `YO_EMIT_REPORT=1` adds a line for each body: printed, or each reason it was left.
 
 To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
+
+A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py --yo <binary> --std-path ./std --seed <n> --seconds 600`. It writes random `match` programs (or-patterns at any depth, guards, ranges, owned and lent values, values known at compile time), computes each answer itself and runs them through the tree printer, the YIR printer and LLVM with the address sanitizer. `--seed <seed> --programs 1` makes a failing program again.
 
 ### The LLVM backend: `YO_BACKEND`
 

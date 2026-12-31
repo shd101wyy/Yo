@@ -708,20 +708,23 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 1. **The statements of a check (Y2): written.** A `check` names the first statement that is there for it alone
 >    (`CheckFail.from`), rule V13 of the validator asks that they are, and `erase_checks` (`src/yir/erase.yo`) gives a body without
 >    given checks and their statements. `tests/internal/yir-erase.test.yo` is net N7 on every kind of check that is lowered.
->    Nothing calls the pass yet.
+>    `yo compile` calls the pass (items 5 and 6).
 > 2. **Which checks may go: written.** Not every proved one. `prove_checks` (`src/verifier/prove.yo`) answers pairs of a body and a
 >    statement beside its rows, without a check that was proved through the body of a callee with a contract (the note under
 >    §11.5), and `erasable_checks` (`src/verifier/erasable.yo`) takes from these every `requires` and each check whose own
 >    statements can end a run (the next note), unless what could end it is proved as well. `tests/internal/prove-erase.test.yo`
->    asks it on `tests/yir/erase/stops.yo`.
+>    asks it on `tests/yir/erase/stops.yo` and `premises.yo` (N8).
 > 3. **The callee's contract in place of its body.** Until the generator reads a contracted callee by its `requires` and its
 >    `ensures` alone, item 2 leaves out the checks that were proved through one.
 > 4. **`old` (Y3).** The copy that `old(...)` takes at the entry stays when the last check that reads it goes. That is a cost and no
 >    error, so it can come after the first version. It goes under §11.5's rule 4 only.
-> 5. **The printer.** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed from YIR
->    ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
->    evaluation and given up then; with `erase` they go on to the printer.
-> 6. **The setting**: `--proved-checks erase`, `proved_checks` in `build.yo`, and the line that names the erased set.
+> 5. **The printer: written (2026-12-30).** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed
+>    from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
+>    evaluation and then go on to the printer, without the checks that may go. Each such body is validated again.
+> 6. **The setting: `yo compile` has it, behind the printer's knob.** `YO_EMIT_VIA=yir yo compile a.yo --proved-checks erase` leaves the checks out, and
+>    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. It is refused without the knob, and
+>    `--help` does not name it before v0.2.98. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
+>    with every check. Still to write: `proved_checks` in `build.yo` with `yo build`'s line, and the report's reason why a proved check stays.
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a

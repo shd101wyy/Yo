@@ -141,6 +141,7 @@ json :: import("std/encoding/json");
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
   E_ASM_FORM,
+  E_REFERENCE_TO_BIT_FIELD,
   E_RAW_OPERATION_OUTSIDE_UNSAFE,
   E_EMPTY_UNSAFE,
   E_UNSAFE_IN_POINTER_TRAIT_IMPL,
@@ -1535,6 +1536,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "f :: (fn() -> unit)({\n  unsafe(asm(\"nop\", asm_options(nomem, nostack)));\n});\nexport(f);\n",
       "One `asm_options(…)` holds both flags.",
       "一个 `asm_options(…)` 同时包含这两个标志。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_REFERENCE_TO_BIT_FIELD,
+      "a reference to a bit-field of a C struct",
+      "指向 C 结构体位域的引用",
+      "The program takes `&mut x.f`, or keeps `&x.f`, of a field that the C header declares as a bit-field.",
+      "程序对某个字段取 `&mut x.f`，或保留了 `&x.f`，而 C 头文件把该字段声明为位域。",
+      "A reference is an address, and C has none for a bit-field. The field of the Yo struct has an ordinary type, so only the C compiler, which reads the header, can tell. Reading `x.f` and writing `x.f = v` work, and so does `&x.f` as the argument of a call whose result keeps no reference: the call is lent a copy. For a `&mut`, or a reference that lives on, use a variable of your own. `compile`, `build` and `test` report this error; `check` does not run the C compiler and cannot.",
+      "引用就是地址，而 C 中位域没有地址。Yo 结构体的字段是普通类型，因此只有读取头文件的 C 编译器才能判断。读取 `x.f` 和写入 `x.f = v` 都可以；把 `&x.f` 作为实参传给结果不保留引用的调用也可以：该调用借到的是一份副本。需要 `&mut` 或继续存活的引用时，请使用自己的变量。`compile`、`build` 和 `test` 会报告此错误；`check` 不运行 C 编译器，因此无法报告。",
+      "// flags.h: typedef struct { unsigned int low : 3; unsigned int high : 5; } Flags;\nFlags :: struct(low : uint, high : uint);\nc_include(\"\\\"flags.h\\\"\", Flags : Type);\nbump :: (fn(x : &mut uint) -> unit)({\n  x.* = (x.* + uint(1));\n});\nf :: (fn(flags : &mut Flags) -> unit)({\n  bump(&mut flags.high);\n});\nexport(f);\n",
+      "// flags.h: typedef struct { unsigned int low : 3; unsigned int high : 5; } Flags;\nFlags :: struct(low : uint, high : uint);\nc_include(\"\\\"flags.h\\\"\", Flags : Type);\nbump :: (fn(x : &mut uint) -> unit)({\n  x.* = (x.* + uint(1));\n});\nf :: (fn(flags : &mut Flags) -> unit)({\n  mut(high) := flags.high;\n  bump(&mut high);\n  flags.high = high;\n});\nexport(f);\n",
+      "The second program changes a variable and writes it back into the bit-field.",
+      "第二个程序修改一个变量，再把它写回位域。"
     )
   );
   out.push(

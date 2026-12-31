@@ -58,6 +58,7 @@
 //! hidden `usize`: its bindings are made with the arm's others, after every
 //! test, so that no part is moved out before the arm is known to match.
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 {
@@ -241,6 +242,19 @@ _binding_ors :: (fn(p : &Pattern, ensures((n == usize(0)) || !pattern_is_wild(p)
         n = (n + _binding_ors(&subs(i)));
       });
       n
+    }
+  )
+);
+/// Whether an or-pattern is inside `p`.
+_has_or :: (fn(p : &Pattern, ensures(!has || !pattern_is_wild(p))) -> (has : bool))(
+  match(
+    p,
+    .Or(_) => true,
+    .At(_, _, _, Box(sub)) => _has_or(&sub.*),
+    .ThroughBox(_, _, Box(sub)) => _has_or(&sub.*),
+    _ => {
+      for(_subs_of(p), sub => if(_has_or(&sub), return(true)));
+      false
     }
   )
 );
@@ -443,7 +457,9 @@ _sub_tests :: (
 /// The tests of an or-pattern: a block that tries each alternative and is
 /// left past its end by the first that matches, and for the next arm of the
 /// match when none does. An or-pattern that binds notes the alternative in
-/// its selector, which starts at 0, the first.
+/// its selector, which starts at 0, the first. While an alternative is tested,
+/// `t.fail` is the next one: an or-pattern inside it that fails goes on there,
+/// and the alternative is a region of its own, which that jump leaves.
 _or_tests :: (
   fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, alts : &ArrayList(Pattern), place : PlaceId, asked : _Asked, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
@@ -464,7 +480,16 @@ _or_tests :: (
   while((i < alts.len()) && lx.reachable, i = (i + usize(1)), {
     opened := t.opens.len();
     is_final := ((i + usize(1)) == alts.len());
+    following := lx.forward_target();
+    outer_fail := replace(&mut t.fail, following);
+    outer_depth := replace(&mut t.depth, lx.depth());
+    nests := _has_or(&alts(i));
+    if(nests, {
+      _alternative := lx.open_region(RegionKind.Block, &at_node);
+    });
     try(_tests(lx, t, &alts(i), place, if(binds && !is_final, _Asked.Every, asked)));
+    t.fail = outer_fail;
+    t.depth = outer_depth;
     if(binds && (i > usize(0)), {
       chosen := lx.b.place_of(t.selectors(mine));
       number := lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string());
@@ -476,6 +501,10 @@ _or_tests :: (
     to_matched := lx.node_prov(&at_node);
     _j := lx.jump(matched, to_matched);
     _unwind(lx, t, opened);
+    if(nests, {
+      _c := lx.close_region();
+    });
+    lx.patch(following);
   });
   lx.leave_scopes(t.depth);
   to_next := lx.node_prov(&at_node);
