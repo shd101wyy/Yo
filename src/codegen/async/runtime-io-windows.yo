@@ -1910,38 +1910,67 @@ static int32_t __yo_sync_realpath(const char* path, char* resolved) {
   return (written < 0) ? written : 0;
 }
 
+// There is no mkdtemp/mkstemp here, and _wmktemp_s only invents a name, one of
+// 26 for a template and a process. The two below pick and create in a loop: the
+// create is exclusive, so a name that is taken, or a lost race, is another try.
+static LONG64 volatile __yo_win_temp_serial = 0;
+
+// Writes six name characters at tail. One case only: names here do not differ
+// by case.
+static void __yo_win_temp_name(char* tail) {
+  static const char alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  uint64_t x = (uint64_t)InterlockedIncrement64(&__yo_win_temp_serial) * 0x9E3779B97F4A7C15ULL;
+  x ^= (uint64_t)now.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32);
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+  x ^= x >> 31;
+  for (int i = 0; i < 6; i++) {
+    tail[i] = alphabet[x % 36];
+    x /= 36;
+  }
+}
+
+// The six Xs that end a template, or NULL.
+static char* __yo_win_temp_tail(char* template_str) {
+  size_t len = strlen(template_str);
+  if (len < 6 || memcmp(template_str + len - 6, "XXXXXX", 6) != 0) return NULL;
+  return template_str + len - 6;
+}
+
 static int32_t __yo_sync_mkdtemp(char* template_str) {
-  wchar_t* wtemplate = __yo_win_utf8_to_wide(template_str);
-  if (!wtemplate) return -__yo_win_last_error_to_errno();
-
-  if (_wmktemp_s(wtemplate, wcslen(wtemplate) + 1) != 0) {
-    __yo_free(wtemplate);
-    return -errno;
+  char* tail = __yo_win_temp_tail(template_str);
+  if (!tail) return -EINVAL;
+  for (int attempt = 0; attempt < 10000; attempt++) {
+    __yo_win_temp_name(tail);
+    wchar_t* wname = __yo_win_utf8_to_wide(template_str);
+    if (!wname) return -__yo_win_last_error_to_errno();
+    int result = _wmkdir(wname);
+    int err = errno;
+    __yo_free(wname);
+    if (result == 0) return 0;
+    if (err != EEXIST) return -err;
   }
-
-  int result = _wmkdir(wtemplate);
-  if (result == 0) {
-    __yo_win_wide_to_utf8(wtemplate, template_str, MAX_PATH);
-  }
-  __yo_free(wtemplate);
-  return (result < 0) ? -errno : 0;
+  return -EEXIST;
 }
 
 static int32_t __yo_sync_mkstemp(char* template_str) {
-  wchar_t* wtemplate = __yo_win_utf8_to_wide(template_str);
-  if (!wtemplate) return -__yo_win_last_error_to_errno();
-
-  if (_wmktemp_s(wtemplate, wcslen(wtemplate) + 1) != 0) {
-    __yo_free(wtemplate);
-    return -errno;
+  char* tail = __yo_win_temp_tail(template_str);
+  if (!tail) return -EINVAL;
+  for (int attempt = 0; attempt < 10000; attempt++) {
+    __yo_win_temp_name(tail);
+    wchar_t* wname = __yo_win_utf8_to_wide(template_str);
+    if (!wname) return -__yo_win_last_error_to_errno();
+    int fd = _wopen(wname, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+    int err = errno;
+    // A directory of that name is EACCES, not EEXIST.
+    int taken = fd < 0 && (err == EEXIST || (err == EACCES && GetFileAttributesW(wname) != INVALID_FILE_ATTRIBUTES));
+    __yo_free(wname);
+    if (fd >= 0) return fd;
+    if (!taken) return -err;
   }
-
-  int fd = _wopen(wtemplate, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
-  if (fd >= 0) {
-    __yo_win_wide_to_utf8(wtemplate, template_str, MAX_PATH);
-  }
-  __yo_free(wtemplate);
-  return (fd < 0) ? -errno : fd;
+  return -EEXIST;
 }
 
 static int32_t __yo_sync_copyfile(const char* src_path, const char* dst_path, int32_t flags) {
