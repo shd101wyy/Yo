@@ -50,3 +50,24 @@ test("a type parameter on a closure's type", {
   assert(_at_two(&Plain(n : i32(1))) == i32(3), "a trait's method has one");
   assert(_at_one((generic(T : Type), x : T) => x) == i32(3), "a literal at one type");
 });
+// (issues/fixed/2026-12-23-a-named-function-captured-by-a-closure-in-a-generic-body-is-called-with-the-type-variables-signature.md)
+_second :: (fn(x : &Pair(i32, &i32)) -> i32)(x.u.*);
+_ap :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(f(t));
+_again :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(_ap(t, { &f }(x) => f(x)));
+test("a function parameter that a closure in a generic body captures", {
+  n := i32(3);
+  h := Pair(i32, &i32)(n : i32(2), u : &n);
+  assert(_again(&h, _second) == i32(3), "a named function");
+  assert(_again(&h, x => x.n) == i32(2), "a closure");
+});
+// (issues/fixed/2026-10-23-a-compile-time-collapsed-cond-whose-arm-is-a-closure-literal-emits-invalid-c.md)
+_kept :: (fn(q : &Rc(i32)) -> Impl(Fn() -> i32))({
+  x := q.clone();
+  cond(true => (() => x.*))
+});
+test("a closure literal in an arm that is chosen while compiling", {
+  assert(_kept(&Rc(i32).new(i32(5)))() == i32(5), "a result");
+  n := i32(6);
+  (d : Impl(Fn() -> i32)) = cond(true => (() => n));
+  assert(d() == i32(6), "a local");
+});

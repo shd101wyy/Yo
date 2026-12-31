@@ -31,3 +31,8 @@ With a closure for `f` (`two(&h, x => x.b.*)`) the program works: a closure is c
 ## Root cause
 
 A call of a function parameter is spelled from the specialization's own parameter type (`_callee_param_fn_type`, `src/codegen/exprs/other-fn-call.yo`). Inside a closure that captures the parameter, the current function is the closure, so the call falls back to the type recorded at the callee, whose `T` is unresolved. The capture's field has the erased type `void**` for the same reason.
+
+## Fixed (closed 2026-12-31, v0.2.99)
+
+The reproducer prints 3 through both backends: YIR's call of a captured parameter has the instance's types. Not traced to one
+commit. Test: `tests/closure-parameter-binders.test.yo`.

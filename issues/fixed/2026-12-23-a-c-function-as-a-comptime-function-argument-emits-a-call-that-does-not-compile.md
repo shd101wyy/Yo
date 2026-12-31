@@ -34,3 +34,8 @@ compile-time argument. The value of an `extern` function is an `UnknownVal`
 
 The program above beside the same call with a Yo function, in
 `tests/basic.test.yo`.
+
+## Fixed (closed 2026-12-31, v0.2.99)
+
+A C function's name is a function value only inside `unsafe(...)` now (E1001), and `apply(unsafe(labs), i64(-41))` prints 41 through
+both backends. Not traced to one commit. Test: `tests/c-function-value.test.yo`.

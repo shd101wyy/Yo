@@ -54,3 +54,8 @@ closure value (the struct holding the function pointer and the captures) is
 not reached, as it is when the closure is a block's tail. The fix is to build
 the closure struct for a closure-literal arm in the collapse, as the tail path
 does, with a test in `tests/closure_capture_cond_arm.test.yo`.
+
+## Fixed (closed 2026-12-31, v0.2.99)
+
+The reproducer, with `Rc(R)` in the place of the deleted `ref(...)`, prints 5 through both backends: the lowering to YIR builds the
+closure's value wherever the literal stands. Not traced to one commit. Test: `tests/closure-parameter-binders.test.yo`.
