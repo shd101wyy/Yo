@@ -507,6 +507,37 @@ test("checked_div_euclid and checked_rem_euclid", {
   assert(_none_i32(i32.MIN.checked_div_euclid(_M1)), "MIN / -1 does not fit");
   assert(_none_i32(i32.MIN.checked_rem_euclid(_M1)), "and is rejected by the pair");
 });
+/// Every pair of `i8`, against the same division in `i32`, where nothing overflows.
+/// `T.MIN` as the DIVISOR is the pair that used to panic (`0 - rhs`).
+test("the division family is total over every pair of i8", {
+  mut(wrong) := i32(0);
+  for(
+    i32(-128) .. i32(128),
+    a => for(i32(-128) .. i32(128), b => {
+      x := i8(a);
+      y := i8(b);
+      if(b == i32(0), {
+        if(x.checked_div(y).is_some() || x.checked_rem(y).is_some(), {
+          wrong = (wrong + i32(1));
+        });
+      }, {
+        q := (a / b);
+        r := (a % b);
+        fits := (q <= i32(127));
+        eq := x.checked_div_euclid(y);
+        er := x.checked_rem_euclid(y);
+        right := cond(
+          fits => ((x.checked_div(y) == .Some(i8(q))) && (x.checked_rem(y) == .Some(i8(r))) && (x.wrapping_div(y) == i8(q)) && (x.saturating_div(&y) == i8(q)) && (eq == .Some(i8(a.div_euclid(b)))) && (er == .Some(i8(a.rem_euclid(b))))),
+          true => (x.checked_div(y).is_none() && x.checked_rem(y).is_none() && (x.wrapping_div(y) == i8.MIN) && (x.saturating_div(&y) == i8.MAX) && eq.is_none() && er.is_none())
+        );
+        if(!right || (x.wrapping_rem(&y) != i8(r)), {
+          wrong = (wrong + i32(1));
+        });
+      });
+    })
+  );
+  assert(wrong == i32(0), "a pair of i8 divides wrongly");
+});
 test("ilog2, ilog10 and ilog", {
   assert(i32(1).ilog2() == u32(0), "log2(1) = 0");
   assert(i32(8).ilog2() == u32(3), "log2(8) = 3");
