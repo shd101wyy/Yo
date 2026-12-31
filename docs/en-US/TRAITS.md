@@ -226,6 +226,9 @@ rule. To implement a foreign trait for a foreign type, declare a type of your ow
 (`Title :: newtype(text : String)`) and write the impl for it. Methods without a trait (`impl(P, m : ...)`) may
 stand in any module. Negative impls and `Drop` impls stand in the type's module only (E0641).
 
+A method belongs to the instances that the impl's `where(...)` admits: with `impl(generic(T : Type), where(T <: Copy), G(T), show : ...)`,
+`g.show()` on a `G(String)` is E0610, and the error names the impl and the bound.
+
 Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
 generic trait are different traits (`Eq(String)` and `Eq(str)`), and so are two values of a trait's or a
 type's argument (`Grid(T, usize(3))` and `Grid(T, usize(4))`).

@@ -54,3 +54,7 @@ re-evaluated against the match's bindings (the same gap the trait-predicate mode
 
 `tests/impl_ref.test.yo`: the reproducer's blanket beside an `Rc(C)` receiver; `r.sh(&c)` auto-derefs to the payload,
 and `(&C).sh(&rc, &rc2)` still takes the blanket at `T := C`.
+
+## Fixed (v0.2.98)
+
+With `issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`: the scan for a method judges every clause of the impl it matches at the type variables of the match, so the blanket is no candidate at `T := Rc(C)`. `.` no longer reads through a handle, so `r.sh(&c)` is E0623 now and `r.*.sh(&c)` gives `8`. Test: `tests/impl-ref.test.yo`.
