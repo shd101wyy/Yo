@@ -9581,10 +9581,9 @@ _c2_eval_inner_field :: (
   g_name_expr := match(g_colon_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   g_val_expr := match(g_colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
   g_mname := ast_expr_token(&g_name_expr).*.value.*.clone();
-  // Expected field type from the trait's field-by-label, with `Self`
-  // substituted to the receiver PATTERN (the same
-  // `_substitute_self_in_method_ty` substitution Case 3 does at
-  // registration).
+  // Expected field type from the trait's field-by-label, with the associated
+  // types the impl gives and `Self` substituted to the receiver PATTERN, as
+  // Case 3 does at registration: a `self -> …` literal has them in its type.
   g_expected := match(
     _trait_field_type_by_label(&st.current_trait_ty, &g_mname),
     .Some(t) => Option(TypeValue).Some(
@@ -9608,16 +9607,9 @@ _c2_eval_inner_field :: (
     }),
     .None => ()
   );
-  // Case 3 does the same: a `self -> …` literal has the associated types the
-  // impl gives in its type.
-  g_written := match(
-    &g_expected,
-    .Some(t) => Option(TypeValue).Some(_substitute_assoc_in_method_ty(t, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types)),
-    .None => Option(TypeValue).None
-  );
   saved4 := ctx.expected_type.clone();
   ctx.expected_type = match(
-    &g_written,
+    &g_expected,
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
@@ -9699,11 +9691,7 @@ _c2_eval_inner_field :: (
         .Some(g_tt) => match(
           &g_expected,
           .Some(g_exp) => {
-            match(
-              &g_written,
-              .Some(g_wr) => try(_check_member_type(&st.receiver_ty, g_tt, &ctx.current_impl_trait_field_labels, &g_mname, &g_type, g_wr, &ast_expr_token(&g_name_expr))),
-              .None => ()
-            );
+            try(_check_member_type(&st.receiver_ty, g_tt, &ctx.current_impl_trait_field_labels, &g_mname, &g_type, g_exp, &ast_expr_token(&g_name_expr)));
             try(_check_receiver_reads(&st.receiver_ty, g_tt, &g_mname, &gfi.ty(), g_exp, ast_expr_token(&g_name_expr)));
             if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
               try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
