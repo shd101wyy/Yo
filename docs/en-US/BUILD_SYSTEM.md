@@ -584,7 +584,7 @@ A build for another target needs a C compiler and the C libraries of that target
 - **WebAssembly** builds on any host, with `emcc` for `wasm32-unknown-emscripten`.
 - **Linux**, x86_64 and aarch64, each `-gnu` and `-musl`, builds from a Linux machine of
   either architecture with Yo's own toolchain, `--cc bundled`
-  ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain-linux)).
+  ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain)).
 - For everything else, build on the target's own OS and architecture. A `-musl` target
   without the bundled toolchain needs a musl system, such as Alpine Linux.
 
