@@ -6,6 +6,8 @@ avoids it. `plans/reference/LAZY_TOPLEVEL_BINDINGS.md` says `impl` registration 
 module, so the write order should not matter. The same call made from another module, after the module has
 finished evaluating, works.
 
+**Fixed (2026-12-31):** the call above the `impl` is found with yo-b1c (961fe83f18) (`self.*.*.with` in the method body); the repairing commit was not identified. Pinned in `tests/impl-after-use.test.yo`.
+
 > Found 2026-11-05 while migrating `Environment`/`Frame`/`FrameNameIndex`/`WhereClauseConstraints` to
 > `Rc(RefCell(data))` (V5 part B, VERDICTS-22). `src/env.yo` now places those impls before the first use. The
 > seed v0.2.74 shows it.

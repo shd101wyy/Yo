@@ -2,7 +2,9 @@
 
 **Severity:** S3 — one test that never returns stalls the whole `yo test` run indefinitely, and nothing reports which test hung
 
-**Status:** OPEN (found 2026-10-03).
+**Fixed (2026-12-31):** `yo test` stops a test after `--timeout` seconds, 60 by default; the repairing commit was not identified. Pinned by the CLI case `test-timeout`.
+
+**Status:** open when filed (found 2026-10-03).
 
 ## Symptom (measured, develop-based branch, Linux x86_64)
 
