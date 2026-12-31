@@ -12,6 +12,7 @@
 //! ends some runs, and with the range they would go on.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../token.yo");
 { Body, StmtId, FnRefId, LocalKind, Stmt, Rvalue, Callee, CheckFail, Access, AccessKind, Region, Provenance, Step, stmt_accesses } :: import("./body.yo");
 { Graph } :: import("./graph.yo");
 _NEVER :: u32(4294967295);
@@ -20,7 +21,7 @@ Ranges :: struct(_first : ArrayList(u32), _last : ArrayList(u32));
 /// The first statement of the range of the check at `s`, `.None` for another
 /// statement and for a check that names none.
 range_of :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(first.is_none() || match(&body.stmts(usize(s)), .Check(..) => true, _ => false))) -> (first : Option(StmtId)))(
-  match(&body.stmts(usize(s)), .Check(_, _, fail) => fail.from, _ => .None)
+  match(&body.stmts(usize(s)), .Check(_, _, fail) => fail.*.*.from, _ => .None)
 );
 /// The path of `place` goes through a pointer.
 through_pointer :: (fn(body : &Body, place : u32, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
@@ -235,11 +236,13 @@ erase_checks :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.le
   now.push(next);
   mut(r) := body.clone();
   r.stmts = ArrayList(Stmt).with_capacity(usize(next));
-  r.provenance = ArrayList(Provenance).with_capacity(usize(next));
+  r.provenance = ArrayList(Provenance).new();
+  r.tokens = ArrayList(Token).new();
   for(body.stmts.indices(), s => {
     if(!out(s), {
       r.stmts.push(_renumbered(&body.stmts(s), &now));
-      r.provenance.push(body.provenance(s).clone());
+      // A body kept for a printer has the positions alone (`for_printing`).
+      if(body.tokens.is_empty(), r.provenance.push(body.provenance(s).clone()), r.tokens.push(Rc.clone(body.tokens(s))));
     });
   });
   for(r.regions.indices(), k => {
@@ -258,9 +261,9 @@ _renumbered :: (fn(s : &Stmt, now : &ArrayList(u32), ensures(match(s, .Return =>
     .Jump(target) => Stmt.Jump(target : now(usize(target.*))),
     .Assign(dest, .Ref(is_mut, place, .Some(at))) => Stmt.Assign(dest : dest.*, rv : Rvalue.Ref(is_mut : is_mut.*, place : place.*, activation : .Some(now(usize(at.*))))),
     .Check(kind, operand, fail) => {
-      (mut(moved) : CheckFail) = fail.*;
-      moved.from = match(fail.from, .Some(first) => Option(StmtId).Some(now(usize(first))), .None => Option(StmtId).None);
-      Stmt.Check(kind : kind.*, operand : operand.*, fail : moved)
+      (mut(moved) : CheckFail) = fail.*.*;
+      moved.from = match(moved.from, .Some(first) => Option(StmtId).Some(now(usize(first))), .None => Option(StmtId).None);
+      Stmt.Check(kind : kind.*, operand : operand.*, fail : Box.new(moved))
     },
     _ => s.clone()
   )

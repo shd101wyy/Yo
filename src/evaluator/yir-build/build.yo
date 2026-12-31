@@ -53,7 +53,7 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution, unsize_reference_mode } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_ptr, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
@@ -63,10 +63,11 @@
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, for_printing, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
+{ Packed, forget_shared_types, pack, unpack } :: import("../../yir/pack.yo");
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
@@ -75,7 +76,7 @@
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind, lower_definition } :: import("./bindings.yo");
@@ -113,9 +114,9 @@ _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
     )
   )
 );
-/// Whether codegen prints functions from their lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or `YO_BACKEND`
-/// is, and to something other than `c`: a printer of lowered bodies is asked.
+/// Whether a knob asks for a printer of lowered bodies: `YO_EMIT_VIA` is set,
+/// and to something other than `tree`, or `YO_BACKEND` is, and to something
+/// other than `c`. Without a knob `yo compile` asks for it (`yir_emit_c`).
 _emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || debug_knob(`YO_BACKEND`).is_some())) -> (on : bool))(
   match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || match(debug_knob(`YO_BACKEND`), .Some(v) => (v != "c"), .None => false)
 );
@@ -161,11 +162,12 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 (g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
+/// Whether a reader asked for the bodies (`yir_keep_bodies`,
+/// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
+/// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
+(mut(g_whole) : bool) = false;
 /// Whether codegen prints functions from what is kept.
-(g_emits : bool) = _emit_via_yir();
-/// Whether an entry has the text of its instance, whatever codegen does
-/// (`_kept_instance`): a report of the proofs prints the type.
-(mut(g_instance_texts) : bool) = false;
+(mut(g_emits) : bool) = _emit_via_yir();
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -177,6 +179,7 @@ derive(CountRow, Clone);
 /// - `Lowered`: the body, which broke no enforced rule. `leaks` says that rule
 ///   V8 found a value in it that is not dropped exactly once (`_validated`): it
 ///   is read, and no code is made of it.
+/// - `Packed`: the same for codegen alone (`g_whole`), as `pack.yo` writes it.
 /// - `Not`: the body has no lowered form (a trial, a mistyped body, a fault, a
 ///   head no family lowers, an `Impl(...)` that is still open). `why` is the
 ///   reason as the report counts it.
@@ -184,8 +187,10 @@ derive(CountRow, Clone);
 /// A body that the hook does not judge has no entry: a compile-time execution,
 /// a body in the argument of a `comptime_expect_error` when codegen does not
 /// print from the entries, a literal no walk has reached.
-/// So a body with no entry has no lowered form either.
-Kept :: enum(Lowered(body : Body, leaks : bool), Not(key : BodyKey, name : String, kind : BodyKind, why : String));
+/// So a body with no entry has no lowered form either. A body is boxed: a
+/// quarter of the entries and more have none, and a row that had room for one
+/// would be ten times as large.
+Kept :: enum(Lowered(body : Box(Body), leaks : bool), Packed(body : Box(Packed), leaks : bool), Not(key : BodyKey, name : String, kind : BodyKind, why : String));
 derive(Kept, Clone);
 /// The entries kept, in the order their bodies were first met.
 (g_kept : RefCell(ArrayList(Kept))) = RefCell(ArrayList(Kept)).new(ArrayList(Kept).new());
@@ -209,8 +214,20 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
 });
 /// Set the mode the process began with (`_level_at_start`).
 yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
-  g_level = _level_at_start();
+  g_level = if(g_emits, u8(2), _level_at_start());
 });
+/// Whether codegen prints functions from their lowered bodies.
+yir_emits :: (fn(ensures(on == g_emits)) -> (on : bool))(g_emits);
+/// The command writes C (`yo compile`), so every body is lowered and kept for
+/// the printer, unless `YO_EMIT_VIA=tree` asks for the tree emitter. A `check`
+/// lowers what the loans pass judges and no more.
+yir_emit_c :: (fn(ensures(g_emits || debug_knob(`YO_EMIT_VIA`).is_some())) -> unit)(
+  if(debug_knob(`YO_EMIT_VIA`).is_none(), {
+    g_emits = true;
+    g_keep = true;
+    g_level = u8(2);
+  })
+);
 /// The mode in force.
 yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : YirMode))(
   cond(
@@ -223,16 +240,22 @@ yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : Y
 /// body, and for a test that compares its dump with a golden. While bodies are
 /// kept a fault does not end the process: its line is kept too
 /// (`yir_take_faults`), and the body is counted "refused".
-yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
-  g_keep = keep;
+yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == (keep || g_emits))) -> unit)({
+  g_keep = (keep || g_emits);
+  g_whole = (g_whole || keep);
 });
 /// `yir_keep_bodies` for the prover, which reads the bodies between the evaluation
 /// and codegen and gives them back (`yir_give_back`). It is asked before the
 /// first body is evaluated: every entry of a run is written in one way.
-yir_keep_bodies_to_prove :: (fn(ensures(g_keep && g_instance_texts)) -> unit)({
+yir_keep_bodies_to_prove :: (fn(ensures(g_keep && g_whole)) -> unit)({
   g_keep = true;
-  g_instance_texts = true;
+  g_whole = true;
 });
+/// Whether codegen prints every function from its lowered body, and leaves none
+/// to the old emitter.
+yir_emits_all :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some())) -> (on : bool))(
+  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v == "yir"), .None => false)
+);
 /// The proofs are done: codegen gets `entries` where it prints from them, and
 /// otherwise nothing is kept any more.
 yir_give_back :: (fn(entries : ArrayList(Kept), ensures(g_keep == g_emits)) -> unit)({
@@ -245,6 +268,7 @@ yir_give_back :: (fn(entries : ArrayList(Kept), ensures(g_keep == g_emits)) -> u
 yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_kept_n)))) -> (entries : ArrayList(Kept)))({
   entries := g_kept.with_mut(kept => replace(kept, ArrayList(Kept).new()));
   g_kept_index.with_mut(index => index.clear());
+  if(g_kept_n > usize(0), forget_shared_types());
   g_kept_n = usize(0);
   entries
 });
@@ -253,13 +277,18 @@ yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_k
 yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() <= old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   mut(bodies) := ArrayList(Body).new();
   for(yir_take_kept(), entry => {
-    match(entry, .Lowered(body, _) => bodies.push(body), .Not(..) => ());
+    match(
+      entry,
+      .Lowered(body, _) => bodies.push(body.into_inner()),
+      .Packed(body, _) => bodies.push(unpack(body.into_inner())),
+      .Not(..) => ()
+    );
   });
   bodies
 });
 /// The key of `entry`.
-kept_key :: (fn(entry : &Kept, ensures(match(entry, .Lowered(body, _) => (key.root == body.key.root), .Not(k, _, _, _) => (key.root == k.root)))) -> (key : BodyKey))(
-  match(entry, .Lowered(body, _) => body.key.clone(), .Not(key, _, _, _) => key.clone())
+kept_key :: (fn(entry : &Kept, ensures(match(entry, .Lowered(body, _) => (key.root == body.*.*.key.root), .Packed(body, _) => (key.root == body.*.*.key.root), .Not(k, _, _, _) => (key.root == k.root)))) -> (key : BodyKey))(
+  match(entry, .Lowered(body, _) => body.*.*.key.clone(), .Packed(body, _) => body.*.*.key.clone(), .Not(key, _, _, _) => key.clone())
 );
 /// Whether the entries of `a` and `b` are of one body, evaluated twice: the
 /// same root, instance and, without an instance, function. A literal written
@@ -292,11 +321,21 @@ _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
     }
   );
 });
+/// Keep the lowered `body` (`Kept.Lowered`).
+_keep_lowered :: (fn(body : Body, leaks : bool, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
+  mut(kept) := body;
+  if(g_whole, {
+    _keep(Kept.Lowered(body : Box.new(kept), leaks : leaks));
+    return(());
+  });
+  for_printing(&mut kept);
+  _keep(Kept.Packed(body : Box.new(pack(kept)), leaks : leaks));
+});
 /// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
-/// asks of it only whether two are one, so a hash stands for it there. A test
-/// that takes the bodies prints it, and so does a report of the proofs.
-_kept_instance :: (fn(instance : String, ensures(g_emits || (kept.len() == old(instance.len())))) -> (kept : String))(
-  if(g_emits && !g_instance_texts && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
+/// asks of it only whether two are one, so a hash stands for it there. A reader
+/// that asked for the bodies prints it, and so does a report of the proofs.
+_kept_instance :: (fn(instance : String, ensures((g_emits && !g_whole) || (kept.len() == old(instance.len())))) -> (kept : String))(
+  if(g_emits && !g_whole && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
 );
 /// Keep that the body `spec` describes has no lowered form, and why.
 _keep_none :: (fn(spec : &BodySpec, why : String, ensures(g_kept_n >= old(g_kept_n))) -> unit)(
@@ -958,7 +997,9 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
   match(
     scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
-    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)), .Some(Rc.clone(ty)), .None),
+    // A function bound to it may have the future of an `async` body as its
+    // result: codegen knows that one (`_closed_over_futures`).
+    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)) || (g_emits && is_function_type(&ty) && _open_ends(&ty).iter().all(end => is_future_value_type(end))), .Some(Rc.clone(ty)), .None),
     _ => .None
   )
 });
@@ -991,7 +1032,11 @@ _opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, e
         .None => ()
       );
     });
-    return(substitute(&mut bound, &slot));
+    made := substitute(&mut bound, &slot);
+    // An associated type of the instance's argument (`Option(I.Item)`) is no
+    // name of the scope: the body's own type says it.
+    is_said := (!is_unit_type(&given) && !is_never_type(&given) && none_is_open(kept_some_types(&given)) && (ref_depth(&given) == ref_depth(&made)));
+    return(if(none_is_open(kept_some_types(&made)) || !is_said, made, given));
   });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
@@ -1183,6 +1228,11 @@ _fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ens
     });
     return(());
   });
+  // `[emit] yir: left …: skipped: abstract trial` does not say that the body was
+  // built and broke a rule.
+  if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+    eprintln(&line);
+  });
   g_faults.with_mut({ line }(faults) => faults.push(line));
   g_faults_n = (g_faults_n + usize(1));
 });
@@ -1297,6 +1347,12 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_free_some_typ
 _hides_unknown :: (fn(t : &TypeValue, ensures(!unknown || !_open_ends(t).is_empty())) -> (unknown : bool))(_open_ends(t).iter().any(end => !is_future_value_type(end)));
 /// Whether `t` names such a variable.
 _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
+/// Whether a value of `ty` is a function, a reference to one, or an `Impl(Fn(...))`
+/// that stands for one in this instance.
+_is_function_or_lent_one :: (fn(ty : &TypeValue, ensures(!is_function_type(ty) || yes)) -> (yes : bool))({
+  held := step_base(&t_slot_pointee(&step_base(ty)));
+  is_function_type(&held) || is_function_type(&resolution_chain_end(&held))
+});
 /// Whether all that keeps `body` open is the futures that function values give
 /// (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`), or a call of a function
 /// whose own future is not known yet. Nothing says here which future it is.
@@ -1311,7 +1367,7 @@ _open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> 
   while(l < body.locals.len(), l = (l + usize(1)), {
     ty := Rc.clone(body.locals(l).ty);
     ends := _open_ends(&ty);
-    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !is_function_type(&step_base(&ty)), {
+    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !_is_function_or_lent_one(&ty), {
       return(false);
     });
     for(&ends, end => {
@@ -1341,7 +1397,7 @@ _closed_over_futures :: (fn(body : &Body, ensures(own.closed == body_is_closed(&
 _count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted >= (old(g_counted) + usize(1)))) -> unit)({
   if(g_emits && _open_by_erased_futures(body), {
     own := _closed_over_futures(body);
-    match(_validated(&own, &spec.root), .Some(leaks) => _keep(Kept.Lowered(body : own, leaks : leaks)), .None => _keep_none(spec, why.clone()));
+    match(_validated(&own, &spec.root), .Some(leaks) => _keep_lowered(own, leaks), .None => _keep_none(spec, why.clone()));
   }, _keep_none(spec, why.clone()));
   _count(why);
 });
@@ -1659,7 +1715,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             { body : done } := built;
             mut(body) := done;
             body.key.instance = _kept_instance(replace(&mut body.key.instance, String.new()));
-            _keep(Kept.Lowered(body : body, leaks : leaks));
+            _keep_lowered(body, leaks);
           });
         }
       );
@@ -1965,5 +2021,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_emits, yir_emit_c, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);

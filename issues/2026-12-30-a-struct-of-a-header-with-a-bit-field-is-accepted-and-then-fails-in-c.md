@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the program ends with an error of the C compiler in generated code instead of a coded one, or compiles with one C compiler and not with another. No wrong value was found.
 
-**Found:** 2026-12-30, by the audit after [the negation of an unsigned `char`](fixed/2026-12-30-a-lowered-body-negates-an-unsigned-char-without-its-check.md). **Status:** open.
+**Found:** 2026-12-30, by the audit after [the negation of an unsigned `char`](fixed/2026-12-30-a-lowered-body-negates-an-unsigned-char-without-its-check.md). **Status:** open for the difference between the C compilers. Under `YO_EMIT_VIA=yir` the uses are decided: see "Done".
 
 ## Reproducer
 
@@ -41,6 +41,16 @@ With `--cc gcc` each program is refused: E0638, "the field `low` of `Flags` does
 
 The check of a header's declarations (`src/codegen/functions/ffi-checkers.yo`) is C that the C compiler judges. gcc refuses it for a bit-field and clang does not. After it nothing knows that the field is a bit-field, and Yo has no such field: `&f.high` is a reference, which needs an address.
 
-## Direction
+## Done
 
-E0638 under clang as under gcc, with a note that says that the field is a bit-field and that a function of the header has to read or write it.
+With the YIR printer, and so for every program once it is the default (`YO_EMIT_VIA=yir`, v0.2.98):
+
+- `&f.high` lent to a call that keeps no reference lends a copy, as the tree emitter does. The builder does this for every integer and `bool` field of a header's struct, since it cannot know which of them are bit-fields.
+- `f.high = v` writes the field.
+- `&mut f.high`, and a `&f.high` that a result keeps, are E0968. The printer records each such address, and a header checker (`FfiCheckForm.Address`) takes it, so the C compiler decides and the error is at the Yo source.
+
+Test: the CLI case `emit-via-yir-lends-a-bit-field`. The tree emitter keeps the behavior of the table until it is removed.
+
+## Open
+
+gcc refuses the struct as such (E0638) and clang accepts it. Either both refuse it or both accept it.
