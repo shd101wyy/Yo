@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a program that passes `check` fails in the C compiler (`use of undeclared identifier`) or, when the function does not use the type parameter, compiles to a binary that aborts with `yo: FATAL: reached ..., whose body failed to transpile`; calling the function directly works.
 
-**Status:** OPEN. **Found:** 2026-10-13, probing the shapes of
+**Status:** fixed, 2026-12-31 (v0.2.99). **Found:** 2026-10-13, probing the shapes of
 `issues/fixed/dyn-of-a-named-function-value-emits-invalid-c.md` (independent of
 `dyn`: a plain `fn(...)` binding fails the same way).
 
@@ -42,3 +42,13 @@ stub of the swallowed generic trial (`twice`).
 
 Specialize the method at the member access when it is taken as a value, the
 way a call specializes it, so the value names an emitted function.
+
+## Fixed (2026-12-31, v0.2.99)
+
+The value of `_Cell(i32).make`, where it is no callee, no `::` alias and no `type_of` operand, is a function that makes the call,
+`(v) -> _Cell(i32).make(v)`, with the type that the member already had (`hold_instance_function`,
+`src/evaluator/calls/closure-type.yo`). The call makes the instance. A default is not part of a function's type: `f := Option(i32).unwrap`
+is a function of two parameters, the second the place of the call, so `f(o)` is E0603 as for any other function value, and
+`ArrayList(i32).new` does not fill `Impl(Fn() -> ArrayList(i32))`.
+
+Test: `tests/instance-function-as-value.test.yo`.

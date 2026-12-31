@@ -7,9 +7,28 @@
 //! literal (`evaluate_anonymous_function_implementation`), under the id of the
 //! call: codegen and the lowering read the closure's record there.
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, AstExprNode, ast_expr_token, name_atom_at, synthesized_call, BK_TUPLE } :: import("../../expr.yo");
+{
+  AstExpr,
+  AstExprNode,
+  ExprId,
+  ast_expr_id,
+  ast_expr_token,
+  ast_expr_is_fn_call_of,
+  alloc_global_expr_id,
+  clone_expr_fresh_ids,
+  name_atom_at,
+  synthesized_call,
+  BF_DOT,
+  BK_TUPLE
+} :: import("../../expr.yo");
 { expr_info_table_get, expr_info_set_closure_function_value } :: import("../../expr-info.yo");
-{ EvalValue } :: import("../../value.yo");
+{ EvalValue, EvalValueNode } :: import("../../value.yo");
+{ get_func_param_comptime } :: import("../../function-value.yo");
+{ Token } :: import("../../token.yo");
+{ type_contains_some_type } :: import("../../types/utils.yo");
+{ find_methods_from_generic_impls } :: import("../values/impl.yo");
+{ String } :: import("std/string");
+import("std/fmt");
 { Environment } :: import("../../env.yo");
 { TypeValue, TypeValueNode, no_labels } :: import("../../types/definitions.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
@@ -17,6 +36,22 @@
 { AnyError } :: import("std/error");
 { enter_anonymous_body, leave_anonymous_body } :: import("../builtins/gen.yo");
 { evaluate_anonymous_function_implementation } :: import("../values/anonymous-function.yo");
+/// Evaluate the function literal `(names...) arrow body` of the type `ty` as the
+/// node `id`.
+_function_of_type :: (fn(id : ExprId, arrow : &(str, static), names : ArrayList(AstExpr), body : AstExpr, ty : &TypeValue, tok : &Token, env : &Environment, ctx : &mut EvalContext, ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))) -> Result(unit, AnyError))({
+  head := match(synthesized_call(arrow, ArrayList(AstExpr).new(), tok), Rc(.FnCall(_, head, _, _, _)) => Rc.clone(head), Rc(.Atom(aid, at)) => Rc.new(AstExprNode.Atom(aid.*, Rc.clone(at))));
+  mut(sides) := ArrayList(AstExpr).with_capacity(usize(2));
+  sides.push(synthesized_call(BK_TUPLE, names, tok));
+  sides.push(body);
+  literal := Rc.new(AstExprNode.FnCall(id, head, Rc.new(sides), true, tok.clone()));
+  saved := ctx.expected_type.clone();
+  ctx.expected_type = .Some(ExpectedTypeCtx(ty : Rc.clone(ty.*), env : Rc.clone(env.*)));
+  depth := enter_anonymous_body(&literal, false);
+  evaluated := evaluate_anonymous_function_implementation(&literal, env, ctx);
+  leave_anonymous_body(depth);
+  ctx.expected_type = saved;
+  match(evaluated, .Ok(_) => .Ok(()), .Err(e) => .Err(e))
+});
 /// The closure `expr`, a call `C(body)` of the closure type `wrapper_type`
 /// whose closure trait is `fn_module_type`.
 evaluate_closure_of_type :: (
@@ -37,19 +72,7 @@ evaluate_closure_of_type :: (
   labels := match(fn_module_type, Rc(.FnTraitT({ call_param_labels : labels })) => Rc.clone(labels), _ => no_labels());
   mut(names) := ArrayList(AstExpr).with_capacity(labels.len());
   for(&labels.*.items, label => names.push(name_atom_at(label, &tok)));
-  arrow := synthesized_call("=>", ArrayList(AstExpr).new(), &tok);
-  head := match(&arrow, Rc(.FnCall(_, head, _, _, _)) => Rc.clone(head), Rc(.Atom(..)) => Rc.clone(arrow));
-  mut(sides) := ArrayList(AstExpr).with_capacity(usize(2));
-  sides.push(synthesized_call(BK_TUPLE, names, &tok));
-  sides.push(Rc.clone(&args(usize(0))));
-  literal := Rc.new(AstExprNode.FnCall(id, head, Rc.new(sides), true, tok));
-  saved := ctx.expected_type.clone();
-  ctx.expected_type = .Some(ExpectedTypeCtx(ty : Rc.clone(wrapper_type.*), env : Rc.clone(env.*)));
-  depth := enter_anonymous_body(&literal, false);
-  evaluated := evaluate_anonymous_function_implementation(&literal, env, ctx);
-  leave_anonymous_body(depth);
-  ctx.expected_type = saved;
-  _ := try(evaluated);
+  try(_function_of_type(id, "=>", names, Rc.clone(&args(usize(0))), wrapper_type, &tok, env, ctx));
   // A node with a function's value is the function. This one is a record,
   // built by a call, and has the function beside it.
   match(
@@ -62,4 +85,40 @@ evaluate_closure_of_type :: (
   );
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_closure_of_type);
+/// `_Cell(i32).make`, evaluated and no callee: a function of a generic impl as a
+/// value. Its body is of no instance until a call makes one, so the value is a
+/// function that makes the call, `(a, ...) -> _Cell(i32).make(a, ...)`, under
+/// the id of `expr`
+/// (issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md).
+/// Any other `expr` stays as it is, and so does a function with a type
+/// parameter of its own, which only a call can give.
+hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))))) -> (r : Result(unit, AnyError)))({
+  if(!ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))), {
+    return(.Ok(()));
+  });
+  (id, object, member) := match(expr, Rc(.FnCall(id, _, Rc(parts), _, _)) => (id.*, parts.get(usize(0)).cloned(), parts.get(usize(1)).cloned()), Rc(.Atom(..)) => return(.Ok(())));
+  info := match(expr_info_table_get(&ctx.expr_info_table, id), .Some(i) => i, .None => return(.Ok(())));
+  ty := info.ty();
+  slots := match(&ty, Rc(.Func({ forall_types, implicit_types, variadic_types, param_types })) => if((forall_types.len() + (implicit_types.len() + variadic_types.len())) == usize(0), Rc.clone(param_types), return(.Ok(()))), _ => return(.Ok(())));
+  fid := match(info.value(), .Some(Rc(.FuncVal(f))) => f.*.func_id.clone(), _ => return(.Ok(())));
+  if(type_contains_some_type(&ty) || get_func_param_comptime(&fid).iter().any(c => c.*), {
+    return(.Ok(()));
+  });
+  holder := match(object.and_then(o => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o))), .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  name := match(member, .Some(m) => ast_expr_token(&m).*.value.*.clone(), .None => return(.Ok(())));
+  if(find_methods_from_generic_impls(&holder, &name, env).is_empty(), {
+    return(.Ok(()));
+  });
+  tok := ast_expr_token(expr);
+  mut(names) := ArrayList(AstExpr).with_capacity(slots.len());
+  mut(given) := ArrayList(AstExpr).with_capacity(slots.len());
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    label := `__yo_given_${i}`;
+    names.push(name_atom_at(&label, &tok));
+    given.push(name_atom_at(&label, &tok));
+  });
+  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), clone_expr_fresh_ids(expr), Rc.new(given), false, tok.clone()));
+  _function_of_type(id, "->", names, call, &ty, &tok, env, ctx)
+});
+export(evaluate_closure_of_type, hold_instance_function);
