@@ -1105,6 +1105,31 @@ them:
 2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
    slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
+> **The first one, measured 2026-12-31: of the checks that stay open, 97% do not follow from what the prover is told.** They lack
+> facts, not search. Std and the prover are those of `6e28e883f0` (v0.2.99): 4,643 checks, 3,142 proved, 8 with nothing to prove. Of the 1,493 others, 144
+> have no obligation (117 are checked at a function's entry, 24 were not tried, 3 have no path). Lean's `bv_decide`, which decides goals over machine
+> integers, judged the obligations of the other 1,349, with 20 s for its SAT solver:
+>
+> | Answer | Checks | |
+> | --- | --- | --- |
+> | false as stated | 1,307 | 97%. Some values satisfy all that the prover was told and break the check |
+> | provable | 37 | 3%, at 20 places |
+> | no answer in 20 s | 5 | |
+>
+> - **"False as stated" is no fault of the program.** A value of which the walk knows nothing may be anything. It says that no better
+>   search closes the check.
+> - **980 of the 1,307 name what is unknown.** One check can name several: what a loop does 610, memory that was written to 503, a raw pointer 469, a body too long to follow
+>   292, the body of a callee that is not at hand 279, a call through a function value 161, a form that is not followed 145, a global 44.
+> - **327 name nothing**, at 247 places. If the report names all that it does not know, these can fail for an argument that the contract allows: the `+` of the prelude is one. A
+>   `requires` closes such a check, or it stays a check.
+> - **A stronger search is worth at most 42 checks of std today**, and pass 4 is one. So it comes after the facts (rows 3a to 3c of the table below). Pass 5 cannot be judged by this
+>   count: it hands over quantified facts, and no obligation has one yet. It stays last for its small share, 1.5% of std's `ensures`.
+> - **How it was counted.** Per check of the report. The prover also asks about loop invariants that it guessed, and about each obligation first with little work; those
+>   questions are left out. The first count had them in and was wrong. `scripts/kernel-trial/ceiling/run.sh` repeats it, and `hand.yo` beside it has ten checks whose answers
+>   were written down first; all ten came out so.
+> - **The other tactics add nothing.** Over 208 open questions of an earlier std, `bv_omega`, `simp_all` and `grind` closed none. One goal took `simp_all` 55 minutes. As a
+>   control, `bv_decide` proved 247 of 248 obligations that Yo's prover had proved.
+
 > **The second one, measured 2026-12-30: fast enough, with a checker of our own.** Every figure is of `scripts/kernel-trial/lrat/run.sh`
 > on Linux, Lean 4.38.0-rc1, the kernel of v0.2.98 with its kept tables and straight matches.
 >
@@ -1145,6 +1170,9 @@ them:
 | 1 | Evaluate and split: KY's own substitution and simplification, then a case split on booleans and on constructors (`is_ok` is a test of the discriminant) | a clause that is true by what the path returned; the `!r || …` and `r.is_err() || …` forms; a `match` on the result | classes 2 and 3: 22.2% of `src/`'s `ensures`, 7.5% of std's; needed inside every other class |
 | 2 | Linear arithmetic over bounded integers (KS's pass). "This operation did not overflow" is already a fact after its `check`, so a wrap is read as a remainder only for the operators that wrap by name | comparisons over places, lengths, casts and `old`; the guards for bounds, overflow and division | class 1: 33.6% of `src/`'s `ensures`, 64.2% of std's, 75.9% of std's `requires`; the guards are 44 of 63 checks in the dump goldens |
 | 3 | The call rule's two helpers: a small pure callee read as a definition, and congruence for calls of one function on equal arguments | a clause that calls an observer | class 5: 44.0% of `src/`'s `ensures` |
+| 3a | **What a loop does** (KY). Rows 3a to 3c are no passes but facts that the walk hands over; they come before passes 4 and 5 (`PROOF_KERNEL.facts-before-passes`) | a check behind or in a loop | 610 of std's 1,307 open checks that do not follow from what is known |
+| 3b | **What memory holds after a write, and what a raw pointer reaches** (KY) | an element, a length or a field read after a call or a write | written memory 503 and raw pointers 469 of them |
+| 3c | **Bodies**: one too long to follow, and one of a callee that is not at hand (KY, or an `ensures` that says what is needed) | what a call gives back | 292 and 279 of them |
 | 4 | Bit-vectors by SAT with a certificate (§8, question 2) | products, shifts and masks | class 4: 4.0% of the fixtures' `ensures`, none in `src/` or std |
 | 5 | Instantiation of quantified facts and the lemma library | quantified clauses, as premises until K6: such a clause has no check to erase | class 6: 1.5% of std's `ensures`, 3.2% of the fixtures' |
 
