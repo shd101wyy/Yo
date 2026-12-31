@@ -6356,7 +6356,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
       // so the async pipeline's unresolved-SomeT registrations keep their
       // identity.
       Rc(.FutureTraitT({ output : fut_out })) => {
-        fo_inner := get_all_some_types(&fut_out);
+        fo_inner := somes_and_type_args(&fut_out);
         (foi : usize) = usize(0);
         while(foi < fo_inner.len(), {
           match(
@@ -6379,7 +6379,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
           match(
             at_tys.get(aj),
             .Some(at) => {
-              for(get_all_some_types(&at), s => {
+              for(somes_and_type_args(&at), s => {
                 acc.push(s);
               });
             },
@@ -6393,7 +6393,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
           match(
             cpts.get(cj),
             .Some(pt) => {
-              inner := get_all_some_types(&pt);
+              inner := somes_and_type_args(&pt);
               (ii : usize) = usize(0);
               while(ii < inner.len(), {
                 match(
@@ -6413,7 +6413,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
         // A result that is a wrapper itself, `Impl(Fn() -> Impl(Future(T)))`,
         // names its binders in carriers of its own. An `Impl` names no
         // binder, so its bounds do not lead back to it.
-        for(get_all_some_types(&cr), s => {
+        for(somes_and_type_args(&cr), s => {
           if(match(&s, Rc(.SomeT({ name : s_name })) => (s_name.* == "Impl"), _ => false), {
             acc.extend(recur(&s));
           });
@@ -6424,7 +6424,7 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
           match(
             its.get(ij),
             .Some(it) => {
-              inner := get_all_some_types(&it);
+              inner := somes_and_type_args(&it);
               (ik : usize) = usize(0);
               while(ik < inner.len(), {
                 match(
@@ -6559,11 +6559,8 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
   if(debug_knob(`YO_DEBUG_FWCARRIER`).is_some(), {
     eprintln(`[fwcarrier] wrapper=${type_to_string(wrapper)} carriers=${carriers.len().to_string()}`);
   });
-  if(carriers.len() == usize(0), {
-    return(wrapper.clone());
-  });
-  ns := subst_new();
-  (any : bool) = false;
+  mut(ns) := subst_new();
+  (any : bool) = _add_bound_lengths(&mut ns, wrapper, env);
   (i : usize) = usize(0);
   while(i < carriers.len(), {
     match(
@@ -6617,6 +6614,13 @@ _open_lengths_into :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth
     Rc(.Array(_, _, name)) => if(!name.is_empty() && !names.contains(name), names.push(name.clone())),
     Rc(.Pointer(to)) => recur(to, names, depth + u32(1)),
     Rc(.Reference(to, _, _)) => recur(to, names, depth + u32(1)),
+    // The signature of an `Impl(Fn(x : Array(u8, N)) -> R)`, which its bound holds.
+    Rc(.SomeT({ bounds })) => for(bounds.required(), bound => if(match(&bound, Rc(.FnTraitT(..)) => true, Rc(.FutureTraitT(..)) => true, _ => false), recur(&bound, names, depth + u32(1)))),
+    Rc(.FnTraitT({ call_param_types, call_result })) => {
+      for(call_param_types.*.items.indices(), i => recur(&t_slot_pointee(&call_param_types.*.items(i)), names, depth + u32(1)));
+      recur(&t_slot_pointee(call_result), names, depth + u32(1));
+    },
+    Rc(.FutureTraitT({ output })) => recur(output, names, depth + u32(1)),
     _ => ()
   );
   parts := origin_parts(ty);
@@ -6633,6 +6637,24 @@ _bound_length :: (fn(env : &Environment, name : &String, ensures(length.is_none(
     .Some(Rc(.IntLit(text))) => match(parse_raw_int(&text), .Some(n) => if(n >= i64(0), .Some(usize(n)), .None), .None => .None),
     _ => .None
   )
+});
+/// Adds to `s` each array length that `ty` leaves open and `env` has the number
+/// of. True when there is one.
+_add_bound_lengths :: (fn(s : &mut Substitution, ty : &TypeValue, env : &Environment) -> (r : bool))({
+  mut(names) := ArrayList(String).new();
+  _open_lengths_into(ty, &mut names, u32(0));
+  mut(any) := false;
+  for(&names, name => {
+    match(
+      _bound_length(env, name),
+      .Some(length) => {
+        subst_add_len_var(s, name, length);
+        any = true;
+      },
+      .None => ()
+    );
+  });
+  any
 });
 _resolve_some_types_deep :: (
   fn(ty : &TypeValue, env : &Environment) -> TypeValue
@@ -6691,11 +6713,8 @@ _resolve_some_types_deep :: (
     // Without it a closure param stays `Impl(Fn(e : E) -> T)` and `e` lowers
     // to `void*`.
     nested := collect_wrapper_trait_somes(&r);
-    if(nested.len() == usize(0), {
-      return(r);
-    });
-    ns := subst_new();
-    (nbound : bool) = false;
+    mut(ns) := subst_new();
+    (nbound : bool) = _add_bound_lengths(&mut ns, &r, env);
     (nti : usize) = usize(0);
     while(nti < nested.len(), {
       nst := match(nested.get(nti).cloned(), .Some(t) => t, .None => t_unit());
@@ -6729,24 +6748,9 @@ _resolve_some_types_deep :: (
     return(cond(nbound => _substitute_wrapper_carriers(&mut ns, &r), true => r));
   });
   some_types := get_all_some_types(ty);
+  mut(s) := subst_new();
   // An array's length is a value: no type variable names it.
-  mut(lengths) := ArrayList(String).new();
-  _open_lengths_into(ty, &mut lengths, u32(0));
-  if((some_types.len() == usize(0)) && lengths.is_empty(), {
-    return(Rc.clone(ty));
-  });
-  s := subst_new();
-  (bound_any : bool) = false;
-  for(&lengths, name => {
-    match(
-      _bound_length(env, name),
-      .Some(length) => {
-        subst_add_len_var(&mut s, name, length);
-        bound_any = true;
-      },
-      .None => ()
-    );
-  });
+  (bound_any : bool) = _add_bound_lengths(&mut s, ty, env);
   (sti : usize) = usize(0);
   while(sti < some_types.len(), {
     st := match(some_types.get(sti).cloned(), .Some(t) => t, .None => t_unit());
@@ -6880,6 +6884,19 @@ _collect_type_arg_somes :: (
           .Some(cta_at) => {
             if(is_some_type(&cta_at), {
               acc.push(Rc.clone(cta_at));
+            }, {
+              // `A` of a phantom `Tag(Option(A))`: `Option`'s payload carries
+              // it, no field of `Tag` does.
+              cta_in := get_all_some_types(&cta_at);
+              if(!cta_in.is_empty(), {
+                cta_of_fields := get_all_some_types(ty);
+                for(cta_in, cta_s => {
+                  cta_sid2 := match(&cta_s, Rc(.SomeT({ id })) => id.clone(), _ => String.new());
+                  if(!cta_of_fields.iter().any({ cta_sid2 : &cta_sid2 }(f) => match(f, Rc(.SomeT({ id })) => (id.* == cta_sid2), _ => false)), {
+                    acc.push(cta_s);
+                  });
+                });
+              });
             });
             recur(&cta_at, acc, visited_ids);
           },
@@ -6957,6 +6974,13 @@ _collect_type_arg_somes :: (
     _ => ()
   )
 );
+/// The type variables of `ty`: those of its fields, and those only its type
+/// arguments name (`A` of a `Tag(A)` that is `struct(n : i32)`).
+somes_and_type_args :: (fn(ty : &TypeValue, ensures(somes.iter().all(s => is_some_type(s)))) -> (somes : ArrayList(TypeValue)))({
+  mut(somes) := get_all_some_types(ty);
+  _collect_type_arg_somes(ty, &mut somes, ArrayList(String).new());
+  somes
+});
 /// Resolve those type-argument SomeTs through the SAME two channels
 /// `_resolve_some_types_deep` uses at this very site (env by name → the
 /// SomeT's own `resolution`; the retired id-keyed registry's channel is now
@@ -7165,7 +7189,7 @@ export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluat
 export(apply_where_clause_constraints);
 export(evaluate_function_parameter_type_again);
 export(evaluate_function_return_type_again);
-export(_collect_type_arg_somes);
+export(_collect_type_arg_somes, somes_and_type_args, _open_lengths_into, _bound_length);
 export(collect_wrapper_trait_somes, _substitute_wrapper_carriers, _resolve_wrapper_carriers_from_env);
 export(FuncParam, FuncParamsResult, PendingConstraint, ExtractComptimeResult);
 export(_add_where_clause_constraint, _trait_has_receiver);
