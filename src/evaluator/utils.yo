@@ -2249,14 +2249,12 @@ check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String)
 /// The form of a `where(...)` clause, checked where the clause is first read
 /// (a function or type constructor's signature, a trait, an impl header, a
 /// derive) before any reader filters its entries (VERDICTS-84 §4): it holds
-/// one bound `L <: R`, and a second one is E0957. A trait and a derive read a
-/// list too (`lists`) while the seed reads one `where(...)` there: std writes
-/// theirs so until v0.2.95. An `L : R` entry is E0624
+/// one bound `L <: R`, and a second one is E0957. An `L : R` entry is E0624
 /// with the repair `:` -> `<:` (`where` takes no labels, so the rewrite is the
 /// only reading); any other entry is the form error. The impl and derive readers used to skip
 /// such an entry, which registered the impl without the bound
 /// (issues/fixed/2026-11-25-a-colon-spelled-where-bound-on-an-impl-or-derive-is-silently-dropped.md).
-check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(unit, AnyError))({
+check_where_clause_form :: (fn(where_expr : &AstExpr) -> Result(unit, AnyError))({
   entries := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
@@ -2264,9 +2262,7 @@ check_where_clause_form :: (fn(where_expr : &AstExpr, lists : bool) -> Result(un
   );
   match(
     entries.get(usize(1)),
-    .Some(second) => if(!lists, {
-      return(.Err(second_item_error(second, BK_WHERE, "bound")));
-    }),
+    .Some(second) => return(.Err(second_item_error(second, BK_WHERE, "bound"))),
     .None => ()
   );
   (i : usize) = usize(0);
