@@ -59,6 +59,7 @@
   add_variable_to_env,
   by_value_param_owns,
   get_variables_from_env,
+  variable_value_type,
   get_receiver_methods_by_name_from_env,
   snapshot_env,
   synthetic_token,
@@ -12735,17 +12736,36 @@ _receiver_root :: (fn(e : &AstExpr, ensures(ast_expr_is_atom(&r))) -> (r : AstEx
 /// by a definition-time trial, when the receiver is `Self`, a value of `Self`'s
 /// type constructor, or a concrete type reached from one.
 record_member_miss :: (fn(access : &AstExpr, env : &Environment, expr_info : &ExprInfoTable, error : &YoError) -> unit)({
-  self_name := String.from("Self");
-  self_ty := match(_type_named(env, &self_name), .Some(t) => t, .None => return(()));
-  fid := instance_constructor_fid(&self_ty);
-  if((fid.len() == usize(0)) || !type_contains_some_type(&self_ty), return(()));
   parts := match(access, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(()));
   if(parts.len() < usize(2), return(()));
   receiver := parts(usize(0)).clone();
   name_expr := parts(usize(1)).clone();
   if(!ast_expr_is_atom(&name_expr), return(()));
   root := _receiver_root(&receiver);
-  (from_self : bool) = (ast_expr_is_atom(&root) && (ast_expr_text(&root).* == "Self"));
+  root_name := ast_expr_text(&root).*.clone();
+  // A generic method's env holds no `Self` where the signature had it
+  // substituted: the type of `self` is read there.
+  self_name := String.from("Self");
+  self_value_name := String.from("self");
+  self_ty := match(
+    _type_named(env, &self_name),
+    .Some(t) => t,
+    .None => match(
+      get_variables_from_env(env, &self_value_name).last().cloned(),
+      .Some(v) => t_slot_pointee(&variable_value_type(&v)),
+      .None => match(
+        expr_info_table_get(expr_info, ast_expr_id(&root)),
+        .Some(ri) => cond(
+          (root_name == "Self") => match(ri.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(())),
+          true => return(())
+        ),
+        .None => return(())
+      )
+    )
+  );
+  fid := instance_constructor_fid(&self_ty);
+  if(fid.len() == usize(0), return(()));
+  (from_self : bool) = ((root_name == "Self") || (root_name == "self"));
   if(!from_self, {
     from_self = match(
       expr_info_table_get(expr_info, ast_expr_id(&root)),
