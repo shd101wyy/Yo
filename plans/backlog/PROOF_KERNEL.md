@@ -1252,6 +1252,49 @@ them:
 | 4 | Bit-vectors by SAT with a certificate (§8, question 2) | products, shifts and masks | class 4: 4.0% of the fixtures' `ensures`, none in `src/` or std |
 | 5 | Instantiation of quantified facts and the lemma library | quantified clauses, as premises until K6: such a clause has no check to erase | class 6: 1.5% of std's `ensures`, 3.2% of the fixtures' |
 
+> **What stays open in std, ranked** (2027-01-01, `b25e214827`: 4,715 checks, 3,205 proved, 31 with nothing to prove, 1,479 open).
+> The report names, for each open check, what the prover does not know of all that the question depends on. A check can name several.
+>
+> | What it does not know | Checks that name it | that name nothing else |
+> | --- | --- | --- |
+> | what a loop does | 659 | 64 |
+> | memory that was written to | 539 | 41 |
+> | a callee with a raw pointer | 474 | 32 |
+> | a callee taken by its clauses, beyond what they say | 339 | 0 |
+> | a callee that is too long to follow | 298 | 8 |
+> | a callee whose body is not at hand, mostly C functions | 278 | 17 |
+> | a destructor | 217 | 0 |
+> | a call through a function value | 175 | 0 |
+> | an operation of a form that is not followed | 168 | 101, of which 83 are operators of the prelude on any operands |
+> | a global | 75 | 14 |
+> | a `suspend` | 48 | 9 |
+> | nothing is named | 467 | 119 of them are checked at the entry of the function, for its callers |
+>
+> **The names are not what the proof lacks.** A random sample of 60 of the 911 checks that name something (the prelude's operators left out), each
+> read by hand, says what it would take. It is one reader's judgement of 60 checks, so a share is good to about ten points:
+>
+> | What would close it | Of 60 | Whose work |
+> | --- | --- | --- |
+> | an invariant of a type or a clause that a caller owes, or the check can really fail | 25 | std, or the open question on [invariants of private fields](../../issues/questions/2026-12-31-an-invariant-of-a-types-private-fields.md) |
+> | what a C function returns: a page size, an errno | 9 | std: one checked place for each |
+> | a fact about a loop's counters | 8 | the generator (guesses, §11.3) |
+> | the lengths of two lists that are kept equal | 6 | std: say it once before the loop |
+> | a clause of a std function: the buffer is there, the list is not empty | 5 | std |
+> | what is kept when other memory is written | 4 | the generator |
+> | a product with a loop's counter in it | 3 | a pass, not the generator |
+>
+> A call through a function value closed none of the 60 by itself.
+>
+> **So the order by checks for a day of work:**
+>
+> 1. *Clauses of std where a call hides a plain fact.* `x.ptr().unwrap()` after a buffer was made is 78 of the open checks, a negated errno 36, an
+>    index into the second of two paired lists 23. No rule of the prover changes.
+> 2. *More guesses about a loop's counters.* A guess is a fact only when the kernel has accepted it at the entry and for each way back, so a new kind
+>    of guess adds nothing to what is trusted.
+> 3. *Which clauses a call can read.* A clause that calls a function on a raw pointer (`p.is_some()` for a `?*T`) is refused by `_only_reads`, and
+>    all other clauses of its function are refused with it. This one is trusted: it needs its argument and a planted fault.
+> 4. *What is kept when other memory is written*, and bodies that are too long: after 1 to 3 are counted again.
+
 > **What the rules for raw pointers cost, and what can win it back** (2026-12-29, §11.3). Of the checks of std that develop
 > proved and that now run, most are the `requires` of `index`, and most of those have one shape: a list behind a `&` is
 > indexed in a loop, under a bound that was read from its length before the loop, and each turn calls something that
