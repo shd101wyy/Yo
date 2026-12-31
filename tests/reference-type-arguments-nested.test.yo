@@ -227,6 +227,23 @@ test("an Impl(Tr) parameter does what a type parameter does", {
   pp := &p;
   assert_eq(_shown(&pp), usize(3), "Display over three");
 });
+// A `&(str, static)` that an `Impl(Tr)` is given stays `static` in the body, as
+// it does where the type has a name. Its instance is not the one of a `&str`
+// into a place.
+_shown_hidden :: (fn(v : Impl(Display)) -> usize)(v.to_string().len());
+_shown_named :: (fn(generic(T : Type), v : T, where(T <: Display)) -> usize)(v.to_string().len());
+_Text :: struct(t : &(str, static));
+test("Impl(Tr) at a static reference", {
+  owner := String.from("four");
+  view := owner.as_str();
+  assert_eq(_shown_hidden(view), usize(4), "a view into a place");
+  (word : &(str, static)) = "one";
+  assert_eq(_shown_hidden(word), usize(3), "a name");
+  assert_eq(_shown_hidden(_Text(t : "three").t), usize(5), "a field");
+  assert_eq(_shown_hidden("ab"), usize(2), "a literal");
+  assert_eq(_shown_named(word), usize(3), "a type with a name");
+  assert_eq(_shown_named(_Text(t : "three").t), usize(5), "a field at one");
+});
 // A by-value slot that holds a reference drops nothing.
 mut(_drops) := i32(0);
 _Loud :: struct(n : i32);
