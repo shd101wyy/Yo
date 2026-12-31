@@ -9,6 +9,8 @@ highlighting with no language server and no error pointing at the version.
 Found 2026-09-30 by the closeout review of the 2026-09-29 audit (the
 extension was in the audit's scope, the version floor was not).
 
+**Fixed (2026-12-31):** 75dea80d52 (#1064) raised `engines.vscode` to `^1.82.0`.
+
 ## Fix
 
 Raise `engines.vscode` to `^1.82.0` — the client library's own floor — and

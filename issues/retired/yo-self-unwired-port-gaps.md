@@ -8,6 +8,8 @@
 
 **Severity:** S3 — the fully-ported build_runner and version_cache modules are unwired — the self-hosted CLI lacks `yo build`/version while compile/check/test/fmt work
 
+**Retired (2026-12-31):** `yo build` and `yo version` are part of the CLI; the modules the report lists as unwired are used.
+
 **Found:** 2026-08-05, by classifying every `.yo` file under `yo-self/` by its
 import closure from `main.yo`, then asking the discriminating question: **is the
 TypeScript counterpart also unused?**

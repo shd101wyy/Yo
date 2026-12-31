@@ -4,6 +4,8 @@
 `:=` is accepted and then fails the C compile. The unit index has no C value; a type used as a pure selector is rare,
 and `v := b.view()`-style named projections are a workaround.
 
+**Fixed (2026-12-31):** the program compiles and prints `4` with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/basic.test.yo`.
+
 Found 2026-11-15 by the VERDICTS-63 probes (p9f), through a stand-in for the `Deref` owner, not through `Deref`. Seed
 `yo` 0.2.77 (with `--std-path ./std`) and develop (`yo-dt6`) both fail.
 

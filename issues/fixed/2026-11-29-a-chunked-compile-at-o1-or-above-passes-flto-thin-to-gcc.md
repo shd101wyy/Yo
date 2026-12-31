@@ -2,8 +2,10 @@
 
 **Severity:** S3 — `yo compile --emit-chunks N` with an optimization level and gcc as the C compiler (what `cc` is on most Linux distributions) fails with `cc1: error: unrecognized argument to '-flto=' option: 'thin'`; `--no-chunk-lto` or clang works around it.
 
+**Fixed (2026-12-31):** the same fault as `issues/fixed/2026-12-20-a-chunked-build-at-o1-or-above-passes-flto-thin-to-gcc.md`, repaired there: the LTO flag follows the C compiler's family.
+
 - Filed: 2026-11-29. Found while gating SPEC_AND_PROOF PR 1b: the cli case `compile-emit-chunks` failed in the gate's environment, where `cc` is gcc 15.2.0, and passed inside `nix develop`, where `cc` is clang.
-- Status: open.
+- Status: open when filed.
 - Reproduces on the v0.2.80 seed and on a stage 1 of `196d86540`.
 - No duplicate: no doc under `issues/` mentions `flto`.
 

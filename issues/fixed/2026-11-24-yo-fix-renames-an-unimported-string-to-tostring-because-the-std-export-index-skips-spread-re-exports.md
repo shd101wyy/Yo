@@ -2,6 +2,8 @@
 
 **Severity:** S3
 
+**Fixed (2026-12-31):** `yo fix` offers no rename for an unimported `String` with yo-b1c (961fe83f18); `ToString` no longer exists. The repairing commit was not identified.
+
 ## Reproducer
 
 `tmp/fixme.yo`:
