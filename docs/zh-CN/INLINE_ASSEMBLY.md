@@ -2,7 +2,7 @@
 
 `asm(...)` 把机器指令写进函数里；`global_asm(...)` 在生成的 C 文件顶层输出汇编。两者都生成 GNU C 的 `__asm__` 语句，因此寄存器由 C 编译器分配，`asm` 块没有调用开销。
 
-安全代码中不能使用内联汇编。编译器检查的是语句的形式（模板、操作数、类型），而不是指令做了什么：写错破坏列表或多写一处内存都是未定义行为。请把每个块放进一个签名可以安全调用的小函数里，并按架构加以限制。
+内联汇编是不安全操作：每个 `asm(...)` 都要写在 `unsafe(...)` 里（否则是 E1001）。`global_asm(...)` 不需要，但调用它定义的函数需要。编译器检查的是语句的形式（模板、操作数、类型），而不是指令做了什么：写错破坏列表或多写一处内存都是未定义行为。请把每个块放进一个签名可以安全调用的小函数里，并按架构加以限制。
 
 ## 1. 第一个例子
 
@@ -11,8 +11,8 @@
 
 add3 :: (fn(x : i32) -> i32)(
   cond(
-    (arch == Arch.X86_64) => asm("addl $3, {0}", inout(reg, x)),
-    (arch == Arch.Aarch64) => asm("add {0:w}, {0:w}, #3", inout(reg, x)),
+    (arch == Arch.X86_64) => unsafe(asm("addl $3, {0}", inout(reg, x))),
+    (arch == Arch.Aarch64) => unsafe(asm("add {0:w}, {0:w}, #3", inout(reg, x))),
     true => (x + i32(3))
   )
 );
@@ -77,17 +77,17 @@ add3 :: (fn(x : i32) -> i32)(
 
 ```yo
 // 类型：输出就是 asm 表达式的值。
-count := asm("popcntq {n}, {count}", out("count", reg, u64), in("n", reg, bits));
+count := unsafe(asm("popcntq {n}, {count}", out("count", reg, u64), in("n", reg, bits)));
 
 // 多个类型：按书写顺序组成元组。
-(lo, hi) := asm("rdtsc", out("eax", u32), out("edx", u32));
+(lo, hi) := unsafe(asm("rdtsc", out("eax", u32), out("edx", u32)));
 
 // 变量：汇编块写入该变量；未初始化的变量由此完成初始化。
 total : i32;
-asm("movl $7, {0}", out(reg, total));
+unsafe(asm("movl $7, {0}", out(reg, total)));
 
 // `_`：寄存器被覆盖，值被丢弃。
-asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx", _));
+unsafe(asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx", _)));
 ```
 
 各操作数的值按书写顺序求出，然后汇编块才执行。
@@ -99,19 +99,21 @@ asm("cpuid", inout("eax", u32(0)), out("ebx", _), inout("ecx", u32(0)), out("edx
 `out` 独占一个寄存器，所以汇编块可以在读完所有输入之前写它：
 
 ```yo
-sum := asm(
-  "movl {a}, {sum}",
-  "addl {b}, {sum}", // 写入 `sum` 之后才读 `b`
-  out("sum", reg, i32),
-  in("a", reg, a),
-  in("b", reg, b)
+sum := unsafe(
+  asm(
+    "movl {a}, {sum}",
+    "addl {b}, {sum}", // 写入 `sum` 之后才读 `b`
+    out("sum", reg, i32),
+    in("a", reg, a),
+    in("b", reg, b)
+  )
 );
 ```
 
 `lateout` 可能与某个输入共用寄存器。它节省一个寄存器，但只有当汇编块在写该输出之前已读完所有输入时才正确：
 
 ```yo
-triple := asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", reg, n));
+triple := unsafe(asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", reg, n)));
 ```
 
 `inout` 与 `inlateout` 的区别相同：`inlateout` 可能与值相同的输入共用寄存器。这些名字及其含义与 Rust 一致；生成的约束是：`out` 为 `=&`，`lateout` 为 `=`，`inout` 为 `+&`，`inlateout` 为 `+`。`mem` 输出没有寄存器，所以不带 `&`。不确定时请写 `out` 和 `inout`。
@@ -133,14 +135,16 @@ x86 寄存器可以用字符串指定：`"rax"`、`"rbx"`、`"rcx"`、`"rdx"`、
 
 ```yo
 // x86_64 Linux 上的 write(1, buf, len)
-written := asm(
-  "syscall",
-  lateout("ret", "rax", i64),
-  in("nr", "rax", i64(1)),
-  in("rdi", i64(1)),
-  in("rsi", buf),
-  in("rdx", len),
-  clobber("rcx", "r11", "memory")
+written := unsafe(
+  asm(
+    "syscall",
+    lateout("ret", "rax", i64),
+    in("nr", "rax", i64(1)),
+    in("rdi", i64(1)),
+    in("rsi", buf),
+    in("rdx", len),
+    clobber("rcx", "r11", "memory")
+  )
 );
 ```
 
@@ -178,7 +182,7 @@ written := asm(
 带 `noreturn` 的块具有外层函数的结果类型，所以可以作为函数的尾表达式：
 
 ```yo
-trap :: (fn() -> i32)(asm("ud2", asm_options(noreturn)));
+trap :: (fn() -> i32)(unsafe(asm("ud2", asm_options(noreturn))));
 ```
 
 ## 7. `global_asm`

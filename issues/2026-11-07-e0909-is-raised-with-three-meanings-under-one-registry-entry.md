@@ -2,6 +2,8 @@
 
 **Severity:** S3 — one error code, three unrelated explanations; `yo explain E0909` matches only one
 
+**2026-12-31:** with yo-b1b (e298e7ce56) the `yo explain E0909` text covers the closure capture, the `Escapable` bound and the stored future. The three still share one code.
+
 Found 2026-11-06 by the advisor's audit of the origin and borrow-checking design (VERDICTS-30), filed with the plan
 `plans/backlog/BORROW_CHECKER_COMPLETENESS.md` (§10).
 

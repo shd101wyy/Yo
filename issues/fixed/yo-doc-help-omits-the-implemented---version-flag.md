@@ -53,5 +53,5 @@ pre-fix binary and PASS after the rebuild; `help-top-level` (the only other
 golden citing this help) stayed PASS; `YO_LANG=zh-CN yo doc --help` prints
 the zh line. No parser change — the flag already worked. A sibling drift
 found during the fix is filed separately as
-`issues/yo-doc-name-flag-documented-but-the-cli-has-no-such-flag.md` (docs
+`issues/fixed/yo-doc-name-flag-documented-but-the-cli-has-no-such-flag.md` (docs
 invent a `--name` flag). Fixed 2026-10-03, branch `s3/batch-1-fixes`.

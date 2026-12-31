@@ -55,7 +55,7 @@ parentheses.
 | --- | --- | --- |
 | wildcard | `_ => …` | matches anything, binds nothing |
 | binding | `other => (other + 1)` | matches anything, binds the value |
-| constant | `0`, `-1`, `true`, `'a'`, `"lit"`, `i32(5)`, `TEN`, `Color.Red` | compared with `==`; a `::` constant in scope holding a literal or enum value is a constant pattern, any other identifier is a binding |
+| constant | `0`, `-1`, `true`, `'a'`, `"lit"`, `i32(5)`, `TEN`, `Color.Red` | compared with `==`; a `::` constant in scope holding a literal or enum value is a constant pattern, any other identifier is a binding, also when a parameter, a compile-time variable or an outer pattern has the name; the compiler warns when it hides a `comptime` parameter or a compile-time variable, which a guard compares: `(.Some(v) && (v == q))` |
 | variant | `.V`, `.V(p, q)`, `.V(label : p)`, `.V({ a, b : p })`, `.V(..)` | `.V` names a variant without fields; a variant with fields takes parentheses (next paragraph); sub-patterns may be any pattern, at any depth |
 | or | `(.Red \| .Green)`, `(1 \| 2 \| 3)` | alternatives must bind the same names |
 | range | `(0..10)`, `(10..=19)` | half-open / inclusive, compile-time bounds |
@@ -285,7 +285,9 @@ The rules of a consuming `match`:
   would drop different parts): split the arm or bind the part.
 
 A scrutinee whose value is known at compile time (`Option(i32).Some(i32(7))`, a
-`::` constant) selects its arm at compile time, and that is all it changes. In a
+`::` constant) selects its arm at compile time, and that is all it changes. The
+other arms are checked for their types and do nothing: no compile-time write in
+them stays, and no assertion or panic written in them stops the compilation. In a
 function body the arm's names are run-time bindings: `mut(v)` keeps every
 write, and a borrow of `v` ends with the arm. An immutable binding keeps its
 known value, so it can still be an array length.
