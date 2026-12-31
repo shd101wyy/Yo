@@ -5,7 +5,7 @@
 # not read and that stands there all the same changes no output: every command with it evaluates std again, at about
 # nine times the instructions (`-g`, which every `yo build` passes). So each option that people use has a line here,
 # and one that refuses the image has its reason. A POSIX shell, because CI runs it on Alpine too; without a C compiler
-# it leaves out `yo test` and `yo build`.
+# it leaves out `yo test`, `yo build` and the LLVM backend, which asks clang for the types of C headers.
 set -u
 Y=$1 IMAGE=$2 STD=${3:-std}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -44,7 +44,7 @@ HOST=$(head -c 4096 "$IMAGE" | tr '\0' '\n' | sed -n 's/^target //p' | head -n 1
 uses() {
   least=$1; shift; n=$((n + 1))
   "$Y" "$@" --std-path "$STD" > "$T/log" 2>&1 < /dev/null || { bad "yo $*: it failed: $(grep -v '^image: used$' "$T/log" | tail -n 3)"; return; }
-  not=$(grep '^image: ' "$T/log" | grep -vx 'image: used' | sort -u)
+  not=$(grep '^image: ' "$T/log" | grep -vx 'image: used' | head -n 3)
   [ -z "$not" ] || { bad "yo $*: $not"; return; }
   [ "$(grep -cx 'image: used' "$T/log")" -ge "$least" ] || bad "yo $*: the image was asked for $(grep -cx 'image: used' "$T/log") times, expected $least"
 }
@@ -82,10 +82,8 @@ c --verbose
 c --profile
 c --max-frame-size 65536
 c --emit-deps out.d
-uses 1 compile src/main.yo --skip-c-compiler --backend llvm --emit-llvm out.ll
-uses 1 compile src/main.yo --skip-c-compiler --backend llvm -g --emit-llvm out.ll
-uses 1 compile src/main.yo --emit-c
-uses 1 compile src/main.yo --skip-codegen
+uses 1 compile src/main.yo --skip-c-compiler --emit-c
+uses 1 compile src/main.yo --skip-c-compiler --skip-codegen
 uses 1 compile src/main.yo --skip-c-compiler --optimize 2 --emit-chunks auto -o out
 uses 1 check src
 uses 1 build --list-steps
@@ -118,12 +116,14 @@ if command -v clang > /dev/null || command -v gcc > /dev/null; then
   b --target "$HOST"
   b -Dloud=true
   if command -v clang > /dev/null; then
+    uses 1 compile src/main.yo --skip-c-compiler --backend llvm --emit-llvm out.ll
+    uses 1 compile src/main.yo --skip-c-compiler --backend llvm -g --emit-llvm out.ll
     b --cc clang
     uses 3 build programs --backend llvm --cc clang
     t --backend llvm --cc clang
   fi
 else
-  echo "no C compiler: yo test and yo build are left out"
+  echo "no C compiler: yo test, yo build and the LLVM backend are left out"
 fi
 [ $fail = 0 ] && echo "check-std-image-flags: ok ($n commands)"
 exit $fail
