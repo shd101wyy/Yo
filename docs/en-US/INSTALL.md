@@ -1,7 +1,9 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. Yo compiles to C11, so a working C compiler is part of every install.
+to. Yo compiles to C11, or to LLVM IR and C
+([`--backend`](#c-or-llvm-ir---backend)), so a working C compiler is part of every
+install.
 
 ## The install script
 
@@ -107,6 +109,33 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
   `yo test` does so by itself.
 - `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
+
+#### C or LLVM IR: `--backend`
+
+`yo compile`, `yo build` and `yo test` take `--backend c` or `--backend llvm`. It
+says how the functions of a program are compiled. `c`, the default, writes all of
+the program as C. `llvm` writes the functions as LLVM IR and the rest (the
+runtime, what C headers define) as C, and one C compiler compiles both.
+
+```bash
+$ yo compile main.yo --backend llvm -o app
+$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names the IR
+```
+
+- `llvm` needs a compiler that reads LLVM IR: clang 18 or newer (Apple clang 17),
+  `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the first of `clang`,
+  `cc` and `zig` on `PATH` that does. With gcc alone the build is an error (E1507).
+- It builds for the 64-bit x86 and Arm targets of Linux, macOS and Windows.
+  WebAssembly goes through C.
+- `yo` never goes over to the other backend by itself. When the LLVM backend cannot
+  compile a function yet, the build stops and names it (E1510); `--backend c`
+  compiles the same program.
+- `--emit-llvm <path>` writes the IR to `<path>` and the C that belongs to it
+  beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to`,
+  `--line-directives` and `--sanitize undefined` are for `--backend c`; the other
+  sanitizers work with both.
+- Not there yet: `--static-library` (E1509), and the line numbers of Yo functions in
+  a debugger.
 
 ### macOS
 

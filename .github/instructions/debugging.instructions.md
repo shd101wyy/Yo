@@ -156,6 +156,8 @@ A change to how `match` is lowered or printed: `python3 -I scripts/match-fuzz.py
 
 ### The LLVM backend: `YO_BACKEND`
 
+A user chooses it with `--backend llvm` (`docs/en-US/INSTALL.md`), which goes before the variable. The variable is for work on the compiler: it alone has `auto`, it prints the `[emit] llvm:` counts without `YO_EMIT_REPORT=1`, and it does not refuse `--emit-c`, `--line-directives` or `--sanitize undefined` (`src/backend.yo`, `src/backend-options.yo`).
+
 `YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
 
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
