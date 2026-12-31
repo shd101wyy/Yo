@@ -108,6 +108,15 @@ and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()
 compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
 by-name exemption and `handle_word_label`. No program changes.
 
+## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
+
+**Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
+backend. A build file that needs it calls the builtin directly (the cli case `backend-of-a-build-step`).
+
+**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo` gets `Backend :: enum(Default, C, Llvm)`,
+and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
+functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
+
 ## Follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked, waits for a repair)
 
 `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock` `_value_ptr` and async `Mutex._value_ptr` can spell

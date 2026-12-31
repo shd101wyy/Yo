@@ -260,7 +260,9 @@
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
+{ BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
+{ take_ir_module } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -6508,7 +6510,6 @@ run_compile :: (
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
-  yir_emit_c();
   started := nanoseconds_now();
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
@@ -6549,6 +6550,12 @@ run_compile :: (
   // `--emit-c-to <path>`: write the single generated C file to exactly this
   // path instead of the `<output>.c` sidecar. "" = unset.
   (emit_c_to : String) = String.new();
+  // `--backend c|llvm` (plans/backlog/LLVM_BACKEND.md §3.11): which printer
+  // writes the functions. `.None` = the default, or `YO_BACKEND`.
+  (backend : Option(Backend)) = Option(Backend).None;
+  // `--emit-llvm <path>`: where the IR goes, and the C unit beside it, instead
+  // of the names made from the output. "" = unset.
+  (emit_llvm_to : String) = String.new();
   // `--emit-deps <path>`: write one line per file the EVALUATION opened — the
   // `-MD` idea (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9). The build
   // runner hashes exactly that list on the next build instead of walking the
@@ -6877,6 +6884,14 @@ run_compile :: (
         emit_c_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
+      (a_name == "--backend") => {
+        backend = .Some(try(parse_backend("compile", &try(_opt_value(argv, ai, a_name.clone(), a_val.clone())))));
+        ai = (ai + _opt_step(&a_val));
+      },
+      (a_name == "--emit-llvm") => {
+        emit_llvm_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        ai = (ai + _opt_step(&a_val));
+      },
       (a_name == "--skip-c-compiler") => {
         skip_cc = true;
         ai = (ai + usize(1));
@@ -7094,11 +7109,22 @@ run_compile :: (
   if(jobs == usize(0), {
     jobs = cond((chunk_auto_cap >= usize(1)) => chunk_auto_cap, true => usize(8));
   });
+  set_backend_option(backend);
+  // IR has no UBSan, and `YO_BACKEND=auto` leaves to C what the LLVM backend
+  // cannot do: here the whole program.
+  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), set_backend_option(.Some(Backend.C)));
+  yir_emit_c();
   // ----- C compiler resolution ---------------------
   // Auto-select emcc for wasm targets when --cc was not given; otherwise probe
   // for the first available compiler instead of assuming clang.
   if((cc == "") && target_triple.starts_with("wasm"), {
     cc = String.from("emcc");
+  });
+  // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
+  // asked for the types of C headers (src/codegen/llvm/probe.yo).
+  ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
+  if((ir_target != Backend.C) && (cc != "emcc"), {
+    cc = try(ir_compiler(&cc, io));
   });
   if((cc == "") && !skip_cc, {
     match(
@@ -7139,10 +7165,24 @@ run_compile :: (
     .Ok(t) => t,
     .Err(e) => return(.Err(dyn(Box.new(`compile: ${e}`))))
   );
+  try(check_backend_target(&target));
+  try(
+    check_backend_options(
+      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, static_library : static_library, sanitize : sanitize.clone()),
+      &target
+    )
+  );
+  // Functions printed as LLVM IR are a unit of their own beside the chunks of
+  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
+  // one clang compiles both halves.
+  with_ir := (backend_for(&target) != Backend.C);
+  if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
+    emit_chunks = usize(1);
+  });
   // The bundled toolchain says at once what it cannot build: before the
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
-  if((cc == BUNDLED_CC) && !skip_cc, {
+  if((cc == BUNDLED_CC) && (!skip_cc || with_ir), {
     try(fetch_missing_toolchain(io));
     bundled = match(
       bundled_cc(&target, &sysroot, static_link, shared_library),
@@ -7157,21 +7197,6 @@ run_compile :: (
         .None => ()
       )
     );
-  });
-  // Functions printed as LLVM IR are a unit of their own beside the chunks of
-  // C (src/codegen/llvm/driver.yo): such a build has the chunked layout, and
-  // one clang compiles both halves.
-  with_ir := (backend_for(&target) != Backend.C);
-  if(with_ir, {
-    if((emit_c_to.len() > usize(0)) || static_library, {
-      return(.Err(dyn(Box.new(String.from("compile: YO_BACKEND writes C and LLVM IR, which --emit-c-to and --static-library have no place for")))));
-    });
-    if(!skip_cc && ((cc == "gcc") || ((cc == "cc") && (_cc_probe_lto_family(&cc, io) != _CC_LTO_FAMILY_CLANG))), {
-      return(.Err(dyn(Box.new(`compile: YO_BACKEND needs clang, and ${cc} does not read LLVM IR (pass --cc clang)`))));
-    });
-    if((emit_chunks == usize(0)) && !emit_chunks_auto, {
-      emit_chunks = usize(1);
-    });
   });
   // Publish the resolved target BEFORE the module is evaluated, so the
   // comptime `__yo_process_platform`/`_arch`/`_pointer_size_bits` builtins
@@ -7655,7 +7680,18 @@ run_compile :: (
     // `app.html.c` (hoisted above the compile: `--line-directives` needs the
     // sidecar/chunk names the C will be written to BEFORE emission starts —
     // restore directives embed them).
-    (c_base : String) = _without_extension(&output);
+    // `--emit-llvm` names the IR, and the C unit has its name too.
+    (c_base : String) = cond(emit_llvm_to.is_empty() => _without_extension(&output), emit_llvm_to.ends_with(".ll") => emit_llvm_to.substring(usize(0), emit_llvm_to.len() - usize(3)), true => emit_llvm_to.clone());
+    if(
+      !emit_llvm_to.is_empty(),
+      match(
+        Path.new(emit_llvm_to.as_str()).parent(),
+        .Some(dir) => {
+          try(io.await(create_dir_all(&dir, io)));
+        },
+        .None => ()
+      )
+    );
     // `--line-directives` (plans/reference/LINE_DIRECTIVES.md): `#line`
     // directives map the emitted C back to `.yo` sources. The restore
     // directives need the C file's name up front; chunked emission gets the
@@ -7760,7 +7796,7 @@ run_compile :: (
         match(
           take_ir_module(),
           .Some(ir) => {
-            ll := `${c_base}_ir.ll`;
+            ll := if(emit_llvm_to.is_empty(), `${c_base}_ir.ll`, emit_llvm_to.clone());
             try(io.await(write_string(Path.new(ll.as_str()), ir.as_str(), io)));
             chunk_c_files.push(ll);
             chunk_text_hashes.push(sha256_hex(ir.to_bytes()));
@@ -9565,6 +9601,8 @@ run_test :: (
   // once (`test_part_program`). Several paths may be given with it.
   (together : bool) = false;
   mut(more_paths) := ArrayList(String).new();
+  // `--backend c|llvm`, for the compile of every batch.
+  (test_backend : Option(Backend)) = Option(Backend).None;
   // `--optimize`: the C optimization level of the test binaries; empty = the
   // default, -O0 (-O2 for wasm).
   (test_optimize : String) = String.new();
@@ -9572,6 +9610,11 @@ run_test :: (
   while(ai < argv.len(), {
     a := argv(ai).clone();
     cond(
+      ((a == "--backend") || a.starts_with("--backend=")) => {
+        attached := a.strip_prefix("--backend=").map(v => v.to_string());
+        test_backend = .Some(try(parse_backend("test", &try(_opt_value(argv, ai, String.from("--backend"), attached.clone())))));
+        ai = (ai + _opt_step(&attached));
+      },
       (a == "--prove-checks") => {
         test_prove = true;
         ai = (ai + usize(1));
@@ -9800,13 +9843,14 @@ run_test :: (
     fork_workers = usize(0);
   });
   // A batch compiled in a process of its own lowers every body it has.
-  if(test_prove, {
+  own_process := (test_prove || (test_backend == .Some(Backend.Llvm)));
+  if(own_process, {
     fork_workers = usize(0);
   });
   if(fork_workers > usize(0), {
     test_in_process = true;
   });
-  test_in_process = (test_in_process && !test_prove);
+  test_in_process = (test_in_process && !own_process);
   // What the prover said in the batches so far (`--known-verdicts`).
   mut(verdicts) := String.new();
   // §7 step 3 (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md): the batch
@@ -9902,6 +9946,13 @@ run_test :: (
     if(batch_cc == BUNDLED_CC, {
       test_cc = String.from(BUNDLED_CC);
     });
+  });
+  // A compiler that reads the IR is found once, for all batches.
+  if(!list_only && (test_backend == .Some(Backend.Llvm)), {
+    set_backend_option(test_backend);
+    try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
+    test_cc = try(ir_compiler(&test_cc, io));
+    batch_cc = test_cc.clone();
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -10467,6 +10518,14 @@ run_test :: (
         if(verbose, {
           cargv.push(String.from("--verbose"));
         });
+        match(
+          test_backend,
+          .Some(b) => {
+            cargv.push(String.from("--backend"));
+            cargv.push(if(b == Backend.Llvm, String.from("llvm"), String.from("c")));
+          },
+          .None => ()
+        );
         // The test runner is a RUNTIME harness: the unchecked count is
         // check's, compile's and build's report, not a test batch's. Opt the
         // batch out.
@@ -12624,6 +12683,7 @@ run_build_cmd :: (
   (c_compiler : Option(String)) = Option(String).None;
   (target_triple : Option(String)) = Option(String).None;
   (sysroot : Option(String)) = Option(String).None;
+  (backend : Option(String)) = Option(String).None;
   (build_file : String) = String.from("./build.yo");
   (list_steps : bool) = false;
   (list_options : bool) = false;
@@ -12673,6 +12733,15 @@ run_build_cmd :: (
         });
         sysroot = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
+      },
+      ((arg == "--backend") || arg.starts_with("--backend=")) => {
+        attached := arg.strip_prefix("--backend=").map(v => v.to_string());
+        value := try(_opt_value(argv, ai, String.from("--backend"), attached.clone()));
+        _chosen := try(parse_backend("build", &value));
+        backend = .Some(value);
+        if(attached.is_none(), {
+          ai = (ai + usize(1));
+        });
       },
       (arg == "--build-file") => {
         if((ai + usize(1)) >= argv.len(), {
@@ -12811,6 +12880,7 @@ run_build_cmd :: (
     c_compiler : c_compiler,
     target_triple : target_triple,
     sysroot : sysroot,
+    backend : backend,
     build_file : build_file,
     list_steps : list_steps,
     list_options : list_options,
@@ -13966,10 +14036,13 @@ _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
       tr(
         `Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11).
+Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
 
 Options:
   -o <path>                 Output binary path
+  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
+                            LLVM IR, which needs clang 18 or newer, zig or bundled.
+                            Never falls back to the other one
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
@@ -13993,6 +14066,8 @@ Options:
   --max-frame-size <bytes>  Fail the C compile when an async frame is larger
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
+  --emit-llvm <path>        With --backend llvm: write the LLVM IR to <path>, and the C
+                            that belongs to it beside it (app.ll: app_chunk000.c, ...)
   --emit-deps <path>        Write the files this compile read, one per line
   --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
@@ -14030,10 +14105,12 @@ Examples:
   $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`,
         `用法：yo compile <file.yo> [options]
 
-把 '.yo' 源文件编译为原生可执行文件（经 C11）。
+把 '.yo' 源文件编译为原生可执行文件（经 C11 或 LLVM IR）。
 
 选项：
   -o <path>                 输出二进制路径
+  --backend <c|llvm>        函数的编译方式：C（默认），或 LLVM IR（需要 clang 18 或更新
+                            版本、zig 或 bundled）。从不自行改用另一个
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
@@ -14056,6 +14133,8 @@ Examples:
   --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
+  --emit-llvm <path>        与 --backend llvm 一起使用：把 LLVM IR 写到 <path>，
+                            属于它的 C 写在旁边（app.ll：app_chunk000.c 等）
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
   --report                  列出入口文件的每一项检查：proved、runs 或 cannot run
   --contracts-notice <path> 把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
@@ -14106,6 +14185,7 @@ Options:
   --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
+  --backend <c|llvm>        Backend of every step, whatever build.yo says (default c)
   --cc, --c-compiler <cc>   C compiler to use
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
@@ -14138,6 +14218,7 @@ Examples:
   --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
+  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认 c）
   --cc, --c-compiler <cc>   使用的 C 编译器
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
@@ -14191,6 +14272,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
+  --backend <c|llvm>        Backend for test binaries (default c)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14245,6 +14327,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
+  --backend <c|llvm>        测试二进制的后端（默认 c）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，
