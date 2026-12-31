@@ -1081,6 +1081,9 @@ impl(Steps, Iterator(Item : u32, next : (fn(self : &mut Self) -> Option(u32))({
   .Some(self.n)
 })));
 steps :: (fn(x : &mut u32) -> Steps)(unsafe(Steps(_at : addr_of(x.*), n : u32(2))));
+// A value inside something that waits.
+in_gen :: (fn(g : Ring) -> Impl(Iterator(Item := u32)))(gen({ g }() => { yield(u32(1)); consume(g.named()); yield(u32(2)); }));
+in_coro :: (fn(g : Ring) -> Impl(Coroutine(u32)(Yield := u32, Return := u32)))(coro({ g }(first : u32) => { a := yield(first); consume(g.named()); a }));
 '''
 
 
@@ -1109,14 +1112,22 @@ class Called:
         ('Tell', 'tell(&mut @)', ['consume(`${c}`)', 'consume(c.clone())', 'consume(c == c)', 'mut(q) := HashMap(Tell, u32).new(); consume(q.insert(c, v))']),
         ('ArrayList(Tell)', 'two_tells(tell(&mut @))', ['consume(c.clone())', 'consume(c == c)', 'consume(c.contains(&c(usize(0))))']),
         ('Steps', 'steps(&mut @)', ['mut(q) := c; consume(q.next())', 'for(c, w => consume(w))', 'consume(c.collect(ArrayList(u32)))', 'consume(c.fold(v, (a, b) => a.wrapping_add(b)))']),
+        ('Impl(Iterator(Item := u32))', 'in_gen(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.next())', 'mut(q) := c; consume(q.next()); consume(q.next()); consume(q.next())', 'for(c, w => consume(w))']),
+        ('Impl(Coroutine(u32)(Yield := u32, Return := u32))', 'in_coro(ring(&mut @))', ['consume(c)', 'mut(q) := c; consume(q.resume(v))', 'mut(q) := c; consume(q.resume(v)); consume(q.resume(v))']),
+        # The block of a task comes from an allocator, and it ends with what it holds.
+        ('Allocator', 'pays(&mut t)', ['consume(io.spawn(io.async({ v }(_io) => v), alloc : .Some(c)).await())', 'j := io.spawn(io.async({ v }(_io) => v), alloc : .Some(c)); consume(j.await())']),
+        ('Ring', 'ring(&mut @)', ['consume(io.spawn(io.async({ c }(_io) => consume(c.named()))).await())', 'io.await(io.async({ c }(_io) => consume(c.named())))']),
+        ('u32', 'p1', ['consume(io.spawn(io.async({ c, v }(_io) => (c ^ v))).await())', 'consume(io.await(io.async({ c, v }(_io) => Rc.new(c ^ v))))']),
         ('u32', 'p1', ['consume(Rc.new(c ^ v))', 'd := Rc.new(c ^ v)', 'd := Arc.new(c ^ v)', 'd := Box.new(c ^ v)', 'mut(l) := ArrayList(u32).new(); l.push(c ^ v)', 'consume(`${c ^ v}`)', 'd := Rc.new(Cell(u32).new(c ^ v))']),
     ]
 
     def __init__(self, rnd, n):
-        self.n, self.kind = n, 'plain'
+        self.n = n
         lit = lambda: f'u32({rnd.choice([0, 1, 2, 7, 100, 4294967295])})'
         of, make, acts = rnd.choice(self.ROWS + self.ROWS[:1])
         act = rnd.choice(acts)
+        self.kind = 'task' if 'io.' in act else 'plain'
+        takes, io = (', io : Io', ', io') if self.kind == 'task' else ('', '')
         spot = rnd.choice(['local', 'local', 'local', 'field', 'handed'])
         decl, place = {'local': ('(mut(x) : u32) = p0', 'x'), 'field': ('mut(x) := Two(a : p0, b : p1)', 'x.a'), 'handed': ('x.* = p0', 'x.*')}[spot]
         body = [decl, '(mut(z) : u32) = p1']
@@ -1130,14 +1141,14 @@ class Called:
         body.append(f'before := {place}')
         far = rnd.choice(['here', 'near', 'again', 'again', 'long'])
         out = []
-        head = f'act{n} :: (fn(c : {of}, m : u32, v : u32) -> unit)'
+        head = f'act{n} :: (fn(c : {of}, m : u32, v : u32{takes}) -> unit)'
         if far == 'near':
             out.append(f'{head}({{ consume(m); {act}; }});')
         elif far == 'again':
-            out.append(f'{head}({{ if(m > u32(0), {{ recur(c, (m - u32(1)), v); return(()); }}); {act}; }});')
+            out.append(f'{head}({{ if(m > u32(0), {{ recur(c, (m - u32(1)), v{io}); return(()); }}); {act}; }});')
         elif far == 'long':
             out.append(f'{head}({{ consume(m); (mut(y) : u32) = v; ' + ' '.join(f'y = (y.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y); {act}; }});')
-        body += [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(c, u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])})']
+        body += [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(c, u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])}{io})']
         claim = f'assert({place} {rnd.choice(["==", "==", "==", "<=", ">=", "!="])} before, "claimed")'
         if far != 'here' and of in ('Allocator', 'u32') and rnd.random() < 0.4:
             # What a turn of a loop leaves alone is asked for in another way.
@@ -1147,9 +1158,9 @@ class Called:
             body.append('heap_at = .None')
         body.append(f'assert(z {rnd.choice(["==", "<="])} p1, "claimed")')
         name, extra = (f'fn{n}_in', 'x : &mut u32, ') if spot == 'handed' else (f'fn{n}', '')
-        out.append(f'{name} :: (fn({extra}p0 : u32, p1 : u32) -> u32)({{\n  ' + ';\n  '.join(body) + f';\n  {place}\n}});')
+        out.append(f'{name} :: (fn({extra}p0 : u32, p1 : u32{takes}) -> u32)({{\n  ' + ';\n  '.join(body) + f';\n  {place}\n}});')
         if spot == 'handed':
-            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1) }});')
+            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32{takes}) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1{io}) }});')
         self.text = '\n'.join(out) + '\n'
 
     run = Later.run
