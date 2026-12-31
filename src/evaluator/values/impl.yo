@@ -8914,17 +8914,17 @@ _c3_eval_colon_pair :: (
     // registered type carries the CONCRETE return — see
     // _substitute_assoc_in_method_ty.
     .Some(t) => Option(TypeValue).Some(
-      _substitute_assoc_in_method_ty(
-        &_substitute_self_in_method_ty(
+      _substitute_self_in_method_ty(
+        &_substitute_assoc_in_method_ty(
           &match(
             current_trait_ty,
             .Some(of) => _with_supertrait_types(t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &st.env),
             .None => Rc.clone(t)
           ),
-          &st.receiver_ty
+          &ctx.current_impl_trait_field_labels,
+          &ctx.current_impl_trait_field_types
         ),
-        &ctx.current_impl_trait_field_labels,
-        &ctx.current_impl_trait_field_types
+        &st.receiver_ty
       )
     ),
     .None => Option(TypeValue).None
@@ -9659,10 +9659,13 @@ _take_trait_default :: (
   trait_id := type_id_or_empty(trait_ty);
   d_val := match(get_trait_default(trait_id.clone(), d_label.clone()), .Some(v) => v, .None => return(.None));
   d_sub_ty := _freshen_return_only_somes(
-    _substitute_assoc_in_method_ty(
-      &_substitute_self_in_method_ty(&_with_supertrait_types(d_ty, trait_ty, receiver_ty, &ctx.current_impl_trait_field_labels, env), receiver_ty),
-      &ctx.current_impl_trait_field_labels,
-      &ctx.current_impl_trait_field_types
+    _substitute_self_in_method_ty(
+      &_substitute_assoc_in_method_ty(
+        &_with_supertrait_types(d_ty, trait_ty, receiver_ty, &ctx.current_impl_trait_field_labels, env),
+        &ctx.current_impl_trait_field_labels,
+        &ctx.current_impl_trait_field_types
+      ),
+      receiver_ty
     )
   );
   d_minted := _mint_trait_default(&d_val, &d_sub_ty, &ast_expr_token(impl_expr));
