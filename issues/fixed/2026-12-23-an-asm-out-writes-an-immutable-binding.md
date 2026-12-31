@@ -4,6 +4,8 @@
 
 **Found**: 2026-12-23, x86_64 Linux, a stage 1 of develop (0.2.92).
 
+**Status:** fixed 2026-12-30 (v0.2.99). Test: `tests/asm-operands.test.yo`.
+
 ```yo
 pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
