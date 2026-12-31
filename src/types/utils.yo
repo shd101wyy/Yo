@@ -5859,7 +5859,8 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // Tuple: C-laid-out aggregate size (a member-less tuple carries the dummy
     // byte, see `_c_aggregate_size`).
     Rc(.Tuple({ field_types : tfts })) => _c_aggregate_size(&tfts.*.*.items),
-    // Union: max field size (overlapping storage).
+    // Union: max field size (overlapping storage), and the dummy byte for one
+    // whose fields are all `unit`.
     Rc(.Union({ field_types : ufts })) => {
       (acc : usize) = usize(0);
       (unknown : bool) = false;
@@ -5878,7 +5879,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
         );
         i = (i + usize(1));
       });
-      cond(unknown => Option(usize).None, true => Option(usize).Some(acc))
+      cond(unknown => Option(usize).None, ufts.*.*.items.iter().all(f => is_unit_type(f)) => Option(usize).Some(usize(8)), true => Option(usize).Some(acc))
     },
     // Enum: reference-semantics (`ref(enum(…))`) → pointer-sized (it is a heap
     // RC handle); otherwise tag (sized by variant count) + the largest variant

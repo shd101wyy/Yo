@@ -157,6 +157,7 @@ json :: import("std/encoding/json");
   E_CALLER_LOCATION_POSITION,
   E_COMPTIME_REQUIRES_FALSE,
   E_FIELD_DEFAULT_CYCLE,
+  E_RUNTIME_CONSTANT,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1748,6 +1749,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Table :: struct(\n  rows : usize,\n  (cells : usize) ?= Self(rows : usize(1), cells : usize(8)).cells\n);\nmain :: (fn() -> unit)({\n  _t := Table(rows : usize(2));\n});\nexport(main);\n",
       "The default builds a `Table` without `cells`, which needs the default of `cells`; with `cells` given, the default has a value.",
       "默认值构造了一个没有 `cells` 的 `Table`，它又需要 `cells` 的默认值；给出 `cells` 后，默认值就有了值。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_RUNTIME_CONSTANT,
+      "constant whose value is known only when the program runs",
+      "值要到程序运行时才知道的常量",
+      "A `::` binding or a constant of an `impl` is given a value that the compiler does not know.",
+      "`::` 绑定或 `impl` 的常量得到了一个编译器不知道的值。",
+      "A `::` binding and a member of an `impl` are evaluated while compiling, and every use is folded to the value. A call of a function that runs, a variable, and a constant of a C header (`c_include`: its value is the C compiler's) are known only when the program runs, and so is a struct, an enum or a tuple that holds one. Bind the value with `:=` where it is used. In an `impl`, write a function that returns it and call that: `limit : (fn() -> f64)(HUGE_VAL)`, then `Meters.limit()`.",
+      "`::` 绑定与 `impl` 的成员在编译时求值，每次使用都折叠为该值。运行时函数的调用、变量，以及 C 头文件的常量（`c_include`：它的值由 C 编译器决定）都要到程序运行时才知道；包含这种值的结构体、枚举或元组也是如此。请在使用处用 `:=` 绑定该值。在 `impl` 中，请写一个返回该值的函数并调用它：`limit : (fn() -> f64)(HUGE_VAL)`，然后 `Meters.limit()`。",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : HUGE_VAL);\n",
+      "{ HUGE_VAL } :: import(\"std/libc/math\");\nMeters :: struct(n : f64);\nimpl(Meters, limit : (fn() -> f64)(HUGE_VAL));\n",
+      "`HUGE_VAL` is C's; the function reads it when the program calls `Meters.limit()`.",
+      "`HUGE_VAL` 属于 C；程序调用 `Meters.limit()` 时该函数读取它。"
     )
   );
   out.push(

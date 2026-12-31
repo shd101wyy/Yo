@@ -119,7 +119,7 @@
 { find_closure_fid_by_capture_struct_id, register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_applied, header_variable_name, header_variables, shown_header_type, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree } :: import("./impl-header.yo");
-{ EvalValue, EvalValueNode, FuncValData, is_func_val, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, FuncValData, is_func_val, value_holds_run_time_part, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
   copy_eval_context,
@@ -183,7 +183,7 @@
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { ImplWritten } :: import("../loans/ties.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, E_RUNTIME_CONSTANT, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -8701,6 +8701,34 @@ _receiver_taken_where_trait_lends :: (fn(actual : &TypeValue, expected : &TypeVa
     fn_param_is_by_value(actual, usize(0)) &&
       !fn_param_is_by_value(expected, usize(0))
 );
+/// The value of the member `name` of an impl, written `expr`: every use is folded
+/// to it, so a value known only when the program runs is E1111.
+_compile_time_member :: (
+  fn(
+    value : &Option(EvalValue),
+    name : &String,
+    ty : &TypeValue,
+    expr : &AstExpr,
+    ensures(match(&r, .Ok(v) => !value_holds_run_time_part(v), .Err(_) => true))
+  ) -> (r : Result(EvalValue, AnyError))
+)({
+  match(value, .Some(v) => if(!value_holds_run_time_part(v), return(.Ok(Rc.clone(v)))), .None => ());
+  text := ast_expr_to_string(expr);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(expr),
+            &`The member \`${name.*}\` of an impl is a compile-time value, and \`${text}\` is known only when the program runs.`,
+            .Some(`write a function that returns it, \`${name.*} : (fn() -> ${type_to_string(ty)})(${text})\`, and call that`)
+          ),
+          E_RUNTIME_CONSTANT
+        )
+      )
+    )
+  )
+});
 /// Record such a member. Whether what it takes is `Copy` is not decided here:
 /// a `derive(T, Copy, Clone)` below the impl is not registered while the impl
 /// is (`force_pending_copy_kind_impls_of`).
@@ -8994,7 +9022,7 @@ _c3_eval_colon_pair :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&fi);
-      method_val := match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+      method_val := try(_compile_time_member(&fi.value(), &method_name, &fi.ty(), &val_expr));
       // A trait member that carries a contract may not be bound to a named
       // function that declares none: a literal written here has inherited the
       // member's clauses, and anything else leaves them with nothing that

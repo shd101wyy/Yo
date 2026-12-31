@@ -33,7 +33,7 @@
 { is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
 { PaddingTable } :: import("../../layout/padding.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
+{ declare_c_var_name, push_declared_scope, get_type_string, get_storage_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
@@ -1335,7 +1335,9 @@ emit_module_level_variable_declarations :: (
             if(!seen.contains(dedup_key.clone()), {
               seen.insert(dedup_key.clone());
               mg_is_tl := is_thread_local(mg_decl_path.*.clone(), var_name.clone());
-              c_type_str := get_type_string(&vi.ty(), &mut context.base);
+              // C declares no `void` variable: a `unit` one is a byte that only
+              // its address reads.
+              c_type_str := get_storage_type_string(&vi.ty(), &mut context.base);
               if(!seen.contains(c_var_name.clone()), {
                 seen.insert(c_var_name.clone());
                 // A thread-local's storage carries a per-thread storage class
@@ -1548,6 +1550,11 @@ _close_c_helper :: (fn(context : &mut FunctionGenerationContext, outer : _OuterC
   context.base.emitter.declared_ref = declared_ref;
   context.base.emitter.scope_ref = scope_ref;
 });
+/// `global = value;`. A `unit` value has nothing to store, and its code may be
+/// empty.
+_emit_global_store :: (fn(mv : &ModuleLevelVarEntry, code : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)(
+  context.base.emitter.emit_string_line(if(is_unit_type(&mv.ty), `  ${code};`, `  ${mv.c_var_name} = ${code};`))
+);
 /// Emit the lazy per-thread accessor for every thread-local in `module_vars`.
 ///
 /// The accessor is where a thread-local's initializer lives: each thread must
@@ -1609,7 +1616,7 @@ emit_thread_local_accessors :: (
           context.base.emitter.emit_string_line(`${init_fn}(void) {`);
           outer := _open_c_helper(context);
           rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
+          _emit_global_store(&mv, &rhs_code, context);
           // Same scope-end flush as `__yo_main_module_init` above: the lazy
           // accessor's helper has no begin epilogue either, so the statement's
           // intermediate temps (init-node drops) must be released here or they
@@ -1758,7 +1765,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
             .None => ()
           );
           rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
+          _emit_global_store(&mv, &rhs_code, context);
           // The statement's scope-end flush. In a function body the enclosing
           // begin's epilogue releases an initializer's INTERMEDIATE temps (a
           // String literal materialized to lend `&s` to a call in the

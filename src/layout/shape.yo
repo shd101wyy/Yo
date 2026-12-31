@@ -505,17 +505,22 @@ declared_shape :: (fn(ty : &TypeValue) -> TypeShape)(
     _ => type_shape(ty)
   )
 );
-_union_shape :: (fn(field_labels : &SharedList(String), field_types : &SharedList(TypeValue), ensures(match(&r, .Overlay(names, members) => (names.len() == members.len()), _ => false))) -> (r : TypeShape))({
+/// One member for each field with storage, at byte 0. A `unit` field has none;
+/// a union of nothing else keeps the dummy byte, as a struct does.
+_union_shape :: (fn(field_labels : &SharedList(String), field_types : &SharedList(TypeValue), ensures(match(&r, .Overlay(names, members) => ((names.len() == members.len()) && (members.len() > usize(0))), _ => false))) -> (r : TypeShape))({
   mut(m) := _Members.new();
   (mut(i) : usize) = usize(0);
   while(i < field_types.len(), i = (i + usize(1)), {
     match(
       field_types.get(i),
-      .Some(ft) => {
+      .Some(ft) => if(!is_unit_type(&ft), {
         m.add(MemberName.Yo(label : match(field_labels.get_cloned(i), .Some(l) => l, .None => String.new())), TypeShape.Same(ty : ft));
-      },
+      }),
       .None => ()
     );
+  });
+  if(m.shapes.is_empty(), {
+    m.fixed(ZST_DUMMY, _scalar(.Int(bytes : u8(1))));
   });
   m.overlay()
 });
