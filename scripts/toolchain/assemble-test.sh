@@ -37,4 +37,11 @@ check 'no origin for' sysroot/riscv64-unknown-linux/include/a.h x
 host=x86_64-pc-windows-gnullvm
 check ok sysroot/windows-gnullvm/x86_64-w64-mingw32/lib/crt2.o x
 check 'no origin for' bin/yo-cc x
+# An archive in place of the tree it unpacks to: nothing was read, so nothing was checked.
+echo x >"$work/yo-toolchain-aarch64-apple-darwin.tar.xz"
+if python3 -I scripts/toolchain/assemble.py --check "$work/yo-toolchain-aarch64-apple-darwin.tar.xz" >"$work/log" 2>&1; then
+  echo "FAIL: an archive passed"; bad=1
+else
+  grep -q 'no files' "$work/log" && echo "ok: an archive is refused" || { cat "$work/log"; bad=1; }
+fi
 exit $bad
