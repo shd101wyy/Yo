@@ -224,6 +224,10 @@ and the system DLLs, which Windows 10 and later have, and no redistributable.
   default leaves a clean Windows machine unable to build, which is the goal; choosing by whether Visual Studio is
   installed makes one program two different binaries on two machines, which LB-D9 forbids for the backend and BT-D1
   forbids for the driver. Zig's default is the same.
+- **The command line decides, and nothing else does** (the coordinator, 2027-01-01). With no `--cc` or with `--cc bundled` a Windows host
+  builds for `-gnullvm`. With a compiler of the system named (`--cc clang|gcc|zig|cc`) it builds for `-msvc`, whose headers and
+  libraries that compiler takes from the machine: a system clang has no mingw-w64, so `-gnullvm` with it does not link. `--target` goes
+  before both. `host_target` in `src/target.yo` is the one place (`host_windows_abi`).
 - What changes for a program: it links `ucrtbase.dll` and not `vcruntime140.dll`; static libraries are
   `lib<name>.a`; a C library built by MSVC (vcpkg's `x64-windows`) is linked with `--target …-msvc`. `yo.exe`
   itself stays an `-msvc` build until its own gate.

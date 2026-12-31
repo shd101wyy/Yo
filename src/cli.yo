@@ -254,7 +254,7 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ host_target, name_host_compiler, named_compiler, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
@@ -13927,7 +13927,9 @@ Options:
   -s, --strip               Strip the output binary
   --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc, or bundled:
                             Yo's own toolchain, see 'yo toolchain --help')
-  -t, --target <triple>     Cross-compile target (e.g. x86_64-unknown-linux-gnu, wasm32-wasip1)
+  -t, --target <triple>     Cross-compile target (e.g. x86_64-unknown-linux-gnu, wasm32-wasip1).
+                            Without it, on Windows: <arch>-pc-windows-gnullvm, or
+                            <arch>-pc-windows-msvc when --cc names a compiler of the system
   --sysroot <dir>           Sysroot for cross-compilation
   --cflags '<flags>'        Extra flags passed to the C compiler
   -D, --define <N[=V]>      Preprocessor define for the C compile
@@ -13994,7 +13996,9 @@ Examples:
   -s, --strip               剥离输出二进制
   --cc, --c-compiler <cc>   使用的 C 编译器（clang|gcc|zig|emcc，或 bundled：
                             Yo 自带的工具链，见 'yo toolchain --help'）
-  -t, --target <triple>     交叉编译目标（如 x86_64-unknown-linux-gnu、wasm32-wasip1）
+  -t, --target <triple>     交叉编译目标（如 x86_64-unknown-linux-gnu、wasm32-wasip1）。
+                            不带它时，在 Windows 上为 <arch>-pc-windows-gnullvm；
+                            --cc 指定了系统的编译器时为 <arch>-pc-windows-msvc
   --sysroot <dir>           交叉编译的 sysroot
   --cflags '<flags>'        传给 C 编译器的额外标志
   -D, --define <N[=V]>      C 编译阶段的预处理器宏定义
@@ -14732,8 +14736,8 @@ yo (<prefix>/lib/yo/toolchains/<id>), then in the cache
 (<cache>/toolchains/<id>). The first build fetches it into the cache when it is
 in none of them, unless YO_OFFLINE=1.
 
-On Linux yo compiles with it unless --cc names another compiler. Elsewhere, and
-without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
+On Linux and Windows yo compiles with it unless --cc names another compiler.
+Elsewhere, and without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
 bundled toolchain when there is none.
 
 Examples:
@@ -14755,7 +14759,7 @@ Examples:
 （<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，第一次构建会把它下载到缓存，除非
 YO_OFFLINE=1。
 
-在 Linux 上，除非用 --cc 指定别的编译器，yo 都用它编译。在其他系统上不带 --cc 时，yo 使用 PATH 上
+在 Linux 和 Windows 上，除非用 --cc 指定别的编译器，yo 都用它编译。在其他系统上不带 --cc 时，yo 使用 PATH 上
 clang、cc、gcc、zig 中的第一个；都没有时使用自带的工具链。
 
 示例：
@@ -15387,6 +15391,7 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
     });
     ai = (ai + usize(1));
   });
+  name_host_compiler(&named_compiler(&argv));
   // Top-level `--help` / `--version` — checked BEFORE the subcommand
   // demand so `yo --help` exits 0 with the usage text instead of erroring.
   if((argv.len() >= usize(2)) && ((argv(usize(1)) == "--help") || (argv(usize(1)) == "-h")), {
