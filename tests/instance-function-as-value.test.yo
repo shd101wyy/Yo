@@ -67,3 +67,23 @@ test("std's own", {
   unwrap := Option(i32).unwrap_or;
   assert(unwrap(Option(i32).None, i32(9)) == i32(9), "Option's");
 });
+// An impl whose binders are origins alone makes no instance: its function is one
+Borrowed :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p)));
+impl(generic(p : Origin), Borrowed(p), get : (fn(self : &Self) -> &(i32, p))(&self.at.*));
+View :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(at : &(T, p)));
+impl(generic(T : Type, p : Origin), View(T, p), get : (fn(self : &Self) -> &(T, p))(&self.at.*));
+test("of a type over an origin", {
+  a := i32(1);
+  c := i32(2);
+  u := Borrowed(a)(at : &a);
+  of_origin := Borrowed(a).get;
+  assert(of_origin(&u).* == i32(1), "an origin alone");
+  v := View(i32, a)(at : &a);
+  w := View(i32, c)(at : &c);
+  f := View(i32, a).get;
+  g := View(i32, c).get;
+  assert((f(&v).* + (g(&w).* * i32(10))) == i32(21), "a type and an origin, at two places");
+  or_else := Option(&(i32, a)).unwrap_or;
+  r := or_else(Option(&(i32, a)).Some(&a), &a);
+  assert(r.* == i32(1), "an origin inside a type argument");
+});

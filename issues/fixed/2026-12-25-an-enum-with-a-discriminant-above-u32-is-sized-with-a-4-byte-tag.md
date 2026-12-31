@@ -45,4 +45,4 @@ alignment read it. The layout engine's `tag_kind` reads the same predicate, `enu
 ## Left open
 
 On the MSVC ABI the C compiler truncates the enumerator to 32 bits, so two discriminants that agree in their low 32
-bits would be one tag: `issues/2026-12-25-a-discriminant-above-u32-is-truncated-on-the-msvc-abi.md`.
+bits would be one tag: `issues/fixed/2026-12-25-a-discriminant-above-u32-is-truncated-on-the-msvc-abi.md`.

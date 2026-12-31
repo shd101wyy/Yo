@@ -99,7 +99,7 @@
 { expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
-{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_strip_borrow_marker } :: import("../expr.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_strip_borrow_marker, ast_expr_token } :: import("../expr.yo");
 { raise_signature_violation } :: import("../types/flowability.yo");
 { E_ORIGIN_MISMATCH, E_TRAIT_NOT_IMPLEMENTED } :: import("../diagnostics.yo");
 {
@@ -129,6 +129,7 @@
   has_negative_impl,
   get_trait_key,
   find_associated_type_from_generic_impls,
+  find_associated_type_in_impls,
   type_has_impl_shape_for,
   generic_pattern_implements_trait,
   type_has_user_clone_impl,
@@ -151,6 +152,7 @@
   SynthesizeOptions
 } :: import("./types/synthesizer.yo");
 { type_id_or_empty, get_assoc_type_entries } :: import("./values/type-trait-methods.yo");
+{ registered_associated_type } :: import("./types/trait-in-env.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1295,6 +1297,38 @@ resolve_assoc_type_for_target :: (
   });
   resolved_opt
 });
+/// The associated type `label` that `target_type` gives the trait `trait_type`.
+/// Another trait of the type may have one of that name: only a label that
+/// `trait_type` does not declare itself is looked for by its name alone.
+assoc_type_of_target :: (fn(target_type : &TypeValue, trait_type : &TypeValue, label : &String, env : &Environment) -> Option(TypeValue))({
+  id := match(trait_type, Rc(.TraitT({ id, body })) => if(body.field_labels().contains(label), id.clone(), String.new()), _ => String.new());
+  cond(
+    id.is_empty() => resolve_assoc_type_for_target(target_type, label, env),
+    true => match(
+      _bound_assoc_type(target_type, &id, label, env),
+      .Some(spelled) => Option(TypeValue).Some(spelled),
+      .None => assoc_type_by_trait_id(target_type, &id, label, env)
+    )
+  )
+});
+/// The associated type `label` that an impl of the trait `trait_id` gives
+/// `target_type`.
+assoc_type_by_trait_id :: (fn(target_type : &TypeValue, trait_id : &String, label : &String, env : &Environment) -> Option(TypeValue))(
+  match(
+    registered_associated_type(target_type, label, trait_id),
+    .Some(registered) => Option(TypeValue).Some(registered),
+    .None => find_associated_type_in_impls(target_type, label, Option(String).Some(lookup_trait_ctor_fid(trait_id).unwrap_or(trait_id.clone())), env)
+  )
+);
+/// `assoc_type_of_target` for the bound `written`, `U(Item := A)` as a `where`
+/// clause has it.
+assoc_type_of_written_bound :: (fn(target_type : &TypeValue, written : &AstExpr, label : &String, env : &Environment) -> Option(TypeValue))(
+  match(
+    match(written, Rc(.FnCall(_, head, _, _, _)) => match(find_variable_in_env(env, ast_expr_token(head).*.value.*), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None), _ => Option(EvalValue).None),
+    .Some(Rc(.TypeVal(trait_type))) => assoc_type_of_target(target_type, &trait_type, label, env),
+    _ => resolve_assoc_type_for_target(target_type, label, env)
+  )
+);
 /// Check if a concrete type satisfies associated type constraints on a
 /// specialized trait — e.g. for `Iterator(Item := i32)`, verify the target's
 /// `Iterator.Item` resolves to `i32`. Propagates SomeType bindings produced by
@@ -1332,44 +1366,7 @@ _check_associated_type_constraints :: (
   while((ci < n_atc) && ok, {
     label := match(atc_labels.get_cloned(ci), .Some(l) => l, .None => String.from(""));
     constraint_ty := match(atc_types.get(ci), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    // Step 1: the target's OWN registrations (a CONCRETE impl's
-    // `Item : i32`). The equivalent store is the
-    // type-trait-methods registry: impl-provided associated types are
-    // registered there under the receiver's type id with a TypeVal value
-    // (the same source property_access's assoc-type fallback (b) reads).
-    // Without this arm, a concrete impl's assoc constraint check fell
-    // through to the GENERIC-impl registry only and reported e.g.
-    // `CountIter <: Iterator(Item := A)` as unimplemented
-    // (tests/iter_filter_closure — the batch `filter` where-clause).
-    // Step 0: a type variable's or an opaque type's own bound
-    // (`Impl(Iterator(Item := i32))`) spells it.
-    (resolved_opt : Option(TypeValue)) = _bound_assoc_type(target_type, &_trait_type_id(trait_type), &label, &cur_env);
-    if(resolved_opt.is_none(), {
-      atc_tid := type_id_or_empty(target_type);
-      if(atc_tid != "", {
-        atc_entries := get_assoc_type_entries(target_type, label.clone());
-        (ae_i : usize) = usize(0);
-        while((ae_i < atc_entries.len()) && resolved_opt.is_none(), {
-          match(
-            atc_entries.get(ae_i).cloned(),
-            .Some(ae) => match(
-              ae.value.clone(),
-              .Some(Rc(.TypeVal(ae_t))) => {
-                resolved_opt = Option(TypeValue).Some(Rc.clone(ae_t));
-              },
-              .Some(_) => (),
-              .None => ()
-            ),
-            .None => ()
-          );
-          ae_i = (ae_i + usize(1));
-        });
-      });
-    });
-    // Step 2: the generic impl registry (see the note above).
-    if(resolved_opt.is_none(), {
-      resolved_opt = find_associated_type_from_generic_impls(target_type, &label, &cur_env);
-    });
+    resolved_opt := assoc_type_of_target(target_type, trait_type, &label, &cur_env);
     match(
       resolved_opt,
       .None => {
@@ -3341,7 +3338,7 @@ deref_target_type :: (fn(ty : &TypeValue, env : &Environment) -> Option(TypeValu
       type_implements_trait_bool(ty, &deref_trait, env) => match(
         cell_handle_view(ty),
         .Some(hv) => Option(TypeValue).Some(Rc.clone(hv.payload)),
-        .None => resolve_assoc_type_for_target(ty, String.from("Target"), env)
+        .None => assoc_type_of_target(ty, &deref_trait, &String.from("Target"), env)
       ),
       true => Option(TypeValue).None
     )
@@ -4618,7 +4615,7 @@ export(deref_target_type, is_deref_handle, deref_owner_target, implements_deref_
 export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, copy_pending_mark, truncate_copy_pending);
 export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
-export(resolve_assoc_type_for_target, bound_item_origin_violation);
+export(resolve_assoc_type_for_target, assoc_type_of_target, assoc_type_by_trait_id, assoc_type_of_written_bound, bound_item_origin_violation);
 /// A closure or function value: one with an `Fn` trait, a `fn` type, or a
 /// closure capture struct (what a forwarded closure is typed as). It always
 /// moves into a by-value parameter (`consume_argument_for_parameter`, calls/helper.yo).

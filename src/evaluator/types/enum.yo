@@ -218,6 +218,39 @@ _type_value_cycle_step :: (
     _ => false
   )
 );
+/// The discriminant of the variant `variant` at `tok`: the `written` one, or the
+/// previous variant's plus one. No two variants (`names`, `taken`) have the same:
+/// a `match` told them apart by it
+/// (issues/fixed/2026-12-30-two-variants-of-an-enum-may-have-one-discriminant.md).
+_discriminant_of_variant :: (
+  fn(
+    written : Option(i64),
+    names : &ArrayList(String),
+    taken : &ArrayList(i64),
+    variant : &String,
+    tok : &Token,
+    ensures(match(&r, .Ok(d) => !taken.contains(d), .Err(_) => true))
+  ) -> (r : Result(i64, AnyError))
+)({
+  disc := match(
+    written,
+    .Some(d) => d,
+    .None => match(
+      taken.last(),
+      .None => i64(0),
+      .Some(last) => match(
+        last.checked_add(i64(1)),
+        .Some(d) => d,
+        .None => return(.Err(dyn(Box.new(format_error_message(tok, `The discriminant of variant "${variant}" is one more than the previous variant's, ${last.*}, and does not fit in i64. Give it a value: \`${variant} = 0\`.`)))))
+      )
+    )
+  );
+  match(
+    taken.iter().position(d => (d.* == disc)),
+    .Some(at) => .Err(dyn(Box.new(format_error_message(tok, `Variants "${names(at)}" and "${variant}" have the same discriminant, ${disc}. A variant without a value has the previous one's plus one.`)))),
+    .None => .Ok(disc)
+  )
+});
 /// Evaluate a discriminant expression and return its integer value (or throw).
 _evaluate_discriminant :: (
   fn(
@@ -449,8 +482,6 @@ evaluate_enum_type :: (
   // enum's GADT flag. Recorded in the gadt_registry side-table at the end.
   all_variant_gadt_args := ArrayList(ArrayList(TypeValue)).new();
   (any_gadt : bool) = false;
-  // Track the next auto-assigned discriminant.
-  (next_discriminant : i64) = i64(0);
   args := _fn_call_args(expr);
   (i : usize) = usize(0);
   while(i < args.len(), {
@@ -536,12 +567,12 @@ evaluate_enum_type :: (
             )
           );
         });
-        disc := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
+        written := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
+        disc := try(_discriminant_of_variant(.Some(written), &variant_names, &variant_discriminants, &variant_name, &ast_expr_token(&enum_arg)));
         variant_names.push(variant_name.clone());
         variant_fields.push(no_types());
         variant_field_labels.push(no_labels());
         variant_discriminants.push(disc);
-        next_discriminant = (disc + i64(1));
       },
       // `B := 3` — a discriminant is written with `=`.
       (ast_expr_is_fn_call(&enum_arg) && ast_expr_is_fn_call_of(&enum_arg, BK_INIT_ASSIGN, Option(usize).Some(usize(2)))) => {
@@ -618,11 +649,11 @@ evaluate_enum_type :: (
             )
           );
         });
+        disc := try(_discriminant_of_variant(.None, &variant_names, &variant_discriminants, &variant_name, &ast_expr_token(&enum_arg)));
         variant_names.push(variant_name.clone());
         variant_fields.push(no_types());
         variant_field_labels.push(no_labels());
-        variant_discriminants.push(next_discriminant);
-        next_discriminant = (next_discriminant + i64(1));
+        variant_discriminants.push(disc);
       },
       // ---------------------------------------------------------------
       // Variant with fields, possibly with `= discriminant`.
@@ -756,12 +787,11 @@ evaluate_enum_type :: (
           env_adopt(&env, &result.env);
           j = (j + usize(1));
         });
-        disc := match(custom_disc, .Some(d) => d, .None => next_discriminant);
+        disc := try(_discriminant_of_variant(custom_disc, &variant_names, &variant_discriminants, &variant_name, &ast_expr_token(&enum_arg)));
         variant_names.push(variant_name.clone());
         variant_fields.push(shared_list(v_field_types));
         variant_field_labels.push(shared_list(v_field_labels));
         variant_discriminants.push(disc);
-        next_discriminant = (disc + i64(1));
       }
     );
     // GADT: evaluate the `-> recur(T…)` return-type args for the variant just

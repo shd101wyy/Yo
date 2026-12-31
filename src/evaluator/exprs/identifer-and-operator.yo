@@ -44,6 +44,10 @@
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
 { raise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
+/// Whether `t` is a reference to a type variable called `Self`.
+_refers_to_a_self :: (fn(t : &TypeValue, ensures(!r || t_slot_is_borrow(t))) -> (r : bool))(
+  match(t, Rc(.Reference(Rc(.SomeT({ name })), _, _)) => (name.* == "Self"), Rc(.Reference(pointee, _, _)) => recur(pointee), _ => false)
+);
 /// Evaluate an identifier or operator expression.
 ///
 /// Returns the (possibly annotated) expression after filling in its
@@ -106,7 +110,11 @@ evaluate_identifier_and_operator :: (
         st_r := if(is_some_type(&bound), String.from("<unresolved-some>"), type_key(&bound));
         eprintln(`[selfatom] path=ctx-some bound=${st_r} loc=${module_text(&token.*.module_path.*)}:${row_in_text(usize(token.*.row))}:${token.*.column.to_string()}`);
       });
-      if(is_some_type(&bound), self_tv, bound)
+      // In the check of a trait's default (`_check_defaults_as_bounded`) a call
+      // on `self : &Self` binds the variable to a reference to the trait's own
+      // `Self`: no type is meant by that, and `Self.s()` after `self.m()` asked `&Self` for `s`
+      // (issues/fixed/2026-12-31-a-trait-default-is-not-checked-against-its-result-type.md).
+      if(is_some_type(&bound) || _refers_to_a_self(&bound), self_tv, bound)
     }, self_tv);
     if(trace_warm(), {
       eprintln(`[selfatom] resolved=${type_key(&resolved)} mod=${module_text(&env.module_path().*)} loc=${module_text(&token.*.module_path.*)}:${row_in_text(usize(token.*.row))}:${token.*.column.to_string()}`);
