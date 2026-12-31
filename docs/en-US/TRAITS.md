@@ -97,7 +97,7 @@ written with `:`; `name :: value` defines a name in a block or a module and give
 member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
 default, an associated type included, in a generic `impl` as in any other.
 
-A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
+A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's (E0602). In a generic `impl` the types are compared with the type variables in them: for a trait's `-> T` a member that returns `i64` does not fit, whatever `T` is at the calls. Only the receiver may differ, and only where every call through the trait still works:
 
 | The trait declares | The member may take |
 | --- | --- |
