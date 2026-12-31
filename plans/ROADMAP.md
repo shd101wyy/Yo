@@ -149,6 +149,10 @@ from the count of v0.3.3.
 targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
+**WebAssembly without Emscripten** (maintainer, 2027-01-01): `wasm32-wasip1` leaves it in an early v0.3.x release,
+built with the bundled toolchain and its wasi-libc ([`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md) W0).
+`wasm32-unknown-emscripten` stays as the optional target for the browser and for C libraries such as raylib.
+
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
