@@ -1188,19 +1188,23 @@ they stood for, a rare failure, is looked for by running the parts that can be f
 
 The loans pass has the same shape of gate (§14.6): a state, for B2 and for B4.
 
-**What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
+**The state of G-b** (2026-12-31; edit the row when it changes). Under `yir` a function without a lowered form is an
+error, so a green run is one without a fallback:
 
-| Item | Done | Missing |
-| --- | --- | --- |
-| 1 | the language and std files under `auto`: 509 of 513, and the other four after two fixes | the same under `yir`; `tests/internal`, the CLI cases but the six of `emit-via`, and the example projects under either |
-| 2 | | O4 and O5 on every platform, with F1 to F7; the test files on macOS, Windows, Linux arm64 and wasm: `gh workflow run native.yml --ref develop -f emit_via=yir` |
-| 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
-| 4 | | all of it |
-| 5 | | `tests/yir/known-failing.tsv` does not exist yet |
-| 6 | | items 1 to 5 on one commit |
-| 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
-| 8 | W6: a step keeps the captures that nothing changes. W5 and W8: `if` and `else` for arms side by side (§14.4) | |
-| 9 | clang: every column holds. gcc: the two tables below, with their exceptions (accepted 2026-12-30) | the exceptions go into the release notes |
+| Item | Result |
+| --- | --- |
+| 1 | the language suite, `yo test ./std`, `tests/internal`, the CLI cases and the five example projects: green at 9a080939e4 (the suite and std, 18 and 16 tests of the examples). At 6c13ff6958 the CLI cases and 10 of 12 shards of `tests/internal`: a function was left only in the three cases that compile twice in one process (repaired); the other reds were goldens that other changes of v0.2.98 moved, and the line of the knob itself in the output |
+| 2 | macOS arm64 and x64, Windows x64 and arm64, Linux arm64, wasip1 and emscripten, their test files under `yir`: 28 jobs green at f3743c0935. At 652133e4e3 red in two test files, both repaired in v0.2.98: `tests/size-of-declared-types.test.yo` (`derive` refused a constant field, every platform) and `std/heap/stack-fallback-raw.test.yo` (it depended on the address of the stack, Windows arm64) |
+| 3 | the address sanitizer in item 4 and in the generator below, the undefined-behaviour sanitizer over the language suite, the thread sanitizer over `tests/sync` and the thread programs: green at 9a080939e4 (242 thread tests) |
+| 4 | the accepted programs of `tests/origins/unsound` and of the two corpora by both printers with the address sanitizer: 900 of 902 the same at 6c13ff6958; the tree emitter passes an address for a number in one, which is right from its lowered body, and the other reads the memory of a function that has ended |
+| 5 | no list of known failures was needed: a file that failed was repaired |
+| 6 | four commits of one branch and not one: the table names them. The last, 652133e4e3, had `test.yml` with the default printer and `native.yml` under `yir`. Red in `test.yml` there: the same first file, goldens of other changes of v0.2.98, and one unformatted file; all repaired |
+| 7 | `compile src/main.yo`: 177,875,986 bytes of C by the tree emitter and 187,427,082 from the lowered bodies (+5.4 %); peak 5,806,580 and 5,947,060 kB (+2.4 %). The compiler of the second C is the faster one: 376 s against 420 s for the emission of itself on a GitHub runner |
+| 8 | W6: a step keeps the captures that nothing changes. W5 and W8: `if` and `else` for arms side by side (§14.4) |
+| 9 | clang: every column holds. gcc: the two tables below, with their exceptions (accepted 2026-12-30), which go into the release notes |
+
+Beside the gate: `scripts/match-fuzz.py` writes random `match` programs, computes their answers itself and compares each printer with them. It was
+written after an or-pattern inside an alternative of another one took the wrong arm, which no test had.
 
 **Item 9 with gcc** (2026-12-30, gcc 14.3 at `-O2`, cycles an item, the median of 9 runs; the sum of a column's
 cells). Yo ships clang, so a gcc column does not hold up the flip: only a wrong result does, or a clang column over
