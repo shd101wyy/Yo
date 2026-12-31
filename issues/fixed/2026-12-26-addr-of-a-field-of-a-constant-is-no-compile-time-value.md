@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a right program is refused; a constant of its own for the field's value is a way round
 
+**Fixed (2026-12-31):** the reproducer compiles; the repairing commit was not identified. Pinned in `tests/ptr-constant-address.test.yo`.
+
 **Found**: 2026-12-26, x86_64 Linux, a compiler of develop `ca5ff5db39`, while writing `tests/llvm/values.yo`.
 
 ```yo

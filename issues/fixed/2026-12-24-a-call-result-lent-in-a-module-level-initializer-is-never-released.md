@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a leak of one value an initializer, for the program's lifetime.
 
+**Fixed (2026-12-31):** no leak under `--sanitize address` (leak detection on); the repairing commit was not identified. Pinned in `tests/module-level-initializer-block.test.yo`.
+
 **Found:** 2026-12-24, by lane `v0294/ir-roots` (develop `b8d6b1d679`, x86_64 Linux, LeakSanitizer).
 
 ## Reproducer

@@ -2,6 +2,8 @@
 
 **Severity:** S3 (valid code is refused at compile time; without the `ensures`, the same function is accepted).
 
+**Fixed (2026-12-31):** the reproducer compiles and runs; the repairing commit was not identified. Pinned in `tests/contracts-every-return.test.yo`.
+
 **Found:** 2026-12-22, by lane v92-clause-scope. A develop-built binary (`49793c7018`) refuses the same programs with
 the same codes.
 
