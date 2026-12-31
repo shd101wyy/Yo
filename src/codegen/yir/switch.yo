@@ -1,9 +1,10 @@
 //! Which printer writes a function (plans/backlog/LOWERED_IR.md §14.4 step 2,
 //! §16.3 R4): `YO_EMIT_VIA=tree|auto|yir`, read once.
 //!
-//! - `tree`, the default: the tree emitter alone. Nothing here runs.
+//! - `tree`: the tree emitter alone. Nothing here runs.
 //! - `auto`: the C printer from the lowered body, and the tree emitter for a
-//!   body it has no text for, counted with every reason.
+//!   body it has no text for, counted with every reason. A command that writes
+//!   C does this without the knob, and prints no count.
 //! - `yir`: the C printer alone. A function it leaves is an error.
 //!
 //! A function no call reaches (a generic definition whose calls all have an
@@ -338,12 +339,19 @@ print_emit_report :: (fn(roots : &HashSet(FuncId)) -> unit)({
 /// What the lowering kept (`yir_take_kept`).
 _Bodies :: struct(
   /// By root: one entry for each instance of the root. An entry leaves the
-  /// table when its function is written.
+  /// table when its function is written, unless this process compiles again.
   by_root : HashMap(ExprId, ArrayList(Kept)),
   /// The roots a function id was lowered under (`BodyKey.function`).
   roots : HashMap(FuncId, ArrayList(ExprId))
 );
 (g_bodies : RefCell(_Bodies)) = RefCell(_Bodies).new(_Bodies(by_root : HashMap(ExprId, ArrayList(Kept)).new(), roots : HashMap(FuncId, ArrayList(ExprId)).new()));
+/// Whether a later compile of this process finds the modules of this one
+/// evaluated: then an entry stays in the table when its function is written.
+(mut(g_compiles_again) : bool) = false;
+/// The compile that begins shares its evaluated modules with a later one.
+compiles_again :: (fn(ensures(g_compiles_again)) -> unit)({
+  g_compiles_again = true;
+});
 /// Add `entry` to the entries of its root, in the place of one of the same
 /// instance: a body evaluated again is the one the later evaluation left.
 _add_entry :: (fn(bodies : &mut _Bodies, entry : Kept, ensures(bodies.by_root.len() >= old(bodies.by_root.len()))) -> unit)({
@@ -462,6 +470,10 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
     g_bodies.with_mut({ found, under }(bodies) => {
       _none := bodies.by_root.insert(under, found);
     });
+  });
+  if(g_compiles_again, {
+    again := mine.clone();
+    g_bodies.with_mut({ again }(bodies) => _add_entry(bodies, again));
   });
   if(match(&mine, .Lowered(_, leaks) => leaks.*, .Packed(_, leaks) => leaks.*, .Not(..) => false), {
     return(.Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))));
@@ -936,5 +948,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, begin_emit_report, settle_left, types_in_bodies, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, begin_emit_report, settle_left, types_in_bodies, compiles_again, print_emit_report);
 export(lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task);
