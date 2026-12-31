@@ -106,11 +106,11 @@
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
+{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
-{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT } :: import("../../types/creators.yo");
+{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
-{ are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
+{ are_types_compatible, are_types_compatible_exact, are_member_types_identical } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
@@ -561,10 +561,11 @@ set_check_self_constraints_fn :: (fn(f : CheckSelfConstraintsFn) -> unit)({
 /// `associated_type_bound_violation_msg` of trait-checking.yo, set like
 /// `g_check_self_constraints_fn`: whether an impl's associated type meets a
 /// bound of the trait, both read at the impl.
-(mut(g_associated_type_bound_fn) : Option(CheckSelfConstraintsFn)) =
-  Option(CheckSelfConstraintsFn).None;
-set_associated_type_bound_fn :: (fn(f : CheckSelfConstraintsFn) -> unit)({
-  g_associated_type_bound_fn = Option(CheckSelfConstraintsFn).Some(f);
+AssociatedTypeBoundFn :: (fn(given_ty : &TypeValue, bound : &TypeValue, denied : bool, env : &Environment) -> Option(ImplRuleViolation));
+(mut(g_associated_type_bound_fn) : Option(AssociatedTypeBoundFn)) =
+  Option(AssociatedTypeBoundFn).None;
+set_associated_type_bound_fn :: (fn(f : AssociatedTypeBoundFn) -> unit)({
+  g_associated_type_bound_fn = Option(AssociatedTypeBoundFn).Some(f);
 });
 /// `receiver_kind_trait_violation_msg` from trait-checking.yo: `.Some(error
 /// message)` when `trait_ty` is `Drop` and
@@ -7816,6 +7817,87 @@ _box_payload_at_instance :: (
     _ => Option(TypeValue).None
   )
 });
+/// `slot`, a parameter's or a result, with its origins read by `map`
+/// (`_with_origins_mapped`).
+_slot_with_origins_mapped :: (fn(slot : &TypeValue, map : &_OriginNameMap, ensures(match(&r, .Some(mapped) => (t_slot_is_borrow(mapped) == t_slot_is_borrow(slot)), .None => true))) -> (r : Option(TypeValue)))(
+  match(
+    slot,
+    Rc(.ValueSlot(held)) => match(_with_origins_mapped(held, map, u32(0)), .Some(mapped) => Option(TypeValue).Some(t_value_slot(&mapped)), .None => Option(TypeValue).None),
+    Rc(.Reference(..)) => match(_with_origins_mapped(slot, map, u32(0)), .Some(mapped) => if(t_slot_is_borrow(&mapped), Option(TypeValue).Some(mapped), Option(TypeValue).None), .None => Option(TypeValue).None),
+    _ => match(_with_origins_mapped(slot, map, u32(0)), .Some(mapped) => if(t_slot_is_borrow(&mapped), Option(TypeValue).None, Option(TypeValue).Some(mapped)), .None => Option(TypeValue).None)
+  )
+);
+/// The type of the function `name` that a generic impl gives the type `holder`,
+/// for a function that stands for that instance (`f := _Slot(i32, a).put`): the
+/// impl's origin binders are what `holder` has at their places, so `v : &(T, p)`
+/// is `&(i32, a)`. `ty`, the member's type as it was read, where that cannot be
+/// said. `.None` when no function has to stand for it: no generic impl gives the
+/// function, or its impl has only origins for binders, which make no instance.
+///
+/// The scan and not its cache, whose key holds no origin: `_Slot(i32, b)` would
+/// be answered with the origins of `_Slot(i32, a)`.
+instance_function_type :: (fn(holder : &TypeValue, name : &String, ty : &TypeValue, env : &Environment, ensures(r.is_none() || any_generic_impl())) -> (r : Option(TypeValue)))({
+  if(!any_generic_impl(), {
+    return(Option(TypeValue).None);
+  });
+  (makes_instances : bool) = false;
+  mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
+  lists := g_impl_registry_entry_lists.with(xs => xs.clone());
+  for(
+    &lists,
+    list => for(list, entry => {
+      if(entry.*.*.field_names.contains(name) && try_match_generic_impl(holder, entry.*.as_ref(), env, false).is_some(), {
+        makes_instances = (makes_instances || entry.*.*.forall_some_types.iter().any(b => !_is_origin(b)));
+        _origin_name_map_into(&entry.*.*.receiver_type_pattern, holder, &mut map, u32(0));
+      });
+    })
+  );
+  if(!makes_instances, {
+    return(Option(TypeValue).None);
+  });
+  as_read := Option(TypeValue).Some(Rc.clone(ty));
+  (hidden : bool) = false;
+  found := _find_methods_from_generic_impls_scan(holder, name, &Option(TypeValue).None, env, &mut hidden);
+  if((found.len() != usize(1)) || map.names.is_empty(), {
+    return(as_read);
+  });
+  fresh := Rc.clone(found(usize(0)).method_type);
+  // An origin that is not the impl's stands for itself. One of `holder`'s with
+  // the name of a binder that stands for another is told from it by nothing.
+  own := type_origin_names(holder);
+  spelled := type_origin_names(&fresh);
+  for(&own, n => spelled.push(n.*.clone()));
+  (i : usize) = usize(0);
+  while(i < spelled.len(), i = (i + usize(1)), {
+    itself := ArrayList(String).new();
+    itself.push(spelled(i).clone());
+    (at : usize) = usize(0);
+    while((at < map.names.len()) && (map.names(at) != spelled(i)), at = (at + usize(1)), ());
+    if(at == map.names.len(), {
+      map.names.push(spelled(i).clone());
+      map.origins.push(t_origin_named(&shared_list(itself)));
+    }, if(own.contains(&spelled(i)) && (_o7b_origin_names(&map.origins(at)) != itself), {
+      return(as_read);
+    }));
+  });
+  match(
+    &fresh,
+    Rc(.Func({ forall_types, param_types, implicit_types, where_types, result, meta, variadic_types })) => {
+      slots := ArrayList(TypeValue).with_capacity(param_types.len());
+      (k : usize) = usize(0);
+      while(k < param_types.len(), k = (k + usize(1)), {
+        match(
+          param_types.get(k),
+          .Some(slot) => match(_slot_with_origins_mapped(&slot, &map), .Some(mapped) => slots.push(mapped), .None => return(as_read)),
+          .None => ()
+        );
+      });
+      given := match(_slot_with_origins_mapped(result, &map), .Some(mapped) => mapped, .None => return(as_read));
+      Option(TypeValue).Some(Rc.new(TypeValueNode.Func(Rc.clone(forall_types), shared_list(slots), Rc.clone(implicit_types), Rc.clone(where_types), given, Rc.clone(meta), Rc.clone(variadic_types))))
+    },
+    _ => as_read
+  )
+});
 /// The type of the part of a value of type `start` that a place path's
 /// `steps` reach (field names, `*` for a dereference; a field read through a
 /// reference reads its referent), its origins those of the whole value
@@ -8362,7 +8444,7 @@ written_type_head :: (fn(ty : &TypeValue, ensures(type_head_name_for_impl_forcin
 /// is being evaluated, which may be the one that answers it: the body of
 /// `impl(It, Iterator(...))` can need the impl that names `It` as its
 /// `IntoIter`. `lead` is the error's text up to the reason.
-_WaitingBound :: struct(given : TypeValue, bound : TypeValue, env : Environment, tok : Token, lead : String, walk : usize);
+_WaitingBound :: struct(given : TypeValue, bound : TypeValue, denied : bool, env : Environment, tok : Token, lead : String, walk : usize);
 /// In insertion order.
 (g_waiting_bounds : RefCell(ArrayList(_WaitingBound))) = RefCell(ArrayList(_WaitingBound)).new(ArrayList(_WaitingBound).new());
 _impl_of_type_is_running :: (fn(ty : &TypeValue) -> bool)({
@@ -8391,7 +8473,7 @@ _judge_waiting_bounds :: (fn(ensures(r.is_ok() || (old(g_waiting_bounds.with(xs 
       true => ready.push(w)
     )
   );
-  for(&ready, w => match(&check(&w.given, &w.bound, &w.env), .Some(v) => return(.Err(_bound_violation_error(&w.tok, &w.lead, v))), .None => ()));
+  for(&ready, w => match(&check(&w.given, &w.bound, w.denied, &w.env), .Some(v) => return(.Err(_bound_violation_error(&w.tok, &w.lead, v))), .None => ()));
   .Ok(())
 });
 /// What waits for the end of an impl statement (`after_impl_statement`).
@@ -8425,21 +8507,26 @@ _check_associated_type_bounds :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeV
   while(k < names.len(), k = (k + usize(1)), {
     bounds := cond(
       (k == usize(0)) => self_bounds.clone(),
-      true => trait_assoc_bounds(&trait_id, &names(k))
+      true => trait_assoc_bounds(&trait_id, &names(k), false)
     );
+    n_required := bounds.len();
+    if(k > usize(0), {
+      bounds.extend(trait_assoc_bounds(&trait_id, &names(k), true));
+    });
     (b : usize) = usize(0);
     while(b < bounds.len(), b = (b + usize(1)), {
       if((k > usize(0)) || match(&bounds(b), Rc(.TraitT({ assoc_constraint_labels : sl })) => (sl.len() > usize(0)), _ => false), {
         bound := try(_constraint_read_at(&bounds(b), &names, &values, at, env, ctx)).unwrap_or(Rc.clone(bounds(b)));
+        denied := (b >= n_required);
         match(
-          &check(&values(k), &bound, env),
+          &check(&values(k), &bound, denied, env),
           .Some(v) => {
             subject := if(k == usize(0), String.from("Self"), `Self.${names(k)}`);
-            lead := `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: the trait requires \`${subject} <: ${type_to_string(&bounds(b))}\`, and `;
+            lead := `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: the trait requires \`${subject} <: ${if(denied, "!", "")}${type_to_string(&bounds(b))}\`, and `;
             if(!_impl_of_type_is_running(&values(k)), {
               return(.Err(_bound_violation_error(ast_expr_token(at), &lead, v)));
             });
-            waiting := _WaitingBound(given : Rc.clone(values(k)), bound : bound, env : snapshot_env(env), tok : ast_expr_token(at).clone(), lead : lead, walk : outermost_walk_number());
+            waiting := _WaitingBound(given : Rc.clone(values(k)), bound : bound, denied : denied, env : snapshot_env(env), tok : ast_expr_token(at).clone(), lead : lead, walk : outermost_walk_number());
             g_waiting_bounds.with_mut({ waiting }(xs) => xs.push(waiting));
           },
           .None => ()
@@ -8728,6 +8815,26 @@ _receiver_writes_where_trait_reads :: (fn(actual : &TypeValue, expected : &TypeV
     _ => false
   )
 );
+/// E0908 for a member that does.
+_check_receiver_reads :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, name : &String, actual : &TypeValue, expected : &TypeValue, name_tok : &Token, ensures(r.is_ok() || _receiver_writes_where_trait_reads(actual, expected))) -> (r : Result(unit, AnyError)))(
+  if(
+    _receiver_writes_where_trait_reads(actual, expected),
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              name_tok,
+              `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${name}" takes \`self : &mut Self\`, but the trait lends its receiver read-only (\`self : &Self\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${type_to_string(trait_ty)}\` body) passes a read-only borrow, so the member may not write it: declare \`self : &Self\`.`
+            ),
+            E_WRITE_THROUGH_BORROW
+          )
+        )
+      )
+    ),
+    .Ok(())
+  )
+);
 /// Does the member `actual` take its receiver by value where the trait's
 /// `expected` lends it? A direct call adapts to the member's own signature; a
 /// call through the trait passes the borrow the trait promises, so the member
@@ -8839,6 +8946,127 @@ _with_receiver_mode_of :: (fn(actual : &TypeValue, expected : &TypeValue) -> Typ
     _ => Rc.clone(actual)
   )
 );
+/// `actual` with the result of `expected`, where that is an `Impl(...)` whose
+/// bounds the result of `actual` meets: a literal without a written result has
+/// the type of its body.
+_with_opaque_result_of :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(is_function_type(&r) == is_function_type(actual))) -> (r : TypeValue))(
+  match(
+    (Rc.clone(actual.*), Rc.clone(expected.*)),
+    (Rc(.Func({ result : given })), Rc(.Func({ result : wanted }))) => match(
+      &wanted,
+      Rc(.SomeT({ name })) => if((name.* == "Impl") && !is_some_type(&given) && are_types_compatible(&given, &wanted), t_with_func_result(actual, &wanted), Rc.clone(actual.*)),
+      _ => Rc.clone(actual.*)
+    ),
+    _ => Rc.clone(actual.*)
+  )
+);
+/// `method`, a function with type parameters of its own, as the function that a
+/// trait member of type `wanted` without any calls: its parameters are those of
+/// `wanted`, which say what each type parameter is. `.None` when they leave one
+/// open.
+_instance_for_member :: (fn(method : &TypeValue, wanted : &TypeValue, ensures(r.is_none() || (is_function_type(method) && is_function_type(wanted)))) -> (r : Option(TypeValue)))(
+  match(
+    (Rc.clone(method.*), Rc.clone(wanted.*)),
+    (
+      Rc(.Func({ forall_types, param_types, implicit_types, result, meta, variadic_types })),
+      Rc(.Func({ forall_types : w_foralls, param_types : w_params, meta : w_meta }))
+    ) => {
+      if((forall_types.len() == usize(0)) || (w_foralls.len() > usize(0)) || (param_types.len() != w_params.len()), {
+        return(.None);
+      });
+      s := subst_new();
+      own := meta.*.forall_labels.*.items.clone();
+      open := own.clone();
+      // How the receiver is passed is judged elsewhere, as for any member.
+      slots := ArrayList(TypeValue).new();
+      for(
+        usize(0) .. param_types.len(),
+        i => match(
+          (param_types.get(i), w_params.get(i)),
+          (.Some(p), .Some(w)) => {
+            of_self := ((i == usize(0)) && match(w_meta.*.param_labels.get(usize(0)), .Some(l) => (l == "self"), .None => false));
+            _bind_own_parameters(&t_slot_pointee(&p), &t_slot_pointee(&w), &own, &mut open, &mut s);
+            slots.push(if(of_self, t_slot_like(&w_params, usize(0), t_slot_pointee(&p)), p));
+          },
+          _ => ()
+        )
+      );
+      if(!open.is_empty(), {
+        return(.None);
+      });
+      mut(closed) := meta.*.clone();
+      closed.forall_labels = no_labels();
+      .Some(substitute(&mut s, &Rc.new(TypeValueNode.Func(no_types(), shared_list(slots), Rc.clone(implicit_types), no_types(), Rc.clone(result), Rc.new(closed), Rc.clone(variadic_types)))))
+    },
+    _ => Option(TypeValue).None
+  )
+);
+/// Where `pattern` names a type parameter of `own` that is still `open`, `s` gets
+/// what stands there in `given`.
+_bind_own_parameters :: (fn(pattern : &TypeValue, given : &TypeValue, own : &ArrayList(String), open : &mut ArrayList(String), s : &mut Substitution, ensures(open.len() <= old(open.len()))) -> unit)(
+  match(
+    (Rc.clone(pattern.*), Rc.clone(given.*)),
+    (Rc(.SomeT({ name, frame_level })), _) => match(
+      open.iter().position({ name : &name }(n) => (n.* == name.*)),
+      .Some(at) => {
+        subst_add(s, &name, frame_level, given);
+        _ := open.remove(at);
+      },
+      .None => ()
+    ),
+    (Rc(.Reference(p, _, _)), Rc(.Reference(g, _, _))) => recur(&p, &g, own, open, s),
+    (Rc(.Pointer(p)), Rc(.Pointer(g))) => recur(&p, &g, own, open, s),
+    (Rc(.SliceT(p)), Rc(.SliceT(g))) => recur(&p, &g, own, open, s),
+    (Rc(.Array(p, _, _)), Rc(.Array(g, _, _))) => recur(&p, &g, own, open, s),
+    (Rc(.Tuple(_, ps)), Rc(.Tuple(_, gs))) => _bind_own_parameters_in(&ps, &gs, own, open, s),
+    (Rc(.Struct({ type_arguments : ps })), Rc(.Struct({ type_arguments : gs }))) => _bind_own_parameters_in(&ps, &gs, own, open, s),
+    (Rc(.EnumT({ type_arguments : ps })), Rc(.EnumT({ type_arguments : gs }))) => _bind_own_parameters_in(&ps, &gs, own, open, s),
+    _ => ()
+  )
+);
+_bind_own_parameters_in :: (fn(patterns : &SharedList(TypeValue), given : &SharedList(TypeValue), own : &ArrayList(String), open : &mut ArrayList(String), s : &mut Substitution, ensures(open.len() <= old(open.len()))) -> unit)({
+  for(usize(0) .. patterns.len(), i => match((patterns.get(i), given.get(i)), (.Some(p), .Some(g)) => _bind_own_parameters(&p, &g, own, open, s), _ => ()));
+});
+/// Trait conformance (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.1): the
+/// member `name` of an impl of `trait_ty` for `receiver_ty`, of type `actual`,
+/// has the type `expected` that the trait gives it, with `Self` and the impl's
+/// associated types (`given`) put in. A type variable of the impl is the same one on
+/// both sides, and a member's own type parameters correspond by position
+/// (`are_member_types_identical`): a type variable that fits every type says
+/// nothing
+/// (issues/fixed/2026-12-31-the-members-of-a-generic-impl-are-not-compared-with-the-trait.md).
+_check_member_type :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, given : &ArrayList(String), name : &String, actual : &TypeValue, expected : &TypeValue, name_tok : &Token) -> Result(unit, AnyError))({
+  // An associated type that the impl does not give is reported as missing.
+  declared := match(trait_ty, Rc(.TraitT({ body })) => body.field_labels(), _ => ArrayList(String).new());
+  waits := get_all_some_types(expected).iter().any({ declared : &declared, given }(t) => match(&t.*, Rc(.SomeT({ name : of })) => (declared.contains(of) && !given.contains(of)), _ => false));
+  if(is_type_hierarchy_type(expected) || waits, {
+    return(.Ok(()));
+  });
+  own := _with_opaque_result_of(&_with_receiver_mode_of(&_substitute_self_in_method_ty(actual, receiver_ty), expected), expected);
+  binders := get_all_some_types(receiver_ty);
+  // `Quantity(Self.N)` says nothing of the type.
+  is_unknown := get_all_some_types(expected).iter().any(t => match(&t.*, Rc(.SomeT({ name : of })) => of.starts_with(UNKNOWN_TYPE_RESULT), _ => false));
+  fits := cond(
+    (is_unknown || (get_all_some_types(&own).is_empty() && get_all_some_types(expected).is_empty())) => are_types_compatible(&own, expected),
+    are_member_types_identical(&own, expected, &binders) => true,
+    // More general than the trait's: a function that has the type parameter
+    // which the trait's member does not.
+    true => match(_instance_for_member(&own, expected), .Some(at) => are_member_types_identical(&at, expected, &binders), .None => false)
+  );
+  if(fits, {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message(
+          name_tok,
+          `${_unimplemented_member_subject(receiver_ty, trait_ty)} member "${name}" has type ${type_to_string(actual)}, but the trait requires ${type_to_string(expected)}`
+        )
+      )
+    )
+  )
+});
 _c3_eval_colon_pair :: (
   fn(
     meth_expr : &AstExpr,
@@ -8975,43 +9203,14 @@ _c3_eval_colon_pair :: (
           expected_method_ty_resolved,
           .None => (),
           .Some(conf_exp) => {
-            if((get_all_some_types(&conf_exp).len() == usize(0)) && (get_all_some_types(&fi.ty()).len() == usize(0)) && !is_type_hierarchy_type(&conf_exp) && !are_types_compatible(_with_receiver_mode_of(&fi.ty(), &conf_exp), &conf_exp), {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        &name_tok,
-                        `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" has type ${type_to_string(&fi.ty())}, but the trait requires ${type_to_string(&conf_exp)}`
-                      )
-                    )
-                  )
-                )
-              );
-            });
+            try(_check_member_type(&st.receiver_ty, &conf_tt.*, &ctx.current_impl_trait_field_labels, &method_name, &fi.ty(), &conf_exp, &name_tok));
             try(_impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok));
             if(is_function_type(&fi.ty()) && is_function_type(&conf_exp), {
               at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(conf_tt));
               try(_impl_member_header_origin_check(&fi.ty(), &st.receiver_ty, &at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &method_name, &name_tok, &st.env));
               if(!st.is_derived, try(_impl_self_result_origin_wall(&fi.ty(), &st.receiver_ty, &at_impl, &method_name, &name_tok)));
             });
-            if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      with_code(
-                        format_error_message(
-                          &name_tok,
-                          `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" takes \`self : &mut Self\`, but the trait lends its receiver read-only (\`self : &Self\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${type_to_string(&conf_tt.*)}\` body) passes a read-only borrow, so the member may not write it: declare \`self : &Self\`.`
-                        ),
-                        E_WRITE_THROUGH_BORROW
-                      )
-                    )
-                  )
-                )
-              );
-            });
+            try(_check_receiver_reads(&st.receiver_ty, &conf_tt.*, &method_name, &fi.ty(), &conf_exp, &name_tok));
             _note_taken_receiver(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok);
           }
         ),
@@ -9409,9 +9608,16 @@ _c2_eval_inner_field :: (
     }),
     .None => ()
   );
+  // Case 3 does the same: a `self -> …` literal has the associated types the
+  // impl gives in its type.
+  g_written := match(
+    &g_expected,
+    .Some(t) => Option(TypeValue).Some(_substitute_assoc_in_method_ty(t, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types)),
+    .None => Option(TypeValue).None
+  );
   saved4 := ctx.expected_type.clone();
   ctx.expected_type = match(
-    &g_expected,
+    &g_written,
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
@@ -9479,6 +9685,8 @@ _c2_eval_inner_field :: (
         },
         _ => ()
       );
+      // The impl's `m : usize` stands for a number, and is held as a type variable.
+      g_type := match(&g_mval, Rc(.TypeVal(Rc(.SomeT({ id })))) => resolve_some_binder_kind(id), _ => Option(TypeValue).None).unwrap_or(gfi.ty());
       g_skips_stamp := _method_ty_skip_stamp(&gfi.ty());
       (g_to_push : EvalValue) = Rc.new(EvalValueNode.UnitVal);
       if(g_skips_stamp, {
@@ -9490,12 +9698,20 @@ _c2_eval_inner_field :: (
         &st.current_trait_ty,
         .Some(g_tt) => match(
           &g_expected,
-          .Some(g_exp) => if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
-            try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
-            g_at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(g_tt));
-            try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, &g_at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
-            if(!st.is_derived, try(_impl_self_result_origin_wall(&gfi.ty(), &st.receiver_ty, &g_at_impl, &g_mname, ast_expr_token(&g_name_expr))));
-          }),
+          .Some(g_exp) => {
+            match(
+              &g_written,
+              .Some(g_wr) => try(_check_member_type(&st.receiver_ty, g_tt, &ctx.current_impl_trait_field_labels, &g_mname, &g_type, g_wr, &ast_expr_token(&g_name_expr))),
+              .None => ()
+            );
+            try(_check_receiver_reads(&st.receiver_ty, g_tt, &g_mname, &gfi.ty(), g_exp, ast_expr_token(&g_name_expr)));
+            if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
+              try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
+              g_at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(g_tt));
+              try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, &g_at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
+              if(!st.is_derived, try(_impl_self_result_origin_wall(&gfi.ty(), &st.receiver_ty, &g_at_impl, &g_mname, ast_expr_token(&g_name_expr))));
+            });
+          },
           .None => ()
         ),
         .None => ()
@@ -12703,7 +12919,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
-export(find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
+export(instance_function_type, find_methods_from_generic_impls, find_generic_impl_method_entries, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, _substitute_assoc_in_method_ty, inherent_impl_providers, judge_overlaps_to_ask);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered, concrete_impls_being_registered, any_generic_impl);
 export(mark_concrete_impl_being_registered);

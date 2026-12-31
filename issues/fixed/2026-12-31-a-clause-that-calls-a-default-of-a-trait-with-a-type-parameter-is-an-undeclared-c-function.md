@@ -48,8 +48,10 @@ Expected: the program prints `true`.
 - The order of `get` and `lim` in the impl does not matter.
 - A default of a trait without a type parameter works (`tests/prove-yir/defaults.yo`), and so does `Index`'s `has_index`, whose default is `true`.
 
-## Cause, as far as it is known
+## Cause
 
-The clause of `get` is evaluated while the impl is not finished. There `self.ok(&idx)` is recorded without a function (`call: a method with no resolved function`), and the C printers look the member up in the finished type's table. The entry they find names the default itself, before it is specialized: no C function is made for that id. `yo check --report` says the same in its way: what `ok` does is not at hand.
+`where(Idx <: (Copy, Eq(Idx)))` in the trait made a type variable `Idx` that stood before the argument `u32` in the members' signatures, so the default was never a function of known types (`issues/fixed/2026-12-31-a-traits-where-on-its-type-parameter-hides-the-argument.md`, S1). Without the `where`, or with it at the function's parameter, the program compiled.
 
-Not looked at: whether the evaluator should specialize the default when it registers it for the impl (`_register_concrete_trait_default`, `src/evaluator/values/impl.yo`), or when the clause asks for it.
+## Repair
+
+The name keeps the type that the argument gave it. Test: `tests/trait-where-on-a-parameter.test.yo`, "a clause calls a default member".

@@ -122,3 +122,16 @@ When an artifact's import closure contains a module with linked system libraries
 ## Test (to land with the fix)
 
 A cli-case with the three-project layout above (a path dependency whose `build.yo` attaches a system library to its module; the consumer links nothing) building to the dependency's answer. It fails today with the missing header.
+
+## Fix (v0.2.99)
+
+As the direction above says. Before the build plans its steps, `_link_libraries_of_imported_modules` (`src/build-runner.yo`) reads the imports written in each artifact's root file and in what they reach (`mm_files_imported_from`, `src/module-manager.yo`; nothing is evaluated). Where they reach a module root that has libraries, the artifact gets those libraries, as if its own `exe.link(sys)` had named them, so the flags are in its command and its stamp.
+
+- The libraries of a dependency's modules come from the dependency's `build.yo`. It is evaluated when an artifact imports a module of the package and the file spells `module` at all. A dependency of a dependency counts too.
+- `dep.module("x").link(sys)` passed the module's name without the dependency's, so it named a module of the project itself. `std/build.yo` hands the dependency's name over now.
+- A static library that the artifact links brings the libraries of the modules it imports.
+- Relative fallback paths of a dependency's `build.system_library` are relative to that dependency. They were read relative to the project, for `dep.artifact(...)` too.
+
+A test suite (`build.test`) compiles its programs without system libraries, as before: it has no `link` either.
+
+**Test.** `tests/cli-cases/build-links-the-libraries-of-an-imported-module`.
