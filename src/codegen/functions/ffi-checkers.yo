@@ -175,10 +175,14 @@ emit_ffi_header_checkers :: (
   fn(context : &mut CodeGenContext, ensures(context.emitter.code.len() >= old(context.emitter.code.len()))) -> unit
 )({
   mut(checks) := context.ffi_checks.clone();
-  if(context.chunk_mode, {
-    // An edit elsewhere changes the order in which the program reaches them.
-    checks.sort_by((a, b) => ffi_check_key(a).cmp(&ffi_check_key(b)));
-  });
+  // In the order of the source, which is the one a reader of the errors wants:
+  // an edit elsewhere changes the order in which the program reaches them.
+  checks.sort_by(
+    (a, b) =>
+      a.token.*.module_path.*.cmp(&b.token.*.module_path.*).then(a.token.*.row.cmp(&b.token.*.row)).then(a.token.*.column.cmp(&b.token.*.column)).then(
+        ffi_check_key(a).cmp(&ffi_check_key(b))
+      )
+  );
   errors := ArrayList(Diagnostic).new();
   if(checks.len() == usize(0), {
     set_ffi_check_errors(errors);
