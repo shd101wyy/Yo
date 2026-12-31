@@ -57,7 +57,6 @@
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last().cloned());
 _c_last_cloned_str_lists :: (fn(xs : &ArrayList(ArrayList(String))) -> Option(ArrayList(String)))(xs.last().cloned());
 _c_last_cloned_usize_lists :: (fn(xs : &ArrayList(ArrayList(usize))) -> Option(ArrayList(usize)))(xs.last().cloned());
 _c_clone_exprs :: (fn(xs : &ArrayList(AstExpr)) -> ArrayList(AstExpr))(xs.clone());
@@ -2467,6 +2466,16 @@ _mg_canon :: (fn(module_path : &String) -> String)({
   });
   p
 });
+// Module-level mutable-variable init expressions, collected during module-body
+// evaluation (`evaluate_anonymous_module_begin_exprs`) and consumed by codegen
+// to emit file-scope `static` declarations + initialize them in the main
+// wrapper. The `EvalValue` enum cannot hold the field, so this durable global is the idiomatic
+// eval→codegen bridge (same pattern as g_lowerings / g_method_callee_values
+// above). Dedup by expr id bounds re-collection across the evaluator's multiple
+// passes; codegen additionally dedups by resolved C variable name (a global may
+// still be recorded under distinct clone ids) to avoid duplicate C declarations.
+(g_module_level_init_exprs : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
+(g_module_level_init_seen : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// Record that module `module_path` declared the module-level runtime
 /// global `name`.
 /// Rollback support for `comptime_expect_error`. A module-level binding
@@ -2482,17 +2491,48 @@ _mg_canon :: (fn(module_path : &String) -> String)({
 /// shape as `branch_group_stack_len` / `truncate_branch_group_stack`, so
 /// nested `comptime_expect_error`s nest correctly. Only keys this recording
 /// window ADDED are rolled back; a name already registered stays.
+///
+/// The initializers recorded for codegen (`record_module_level_init_expr`) go
+/// with the names: a program ran the initializer of a variable it does not
+/// have. What a module declared that the argument was the first to load is not
+/// the argument's and stays (`_outlives_refusal`)
+/// (issues/fixed/2026-12-31-the-initializer-of-a-refused-module-variable-runs.md).
 (mut(g_mg_recording_depth) : usize) = usize(0);
-(g_mg_recorded_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-module_global_recording_mark :: (fn() -> usize)({
+/// A name that a recording window added, and the module that declares it.
+_RecordedGlobal :: struct(key : String, module_path : String);
+derive(_RecordedGlobal, Clone);
+(g_mg_recorded_keys : RefCell(ArrayList(_RecordedGlobal))) = RefCell(ArrayList(_RecordedGlobal)).new(ArrayList(_RecordedGlobal).new());
+/// Where a recording window begins: how many names and how many initializers
+/// were recorded before it.
+GlobalsMark :: struct(names : usize, inits : usize);
+module_global_recording_mark :: (fn(ensures(mark.inits == g_module_level_init_exprs.with(xs => xs.len()))) -> (mark : GlobalsMark))({
   g_mg_recording_depth = (g_mg_recording_depth + usize(1));
-  g_mg_recorded_keys.with(_c_len_3)
+  GlobalsMark(names : g_mg_recorded_keys.with(xs => xs.len()), inits : g_module_level_init_exprs.with(xs => xs.len()))
 });
-rollback_module_level_globals_to :: (fn(mark : usize) -> unit)({
-  while(g_mg_recorded_keys.with(_c_len_3) > mark, {
+/// Whether what the module `module_path` declared stays when an argument
+/// written in `refused_in` is refused: it is another module, and it is loaded.
+_outlives_refusal :: (fn(module_path : &String, refused_in : &String, is_loaded : (fn(path : &String) -> bool), ensures(!stays || (_mg_canon(module_path) != _mg_canon(refused_in)))) -> (stays : bool))(
+  (_mg_canon(module_path) != _mg_canon(refused_in)) && is_loaded(module_path)
+);
+rollback_module_level_globals_to :: (
+  fn(mark : &GlobalsMark, refused_in : &String, is_loaded : (fn(path : &String) -> bool)) -> unit
+)({
+  inits := g_module_level_init_exprs.with(_c_clone_exprs);
+  if(inits.len() > mark.inits, {
+    mut(left) := ArrayList(AstExpr).new();
+    for(inits.indices(), i => {
+      declared_in := ast_expr_token(&inits(i)).*.module_path.*.clone();
+      if((i < mark.inits) || _outlives_refusal(&declared_in, refused_in, is_loaded), left.push(Rc.clone(inits(i))));
+    });
+    g_module_level_init_exprs.with_mut({ left }(xs) => {
+      xs.* = left;
+    });
+  });
+  while(g_mg_recorded_keys.with(xs => xs.len()) > mark.names, {
     match(
-      g_mg_recorded_keys.with(_c_last_cloned_str),
-      .Some(k) => {
+      g_mg_recorded_keys.with(xs => xs.last().cloned()),
+      .Some(recorded) => if(!_outlives_refusal(&recorded.module_path, refused_in, is_loaded), {
+        k := recorded.key.clone();
         // Owned key (`with_mut`'s callback is a by-value parameter).
         rb_key := k.clone();
         g_module_level_globals.with_mut({ rb_key }(m) => m.remove(&rb_key));
@@ -2506,7 +2546,7 @@ rollback_module_level_globals_to :: (fn(mark : usize) -> unit)({
         rb_key3 := k.clone();
         g_mut_globals.with_mut({ rb_key3 }(m) => m.remove(&rb_key3));
         ()
-      },
+      }),
       .None => ()
     );
     g_mg_recorded_keys.with_mut(xs => xs.pop());
@@ -2520,7 +2560,7 @@ register_module_level_global :: (fn(module_path : &String, name : &String) -> un
   mg_key := `${_mg_canon(module_path)}|#|${name}`;
   if((g_mg_recording_depth > usize(0)) && g_module_level_globals.with({ &mg_key }(m) => m.get(mg_key.clone()).copied()).is_none(), {
     // Owned captures (`with_mut`'s callback is a by-value parameter).
-    rk := mg_key.clone();
+    rk := _RecordedGlobal(key : mg_key.clone(), module_path : module_path.clone());
     g_mg_recorded_keys.with_mut({ rk }(xs) => xs.push(rk));
   });
   ik := mg_key.clone();
@@ -3549,16 +3589,6 @@ bound_call_subject :: (fn(call_id : ExprId) -> Option(String))(
   g_bound_call_subjects.with(m => m.get(&call_id).cloned())
 );
 derive(SpecInstantiation, Clone);
-// Module-level mutable-variable init expressions, collected during module-body
-// evaluation (`evaluate_anonymous_module_begin_exprs`) and consumed by codegen
-// to emit file-scope `static` declarations + initialize them in the main
-// wrapper. The `EvalValue` enum cannot hold the field, so this durable global is the idiomatic
-// eval→codegen bridge (same pattern as g_lowerings / g_method_callee_values
-// above). Dedup by expr id bounds re-collection across the evaluator's multiple
-// passes; codegen additionally dedups by resolved C variable name (a global may
-// still be recorded under distinct clone ids) to avoid duplicate C declarations.
-(g_module_level_init_exprs : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
-(g_module_level_init_seen : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// Record a module-level `:=` / `(x : T) = v` init expression for codegen.
 record_module_level_init_expr :: (fn(e : &AstExpr) -> unit)({
   eid := ast_expr_id(e);
@@ -3739,7 +3769,7 @@ export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
 export(register_module_level_global, is_module_level_global, module_global_c_suffix);
 export(register_thread_local, is_thread_local, register_mut_global, is_mut_global, register_mut_constant, is_mut_constant);
-export(module_global_recording_mark, rollback_module_level_globals_to);
+export(GlobalsMark, module_global_recording_mark, rollback_module_level_globals_to);
 export(some_resolution);
 export(
   register_struct_ctor_value,

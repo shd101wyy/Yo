@@ -339,15 +339,25 @@ suspend_yield :: (fn(p : &mut Printer, body : &Body, state : Option(u32), value 
 /// The inline waits of one step: a task that never has to wait gives the loop
 /// back after this many (`emit_task_resume_and_step_head`).
 _INLINE_WAITS :: i64(1024);
-/// The step of the task whose frame's type is `frame` in C, and its convention:
-/// `int f(<frame>* sm, Result* res, __yo_future_header_t* task)`, which the
-/// step that C has calls.
-task_step_fn :: (fn(p : &mut Printer, frame : &String, ensures(p.w.current == old(p.w.current))) -> Result(Tuple(IrFn, Convention), Unprinted))({
+/// A step of more statements than this is not copied into each body that waits
+/// for it.
+_INLINED_STMTS :: usize(100);
+/// The task `body` is small and suspends in one place at most: a wrapper of
+/// another future, most often. State 0 is the one before the body begins.
+wraps_a_wait :: (fn(body : &Body, ensures(!wraps || body.frame.is_some())) -> (wraps : bool))(
+  match(&body.frame, .Some(laid) => ((laid.states.len() <= usize(2)) && (body.stmts.len() <= _INLINED_STMTS)), .None => false)
+);
+/// The step of the task `body`, whose frame's type is `frame` in C, and its
+/// convention: `int f(<frame>* sm, Result* res, __yo_future_header_t* task)`,
+/// which the step that C has calls.
+///
+/// A wrapper is copied into each body that waits for it. No other step may be:
+/// a step holds a copy of each of its waits, a wait one of the child's step in
+/// C, which is a call of this function, so a tree of tasks would be copied out
+/// from its leaves to its root, once for each way through it.
+task_step_fn :: (fn(p : &mut Printer, body : &Body, frame : &String, ensures(p.w.current == old(p.w.current))) -> Result(Tuple(IrFn, Convention), Unprinted))({
   way := try(_way(p, usize(3), &Option(TypeValue).None, t_i32()));
-  // It is a copy of its own in that one step, as each wait is in this one
-  // (`suspend_await`). A task that comes back goes through the step of every
-  // frame it is in, and these calls are most of what that costs.
-  f := p.w.declare_fn(task_step_name(frame).as_str(), way.abi.sig, &ArrayList(FnAttr).from([FnAttr.AlwaysInline,]));
+  f := p.w.declare_fn(task_step_name(frame).as_str(), way.abi.sig, &if(wraps_a_wait(body), ArrayList(FnAttr).from([FnAttr.AlwaysInline,]), ArrayList(FnAttr).new()));
   .Ok((f, way))
 });
 task_step_name :: (fn(frame : &String, ensures(name.starts_with("__yo_ir_"))) -> (name : String))(`__yo_ir_${frame.*}_step`);
@@ -471,30 +481,37 @@ suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state
   ptr := plain(IrType.Ptr);
   sig := p.w.signature(&ArrayList(Slot).from([ptr, ptr, ptr, ptr, ptr, ptr, plain(I32)]), plain(I32), false);
   f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
-  on := p.w.new_block();
-  stopped := p.w.new_block();
+  // One call for the start and the resumption: each is a copy of the wait.
+  word := _address_align(p);
+  into_slot := p.w.emit_alloca(word, word);
+  back_slot := p.w.emit_alloca(usize(4), usize(4));
+  wait_at := p.w.new_block();
+  p.w.emit_store(into_at, into_slot, word);
   first := p.w.const_int(I32, i64(0));
-  try(_wait(p, f, &ArrayList(IrValue).from([at.frame, at.task, at.budget, io_at, future_at, into_at, first]), stopped, on));
-  p.w.start_block(stopped);
-  pending := p.w.const_int(I32, i64(STEP_PENDING));
-  p.w.emit_ret(pending);
+  p.w.emit_store(first, back_slot, usize(4));
+  p.w.emit_br(wait_at);
   if(awaited.suspends, {
     back := match(step.resumes.get(usize(k)).copied(), .Some(.Some(b)) => b, _ => return(.Err(_form(`a suspension in state ${k}, which the frame does not have`))));
     p.w.start_block(back);
     // Where the result goes, once more: its address may be computed.
     again := match(dest, .Some(place) => if(wait.into.is_some(), try(spot_of(p, body, place)).at, at.frame), .None => at.frame);
+    p.w.emit_store(again, into_slot, word);
     resumed := p.w.const_int(I32, i64(1));
-    try(_wait(p, f, &ArrayList(IrValue).from([at.frame, at.task, at.budget, at.frame, at.frame, again, resumed]), stopped, on));
+    p.w.emit_store(resumed, back_slot, usize(4));
+    p.w.emit_br(wait_at);
   });
-  p.w.start_block(on);
-  .Ok(())
-});
-/// Call the wait `f`: go to `stopped` when the step has to return, else to `on`.
-_wait :: (fn(p : &mut Printer, f : IrFn, args : &ArrayList(IrValue), stopped : IrBlock, on : IrBlock, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
-  answered := match(p.w.emit_call(f, args), .Some(v) => v, .None => return(.Err(_form(String.from("a wait without an answer")))));
+  p.w.start_block(wait_at);
+  into_now := p.w.emit_load(IrType.Ptr, into_slot, word);
+  back_now := p.w.emit_load(I32, back_slot, usize(4));
+  answered := match(p.w.emit_call(f, &ArrayList(IrValue).from([at.frame, at.task, at.budget, io_at, future_at, into_now, back_now])), .Some(v) => v, .None => return(.Err(_form(String.from("a wait without an answer")))));
   pending := p.w.const_int(I32, i64(STEP_PENDING));
   waits := p.w.emit_compare_int(IntCompare.Eq, answered, pending);
+  stopped := p.w.new_block();
+  on := p.w.new_block();
   p.w.emit_cond_br(waits, stopped, on);
+  p.w.start_block(stopped);
+  p.w.emit_ret(pending);
+  p.w.start_block(on);
   .Ok(())
 });
 // ---------------------------------------------------------------------------

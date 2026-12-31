@@ -1,0 +1,45 @@
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+
+// Each level waits twice for the one below. A step copied into each of its waits is there 4^4 times.
+level0 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(io => {
+    (mut(sum) : i32) = n;
+    io.await(yield_now(io));
+    sum = (sum + i32(1));
+    io.await(yield_now(io));
+    sum
+  })
+);
+level1 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(io => {
+    a := io.await(level0(n, io));
+    b := io.await(level0(a, io));
+    (a + b) % i32(1000)
+  })
+);
+level2 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(io => {
+    a := io.await(level1(n, io));
+    b := io.await(level1(a, io));
+    (a + b) % i32(1000)
+  })
+);
+level3 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(io => {
+    a := io.await(level2(n, io));
+    b := io.await(level2(a, io));
+    (a + b) % i32(1000)
+  })
+);
+level4 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(io => {
+    a := io.await(level3(n, io));
+    b := io.await(level3(a, io));
+    (a + b) % i32(1000)
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  println(`${io.await(level4(i32(1), io))}`);
+});
+export(main);

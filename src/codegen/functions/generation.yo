@@ -53,7 +53,7 @@
 { codegen_fatal, codegen_report_error } :: import("../constants.yo");
 { replace } :: import("std/mem");
 { trace_body_begin, trace_body_end, trace_scope_end } :: import("../utils/drop-trace.yo");
-{ print_function_via_llvm, print_function_via_yir, settle_left } :: import("../yir/switch.yo");
+{ print_function_via_llvm, print_function_via_yir, print_initializer_via_yir, settle_left } :: import("../yir/switch.yo");
 
 // Insert `attr_line` on its own line immediately before the FIRST declaration
 // of `c_name` (clang requires the GNU error attribute on the first
@@ -541,10 +541,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       check_opaque_result_record(&func_id, &function_type, &decl_body, &async_override, &mut context.base);
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       // A function the LLVM module has is a prototype here and no definition.
-      if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), {
-        settle_left(false, &Option(FuncId).Some(func_id.clone()));
-        return(());
-      });
+      if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), return(()));
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
       // Non-exported functions are `static inline` and exported ones carry no
       // linkage prefix. There is no third arm for RC helpers: one keyed on a
@@ -808,7 +805,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         );
       });
       stub_is_superseded := fid_fully_specialized(func_id.clone());
-      settle_left(stub_found_ftt || stub_is_superseded, &Option(FuncId).Some(func_id.clone()));
+      settle_left(&func_id, stub_found_ftt || stub_is_superseded);
       stub_ret_unit := match(
         &function_type,
         Rc(.Func({ result : stub_r })) => (!fn_result_is_ref(&function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r.*)))),
@@ -1603,17 +1600,20 @@ emit_thread_local_accessors :: (
         // documents this constraint — "a `void` helper so an effectful
         // initializer's `return;` is valid" — and the accessor was written
         // from that code without carrying the reason across.
-        context.base.emitter.emit_string_line(`${linkage}void ${mv.c_var_name}__tl_init_fn(void) {`);
-        outer := _open_c_helper(context);
-        rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-        context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
-        // Same scope-end flush as `__yo_main_module_init` above: the lazy
-        // accessor's helper has no begin epilogue either, so the statement's
-        // intermediate temps (init-node drops) must be released here or they
-        // leak on every thread's first touch.
-        generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
-        _close_c_helper(context, outer);
-        context.base.emitter.emit_string_line(String.from("}"));
+        init_fn := `${linkage}void ${mv.c_var_name}__tl_init_fn`;
+        if(!print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &init_fn, context), {
+          context.base.emitter.emit_string_line(`${init_fn}(void) {`);
+          outer := _open_c_helper(context);
+          rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
+          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
+          // Same scope-end flush as `__yo_main_module_init` above: the lazy
+          // accessor's helper has no begin epilogue either, so the statement's
+          // intermediate temps (init-node drops) must be released here or they
+          // leak on every thread's first touch.
+          generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
+          _close_c_helper(context, outer);
+          context.base.emitter.emit_string_line(String.from("}"));
+        });
         context.base.emitter.emit_string_line(`${linkage}${mv.c_type_str}* ${mv.c_var_name}__tl_get(void) {`);
         context.base.emitter.emit_string_line(`  if (!${mv.c_var_name}__tl_init) {`);
         context.base.emitter.emit_string_line(`    ${mv.c_var_name}__tl_init = true;`);
@@ -1707,6 +1707,16 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   // fresh empty list so the initializer's result is MOVED into the global (never
   // dropped — module globals outlive the program body).
   if(has_module_vars, {
+    // An initializer printed from its lowered body is a C function of its own,
+    // which the helper calls in its place: `<name>` here, `.None` for one that
+    // the tree emitter writes into the helper.
+    init_fns := ArrayList(Option(String)).new();
+    for(module_vars.indices(), at => {
+      mv := module_vars.index(at);
+      name := `${mv.c_var_name}__init_${at}`;
+      printed := (!mv.is_thread_local && print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &`static void ${name}`, context));
+      init_fns.push(if(printed, Option(String).Some(name), Option(String).None));
+    });
     saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
     context.base.emitter.emit_string(
@@ -1734,6 +1744,15 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
       match(
         module_vars.get(mvi).cloned(),
         .Some(mv) => if(!mv.is_thread_local, {
+          match(
+            &init_fns(mvi),
+            .Some(name) => {
+              context.base.emitter.emit_string_line(`  ${name}();`);
+              mvi = (mvi + usize(1));
+              continue;
+            },
+            .None => ()
+          );
           rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
           context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
           // The statement's scope-end flush. In a function body the enclosing

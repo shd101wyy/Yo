@@ -1084,7 +1084,7 @@ Decided with the cut:
 - **A task that runs holds nothing for its own abort** (F5). What a body calls can abort the body's own task. The
   step stores `STATE_RUNNING` before the body goes on, and the abort walk drops nothing in that state: the body
   drops what it owns, and what it holds at its next `suspend` the release drops. The tree emitter drops the locals
-  under the running body (`issues/2026-12-28-a-task-that-aborts-itself-loses-its-locals-while-it-runs.md`).
+  under the running body (`issues/fixed/2026-12-28-a-task-that-aborts-itself-loses-its-locals-while-it-runs.md`).
 - **An await whose future runs to its end when it starts has no state** (F5): the frame pass is given those
   `suspend`s, so nothing is live "across" them and no field is made for them.
 - **The future of a function value** (F6) is a handle whose instance the body cannot name. The lowering calls it

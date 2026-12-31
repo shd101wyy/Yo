@@ -27,6 +27,7 @@
   module_global_recording_mark,
   rollback_module_level_globals_to
 } :: import("../../expr-info.yo");
+{ module_cache_has } :: import("../module-loader.yo");
 { local_borrows_mark, local_borrows_truncate, local_borrow_flow_restore } :: import("../utils.yo");
 { loan_argument_begin, loan_argument_end } :: import("../loans/rejections.yo");
 { ArgumentFn, argument_fns_mark, argument_fns_take, mark_fn_rejected, is_fn_rejected } :: import("../../function-value.yo");
@@ -271,8 +272,8 @@ evaluate_comptime_expect_error :: (
   // without pop) — truncate back to this depth after the arg eval.
   saved_branch_groups := branch_group_stack_len();
   saved_local_borrows := local_borrows_mark();
-  // Module-level globals registered by the (expected-to-fail) arg eval must
-  // not survive it — see expr-info.yo's rollback comment.
+  // Module-level globals registered by the (expected-to-fail) arg eval, and
+  // their initializers, must not survive it — see expr-info.yo's rollback comment.
   saved_mg_mark := module_global_recording_mark();
   // An enclosing `comptime_expect_error`'s mode and observations. This one
   // can run INSIDE another's argument: an element place `p.arr(i)` looks
@@ -424,7 +425,7 @@ evaluate_comptime_expect_error :: (
   truncate_branch_group_stack(saved_branch_groups);
   local_borrows_truncate(saved_local_borrows);
   local_borrow_flow_restore(saved_local_borrows);
-  rollback_module_level_globals_to(saved_mg_mark);
+  rollback_module_level_globals_to(&saved_mg_mark, &ast_expr_token(&arg_expr).*.module_path.*, module_cache_has);
   if(arg_threw, {
     // The optional second argument is the text the error must contain: an
     // error is expected, and it must be THIS error. Without the check a case

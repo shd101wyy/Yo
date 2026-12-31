@@ -329,6 +329,11 @@ frame is laid out after optimization and is smaller, and the two backends would 
   checks the lowering both printers share.
 - **LTO across the C unit** works (M: ThinLTO and full LTO inline C helpers into an IR function; with GNU ld and the
   plugin too; `zig cc -flto` too).
+- **`alwaysinline` is for what is small.** LTO brings both halves together, and then an attribute on one function forces
+  copies along every path of calls. The step of a task had it until v0.2.98: a step holds a copy of each of its waits, a
+  wait has the child's step in it, and the trees of tasks in the compiler came to 723 million lines of IR. The link took
+  more than 28 GB. A step has the attribute now when it is a wrapper with one wait (`wraps_a_wait`, `suspend.yo`), as in
+  C, and each wait is one call. The CLI case `backend-llvm-copies-no-tree-of-tasks` holds it.
 - **Parallel and incremental builds** are the chunked layout as it is: N IR files, one clang each, the object cache
   keyed by content, a ThinLTO link. IR splits as C does (M: the compiler's bitcode cut in 8 by `llvm-split` compiles at
   `-O2` in 863 billion instructions in all against 1,564 whole, because no inlining crosses the pieces; the longest
@@ -579,6 +584,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 8. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
    the compiler's own build through each backend, and the run time of the compiler built through each.
 9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
+10. The compiler builds itself through LLVM on a machine with 16 GB, and the peak of `yo` and clang together is not above
+    that of C printed from YIR. Both printers keep the lowered bodies, whose memory is the YIR's to cut, so this is the
+    route that shows what LLVM adds. M (2026-12-31, Linux x64, one IR module): 7,752 MB, where C from the tree, which
+    keeps no body, had 6,858; clang and the linker at most 2,387 against 2,612.
 
 The flip is one commit per platform (a row of the default table), so it is reverted as one.
 
