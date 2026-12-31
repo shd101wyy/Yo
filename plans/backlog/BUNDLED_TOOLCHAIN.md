@@ -426,6 +426,15 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
 
+**Intel Macs** (the maintainer, 2026-12-31): Yo supports them until GitHub drops its Intel runners. Their archive is one row, so
+it can be left out alone (the coordinator, same day):
+
+- It ships when one complete run of G-T on `macos-26-intel` is green. Nothing holds a release for it.
+- When that run is red for a reason of Intel's own that about a day of work does not repair, the arm64 archive ships alone. The
+  switch is the line `host x86_64-apple-darwin` of `toolchain.lock` with its copy in `toolchain_pins` (`src/toolchain.yo`; a test
+  compares them). Without it an Intel Mac compiles with Apple's clang as before, and `--cc bundled` ends with an error that says
+  that no toolchain is published for that host.
+
 Linux is first because its libraries are the simplest, its gate is a container, and it is where the installer runs a
 package manager with `sudo` today.
 
@@ -542,7 +551,9 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   the same arm64 Mac.
 - The archives of 22.1.8-3: 38.1 MB (arm64) and 42.9 MB (x86_64), 9,060 files each. `assemble.py --check` finds an origin and a
   licence for each file, none of Apple's, and no path of a home directory.
-- Nothing of x86_64 has run yet: that Mac has no Rosetta.
+- Nothing of x86_64 has run yet: that Mac is arm64 and has no Rosetta. The Intel archive has the same file names as the arm64 one, its
+  `yo-cc` has a valid signature and needs macOS 11 and the system's libraries alone, and the arm64 `yo-cc` links with its libraries:
+  C, IR, ThinLTO, an archive, debug information, the three sanitizers and mimalloc's object.
 - `gate-macos.sh` with Apple's compiler and linker hidden from its process: `bare`, `cc` and `smoke` pass with that archive. The
   language suite and std's tests pass with the archive of 22.1.8-2 (8,595 tests), which has the same macOS files.
 - `yo install` needs a `git` for a dependency from git. A Mac without the Command Line Tools has none, and the bundled toolchain

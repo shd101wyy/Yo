@@ -10,7 +10,7 @@
 { write, write_string, read_to_string } :: import("std/fs/file");
 { env } :: import("std/env");
 base64 :: import("std/encoding/base64");
-{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
+{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, missing_toolchain_message, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
 { TargetInfo, Os, host_target, is_target_musl, parse_target, zig_triple } :: import("../../src/target.yo");
 _target :: (fn(triple : &(str, static)) -> TargetInfo)(parse_target(String.from(triple)).unwrap());
 _write :: (fn(path : String, text : &(str, static), io : Io) -> unit)({
@@ -154,4 +154,9 @@ test("the pins are the archives toolchain.lock names", {
   mut(pinned) := ArrayList(String).new();
   for(&toolchain_pins(), pin => pinned.push(`host ${pin.triple} ${pin.sha256} ${pin.bytes}`));
   assert(hosts == pinned, "the same lines in the same order");
+});
+test("on a host with no archive the error says so and names the way out", {
+  why := missing_toolchain_message(&Option(ToolchainPin).None);
+  assert(why.contains(`None is published for ${host_target().triple}.`.as_str()), "the host");
+  assert(why.contains("--cc clang") && !why.contains("yo toolchain install"), "a compiler of the system, and nothing to fetch");
 });
