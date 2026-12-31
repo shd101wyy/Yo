@@ -3,6 +3,8 @@
 **Severity:** S2 — `yo check` on a function with a dozen `if`s that reassign one local runs for minutes to hours
 with no message.
 
+**Retired (2026-12-31):** 3b38fc1834 (#2636) removed Z3 from the product; a plain `yo check` of the reproducer finishes without building the query.
+
 Filed 2026-12-22 from the v92-examples lane (markdown-yo). Present in v0.2.90 (`yo verify`) and
 v0.2.91 (`yo verify`, and `yo check` since proving became part of it, #2564).
 

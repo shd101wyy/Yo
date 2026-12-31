@@ -5,6 +5,13 @@ without its own `!=` is E0610 at the impl, whether or not the program uses
 `!=`. The same impl on a struct receiver compiles and runs. Writing the `!=`
 member out is the workaround.
 
+**2026-12-31:** with yo-b1b (e298e7ce56) the `Eq(bool)` form below is now refused by the orphan rule (E0643), so it no longer shows the fault. With a right-hand type of the program's own the default `!=` still fails with E0610:
+
+```yo ignore
+B :: struct(v : bool);
+impl(i32, Eq(B)((==) : ((lhs, rhs) -> ((lhs.* > i32(0)) == rhs.v))));
+```
+
 **Found:** 2026-12-05, writing `tests/primitive-operator-impl-body.test.yo`
 for
 `issues/fixed/2026-12-05-an-operator-impl-on-a-primitive-receiver-is-lowered-as-the-c-operator-not-its-body.md`,
