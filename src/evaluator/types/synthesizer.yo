@@ -32,13 +32,13 @@
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { Display, eprintln } :: import("std/fmt");
-{ type_key } :: import("../../types/type-key.yo");
+{ type_key, integer_argument_text } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { in_def_time_trial } :: import("../context.yo");
 { instance_field_types, instance_payload_types, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { some_resolution } :: import("../../expr-info.yo");
-{ type_value_tag, t_usize, lookup_struct_ctor_fid, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple } :: import("../../types/creators.yo");
+{ type_value_tag, t_usize, lookup_struct_ctor_fid, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple, nominal_value_args, is_open_value_argument } :: import("../../types/creators.yo");
 {
   is_some_type,
   is_function_type,
@@ -76,7 +76,7 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { get_value_of_some_type_from_env }
 :: import("../../types/env-lookup.yo");
 { type_to_string, type_to_string_key } :: import("../../types/string.yo");
-{ EvalValue, EvalValueNode, lookup_enum_cfid, lookup_type_ctor_value, value_to_string } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, lookup_enum_cfid, lookup_type_ctor_value, value_to_string, is_unknown_val, is_type_val, eval_value_eq, argument_value, argument_types } :: import("../../value.yo");
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
 { Error, AnyError } :: import("std/error");
@@ -758,6 +758,44 @@ _incompatible :: (
   );
   dyn(Box.new(mark_generic_independent(&err, expected_ty, given_ty)))
 });
+/// Give the value parameters that the instance `expected` names (`H(N)`) the
+/// values that the instance `given` of the same constructor has. `false` when one
+/// of them has another value already.
+_unify_value_arguments :: (fn(expected : &String, given : &String, env : &Environment, ensures(fits || (expected.* != given.*))) -> (fits : bool))({
+  if(expected.* == given.*, {
+    return(true);
+  });
+  wanted := nominal_value_args(expected);
+  known := nominal_value_args(given);
+  (i : usize) = usize(0);
+  while((i < wanted.len()) && (i < known.len()), i = (i + usize(1)), {
+    w := wanted.get(i).unwrap_or(String.new());
+    k := known.get(i).unwrap_or(String.new());
+    if(!is_open_value_argument(&w) || (w.len() == usize(1)) || is_open_value_argument(&k), {
+      continue;
+    });
+    value := match(argument_value(&k), .Some(v) => v, .None => continue);
+    name := w.substring(usize(1), w.len());
+    match(
+      get_variables_from_env(env, &name).last().cloned(),
+      .Some(v) => {
+        if(match(v.*.value().get(usize(0)), .Some(bound) => match(&bound, Rc(.IntLit(raw)) => (integer_argument_text(raw) != k), _ => (!is_unknown_val(&bound) && !is_type_val(&bound) && !eval_value_eq(&bound, &value))), .None => false), {
+          return(false);
+        });
+        v.*.set_value(value_cell_of(Option(EvalValue).Some(value)));
+      },
+      // The scope of an inference holds the binders that it found so far.
+      .None => match(
+        argument_types(given).and_then({ i }(types) => types.get(i)),
+        .Some(slot) => {
+          _ := add_variable_to_env(env, &name, &t_slot_pointee(&slot), &Option(EvalValue).Some(value), true, false, false, false, &synthetic_token(&name, &env.module_path().*));
+        },
+        .None => ()
+      )
+    );
+  });
+  true
+});
 /// The type variable `name` occurs in the type it would be bound to.
 _infinite_type :: (
   fn(name : &String, ty : &TypeValue, env : &Environment, opts : &Option(SynthesizeOptions), ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))) -> (e : AnyError)
@@ -1318,6 +1356,9 @@ _synthesize_types_impl :: (
         .Err(_incompatible("struct", expected_ty, given_ty, &ee, opts))
       );
     }, {
+      if(!_unify_value_arguments(&exp_id3, &giv_id3, &ee), {
+        return(.Err(_incompatible("struct", expected_ty, given_ty, &ee, opts)));
+      });
       exp_ft := instance_field_types(expected_ty);
       giv_ft := instance_field_types(given_ty);
       n := exp_ft.len();
@@ -1407,6 +1448,9 @@ _synthesize_types_impl :: (
         .Err(_incompatible("enum", &exp_en_ty, &giv_en_ty, &ee, opts))
       );
     }, {
+      if(!_unify_value_arguments(&exp_enum_id, &giv_enum_id, &ee), {
+        return(.Err(_incompatible("enum", &exp_en_ty, &giv_en_ty, &ee, opts)));
+      });
       exp_vf := match(&exp_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       n_v := exp_vf.len();
       (vi : usize) = usize(0);
