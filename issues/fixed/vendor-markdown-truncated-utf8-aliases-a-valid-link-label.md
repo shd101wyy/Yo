@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a link label ending in a truncated lead byte case-folds onto a valid label's key — an invalid reference resolves to the wrong destination
 
-**Status:** OPEN (upstream — `vendor/markdown_yo`, submodule pinned
+**Status:** FIXED in markdown-yo 0.0.42 (was upstream — `vendor/markdown_yo`, submodule pinned
 `9f9340f606572f049f8d568a47ef55af525cfd5d`, `v0.0.4-8-g9f9340f`). Found
 2026-09-04 during the std-API-audit re-measurement of the D4 PR 9 row.
 Reproduced at runtime against `yo 0.2.24`.
@@ -112,7 +112,7 @@ where UTF-8's two-byte lead bytes do.
 Note the vendor's own shared helper gets this right and is never called:
 `vendor/markdown_yo/src/common/utils.yo:130` `read_utf8_codepoint` falls through
 its three guarded arms to `i32(0xFFFD)`. See
-`issues/vendor-markdown-shared-utf8-codec-has-no-callers.md` — the two issues
+`issues/fixed/vendor-markdown-shared-utf8-codec-has-no-callers.md` — the two issues
 have one natural joint fix.
 
 ## Fix
@@ -164,3 +164,8 @@ The locked 0.0.40 still has the `cp = ch_byte` fallbacks in both `_normalize_lab
 (`src/inline/link.yo:401`–`424`, `src/block/reference.yo:39`–`62`). Nothing in this
 repository's `std` or `src` can change them: the fix is a release of markdown-yo, then
 `yo update`.
+
+## Fixed, 2027-01-01
+
+markdown-yo 0.0.42 has one decoder, `decode_utf8` in `src/common/utils.yo`, which gives U+FFFD for each invalid part. Both label
+normalisers use it, and its tests hold a truncated sequence in a label. `yo.lock` names 0.0.42 since v0.2.99.

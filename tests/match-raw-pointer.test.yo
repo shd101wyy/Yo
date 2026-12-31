@@ -17,15 +17,6 @@ comptime_expect_error(
   "a raw pointer, and neither `match` nor a pattern reads through one"
 );
 comptime_expect_error(
-  catch_all_rejected :: (fn(p : *E) -> i32)(
-    match(
-      p,
-      _ => i32(0)
-    )
-  ),
-  "a raw pointer"
-);
-comptime_expect_error(
   inside_unsafe_rejected :: (fn(p : *E) -> i32)(
     unsafe(
       match(
@@ -52,7 +43,7 @@ comptime_expect_error(
       .N => i32(2)
     )
   ),
-  "The position of this pattern has type `*(E)`"
+  "The value this pattern looks inside has type `*(E)`"
 );
 comptime_expect_error(
   field_position_rejected :: (fn(h : H) -> i32)(
@@ -86,6 +77,21 @@ _bound :: (fn(w : W) -> bool)(
     .N => false
   )
 );
+// A lone binding or `_` reads nothing, at the scrutinee as at a position.
+_ignored :: (fn(p : *E) -> i32)(match(p, _ => i32(1)));
+_taken :: (fn(p : *E) -> *E)(match(p, q => q));
+_make :: (fn(x : &mut i32) -> *i32)(unsafe(addr_of(x.*)));
+test("a lone binding or `_` takes a raw pointer scrutinee as it is", {
+  e := E.B(i32(3));
+  raw := unsafe(addr_of(e));
+  assert(unsafe(_ignored(raw)) == i32(1), "`_`");
+  assert(unsafe(_value(_taken(raw))) == i32(3), "a binding");
+  (mut(n) : i32) = i32(9);
+  match(
+    _make(&mut n),
+    q => assert(unsafe(q.*) == i32(9), "a binding over a call's pointer")
+  );
+});
 test("a raw pointer is matched through `.*` in unsafe code, and bound as it is by a pattern", {
   e := E.B(i32(7));
   raw := unsafe(addr_of(e));

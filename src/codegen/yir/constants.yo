@@ -150,8 +150,8 @@ aggregate_init :: (fn(n : &mut Dyn(CNames), kind : AggregateKind, ty : &TypeValu
 // ---------------------------------------------------------------------------
 // Literals
 // ---------------------------------------------------------------------------
-/// The float constant `text`: it has a point, an exponent or a name of
-/// <math.h>, and an `f` at `f32` and an `L` at `long double`. The spelling of
+/// The float constant `text`: it has a point, an exponent or is a builtin of
+/// the C compiler, and an `f` at `f32` and an `L` at `long double`. The spelling of
 /// what is not finite is the host C library's (`nan`, `-nan(ind)`).
 _float_literal :: (fn(text : &String, ty : &TypeValue, ensures(code.len() > usize(0))) -> (code : String))({
   is_f32 := is_f32_type(ty);
@@ -160,8 +160,8 @@ _float_literal :: (fn(text : &String, ty : &TypeValue, ensures(code.len() > usiz
   sign := if(digits.starts_with("-"), "-", "");
   bare := if(digits.starts_with("-") || digits.starts_with("+"), digits.substring(usize(1), digits.len()), digits.clone());
   cond(
-    bare.starts_with("inf") => `(${sign}${cond(is_f32 => "HUGE_VALF", is_long => "HUGE_VALL", true => "HUGE_VAL")})`,
-    bare.starts_with("nan") => String.from(cond(is_f32 => "NAN", is_long => "((long double)NAN)", true => "((double)NAN)")),
+    bare.starts_with("inf") => `(${sign}${cond(is_f32 => "__builtin_huge_valf()", is_long => "__builtin_huge_vall()", true => "__builtin_huge_val()")})`,
+    bare.starts_with("nan") => String.from(cond(is_f32 => "__builtin_nanf(\"\")", is_long => "((long double)__builtin_nanf(\"\"))", true => "((double)__builtin_nanf(\"\"))")),
     true => {
       marked := (bare.contains(".") || bare.contains("e"));
       number := `${sign}${bare}${if(marked, "", ".0")}${cond(is_f32 => "f", is_long => "L", true => "")}`;
