@@ -123,7 +123,7 @@ answer to that question of VERDICTS-128.
   N9); [`ASYNC_GENERATORS`](ASYNC_GENERATORS.md) AG-1 behind its abort, benchmark and eval gates; the handler
   literal ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-3) only if its eval LH-E shows a gain; the surface ratchet,
   its baseline taken at v0.3.0 ([`AUSTRAL_ADOPTION_CANDIDATES`](AUSTRAL_ADOPTION_CANDIDATES.md) AU16).
-- *std:* [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P3 (owned number formatting and parsing, two S2s).
+- *std:* [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P3 (owned number formatting and parsing; its two S2s are closed, and it is the first half of [`FREESTANDING`](FREESTANDING.md) F2).
 
 **Waits for** v0.2.98 and v0.2.99, which print from YIR, for KE; `yo test --timeout` (SK10, in v0.2.93) as the step
 budget of `--props`, and `Type.build` (in v0.2.89).
@@ -184,7 +184,7 @@ can wait for is that the generated-program job and the probing lanes find no hol
   - a borrowed `for` over an array (N16), tuples of five or more (N5), a computed generic value in a user type
     constructor (N6).
 - *Language:* ASYNC_GENERATORS AG-2 and AG-3.
-- *std:* NO_LIBC_BY_DEFAULT P7 (the async DNS resolver, two S2s).
+- *std:* nothing: NO_LIBC_BY_DEFAULT P7 (Yo's own DNS resolver) left this release on 2027-01-01. Its two S2s are fixed by the helper thread, and it comes with LN2 if a program needs it (VERDICTS-141).
 
 **Waits for** KE and `--props` as above; for *Fewer rounds*, TD-1's ranking and the evals corpus (AGENT_ONLY_POSITION
 §10, B4; `scripts/eval/surface` is its start).
@@ -336,9 +336,13 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
    so it follows v0.2.98); the cost of the run-time asserts that no proof erases, from
    v0.3.1's measurement on std. *Gate:* CP0's numbers,
    published before and after.
-6. **No libc on Linux.** NO_LIBC_BY_DEFAULT P0, P0b, P1, P2, P4, P4b, P5, P6 and P8, then P9, the flip to
-   `--libc auto`; [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) A5 decided, go or no-go, beside it. *Gate:*
-   NO_LIBC_BY_DEFAULT §5's byte-identical no-libc battery leg.
+6. **The floor.** Since 2027-01-01 ([`VERDICTS-141`](../verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md))
+   no libc is not the default on Linux, and there is no `--libc` flag and no flip (NO_LIBC_BY_DEFAULT P9 is void).
+   The theme is [`FREESTANDING`](FREESTANDING.md) §8, one table for both plans: M1 (static musl gets Yo's own
+   `mem*`), F1 to F4, W4b, then LN1 (`x86_64-unknown-linux-none` and `aarch64-unknown-linux-none`);
+   [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) A5 (a threaded heap of Yo's own) is decided, go or no-go, on
+   its own measurement, or when LN3 needs a threaded heap where there is no libc. *Gate:* each phase's own in that
+   table.
 7. **Packages.** The package boundary and the orphan rule decided
    ([question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md);
    LANGUAGE_FEATURE_CANDIDATES N2); a dependency is sealed unless its consumer lists more, the capability allow list
@@ -396,7 +400,7 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
 | COMPOSABLE_EFFECTS beyond the error channel and CE-1 | Undecided, and it must not weaken verification |
 | Must-consume types (N3), `defer` and `errdefer`, error return traces, half-open ranges (N14), `Secret(T)` (N11), lock ranks (N12), a static stack bound (N10), a restricted `Io` (N7) | Open questions or investigations: each adds surface and none has its evidence yet. One that is adopted enters a release |
 | [`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C1, C2, C4, C7 and C8 | No consumer; C3's premise went with the quote layer. The `Comptime` storage exclusion comes before C4 and is an [open S3](../../issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md) |
-| A threaded evaluator (PARALLEL_COMPILATION P5), a migrating executor (USER_DEFINED_IO_EXECUTORS EX-4), Windows without the CRT (NO_LIBC_BY_DEFAULT P10) | Each waits for the measurement its plan names. Freestanding targets left this row on 2027-01-01: they are planned in [`FREESTANDING`](FREESTANDING.md) |
-| The async runtime written in Yo ([`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) §5) | One epoll backend as an experiment, after NO_LIBC_BY_DEFAULT P9 |
+| A threaded evaluator (PARALLEL_COMPILATION P5), a migrating executor (USER_DEFINED_IO_EXECUTORS EX-4), files, sockets and threads on Linux without a C library (FREESTANDING LN2 and LN3) | Each waits for the measurement or the program its plan names. Freestanding targets left this row on 2027-01-01: they are planned in [`FREESTANDING`](FREESTANDING.md). Windows without the CRT (NO_LIBC_BY_DEFAULT P10) was dropped that day (VERDICTS-141) |
+| The async runtime written in Yo ([`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) §5) | One epoll backend as an experiment, after FREESTANDING LN2 (it was "after NO_LIBC_BY_DEFAULT P9"; P9 is void) |
 | Async coroutines | Not planned ([`COROUTINES`](../reference/COROUTINES.md) Q7) |
 | The candidate catalogues ([`plans/README.md`](../README.md)) and LANGUAGE_FEATURE_CANDIDATES §2 (SIMD), §4 (rest and prefix patterns), §6 (`Soa`) and §9; the last section of [`FORMAL_VERIFICATION`](FORMAL_VERIFICATION.md) | Pull-only: an item enters a release when a release needs it |

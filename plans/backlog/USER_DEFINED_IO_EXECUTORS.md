@@ -1239,7 +1239,7 @@ again that they are free.
 | `spawn_blocking` | It brackets the native loop by name, which is wrong under any complete executor, declared or hand-built. GI moves the bracket behind the park's token (R5) |
 | `yo test` | A test file is an entry module and may declare `global_io`. `yo test --io sim` is the runner's override, as `yo test --allocator debug` is the heap's: each test root is compiled as if it declared std's simulation executor, unless it declares its own. No `yo compile` or `yo build` flag exists |
 | A library build | E0966. Whether a library's thread entries call the program's `thread_io` follows the ruling on `issues/retired/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` |
-| Freestanding and no-libc targets | [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0 to P9 keep the native runtime, so nothing changes there. On a target with none ([`FREESTANDING`](FREESTANDING.md), since 2027-01-01; the browser's `JsLoop` is its phase FA), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
+| Freestanding and no-libc targets | Linux without a C library ([`FREESTANDING`](FREESTANDING.md) LN2, which is [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P4) keeps the native runtime, so from LN2 an entry point gets its `Io` there with no declaration; at LN1 it is a floor target like the others. On a target with no loop of its own ([`FREESTANDING`](FREESTANDING.md), since 2027-01-01; the browser's `JsLoop` is its phase FA), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
 
 **X8.** `Allocator.global()` exists because allocation is ambient
 (`docs/en-US/CAPABILITIES.md`, "What every function may do"). An `Io` is a
