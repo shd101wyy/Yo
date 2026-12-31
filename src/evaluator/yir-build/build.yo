@@ -1013,20 +1013,19 @@ _bind_each_by_shape :: (fn(ours : &SharedList(TypeValue), theirs : &SharedList(T
 });
 /// Bind each open type variable of the declared type `slot` to the part of `given`, the
 /// type of a value of it, that stands in its place.
-_bind_by_shape :: (fn(slot : &TypeValue, given : &TypeValue, bound : &mut Substitution) -> unit)({
+_bind_by_shape :: (fn(slot : &TypeValue, given : &TypeValue, bound : &mut Substitution) -> unit)(
   match(
-    (slot, given),
-    (Rc(.ValueSlot(a)), Rc(.ValueSlot(b))) => recur(a, b, bound),
-    (Rc(.ValueSlot(a)), _) => recur(a, given, bound),
-    (Rc(.SomeT({ name, frame_level : level })), _) => if(_names_type_variable(slot), subst_add(bound, name, level.*, given)),
-    (Rc(.Reference(a, _, _)), Rc(.Reference(b, _, _))) => recur(a, b, bound),
-    (Rc(.Array(a, _, _)), Rc(.Array(b, _, _))) => recur(a, b, bound),
-    (Rc(.Tuple(_, a)), Rc(.Tuple(_, b))) => _bind_each_by_shape(a, b, bound),
-    (Rc(.Struct({ type_arguments : a })), Rc(.Struct({ type_arguments : b }))) => _bind_each_by_shape(a, b, bound),
-    (Rc(.EnumT({ type_arguments : a })), Rc(.EnumT({ type_arguments : b }))) => _bind_each_by_shape(a, b, bound),
+    slot,
+    Rc(.ValueSlot(ours)) => recur(ours, match(given, Rc(.ValueSlot(theirs)) => theirs, _ => given), bound),
+    Rc(.SomeT({ name, frame_level : level })) => if(_names_type_variable(slot), subst_add(bound, name, level.*, given)),
+    Rc(.Reference(ours, _, _)) => match(given, Rc(.Reference(theirs, _, _)) => recur(ours, theirs, bound), _ => ()),
+    Rc(.Array(ours, _, _)) => match(given, Rc(.Array(theirs, _, _)) => recur(ours, theirs, bound), _ => ()),
+    Rc(.Tuple(_, ours)) => match(given, Rc(.Tuple(_, theirs)) => _bind_each_by_shape(ours, theirs, bound), _ => ()),
+    Rc(.Struct({ type_arguments : ours })) => match(given, Rc(.Struct({ type_arguments : theirs })) => _bind_each_by_shape(ours, theirs, bound), _ => ()),
+    Rc(.EnumT({ type_arguments : ours })) => match(given, Rc(.EnumT({ type_arguments : theirs })) => _bind_each_by_shape(ours, theirs, bound), _ => ()),
     _ => ()
   )
-});
+);
 /// Whether `ty` is an `Impl(...)`, and no type variable that a call binds.
 _is_impl :: (fn(ty : &TypeValue, ensures(!impl_type || is_some_type(ty))) -> (impl_type : bool))(match(ty, Rc(.SomeT({ name : name })) => (name.* == "Impl"), _ => false));
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
