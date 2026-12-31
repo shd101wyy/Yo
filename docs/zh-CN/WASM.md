@@ -379,11 +379,11 @@ JavaScript 将要使用的方式调用 API。它导入 `wasm_api.yo`，因此需
 
 main :: (fn() -> unit)({
   input := "hello wasm";
-  (out_len : usize) = usize(0);
+  (mut(out_len) : usize) = usize(0);
   match(
-    transform(input.ptr(), input.len(), i32(3), addr_of(out_len)),
+    unsafe(transform(input.ptr(), input.len(), i32(3), addr_of(out_len))),
     .Some(p) => {
-      println(str.from_raw_parts(p, out_len));
+      println(unsafe(str.from_raw_parts(p, out_len)));
       wasm_free(.Some(p));
     },
     .None => println("out of memory")
