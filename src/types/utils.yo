@@ -2212,6 +2212,19 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut _
     Rc(.Array(element : som_elem)) => _static_origin_marks(&som_elem.*, out, seen, depth + u32(1)),
     Rc(.RefineT(som_inner, _)) => _static_origin_marks(&som_inner.*, out, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : som_fs })) => _static_origin_marks_list(&som_fs.*, out, seen, depth),
+    // A signature's own origins are bound at each call and `static` is not:
+    // `Box(Dyn(Fn(x : &str) -> R))` and `Box(Dyn(Fn(x : &(str, static)) -> R))`
+    // are two types
+    // (issues/fixed/2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md).
+    Rc(.Func({ param_types : som_ps, result : som_r })) => {
+      _static_origin_marks_list(som_ps, out, seen, depth);
+      _static_origin_marks(&som_r.*, out, seen, depth + u32(1));
+    },
+    Rc(.FnTraitT({ call_param_types : som_ps, call_result : som_r })) => {
+      _static_origin_marks_list(som_ps, out, seen, depth);
+      _static_origin_marks(&som_r.*, out, seen, depth + u32(1));
+    },
+    Rc(.DynT({ required_trait_types : som_ts })) => _static_origin_marks_list(som_ts, out, seen, depth),
     Rc(.FutureTraitT(output : som_out, origin : som_fo)) => {
       out.push_str(if(is_static_origin(&som_fo.*), "s", "n"));
       _static_origin_marks(&som_out.*, out, seen, depth + u32(1));
@@ -4273,6 +4286,21 @@ _collect_some_types_into :: (
             acc.push(Rc.clone(st));
           });
         });
+      });
+    },
+    // The signature of a `Dyn(Fn(x : &T) -> R)` is a part of the type, as a
+    // function type's is
+    // (issues/fixed/2026-12-23-a-dyn-fn-built-at-a-generic-parameters-slot-keeps-the-type-variable.md).
+    Rc(.DynT({ required_trait_types : traits })) => {
+      for(&traits.*.*.items, t => {
+        match(
+          t,
+          Rc(.FnTraitT({ call_param_types : ptys, call_result : res })) => {
+            for(&ptys.*.*.items, pt => recur(pt, acc, visited_ids, free_only));
+            recur(&res.*, acc, visited_ids, free_only);
+          },
+          _ => ()
+        );
       });
     },
     Rc(.Tuple(_, field_types : ftys)) => {

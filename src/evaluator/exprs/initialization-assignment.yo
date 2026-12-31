@@ -146,7 +146,7 @@
 { clone_value } :: import("../values/clone-value.yo");
 { lent_slot_value } :: import("../../constant-object.yo");
 { find_rc_value_owner_relationship, throw_expr_is_implicit_variable_error, require_expr_not_consumed, transfer_value_into, doc_comment_lookup_key_from_token } :: import("../utils.yo");
-{ LocalBorrowPlace, local_borrow_place_of, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, set_expr_as_consumed, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, is_reference_deref_site, deref_rule_applies, local_borrow_require_writable, writes_through_a_shared_reference, local_borrow_root_is_shared_reference, local_borrow_is_repointed, local_borrow_alias_statement, local_borrow_register, local_borrow_update, local_borrow_place_text, local_borrow_info_of_variable, local_borrow_place_of_variable, local_borrow_info_placeholder, projection_call_mode_of, is_projection_result_value, yield_origin_place, chain_ref_leaf_register, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, field_read_binds_reference, is_result_chain_node, ORIGIN_TEMPORARY_ROOT, chain_ref_leaf_forget, ref_chain_leaves_of, projection_call_root_args, cell_lend_argument, ProjectionRootArg, slot_lend_roots, root_arg_is_temporary, is_computed_reference_operand, bind, type_holds_closure_loans, note_fn_value_definition, origin_of, _origin_through_match_bindings, OriginRootPlace, variable_holder_roots, reference_field_read_type, deref_exempt_marks, is_uninstantiated_generic_fn, generic_fn_item_uninferred_error, RepointHidden, note_repoint_hidden, repoint_hidden_of, variable_holds_reference_value, is_reference_read, reference_value_root_held, note_ref_payload_held, note_ref_payload_source } :: import("../utils.yo");
+{ LocalBorrowPlace, local_borrow_place_of, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, set_expr_as_consumed, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, is_reference_deref_site, deref_rule_applies, local_borrow_require_writable, writes_through_a_shared_reference, local_borrow_root_is_shared_reference, local_borrow_is_repointed, local_borrow_alias_statement, local_borrow_register, local_borrow_update, local_borrow_place_text, local_borrow_info_of_variable, local_borrow_place_of_variable, local_borrow_info_placeholder, projection_call_mode_of, is_projection_result_value, yield_origin_place, chain_ref_leaf_register, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, field_read_binds_reference, is_result_chain_node, ORIGIN_TEMPORARY_ROOT, chain_ref_leaf_forget, ref_chain_leaves_of, projection_call_root_args, cell_lend_argument, ProjectionRootArg, slot_lend_roots, root_arg_is_temporary, is_computed_reference_operand, bind, type_holds_closure_loans, note_fn_value_definition, origin_of, _origin_through_match_bindings, OriginRootPlace, variable_holder_roots, reference_field_read_type, deref_exempt_marks, is_uninstantiated_generic_fn, generic_fn_item_uninferred_error, RepointHidden, note_repoint_hidden, repoint_hidden_of, variable_holds_reference_value, is_reference_read, reference_value_root_held, note_ref_payload_held, note_ref_payload_source, fn_item_comptime_parameter, comptime_parameter_fn_bound_error } :: import("../utils.yo");
 { generate_new_temp_variable_name, hidden_local_name } :: import("../../utils.yo");
 { in_unsafe_region, is_unsafe_wrap_fix_mode, reject_reserved_definition, defer_unsafe_wrap_judgment } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
@@ -3025,6 +3025,13 @@ evaluate_initialization_assignment :: (
           gfi_val := match(&rhs_info_opt, .Some(gri) => gri.value(), .None => Option(EvalValue).None);
           if(!effective_is_compile_time_only && is_uninstantiated_generic_fn(&rt, &gfi_val), {
             return(.Err(dyn(Box.new(generic_fn_item_uninferred_error(ast_expr_token(&rhs), &rt, &ast_expr_to_string(&rhs))))));
+          });
+          if(!effective_is_compile_time_only, {
+            match(
+              fn_item_comptime_parameter(&rt, &gfi_val),
+              .Some(label) => return(.Err(dyn(Box.new(comptime_parameter_fn_bound_error(ast_expr_token(&rhs), &label, &ast_expr_to_string(&rhs)))))),
+              .None => ()
+            );
           });
           lhs_type = Rc.clone(rt);
           if(effective_should_convert_to_runtime, {

@@ -1033,7 +1033,7 @@ erasure for the slot's pointer: `dyn(Box.new(f))`, `dyn(Rc.new(f))` or `dyn(&f)`
 closure fills one slot). `yo fix <path>` writes it for a named callable. An `Impl(Fn(...))` slot takes the
 closure bare. `dyn(Box.new(nine))` of a named `fn` boxes its code pointer. A generic type's function taken
 as a value (`ArrayList(i32).new`) is not emitted yet
-(`issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
+(`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
 `dyn(Box.new(() => ArrayList(i32).new()))`.
 
 ## Generics and traits

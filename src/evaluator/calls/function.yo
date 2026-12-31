@@ -53,11 +53,11 @@
   find_variable_in_env
 } :: import("../../env.yo");
 { fn_result_is_ref, instance_field_types, instance_payload_types, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, fn_result_slot } :: import("../../types/definitions.yo");
-{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
+{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints, _open_lengths_into, _bound_length } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, recursive_instance_result } :: import("../builtins/gen.yo");
 { gen_type_info_of } :: import("../shared/gen-types.yo");
-{ Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ Substitution, subst_new, subst_add, subst_add_len_var, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_bool, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
@@ -160,7 +160,8 @@
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, impls_excluded_by_where, record_member_miss, inherent_impl_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
 { settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, reject_reference_to_a_reference, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
-{ get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
+{ analyze_ctfe_capability } :: import("../ctfe/ctfe-analysis.yo");
+{ is_fn_ctfe_clone, get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
@@ -1458,14 +1459,21 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
             return(.Ok(()));
           }
         );
-        (trait_name : String) = match(
+        // An applied trait (`Get(i32).get`) has no name of its own until a `::`
+        // gives it one: it is named as it is written.
+        trait_name := match(
           oi.value(),
-          .Some(Rc(.TypeVal(Rc(.TraitT(bt_tn, bt_body, _, .None, _, _))))) => if(_labels_contain(&bt_body.field_labels(), &member), bt_tn.clone(), String.new()),
-          _ => String.new()
+          .Some(Rc(.TypeVal(Rc(.TraitT(bt_tn, bt_body, _, .None, _, _))))) => cond(
+            !_labels_contain(&bt_body.field_labels(), &member) => {
+              return(.Ok(()));
+            },
+            bt_tn.is_empty() => ast_expr_to_string(&obj),
+            true => bt_tn.clone()
+          ),
+          _ => {
+            return(.Ok(()));
+          }
         );
-        if(trait_name.is_empty(), {
-          return(.Ok(()));
-        });
         // A requirement taking `self`: the first argument's type is the
         // implementing type; otherwise nothing names it.
         takes_self := match(
@@ -8399,9 +8407,12 @@ _fv_refine_closure_expected :: (
     env : &Environment
   ) -> TypeValue
 )({
-  sb := subst_new();
+  mut(sb) := subst_new();
   (any : bool) = false;
   mentioned := collect_somes_with_fn_sigs(param_ty);
+  // The array lengths it leaves open: `N` of `x : Array(T, N)`.
+  mut(lengths) := ArrayList(String).new();
+  _open_lengths_into(param_ty, &mut lengths, u32(0));
   // The structural channel's scratch env, built on first need.
   (se_opt : Option(Environment)) = Option(Environment).None;
   (k : usize) = usize(0);
@@ -8449,6 +8460,16 @@ _fv_refine_closure_expected :: (
         }
       );
       f_ty = _scratch_concrete_binding(&se, &f_name);
+      if(lengths.contains(&f_name), {
+        match(
+          _bound_length(&se, &f_name),
+          .Some(length) => {
+            subst_add_len_var(&mut sb, &f_name, length);
+            any = true;
+          },
+          .None => ()
+        );
+      });
       if(f_ty.is_none(), {
         f_ty = _fv_where_assoc_binding(f_name.clone(), where_exprs, &se, env);
       });
@@ -9748,6 +9769,32 @@ _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns
 /// `comptime(T) : Type` parameter, with the type this call gave it.
 /// `complete`: no `generic(...)` binder is missing.
 _FvBinders :: struct(names : ArrayList(String), types : ArrayList(TypeValue), complete : bool);
+/// The type binders of a call: `names` with their `types`, and each
+/// `comptime(T) : Type` parameter of the callee `cv` with its argument.
+_fv_binders_and_comptime_types :: (fn(func_id : &FuncId, cv : &EvalValue, names : &ArrayList(String), types : &ArrayList(TypeValue), infos : &ArrayList(ExprInfo), ensures(b.names.len() >= names.len())) -> (b : _FvBinders))({
+  mut(all) := _FvBinders(names : names.clone(), types : types.clone(), complete : false);
+  flags := get_func_param_comptime(func_id);
+  match(
+    cv,
+    Rc(.FuncVal(fvd, _)) => {
+      (i : usize) = usize(0);
+      while((i < flags.len()) && (i < infos.len()) && (i < fvd.*.*.params.len()), i = (i + usize(1)), {
+        if(flags(i), {
+          match(
+            infos(i).value(),
+            .Some(Rc(.TypeVal(t))) => {
+              all.names.push(fvd.*.*.params(i).clone());
+              all.types.push(Rc.clone(t));
+            },
+            _ => ()
+          );
+        });
+      });
+    },
+    _ => ()
+  );
+  all
+});
 _fv_binder_type :: (fn(b : &_FvBinders, name : &String, ensures(r.is_none() || b.names.contains(name))) -> (r : Option(TypeValue)))({
   (i : usize) = usize(0);
   while(i < b.names.len(), i = (i + usize(1)), {
@@ -10200,6 +10247,9 @@ _evaluate_funcval_runtime_call :: (
       gbc_di = (gbc_di + usize(1));
     });
   });
+  // The types this call gives in the carriers of a wrapper result: each
+  // `generic(...)` binder and each `comptime(T) : Type` parameter.
+  given := _fv_binders_and_comptime_types(func_id_fv, cv, fa_bound_names, fa_bound_types, evaled_arg_infos);
   // Resolve generic SomeTs in the declared return type using the
   // generic bindings just inferred from the call arguments — keyed
   // by NAME against the SomeT occurrences in the return type, each
@@ -10209,9 +10259,9 @@ _evaluate_funcval_runtime_call :: (
   // (fn(generic(_Self), self : _Self, ...) -> _Self)` called with
   // `self : u32` must return u32, not the abstract `_Self` SomeT.
   (resolved_ret : TypeValue) = Rc.clone(ret_type);
-  if(fa_bound_names.len() > usize(0), {
+  if(given.names.len() > usize(0), {
     ret_somes := get_all_some_types(ret_type);
-    if(ret_somes.len() > usize(0), {
+    if((ret_somes.len() > usize(0)) && (fa_bound_names.len() > usize(0)), {
       s_ret := subst_new();
       (s_ret_any : bool) = false;
       (rsi : usize) = usize(0);
@@ -10254,10 +10304,10 @@ _evaluate_funcval_runtime_call :: (
           cst,
           Rc(.SomeT(_, cst_name, cst_lvl, _, _, _, _)) => {
             (cbi : usize) = usize(0);
-            while(cbi < fa_bound_names.len(), cbi = (cbi + usize(1)), {
-              cbn := match(fa_bound_names.get(cbi).cloned(), .Some(x) => x, .None => String.from(""));
+            while(cbi < given.names.len(), cbi = (cbi + usize(1)), {
+              cbn := match(given.names.get(cbi).cloned(), .Some(x) => x, .None => String.from(""));
               if(cbn == cst_name, {
-                cbt := match(fa_bound_types.get(cbi).cloned(), .Some(t) => t, .None => t_unit());
+                cbt := match(given.types.get(cbi).cloned(), .Some(t) => t, .None => t_unit());
                 subst_add(&mut s_car, cst_name.clone(), cst_lvl, &cbt);
                 s_car_any = true;
               });
@@ -10358,6 +10408,7 @@ _evaluate_funcval_runtime_call :: (
   // over; it still enters via the pre-existing !all_resolve_concrete arm).
   // This callee's own forall binders, by SomeT id — see _rre_mentions_binder.
   rre_binder_ids := _rre_binder_ids(ret_type, forall_names);
+  rre_given_ids := if(given.names.len() > fa_bound_names.len(), _rre_binder_ids(ret_type, &given.names), rre_binder_ids.clone());
   rre_decl_tyarg_somes := ArrayList(TypeValue).new();
   _collect_type_arg_somes(ret_type, &mut rre_decl_tyarg_somes, ArrayList(String).new());
   rre_era_suspect := ((rre_decl_tyarg_somes.len() > usize(0)) && somes_all_opaque_values(&resolved_ret));
@@ -10431,7 +10482,7 @@ _evaluate_funcval_runtime_call :: (
       // Impl(Num)`, whose result is `H(Impl(Num))`. No closure is one
       // (`is_opaque_value_type`), so the capture hazard above does not arise
       // (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
-      .Some(hkt_ty) => if((somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
+      .Some(hkt_ty) => if((somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_given_ids))))) && !is_unit_type(&hkt_ty), {
         resolved_ret = hkt_ty;
       }),
       .None => ()
@@ -12761,6 +12812,40 @@ _require_exclusive_fnmut_callee :: (fn(callee : &AstExpr, callee_info : &ExprInf
   try(place_require_mut(callee, &tok, &String.from("call the `FnMut(...)` closure"), false, false, env, ctx));
   .Ok(())
 });
+/// In the body of a run-time function that runs while compiling (a
+/// `comptime_fn`, or the analysis that decides whether it can), a run-time
+/// function called by its name runs there too: `callee` stands for its
+/// compile-time version when it has one
+/// (issues/fixed/2026-11-07-a-comptime-fn-whose-body-calls-a-function-defined-outside-it-emits-an-undeclared-c-name.md).
+_use_compile_time_version :: (fn(callee : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.ctfe_depth == old(ctx.ctfe_depth))) -> unit)({
+  runs_now := (
+    ctx.is_analyzing_ctfe_capability || match(
+      &ctx.is_evaluating_function_body_or_async_block,
+      .Some(body) => match(&body.func_value, .Some(Rc(.FuncVal(fvd, _))) => ((ctx.ctfe_depth > usize(0)) && is_fn_ctfe_clone(&fvd.*.*.func_id)), _ => false),
+      .None => false
+    )
+  );
+  if(!runs_now || !ast_expr_is_atom(callee), return(()));
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(callee)),
+    .Some(info) => match(
+      info.value(),
+      .Some(v) => if(is_func_val(&v), {
+        match(
+          analyze_ctfe_capability(&v, &info.ty(), env, ctx),
+          .Some(version) => {
+            version_info := new_expr_info(env, &version.ty);
+            version_info.set_value(Option(EvalValue).Some(Rc.clone(version.value)));
+            expr_info_table_set(&ctx.expr_info_table, ast_expr_id(callee), &version_info);
+          },
+          .None => ()
+        );
+      }),
+      .None => ()
+    ),
+    .None => ()
+  );
+});
 _evaluate_function_call_unanchored :: (
   fn(
     expr : &AstExpr,
@@ -13538,6 +13623,7 @@ _evaluate_function_call_unanchored :: (
       .None => ()
     );
   });
+  _use_compile_time_version(&evaluated_callee, env, ctx);
   callee_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_callee));
   match(
     &callee_info_opt,

@@ -18,9 +18,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows). On Linux it also fetches
-[Yo's own C toolchain](#yos-own-c-toolchain), and git and pkg-config if they are
-missing; on macOS and Windows, clang and git if they are missing. A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+`%LOCALAPPDATA%\Yo` on Windows). On Linux and Windows it also fetches
+[Yo's own C toolchain](#yos-own-c-toolchain), and git if it is missing (on Linux
+pkg-config too); on macOS, clang and git if they are missing. A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -82,8 +82,8 @@ The warning appears only with `--cc gcc` or `--cc cc`.
 
 #### Yo's own C toolchain
 
-A release can bring its own C toolchain for Linux and macOS: clang and lld in one
-program, with the C libraries of the Linux targets. It is a separate download that is shared by
+A release can bring its own C toolchain: clang and lld in one program, with the C
+libraries of the Linux targets and of Windows. It is a separate download that is shared by
 every installed version of `yo` that works with it, and `yo` checks it against a
 hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
@@ -95,15 +95,15 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- On Linux it is what `yo` uses without `--cc`, and `--cc bundled` names it. On
-  macOS and Windows `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
+- On Linux and Windows it is what `yo` uses without `--cc`, and `--cc bundled`
+  names it. On macOS `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
   `PATH` without `--cc`, and the bundled toolchain when there is none.
 - The first build fetches it when the machine does not have it. Under
   `YO_OFFLINE=1` that is an error, which names the file to bring.
 - `yo version install` and `yo upgrade` fetch it with a version that needs
   another one, and `yo cache gc` removes the ones that no installed version uses.
-- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from every
-  Linux machine and every Mac.
+- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, and for
+  `*-pc-windows-gnullvm` on both, from every machine that it runs on.
   A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
   static and contains musl's code (MIT licence), whose notice goes with the program
   ([what a program contains](./BUILD_SYSTEM.md#licences-of-what-a-program-contains)).
@@ -139,8 +139,9 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names
 ```
 
 - `llvm` needs a compiler that reads LLVM IR: clang 18 or newer (Apple clang 17),
-  `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the first of `clang`,
-  `cc` and `zig` on `PATH` that does. With gcc alone the build is an error (E1507).
+  `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the bundled
+  toolchain on Linux and Windows, and elsewhere the first of `clang`, `cc` and
+  `zig` on `PATH` that does. With gcc alone the build is an error (E1507).
 - It builds for the 64-bit x86 and Arm targets of Linux, macOS and Windows.
   WebAssembly goes through C.
 - `yo` never goes over to the other backend by itself. When the LLVM backend cannot
@@ -176,7 +177,25 @@ $ brew install llvm pkgconf
 
 ### Windows
 
-Clang on Windows requires a linker and Windows SDK headers. Install **Visual Studio** (Community edition is free) or the **Build Tools for Visual Studio** with the "Desktop development with C++" workload:
+Nothing needs to be installed: `yo` compiles with [its own C toolchain](#yos-own-c-toolchain),
+whether or not the machine has a C compiler. A program loads only libraries that
+Windows 10 and later have.
+
+The compiler that the command line names decides what a build without `--target`
+is for:
+
+| Command | Target | C library |
+| --- | --- | --- |
+| no `--cc`, or `--cc bundled` | `<arch>-pc-windows-gnullvm` | mingw-w64's, from the toolchain |
+| `--cc clang`, or another compiler of the system | `<arch>-pc-windows-msvc` | Microsoft's, from Visual Studio |
+
+`--target` goes before both, and what is installed changes nothing. `yo build`
+writes to `yo-out/<target>/`, so the two do not mix.
+
+Take `--cc clang` to link a C library that Visual Studio built (vcpkg's
+`x64-windows`), or to run with AddressSanitizer on x64, which the toolchain does
+not have for Windows. It needs **Visual Studio** (the Community edition is free)
+or the **Build Tools for Visual Studio**, and LLVM:
 
 1. Download from [https://visualstudio.microsoft.com/downloads/](https://visualstudio.microsoft.com/downloads/)
 2. In the installer, select **"Desktop development with C++"** (this includes MSVC, Windows SDK, and the linker)
@@ -190,13 +209,6 @@ $ choco install llvm
 $ scoop install llvm
 
 # Or download from https://releases.llvm.org/
-```
-
-Alternatively, you can use `zig` as the C compiler (no Visual Studio needed):
-
-```bash
-$ choco install zig
-$ yo compile main.yo --cc zig --optimize 2 -o main
 ```
 
 For system library discovery, install **vcpkg**:

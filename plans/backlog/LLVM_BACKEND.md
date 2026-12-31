@@ -484,8 +484,8 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
 - `emcc` compiles for wasm alone, so it is no compiler of this backend until the wasm targets are.
 - `--emit-llvm <path>` names the IR file, and the C unit has its name: `<path without .ll>_chunk000.c`. It writes no
   second copy, as `--emit-c-to` does not.
-- In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
-  for every step.
+- In a build file it is the field `backend : build.Backend.Llvm` (`.C`, `.Default`) of a step's config.
+  `yo build --backend` goes before it for every step.
 - A static library is an archive of two objects, the C and the IR, whose shared names end in a mark of the library's own
   ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
 - `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse
@@ -681,7 +681,7 @@ nothing. What each of the 71 is, and what became of it:
 | `units-fall-back-to-one-c-file` | the linker reads no bitcode, and `--chunk-fallback` did nothing for IR | repaired: one file of IR and no ThinLTO; its own case is `backend-llvm-needs-no-lto-linker`. This one is about one C file: C |
 | `audit-rc-write-census`, `compile-profile`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
 | `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638; the errors came in another order | repaired: `backend-llvm-calls-what-a-header-says`, and the errors come in the order of the source through both |
-| `unwrap-and-expect-need-no-unsafe` | E1510 for `f := Option(i32).unwrap` | asks for C, which writes a name that nothing defines: through both backends such a value does not compile ([issue](../../issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md)) |
+| `unwrap-and-expect-need-no-unsafe` | E1510 for `f := Option(i32).unwrap` | repaired: such a value was a name that nothing defines, through both backends ([issue](../../issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md)) |
 | `a-constants-static-does-not-name-its-projects-directory`, `a-failed-body-gives-its-scopes-back`, `an-unused-module-leaves-the-c-unchanged`, `check-a-requires-over-compile-time-values-is-decided-at-the-call`, `compile-a-rest-pattern-binds-nothing`, `compile-asserts-every-runnable-clause`, `compile-erases-proved-checks`, `line-directives-c-error` | reads the C, or names the file for it | asks for C |
 | `an-edit-compiles-only-the-units-it-changes`, `compile-emit-chunks`, `compile-emit-chunks-memory-cap`, `chunk-cache-names-the-c-compiler`, `chunk-cache-names-the-c-headers`, `compile-verbose-prints-cc-line`, `shared-build-names-the-c-compiler`, `mimalloc-object-cache` | counts the C's units or the runs of the C compiler; the IR has its own files, and `backend-llvm-writes-units` counts those | asks for C |
 | `emit-via-auto-mixes-the-two-emitters`, `compile-prints-from-the-lowered-form`, `compile-report-prints-from-the-lowered-bodies`, `primitive-operator-lowering`, `async-await-fusion-lowered`, `-nested`, `-through-unsafe`, `-verdicts`, `the-evaluator-records-agree-with-the-emitter` | a report of the C emitters | asks for C |
