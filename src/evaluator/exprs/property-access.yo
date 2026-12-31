@@ -72,7 +72,7 @@
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, Span } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site, is_run_time_constant_address } :: import("../utils.yo");
-{ literal_part_has_effect, value_owns_something } :: import("../literal-read.yo");
+{ object_must_be_built } :: import("../literal-read.yo");
 { unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
@@ -836,23 +836,13 @@ _own_known_tuple :: (fn(read : &AstExpr, ctx : &EvalContext) -> unit)({
 /// Whether the read `expr` of a field of a value built where it is read
 /// (`P(x : f(), y : i32(1)).y`, `D(n : i32(5)).n`, `(g(), i32(2)).1`) has to
 /// build it: a part's expression has an effect, or a part of the value owns
-/// something (`evaluator/literal-read.yo`). The read is then no compile-time
-/// value, since folding it, or an expression around it, would leave the object
-/// unbuilt. A compile-time evaluation builds
-/// nothing and drops nothing, so it reads the value
+/// something. The read is then no compile-time value, since folding it, or an
+/// expression around it, would leave the object unbuilt
 /// (issues/fixed/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md).
 _read_must_build_its_object :: (fn(expr : &AstExpr, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(expr))) -> (r : bool))({
   object := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false)), Rc(.Atom(..)) => return(false));
   if(ast_expr_is_atom(&object) || ast_expr_is_fn_call_of(&object, BF_DOT, Option(usize).None), return(false));
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object)), .Some(i) => i, .None => return(false));
-  // A constructor records the arguments it builds from; a call of a
-  // compile-time function builds nothing at run time.
-  builds := (ast_expr_is_fn_call_of(&object, BK_TUPLE, Option(usize).None) || match(&info.runtime_arg_exprs_in_order(), .Some(ra) => (ra.len() > usize(0)), .None => false));
-  if(!builds, return(false));
-  compile_time := ((ctx.ctfe_depth > usize(0)) || (ctx.force_compile_time_bindings || ctx.is_evaluating_function_body_or_async_block.is_none()));
-  // In a compile-time evaluation a known value came from nothing that runs.
-  known := match(info.value(), .Some(v) => !value_contains_unknown(&v), .None => false);
-  (!(compile_time && known) && literal_part_has_effect(&object, &info.env(), ctx)) || (!compile_time && value_owns_something(&info.ty()))
+  object_must_be_built(&object, ctx)
 });
 evaluate_property_access :: (
   fn(
