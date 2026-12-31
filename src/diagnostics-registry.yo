@@ -89,6 +89,7 @@ json :: import("std/encoding/json");
   E_IMPL_INSIDE_A_TYPE,
   E_TRAIT_MEMBER_FORM,
   E_TYPED_BINDING_FORM,
+  E_TYPE_PARAMETER_ON_A_CLOSURE_TYPE,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -2324,6 +2325,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   // These codes are raised OUTSIDE the evaluator — the ICE wrapper and the
   // dependency toolchain — so their examples are command and manifest
   // transcripts, not Yo programs (the examples harness exempts the band).
+  out.push(
+    _mk_explain(
+      E_TYPE_PARAMETER_ON_A_CLOSURE_TYPE,
+      "a closure's type declares a type parameter",
+      "闭包的类型声明了类型参数",
+      "`Fn(...)`, `FnMut(...)` or `FnOnce(...)` holds a `generic(...)`: `f : Impl(Fn(generic(T : Type), x : T) -> T)`.",
+      "`Fn(...)`、`FnMut(...)` 或 `FnOnce(...)` 中含有 `generic(...)`：`f : Impl(Fn(generic(T : Type), x : T) -> T)`。",
+      "A closure is one function, made once where it is written, with one type for each parameter; no call gives it another. Declare the type parameter on the function that takes the closure: `fn(generic(T : Type), f : Impl(Fn(x : T) -> T), x : T) -> T`. Each call of that function then has its `T`, and the closure is written for it. A function that calls what it is given at several types takes a value of a trait with a generic method, `Same :: trait(same : (fn(generic(T : Type), self : &Self, x : T) -> T));` and `f : &Impl(Same)`.",
+      "闭包就是一个函数，在写出它的地方只生成一次，每个参数只有一个类型；任何调用都不会给它另一个类型。请在接收闭包的函数上声明类型参数：`fn(generic(T : Type), f : Impl(Fn(x : T) -> T), x : T) -> T`。这样该函数的每次调用都有自己的 `T`，闭包也按这个类型写出。如果一个函数要以多个类型调用收到的东西，就接收某个 trait 的值，该 trait 带有泛型方法：`Same :: trait(same : (fn(generic(T : Type), self : &Self, x : T) -> T));`，参数写作 `f : &Impl(Same)`。",
+      "apply :: (fn(f : Impl(Fn(generic(T : Type), x : T) -> T)) -> i32)(f(i32(3)));\n",
+      "apply :: (fn(generic(T : Type), f : Impl(Fn(x : T) -> T), x : T) -> T)(f(x));\nmain :: (fn() -> unit)({\n  _n := apply(x => (x + i32(1)), i32(3));\n});\nexport(main);\n",
+      "`apply` declares `T`, and this call makes it `i32`, so the closure takes and gives an `i32`.",
+      "`apply` 声明了 `T`，这次调用使它成为 `i32`，因此闭包接收并返回 `i32`。"
+    )
+  );
   out.push(
     _mk_explain(
       E_INTERNAL_COMPILER_ERROR,
