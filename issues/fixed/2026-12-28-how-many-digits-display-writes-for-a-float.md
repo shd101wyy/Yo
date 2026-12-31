@@ -1,6 +1,12 @@
 # How many digits `Display` writes for a float
 
-**Kind:** design question. **Status:** OPEN.
+**Kind:** design question, decided 2026-12-31: option 2, in v0.2.99 (`FLOATS.fewest-digits` in `plans/DECISIONS.tsv`).
+
+`Display` and `Debug` of `f64` and `f32`, `json.stringify` and `toml.stringify` write one text (`float_text`, `std/fmt/float.yo`): the
+value rounded to the fewest digits that read back at its own width. NaN and the infinities are as before. Test:
+`tests/float-text.test.yo`.
+
+## The question
 
 `${x}`, `println(&x)` and `x.to_string()` write an `f64` or `f32` with C's
 `%g`, which keeps 6 significant digits (`std/fmt/display.yo`):
