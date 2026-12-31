@@ -43,3 +43,7 @@ The first walk reads the signature. A `dyn(v)` argument at such a slot is matche
 ## Test
 
 `tests/dyn-generic-slots.test.yo`: before and after the argument that binds `T`, `T` in the result, a box with its type and one that is built there.
+
+A call with such a parameter in a box, `f : Box(Dyn(Fn(x : &T) -> i32))`, was refused by the check of YIR (V4: "is not its definition's
+`Box(Dyn(Fn(&T) -> i32))`"), so the tree printer gave the C of its body and `--backend llvm` E1510. The comparison did not see the `T` that a
+trait object in a type argument spells (`_is_instance`, `src/yir/validate.yo`).
