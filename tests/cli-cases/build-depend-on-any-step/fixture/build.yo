@@ -1,0 +1,24 @@
+build :: import("std/build");
+
+one :: build.executable(.{ name : "one", root : "./src/one.yo" });
+two :: build.executable(.{ name : "two", root : "./src/two.yo" });
+three :: build.executable(.{ name : "three", root : "./src/three.yo" });
+run_one :: build.run(one);
+run_two :: build.run(two);
+run_two.depend_on(run_one);
+three.depend_on(run_two);
+all :: build.step("all", "Run the programs in their order");
+all.depend_on(build.run(three));
+
+suite :: build.test(.{ name : "suite", root : "./tests/" });
+suite.depend_on(run_one);
+api :: build.doc(.{ name : "api", root : "./src/one.yo" });
+api.depend_on(suite);
+checks :: build.step("checks", "The tests and the documentation");
+checks.depend_on(api);
+
+four :: build.executable(.{ name : "four", root : "./src/three.yo" });
+run_four :: build.run(four);
+four.depend_on(run_four);
+cycle :: build.step("cycle", "A program that waits for its own run");
+cycle.depend_on(run_four);
