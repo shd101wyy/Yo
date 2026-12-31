@@ -1957,6 +1957,11 @@ _evaluate_property_access_node :: (
       match(
         try(_member_by_trait(&type_val_inner, ast_expr_is_atom(&object_expr) && (ast_expr_token(&object_expr).*.value.* == "Self"), &property_expr, &env, ctx)),
         .Some(m) => {
+          // A member of the bound or of the impl's own trait is the trait's to
+          // give; the type's own one is private where the type's impl is.
+          if(m.source_trait_id.is_empty(), {
+            try(_reject_private_static_member(&m.owner, &type_id_or_empty(&type_val_inner), ast_expr_text(&property_expr), &type_val_inner, &property_expr));
+          });
           _answer_with_member(expr, &property_expr, &m, &env, ctx);
           return(.Ok(Rc.clone(expr.*)));
         },
