@@ -897,6 +897,26 @@ with the literal's own names for the parameters (`slot_by_names`): the evaluator
 its body as the result, which spells none of them. Tests: `closure-result-*` and `closure-slot-spelled-result*` in
 `tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
+**What a called closure keeps** (2026-12-31; `_closure_keeps`, `derive.yo`): the next call may read an argument that the closure
+put in its state, so at a call each argument position with an origin that the closure's type names flows into what the
+closure holds. An elided origin is each call's own, and a literal that would keep one is refused in its body. What the type
+says is `static` takes nothing, since the literal was refused if its body puts anything there. A body that hands such an
+argument to a captured closure, or that has an `F <: FnMut(a : A)` or an `Impl(FnMut(a : A))` parameter, asks for the same of its
+own caller or literal (`OriginAsked`; `bound_flows`, `is_called`; `impl_stores`). Rows: `closure-state-behind-*`,
+`closure-keeps-*`, `closure-given-*`.
+
+**§6.3a A lent `Dyn`** (2026-12-31). A `Dyn` that owns its value (`Box(Dyn(Tr))`) hides only what is `static` (E0909).
+`&Dyn(Tr)` and `&mut Dyn(Tr)` erase nothing: the value stays where it is. So such a type has one position, the
+reference's own, and `dyn(&k)` sends all that `k` holds into it, as Rust reads `&'a dyn Tr` (`_lent_dyn`, `relate.yo`; `_erase`,
+`derive.yo`). It is a flow at one statement, so nothing may come to be in the value later that the reference does not
+know of. Where that can happen, what `k` holds has to be `static`, as it had for every value before: a position in a cell,
+behind a `&mut`, or in what may hide a cell, such as a generator's frame (`can_be_filled`); a `&mut Dyn` of a value with
+two positions, since a member may put one into the other; a `&mut Dyn` of a closure that takes an argument with a named
+origin, which it may keep (`takes_a_named_origin`); and a trait whose member gives out a named origin
+(`gives_a_named_origin`). Nothing replaces the value under a `&mut Dyn`, which has no size. The result of a call of a closure
+behind a `Dyn` holds what the closure holds (§6.3): the reference's position, and for an owned `Dyn` that the call lends right
+there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6
@@ -1252,13 +1272,13 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      generic definition's trial to the lowering and is none to the evaluator (`_is_abstract`). The evaluator can still refuse
      the program for another reason after the hook, with a better error, so the fault is raised where the program's
      evaluation ends. `tests/internal/yir-build-roots.test.yo` plants a form without a lowering.
-   - **The definition of a function with a `generic` or `Impl(...)` parameter** is no body of the program: it is judged at each
-     call, and one that nothing calls is not judged (the manual's limits say so).
-     Open, a condition of the deletion (2026-12-31): one with an `Impl(...)` parameter is to be judged at its definition. The tree checker judged the
-     trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)` that returns `t` was E0923 though nothing called it).
-     For `generic(T : Type)`, or a method of a generic `impl`, neither said anything before a call. The body of such a trial is lowered and only its judgement
-     is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and
-     codegen keeps what is lowered of them.
+   - **A function with an `Impl(...)` parameter** is judged at its definition (`_open_reason`, `yir-build/build.yo`;
+     `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is not known there, so it is taken to have no
+     cell and to borrow no place that ends: each call is judged again with the type it gives (`TypeWalk.judged_per_call`). The
+     literals in such a body wait for an instance.
+   - **A function with a `generic` parameter, or a method of a generic `impl`**, is judged at each call, and one that nothing
+     calls is not judged (the manual's limits say so;
+     `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`).
    - **The argument of a `comptime_expect_error`** (`loans/expected.yo`) waits for the body around it, which is
      judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
      (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's

@@ -9765,6 +9765,31 @@ _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns
   });
   t_with_resolution(result, &if(returns_ref, t_slot_pointee(body_ty), Rc.clone(body_ty.*)))
 });
+/// Put the binders that `declared` has among `names`, and their `types`, in its order. They
+/// were found in another: one that only a bound states (`A` of `I <: Iterator(Item := A)`)
+/// after every one that an argument states. A name that is not in `declared` keeps its place.
+_in_declared_order :: (
+  fn(declared : &ArrayList(String), names : &mut ArrayList(String), types : &mut ArrayList(TypeValue), requires(names.len() == types.len()), ensures(names.len() == old(names.len()), types.len() == old(types.len()))) -> unit
+)({
+  places := ArrayList(usize).new();
+  found := ArrayList(usize).new();
+  (d : usize) = usize(0);
+  while(d < declared.len(), d = (d + usize(1)), {
+    (at : usize) = usize(0);
+    while(at < names.len(), at = (at + usize(1)), if((names(at) == declared(d)) && !found.contains(&at), found.push(at)));
+  });
+  (p : usize) = usize(0);
+  while(p < names.len(), p = (p + usize(1)), if(found.contains(&p), places.push(p)));
+  if(places == found, {
+    return(());
+  });
+  (old_names, old_types) := (names.*.clone(), types.*.clone());
+  (k : usize) = usize(0);
+  while(k < places.len(), k = (k + usize(1)), {
+    names(places(k)) = old_names(found(k)).clone();
+    types(places(k)) = Rc.clone(old_types(found(k)));
+  });
+});
 /// A call's solved type binders: each `generic(...)` binder and each
 /// `comptime(T) : Type` parameter, with the type this call gave it.
 /// `complete`: no `generic(...)` binder is missing.
@@ -16406,6 +16431,8 @@ _evaluate_function_call_unanchored :: (
           );
         });
         fv_solve_again := (fv_binders.names.len() > fv_solved_with);
+        // The specialization reads a type argument by the place of its binder.
+        _in_declared_order(&forall_names, &mut fa_bound_names, &mut fa_bound_types);
         // Every binder nothing solved has a placeholder by now.
         fv_binders.complete = true;
         try(_fv_check_arguments(expr, &func_expr, &func_id_fv, &fv_param_labels, &fv_param_types, &fv_solved_types, &fv_binders, fv_solve_again, &forall_names, &fv_param_ct, &evaled_arg_infos, &evaled_arg_exprs, n_supplied_reg, env, &fresh_env, ctx));
