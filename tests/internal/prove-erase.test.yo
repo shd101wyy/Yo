@@ -46,7 +46,7 @@ _held_to_their_names :: (fn(path : String, kind : CheckKind, all_proved : bool, 
   mut(which) := ArrayList(usize).new();
   for(bodies.all.indices(), n => which.push(n));
   proofs := prove_checks(&bodies, &which, &std_path, false, &String.new(), &mut (_ => ()), io);
-  gone := erasable_checks(&bodies, &proofs.proved_at);
+  erasable := erasable_checks(&bodies, &proofs.proved_at);
   // A body under a contract has no name of its own: its definition has.
   lines := text.split("\n").map(l => l.to_string()).collect(ArrayList(String));
   (mut(seen) : usize) = usize(0);
@@ -63,10 +63,13 @@ _held_to_their_names :: (fn(path : String, kind : CheckKind, all_proved : bool, 
       match(
         &body.stmts(s),
         .Check(k, _, _) => {
-          goes := gone(n).contains(&u32(s));
+          goes := erasable(n).gone.contains(&u32(s));
           proved := proofs.proved_at(n).contains(&u32(s));
           println(`${body.name} s${s}: proved ${proved}, goes ${goes}`);
           assert(!goes || proved, "only a proved check goes");
+          reasons := erasable(n).stays.iter().filter({ s }(k) => (k.stmt == u32(s))).map(k => k.why.clone()).collect(ArrayList(String));
+          assert(reasons.len() == if(proved && !goes, usize(1), usize(0)), "a proved check that stays has its reason, and no other has one");
+          for(&reasons, why => println(`  stays: ${why}`));
           assert(!goes || (k.* != CheckKind.Requires), "a requires stays");
           if((k.* == kind) && (name.starts_with("goes_") || name.starts_with("stays_")), {
             assert(proved == (all_proved || name.starts_with("goes_")), `proved ${proved}: ${name}`);
@@ -77,7 +80,7 @@ _held_to_their_names :: (fn(path : String, kind : CheckKind, all_proved : bool, 
         _ => ()
       );
     });
-    r := erase_checks(body, &gone(n));
+    r := erase_checks(body, &erasable(n).gone);
     assert(validate(&r, Phase.Built).is_empty() && report_v8(&r).is_empty(), `${body.name} is valid without them`);
   });
   seen
@@ -100,7 +103,7 @@ test("prove erase: a check of what a coroutine accepts stays, were every check p
     for(body.stmts.indices(), s => if(match(&body.stmts(s), .Check(_, _, _) => true, _ => false), checks.push(u32(s))));
     proved.push(checks);
   });
-  gone := erasable_checks(&bodies, &proved);
+  erasable := erasable_checks(&bodies, &proved);
   (mut(entries) : usize) = usize(0);
   (mut(items) : usize) = usize(0);
   for(bodies.all.indices(), n => {
@@ -113,11 +116,11 @@ test("prove erase: a check of what a coroutine accepts stays, were every check p
           &body.stmts(usize(s.*)),
           .Check(kind, _, _) => cond(
             (kind.* == CheckKind.Requires) => {
-              assert(!gone(n).contains(s), `s${s.*} accepts what the body's proofs assume`);
+              assert(!erasable(n).gone.contains(s), `s${s.*} accepts what the body's proofs assume`);
               entries = (entries + usize(1));
             },
             (kind.* == CheckKind.Ensures) => {
-              assert(gone(n).contains(s), `s${s.*} is a proved check of what it yields`);
+              assert(erasable(n).gone.contains(s), `s${s.*} is a proved check of what it yields`);
               items = (items + usize(1));
             },
             true => ()
