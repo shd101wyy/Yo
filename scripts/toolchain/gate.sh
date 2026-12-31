@@ -108,10 +108,12 @@ YO
         grep -q 'double-free' fault.log || { cat fault.log; fail "ASan's report"; }
         grep -q 'fault.c:' fault.log || { cat fault.log; fail "ASan's report has no line"; }
         echo "ok: --sanitize address finds a double free and names the line"
-        for s in thread leak undefined; do
+        for s in thread leak; do
           yo compile hello.yo --sanitize $s -o "hello-$s" >/dev/null
           is "--sanitize $s" "$(./hello-$s)" "hello 2 16"
         done
+        yo compile hello.yo --backend c --sanitize undefined -o hello-undefined >/dev/null
+        is "--sanitize undefined" "$(./hello-undefined)" "hello 2 16"
       else
         if yo compile hello.yo --sanitize address -o no >no.log 2>&1; then fail "--sanitize address on musl was accepted"; fi
         grep -q 'no address sanitizer for musl' no.log || { cat no.log; fail "the error for ASan on musl"; }

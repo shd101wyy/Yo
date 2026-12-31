@@ -98,7 +98,7 @@ yo test ./std --bail
 yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --together --parallel 1   # internal tests: the files you need in ONE binary, never the whole directory
 
 yo check ./tmp/fixme.yo                                # tmp/ is the gitignored scratch area
-yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
+yo compile tmp/fixme.yo --backend c --emit-c --skip-c-compiler --optimize 2
 yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 

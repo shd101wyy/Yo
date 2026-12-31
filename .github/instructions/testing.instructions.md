@@ -809,7 +809,7 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 `src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
 
 ```bash
-yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
+yo __std-image println.img compile println.yo --backend c --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
 YO_IMAGE=println.img YO_IMAGE_VERBOSE=1 yo compile println.yo -o println                # stderr: `image: used`, or why not
 bash scripts/check-std-image.sh <stage 2>
 ```
@@ -1111,7 +1111,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 ## macOS async-runtime testing and prototyping
 
 - **Prototype runtime changes without a self-build.** Emit a program's C with any current `yo`
-  (`yo compile x.yo --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
+  (`yo compile x.yo --backend c --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
   `Async I/O Runtime (macOS - kqueue)`, the macOS timer section, and `FS Event Operations` to the end of
   `__yo_poll_and_fs_event_tick`) with your edited C, and compile with the flags `yo compile` uses. A
   `clang` wrapper first on `PATH` that performs the same splice runs whole test files through the
