@@ -37,5 +37,5 @@ The lowering is right not to lower the body: `YO_YIR=survey` counts it `unlowere
 ## Fix (v0.2.99)
 
 `unsafe.cast` takes `self : &_Self` and gives the referent's bits as another scalar, so `unsafe.cast(r, *X)` asks a struct for a
-pointer. A struct, a tuple or an array that is no pointer in C has no cast: E0601 names the type, and the help is `addr_of(r.*)`
+pointer. A struct, a tuple or an array that is no pointer in C has no cast: E0601 names the type, and the help is `addr_of`
 (`_reject_cast_of_an_aggregate`, `src/evaluator/calls/function.yo`). Test: `tests/unsafe.test.yo`.
