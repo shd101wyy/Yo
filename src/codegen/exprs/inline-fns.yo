@@ -343,15 +343,14 @@ _as_saturating_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context :
 ///
 /// Rust implements `Rem` for `f64`/`f32` as `fmod`, which is the house
 /// precedent, and it is what `std/math.yo`'s `rem_euclid` doc comment already
-/// claimed `%` meant for floats. `<math.h>` is added unconditionally by
-/// `codegen-c.yo`, so the declaration is always in scope — no `add_c_include`
-/// from here, which would be a silent no-op this late in emission anyway.
+/// claimed `%` meant for floats. As a builtin of gcc and clang it needs no
+/// header: no `add_c_include` from here would be read this late in emission.
 _mod_op :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext) -> String)({
   ty := ei_ty(expr, context);
   cond(
-    is_f32_type(&ty) => _callop2(args, "fmodf"),
-    is_f64_type(&ty) => _callop2(args, "fmod"),
-    is_long_double_type(&ty) => _callop2(args, "fmodl"),
+    is_f32_type(&ty) => _callop2(args, "__builtin_fmodf"),
+    is_f64_type(&ty) => _callop2(args, "__builtin_fmod"),
+    is_long_double_type(&ty) => _callop2(args, "__builtin_fmodl"),
     true => _div_checked_expr(args, expr, context, "%")
   )
 });

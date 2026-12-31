@@ -120,7 +120,7 @@ float rem_f32(float p0, float p1) {
  float __yo_l0, __yo_l1, __yo_l2;
  __yo_l1 = p0;
  __yo_l2 = p1;
- __yo_l0 = fmodf(__yo_l1, __yo_l2); // 2
+ __yo_l0 = __builtin_fmodf(__yo_l1, __yo_l2); // 2
  return __yo_l0; // 3
 }
 int64_t shr_i64(int64_t p0, int64_t p1) {
