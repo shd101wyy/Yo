@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a right program passes `yo check` and fails in the C compiler.
 
+**2026-12-31:** changed. with yo-b1c (961fe83f18) the failure is inside the compiler, not the C compiler: `get_enum_variant_c_name: no C type name found for enum Option(ctfe_result_1)`.
+
 - Filed: 2026-12-25 by the lane of E0958. Status: open. Reproduced with a stage 1 of develop `29e52ed805` and three branches since merged (Linux, clang 21).
 
 ## Reproducer

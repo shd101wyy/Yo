@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a call the language does not support (`d == p` on a `Dyn(Eq(Point))`) is reported as an internal compiler error instead of a diagnostic
 
+**2026-12-31:** changed. with yo-b1c (961fe83f18) the reproducer is refused with E0602 (the type does not implement the required trait) instead of an internal compiler error.
+
 Found 2026-10-05 while writing the `Dyn` test for `plans/VALUES_BY_DEFAULT.md` decision 34. The v0.2.52 seed has it.
 
 ## Symptom

@@ -2,8 +2,11 @@ name: Bundled toolchain
 run-name: ${{ (github.event_name == 'schedule' || inputs.archives_run == 'published') && 'G-T with the published archives' || 'Bundled toolchain' }}
 
 # Builds the toolchain that Yo will ship so that nobody installs a C compiler (plans/backlog/BUNDLED_TOOLCHAIN.md), for
-# the Linux hosts (stage S1), from the sources that toolchain.lock pins: `yo-cc`, which is clang and lld, on a runner of
-# each architecture, then once the C library of every target, then one archive for each host.
+# the Linux and the macOS hosts (stages S1 and S2), from the sources that toolchain.lock pins: `yo-cc`, which is clang and
+# lld, on a runner of each architecture, then once the C library of every target, then one archive for each host.
+#
+# `hosts: macos` builds the macOS archives alone. Their Linux libraries are those of the published Linux archive.
+# The account runs five macOS jobs at once and native.yml takes five: start this when no verdict on develop is waited for.
 #
 # Building it is started by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
 #
@@ -19,6 +22,11 @@ on:
     - cron: "23 19 * * *"
   workflow_dispatch:
     inputs:
+      hosts:
+        description: "The hosts whose toolchain is built"
+        type: choice
+        options: [linux, macos]
+        default: linux
       yo_cc_run:
         description: "Take yo-cc from this earlier run (its id) and build the rest. Empty: build it."
         required: false
@@ -70,7 +78,7 @@ jobs:
 
   yo-cc:
     name: yo-cc for ${{ matrix.triple }}
-    if: github.event_name != 'schedule' && inputs.yo_cc_run == '' && inputs.archives_run == ''
+    if: github.event_name != 'schedule' && inputs.hosts != 'macos' && inputs.yo_cc_run == '' && inputs.archives_run == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     strategy:
@@ -136,7 +144,7 @@ jobs:
   archives:
     name: The C library of every target, and one archive for each host
     needs: yo-cc
-    if: ${{ !cancelled() && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
+    if: ${{ !cancelled() && inputs.hosts != 'macos' && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -152,7 +160,7 @@ jobs:
       - name: Fetch the pinned sources and check their hashes
         run: |
           mkdir "$RUNNER_TEMP/src" "$RUNNER_TEMP/dl"
-          for name in llvm musl glibc linux wasi-libc; do
+          for name in llvm musl glibc linux wasi-libc mingw-w64; do
             read -r _ _ sha url < <(grep "^$name " toolchain.lock)
             file=$RUNNER_TEMP/dl/$name
             curl -fsSL --retry 3 --retry-connrefused -o "$file" "$url"
@@ -177,6 +185,7 @@ jobs:
             sh scripts/toolchain/build-sysroots.sh /t/x86_64/tree /t/src /t/glibc /t/sysroots-build /t/sysroots
       - name: The archives
         run: |
+          sh scripts/toolchain/assemble-test.sh
           for host in x86_64 aarch64; do
             python3 -I scripts/toolchain/assemble.py $host-unknown-linux-musl "$RUNNER_TEMP/$host/tree" \
               "$RUNNER_TEMP/sysroots" "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" | tee "$RUNNER_TEMP/$host.txt"
@@ -250,7 +259,7 @@ jobs:
   yo:
     name: A static yo of this commit (${{ matrix.arch }})
     needs: tip
-    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate)) }}
+    if: ${{ !cancelled() && (needs.tip.outputs.gate == 'true' || (needs.tip.result == 'skipped' && inputs.gate && inputs.hosts != 'macos')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -345,5 +354,224 @@ jobs:
         if: always()
         run: |
           { echo "### G-T ${{ matrix.part }}, ${{ matrix.image }}, ${{ matrix.host.arch }}"; echo '```'
+            grep -E '^(ok|fact|time|machine|toolchain|FAIL)|passed|failed|✗' "$RUNNER_TEMP/gate.log" | tail -100
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  yo-cc-macos:
+    name: yo-cc for macOS (${{ matrix.arch }})
+    if: inputs.hosts == 'macos' && inputs.yo_cc_run == '' && inputs.archives_run == ''
+    # Both are built on Apple silicon: GitHub is retiring its Intel Macs.
+    runs-on: macos-26
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The machine
+        run: sysctl -n hw.ncpu hw.memsize; df -h /; xcodebuild -version; xcrun --show-sdk-version
+      - name: Fetch the pinned sources and check their hashes
+        run: sh scripts/toolchain/fetch-pins.sh "$RUNNER_TEMP/src" llvm zlib zstd cmake-macos ninja-macos
+      - name: Build
+        run: |
+          sh scripts/toolchain/build-yo-cc-macos.sh ${{ matrix.arch }} "$RUNNER_TEMP/src" "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          file tree/bin/yo-cc
+          tar cf yo-cc.tar tree
+          {
+            echo "### yo-cc, macOS ${{ matrix.arch }}: $(stat -f %z tree/bin/yo-cc) bytes"
+            echo
+            echo "| Phase | Seconds |"
+            echo "| --- | --- |"
+            awk -F'\t' '{ print "| " $1 " | " $2 " |" }' times.tsv
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-cc-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/yo-cc.tar
+          retention-days: 30
+
+  runtimes-macos:
+    name: The compiler's runtimes and mimalloc for macOS
+    needs: yo-cc-macos
+    if: ${{ !cancelled() && inputs.hosts == 'macos' && inputs.archives_run == '' && (needs.yo-cc-macos.result == 'success' || inputs.yo_cc_run != '') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-cc-macos-arm64
+          path: ${{ runner.temp }}
+          run-id: ${{ inputs.yo_cc_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - run: |
+          sh scripts/toolchain/fetch-pins.sh "$RUNNER_TEMP/src" llvm cmake-macos ninja-macos
+          mkdir "$RUNNER_TEMP/yo-cc"
+          tar xf "$RUNNER_TEMP/yo-cc.tar" -C "$RUNNER_TEMP/yo-cc"
+          sh scripts/toolchain/build-runtimes-macos.sh "$RUNNER_TEMP/yo-cc/tree" "$RUNNER_TEMP/src" "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          tar cf "$RUNNER_TEMP/runtimes.tar" -C "$RUNNER_TEMP/out" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtimes-macos
+          path: ${{ runner.temp }}/runtimes.tar
+          retention-days: 30
+
+  archives-macos:
+    name: One archive for each macOS host
+    needs: runtimes-macos
+    if: ${{ !cancelled() && needs.runtimes-macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtimes-macos
+          path: ${{ runner.temp }}/runtimes
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: yo-cc-macos-*
+          path: ${{ runner.temp }}/yo-cc
+          run-id: ${{ inputs.yo_cc_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: The Linux libraries of the published archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r _ triple sha _ < <(grep '^host x86_64-unknown-linux-musl ' toolchain.lock)
+          id=$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)
+          gh release download "toolchain-$id" -p "yo-toolchain-$id-$triple.tar.xz" -O "$RUNNER_TEMP/linux.tar.xz"
+          echo "$sha  $RUNNER_TEMP/linux.tar.xz" | sha256sum -c -
+          sh scripts/toolchain/sysroots-of-archive.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/sysroots"
+          tar xf "$RUNNER_TEMP/runtimes/runtimes.tar" -C "$RUNNER_TEMP/sysroots"
+          # One mimalloc for every target.
+          cmp "$RUNNER_TEMP/sysroots/mimalloc.sha256" "$RUNNER_TEMP/sysroots/common/runtime/mimalloc/source.sha256"
+          sh scripts/toolchain/fetch-pins.sh "$RUNNER_TEMP/src" llvm
+      - name: The archives
+        run: |
+          sh scripts/toolchain/assemble-test.sh
+          for arch in arm64 x86_64; do
+            case $arch in arm64) triple=aarch64-apple-darwin ;; *) triple=$arch-apple-darwin ;; esac
+            mkdir "$RUNNER_TEMP/$arch"
+            tar xf "$RUNNER_TEMP/yo-cc/yo-cc-macos-$arch/yo-cc.tar" -C "$RUNNER_TEMP/$arch"
+            python3 -I scripts/toolchain/assemble.py $triple "$RUNNER_TEMP/$arch/tree" "$RUNNER_TEMP/sysroots" \
+              "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" | tee "$RUNNER_TEMP/$triple.txt"
+            f=$(ls "$RUNNER_TEMP"/out/yo-toolchain-*-$triple.tar.xz)
+            { echo "\`host $triple $(sha256sum "$f" | cut -d' ' -f1) $(stat -c %s "$f")\`"; echo; tail -2 "$RUNNER_TEMP/$triple.txt"; } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-archives-macos
+          path: ${{ runner.temp }}/out/*.tar.xz
+          compression-level: 0
+          retention-days: 90
+
+  # The C of the macOS compilers is made on Linux, as the release does: these runners have 7 GB.
+  yo-c-macos:
+    name: The C of this commit's yo for macOS
+    if: inputs.gate && inputs.hosts == 'macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - id: seed
+        run: |
+          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/install-seed
+        with:
+          version: ${{ steps.seed.outputs.version }}
+      - uses: ./.github/actions/install-deps
+      - env:
+          YO_MAIN_STACK_MB: "4096"
+        run: |
+          for arch in aarch64 x86_64; do
+            yo compile src/main.yo --optimize 2 --std-path ./std --target $arch-apple-darwin --emit-c --skip-c-compiler -o yo-$arch > /dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-c-macos
+          path: yo-*.c
+          retention-days: 14
+
+  gate-macos:
+    name: G-T ${{ matrix.part }} (macOS, ${{ matrix.host.arch }})
+    needs: [archives-macos, yo-c-macos]
+    if: ${{ !cancelled() && (needs.archives-macos.result == 'success' || inputs.archives_run != '') && needs.yo-c-macos.result == 'success' }}
+    runs-on: ${{ matrix.host.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 2 # of the account's five macOS jobs
+      matrix:
+        host:
+          - { os: macos-26, arch: arm64, triple: aarch64-apple-darwin }
+          - { os: macos-26-intel, arch: x86_64, triple: x86_64-apple-darwin }
+        part: [quick, "suite 0/2", "suite 1/2"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-archives-macos
+          path: ${{ runner.temp }}/archives
+          run-id: ${{ inputs.archives_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-c-macos
+          path: ${{ runner.temp }}/c
+      - name: This commit's yo, by the machine's own clang
+        run: |
+          ssl=$(brew --prefix openssl@3)
+          b=$RUNNER_TEMP/yo-bundle
+          mkdir -p "$b/bin" "$b/vendor"
+          triple=${{ matrix.host.triple }}
+          c=$RUNNER_TEMP/c/yo-${triple%%-*}.c
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 "$c" "-I$ssl/include" "-L$ssl/lib" -lssl -lcrypto -o "$b/bin/yo"
+          cp -R std pack "$b/"
+          cp -R vendor/mimalloc "$b/vendor/mimalloc"
+          echo "YO_C=$c" >> "$GITHUB_ENV"
+      - name: Take Apple's tools away
+        run: |
+          hidden=/Users/Shared/hidden # the root of a Mac's disk is read-only
+          sudo mkdir "$hidden"
+          for x in /Applications/Xcode*.app; do sudo mv "$x" "$hidden/"; done
+          sudo mv /Library/Developer/CommandLineTools "$hidden/clt"
+          # The next command prints an error, and no path.
+          if xcrun --show-sdk-path; then echo "::error::the SDK is still there"; exit 1; fi
+      - name: The gate
+        run: |
+          gate() {
+            sh scripts/toolchain/gate-macos.sh "$RUNNER_TEMP/yo-bundle" \
+              "$RUNNER_TEMP"/archives/yo-toolchain-*-${{ matrix.host.triple }}.tar.xz "$RUNNER_TEMP/gate" "$@" 2>&1 | tee -a "$RUNNER_TEMP/gate.log"
+          }
+          if [ "${{ matrix.part }}" = quick ]; then gate bare; fi
+          # Apple's SDK, and nothing of its tools: the toolchain does not bring it (§5.5).
+          sudo mkdir -p /Library/Developer/CommandLineTools
+          sudo cp -R /Users/Shared/hidden/clt/SDKs /Library/Developer/CommandLineTools/
+          if [ "${{ matrix.part }}" = quick ]; then
+            for part in cc smoke self; do gate $part; done
+          else
+            gate ${{ matrix.part }}
+          fi
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### G-T ${{ matrix.part }}, macOS, ${{ matrix.host.arch }}"; echo '```'
             grep -E '^(ok|fact|time|machine|toolchain|FAIL)|passed|failed|✗' "$RUNNER_TEMP/gate.log" | tail -100
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"

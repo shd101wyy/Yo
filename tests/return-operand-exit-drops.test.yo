@@ -214,3 +214,126 @@ test("the exit in a match arm whose sibling moves the local", {
   assert(_roe_num_of(_roe_match_arm(.None, false)) == i32(5), "the moving arm");
   assert(_roe_drops(b) == i32(3), "one drop per call");
 });
+/// Drop `t` without counting it.
+_roe_forget :: (fn(t : RoeTok) -> unit)({
+  _ := _roe_take(t);
+  g_roe_dropped = (g_roe_dropped - i32(1));
+});
+/// `t` moves when the call runs, after the later argument has left; another
+/// path moves it too.
+/// issues/fixed/2026-12-23-a-by-value-argument-leaks-when-a-later-argument-exits-and-another-path-moves-it.md
+_roe_held :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  if(early, {
+    r := _roe_add(t, try(_roe_num(fail)));
+    return(.Ok(r));
+  });
+  .Ok(_roe_take(t))
+});
+_roe_held_in_operand :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  if(early, {
+    return(.Ok(_roe_add(t, try(_roe_num(fail)))));
+  });
+  .Ok(_roe_take(t))
+});
+_RoeWith :: struct(t : RoeTok, n : i32);
+_roe_held_in_a_field :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  if(early, {
+    w := _RoeWith(t : t, n : try(_roe_num(fail)));
+    return(.Ok(w.t.n + w.n));
+  });
+  .Ok(_roe_take(t))
+});
+/// The arm that moves `t` goes on, and the other one keeps it.
+_roe_held_in_an_arm :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  (mut(n) : i32) = i32(5);
+  if(early, {
+    n = _roe_add(t, try(_roe_num(fail)));
+  });
+  .Ok(n)
+});
+/// `t` has a new value after the call.
+_roe_held_then_written :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  if(!early, {
+    return(.Ok(_roe_take(_roe_tok(i32(5)))));
+  });
+  mut(t) := _roe_tok(i32(5));
+  n := _roe_add(t, try(_roe_num(fail)));
+  t = _roe_tok(i32(6));
+  _roe_forget(t);
+  .Ok(n)
+});
+/// The inner call has run when the `try` leaves: its callee dropped `t`.
+_roe_already_taken :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  if(early, {
+    r := (_roe_take(t) + try(_roe_num(fail)));
+    return(.Ok(r));
+  });
+  .Ok(_roe_take(t))
+});
+_roe_counts :: (fn(f : (fn(early : bool, fail : bool) -> Result(i32, i32))) -> unit)({
+  b := g_roe_dropped;
+  assert(_roe_num_of(f(true, true)) == i32(-9), "the error exit");
+  assert(_roe_drops(b) == i32(1), "the error exit drops the argument once");
+  assert(_roe_num_of(f(true, false)) == i32(6), "the call");
+  assert(_roe_drops(b) == i32(2), "the call takes the argument");
+  assert(_roe_num_of(f(false, true)) == i32(5), "the other path");
+  assert(_roe_drops(b) == i32(3), "the other path moves it");
+});
+test("an earlier argument that another path moves is dropped where a later one leaves", {
+  _roe_counts(_roe_held);
+  _roe_counts(_roe_held_in_operand);
+  _roe_counts(_roe_held_in_a_field);
+  _roe_counts(_roe_already_taken);
+  _roe_counts(_roe_held_in_an_arm);
+  _roe_counts(_roe_held_then_written);
+});
+_roe_held_in_a_loop :: (fn(early : bool, leave : bool) -> i32)({
+  (mut(sum) : i32) = i32(0);
+  while(sum == i32(0), {
+    t := _roe_tok(i32(5));
+    if(early, {
+      sum = _roe_add(
+        t,
+        cond(
+          leave => {
+            break;
+          },
+          true => i32(1)
+        )
+      );
+      continue;
+    });
+    sum = _roe_take(t);
+  });
+  sum
+});
+test("an earlier argument that another path moves is dropped where a later one breaks", {
+  b := g_roe_dropped;
+  assert(_roe_held_in_a_loop(true, true) == i32(0), "the break");
+  assert(_roe_drops(b) == i32(1), "the break drops the argument once");
+  assert(_roe_held_in_a_loop(true, false) == i32(6), "the call");
+  assert(_roe_held_in_a_loop(false, false) == i32(5), "the other path");
+  assert(_roe_drops(b) == i32(3), "one drop each");
+});
+/// The call holds the first value of `t` when the later argument writes the second one.
+_roe_written_between :: (fn(fail : bool) -> Result(i32, i32))({
+  mut(t) := _roe_tok(i32(5));
+  .Ok(
+    _roe_add(t, {
+      t = _roe_tok(i32(7));
+      try(_roe_num(fail))
+    })
+  )
+});
+test("an argument whose local is written again by a later argument that leaves", {
+  b := g_roe_dropped;
+  assert(_roe_num_of(_roe_written_between(true)) == i32(-9), "the error exit");
+  assert(_roe_drops(b) == i32(2), "the value the call holds and the new one");
+  assert(_roe_num_of(_roe_written_between(false)) == i32(6), "the call has the first value");
+  assert(_roe_drops(b) == i32(4), "both");
+});

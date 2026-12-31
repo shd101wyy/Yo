@@ -528,11 +528,12 @@ Lower :: struct(
   /// each by its key (`_variable_key`): those at which the own type of one
   /// parameter at least is `static` (`_note_static_slots`).
   static_slots : ArrayList(String),
-  /// A whole local that an operand list moved into a settling temporary,
-  /// and that temporary (`_settle_operand`). A scheduled drop of the local
-  /// met while it holds nothing drops the temporary, if that still holds
-  /// the value: an exit in a later operand (`drops.yo`'s `place_drop`).
-  settled : HashMap(LocalId, LocalId),
+  /// A whole local that operand lists moved into settling temporaries, and
+  /// those temporaries in the order they were made (`_settle_operand`): the
+  /// local may be written again by a later operand, and moved again. A
+  /// scheduled drop of the local drops each of them that still holds a
+  /// value: an exit in a later operand (`drops.yo`'s `place_drop`).
+  settled : HashMap(LocalId, ArrayList(LocalId)),
   /// The body's own `Impl(...)` result carrying its hidden type, which the
   /// builder read from the body (`build.yo`'s `_opened`). The evaluator
   /// registers the function's type with it after the body's hook, and a
@@ -855,7 +856,7 @@ impl(
       pending_params : ArrayList(LocalId).new(),
       pending_slots : ArrayList(TypeValue).new(),
       static_slots : ArrayList(String).new(),
-      settled : HashMap(LocalId, LocalId).new(),
+      settled : HashMap(LocalId, ArrayList(LocalId)).new(),
       item : Option(LocalId).None,
       resume_arg : Option(LocalId).None,
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
@@ -3429,7 +3430,9 @@ _settle_operand :: (
   // drops the local before the statement runs, the temporary is dropped.
   moved_whole := match(operand, .Move(_) => (pl.step_count == u32(0)), _ => false);
   if(moved_whole, {
-    _before := lx.settled.insert(pl.local, t);
+    mut(temps) := lx.settled.get(&pl.local).cloned().unwrap_or(ArrayList(LocalId).new());
+    temps.push(t);
+    _before := lx.settled.insert(pl.local, temps);
   });
   .Ok(_Settled(operand : try(lx.read(at, node)), in_temp : true))
 });
