@@ -119,6 +119,7 @@
 { find_closure_fid_by_capture_struct_id, register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_applied, header_variable_name, header_variables, shown_header_type, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree } :: import("./impl-header.yo");
+{ runtime_constant_error } :: import("../types/field.yo");
 { EvalValue, EvalValueNode, FuncValData, is_func_val, value_holds_run_time_part, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
@@ -183,7 +184,7 @@
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { ImplWritten } :: import("../loans/ties.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, E_RUNTIME_CONSTANT, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -7392,24 +7393,7 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
   // In a supertrait's impl an elided origin is what `Self` carries, never an
   // argument of this trait.
   super_elided := if(header.len() == fixed.len(), t_origin_elided(), t_origin_named(&shared_list(self_origins)));
-  somes := get_all_some_types(&declared);
-  (si : usize) = usize(0);
-  while(si < somes.len(), si = (si + usize(1)), {
-    match(
-      &somes(si),
-      Rc(.SomeT({ name : sn })) => if((sn.* != "Self") && !labels.contains(&sn.*), {
-        match(
-          _supertrait_associated_type(receiver_ty, trait_ty, &sn.*, &super_elided, env, usize(0)),
-          .Some(st) => {
-            labels.push(sn.clone());
-            types.push(st);
-          },
-          .None => ()
-        );
-      }),
-      _ => ()
-    );
-  });
+  _supertrait_types_named(&declared, receiver_ty, trait_ty, &super_elided, env, &mut labels, &mut types);
   (read_at : String) = String.new();
   (ai : usize) = usize(0);
   while(ai < types.len(), ai = (ai + usize(1)), {
@@ -8124,6 +8108,53 @@ _supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue,
   });
   Option(TypeValue).None
 });
+/// The associated types that the member type `declared` of `trait_ty` names and
+/// `labels` does not have, where a supertrait has them: each is added to
+/// `labels` and `types` as `receiver` implements that supertrait.
+_supertrait_types_named :: (
+  fn(
+    declared : &TypeValue,
+    receiver : &TypeValue,
+    trait_ty : &TypeValue,
+    elided : &TypeValue,
+    env : &Environment,
+    labels : &mut ArrayList(String),
+    types : &mut ArrayList(TypeValue),
+    ensures(labels.len() >= old(labels.len()))
+  ) -> unit
+)({
+  binders := match(declared, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  for(get_all_some_types(declared), some => {
+    match(
+      &some,
+      Rc(.SomeT({ name })) => if((name.* != "Self") && !labels.contains(name) && !binders.*.items.contains(name), {
+        match(
+          _supertrait_associated_type(receiver, trait_ty, name, elided, env, usize(0)),
+          .Some(ty) => {
+            labels.push(name.clone());
+            types.push(ty);
+          },
+          .None => ()
+        );
+      }),
+      _ => ()
+    );
+  });
+});
+/// The type `declared` of a member of `trait_ty`, with the associated types of
+/// the supertraits it names (`Option(Self.Item)` under `where(Self <: Source)`)
+/// as `receiver` implements them. `own_labels` are the trait's own. It is read
+/// before `Self` is replaced, so that no type variable of `receiver` is taken
+/// for one of them
+/// (issues/fixed/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.md).
+_with_supertrait_types :: (fn(declared : &TypeValue, trait_ty : &TypeValue, receiver : &TypeValue, own_labels : &ArrayList(String), env : &Environment, ensures(is_function_type(declared) == is_function_type(&r))) -> (r : TypeValue))({
+  mut(labels) := own_labels.clone();
+  mut(types) := ArrayList(TypeValue).new();
+  _supertrait_types_named(declared, receiver, trait_ty, &_header_origin(receiver, &ArrayList(TypeValue).new()), env, &mut labels, &mut types);
+  mut(added) := ArrayList(String).new();
+  for(own_labels.len() .. labels.len(), i => added.push(labels(i).clone()));
+  _substitute_assoc_in_method_ty(declared, &added, &types)
+});
 // ---------------------------------------------------------------------------
 // A bound's associated types, origin by origin
 // ---------------------------------------------------------------------------
@@ -8713,21 +8744,7 @@ _compile_time_member :: (
   ) -> (r : Result(EvalValue, AnyError))
 )({
   match(value, .Some(v) => if(!value_holds_run_time_part(v), return(.Ok(Rc.clone(v)))), .None => ());
-  text := ast_expr_to_string(expr);
-  .Err(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message_with_help(
-            ast_expr_token(expr),
-            &`The member \`${name.*}\` of an impl is a compile-time value, and \`${text}\` is known only when the program runs.`,
-            .Some(`write a function that returns it, \`${name.*} : (fn() -> ${type_to_string(ty)})(${text})\`, and call that`)
-          ),
-          E_RUNTIME_CONSTANT
-        )
-      )
-    )
-  )
+  .Err(dyn(Box.new(runtime_constant_error(name, ty, expr))))
 });
 /// Record such a member. Whether what it takes is `Copy` is not decided here:
 /// a `derive(T, Copy, Clone)` below the impl is not registered while the impl
@@ -8899,7 +8916,14 @@ _c3_eval_colon_pair :: (
     // _substitute_assoc_in_method_ty.
     .Some(t) => Option(TypeValue).Some(
       _substitute_assoc_in_method_ty(
-        _substitute_self_in_method_ty(&t.*, &st.receiver_ty),
+        &_substitute_self_in_method_ty(
+          &match(
+            current_trait_ty,
+            .Some(of) => _with_supertrait_types(t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &st.env),
+            .None => Rc.clone(t)
+          ),
+          &st.receiver_ty
+        ),
         &ctx.current_impl_trait_field_labels,
         &ctx.current_impl_trait_field_types
       )
@@ -9309,7 +9333,7 @@ _c2_eval_direct_field :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&mfi);
-      mval := match(mfi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+      mval := try(_compile_time_member(&mfi.value(), &mname, &mfi.ty(), &mval_expr));
       m_skips_stamp := _method_ty_skip_stamp(&mfi.ty());
       (m_to_push : EvalValue) = Rc.new(EvalValueNode.UnitVal);
       if(m_skips_stamp, {
@@ -9363,7 +9387,16 @@ _c2_eval_inner_field :: (
   // registration).
   g_expected := match(
     _trait_field_type_by_label(&st.current_trait_ty, &g_mname),
-    .Some(t) => Option(TypeValue).Some(_substitute_self_in_method_ty(&t, &st.receiver_ty)),
+    .Some(t) => Option(TypeValue).Some(
+      _substitute_self_in_method_ty(
+        &match(
+          &st.current_trait_ty,
+          .Some(of) => _with_supertrait_types(&t, of, &st.receiver_ty, &ctx.current_impl_trait_field_labels, &st.env),
+          .None => t
+        ),
+        &st.receiver_ty
+      )
+    ),
     .None => Option(TypeValue).None
   );
   // The generic-impl twin of Case 3's check: a label the trait does not
@@ -9397,7 +9430,7 @@ _c2_eval_inner_field :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&gfi);
-      g_mval := match(gfi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+      g_mval := try(_compile_time_member(&gfi.value(), &g_mname, &gfi.ty(), &g_val_expr));
       // The generic-impl twin of Case 3's check, at the same place: a trait
       // member that carries a contract may not be bound to a named function
       // that declares none (E0633).
@@ -9595,12 +9628,13 @@ _register_concrete_trait_default :: (
     receiver_type_id : &String,
     entry_expr : &AstExpr,
     impl_expr : &AstExpr,
+    env : &Environment,
     ctx : &mut EvalContext,
     ensures(match(&r, .Ok(_) => (get_trait_default(type_id_or_empty(trait_ty), d_label.clone()).is_none() || _has_member_of_trait(receiver_type_id, d_label, &type_id_or_empty(trait_ty))), .Err(_) => true))
   ) -> (r : Result(unit, AnyError))
 )({
   match(
-    _take_trait_default(trait_ty, d_label, d_ty, receiver_ty, receiver_type_id, impl_expr, ctx),
+    _take_trait_default(trait_ty, d_label, d_ty, receiver_ty, receiver_type_id, impl_expr, env, ctx),
     .Some(d_filled) => _evaluate_taken_default(d_filled, trait_ty, receiver_ty, receiver_type_id, entry_expr, ctx),
     .None => .Ok(())
   )
@@ -9618,6 +9652,7 @@ _take_trait_default :: (
     receiver_ty : &TypeValue,
     receiver_type_id : &String,
     impl_expr : &AstExpr,
+    env : &Environment,
     ctx : &EvalContext,
     ensures(taken.is_none() || _has_member_of_trait(receiver_type_id, d_label, &type_id_or_empty(trait_ty)))
   ) -> (taken : Option(_FilledDefault))
@@ -9626,7 +9661,7 @@ _take_trait_default :: (
   d_val := match(get_trait_default(trait_id.clone(), d_label.clone()), .Some(v) => v, .None => return(.None));
   d_sub_ty := _freshen_return_only_somes(
     _substitute_assoc_in_method_ty(
-      &_substitute_self_in_method_ty(d_ty, receiver_ty),
+      &_substitute_self_in_method_ty(&_with_supertrait_types(d_ty, trait_ty, receiver_ty, &ctx.current_impl_trait_field_labels, env), receiver_ty),
       &ctx.current_impl_trait_field_labels,
       &ctx.current_impl_trait_field_types
     )
@@ -10069,7 +10104,7 @@ _force_trait_default :: (fn(rec : &ImplInFlight, trait_ty : &TypeValue, label : 
   saved_where := take_active_where_trait_ids();
   depths := forcing_depths();
   match(
-    _register_concrete_trait_default(trait_ty, label, member_ty, &rec.receiver_ty, &rec.recv_id, &entry_expr, &rec.impl_expr, &mut ctx),
+    _register_concrete_trait_default(trait_ty, label, member_ty, &rec.receiver_ty, &rec.recv_id, &entry_expr, &rec.impl_expr, &rec.env, &mut ctx),
     .Ok(_) => (),
     .Err(e) => {
       truncate_forcing_depths(depths);
@@ -11810,7 +11845,7 @@ evaluate_module_value :: (
                 });
                 if(!d_provided, try(_require_trait_member(&receiver_ty, &ctt2, dtf_trait_id, &d_label, ast_expr_token(&field_expr))));
                 if(!d_provided && (receiver_type_id != "") && !_has_member_of_trait(&receiver_type_id, &d_label, &dtf_trait_id.*), {
-                  match(_take_trait_default(&ctt2, &d_label, &d_ty, &receiver_ty, &receiver_type_id, expr, ctx), .Some(d_filled) => dtf_filled.push(d_filled), .None => ());
+                  match(_take_trait_default(&ctt2, &d_label, &d_ty, &receiver_ty, &receiver_type_id, expr, &local_env, ctx), .Some(d_filled) => dtf_filled.push(d_filled), .None => ());
                 });
                 dfi = (dfi + usize(1));
               });

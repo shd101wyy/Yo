@@ -34,14 +34,14 @@ import("std/fmt");
 { Environment, snapshot_env, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { Token } :: import("../../token.yo");
-{ EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_unknown_val, value_holds_run_time_part } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { is_some_type, is_tuple_type, is_struct_type, is_module_type, is_trait_type } :: import("../../types/guards.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, YoError } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ E_FIELD_DEFAULT_CYCLE, E_TYPED_BINDING_FORM } :: import("../../diagnostics.yo");
+{ E_FIELD_DEFAULT_CYCLE, E_RUNTIME_CONSTANT, E_TYPED_BINDING_FORM } :: import("../../diagnostics.yo");
 { prohibit_void_type, type_mentions_some_type, fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help } :: import("../../types/utils.yo");
 { doc_comment_lookup_key_from_token } :: import("../utils.yo");
 { is_type_value } :: import("../../value.yo");
@@ -708,6 +708,7 @@ evaluate_type_field :: (
     });
     assigned_value = av_info.value();
     av_type := Rc.clone(av_info.ty());
+    match(&assigned_value, .Some(held) => if(value_holds_run_time_part(held), return(.Err(dyn(Box.new(runtime_constant_error(&label.clone().unwrap_or(String.new()), &av_type, &av_expr)))))), .None => ());
     // Same UnknownVal hole as the ?= gate above, for the `name = value`
     // comptime-field form: a runtime call is not a compile-time value.
     match(
@@ -909,7 +910,20 @@ evaluate_type_field :: (
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
-export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index, expr_names_self);
+/// E1111: `expr`, of type `ty`, is the value of the constant `name` of a type or
+/// a trait, and is known only when the program runs.
+runtime_constant_error :: (fn(name : &String, ty : &TypeValue, expr : &AstExpr, ensures((r.diagnostics.len() > usize(0)) && r.diagnostics(usize(0)).help.is_some())) -> (r : YoError))({
+  text := ast_expr_to_string(expr);
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(expr),
+      &`\`${name.*}\` is a compile-time constant, and \`${text}\` is known only when the program runs.`,
+      .Some(`write a function in an \`impl\` that returns it, \`${name.*} : (fn() -> ${type_to_string(ty)})(${text})\`, and call that`)
+    ),
+    E_RUNTIME_CONSTANT
+  )
+});
+export(runtime_constant_error, register_struct_fields, get_struct_fields, declared_field_value, positional_field_index, expr_names_self);
 export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
 export(type_implements_fn);
 export(evaluate_type_field);
