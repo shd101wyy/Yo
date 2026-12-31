@@ -1,0 +1,96 @@
+//! A `where` of a trait on its own type parameter: the members keep the type the
+//! argument gave, and the bound is judged for it
+//! (issues/fixed/2026-12-31-a-traits-where-on-its-type-parameter-hides-the-argument.md).
+{ assert } :: import("std/assert");
+
+test("a member of another type than the argument's is refused", {
+  comptime_expect_error({
+    Limited :: (fn(comptime(I) : Type) -> comptime(Trait))(trait(lim : (fn(self : &Self) -> I), where(I <: Copy)));
+    S :: struct(a : i32);
+    impl(S, Limited(u32)(lim : (fn(self : &Self) -> bool)(true)));
+  }, "u32");
+  comptime_expect_error({
+    Taking :: (fn(comptime(I) : Type) -> comptime(Trait))(trait(get : (fn(self : &Self, i : I) -> bool), where(I <: Copy)));
+    S :: struct(a : i32);
+    impl(S, Taking(u32)(get : (fn(self : &Self, i : bool) -> bool)(i)));
+  }, "u32");
+});
+
+test("the bound is judged for the argument", {
+  comptime_expect_error({
+    Limited :: (fn(comptime(I) : Type) -> comptime(Trait))(trait(lim : (fn(self : &Self) -> I), where(I <: Copy)));
+    Held :: struct(n : i32);
+    S :: struct(a : i32);
+    impl(S, Limited(Held)(lim : (self -> Held(n : self.a))));
+  }, "Held");
+  comptime_expect_error({
+    Limited :: (fn(comptime(I) : Type) -> comptime(Trait))(trait(lim : (fn(self : &Self) -> I), where(I <: !Copy)));
+    S :: struct(a : i32);
+    impl(S, Limited(i32)(lim : (self -> self.a)));
+  }, "must NOT implement");
+  comptime_expect_error({
+    Limited :: (fn(comptime(I) : Type) -> comptime(Trait))(trait(lim : (fn(self : &Self) -> I), where(Option(I) <: Copy)));
+    Held :: struct(n : i32);
+    S :: struct(a : i32);
+    impl(S, Limited(Held)(lim : (self -> Held(n : self.a))));
+  }, "Held");
+});
+
+test("a bound that names no trait is refused", {
+  comptime_expect_error({
+    Making :: trait(Output : Type, make : (fn(self : &Self) -> Self.Output), where(Self.Output <: Coppy));
+    S :: struct(a : i32);
+    impl(S, Making(Output : i32, make : (self -> self.a)));
+  }, "Coppy");
+});
+
+Limit :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
+  trait(
+    lim : (fn(self : &Self) -> Idx),
+    (ok : (fn(self : &Self, idx : &Idx) -> bool)) ?= ((self, idx) -> (self.lim() == idx.*)),
+    get : (fn(self : &Self, idx : Idx, requires(self.ok(&idx), "no such index")) -> bool),
+    where(Idx <: (Copy, Eq(Idx)))
+  )
+);
+
+Row :: struct(a : i32);
+
+impl(
+  Row,
+  Limit(u32)(
+    get : (fn(self : &Self, _idx : u32) -> bool)(true),
+    lim : (fn(self : &Self) -> u32)(u32(5))
+  )
+);
+
+test("a clause calls a default member", {
+  row := Row(a : i32(1));
+  assert(row.get(u32(5)), "the clause holds");
+  assert(row.ok(&u32(5)) && !row.ok(&u32(6)), "the default compares with lim");
+});
+
+Stepping :: (fn(comptime(I) : Type) -> comptime(Trait))(
+  trait(
+    first : (fn(self : &Self) -> I),
+    (again : (fn(self : &Self) -> I)) ?= (self -> self.first()),
+    step : (fn(self : &Self, i : I) -> I),
+    where(I <: Copy)
+  )
+);
+
+impl(Row, Stepping(i64)(first : (self -> i64(self.a)), step : ((self, i) -> (i + self.again()))));
+
+test("an impl body without written types reads its parameters", {
+  row := Row(a : i32(3));
+  assert(row.step(i64(4)) == i64(7), "4 + 3");
+});
+
+/// The argument is itself a parameter, bounded where the impl stands.
+Pack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+
+impl(generic(T : Type), where(T <: Copy), Pack(T), Stepping(T)(first : (self -> self.value), step : ((self, i) -> i)));
+
+test("an impl for every argument", {
+  p := Pack(i32)(value : i32(9));
+  assert((p.first() == i32(9)) && (p.step(i32(2)) == i32(2)), "the pack");
+});

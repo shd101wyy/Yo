@@ -493,7 +493,8 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
   Option(usize).None
 });
 /// Whether `stmt` is the binding statement that initializes, at `init_tok`, a
-/// variable it declares (`x := …`, `(x : T) = …`). An exit inside its right
+/// variable it declares (`x := …`, `(x : T) = …`), and not one that writes a
+/// place, whose index can make temporaries (`xs(f(D(…))) = …`). An exit inside its right
 /// side runs before the variable holds anything, so no exit drop attaches
 /// there: a task-slot local still holds its previous iteration's moved-out
 /// value at that point
@@ -502,7 +503,7 @@ _m3_is_binding_statement_at :: (fn(stmt : &AstExpr, init_tok : &Token) -> bool)(
   match(
     stmt,
     Rc(.FnCall(_, _, Rc(sargs), _, _)) => (
-      (ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(stmt, BK_ASSIGN, Option(usize).Some(usize(2))))
+      (ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || (ast_expr_is_fn_call_of(stmt, BK_ASSIGN, Option(usize).Some(usize(2))) && (ast_expr_is_atom(&sargs(usize(0))) || ast_expr_is_fn_call_of(&sargs(usize(0)), BK_COLON, Option(usize).Some(usize(2))))))
       && match(sargs.get(usize(0)).cloned(), .Some(lhs) => _m3_has_token_at(&lhs, init_tok), .None => false)
     ),
     Rc(.Atom(..)) => false

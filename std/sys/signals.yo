@@ -1,28 +1,17 @@
 //! POSIX signal numbers, as plain integers for `std/sys/signal`'s
 //! `on_signal` / `off_signal` / `kill`.
 //!
-//! Signal numbers are NOT uniform across Unix. Numbers 1-15 agree between
-//! Linux and macOS except for three, and everything above 15 was renumbered
-//! wholesale by 4.4BSD, so a portable table has to branch per platform. Four
-//! members here do (`SIGCHLD`, `SIGCONT`, `SIGSTOP`, `SIGTSTP`, via `cond` on
-//! `process.platform`); **four more differ on macOS and do NOT branch, and are
-//! therefore wrong there** — see the warnings on `SIGBUS`, `SIGURG`, `SIGUSR1`
-//! and `SIGUSR2`, and `issues/sys-signals-macos-numbers-are-linux-values.md`.
-//! Non-Unix targets take the Linux arm.
+//! Signal numbers are NOT uniform across Unix: 4.4BSD, and macOS after it,
+//! numbers eight of these differently from Linux. Those eight ask
+//! `process.platform`; non-Unix targets take the Linux number.
 //!
-//! `std/signal.yo` is the portable surface — its `Signal` enum carries its own
-//! per-platform number table (`_signal_num`) with the macOS values right, and
-//! deliberately does not read this module.
+//! `std/signal.yo` is the portable surface: its `Signal` enum takes its numbers
+//! from this module.
 //!
 //! ## Stability
 //!
-//! unstable — and not merely by convention: the table is known to be wrong on
-//! macOS for four of its 27 entries, so freezing it would freeze a bug. It is
-//! also a raw numeric table with one Yo consumer, the `std/sys/signal` tests;
-//! the supported surface is `std/signal.yo`'s `Signal` enum, which is where a
-//! new signal should be added. Freezing follows fixing the four values and
-//! deciding whether this module should exist at all rather than being folded
-//! into `std/signal.yo`'s table.
+//! unstable — a raw numeric table; the supported surface is `std/signal.yo`'s
+//! `Signal` enum, which is where a new signal should be added.
 { platform, Platform } :: import("../process");
 // ============================================================================
 // Signal Constants (POSIX signals)
@@ -42,37 +31,31 @@ SIGTRAP :: i32(5);
 /// Abort — what C's `abort()` raises, and so what a Yo panic ends up as.
 /// This is process termination.
 SIGABRT :: i32(6);
-/// Bus error — an unaligned or otherwise unmappable access.
-///
-/// **WRONG ON macOS.** 7 is Linux's number; macOS's `SIGBUS` is 10 and its 7
-/// is `SIGEMT`. This constant does not branch on `platform`, so on macOS it
-/// names the wrong signal
-/// (`issues/sys-signals-macos-numbers-are-linux-values.md`).
-SIGBUS :: i32(7);
+/// Bus error — an unaligned or otherwise unmappable access. macOS 10, Linux 7.
+SIGBUS :: cond(
+  (platform == Platform.Macos) => i32(10),
+  true => i32(7)
+);
 /// Arithmetic exception — integer divide by zero, not floating point
 /// despite the name (IEEE arithmetic does not trap by default).
 SIGFPE :: i32(8);
 /// Kill. Cannot be caught, blocked or ignored, so `on_signal` for it is
 /// pointless; `kill(pid, SIGKILL)` is the unconditional stop.
 SIGKILL :: i32(9);
-/// User-defined signal 1.
-///
-/// **WRONG ON macOS.** 10 is Linux's number; macOS's `SIGUSR1` is 30, and 10
-/// there is `SIGBUS` — so sending this on macOS crashes the target instead of
-/// poking it (`issues/sys-signals-macos-numbers-are-linux-values.md`).
-/// `std/signal.yo`'s `Signal.User1` has the right value.
-SIGUSR1 :: i32(10);
+/// User-defined signal 1. macOS 30, Linux 10.
+SIGUSR1 :: cond(
+  (platform == Platform.Macos) => i32(30),
+  true => i32(10)
+);
 /// Segmentation fault. A `-O0` Yo binary that takes this on deep recursion is
 /// out of stack, not corrupting the heap — see the `YO_MAIN_STACK_MB` note in
 /// AGENTS.md before reaching for a sanitizer.
 SIGSEGV :: i32(11);
-/// User-defined signal 2.
-///
-/// **WRONG ON macOS.** 12 is Linux's number; macOS's `SIGUSR2` is 31, and 12
-/// there is `SIGSYS`, whose default action kills the process
-/// (`issues/sys-signals-macos-numbers-are-linux-values.md`). `std/signal.yo`'s
-/// `Signal.User2` has the right value.
-SIGUSR2 :: i32(12);
+/// User-defined signal 2. macOS 31, Linux 12.
+SIGUSR2 :: cond(
+  (platform == Platform.Macos) => i32(31),
+  true => i32(12)
+);
 /// Wrote to a pipe or socket with no reader. Terminates the process by
 /// default, which is why servers normally ignore it and read the `EPIPE` from
 /// the write instead.
@@ -110,11 +93,11 @@ SIGTTIN :: i32(21);
 /// A background process tried to write to the terminal (only when the tty has
 /// `TOSTOP` set).
 SIGTTOU :: i32(22);
-/// Urgent (out-of-band) data arrived on a socket.
-///
-/// **WRONG ON macOS.** 23 is Linux's number; macOS's `SIGURG` is 16 and its 23
-/// is `SIGIO` (`issues/sys-signals-macos-numbers-are-linux-values.md`).
-SIGURG :: i32(23);
+/// Urgent (out-of-band) data arrived on a socket. macOS 16, Linux 23.
+SIGURG :: cond(
+  (platform == Platform.Macos) => i32(16),
+  true => i32(23)
+);
 /// CPU time limit exceeded (`RLIMIT_CPU`).
 SIGXCPU :: i32(24);
 /// File size limit exceeded (`RLIMIT_FSIZE`).

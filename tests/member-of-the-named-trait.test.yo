@@ -1,0 +1,154 @@
+//! A constant or an associated type of a type parameter is the one of the
+//! trait that bounds it, also where the type has another of that name
+//! (issues/fixed/2026-12-31-a-type-parameters-constant-is-the-one-of-another-trait.md).
+{ assert } :: import("std/assert");
+First :: trait(K : i32, I : Type, first : (fn(self : &Self) -> Self.I));
+Second :: trait(
+  K : i32,
+  I : Type,
+  second : (fn(self : &Self) -> Self.I),
+  (by_default : (fn(self : &Self) -> i32)) ?= (self -> Self.K),
+  (size_by_default : (fn(self : &Self) -> usize)) ?= (self -> size_of(Self.I)),
+  written : (fn(self : &Self) -> i32)
+);
+C :: struct(x : i32);
+impl(C, First(K : i32(5), I : i32, first : (self -> self.x)));
+impl(C, Second(written : (self -> Self.K), K : i32(6), I : i64, second : (self -> i64(self.x))));
+k_first :: (fn(generic(X : Type), x : &X, where(X <: First)) -> i32)({
+  _ := x;
+  X.K
+});
+k_second :: (fn(generic(X : Type), x : &X, where(X <: Second)) -> i32)({
+  _ := x;
+  X.K
+});
+size_first :: (fn(generic(X : Type), x : &X, where(X <: First)) -> usize)({
+  _ := x;
+  size_of(X.I)
+});
+size_second :: (fn(generic(X : Type), x : &X, where(X <: Second)) -> usize)({
+  _ := x;
+  size_of(X.I)
+});
+test("a type parameter's constant is its bound's", {
+  c := C(x : i32(1));
+  assert(k_first(&c) == i32(5), "First's K");
+  assert(k_second(&c) == i32(6), "Second's K");
+  assert(((C <: First).K == i32(5)) && ((C <: Second).K == i32(6)), "named by the trait");
+});
+test("a type parameter's associated type is its bound's", {
+  c := C(x : i32(1));
+  assert(size_first(&c) == usize(4), "First's I is i32");
+  assert(size_second(&c) == usize(8), "Second's I is i64");
+});
+test("Self in a default and in an impl is the trait's own", {
+  c := C(x : i32(1));
+  assert(c.by_default() == i32(6), "a constant in a default");
+  assert(c.size_by_default() == usize(8), "an associated type in a default");
+  assert(c.written() == i32(6), "a constant that the impl writes further down");
+});
+/// The bound fixes the associated type of its own trait, or names it.
+fixed :: (fn(generic(X : Type), x : &X, where(X <: Second(I := i64))) -> i64)(x.second() + i64(1));
+named :: (fn(generic(X : Type, A : Type), x : &X, where(X <: Second(I := A))) -> usize)({
+  _ := x;
+  size_of(A)
+});
+test("a bound that fixes an associated type asks its own trait", {
+  c := C(x : i32(1));
+  assert(fixed(&c) == i64(2), "Second(I := i64)");
+  assert(named(&c) == usize(8), "Second(I := A) names i64");
+  comptime_expect_error({
+    wrong :: (fn(generic(X : Type), x : &X, where(X <: Second(I := i32))) -> unit)({
+      _ := x;
+    });
+    wrong(&c);
+  }, "does not implement required trait");
+});
+Ext :: trait(K : i32, I : Type);
+impl(generic(T : Type), T, Ext(K : i32(50), I : u8));
+k_ext :: (fn(generic(X : Type), x : &X, where(X <: Ext)) -> i32)({
+  _ := x;
+  X.K
+});
+size_ext :: (fn(generic(X : Type), x : &X, where(X <: Ext)) -> usize)({
+  _ := x;
+  size_of(X.I)
+});
+test("an impl for every type changes no other trait's member", {
+  c := C(x : i32(1));
+  assert(k_ext(&c) == i32(50), "Ext's K");
+  assert(size_ext(&c) == usize(1), "Ext's I is u8");
+  assert(k_second(&c) == i32(6), "Second's K");
+  assert(size_second(&c) == usize(8), "Second's I");
+});
+/// One trait with two arguments has two members of a name.
+Conv :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(Out : Type, TAG : i32, conv : (fn(self : &Self, a : A) -> Self.Out)));
+impl(C, Conv(i32)(Out : i32, TAG : i32(1), conv : ((self, a) -> (self.x + a))));
+impl(C, Conv(bool)(Out : i64, TAG : i32(2), conv : ((self, a) -> i64(self.x))));
+size_of_bool :: (fn(generic(X : Type), x : &X, where(X <: Conv(bool))) -> usize)({
+  _ := x;
+  size_of(X.Out)
+});
+tag_of :: (fn(generic(X : Type, A : Type), x : &X, a : A, where(X <: Conv(A))) -> i32)({
+  _ := x;
+  _ := a;
+  X.TAG
+});
+test("the instance of a trait with arguments", {
+  c := C(x : i32(1));
+  assert(size_of_bool(&c) == usize(8), "Conv(bool)'s Out");
+  assert(tag_of(&c, true) == i32(2), "Conv(bool)'s TAG");
+  assert(tag_of(&c, i32(1)) == i32(1), "Conv(i32)'s TAG");
+});
+test("a type's own constant comes first, and two traits' are ambiguous", {
+  D :: struct(x : i32);
+  Other :: trait(K : i32);
+  impl(D, Other(K : i32(1)));
+  impl(D, K : i32(9));
+  assert(D.K == i32(9), "D's own K");
+  comptime_expect_error(C.K, "is ambiguous on the type C");
+  comptime_expect_error(size_of(C.I), "is ambiguous on the type C");
+});
+test("two bounds with one name select neither", {
+  c := C(x : i32(1));
+  comptime_expect_error({
+    both :: (fn(generic(X : Type), x : &X, where(X <: (First, Second))) -> i32)({
+      _ := x;
+      X.K
+    });
+    both(&c);
+  }, "is ambiguous on the type");
+  named_both :: (fn(generic(X : Type), x : &X, where(X <: (First, Second))) -> i32)({
+    _ := x;
+    ((X <: First).K * i32(10)) + (X <: Second).K
+  });
+  assert(named_both(&c) == i32(56), "each named by its trait");
+});
+/// `Holder`'s `Item` beside the one of `Iterator`.
+Holder :: trait(Item : Type);
+UpTo :: struct(at : i32, end : i32);
+impl(UpTo, Holder(Item : bool));
+impl(
+  UpTo,
+  Iterator(
+    Item : i32,
+    next : (
+      self -> {
+        self.at = (self.at + i32(1));
+        if(self.at > self.end, Option(i32).None, Option(i32).Some(self.at))
+      }
+    )
+  )
+);
+_opaque :: (fn() -> Impl(Iterator))(UpTo(at : i32(4), end : i32(6)));
+test("std's bounds read the associated type of their own trait", {
+  sum := UpTo(at : i32(0), end : i32(3)).map(v => (v * i32(10))).fold(i32(0), (a, b) => (a + b));
+  assert(sum == i32(60), "the element is an i32");
+  mut(hidden) := _opaque();
+  assert(hidden.next().unwrap() == i32(5), "the next element of an opaque iterator");
+  (mut(last) : i32) = i32(0);
+  for(hidden, v => {
+    last = v;
+  });
+  assert(last == i32(6), "and in a loop");
+});
