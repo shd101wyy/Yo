@@ -1,5 +1,4 @@
 // Written by tests/internal/yir-printer.test.yo (YO_YIR_RECORD=1).
-#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
