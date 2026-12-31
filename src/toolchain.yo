@@ -33,6 +33,7 @@
 { xz_decompress } :: import("./xz.yo");
 {
   Abi,
+  Arch,
   Os,
   TargetInfo,
   arch_triple_str,
@@ -58,16 +59,19 @@ toolchain_pins :: (fn() -> ArrayList(ToolchainPin))(
   ArrayList(ToolchainPin).from(
     [
       ToolchainPin(triple : `x86_64-unknown-linux-musl`, sha256 : `b5fb6db44acb3ab99f8ee285742e39785356a9edcbd89fd4deb474547c2daac4`, bytes : usize(44653168)),
-      ToolchainPin(triple : `aarch64-unknown-linux-musl`, sha256 : `e9082ce5dc051df8cf94f013798a96ff1f14cd4d9137cea68a526fcc90827554`, bytes : usize(41957784))
+      ToolchainPin(triple : `aarch64-unknown-linux-musl`, sha256 : `e9082ce5dc051df8cf94f013798a96ff1f14cd4d9137cea68a526fcc90827554`, bytes : usize(41957784)),
+      ToolchainPin(triple : `x86_64-pc-windows-gnullvm`, sha256 : `4a89c29b9aba7a7c30c5e8045cbb02b38ac225faef135c1bb2ceef5e007c9f1b`, bytes : usize(41581064)),
+      ToolchainPin(triple : `aarch64-pc-windows-gnullvm`, sha256 : `dccb0db1a0c7366ebccf7112b602c04e1b57aaf6c6e5b2865e0381c508742027`, bytes : usize(38377652))
     ]
   )
 );
 /// The archive for this machine, or `.None` when none is published for it.
 toolchain_pin :: (fn(ensures(match(&r, .Some(found) => (found.sha256.len() == usize(64)), .None => true))) -> (r : Option(ToolchainPin)))({
   host := host_target();
-  // One static executable serves glibc and musl hosts alike.
   triple := cond(
+    // One static executable serves glibc and musl hosts alike.
     (host.os == Os.Linux) => `${arch_triple_str(host.arch)}-unknown-linux-musl`,
+    // Whichever C library this command builds for.
     (host.os == Os.Windows) => `${arch_triple_str(host.arch)}-pc-windows-gnullvm`,
     true => host.triple.clone()
   );
@@ -306,8 +310,8 @@ gc_toolchains :: (fn(io : Io, ensures(match(&r, .Ok(_) => (!old(find_toolchain()
   removed
 });
 /// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On the hosts whose gate it has
-/// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux.
-bundled_is_default :: (fn(ensures(!r || toolchain_pin().is_some())) -> (r : bool))((host_target().os == Os.Linux) && toolchain_pin().is_some());
+/// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux and Windows.
+bundled_is_default :: (fn(ensures(!r || toolchain_pin().is_some())) -> (r : bool))(((host_target().os == Os.Linux) || (host_target().os == Os.Windows)) && toolchain_pin().is_some());
 /// The C compiler of a command that was given no `--cc`: the bundled toolchain where it is the default, whether or not the
 /// machine has a compiler. Elsewhere the first one on `PATH`, and the bundled toolchain when there is none.
 default_cc :: (fn(io : Io, ensures(!bundled_is_default() || match(&r, .Some(cc) => (cc.* == BUNDLED_CC), .None => false))) -> (r : Option(String)))({
@@ -518,7 +522,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
   same_machine := ((host.arch == target.arch) && (host.os == target.os));
   cond(
     !same_machine => .Some(`the bundled C toolchain has sanitizer runtimes for the machine it runs on (${host.triple}), not for ${target.triple}.`),
-    is_target_windows(target) => .Some(`the bundled C toolchain has no sanitizer for ${target.triple} yet. Use --cc clang with --target ${arch_triple_str(target.arch)}-pc-windows-msvc.`),
+    is_target_windows(target) => .Some(`the bundled C toolchain has no sanitizer for ${target.triple}. ${if(target.arch == Arch.X86_64, "Pass --cc clang, which needs LLVM and Visual Studio.", "There is none for Windows on this architecture.")}`),
     (is_target_macos(target) && (kind.* == "leak")) => .Some(`there is no leak sanitizer of its own for ${target.triple}. Use --sanitize address and run the program with ASAN_OPTIONS=detect_leaks=1.`),
     (is_target_musl(target) && (kind.* != "undefined")) => .Some(`there is no ${kind} sanitizer for musl; only \`undefined\` works on ${target.triple}. Use --target ${arch_triple_str(target.arch)}-unknown-linux-gnu.`),
     true => .None
