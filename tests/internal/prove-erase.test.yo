@@ -15,6 +15,7 @@
 { mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
 { BodyKind, CheckKind, Phase, StmtId } :: import("../../src/yir/body.yo");
 { erase_checks } :: import("../../src/yir/erase.yo");
+{ kind_suspends, lay_out_frame } :: import("../../src/yir/frames.yo");
 { validate, report_v8 } :: import("../../src/yir/validate.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies } :: import("../../src/verifier/yir/gen.yo");
@@ -132,4 +133,39 @@ test("prove erase: a check of what a coroutine accepts stays, were every check p
   });
   // One where the body begins and one where the `yield` goes on.
   assert((entries == usize(2)) && (items == usize(1)), `${entries} of accepts, ${items} of yields`);
+});
+test("prove erase: a check goes before the frame of its body is laid out, and from no body that has one", {
+  path := `tests/yir/erase/steps.yo`;
+  text := io.await(read_to_string(&path, io)).ok().expect("the program is read");
+  mut(bodies) := _bodies_of(&path, &text, io);
+  mut(proved) := ArrayList(ArrayList(StmtId)).new();
+  for(&bodies.all, body => {
+    mut(checks) := ArrayList(StmtId).new();
+    for(body.stmts.indices(), s => if(match(&body.stmts(s), .Check(_, _, _) => true, _ => false), checks.push(u32(s))));
+    proved.push(checks);
+  });
+  before := erasable_checks(&bodies, &proved);
+  (mut(laid_out) : usize) = usize(0);
+  (mut(taken) : usize) = usize(0);
+  for(
+    bodies.all.indices(),
+    n => if(kind_suspends(bodies.all(n).kind), {
+      mut(without) := erase_checks(bodies.all.index(n), &before(n).gone);
+      taken = (taken + before(n).gone.len());
+      name := without.name.clone();
+      assert(lay_out_frame(&mut without, &ArrayList(StmtId).new()).is_ok(), `${name}: the frame is laid out without the checks`);
+      assert(validate(&without, Phase.Emit).is_empty(), `${name}: is valid with its frame`);
+      assert(lay_out_frame(bodies.all.index_mut(n), &ArrayList(StmtId).new()).is_ok(), `${name}: the frame is laid out`);
+      laid_out = (laid_out + usize(1));
+    })
+  );
+  assert((laid_out >= usize(4)) && (taken >= usize(5)), `${laid_out} bodies that suspend, ${taken} checks`);
+  after := erasable_checks(&bodies, &proved);
+  for(
+    bodies.all.indices(),
+    n => if(bodies.all(n).frame.is_some(), {
+      assert(after(n).gone.is_empty(), "nothing goes from a body whose frame is laid out");
+      assert(after(n).stays.len() == proved(n).len(), "each check has its reason");
+    })
+  );
 });
