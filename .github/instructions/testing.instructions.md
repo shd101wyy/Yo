@@ -257,6 +257,18 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
 
+### Generated run-time programs
+
+- `python3 -I scripts/program-fuzz.py --yo <yo> --std-path ./std --seed 1 --seconds 600`: random functions, `Result`
+  functions with `try`, generators and tasks, made of nested blocks, `match`, loops, early exits, lends and values with a
+  destructor. Python computes what each call gives, the order of its calls and drops, and how many values stay alive. Run
+  it with new seeds after a change to how a body is lowered, printed or dropped. `--via yir,llvm` compiles each program
+  with the YIR printer (a body it cannot print is then an error) and with the LLVM backend. A failing program stays in
+  the directory it names. `--seed <seed> --programs 1` makes it again, and with `--trace F,A,B` it prints the first event at
+  which the program and the model part in the call `fnF(A, B)`.
+- CI runs eight fixed seeds on every battery (`test` job) and fifty minutes of new ones each night
+  (`generated-programs.yml`, not a `merge-gate` need). A red night is an older bug: file it.
+
 ### Generated programs for compile-time code
 
 - `scripts/comptime-writes-fuzz.py --yo <yo> --seed 1 --seeds 4`: random functions that write scalars, elements,

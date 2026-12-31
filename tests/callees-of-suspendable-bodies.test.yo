@@ -1,0 +1,102 @@
+//! A function that a `gen` or `coro` body calls, or a closure that owns its
+//! captures, is a body of its own, also when the call is what evaluates its body: a generic function at its first
+//! use with these arguments, a compile-time function at every execution. Its
+//! `recur` runs it again and its `try` leaves it
+//! (issues/fixed/2026-12-31-a-generic-function-first-used-in-a-gen-body-is-checked-as-a-part-of-it.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+count :: (fn(generic(T : Type), n : i32, x : T) -> i32)(if(n > i32(0), i32(1) + recur(n - i32(1), x), i32(0)));
+half :: (fn(n : i32) -> Result(i32, i32))(if((n % i32(2)) == i32(0), .Ok(n / i32(2)), .Err(n)));
+quarter :: (fn(generic(T : Type), n : i32, x : T) -> Result(i32, i32))({
+  h := try(half(n));
+  .Ok(try(half(h)))
+});
+factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(if(n <= 1, 1, n * recur(n - 1)));
+/// `true` and the other arguments below make instances of the functions above
+/// that nothing else in the file uses.
+counts :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(count(n, true));
+    yield(count(n + i32(1), u8(0)));
+  })
+);
+test("a generic function first used in a gen body calls itself", {
+  mut(g) := counts(i32(4));
+  assert(g.next() == .Some(i32(4)), "the instance at bool");
+  assert(g.next() == .Some(i32(5)), "the instance at u8");
+  assert(g.next().is_none(), "the end");
+});
+quarters :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(match(quarter(n, true), .Ok(v) => v, .Err(e) => (e + i32(100))));
+    yield(i32(7));
+  })
+);
+test("a try in a generic function first used in a gen body leaves that function", {
+  mut(g) := quarters(i32(8));
+  assert(g.next() == .Some(i32(2)), "8 / 4");
+  assert(g.next() == .Some(i32(7)), "the generator goes on");
+  mut(h) := quarters(i32(6));
+  assert(h.next() == .Some(i32(103)), "6 / 2 is odd: the failure is a value here");
+  assert(h.next() == .Some(i32(7)), "the generator goes on after a failure");
+  assert(h.next().is_none(), "the end");
+});
+/// The item is a `Result`, which a `try` of the `gen` body itself could end.
+quarter_results :: (fn(n : i32) -> Impl(Iterator(Item := Result(i32, i32))))(
+  gen({ n }() => {
+    yield(quarter(n, u16(0)));
+    yield(Result(i32, i32).Ok(i32(7)));
+  })
+);
+test("a try in the callee does not end a generator of results", {
+  mut(g) := quarter_results(i32(5));
+  match(g.next(), .Some(.Err(e)) => assert(e == i32(5), "the odd number"), _ => assert(false, "a failure as an item"));
+  match(g.next(), .Some(.Ok(v)) => assert(v == i32(7), "the next item"), _ => assert(false, "the generator goes on"));
+  assert(g.next().is_none(), "the end");
+});
+factorials :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    yield(i32(factorial(5)));
+    comptime(k) := factorial(4);
+    yield(i32(k));
+  })
+);
+test("a compile-time function called in a gen body calls itself", {
+  mut(g) := factorials();
+  assert(g.next() == .Some(i32(120)), "5!");
+  assert(g.next() == .Some(i32(24)), "4!");
+});
+steps :: (fn() -> Impl(Coroutine(i32)(Yield := i32, Return := Result(bool, i32))))(
+  coro((first : i32) => {
+    second := yield(count(first, i8(0)));
+    third := yield(match(quarter(second, i8(0)), .Ok(v) => v, .Err(e) => (e + i32(100))));
+    try(half(third));
+    .Ok(true)
+  })
+);
+test("the callees of a coro body are bodies of their own", {
+  mut(c) := steps();
+  match(c.resume(i32(3)), .Yielded(v) => assert(v == i32(3), "count"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(i32(6)), .Yielded(v) => assert(v == i32(103), "the callee's failure is a value"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(i32(9)), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r.is_err(), "the body's own try completes it"));
+});
+run_once :: (fn(f : Impl(FnOnce() -> i32)) -> i32)(f());
+test("the callees of a closure that owns its captures call themselves", {
+  s := String.from("abc");
+  n := run_once({ s }() => {
+    moved := s;
+    count(i32(4), u32(0)) + i32(moved.len()) + i32(factorial(3))
+  });
+  assert(n == i32(13), "4 and 3 and 3!");
+});
+hands_out :: (fn(generic(T : Type), n : i32, x : T) -> unit)({
+  yield(n);
+});
+test("a callee cannot yield for the body that calls it (E0941)", {
+  comptime_expect_error({
+    _g := gen(() => {
+      hands_out(i32(1), true);
+      yield(i32(2));
+    });
+  }, "`yield` outside a `gen` or `coro` body");
+});
