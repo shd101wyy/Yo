@@ -237,9 +237,15 @@ test("a wrap admits its operand alone", {
 // `unsafe.cast` reads the value its argument refers to: a struct has no cast to
 // a pointer. The pointer to a place is `addr_of`.
 CastStruct :: struct(n : i32);
-_struct_pointer :: (fn(r : &CastStruct) -> *CastStruct)(unsafe(addr_of(r.*)));
+CastNewtype :: newtype(p : *i32);
+_struct_pointer :: (fn(r : &mut CastStruct) -> *CastStruct)(unsafe(addr_of(r.*)));
 test("unsafe.cast of a struct to a pointer is refused", {
-  x := CastStruct(n : i32(7));
-  comptime_expect_error(unsafe(unsafe.cast(&x, *CastStruct)), "has no cast to `*CastStruct`");
-  assert(unsafe(_struct_pointer(&x).*.n) == i32(7), "addr_of gives the pointer");
+  mut(x) := CastStruct(n : i32(7));
+  comptime_expect_error(unsafe(unsafe.cast(&x, *CastStruct)), "has no cast to `*(CastStruct)`");
+  assert(unsafe(_struct_pointer(&mut x).*.n) == i32(7), "addr_of gives the pointer");
+  pair := (i32(1), i32(2));
+  comptime_expect_error(unsafe(unsafe.cast(&pair, i64)), "has no cast to `i64`");
+  mut(n) := i32(5);
+  held := CastNewtype(p : unsafe(addr_of(n)));
+  assert(unsafe(unsafe.cast(&held, *i32).*) == i32(5), "a newtype over a pointer is the pointer");
 });

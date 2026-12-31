@@ -106,7 +106,7 @@
   rprobe_stats_on,
   enclosing_instance
 } :: import("../context.yo");
-{ is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type, is_counted_handle_value_type, is_counted_cell_type } :: import("../../types/guards.yo");
+{ is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, is_future_value_type, note_future_captures, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, note_scoped_handle_type, type_holds_scoped_handle, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
@@ -12303,9 +12303,23 @@ evaluate_function_call :: (
     }
   )
 });
+/// A value of `t` is a struct, a tuple's struct or an array in C, no scalar. A counted
+/// cell is a pointer there, and a newtype over one field is that field.
+_is_an_aggregate_in_c :: (fn(t : &TypeValue, ensures(!aggregate || !is_pointer_type(t))) -> (aggregate : bool))(
+  match(
+    t,
+    Rc(.Struct({ field_types : fields, is_reference_semantics : is_ref, is_newtype : is_nt })) => cond(
+      is_ref.* => false,
+      (is_nt.* && (fields.len() == usize(1))) => match(fields.get(usize(0)), .Some(only) => recur(&only), .None => false),
+      true => true
+    ),
+    Rc(.Tuple(..)) => true,
+    Rc(.Array(..)) => true,
+    _ => false
+  )
+);
 /// `unsafe.cast(r, *X)` of an `r : &X` reads the `X` that `r` refers to, and a
-/// struct, a tuple or an array has no cast to a scalar. One that is a pointer
-/// in C (a handle, a `Box`) has one.
+/// struct, a tuple or an array has no cast to a scalar (`_is_an_aggregate_in_c`).
 _reject_cast_of_an_aggregate :: (fn(call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
   callee := match(call, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(..)) => return(.Ok(())));
   is_cast := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)), .Some(ci) => match(extern_function_name(&ci.ty()), .Some(name) => (name == BF_YO_AS), .None => false), .None => false);
@@ -12315,14 +12329,7 @@ _reject_cast_of_an_aggregate :: (fn(call : &AstExpr, ctx : &EvalContext) -> Resu
   info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(call)), .Some(i) => i, .None => return(.Ok(())));
   given := match(info.runtime_arg_exprs_in_order(), .Some(args) => match(args.get(usize(0)).cloned(), .Some(g) => g, .None => return(.Ok(()))), .None => return(.Ok(())));
   from := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&given)), .Some(gi) => t_refine_inner(&t_slot_pointee(&gi.ty())), .None => return(.Ok(())));
-  has_no_cast := match(
-    &from,
-    Rc(.Struct({ id : _ })) => (!is_counted_handle_value_type(&from) && !is_counted_cell_type(&from) && unique_box_payload_type(&from).is_none()),
-    Rc(.Tuple(..)) => true,
-    Rc(.Array(..)) => true,
-    _ => false
-  );
-  if(!has_no_cast || type_contains_some_type(&from), {
+  if(!_is_an_aggregate_in_c(&from) || type_contains_some_type(&from), {
     return(.Ok(()));
   });
   from_ty := type_to_string_for_message(&from);

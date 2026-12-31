@@ -37,6 +37,9 @@ A function literal whose written type differs, `(v : Tag(u8)) => …` where `A` 
 is still `Tag(A)` when `_check_annotation_at_slot` (`src/evaluator/values/anonymous-function.yo`) looks at it, and an open slot is
 not judged. A program that calls such a function ends in the C error above; one that never calls it is accepted.
 
+Seen beside it on 2026-12-31: a closure literal at such a slot is not refused for `r := &xs(usize(0))`, which is E0927 in any
+other body (`takes_tag((x : Tag(i32)) => { …; r := &xs(usize(0)); r.* }, i32(1))`). Not traced.
+
 ## Test
 
 The reproducer and its `Option(Tag(A))` form, compiled and run.
