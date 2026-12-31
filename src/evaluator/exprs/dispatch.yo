@@ -770,13 +770,19 @@ _evaluate_expression :: (
           .Ok(try(evaluate_test(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_COND, .None)) =>
           {
-            joined := try(evaluate_cond(expr, env, ctx));
+            around := ctx.run_time_region.clone();
+            evaluated := evaluate_cond(expr, env, ctx);
+            ctx.run_time_region = around;
+            joined := try(evaluated);
             try(_judge_joined_functions(&joined, "An arm of this `cond`", ctx));
             .Ok(joined)
           },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_MATCH, .None)) =>
           {
-            joined := try(evaluate_match(expr, env, ctx));
+            around := ctx.run_time_region.clone();
+            evaluated := evaluate_match(expr, env, ctx);
+            ctx.run_time_region = around;
+            joined := try(evaluated);
             try(_judge_joined_functions(&joined, "An arm of this `match`", ctx));
             .Ok(joined)
           },
@@ -1161,7 +1167,12 @@ _evaluate_expression :: (
           ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_OP_AND, .None)) ||
             ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_OP_OR, .None))
         ) =>
-          .Ok(try(evaluate_and_or(expr, env, ctx))),
+          {
+            around := ctx.run_time_region.clone();
+            evaluated := evaluate_and_or(expr, env, ctx);
+            ctx.run_time_region = around;
+            .Ok(try(evaluated))
+          },
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_CONSUME, .None)) =>
           .Ok(try(evaluate_consume(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_TRY, .None)) =>
@@ -1325,7 +1336,12 @@ _evaluate_expression :: (
           .Ok(try(evaluate_yo_build_functions(expr, env, ctx)))
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_WHILE, .None)) =>
-          .Ok(try(evaluate_while(expr, env, ctx, usize(0)))),
+          {
+            around := ctx.run_time_region.clone();
+            evaluated := evaluate_while(expr, env, ctx, usize(0));
+            ctx.run_time_region = around;
+            .Ok(try(evaluated))
+          },
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_VA_START, .None)) =>
           .Ok(try(evaluate_va_start(expr, env, ctx))),
         // `Type.fold_fields(...)`, `Type.variant_index(...)`,

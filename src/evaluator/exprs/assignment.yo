@@ -68,7 +68,7 @@
   find_variable_in_env_at
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ EvalContext, ExpectedTypeCtx, CaptureUsage, track_variable_usage, call_rerun_pending_def_evals, fn_ctx_returns_comptime } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, CaptureUsage, track_variable_usage, call_rerun_pending_def_evals, fn_ctx_returns_comptime, in_untaken_match_arm } :: import("../context.yo");
 { function_param_mutation_mask, param_mutation_mask_hits, ParamMutationMask, d1_record_global_write } :: import("../effects/mutation-summary.yo");
 {
   EvalValue,
@@ -93,7 +93,7 @@
 { type_to_string, type_display_name } :: import("../../types/string.yo");
 { judge_function_argument_markers, function_value_slot_mismatch, is_slot_typed_literal, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { flag_flow_violation, raise_flow_violation } :: import("../../types/flowability.yo");
-{ is_opaque_impl_type, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, join_static_bit, type_holds_scoped_handle, is_future_value_type } :: import("../../types/utils.yo");
+{ is_opaque_impl_type, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, join_static_bit, type_holds_scoped_handle, is_future_value_type, type_requires_comptime_modifier } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
@@ -408,15 +408,26 @@ reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, t
 /// `in_compile_time_fn_body`), not a CTFE execution or capability analysis
 /// (`force_compile_time_bindings`, `ctfe_depth`). There it is rejected when
 /// the binding is declared outside that body (module level, or an enclosing
-/// function), or when the value written is a runtime one (`rhs_is_runtime`).
-/// A body's own `mut(a) :: 1; a = 2;` stays a compile-time reassignment
+/// function), when the value written is a runtime one (`rhs_is_runtime`), or
+/// when the binding is declared before a branch or loop that a runtime value
+/// decides about and the write is inside it (`EvalContext.run_time_region`,
+/// issues/fixed/2026-12-31-a-compile-time-variable-written-in-a-run-time-branch-is-written-once-while-compiling.md).
+/// Otherwise a body's own `mut(a) :: 1; a = 2;` stays a compile-time reassignment
 /// (decision 47: a compile-time binding written at all is declared
 /// `mut(a) ::` or `comptime(mut(a)) :=`, E0917 otherwise), and so does the
 /// same write of a runtime value: still E0918.
 _reject_runtime_write_of_comptime_binding :: (
   fn(v : &Variable, write_tok : &Token, rhs_is_runtime : bool, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  if(!v.*.*.is_compile_time_only() || ctx.force_compile_time_bindings || ctx.is_analyzing_ctfe_capability || (ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx), {
+  if(!v.*.*.is_compile_time_only() || ctx.is_analyzing_ctfe_capability || (ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx), {
+    return(.Ok(()));
+  });
+  // The program decides whether this write happens, and the uses after it are
+  // folded to one value. The value of a `::` in such code (`d :: { c = 5; 3 }`)
+  // is no way around that. (In an arm that a known `match` does not take the
+  // write is undone.)
+  decided_at := match(&ctx.run_time_region, .Some(r) => if((v.*.*.id() < r.first_id) && !in_untaken_match_arm(ctx), Option(Token).Some(Rc.clone(r.at)), Option(Token).None), .None => Option(Token).None);
+  if(ctx.force_compile_time_bindings && decided_at.is_none(), {
     return(.Ok(()));
   });
   sub := match(&ctx.is_evaluating_function_body_or_async_block, .Some(s) => s.clone(), .None => return(.Ok(())));
@@ -424,7 +435,7 @@ _reject_runtime_write_of_comptime_binding :: (
   // an async or test block has none (as in `_captured_root_of_place`).
   own_floor := match(sub.kind, .FunctionBody => (sub.eval_env.frame_count() - usize(1)), _ => sub.eval_env.frame_count());
   outside := (v.*.*.frame_level < own_floor);
-  if(!outside && !rhs_is_runtime, {
+  if(!outside && !rhs_is_runtime && decided_at.is_none(), {
     return(.Ok(()));
   });
   name := v.*.*.name.clone();
@@ -432,13 +443,28 @@ _reject_runtime_write_of_comptime_binding :: (
   // the runtime globals emitted as C statics), so the definition label below
   // is what shows where it lives.
   first := cond(
+    (!outside && !rhs_is_runtime) => `Cannot assign "${name}" here: it is a compile-time constant (a \`::\` binding) declared outside this code, and the program decides when it runs whether, or how often, the assignment happens. Every use of it after this is folded to one value while compiling.`,
     outside => `Cannot assign "${name}" when the program runs: it is a compile-time constant (a \`::\` binding) declared outside this body. Every use of it was folded to its value while compiling, so a runtime write would leave the folded uses reading the old value.`,
     true => `Cannot assign a runtime value to "${name}": it is a compile-time constant (a \`::\` binding), whose value must be known while compiling.`
   );
-  help := `declare it as a mutable runtime binding instead (\`mut(${name}) := ...;\`, at module level for a global), which the program can write`;
+  no_run_time_form := type_requires_comptime_modifier(&variable_value_type(v));
+  help := cond(
+    (!outside && !rhs_is_runtime) => cond(
+      no_run_time_form => `move the assignment out of the branch or the loop`,
+      true => `declare it as a mutable runtime binding (\`mut(${name}) := ...;\`), which the program can write, or move the assignment out of the branch or the loop`
+    ),
+    true => `declare it as a mutable runtime binding instead (\`mut(${name}) := ...;\`, at module level for a global), which the program can write`
+  );
   entries := ArrayList(TokenAndError).new();
   entries.push(TokenAndError(token : Rc.clone(write_tok.*), error_message : first));
   entries.push(TokenAndError(token : Rc.clone(v.*.*.token), error_message : `"${name}" is defined here:`));
+  match(
+    decided_at,
+    .Some(at) => if(!outside && !rhs_is_runtime, {
+      entries.push(TokenAndError(token : at, error_message : `This is what the program decides it by:`));
+    }),
+    .None => ()
+  );
   try(
     raise_flow_violation(
       with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_COMPTIME_BINDING_RUNTIME_WRITE),
