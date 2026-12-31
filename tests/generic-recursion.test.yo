@@ -114,6 +114,18 @@ test("a method reached again at another type through a second generic function",
   assert(s.show(i32(5), i32(2)) == i32(1040), "through two methods, at a struct");
   assert(s.show(i32(5), i32(3)) == i32(47), "through a free function, at f64");
 });
+/// The same with functions. The check of `_second` makes `_shows` at `f64`
+/// first, and `main` meets that instance inside its own recursion
+/// (issues/fixed/2026-12-31-a-recursive-generic-instance-first-met-through-its-own-recursion-has-no-body-in-c.md).
+_shows :: (fn(generic(T : Type), v : T, n : i32, where(T <: Name)) -> i32)(cond((n == i32(0)) => v.name(), (n == i32(1)) => _at_u8(v), true => _first(v)));
+_at_u8 :: (fn(generic(T : Type), v : T, where(T <: Name)) -> i32)(_shows(u8(1), i32(0)) + v.name());
+_first :: (fn(generic(T : Type), v : T, where(T <: Name)) -> i32)(_second(v));
+_second :: (fn(generic(T : Type), v : T, where(T <: Name)) -> i32)(_shows(f64(1.5), i32(0)) + v.name());
+test("functions that reach each other at three types", {
+  assert(_shows(i32(5), i32(1)) == i32(40), "8 at u8 and 32 at i32");
+  assert(_shows(i32(5), i32(2)) == i32(47), "15 at f64 and 32 at i32");
+  assert(_shows(Around(u8)(u : u8(1)), i32(2)) == i32(1023), "at a struct");
+});
 test("methods that call each other at one type end", {
   s := Say(n : i32(0));
   assert(s.show(i32(5), i32(13)) == i32(34), "two deep: show and again");
