@@ -554,8 +554,9 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - Nothing of x86_64 has run yet: that Mac is arm64 and has no Rosetta. The Intel archive has the same file names as the arm64 one, its
   `yo-cc` has a valid signature and needs macOS 11 and the system's libraries alone, and the arm64 `yo-cc` links with its libraries:
   C, IR, ThinLTO, an archive, debug information, the three sanitizers and mimalloc's object.
-- `gate-macos.sh` with Apple's compiler and linker hidden from its process: `bare`, `cc` and `smoke` pass with that archive. The
-  language suite and std's tests pass with the archive of 22.1.8-2 (8,595 tests), which has the same macOS files.
+- `gate-macos.sh` with Apple's compiler and linker hidden from its process: with the arm64 archive, `bare`, `cc`, `smoke`, `self`
+  (`yo` compiled whole in 618 s, and it checks `./src`) and the language suite with std's tests (8,595, none failed) pass on one commit.
+  GitHub's runners, with Xcode moved away, have not run it.
 - `yo install` needs a `git` for a dependency from git. A Mac without the Command Line Tools has none, and the bundled toolchain
   does not change that.
 
