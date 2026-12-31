@@ -446,3 +446,56 @@ test("a unit function under an ensures runs its statements and its returns", {
   called(&mut a);
   assert(a == i32(3), "a tail call");
 });
+
+// issues/fixed/2026-12-22-an-ensures-that-reads-a-static-str-result-is-refused.md
+_keep_static :: (fn(s : &(str, static), ensures(r.len() == s.len())) -> (r : &(str, static)))(s);
+test("an ensures reads a static str result", {
+  assert(_keep_static("abc").len() == usize(3), "the parameter");
+});
+
+// A clause's pattern binding with the name of a local of the body
+// (issues/fixed/2026-12-20-a-contract-s-binding-named-like-a-body-local-loses-its-read-the-c-does-not-compile.md).
+_CnCell :: struct(x : i32);
+_CnBoth :: struct(invariant : Option(Rc(_CnCell)), decreases : Option(Rc(_CnCell)));
+_cn_positive :: (fn(v : &Rc(_CnCell)) -> bool)(v.*.*.x > i32(0));
+_cn_build :: (
+  fn(
+    k : usize,
+    ensures(
+      match(
+        &r,
+        .Err(err) => (err.* > i32(0)),
+        .Ok(parts) => (
+          match(
+            &parts.*.invariant,
+            .None => true,
+            .Some(inv) => _cn_positive(inv)
+          )
+          && match(
+            &parts.*.decreases,
+            .None => true,
+            .Some(dec) => _cn_positive(dec)
+          )
+        )
+      )
+    )
+  ) -> (r : Result(_CnBoth, i32))
+)({
+  if(k == usize(0), {
+    return(.Err(i32(1)));
+  });
+  (inv : Option(Rc(_CnCell))) = Option(Rc(_CnCell)).None;
+  (dec : Option(Rc(_CnCell))) = Option(Rc(_CnCell)).None;
+  mut(i) := usize(0);
+  while(i < k, i = (i + usize(1)), {
+    if(i == usize(2), {
+      return(.Err(i32(2)));
+    });
+  });
+  .Ok(_CnBoth(invariant : inv, decreases : dec))
+});
+test("a clause binding named like a body local", {
+  assert(_cn_build(usize(0)).is_err(), "before the locals");
+  assert(_cn_build(usize(2)).is_ok(), "the tail");
+  assert(_cn_build(usize(9)).is_err(), "inside the loop");
+});

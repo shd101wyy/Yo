@@ -2,7 +2,9 @@
 
 **Severity:** S2 — `yo compile --target x86_64-pc-windows-gnu --cc zig` fails on every program with a C compiler error that names no Yo setting, so zig cannot cross-compile to Windows.
 
-**Status:** OPEN. Found 2026-12-22 with the v0.2.91 release, on Linux x86-64.
+**Fixed (2026-12-31):** `zig_triple` (34e1445029, #2818) gives zig its own spelling; the reproducer cross-compiles (not run). Pinned in `tests/internal/toolchain.test.yo`.
+
+**Status:** open when filed. Found 2026-12-22 with the v0.2.91 release, on Linux x86-64.
 
 ## Reproducer
 

@@ -2,6 +2,8 @@
 
 **Severity:** S3: `r.n = v` on a `&mut` match's binding of a `&mut` payload stops `yo check` with an internal-sounding message, no code and no help; the working spelling `r.*.*.n` is never named.
 
+**Fixed (2026-12-31):** `r.n = i32(5)` is accepted and writes the referent; the repairing commit was not identified. Pinned in `tests/ref-payload-binding.test.yo`.
+
 Filed 2026-11-30 by lane v82-s1-scrutinee while writing the accepted rows of
 `issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md`.
 

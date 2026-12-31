@@ -2,8 +2,10 @@
 
 **Severity:** S3 — a misleading diagnostic: the program is correctly rejected (a tuple has no `Eq` or `Ord` impl), but the message sends the reader to a type mismatch instead of the missing trait.
 
+**Fixed (2026-12-31):** tuples of 2 to 4 `Eq` elements compare since v0.2.91, and an element with no `Eq` is E0610 naming the operator. Pinned in `tests/tuple-trait-impls.test.yo`.
+
 - Filed: 2026-12-16 from the language-feature gap audit (G3).
-- Status: open.
+- Status: open when filed.
 - No duplicate: nothing in `issues/` quotes "Expected: bool" with "Given: unit".
 - The missing impls are `issues/fixed/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md`; once they land this diagnostic is reachable only for a tuple with an element that lacks the trait.
 

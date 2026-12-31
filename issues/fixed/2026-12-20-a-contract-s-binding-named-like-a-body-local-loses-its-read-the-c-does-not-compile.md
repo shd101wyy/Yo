@@ -2,8 +2,10 @@
 
 **Severity:** S2 — a valid program fails to build with C errors that name generated code (`passing argument 1 of 'yo_id_…' from incompatible pointer type`) and no Yo diagnostic; the trigger is a name the writer of the clause has no reason to avoid, and `yo check` passes. It is not a miscompile: in every case the two C types differ, so the C compiler refuses the file. Renaming the clause's binding is the workaround.
 
-- Filed: 2026-12-20 (the coordinator, gating the [`VERDICTS-123`](../plans/verdicts/VERDICTS-123-loop-clauses-in-the-head.md) implementation: the stage-1 build of `feat/loop-clauses-in-the-head` at `88c55656e4` failed on `src/expr.yo`'s `while_parts`, whose clause bound `inv` and `dec` beside the body's locals of the same names — ten errors, after every `check` had passed).
-- Status: open.
+**Fixed (2026-12-31):** the reproducer compiles and prints `false` three times; the repairing commit was not identified. Pinned in `tests/contracts-every-return.test.yo`.
+
+- Filed: 2026-12-20 (the coordinator, gating the [`VERDICTS-123`](../../plans/verdicts/VERDICTS-123-loop-clauses-in-the-head.md) implementation: the stage-1 build of `feat/loop-clauses-in-the-head` at `88c55656e4` failed on `src/expr.yo`'s `while_parts`, whose clause bound `inv` and `dec` beside the body's locals of the same names — ten errors, after every `check` had passed).
+- Status: open when filed.
 
 ## Reproducer
 
