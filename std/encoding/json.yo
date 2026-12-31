@@ -33,10 +33,10 @@
 { ArrayList } :: import("../collections/array-list");
 { HashMap } :: import("../collections/hash-map");
 { replace } :: import("../mem");
-{ snprintf } :: import("../libc/stdio");
 { atof, strtoll } :: import("../libc/stdlib");
 { Error } :: import("../error");
 { Display } :: import("../fmt");
+{ float_text, FLOAT_TEXT_SIZE } :: import("../fmt/float");
 utf8 :: import("./utf8");
 // ============================================================================
 // JsonError
@@ -1231,30 +1231,18 @@ _write_str_escaped :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
   });
   out.push(u8(34)); // '"'
 });
-/// The shortest of `%.15g`, `%.16g` and `%.17g` that reads back as `v`; 17
-/// digits always do. JSON has no spelling for NaN or an infinity, so those
-/// are written `null`, as JavaScript's `JSON.stringify` writes them.
+/// The text of `v` is the one `Display` writes (`std/fmt/float.yo`). JSON has
+/// no spelling for NaN or an infinity, so those are written `null`, as
+/// JavaScript's `JSON.stringify` writes them.
 _write_number :: (fn(v : f64, out : &mut ArrayList(u8), ensures(out.len() > old(out.len()))) -> unit)({
-  mut(buf) := Array(u8, usize(32)).fill(u8(0));
-  buf_ptr := unsafe(addr_of(buf(usize(0))));
+  mut(buf) := Array(u8, FLOAT_TEXT_SIZE).fill(u8(0));
   // `v - v` is 0 for every finite value and NaN otherwise.
-  cond(
-    ((v - v) != f64(0.0)) => {
-      unsafe(snprintf((*char)(buf_ptr), usize(32), "null"));
-    },
-    true => {
-      mut(digits) := i32(15);
-      while(true, digits = (digits + i32(1)), {
-        unsafe(snprintf((*char)(buf_ptr), usize(32), "%.*g", digits, v));
-        cond(
-          ((digits == i32(17)) || (unsafe(atof((*char)(buf_ptr))) == v)) => break,
-          true => ()
-        );
-      });
-    }
-  );
-  mut(i) := usize(0);
-  while(buf(i) != u8(0), i = (i + usize(1)), out.push(buf(i)));
+  if((v - v) != f64(0.0), {
+    for("null".bytes(), b => out.push(b));
+    return();
+  });
+  n := float_text(v, false, &mut buf);
+  for(usize(0) .. n, i => out.push(buf(i)));
 });
 _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
   match(

@@ -41,6 +41,7 @@
 { ArrayList } :: import("../collections/array-list");
 { Error } :: import("../error");
 { Display } :: import("../fmt");
+{ float_text, FLOAT_TEXT_SIZE } :: import("../fmt/float");
 { DateTime } :: import("../time/datetime");
 { snprintf } :: import("../libc/stdio");
 // Registers `f64.is_nan` / `f64.is_infinite` and the non-finite constants.
@@ -2451,11 +2452,9 @@ _key_string :: (fn(key : &str) -> String)({
   _write_key(key, &mut out);
   String.from_bytes(out)
 });
-/// A float, in the SHORTEST `%g` rendering that reads back as the same
-/// double (`%g`'s default 6 significant digits would turn
-/// `3.141592653589793` into `3.14159`, and a fixed `%.17g` would turn `3.14`
-/// into `3.1400000000000001`). A rendering with neither `.` nor an exponent
-/// gets `.0` appended, because TOML would otherwise read it as an integer.
+/// A float in the text that `Display` writes (`std/fmt/float.yo`). One with
+/// neither `.` nor an exponent gets `.0` appended, because TOML would otherwise
+/// read it as an integer.
 _write_f64 :: (fn(v : f64, out : &mut ArrayList(u8)) -> unit)({
   cond(
     v.is_nan() => {
@@ -2471,41 +2470,16 @@ _write_f64 :: (fn(v : f64, out : &mut ArrayList(u8)) -> unit)({
     },
     true => ()
   );
-  (mut(text) : String) = String.new();
-  (mut(found) : bool) = false;
-  (mut(p) : i32) = i32(1);
-  while((p <= i32(17)) && !found, p = (p + i32(1)), {
-    buf := Array(u8, usize(48)).fill(u8(0));
-    buf_ptr := unsafe(addr_of(buf(usize(0))));
-    unsafe(snprintf((*char)(buf_ptr), usize(48), "%.*g", p, v));
-    s := unsafe(String.from_cstr(buf_ptr)).unwrap();
-    match(
-      s.parse(f64).ok(),
-      .Some(back) => {
-        cond(
-          (back == v) => {
-            text = s;
-            found = true;
-          },
-          true => ()
-        );
-      },
-      .None => ()
-    );
-  });
-  b := &text;
+  mut(buf) := Array(u8, FLOAT_TEXT_SIZE).fill(u8(0));
+  n := float_text(v, false, &mut buf);
   (mut(needs_point) : bool) = true;
-  mut(i) := usize(0);
-  while(i < b.len(), i = (i + usize(1)), {
-    c := b.byte_at(i);
-    cond(
-      ((c == _DOT) || (c == u8(101)) || (c == u8(69))) => {
-        needs_point = false;
-      },
-      true => ()
-    );
+  for(usize(0) .. n, i => {
+    c := buf(i);
+    if((c == _DOT) || (c == u8(101)), {
+      needs_point = false;
+    });
+    out.push(c);
   });
-  _push_string(text.as_str(), out);
   cond(
     needs_point => _push_lit(".0", out),
     true => ()
