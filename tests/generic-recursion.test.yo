@@ -1,6 +1,7 @@
 //! A generic function or method that calls itself by its name calls the
 //! instance its arguments ask for, with each argument at its own slot.
 //! issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md
+//! issues/fixed/2026-11-27-a-generic-method-called-inside-a-generic-impl-reuses-one-instantiations-specialization.md
 //! issues/fixed/2026-12-26-a-recursion-past-a-comptime-parameter-lends-its-arguments-at-the-wrong-slots.md
 { assert } :: import("std/assert");
 { String } :: import("std/string");
@@ -78,4 +79,103 @@ test("reference parameters after a comptime one", {
   mut(xs) := [i32(0), i32(0), i32(0)];
   assert(_picks(u16, usize(7), &mut xs, usize(2)) == usize(2), "two comptime parameters");
   assert((xs(usize(0)) == i32(7)) && (xs(usize(1)) == i32(7)) && (xs(usize(2)) == i32(7)), "every element");
+});
+
+Name :: trait(name : (fn(self : &Self) -> i32));
+impl(i32, Name(name : (self -> i32(32))));
+impl(u8, Name(name : (self -> i32(8))));
+impl(f64, Name(name : (self -> i32(self.* * f64(10)))));
+Around :: (fn(comptime(U) : Type) -> comptime(Type))(struct(u : U));
+impl(generic(U : Type), where(U <: Name), Around(U), Name(name : (self -> (self.u.name() + i32(1000)))));
+
+/// Methods with a binder of their own that reach each other. Each call says at
+/// which type `show` is wanted, and what `show` was called with first does not.
+Say :: struct(n : i32);
+impl(
+  Say,
+  show : (fn(generic(T : Type), self : &Self, v : T, n : i32, where(T <: Name)) -> i32)(
+    cond((n == i32(0)) => v.name(), (n == i32(1)) => self.at_u8(v), (n == i32(2)) => self.first(v), (n == i32(3)) => _say_f64(self, v), true => self.again(v, n - i32(1)))
+  ),
+  at_u8 : (fn(generic(T : Type), self : &Self, v : T, where(T <: Name)) -> i32)(self.show(u8(1), i32(0)) + v.name()),
+  first : (fn(generic(T : Type), self : &Self, v : T, where(T <: Name)) -> i32)(self.second(v)),
+  second : (fn(generic(T : Type), self : &Self, v : T, where(T <: Name)) -> i32)(self.show(Around(u8)(u : u8(1)), i32(0)) + v.name()),
+  /// Back to `show` at the type it came from.
+  again : (fn(generic(T : Type), self : &Self, v : T, n : i32, where(T <: Name)) -> i32)(cond((n < i32(10)) => i32(-1), (n == i32(10)) => v.name(), true => (self.show(v, n) + i32(1)))),
+  /// The same, three deep.
+  one : (fn(generic(T : Type), self : &Self, v : T, n : i32, where(T <: Name)) -> i32)(self.two(v, n)),
+  two : (fn(generic(T : Type), self : &Self, v : T, n : i32, where(T <: Name)) -> i32)(self.three(v, n)),
+  three : (fn(generic(T : Type), self : &Self, v : T, n : i32, where(T <: Name)) -> i32)(if(n == i32(0), v.name(), self.one(v, n - i32(1)) + i32(1)))
+);
+_say_f64 :: (fn(generic(T : Type), s : &Say, v : T, where(T <: Name)) -> i32)(s.show(f64(1.5), i32(0)) + v.name());
+test("a method reached again at another type through a second generic function", {
+  s := Say(n : i32(0));
+  assert(s.show(i32(5), i32(1)) == i32(40), "8 at u8 and 32 at i32");
+  assert(s.show(u8(5), i32(1)) == i32(16), "8 at u8, twice");
+  assert(s.show(i32(5), i32(2)) == i32(1040), "through two methods, at a struct");
+  assert(s.show(i32(5), i32(3)) == i32(47), "through a free function, at f64");
+});
+test("methods that call each other at one type end", {
+  s := Say(n : i32(0));
+  assert(s.show(i32(5), i32(13)) == i32(34), "two deep: show and again");
+  assert(s.one(i32(5), i32(4)) == i32(36), "three deep");
+  assert(s.one(f64(2), i32(2)) == i32(22), "three deep, at another type");
+});
+
+/// A generic impl's method and a method with a binder of its own that call each
+/// other: the inner `Wrap(u8)` wants `put` at `u8`, inside `put` at `Wrap(u8)`.
+Sink :: struct(n : i32);
+Show :: trait(show : (fn(self : &Self, out : &mut Sink) -> unit));
+impl(Sink, put : (fn(generic(T : ?Sized), self : &mut Self, v : &T, where(T <: Show)) -> unit)(T.show(v, self)));
+impl(
+  i32,
+  Show(
+    show : (
+      (_self, out) -> {
+        out.n = ((out.n * i32(10)) + i32(1));
+      }
+    )
+  )
+);
+impl(
+  u8,
+  Show(
+    show : (
+      (_self, out) -> {
+        out.n = ((out.n * i32(10)) + i32(2));
+      }
+    )
+  )
+);
+impl(
+  i8,
+  Show(
+    show : (
+      (_self, out) -> {
+        out.n = ((out.n * i32(10)) + i32(3));
+      }
+    )
+  )
+);
+Both :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Show),
+  where(B <: Show),
+  Both(A, B),
+  Show(
+    show : (
+      (self, out) -> {
+        out.put(&self.a);
+        out.put(&self.b);
+      }
+    )
+  )
+);
+test("a generic impl's method inside the method that called it", {
+  mut(s) := Sink(n : i32(0));
+  s.put(&Both(i32, Both(u8, i8))(a : i32(5), b : Both(u8, i8)(a : u8(5), b : i8(5))));
+  assert(s.n == i32(123), "i32, u8, i8");
+  s.n = i32(0);
+  s.put(&Both(Both(u8, i8), i32)(b : i32(5), a : Both(u8, i8)(a : u8(5), b : i8(5))));
+  assert(s.n == i32(231), "u8, i8, i32");
 });
