@@ -53,7 +53,16 @@ llvm_has_target :: (fn(target : &TargetInfo, ensures(!has || !is_target_wasm(tar
 /// the target alone, the same on every machine (LB-D9). A row here is the flip
 /// of a platform (§7.2).
 default_backend :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || llvm_has_target(target))) -> (backend : Backend))(
-  if(llvm_has_target(target) && ((target.os == Os.Linux) || (target.os == Os.Macos)), Backend.Llvm, Backend.C)
+  if(
+    !llvm_has_target(target),
+    Backend.C,
+    match(
+      target.os,
+      .Linux => Backend.Llvm,
+      .Macos => Backend.Llvm,
+      _ => Backend.C
+    )
+  )
 );
 /// The backend of a compile for `target`: `option`, what `--backend` said, else
 /// `YO_BACKEND`, else the default.
