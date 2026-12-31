@@ -560,7 +560,7 @@ run_case() {
       local shcmd="${line#\!}"
       {
         echo "\$ !${shcmd}"
-        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" bash -c "$shcmd" 2>&1 < /dev/null )
+        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" env ${TOOLCHAIN:+"YO_TOOLCHAIN_DIR=$TOOLCHAIN"} bash -c "$shcmd" 2>&1 < /dev/null )
         rc=$?
         echo "rc=$rc"
       } >> "$sand/stdout.raw"
