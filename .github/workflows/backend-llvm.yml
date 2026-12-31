@@ -727,7 +727,9 @@ jobs:
             llvm=/c/llvm; mkdir "$llvm"; f=clang+llvm-23.1.3-aarch64-pc-windows-msvc.tar.zst
             curl -fsSL --retry 5 -o llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.3/${f/+/%2B}"
             echo "667b881302a4e041d3034601a9055202edd8a866afaaaac6017682fba587f5f4 *llvm.tar.zst" | sha256sum -c -
-            /c/Windows/System32/tar.exe -xf llvm.tar.zst -C 'C:\llvm' --strip-components 1; rm llvm.tar.zst
+            command -v zstd || choco install zstandard -y --no-progress | tail -3
+            # Its window is 2 GiB, more than a decoder takes unasked.
+            "$(command -v zstd || echo '/c/ProgramData/chocolatey/bin/zstd')" -dc --long=31 llvm.tar.zst | tar -x -C "$llvm" --strip-components 1; rm llvm.tar.zst
           else
             for i in 1 2 3; do choco install llvm -y --no-progress | tail -15; [ "${PIPESTATUS[0]}" = 0 ] && break; sleep 60; done
           fi
