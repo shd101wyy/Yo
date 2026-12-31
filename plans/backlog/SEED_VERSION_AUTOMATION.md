@@ -117,6 +117,18 @@ backend. A build file that needs it calls the builtin directly (the cli case `ba
 and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
 functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
 
+## Follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked, waits for a repair)
+
+`Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock` `_value_ptr` and async `Mutex._value_ptr` can spell
+`self._slot.get()` / `self._state.*._value.get()` / `self._value.*.get()` instead of
+`UnsafeCell(T).raw_get(addr_of(...))`, so a cell access evaluates no `UnsafeCell(` comptime call, and each `ensures` is
+`r == self._slot.get()`. The seed takes it since v0.2.92, and `check ./std` passes.
+
+**Tried and reverted on 2026-12-31** (batch 2 of v0.2.98): `tests/sync/refcell.test.yo` then gives C that names a type
+nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
+with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
+accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
+
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and

@@ -24,7 +24,7 @@
   is_mut_constant
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
-{ Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, split_compile_time_value_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, in_def_time_trial, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture, current_forcing_def }
 :: import("../context.yo");
 { TypeValue, t_slot_is_mut_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
@@ -35,8 +35,8 @@
 { EvalValue, create_type_value, create_unknown_val, is_type_value, is_unknown_val }
 :: import("../../value.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE, E_FORWARD_REFERENCE } :: import("../../diagnostics.yo");
+{ TokenAndError, format_error_messages_with_help, format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
+{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE, E_FORWARD_REFERENCE, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name, module_text, trace_warm, line_of_row, row_in_text } :: import("../../utils.yo");
@@ -408,6 +408,30 @@ evaluate_identifier_and_operator :: (
       );
     });
   });
+  // The ways out of an unrolled loop left this constant different values, and
+  // the program takes one of them when it runs: a use has nothing to fold to.
+  match(
+    split_compile_time_value_at(variable.*.id()),
+    .Some(way) => {
+      entries := ArrayList(TokenAndError).new();
+      entries.push(TokenAndError(token : token.clone(), error_message : `"${identifier_string}" has no one value here: it is a compile-time constant (a \`::\` binding), and the loop that is unrolled above leaves it another value on each way out. Which way is taken is decided when the program runs.`));
+      entries.push(TokenAndError(token : way, error_message : `This is a way out that leaves it another value than the way before it:`));
+      try(
+        raise_flow_violation(
+          with_code(
+            format_error_messages_with_help(
+              &entries,
+              Option(String).Some(`count what the program needs after the loop in a run-time variable (\`mut(n) := ...;\`, \`n = (n + ...);\` in the loop), or assign \`${identifier_string}\` again before this use`)
+            ),
+            E_COMPTIME_BINDING_RUNTIME_WRITE
+          ),
+          ctx
+        )
+      );
+      return(.Ok(Rc.clone(expr.*)));
+    },
+    .None => ()
+  );
   // A read of a moved value (plans/archive/VALUES_BY_DEFAULT.md §0, §3.4): E0901 at the
   // read, for a field or method access (`f.fd`, `f.close()`) as much as for
   // the bare name, since both evaluate the identifier here. The move site

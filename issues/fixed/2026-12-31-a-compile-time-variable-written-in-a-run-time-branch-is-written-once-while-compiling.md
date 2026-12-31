@@ -2,7 +2,7 @@
 
 **Severity:** S1 — silently wrong results: an accepted program computes a wrong value. No memory is unsafe.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.98. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -36,3 +36,25 @@ a condition over compile-time variables without `comptime(...)` ("…cannot chan
 body's writes have no such check. The check belongs where the assignment is evaluated
 (`src/evaluator/exprs/assignment.yo`, beside the E0918 sites): refuse when an enclosing `cond`/`match` arm or
 `while` body is not evaluated at compile time.
+
+## The other places
+
+The same held for each way to code that the program decides about: an arm of a `match` on a run-time value, a guard, an
+operand after `&&` or `||`, the condition and the step of a loop, a `for`, a write of a field or an element, and a
+first value given in the branches (`comptime(c) : i32; if(b, { c = 1; }, { c = 2; });`). And a run-time `break` out of a
+loop that is unrolled left the values of the last copy: after
+`while(comptime(i < i32(3)), i = (i + i32(1)), { if(n == i, { break; }); })` the program read `i` as 3 also where
+it left the loop at 0.
+
+## Repair
+
+E0918 at the write, when the variable is declared before the branch or loop that a run-time value decides about. The
+error names the declaration and the value that decides, and says the two ways out: a run-time variable
+(`mut(c) := ...`), or the write moved out. A variable declared in the branch or loop is written there as before, and a
+branch on a compile-time value writes what it likes. Where the ways out of an unrolled loop meet, a variable that they
+leave with different values has none: reading it is E0918 until it is assigned again.
+
+The evaluator keeps the innermost such region in `EvalContext.run_time_region`; the values at a loop's ways out are
+compared by `split_compile_time_values` (`src/evaluator/utils.yo`).
+
+Test: `tests/compile-time-writes.test.yo`.
