@@ -206,7 +206,7 @@
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, impls_excluded_by_where, inherent_impl_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, reject_reference_to_a_reference, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
+{ settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, argument_of_reference_slot, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, reject_reference_to_a_reference, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -18175,6 +18175,14 @@ _evaluate_function_call_unanchored :: (
               fv_arg_exp_env = snapshot_env(env);
               _fv_child_frame := fv_arg_exp_env.push_frame(false);
             });
+            // A slot over a reference (`&(&Foo)`) takes a place that holds
+            // one, as in `check_if_function_parameter_matches_argument`.
+            fv_reference_slot := argument_of_reference_slot(
+              &_unlabeled_argument(&arg_expr_eff),
+              &match(fv_param_labels.get_cloned(ai), .Some(l) => l, .None => String.new()),
+              &_fv_solved_slot(&resolved_param_types, &fv_param_types, ai, &fv_pre_forall_names, &fv_pre_forall_vals, rpt_from_expected).slot,
+              !match(fv_param_ct.get(ai).copied(), .Some(c) => c, .None => false) && !match(fv_param_is_owning.get(ai), .Some(o) => o, .None => true)
+            );
             arg_saved_expected := ctx.expected_type.clone();
             ctx.expected_type = match(
               vs_override,
@@ -18212,6 +18220,9 @@ _evaluate_function_call_unanchored :: (
                 .None => Option(ExpectedTypeCtx).None
               )
             );
+            if(match(fv_reference_slot, .Some(keeps) => keeps, .None => false), {
+              ctx.expected_type = Option(ExpectedTypeCtx).None;
+            });
             // A closure literal passed to a borrowing parameter cannot
             // outlive the call (plans/reference/VALUES_AND_OWNERSHIP.md decision 22).
             if(!match(fv_param_is_owning.get(ai), .Some(o) => o, .None => false) && !match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
@@ -18243,12 +18254,6 @@ _evaluate_function_call_unanchored :: (
             if(fv_at_binder, {
               binder_read_mark(&arg_expr_eff);
             });
-            // A slot over a reference (`&(&Foo)`) takes a place that holds
-            // one, as in `check_if_function_parameter_matches_argument`.
-            note_reference_slot_lend(
-              ast_expr_id(&arg_expr_eff),
-              !match(fv_param_ct.get(ai).copied(), .Some(c) => c, .None => false) && !match(fv_param_is_owning.get(ai), .Some(o) => o, .None => true) && match(slot_pointee_at(&resolved_param_types, ai), .Some(rs_pt) => t_slot_is_borrow(&rs_pt), .None => false)
-            );
             evaled_arg0 := if(
               fv_takes_origin,
               try(evaluate_origin_argument(&arg_expr_eff, &arg_eval_env, ctx)),
