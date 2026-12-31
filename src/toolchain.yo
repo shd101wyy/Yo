@@ -4,9 +4,11 @@
 //!
 //! ```text
 //! <dir>/bin/yo-cc                    every tool, chosen by the first argument (`yo-cc clang …`)
-//! <dir>/sysroot/<triple>/            the C library of a target
+//! <dir>/sysroot/<triple>/            the C library of a Linux target
 //! <dir>/runtime/<triple>/mimalloc.o  mimalloc, compiled
 //! ```
+//!
+//! The C library of a macOS target is Apple's SDK on the machine (`macos_sdk`): the toolchain brings none of it.
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -14,7 +16,7 @@
 { Path } :: import("std/path");
 { env } :: import("std/env");
 { read, write } :: import("std/fs/file");
-{ create_dir_all, rename } :: import("std/fs/dir");
+{ DirEntry, create_dir_all, read_dir, read_link, rename } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { walk, remove_dir_all } :: import("std/fs/walker");
 { Command } :: import("std/process/command");
@@ -22,10 +24,11 @@
 { sha256_hex } :: import("std/crypto/sha256");
 { platform, Platform } :: import("std/process");
 { Backend, backend_asked } :: import("./backend.yo");
-{ file_exists_sync } :: import("./manifest.yo");
-{ get_global_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
+{ file_exists_sync, read_file_sync } :: import("./manifest.yo");
+{ get_global_cache_dir, get_global_versions_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
 { yo_releases_download_url } :: import("./version.yo");
-{ download_file } :: import("./version-cache.yo");
+{ cached_binary_path, download_file } :: import("./version-cache.yo");
+{ acquire_lock_file, release_store_lock } :: import("./fetch.yo");
 { xz_decompress } :: import("./xz.yo");
 {
   Os,
@@ -34,6 +37,7 @@
   clang_triple,
   host_target,
   is_target_linux,
+  is_target_macos,
   is_target_musl,
   is_target_wasm,
   _find_available_compiler
@@ -99,15 +103,15 @@ find_toolchain :: (fn(ensures(match(&r, .Some(found) => file_exists_sync(&toolch
   });
   .None
 });
-/// Why there is no toolchain and what to do about it.
-missing_toolchain_message :: (fn(ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
+/// Why there is no toolchain and what to do about it. `pin` is this machine's archive, `.None` when none is published.
+missing_toolchain_message :: (fn(pin : &Option(ToolchainPin), ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
   looked := `the bundled C toolchain (${TOOLCHAIN_ID}) is not on this machine. Looked in:\n  ${toolchain_places().join("\n  ")}\n`;
   // gcc does not read LLVM IR (E1507).
   others := if(backend_asked() == Backend.Llvm, "clang|zig", "clang|gcc|zig");
   match(
-    toolchain_pin(),
-    .Some(pin) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(&pin)}\n  SHA-256 ${pin.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
-    .None => `${looked}Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
+    pin,
+    .Some(own) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(own)}\n  SHA-256 ${own.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
+    .None => `${looked}None is published for ${host_target().triple}. Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
   )
 });
 /// Put the toolchain of the archive `file` at `dest`: the file's SHA-256 is compared with the pin before a byte of it is
@@ -161,6 +165,18 @@ fetch_toolchain :: (
   if(!tls_available(), {
     return(.Err(dyn(Box.new(`toolchain: this yo has no TLS, which a download needs. Bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(pin)}`))));
   });
+  // The steps of a build run at the same time, each in a `yo` of its own: one fetches and the others wait for it.
+  cache := get_global_cache_dir();
+  try(io.await(make_dir(cache.clone(), io)));
+  lock := try(io.await(acquire_lock_file(&`${cache}/toolchain.lock`, io)));
+  done := if(file_exists_sync(&toolchain_program(dest)), Result(unit, AnyError).Ok(()), _fetch_alone(pin, dest, io));
+  try(io.await(release_store_lock(&lock, io)));
+  done
+});
+/// The rest of `fetch_toolchain`, for the one process that holds the lock.
+_fetch_alone :: (
+  fn(pin : &ToolchainPin, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
   // On stderr: `yo compile`'s stdout is the program's build and nothing else.
   eprintln(`Fetching the C toolchain ${TOOLCHAIN_ID} (${pin.bytes / usize(1000000)} MB), once for every project...`);
   tmp := try(io.await(TempDir.new(io)));
@@ -179,28 +195,103 @@ _download_and_install :: (
   });
   install_toolchain_file(file, pin, dest, io)
 });
-/// Bring the toolchain here when `yo` was not told to stay off the network and an archive is published for this
-/// machine. The compile that follows says what is missing when it is still not there.
-fetch_missing_toolchain :: (fn(io : Io) -> Result(unit, AnyError))({
+/// Bring the toolchain here for a build of `target` when `yo` was not told to stay off the network and an archive is
+/// published for this machine. The compile that follows says what is missing when it is still not there.
+fetch_missing_toolchain :: (fn(target : &TargetInfo, sysroot : &String, io : Io) -> Result(unit, AnyError))({
   offline := match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false);
   match(
     toolchain_pin(),
-    .Some(pin) => if(!offline && find_toolchain().is_none(), {
+    // Without Apple's SDK the download would not help.
+    .Some(pin) => if(!offline && find_toolchain().is_none() && !_lacks_sdk(target, sysroot, io), {
       try(fetch_toolchain(&pin, &toolchain_cache_dir(), io));
     }),
     .None => ()
   );
   .Ok(())
 });
-/// The C compiler of a command that was given no `--cc`: the first one on `PATH`, and the bundled toolchain when there
-/// is none (plans/backlog/BUNDLED_TOOLCHAIN.md §10: opt-in until its gate has held).
-default_cc :: (fn(io : Io) -> Option(String))(
+/// The output of `yo toolchain <action>` of another installed `yo`, its errors with it, and whether it succeeded; `.None`
+/// when the file `exe` does not start.
+_ask_installed :: (fn(exe : &String, action : &(str, static), io : Io, ensures(match(&r, .Some(_) => !exe.is_empty(), .None => true))) -> (r : Option(Tuple(bool, String))))({
+  // The version of the project in this directory is not asked, but `exe` itself.
+  asked := Command.new(exe.as_str()).arg("toolchain").arg(action).env("YO_VERSION_DISPATCHED", "1").env("YO_TOOLCHAIN_DIR", "");
+  match(
+    io.await(asked.output(io)),
+    .Ok(out) => .Some((out.status.success(), `${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`)),
+    .Err(_) => .None
+  )
+});
+/// Let the `yo` just installed as `exe` bring its own C toolchain, so that its first build needs no network. One that
+/// has none (before v0.2.96, or no archive for this machine) says nothing; a failure is a warning.
+bring_toolchain_of :: (fn(exe : &String, io : Io) -> unit)({
+  if(match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false), return(()));
+  match(
+    _ask_installed(exe, "install", io),
+    .Some((ok, text)) => cond(
+      ok => println(text.trim()),
+      (text.contains("no toolchain is published") || text.contains("unknown subcommand")) => (),
+      true => eprintln(`warning: its C toolchain is not here yet, and its first build fetches it: ${text.trim()}`)
+    ),
+    .None => ()
+  );
+});
+/// The rest of `gc_toolchains`, for the one process that holds the lock: takes away each directory in `stores` that `wanted`
+/// does not name, and says how many.
+_remove_unwanted :: (fn(stores : &ArrayList(String), wanted : &String, io : Io, ensures(!stores.is_empty() || match(&r, .Ok(n) => (n.* == usize(0)), .Err(_) => false))) -> (r : Result(usize, AnyError)))({
+  (mut(removed) : usize) = usize(0);
+  for(stores, store => {
+    for(io.await(read_dir(Path.new(store.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), kept => {
+      if(!wanted.contains(&kept.file_name), {
+        try(io.await(remove_dir_all(Path.new(`${store}/${kept.file_name}`.as_str()), io)));
+        removed = (removed + usize(1));
+      });
+    });
+  });
+  .Ok(removed)
+});
+/// Remove the toolchains that no installed `yo` works with, in the cache and beside the installed versions. How many
+/// went. Nothing goes when an installed version cannot be asked, and never the toolchain of this `yo`.
+gc_toolchains :: (fn(io : Io, ensures(match(&r, .Ok(_) => (!old(find_toolchain().is_some()) || find_toolchain().is_some()), .Err(_) => true))) -> (r : Result(usize, AnyError)))({
+  mut(roots) := ArrayList(String).from([get_global_versions_cache_dir(),]);
+  mut(stores) := ArrayList(String).from([`${get_global_cache_dir()}/toolchains`,]);
+  match(
+    get_install_versions_dir(),
+    .Some(root) => {
+      stores.push(`${root}/toolchains`);
+      roots.push(root);
+    },
+    .None => ()
+  );
+  // Each version prints its toolchain's directory, or an error that names the toolchain it misses.
+  mut(wanted) := String.from(TOOLCHAIN_ID);
+  for(&roots, root => {
+    for(io.await(read_dir(Path.new(root.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), version => {
+      exe := cached_binary_path(&`${root}/${version.file_name}`);
+      if(file_exists_sync(&exe), {
+        match(_ask_installed(&exe, "path", io), .Some(said) => wanted.push_str(said.1.as_str()), .None => return(.Ok(usize(0))));
+      });
+    });
+  });
+  // A `yo` that fetches a toolchain unpacks it beside the others, under this lock.
+  cache := get_global_cache_dir();
+  try(io.await(make_dir(cache.clone(), io)));
+  lock := try(io.await(acquire_lock_file(&`${cache}/toolchain.lock`, io)));
+  removed := _remove_unwanted(&stores, &wanted, io);
+  try(io.await(release_store_lock(&lock, io)));
+  removed
+});
+/// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On the hosts whose gate it has
+/// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux.
+bundled_is_default :: (fn(ensures(!r || toolchain_pin().is_some())) -> (r : bool))((host_target().os == Os.Linux) && toolchain_pin().is_some());
+/// The C compiler of a command that was given no `--cc`: the bundled toolchain where it is the default, whether or not the
+/// machine has a compiler. Elsewhere the first one on `PATH`, and the bundled toolchain when there is none.
+default_cc :: (fn(io : Io, ensures(!bundled_is_default() || match(&r, .Some(cc) => (cc.* == BUNDLED_CC), .None => false))) -> (r : Option(String)))({
+  if(bundled_is_default(), return(.Some(String.from(BUNDLED_CC))));
   match(
     _find_available_compiler(io),
     .Some(cc) => .Some(cc),
     .None => if(find_toolchain().is_some() || toolchain_pin().is_some(), .Some(String.from(BUNDLED_CC)), .None)
   )
-);
+});
 /// The program's first argument, for a compiler that is one of several tools in its executable: `zig cc`,
 /// `yo-cc clang`.
 cc_subcommand :: (fn(program : &String) -> Option(String))(
@@ -209,6 +300,33 @@ cc_subcommand :: (fn(program : &String) -> Option(String))(
     (program.ends_with("/yo-cc") || program.ends_with("/yo-cc.exe")) => .Some(String.from("clang")),
     true => .None
   )
+);
+/// The macOS SDK of this machine, as `xcrun` finds it: `$SDKROOT`, then the developer directory that `$DEVELOPER_DIR` or
+/// `xcode-select` names, then Xcode and the Command Line Tools at their usual places. `xcrun` itself is not asked: on a
+/// Mac without either it opens a window that offers to install them. `.None` on another system.
+macos_sdk :: (fn(io : Io, ensures(match(&r, .Some(sdk) => file_exists_sync(&`${sdk}/usr/lib/libSystem.tbd`), .None => true))) -> (r : Option(String)))({
+  if(host_target().os != Os.Macos, return(.None));
+  places := ArrayList(String).new();
+  match(env.var("SDKROOT"), .Ok(sdk) => places.push(sdk), .Err(_) => ());
+  developer := ArrayList(String).new();
+  match(env.var("DEVELOPER_DIR"), .Ok(dir) => developer.push(dir), .Err(_) => ());
+  match(io.await(read_link(Path.new("/var/db/xcode_select_link"), io)), .Ok(dir) => developer.push(dir.to_string()), .Err(_) => ());
+  developer.push(String.from("/Applications/Xcode.app/Contents/Developer"));
+  developer.push(String.from("/Library/Developer/CommandLineTools"));
+  for(&developer, dir => {
+    places.push(`${dir}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk`);
+    places.push(`${dir}/SDKs/MacOSX.sdk`);
+  });
+  for(&places, sdk => {
+    if(file_exists_sync(&`${sdk}/usr/lib/libSystem.tbd`), {
+      return(.Some(sdk.clone()));
+    });
+  });
+  .None
+});
+/// Does a build of `target` on this Mac need Apple's SDK, which is not there?
+_lacks_sdk :: (fn(target : &TargetInfo, sysroot : &String, io : Io, ensures(!r || is_target_macos(target))) -> (r : bool))(
+  is_target_macos(target) && (host_target().os == Os.Macos) && sysroot.is_empty() && macos_sdk(io).is_none()
 );
 /// The bundled C compiler for one target.
 BundledCc :: struct(
@@ -225,6 +343,71 @@ _machine_library_dirs :: (fn(target : &TargetInfo, ensures(!r.is_empty())) -> (r
   multiarch := `${arch_triple_str(target.arch)}-linux-gnu`;
   ArrayList(String).from([`/usr/lib/${multiarch}`, `/lib/${multiarch}`, String.from("/usr/lib64"), String.from("/lib64"), String.from("/usr/lib"), String.from("/lib")])
 });
+/// `at` and the bytes after it as a little-endian number, 0 where the file ends before.
+_le_number :: (fn(bytes : &ArrayList(u8), at : usize, width : usize) -> usize)(
+  (usize(0) .. width).fold(usize(0), (sum, i) => (sum | (usize(bytes.get(at + i).cloned().unwrap_or(u8(0))) << (usize(8) * i))))
+);
+/// The loader that the 64-bit ELF program `path` names (its `PT_INTERP`), or `.None`: no such file, another kind of
+/// file, or a static program.
+elf_loader :: (fn(path : &String, ensures(match(&r, .Some(loader) => loader.starts_with("/"), .None => true))) -> (r : Option(String)))({
+  file := match(read_file_sync(path), .Ok(b) => b, .Err(_) => return(.None));
+  // "\x7fELF", 64 bits, little-endian.
+  if(_le_number(&file, usize(0), usize(6)) != usize(0x0102464C457F), return(.None));
+  headers := _le_number(&file, usize(32), usize(8));
+  size := _le_number(&file, usize(54), usize(2));
+  for(usize(0) .. _le_number(&file, usize(56), usize(2)), i => {
+    header := headers.wrapping_add(i * size);
+    if((header < file.len()) && (_le_number(&file, header, usize(4)) == usize(3)), {
+      from := _le_number(&file, header + usize(8), usize(8));
+      loader := String.from_bytes(file.iter().skip(from).take(_le_number(&file, header + usize(32), usize(8)).saturating_sub(usize(1))).cloned().collect(ArrayList(u8)));
+      return(if(loader.starts_with("/"), .Some(loader), .None));
+    });
+  });
+  .None
+});
+/// The loader in Nix's own notes on the C compiler of its shell, whose libraries are Nix's too; `.None` outside one.
+_nix_shell_loader :: (fn(ensures(match(&r, .Some(loader) => file_exists_sync(loader), .None => true))) -> (r : Option(String)))(
+  match(
+    env.var("NIX_CC"),
+    .Ok(cc) => read_file_sync(&`${cc}/nix-support/dynamic-linker`).ok().map(b => String.from_bytes(b).trim().to_string()).filter(loader => file_exists_sync(loader)),
+    .Err(_) => .None
+  )
+);
+/// The directories after each `option` in the flags of a Nix shell: `-isystem <dir>`, `-L<dir>`.
+_nix_dirs :: (fn(name : &(str, static), option : &(str, static), ensures(!r.contains(&String.new()))) -> (r : ArrayList(String)))({
+  mut(dirs) := ArrayList(String).new();
+  (mut(next) : bool) = false;
+  words := env.var(name).unwrap_or(String.new());
+  for(words.split(" ").filter(word => !word.is_empty()), word => {
+    dir := if(next, word, word.strip_prefix(option).unwrap_or(""));
+    if(!dir.is_empty() && !dirs.contains(&dir.to_string()), dirs.push(dir.to_string()));
+    next = (word == option);
+  });
+  dirs
+});
+/// `-rpath` for each directory of the Nix store that `args` finds one of its libraries in, as Nix's own linker adds it:
+/// the loader looks for a library in no directory of the store unless the program names it. For a program of this
+/// machine; nothing for another target.
+nix_store_rpaths :: (fn(target : &TargetInfo, args : &ArrayList(String), ensures(r.iter().all(f => f.starts_with("-Wl,-rpath,/nix/store/")))) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  if(is_target_musl(target) || (target.triple != host_target().triple), return(out));
+  dirs := args.iter().filter_map(a => a.strip_prefix("-Wl,-L").or(a.strip_prefix("-L")).map(d => d.to_string())).collect(ArrayList(String));
+  for(args, a => {
+    match(
+      a.strip_prefix("-l"),
+      .Some(name) => match(
+        dirs.iter().find(dir => file_exists_sync(&`${dir}/lib${name}.so`)),
+        .Some(dir) => {
+          flag := `-Wl,-rpath,${dir}`;
+          if(dir.starts_with("/nix/store/") && !out.contains(&flag), out.push(flag));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  out
+});
 /// Can the machine's OpenSSL be linked into a program of `target`? It is a library of the machine's own target alone,
 /// and a static musl program needs its static form, which a distribution packages apart (Alpine: openssl-libs-static).
 bundled_links_openssl :: (fn(target : &TargetInfo, ensures(!r || (target.triple == host_target().triple))) -> (r : bool))(
@@ -234,11 +417,14 @@ bundled_links_openssl :: (fn(target : &TargetInfo, ensures(!r || (target.triple 
 /// The bundled compiler for `target`, with the sysroot the user named (`--sysroot`, else empty). `static_link` and
 /// `shared_library` are the command's own `--static` and `--shared-library`. `.Err` says why the toolchain cannot
 /// build this.
-bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, shared_library : bool, ensures(match(&r, .Ok(cc) => !cc.flags.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(BundledCc, String)))({
+bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, shared_library : bool, io : Io, ensures(match(&r, .Ok(cc) => !cc.flags.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(BundledCc, String)))({
   if(is_target_wasm(target), {
     return(.Err(`--cc bundled does not build ${target.triple} yet: that target is built by Emscripten (--cc emcc).`));
   });
-  dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message())));
+  if(_lacks_sdk(target, sysroot, io), {
+    return(.Err(`a program for ${target.triple} needs Apple's SDK, which comes with Apple's Command Line Tools and is not on this machine. Install them with 'xcode-select --install'. The bundled C toolchain builds for Linux without it (--target ${arch_triple_str(target.arch)}-unknown-linux-musl).`));
+  });
+  dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message(&toolchain_pin()))));
   flags := ArrayList(String).new();
   link_flags := ArrayList(String).new();
   flags.push(`--target=${clang_triple(target)}`);
@@ -246,9 +432,21 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
     // The flag itself is passed with the rest of the command's own.
     return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
   });
+  if(is_target_macos(target), {
+    match(
+      macos_sdk(io),
+      .Some(sdk) => {
+        // Not `--sysroot`: clang reads the SDK's version, the oldest macOS the program runs on when nothing else says
+        // it, from this option alone.
+        flags.push(`-isysroot${sdk}`);
+        return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
+      },
+      .None => ()
+    );
+  });
   own := `${dir}/sysroot/${target.triple}`;
   if(!file_exists_sync(&own), {
-    return(.Err(`the bundled C toolchain has no C library for ${target.triple}. Name one with --sysroot, or a C compiler of the system with --cc.`));
+    return(.Err(`the bundled C toolchain has no C library for ${target.triple}. Name one with --sysroot, or a C compiler of the system that has it: --cc clang, or --cc zig, which brings its own for most targets.`));
   });
   flags.push(`--sysroot=${own}`);
   if(is_target_musl(target), {
@@ -261,8 +459,22 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
   }));
   // The machine's own libraries (OpenSSL, what `-l` names), for a program of this machine alone, after the sysroot's.
   if(target.triple == host_target().triple, {
-    for(&ArrayList(String).from([`/usr/include/${arch_triple_str(target.arch)}-linux-gnu`, String.from("/usr/include")]), include => flags.push(`-idirafter${include}`));
-    for(&_machine_library_dirs(target), lib => link_flags.push(`-Wl,-L${lib}`));
+    nix := _nix_shell_loader();
+    (includes, libs) := match(
+      &nix,
+      .Some(_) => (_nix_dirs("NIX_CFLAGS_COMPILE", "-isystem"), _nix_dirs("NIX_LDFLAGS", "-L")),
+      .None => (ArrayList(String).from([`/usr/include/${arch_triple_str(target.arch)}-linux-gnu`, String.from("/usr/include")]), _machine_library_dirs(target))
+    );
+    for(&includes, include => flags.push(`-idirafter${include}`));
+    for(&libs, lib => link_flags.push(`-Wl,-L${lib}`));
+    // The loader of NixOS and of a Nix shell is not at the place that glibc's programs name. `/usr/bin/env` is there too.
+    if(!is_target_musl(target) && !shared_library, {
+      match(
+        nix.or_else(() => elf_loader(&String.from("/usr/bin/env"))),
+        .Some(loader) => if(!loader.starts_with("/lib"), link_flags.push(`-Wl,--dynamic-linker=${loader}`)),
+        .None => ()
+      );
+    });
     // They may need a newer glibc than the sysroot's stubs name: the machine has it.
     if(!is_target_musl(target), link_flags.push(String.from("-Wl,--allow-shlib-undefined")));
   });
@@ -275,6 +487,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
   same_machine := ((host.arch == target.arch) && (host.os == target.os));
   cond(
     !same_machine => .Some(`the bundled C toolchain has sanitizer runtimes for the machine it runs on (${host.triple}), not for ${target.triple}.`),
+    (is_target_macos(target) && (kind.* == "leak")) => .Some(`there is no leak sanitizer of its own for ${target.triple}. Use --sanitize address and run the program with ASAN_OPTIONS=detect_leaks=1.`),
     (is_target_musl(target) && (kind.* != "undefined")) => .Some(`there is no ${kind} sanitizer for musl; only \`undefined\` works on ${target.triple}. Use --target ${arch_triple_str(target.arch)}-unknown-linux-gnu.`),
     true => .None
   )
@@ -283,7 +496,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
 /// object: a warning, an include path, the target and its C library?
 _is_plain_mimalloc_flag :: (fn(flag : &String) -> bool)({
   plain := ArrayList(String).from([`clang`, `-std=c11`, `-fno-strict-aliasing`, `-fwrapv`, `-ffp-contract=off`, `-O2`, `-DMI_BUILD_RELEASE`, `-static`, `-flto=thin`]);
-  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`]);
+  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`, `-isysroot`]);
   plain.contains(flag) || prefixes.iter().any({ flag }(prefix) => flag.starts_with(prefix.as_str()))
 });
 /// The toolchain's own object of mimalloc for a program of `target` compiled with `flags`, or `.None` when it has none
@@ -329,7 +542,7 @@ run_toolchain_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, Any
     (action == "path") => match(
       find_toolchain(),
       .Some(dir) => println(&dir),
-      .None => return(.Err(dyn(Box.new(`toolchain: ${missing_toolchain_message()}`))))
+      .None => return(.Err(dyn(Box.new(`toolchain: ${missing_toolchain_message(&toolchain_pin())}`))))
     ),
     installs => {
       pin := match(
@@ -369,7 +582,13 @@ export(
   fetch_missing_toolchain,
   find_toolchain,
   missing_toolchain_message,
+  bring_toolchain_of,
+  gc_toolchains,
+  bundled_is_default,
   default_cc,
+  macos_sdk,
+  elf_loader,
+  nix_store_rpaths,
   cc_subcommand,
   bundled_cc,
   bundled_links_openssl,
