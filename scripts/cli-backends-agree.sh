@@ -26,7 +26,10 @@ r=0
 for name in "${differ[@]}"; do
   if [[ $name == backend-of-a-build-step || $name == backend-llvm-refuses-what-it-cannot-do ]]; then
     echo "::warning::$name is about the choice of a backend: read how it differs"
-  elif grep -qE "^  (GOLDEN-DIFF|NO-GOLDEN|FRAMING) +$name " "$dir/again.txt"; then echo "::warning::$name differs through C too"; continue
+  elif grep -qE "^  (GOLDEN-DIFF|NO-GOLDEN|FRAMING) +$name " "$dir/again.txt"; then
+    echo "::warning::$name differs through C too"
+    awk -v n="$name" '/^── / {on = ($3 == n)} on' "$dir/again.txt"
+    continue
   else
     r=1
     echo "::error::$name differs through $backend"
