@@ -9360,16 +9360,24 @@ _funcval_infer_forall_ty :: (fn(arg_ty : &TypeValue, exp_pt : &TypeValue, param_
     true => Rc.clone(arg_ty)
   )
 );
+/// The hidden type of `v : Impl(Tr)`, or `v : &Impl(Tr)`, given a string
+/// literal: what `v : F`, or `v : &F`, solves `F` to. `.None` for another slot or
+/// argument.
+_literal_at_opaque_slot :: (fn(slot : &TypeValue, arg_ty : &TypeValue, env : &Environment, ensures(r.is_none() || is_comptime_string_type(arg_ty))) -> (r : Option(TypeValue)))(
+  if(is_comptime_string_type(arg_ty) && is_opaque_impl_type(&t_slot_pointee(slot)), Option(TypeValue).Some(_funcval_infer_forall_ty(arg_ty, slot, false, t_slot_is_borrow(slot), env)), Option(TypeValue).None)
+);
 /// The type a specialization's parameter lends for an argument of type
 /// `arg_ty` at the declared slot `slot`. A string literal, or a `&str` value,
 /// at a slot over a type variable (`msg : &T`) is what the call bound the
 /// variable to (`_funcval_infer_forall_ty`): `str` when the slot takes the
 /// string itself (`f("x")`, `f(s)`), a `&str` when it takes the place that
-/// holds it (`f(&s)`). The argument's own type says neither. Any other
+/// holds it (`f(&s)`). The argument's own type says neither. So it is for a
+/// literal at a hidden type (`_literal_at_opaque_slot`). Any other
 /// argument is its own type.
 _string_at_binder_type :: (
-  fn(slot : &TypeValue, arg_ty : &TypeValue, names : &ArrayList(String), types : &ArrayList(TypeValue), ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
+  fn(slot : &TypeValue, arg_ty : &TypeValue, names : &ArrayList(String), types : &ArrayList(TypeValue), env : &Environment, ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
 )({
+  match(_literal_at_opaque_slot(slot, arg_ty, env), .Some(hidden) => return(hidden), .None => ());
   binder := if(
     t_slot_is_borrow(slot) && (is_comptime_string_type(arg_ty) || is_str_reference_type(arg_ty)),
     match(t_slot_pointee(slot), Rc(.SomeT({ name : n })) => n.clone(), _ => return(arg_ty.clone())),
@@ -12231,7 +12239,7 @@ _evaluate_funcval_runtime_call :: (
       });
       if(!sra_is_ct, {
         sra_slots := fn_param_slots(&spec_ct);
-        arg_ty_spec = match(sra_slots.get(sra_i), .Some(sra_slot) => _string_at_binder_type(&sra_slot, &arg_ty_spec, fa_bound_names, fa_bound_types), .None => arg_ty_spec);
+        arg_ty_spec = match(sra_slots.get(sra_i), .Some(sra_slot) => _string_at_binder_type(&sra_slot, &arg_ty_spec, fa_bound_names, fa_bound_types, env), .None => arg_ty_spec);
       });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
@@ -19202,8 +19210,12 @@ _evaluate_function_call_unanchored :: (
           // (`apply_call_site_borrow_markers`, calls/helper.yo) — this loop's
           // `fv_args` are those peeled arguments.
           if(is_comptime_string_type(&arg_info.ty()) && !is_type_variable(&resolved_decl_pt) && !is_comptime_string_type(&resolved_decl_pt), {
-            bind_ty = resolved_decl_pt.clone();
-            bind_val = Option(EvalValue).Some(create_unknown_val(&resolved_decl_pt));
+            bind_ty = match(
+              fv_param_types.get(pi),
+              .Some(slot) => _literal_at_opaque_slot(&slot, &arg_info.ty(), env).unwrap_or(Rc.clone(resolved_decl_pt)),
+              .None => Rc.clone(resolved_decl_pt)
+            );
+            bind_val = Option(EvalValue).Some(create_unknown_val(&bind_ty));
             is_ct = false;
           });
           // A `&str` value at a `&str` slot binds the `str` it refers to
