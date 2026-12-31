@@ -30,10 +30,10 @@ the same for `std::fs::remove_dir_all`: it "does not follow symbolic links and i
 (`src/version-cache.yo`) and the toolchain (`src/toolchain.yo`) call it, so a version directory or a store entry that is a link
 now goes as a link. `TempDir.remove` and its `Drop` are `rmdir`, and the shared cache removes files, one at a time.
 
-Open, in documents of their own:
+In documents of their own:
 
-- Windows, for a link **inside** the tree: `issues/2027-01-01-read-dir-on-windows-calls-a-link-a-file-or-a-directory.md`.
-- A directory that is swapped for a link during the removal: `issues/2027-01-01-remove-dir-all-can-be-raced-into-a-link.md`.
+- Windows, for a link **inside** the tree, repaired: `issues/fixed/2027-01-01-read-dir-on-windows-calls-a-link-a-file-or-a-directory.md`.
+- Open, a directory that is swapped for a link during the removal: `issues/2027-01-01-remove-dir-all-can-be-raced-into-a-link.md`.
 
 Tests: `tests/fs/fs-convenience.test.yo`, "remove_dir_all of a link …" (to a directory, broken, to itself) and "remove_dir_all of
 a tree …" (out of the tree, broken, to an ancestor, two that name each other).
