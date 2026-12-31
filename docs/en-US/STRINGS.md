@@ -111,7 +111,7 @@ for(s.char_indices(), p => { ... });
 cut := match(
   s.char_indices().nth(usize(2)),
   .Some(p) => s.substring(usize(0), p.0),
-  .None => s
+  .None => s.clone()
 ); // "aé"
 // First rune + the rest.
 first := s.chars().next(); // Option(rune)

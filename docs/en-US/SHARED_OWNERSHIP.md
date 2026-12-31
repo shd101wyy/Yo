@@ -84,7 +84,7 @@ p2 := Rc.new(Point(x : i32(1), y : i32(2))); // no argument: the global allocato
 xs := ArrayList(i32).new(alloc : .Some(a)); // the buffer lives in `a`
 ```
 
-No new keyword is involved, and there is no allocation scope: what a call does never depends on its caller. Every block carries its owner in a 16-byte prefix, so its release always returns to the allocator that made it, on any thread. The safety rules are in [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#explicit-allocators); the full guide is [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md).
+What a call does never depends on its caller. Every block carries its owner in a 16-byte prefix, so its release always returns to the allocator that made it, on any thread. The safety rules are in [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#explicit-allocators); the full guide is [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md).
 
 ### Copy
 
