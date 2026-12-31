@@ -3,7 +3,7 @@
 **Severity:** S2 — `yo fix` writes a wrong edit into the source, which then fails to check in a new way. Only line 1 of a file with a UTF-8 BOM.
 
 - Filed: 2026-12-29. Reproduces on v0.2.93 and on develop `134cc8d470`.
-- Status: open.
+- Status: fixed 2026-12-30 (v0.2.99). CLI case `fix-edits-line-one-of-a-file-with-a-bom`.
 
 ## Reproducer
 
