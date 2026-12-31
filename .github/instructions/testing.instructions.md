@@ -861,6 +861,8 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
   hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
   `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
+- **`backend-c.yml`** (by hand; in no gate) runs the language suite and std through C on Linux, and a program that gcc
+  compiles. When LLVM is the default there it joins develop's battery (`plans/backlog/LLVM_BACKEND.md` §7.3).
 - A release needs both workflows green on the exact tip (release.yml checks both).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
