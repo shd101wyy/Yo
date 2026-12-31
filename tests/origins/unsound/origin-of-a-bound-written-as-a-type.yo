@@ -1,0 +1,27 @@
+// expect: E0911
+// What a user is told to write in place of an origin of the callee in a bound
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, v : T) -> unit)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Option(T)));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  K(T),
+  Sink(T)(
+    put : (fn(self : &mut Self, v : T) -> unit)({
+      self.c = .Some(v);
+    })
+  )
+);
+go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Sink(T))) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  mut(k) := K(Option(&str))(c : .None);
+  {
+    b := String.from("hello heap string");
+    r := b.as_str();
+    go(&mut k, Option(&str).Some(r));
+  };
+  match(k.c, .Some(.Some(s)) => println(s), _ => ());
+});
+export(main);
