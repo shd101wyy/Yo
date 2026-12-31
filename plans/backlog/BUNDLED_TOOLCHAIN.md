@@ -276,6 +276,27 @@ Yo publishes may rest on a reading of it. Zig ships both files; Yo does not.
 - S4 tries the smaller way: Emscripten's driver and libraries with `yo-cc` as its LLVM, pinned to the Emscripten
   release that expects our LLVM major. It is adopted only if the wasm test legs pass on it.
 
+**Tried on 2026-12-31** with the published Linux x86_64 archive of 22.1.8-3 and Wasmtime 51. The gate G-T builds nothing for wasm;
+`prove-yo-cc.sh` runs one WASI program and links one freestanding module. `$T` is `yo toolchain path`, and `$CC` stands for
+
+```bash
+$T/bin/yo-cc clang --target=wasm32-wasip1 --sysroot=$T/sysroot/wasm32-wasip1
+```
+
+| What | How | Result |
+| --- | --- | --- |
+| Files, `clock_gettime`, a heap of 5 MB, `sqrt`, `unsigned __int128` | `$CC -O2 a.c`, and with `-flto=thin`; `wasmtime run --dir=.` | right |
+| Debug information | `$CC -g a.c` | links |
+| `printf("%Lf")` | `$CC ld.c -lc-printscan-long-double` | right; without the library the program stops when it prints one |
+| `setjmp`, `longjmp` | `$CC -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false sj.c -lsetjmp`; `wasmtime run -W exceptions=y` | right; without `-wasm-use-legacy-eh=false` Wasmtime refuses the module |
+| 128-bit `*` and `/` with no libc | `$T/bin/yo-cc clang --target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib -Wl,--no-entry fr.c` | **`__multi3` and `__udivti3` are undefined**: there are no builtins for this target. It links with those of wasip1 (`lib/clang/22/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a`, 108 KB) named in the command |
+| Threads | `$CC -pthread -matomics -mbulk-memory a.c` | **does not link**: wasi-libc is built without atomics, and there is no `wasm32-wasip1-threads` sysroot |
+
+There is no C++ library for wasm and no object of mimalloc. The C that Yo emits for `hello.yo` with `--target wasm32-wasip1` does not
+compile against wasi-libc: 14 errors, all in the POSIX part of the runtime (`termios.h`, `sigaction` and its flags, `kill`, `mkstemp`,
+`mkdtemp`). `termios.h` is a fatal one, so there may be more behind it. That is W0's port. Not tried: a browser, and the archives
+of the five other hosts, which hold the same files for wasm.
+
 ### 5.7 FreeBSD
 
 `x86_64-` and `aarch64-unknown-freebsd` are in `SUPPORTED_TARGETS` and have no release bundle. The download has no
