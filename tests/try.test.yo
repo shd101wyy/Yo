@@ -331,6 +331,36 @@ test("the early return drops each live local once", {
   assert(g_try_drops == i32(2000), "dropped by the early return");
 });
 
+/// The value of an earlier `try` argument waits in a temporary while a later argument leaves the function.
+/// issues/fixed/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md
+_tok_or :: (fn(n : i32, ok : bool) -> Result(_TryTok, NumError))(cond(ok => .Ok(_TryTok(n : n)), true => .Err(.TooBig)));
+_TwoToks :: struct(a : _TryTok, b : _TryTok);
+_take_two :: (fn(a : _TryTok, b : _TryTok) -> i32)(a.n + b.n);
+two_in_a_struct :: (fn(ok : bool) -> Result(_TwoToks, NumError))(
+  .Ok(_TwoToks(a : try(_tok_or(i32(1), true)), b : try(_tok_or(i32(10), ok))))
+);
+two_in_a_call :: (fn(ok : bool) -> Result(i32, NumError))(
+  .Ok(_take_two(try(_tok_or(i32(1), true)), try(_tok_or(i32(10), ok))))
+);
+return_in_the_second :: (fn(ok : bool) -> Result(i32, NumError))(
+  .Ok(_take_two(try(_tok_or(i32(1), true)), cond(ok => _TryTok(n : i32(10)), true => return(.Err(.TooBig)))))
+);
+test("a `try` argument is dropped once when a later argument returns", {
+  g_try_drops = i32(0);
+  assert(two_in_a_struct(false).is_err(), "a constructor's second argument fails");
+  assert(g_try_drops == i32(1), "the first is dropped");
+  assert(two_in_a_call(false).is_err(), "a call's second argument fails");
+  assert(g_try_drops == i32(2), "the first is dropped");
+  assert(return_in_the_second(false).is_err(), "a return in the second argument");
+  assert(g_try_drops == i32(3), "the first is dropped");
+  g_try_drops = i32(0);
+  assert(two_in_a_struct(true).is_ok(), "both");
+  assert(g_try_drops == i32(11), "each once");
+  assert(_is_ok(two_in_a_call(true), i32(11)), "both");
+  assert(_is_ok(return_in_the_second(true), i32(11)), "both");
+  assert(g_try_drops == i32(33), "each once");
+});
+
 /// An owned payload passes through `try` on both arms.
 TextError :: enum(Msg(text : String));
 words :: (fn(n : i32) -> Result(ArrayList(String), TextError))(

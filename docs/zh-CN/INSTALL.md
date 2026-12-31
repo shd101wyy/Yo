@@ -70,6 +70,10 @@ $ sudo pacman -S pkgconf
 循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
 只有使用 `--cc gcc` 或 `--cc cc` 时才会出现这条警告。
 
+在 Linux 上，如果 `clang` 旁边装有 LLVM 的 `ld.lld`（`lld` 软件包），用 `clang` 编译的程序就由它链接，比 GNU 的 `ld`
+更快。`--verbose` 会打印所用的链接器。`--cflags` 中若有你自己给链接器的标志（`-fuse-ld=…`、`-Wl,…`、`-Xlinker`），
+则由 `clang` 自行选择链接器。
+
 #### Yo 自己的 C 工具链
 
 发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标和 Windows 的 C 库。

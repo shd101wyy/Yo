@@ -1909,6 +1909,54 @@ no_mark :: (fn(ensures((r.head == u64(0)) && (r.args == u64(0)) && (r.payloads =
 are_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))(
   _same_refinements(actual, expected) && are_types_compatible_exact(actual, expected)
 );
+/// The associated types of a type variable that `ty` names (`T.Item`), which are
+/// variables with the associated type's name and the depth of the place they were
+/// read at: those of `ty` that `binders` does not hold and no function type in it
+/// binds.
+_associated_of :: (fn(ty : &TypeValue, binders : &ArrayList(TypeValue), ensures(r.is_empty() || !match(ty, Rc(.Unit) => true, _ => false))) -> (r : ArrayList(TypeValue)))({
+  own := match(ty, Rc(.Func({ meta })) => meta.*.*.forall_labels.*.items.clone(), _ => ArrayList(String).new());
+  out := ArrayList(TypeValue).new();
+  for(
+    &get_all_some_types(ty),
+    t => match(
+      t,
+      Rc(.SomeT({ name, frame_level })) => {
+        bound := binders.iter().any(b => match(&b.*, Rc(.SomeT({ name : bn, frame_level : bl })) => ((bn.* == name.*) && (bl.* == frame_level.*)), _ => false));
+        // `Impl(...)` is a type of its own, compared by its bounds.
+        if(!bound && !own.contains(name) && (name.* != "Impl"), out.push(Rc.clone(t)));
+      },
+      _ => ()
+    )
+  );
+  out
+});
+/// `are_types_identical` for the type of an impl's member and the one its trait
+/// gives it, over the impl's type variables `binders`. `T.Item` in both is one
+/// type: each place that reads it makes its own variable. `T.Item` and `U.Item`
+/// are not told apart.
+are_member_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, binders : &ArrayList(TypeValue), ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))({
+  given := _associated_of(actual, binders);
+  wanted := _associated_of(expected, binders);
+  (pushed : usize) = usize(0);
+  for(
+    &given,
+    g => for(
+      &wanted,
+      w => match(
+        (Rc.clone(g.*), Rc.clone(w.*)),
+        (Rc(.SomeT({ name : gn, frame_level : gl })), Rc(.SomeT({ name : wn, frame_level : wl }))) => if((gn == wn) && (gl != wl), {
+          pair := AlphaPair(a_name : gn.clone(), a_level : gl, e_name : wn.clone(), e_level : wl);
+          g_alpha_pairs.with_mut({ pair }(xs) => xs.push(pair));
+          pushed = (pushed + usize(1));
+        }),
+        _ => ()
+      )
+    )
+  );
+  same := are_types_identical(actual, expected);
+  _pop_alpha_pairs(pushed);
+  same
+});
 /// Flow without representation-changing coercions, the relation a pointee
 /// uses: a `Dyn` satisfies a SomeT's bounds. For a receiver matched against a
 /// method's `*(Self)`.
@@ -1918,4 +1966,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, are_member_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
