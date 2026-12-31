@@ -2,7 +2,7 @@
 
 **Severity:** S2 — A right program is refused, or passes `yo check` and gives C that does not compile.
 
-**Status:** OPEN. Found 2026-12-31 by a generated program. v0.2.97 has it too.
+**Status:** FIXED in v0.2.99. Found 2026-12-31 by a generated program. v0.2.97 has it too.
 
 **Program:**
 
@@ -37,5 +37,10 @@ operator: its value is unknown, and still a compile-time one. The infix
 operator on that unknown gives a run-time-only unknown (`_call_result_unknown` in the operator arm of
 `src/evaluator/calls/function.yo`), so the trial picks the run-time function.
 
-**Repair:** an infix operator whose compile-time overload is chosen, and whose operands are all compile-time values, known or
-not, gives an unknown of compile time in a trial.
+The same holds for an operand with a block, a `cond`, an `if` or a `match` in it: `!(n > cond((n > i32(5)) => i32(1), true => i32(2)))`.
+
+**Repair:** when no compile-time overload passes its trial and the operand names nothing of the run time, the operand is
+evaluated for the call, once, before the choice, and the trial of each overload reads that value (`_evaluate_prefix_operand`,
+`src/evaluator/calls/function.yo`). An infix operator already chose by the operands' values (`_comptime_operator_twin`).
+
+Test: `tests/prefix-operators-while-compiling.test.yo`.
