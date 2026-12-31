@@ -1,8 +1,10 @@
 # 线程安全
 
-Yo 默认为 `unsafe(...)` 之外的代码提供**无数据竞争**保证。所有跨线程的可变共享操作都通过 `std/sync/` 中经过审计的同步原语进行。在无同步的情况下跨线程共享状态是编译错误。
+`unsafe(...)` 之外的代码在设计上**没有数据竞争**。所有跨线程的可变共享操作都通过 `std/sync/` 中经过审计的同步原语进行。在无同步的情况下跨线程共享状态是编译错误。
 
 ## 保证
+
+这是本页规则的设计目标。它们建立在借用检查器之上，而借用检查器存在漏洞（[已知缺口](#已知缺口)）。
 
 > 对于任何不写 `unsafe(...)` 且仅使用 `std/` 中原语的程序，所有跨线程的可变共享访问都由同步原语中介。该程序在 C11 内存模型下是无数据竞争的。
 
@@ -382,7 +384,7 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 - **死锁预防**：与 Rust 相同，锁的顺序由使用者负责。
 - **`AtomicPtr(T)`**：没有泛型原子指针。对它所持指针的每次使用都要写在 `unsafe(...)` 里。
-- **TSan 覆盖线程语料，而不是所有程序**：Linux/Clang 的 CI 作业（必需的状态检查）在 `--sanitize thread` 下运行 `tests/sync`，并通过 `scripts/tsan-thread-corpus.sh` 运行线程语料：`tests/thread.test.yo`、`thread_pool`、`arc`、`send_sync`、`cross_thread_wake`、`async/wake-after-main`、`spawn_blocking`、`parallelism_soundness`、`encoding/html`。每个文件至少要派生一个线程（一个线程都不派生的文件报告为 HOLLOW）。一个双向棘轮（`scripts/bootstrap/tsan-known-failing.tsv`）在未列出的文件报告竞争、或已列出的文件不再报告竞争时让作业失败。编译期规则由 `tests/thread-safety.test.yo` 和 `tests/parallelism-soundness.test.yo` 固定，后者为每条规则各带一个拒绝用例和一个过度拒绝的金丝雀用例。
+- **`unsafe(...)` 内部以及你调用的 C 代码中的竞争**。ThreadSanitizer 能发现一次运行所触及的竞争：`YO_TEST_SANITIZE=thread yo test`（Linux 与 macOS）。Yo 自己的 CI 就这样运行它的线程测试。
 
 ## 已知缺口
 
@@ -390,5 +392,5 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 ## 参见
 
-- `docs/en-US/PARALLELISM.md` — Thread、ThreadPool 与 Channel API
-- `docs/en-US/MEMORY_SAFETY.md` — 内存安全检查
+- [PARALLELISM.md](./PARALLELISM.md) — Thread、ThreadPool 与 Channel API
+- [MEMORY_SAFETY.md](./MEMORY_SAFETY.md) — 内存安全检查

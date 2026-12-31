@@ -216,4 +216,4 @@ its two invalidation gaps in `src/lsp/diagnostics.yo` (imported-file edits
 invisible until server restart; per-edit re-registration leaks registry
 entries under fresh type ids). Those two gaps are this design's concrete
 requirements list. First measured perf win of the campaign landed
-separately: `issues/desugar-token-clones-evaluator-regression.md`.
+separately: `issues/fixed/desugar-token-clones-evaluator-regression.md`.

@@ -3,6 +3,10 @@
 **Severity:** S2 — a valid program that annotates a run-time value with `the(T, v)` passes `yo check` and does
 not compile; the message is the C compiler's and names neither `the` nor the line.
 
+**2026-12-31:** the `the(T, v)` half is repaired: the reproducer compiles and passes with yo-b1b (e298e7ce56), and
+`tests/the-builtin.test.yo` pins it (the repairing commit was not identified). What stays open is `va_start`
+(the second program under Symptom and the second point of Fix).
+
 **Status:** OPEN. Found 2026-12-23 by the `lir-kinds` lane, which reads where each builtin call head gets its C.
 
 ## Reproducer

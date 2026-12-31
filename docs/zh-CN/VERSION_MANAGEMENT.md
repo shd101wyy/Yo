@@ -253,12 +253,16 @@ yo version pin
 │   ├── bin/yo
 │   ├── std/
 │   ├── vendor/
+│   ├── docs/en-US/
+│   ├── pack/
 │   ├── LICENSE.md
 │   └── THIRD-PARTY-NOTICES.txt
 └── 0.2.9/
     ├── bin/yo
     ├── std/
     ├── vendor/
+    ├── docs/en-US/
+    ├── pack/
     ├── LICENSE.md
     └── THIRD-PARTY-NOTICES.txt
 ```
@@ -276,4 +280,4 @@ yo version pin
 - `yo version`、`yo upgrade`、`yo lsp` 子命令以及 `--help` / `--version` 会跳过版本调度。
 - 版本以对应宿主平台的原生发布包形式从 [GitHub Releases](https://github.com/shd101wyy/Yo/releases) 下载。设置 `$YO_REPO` 可以指向某个 fork。
 - 可以安装 `0.2.1` 及之后的版本；更早的版本没有原生发布包。
-- 下载需要 `PATH` 中有 `tar`。HTTP 请求由编译器通过 `std/http` 和编译器内置生成的 TLS 后端直接完成，因此不需要 `curl`。**Windows 通过 Schannel（SSPI）支持 TLS**，它随操作系统提供，无需安装任何东西。在没有 OpenSSL 的 unix 机器上，远程子命令会报告 `TLS is unavailable in this build` 并给出安装指引（`brew install openssl@3`，或发行版的 `libssl-dev`）。**不需要** Node.js 或 Bun。
+- 下载需要 `PATH` 中有 `tar`。HTTP 请求由编译器通过 `std/http` 和编译器内置生成的 TLS 后端直接完成，因此不需要 `curl`。**Windows 通过 Schannel（SSPI）支持 TLS**，它随操作系统提供，无需安装任何东西。在没有 OpenSSL 的 unix 机器上，远程子命令会报告 `TLS is unavailable in this build` 并给出安装指引（`brew install openssl@3`，或发行版的 `libssl-dev`）。

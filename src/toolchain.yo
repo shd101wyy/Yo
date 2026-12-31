@@ -103,15 +103,15 @@ find_toolchain :: (fn(ensures(match(&r, .Some(found) => file_exists_sync(&toolch
   });
   .None
 });
-/// Why there is no toolchain and what to do about it.
-missing_toolchain_message :: (fn(ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
+/// Why there is no toolchain and what to do about it. `pin` is this machine's archive, `.None` when none is published.
+missing_toolchain_message :: (fn(pin : &Option(ToolchainPin), ensures(r.contains(TOOLCHAIN_ID))) -> (r : String))({
   looked := `the bundled C toolchain (${TOOLCHAIN_ID}) is not on this machine. Looked in:\n  ${toolchain_places().join("\n  ")}\n`;
   // gcc does not read LLVM IR (E1507).
   others := if(backend_asked() == Backend.Llvm, "clang|zig", "clang|gcc|zig");
   match(
-    toolchain_pin(),
-    .Some(pin) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(&pin)}\n  SHA-256 ${pin.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
-    .None => `${looked}Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
+    pin,
+    .Some(own) => `${looked}Fetch it with 'yo toolchain install', or bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(own)}\n  SHA-256 ${own.sha256}\nOr name a C compiler of the system with --cc ${others}.`,
+    .None => `${looked}None is published for ${host_target().triple}. Name its directory in YO_TOOLCHAIN_DIR, or a C compiler of the system with --cc ${others}.`
   )
 });
 /// Put the toolchain of the archive `file` at `dest`: the file's SHA-256 is compared with the pin before a byte of it is
@@ -424,7 +424,7 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
   if(_lacks_sdk(target, sysroot, io), {
     return(.Err(`a program for ${target.triple} needs Apple's SDK, which comes with Apple's Command Line Tools and is not on this machine. Install them with 'xcode-select --install'. The bundled C toolchain builds for Linux without it (--target ${arch_triple_str(target.arch)}-unknown-linux-musl).`));
   });
-  dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message())));
+  dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message(&toolchain_pin()))));
   flags := ArrayList(String).new();
   link_flags := ArrayList(String).new();
   flags.push(`--target=${clang_triple(target)}`);
@@ -542,7 +542,7 @@ run_toolchain_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, Any
     (action == "path") => match(
       find_toolchain(),
       .Some(dir) => println(&dir),
-      .None => return(.Err(dyn(Box.new(`toolchain: ${missing_toolchain_message()}`))))
+      .None => return(.Err(dyn(Box.new(`toolchain: ${missing_toolchain_message(&toolchain_pin())}`))))
     ),
     installs => {
       pin := match(

@@ -24,7 +24,7 @@ error[E0601]: Incompatible types for field "value":
 - Given  : &str
 ```
 
-`y := c.get()` binds `y : &&str` correctly (compiling this `Cell1` reproducer then meets a separate codegen bug, `issues/2026-12-21-a-generic-field-lend-at-a-str-reference-type-argument-returns-the-field-value-in-c.md`); only a projection call in a position that wants a reference (a payload, a field, a `&T` parameter) collapsed. In `std`, `ArrayListIter.next`'s `.Some(self._list.index(at))` is this shape, so `for(&xs, …)` over an `ArrayList(&str)` reported the error at `std/collections/array-list.yo`.
+`y := c.get()` binds `y : &&str` correctly (compiling this `Cell1` reproducer then meets a separate codegen bug, `issues/fixed/2026-12-21-a-generic-field-lend-at-a-str-reference-type-argument-returns-the-field-value-in-c.md`); only a projection call in a position that wants a reference (a payload, a field, a `&T` parameter) collapsed. In `std`, `ArrayListIter.next`'s `.Some(self._list.index(at))` is this shape, so `for(&xs, …)` over an `ArrayList(&str)` reported the error at `std/collections/array-list.yo`.
 
 ## Root cause
 
