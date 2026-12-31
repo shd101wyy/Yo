@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 typedef int8_t i8;
 typedef int16_t i16;
@@ -32,6 +36,9 @@ typedef double f64;
 
 static int wrong = 0;
 static int asked = 0;
+// What a program that stops by itself was doing.
+static const char *doing = "";
+#define RUN(f) (doing = #f, f())
 #define EXPECT(c) do { asked++; if (!(c)) { printf("wrong: %s:%d: %s\n", __func__, __LINE__, #c); wrong++; } } while (0)
 
 static u64 bits64(f64 v) { u64 b; memcpy(&b, &v, 8); return b; }
@@ -472,7 +479,7 @@ static char panic_text[256];
 static jmp_buf back;
 #define LEAVE() longjmp(back, 1)
 // `call` panics with exactly `text`.
-#define PANICS(call, text) { panic_text[0] = 0; if (setjmp(back) == 0) { call; EXPECT(!"no panic: " #call); } else { if (strcmp(panic_text, text)) printf("says: %s\n", panic_text); EXPECT(!strcmp(panic_text, text)); } }
+#define PANICS(call, text) { panic_text[0] = 0; doing = #call; if (setjmp(back) == 0) { call; EXPECT(!"no panic: " #call); } else { if (strcmp(panic_text, text)) printf("says: %s\n", panic_text); EXPECT(!strcmp(panic_text, text)); } }
 #endif
 _Noreturn void __yo_ll_check_failed(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, u64 found, u64 limit) {
   int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message_len, (const char *)message);
@@ -545,14 +552,26 @@ static void statics(void) {
 }
 
 #ifndef __wasm__
+#ifdef _WIN32
+// A trap is an exception there, and one that nobody handles ends a program without a word.
+static LONG WINAPI stopped(EXCEPTION_POINTERS *what) {
+  if (*doing) printf("%s: exception %08lx\n", doing, what->ExceptionRecord->ExceptionCode);
+  _Exit(*doing ? 8 : 9);
+}
+#else
 static void stopped(int signal_number) { (void)signal_number; _Exit(9); }
+#endif
 #endif
 
 int main(int argc, char **argv) {
   (void)argv;
+  setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef _WIN32
+  SetUnhandledExceptionFilter(stopped);
+#endif
   if (argc > 1) {
     // A tag that is no variant's stops the process.
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
     signal(SIGILL, stopped);
 #ifdef SIGTRAP
     signal(SIGTRAP, stopped);
@@ -560,12 +579,12 @@ int main(int argc, char **argv) {
 #endif
     return color_number(99);
   }
-#define RUN_SIGNED(T) signed_##T();
-#define RUN_UNSIGNED(T) unsigned_##T();
+#define RUN_SIGNED(T) RUN(signed_##T);
+#define RUN_UNSIGNED(T) RUN(unsigned_##T);
   RUN_SIGNED(i8) RUN_SIGNED(i16) RUN_SIGNED(i32) RUN_SIGNED(i64) RUN_SIGNED(isize) RUN_SIGNED(clong)
   RUN_UNSIGNED(u8) RUN_UNSIGNED(u16) RUN_UNSIGNED(u32) RUN_UNSIGNED(u64) RUN_UNSIGNED(usize)
-  PLAIN_CHAR();
-  bools(); floats(); int_to_int(); numeric(); long_doubles(); pointers(); places(); aggregates(); constants(); statics(); checks();
+  RUN(PLAIN_CHAR);
+  RUN(bools); RUN(floats); RUN(int_to_int); RUN(numeric); RUN(long_doubles); RUN(pointers); RUN(places); RUN(aggregates); RUN(constants); RUN(statics); RUN(checks);
   printf("%d wrong of %d\n", wrong, asked);
   return wrong != 0;
 }
