@@ -1155,20 +1155,11 @@ assemble_chunks :: (
 /// whose name ends where its `=`, its `;` or its `[` stands.
 _ca_global_names :: (fn(globals : &String, into : &mut HashSet(String), ensures(into.len() >= old(into.len()))) -> unit)(
   for(globals.lines(), line => {
-    (mut(end) : Option(usize)) = .None;
-    for(
-      &ArrayList(&(str, static)).from(["=", "[", ";"]),
-      mark => match(
-        line.find(mark.*),
-        .Some(at) => if(at < end.unwrap_or(line.len()), {
-          end = .Some(at);
-        }),
-        .None => ()
-      )
-    );
-    if(!line.starts_with("__asm__") && !line.starts_with(" "), {
+    none := line.len();
+    end := line.find("=").unwrap_or(none).min(line.find("[").unwrap_or(none)).min(line.find(";").unwrap_or(none));
+    if((end < none) && !line.starts_with("__asm__") && !line.starts_with(" "), {
       match(
-        line(usize(0) .. end.unwrap_or(usize(0))).trim().split(" ").last(),
+        line(usize(0) .. end).trim().split(" ").last(),
         .Some(name) => if(!name.is_empty(), {
           into.insert(name.to_string());
         }),
