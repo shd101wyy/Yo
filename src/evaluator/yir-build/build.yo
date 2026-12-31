@@ -2044,7 +2044,11 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || loan_errors_are_swallowed() || (ctx.currently_specializing_function.is_some() || in_def_time_trial() || ctx.self_type.is_some()))) -> (abstract : bool))(
   match(
     &ctx.currently_specializing_function,
-    .Some(si) => (!si.is_concrete || loan_errors_are_swallowed()),
+    // The default of a trait that an instance's body is the first to name
+    // (`Box(T) <: Eq(Box(T))`) is over the trait's own `Self` all the same.
+    .Some(si) => (
+      !si.is_concrete || loan_errors_are_swallowed() || match(&ctx.self_type, .Some(Rc(.SomeT({ name }))) => (name.* == "Self"), _ => false)
+    ),
     .None => (in_def_time_trial() || loan_errors_are_swallowed() || match(&ctx.self_type, .Some(st) => (!type_has_no_open_some(st) || _names_by_argument(st)), .None => false))
   )
 );
