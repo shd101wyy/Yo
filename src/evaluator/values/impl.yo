@@ -1434,6 +1434,49 @@ _root_shapes_could_match :: (fn(pattern : &TypeValue, concrete : &TypeValue) -> 
   });
   true
 });
+/// The type of the length parameter `name` of an array in `pattern` that
+/// stands against an array whose length is a parameter too: in a question about
+/// an open pattern (`g_open_pattern_query`), the `N` of one impl's `Array(T, N)`
+/// is any `N` of another's. Synthesis binds a length to a number only.
+_open_length_binding :: (fn(pattern : &TypeValue, concrete : &TypeValue, name : &String, ensures(r.is_none() || g_open_pattern_query)) -> (r : Option(TypeValue)))({
+  if(!g_open_pattern_query, {
+    return(.None);
+  });
+  match(
+    (Rc.clone(pattern.*), Rc.clone(concrete.*)),
+    (Rc(.Array(pe, _, pl)), Rc(.Array(ce, _, cl))) => if((pl.* == name.*) && !cl.is_empty(), Option(TypeValue).Some(t_usize()), recur(&pe, &ce, name)),
+    (Rc(.Reference(pe, _, _)), Rc(.Reference(ce, _, _))) => recur(&pe, &ce, name),
+    (Rc(.Pointer(pe)), Rc(.Pointer(ce))) => recur(&pe, &ce, name),
+    (Rc(.Tuple(_, ps)), Rc(.Tuple(_, cs))) => _open_length_binding_in(&ps, &cs, name),
+    (Rc(.Struct({ type_arguments : ps })), Rc(.Struct({ type_arguments : cs }))) => _open_length_binding_in(&ps, &cs, name),
+    (Rc(.EnumT({ type_arguments : ps })), Rc(.EnumT({ type_arguments : cs }))) => _open_length_binding_in(&ps, &cs, name),
+    _ => Option(TypeValue).None
+  )
+});
+_open_length_binding_in :: (fn(patterns : &SharedList(TypeValue), concretes : &SharedList(TypeValue), name : &String, ensures(r.is_none() || g_open_pattern_query)) -> (r : Option(TypeValue)))({
+  for(
+    usize(0) .. patterns.len(),
+    i => match(
+      (patterns.get(i), concretes.get(i)),
+      (.Some(p), .Some(c)) => match(
+        _open_length_binding(&p, &c, name),
+        .Some(t) => {
+          return(.Some(t));
+        },
+        .None => ()
+      ),
+      _ => ()
+    )
+  );
+  .None
+});
+/// The type parameter `binder` of an impl, where `concrete` names it too: a
+/// question about the impl's own open pattern (`g_open_pattern_query`), which the
+/// other traits of the same impl answer. Nothing is unified there, so nothing
+/// was bound.
+_open_own_binding :: (fn(concrete : &TypeValue, binder : &TypeValue, ensures(r.is_none() || g_open_pattern_query)) -> (r : Option(TypeValue)))(
+  if(g_open_pattern_query && get_all_some_types(concrete).iter().any(t => (type_id_or_empty(t) == type_id_or_empty(binder))), Option(TypeValue).Some(Rc.clone(binder.*)), Option(TypeValue).None)
+);
 /// Fallback binding for a generic-impl `generic` param that structural field
 /// synthesis could not resolve. When the receiver pattern erases the param
 /// from its fields (e.g. `Buf(T)` evaluates to `object(_n : usize)` — `T`
@@ -2537,7 +2580,7 @@ try_match_generic_impl :: (
         // the concrete instantiation's `type_arguments` (the stand-in for a
         // struct's captured env).
         match(
-          _bind_forall_from_type_args(&entry.receiver_type_pattern, &resolved_concrete, &fa_some2),
+          _bind_forall_from_type_args(&entry.receiver_type_pattern, &resolved_concrete, &fa_some2).or(_open_length_binding(&entry.receiver_type_pattern, &resolved_concrete, &fa_name2)).or(_open_own_binding(&resolved_concrete, &fa_some2)),
           .Some(t2) => {
             bindings.push(t2);
             g_last_match_binding_vals.with_mut(xs => xs.push(Rc.new(EvalValueNode.UnitVal)));
@@ -8465,9 +8508,11 @@ derive(_ImplTraitEntry, Clone);
 /// (`where(Self.IntoIter <: Iterator(Item := Self.Item))`), and on `Self`
 /// where the bound names an associated type, hold for the impl of
 /// `trait_ty` for `receiver_ty`, whose associated types are `labels` and
-/// `types`. Generic code reads them as facts. Called once every trait of
-/// the impl is registered: one of them may answer another's bound.
-_check_associated_type_bounds :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, labels : &ArrayList(String), types : &ArrayList(TypeValue), at : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Err(e) => (e.*.is(YoError) || e.*.is(String)), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
+/// `types`. `of_pattern`: the impl is generic, and every bound on `Self` is
+/// judged here, under the impl's own `where` (`g_check_self_constraints_fn`
+/// judges a concrete receiver). Generic code reads them as facts. Called once
+/// every trait of the impl is registered: one of them may answer another's bound.
+_check_associated_type_bounds :: (fn(of_pattern : bool, receiver_ty : &TypeValue, trait_ty : &TypeValue, labels : &ArrayList(String), types : &ArrayList(TypeValue), at : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Err(e) => (e.*.is(YoError) || e.*.is(String)), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
   (trait_id, self_bounds) := match(trait_ty, Rc(.TraitT({ id : ab_id, body : ab_b })) => (ab_id.clone(), ab_b.self_constraints()), _ => return(.Ok(())));
   header := _header_origin(receiver_ty, &lookup_trait_type_args(&trait_id).unwrap_or(ArrayList(TypeValue).new()));
   names := ArrayList(String).new();
@@ -8492,7 +8537,7 @@ _check_associated_type_bounds :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeV
     });
     (b : usize) = usize(0);
     while(b < bounds.len(), b = (b + usize(1)), {
-      if((k > usize(0)) || match(&bounds(b), Rc(.TraitT({ assoc_constraint_labels : sl })) => (sl.len() > usize(0)), _ => false), {
+      if((k > usize(0)) || of_pattern || match(&bounds(b), Rc(.TraitT({ assoc_constraint_labels : sl })) => (sl.len() > usize(0)), _ => false), {
         bound := try(_constraint_read_at(&bounds(b), &names, &values, at, env, ctx)).unwrap_or(Rc.clone(bounds(b)));
         denied := (b >= n_required);
         match(
@@ -8513,11 +8558,11 @@ _check_associated_type_bounds :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeV
   });
   .Ok(())
 });
-_check_entries_associated_type_bounds :: (fn(entries : &ArrayList(_ImplTraitEntry), receiver_ty : &TypeValue, at : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Err(e) => (e.*.is(YoError) || e.*.is(String)), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
+_check_entries_associated_type_bounds :: (fn(entries : &ArrayList(_ImplTraitEntry), of_pattern : bool, receiver_ty : &TypeValue, at : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Err(e) => (e.*.is(YoError) || e.*.is(String)), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
   (i : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {
     e := entries(i).clone();
-    try(_check_associated_type_bounds(receiver_ty, &e.trait_ty, &e.labels, &e.types, at, env, ctx));
+    try(_check_associated_type_bounds(of_pattern, receiver_ty, &e.trait_ty, &e.labels, &e.types, at, env, ctx));
   });
   .Ok(())
 });
@@ -11373,7 +11418,7 @@ evaluate_module_value :: (
     try(_check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr)));
     _register_checked_generic_impl(&entry, &forall_env, ast_expr_token(expr));
     match(
-      _check_entries_associated_type_bounds(&g_trait_entries, &entry.receiver_type_pattern, expr, &forall_env, ctx),
+      _check_entries_associated_type_bounds(&g_trait_entries, true, &entry.receiver_type_pattern, expr, &forall_env, ctx),
       .Err(ab_err) => {
         for(&g_registered, e => _undo_generic_impl_registration(e));
         return(.Err(ab_err));
@@ -12054,7 +12099,7 @@ evaluate_module_value :: (
   // a stale valueless entry here would shadow the REAL registration in every
   // later lookup (provisional entries are consulted first).
   clear_provisional_trait_methods(&receiver_type_id);
-  try(_check_entries_associated_type_bounds(&c3_trait_entries, &receiver_ty, expr, &local_env, ctx));
+  try(_check_entries_associated_type_bounds(&c3_trait_entries, false, &receiver_ty, expr, &local_env, ctx));
   // A concrete reference impl (`impl(&C, Tr)`): index (i), keyed by (head,
   // method) (VERDICTS-51), from what the registry now holds for the receiver
   // (the impl's members and the trait defaults it took).
