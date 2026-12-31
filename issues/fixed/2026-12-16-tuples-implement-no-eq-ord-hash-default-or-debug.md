@@ -35,7 +35,7 @@ note: raised here, inside the standard library
    --> std/collections/hash-set.yo:60:13
 ```
 
-The comparison forms (`a == b`, `a < b` over two `(i32, i32)` values) are E0601 with a misleading message, filed as `issues/2026-12-16-a-tuple-comparison-without-an-eq-impl-is-e0601-expected-bool-given-unit.md`. `` `${t:?}` `` over a tuple is E0610 `No method "debug_fmt" on Tuple(0 : i32, 1 : i32)`.
+The comparison forms (`a == b`, `a < b` over two `(i32, i32)` values) are E0601 with a misleading message, filed as `issues/fixed/2026-12-16-a-tuple-comparison-without-an-eq-impl-is-e0601-expected-bool-given-unit.md`. `` `${t:?}` `` over a tuple is E0610 `No method "debug_fmt" on Tuple(0 : i32, 1 : i32)`.
 
 ## Table (audit probes `a1`, `a3`, `a7`, `a8`, `b4`; the `Tuple(i32, i32)` row of `Type.impls`)
 

@@ -45,7 +45,7 @@ Define traits parameterized by type constructors:
 // Functor trait — F is a type constructor
 Functor :: (fn(comptime(F) : (fn(comptime(T) : Type) -> comptime(Type))) -> comptime(Trait))(
   trait(
-    map : (fn(generic(A : Type, B : Type), self : F(A), f : (fn(a : A) -> B)) -> F(B))
+    fmap : (fn(generic(A : Type, B : Type), self : F(A), f : (fn(a : A) -> B)) -> F(B))
   )
 );
 
@@ -54,7 +54,7 @@ impl(
   generic(T : Type),
   Option(T),
   Functor(Option)(
-    map : (fn(generic(A : Type, B : Type), self : Option(A), f : (fn(a : A) -> B)) -> Option(B))(
+    fmap : (fn(generic(A : Type, B : Type), self : Option(A), f : (fn(a : A) -> B)) -> Option(B))(
       match(
         self,
         .Some(v) => .Some(f(v)),
@@ -66,7 +66,7 @@ impl(
 
 // Use the trait method
 (x : Option(i32)) = .Some(i32(42));
-result := x.map(generic(_, i32), (fn(a : i32) -> i32)(a + i32(1)));
+result := x.fmap(generic(_, i32), (fn(a : i32) -> i32)(a + i32(1)));
 // result = .Some(i32(43))
 ```
 
@@ -81,7 +81,7 @@ do_map :: (
     where(F(A) <: Functor(F))
   ) -> F(B)
 )(
-  container.map(generic(A, B), f)
+  container.fmap(generic(A, B), f)
 );
 
 (x : Option(i32)) = .Some(i32(10));

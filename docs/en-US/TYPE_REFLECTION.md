@@ -367,7 +367,7 @@ comptime_assert(Type.neq(A, B), "different definitions, not equal");
 What counts as the same type:
 
 - A named `struct`, `enum`, `union` or `newtype` is equal only to itself. Two declarations with the same fields are two types, and so are two modules' types that share a name.
-- An anonymous record (`struct(x : i32)`) is equal to another anonymous record with the same kind, field labels and field types. It is never equal to a named struct. It is still *compatible* with a named struct that has the same fields, so `(a : A) = { x : i32(1) }` works.
+- An anonymous record (`struct(x : i32)`) is equal to another anonymous record with the same kind, field labels and field types. It is never equal to a named struct. It is still *compatible* with a named struct that has the same fields, so `(a : A) = .{ x : i32(1) }` works.
 - A tuple is equal to a tuple with the same labels and field types. A tuple literal is compatible with a labelled tuple of the same arity.
 - `Dyn(A, B)` is equal to `Dyn(B, A)` and not to `Dyn(A)`.
 

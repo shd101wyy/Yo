@@ -1286,30 +1286,32 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
       _write_str_escaped(s.as_str(), out);
     },
     .Array(items) => {
+      elems := items.as_slice();
       out.push(u8(91)); // '['
       mut(i) := usize(0);
-      while(i < items.len(), i = (i + usize(1)), {
+      while(i < elems.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => {
             out.push(u8(44));
           },
           true => ()
         );
-        recur(&items(i), out);
+        recur(&elems(i), out);
       });
       out.push(u8(93)); // ']'
     },
     .Object(keys, values) => {
+      names := keys.as_slice();
       out.push(u8(123)); // '{'
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
+      while(i < names.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => {
             out.push(u8(44));
           },
           true => ()
         );
-        _write_str_escaped(keys(i).as_str(), out);
+        _write_str_escaped(names(i).as_str(), out);
         out.push(u8(58)); // ':'
         recur(&values(i), out);
       });
@@ -1345,12 +1347,13 @@ _stringify_pretty_into :: (
   match(
     value,
     .Array(items) => {
+      elems := items.as_slice();
       out.push(u8(91)); // '['
       cond(
-        (items.len() == usize(0)) => (),
+        (elems.len() == usize(0)) => (),
         true => {
           mut(i) := usize(0);
-          while(i < items.len(), i = (i + usize(1)), {
+          while(i < elems.len(), i = (i + usize(1)), {
             cond(
               (i > usize(0)) => {
                 out.push(u8(44)); // ','
@@ -1359,7 +1362,7 @@ _stringify_pretty_into :: (
             );
             out.push(u8(10)); // '\n'
             _write_spaces(indent * (depth + usize(1)), out);
-            recur(&items(i), indent, depth + usize(1), out);
+            recur(&elems(i), indent, depth + usize(1), out);
           });
           out.push(u8(10));
           _write_spaces(indent * depth, out);
@@ -1368,12 +1371,13 @@ _stringify_pretty_into :: (
       out.push(u8(93)); // ']'
     },
     .Object(keys, values) => {
+      names := keys.as_slice();
       out.push(u8(123)); // '{'
       cond(
-        (keys.len() == usize(0)) => (),
+        (names.len() == usize(0)) => (),
         true => {
           mut(i) := usize(0);
-          while(i < keys.len(), i = (i + usize(1)), {
+          while(i < names.len(), i = (i + usize(1)), {
             cond(
               (i > usize(0)) => {
                 out.push(u8(44)); // ','
@@ -1382,7 +1386,7 @@ _stringify_pretty_into :: (
             );
             out.push(u8(10)); // '\n'
             _write_spaces(indent * (depth + usize(1)), out);
-            _write_str_escaped(keys(i).as_str(), out);
+            _write_str_escaped(names(i).as_str(), out);
             out.push(u8(58)); // ':'
             out.push(u8(32)); // ' '
             recur(&values(i), indent, depth + usize(1), out);
@@ -1490,12 +1494,14 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
     .Array(a) => match(
       rhs,
       .Array(b) => {
-        if(a.len() != b.len(), {
+        xs := a.as_slice();
+        ys := b.as_slice();
+        if(xs.len() != ys.len(), {
           return(false);
         });
         mut(i) := usize(0);
-        while(i < a.len(), i = (i + usize(1)), {
-          if(!_json_eq(&a(i), &b(i)), {
+        while(i < xs.len(), i = (i + usize(1)), {
+          if(!_json_eq(&xs(i), &ys(i)), {
             return(false);
           });
         });
@@ -1506,20 +1512,22 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
     .Object(a_keys, a_values) => match(
       rhs,
       .Object(b_keys, b_values) => {
-        if(a_keys.len() != b_keys.len(), {
+        a_names := a_keys.as_slice();
+        b_names := b_keys.as_slice();
+        if(a_names.len() != b_names.len(), {
           return(false);
         });
         mut(i) := usize(0);
-        while(i < a_keys.len(), i = (i + usize(1)), {
+        while(i < a_names.len(), i = (i + usize(1)), {
           (mut(found) : bool) = false;
           mut(j) := usize(0);
-          while(j < b_keys.len(), j = (j + usize(1)), {
-            if(b_keys(j) == a_keys(i), {
+          while(j < b_names.len(), j = (j + usize(1)), {
+            if(b_names(j) == a_names(i), {
               if(!_json_eq(&a_values(i), &b_values(j)), {
                 return(false);
               });
               found = true;
-              j = b_keys.len();
+              j = b_names.len();
             });
           });
           if(!found, {
