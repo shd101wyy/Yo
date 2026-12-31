@@ -34,6 +34,7 @@
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
+  BF_DOT,
   ast_expr_to_string,
   make_err_expr,
   clone_expr_fresh_ids,
@@ -51,13 +52,14 @@
   BK_TUPLE,
   is_maybe_sized_kind_spelling
 } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated, ExprInfoTable } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
   add_variable_to_env,
   by_value_param_owns,
   get_variables_from_env,
+  get_receiver_methods_by_name_from_env,
   snapshot_env,
   synthetic_token,
   get_funcval_cap_vars,
@@ -107,11 +109,11 @@
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ type_mentions_open_parameter, fn_trait_call_func_type, is_closure_capture_struct, type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, type_contains_some_type, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
 { fnv1a64, stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int, stable_type_id_owner, trace_bind, line_of_row } :: import("../../utils.yo");
 { find_closure_fid_by_capture_struct_id, register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -181,7 +183,7 @@
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { ImplWritten } :: import("../loans/ties.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -441,6 +443,12 @@ _c_len_u64 :: (fn(xs : &ArrayList(u64), ensures(n == xs.len())) -> (n : usize))(
 // Static-argument inference's candidate index (`impls_of_constructor_method`,
 // at the end of this file): the concrete impls' methods on instances of a type
 // constructor, and the generic candidates per `(constructor fid, method)`.
+_MemberMiss :: struct(ctor_fid : String, receiver_ty : TypeValue, name : String, env : Environment, error : YoError);
+derive(_MemberMiss, Clone);
+(g_member_misses : RefCell(ArrayList(_MemberMiss))) = RefCell(ArrayList(_MemberMiss)).new(ArrayList(_MemberMiss).new());
+/// `${ctor_fid}.${member}` of every member a CONCRETE impl registered on an
+/// instance of a type constructor.
+(g_ctor_concrete_members : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (g_ctor_concrete_methods : RefCell(ArrayList(_CtorConcreteMethod))) = RefCell(ArrayList(_CtorConcreteMethod)).new(ArrayList(_CtorConcreteMethod).new());
 (g_ctor_method_cache : RefCell(HashMap(String, _CtorMethodCacheEntry))) = RefCell(HashMap(String, _CtorMethodCacheEntry)).new(HashMap(String, _CtorMethodCacheEntry).new());
 /// ENV-THREADING variant of the hook. `TraitCheckResult` lives in
@@ -9080,6 +9088,9 @@ _c3_eval_colon_pair :: (
         // A concrete impl's method on an instance of a type constructor is a
         // candidate of static-argument inference (`G.m(...)`), which the
         // generic registry does not hold.
+        if(!st.is_generic, {
+          _note_concrete_ctor_member(&st.receiver_ty, &method_name);
+        });
         if(!st.is_generic && is_function_type(&fi.ty()), {
           note_concrete_ctor_method(&st.receiver_ty, &method_name, &fi.ty(), &_impl_site_string(&name_tok));
         });
@@ -9601,6 +9612,7 @@ _take_trait_default :: (
   );
   d_minted := _mint_trait_default(&d_val, &d_sub_ty, &ast_expr_token(impl_expr));
   _note_impl_member(&d_minted, trait_ty);
+  _note_concrete_ctor_member(receiver_ty, d_label);
   register_type_trait_method(
     receiver_type_id,
     MethodEntry(
@@ -12681,6 +12693,154 @@ derive(_CtorConcreteMethod, Clone);
 /// The generic candidates of one `(constructor fid, method)` key, valid while
 /// the trait-impl epoch they were collected at stands.
 _CtorMethodCacheEntry :: struct(epoch : u64, impls : ArrayList(CtorMethodImpl));
+// ---------------------------------------------------------------------------
+// A member of `Self` that nothing gives, in a generic impl's body. The body is
+// tried once at its definition with the errors dropped, because an impl further
+// down the module or in another module may give the member, or give it under a
+// `where` or for other arguments. The miss is recorded there and judged once
+// every impl of the program is registered
+// (issues/fixed/2026-12-31-check-accepts-a-missing-method-on-self-in-a-generic-impl-nothing-instantiates.md).
+// ---------------------------------------------------------------------------
+_note_concrete_ctor_member :: (fn(receiver_ty : &TypeValue, name : &String) -> unit)({
+  fid := instance_constructor_fid(receiver_ty);
+  if(fid.len() > usize(0), {
+    key := `${fid}.${name}`;
+    g_ctor_concrete_members.with_mut({ key }(m) => {
+      _ := m.insert(key);
+    });
+  });
+});
+/// The type the name `name` is bound to as a value, or `.None`.
+_type_named :: (fn(env : &Environment, name : &String) -> Option(TypeValue))(
+  match(
+    get_variables_from_env(env, name).last().cloned(),
+    .Some(v) => match(
+      v.*.value().get(usize(0)),
+      .Some(ev) => match(ev, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
+/// The name a receiver chain starts from: `self` of `self.f().g`.
+_receiver_root :: (fn(e : &AstExpr, ensures(ast_expr_is_atom(&r))) -> (r : AstExpr))({
+  (cur : AstExpr) = e.clone();
+  while(!ast_expr_is_atom(&cur), {
+    next := match(
+      &cur,
+      Rc(.FnCall(_, f, Rc(a), _, _)) => cond(
+        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).None) => match(a.get(usize(0)), .Some(x) => x.clone(), .None => f.clone()),
+        true => f.clone()
+      ),
+      Rc(.Atom(..)) => cur.clone()
+    );
+    cur = next;
+  });
+  cur
+});
+/// Records the miss of the member access `access` (`.`(receiver, name)) met
+/// by a definition-time trial, when the receiver is `Self`, a value of `Self`'s
+/// type constructor, or a concrete type reached from one.
+record_member_miss :: (fn(access : &AstExpr, env : &Environment, expr_info : &ExprInfoTable, error : &YoError) -> unit)({
+  parts := match(access, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(()));
+  if(parts.len() < usize(2), return(()));
+  receiver := parts(usize(0)).clone();
+  name_expr := parts(usize(1)).clone();
+  if(!ast_expr_is_atom(&name_expr), return(()));
+  root := _receiver_root(&receiver);
+  root_name := ast_expr_text(&root).*.clone();
+  // A generic method's env holds no `Self` where the signature had it
+  // substituted: the type of `self` is read there.
+  self_name := String.from("Self");
+  self_value_name := String.from("self");
+  self_ty := match(
+    _type_named(env, &self_name),
+    .Some(t) => t,
+    .None => match(
+      get_variables_from_env(env, &self_value_name).last().cloned(),
+      .Some(v) => t_slot_pointee(&variable_value_type(&v)),
+      .None => match(
+        expr_info_table_get(expr_info, ast_expr_id(&root)),
+        .Some(ri) => cond(
+          (root_name == "Self") => match(ri.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(())),
+          true => return(())
+        ),
+        .None => return(())
+      )
+    )
+  );
+  fid := instance_constructor_fid(&self_ty);
+  if(fid.len() == usize(0), return(()));
+  (from_self : bool) = ((root_name == "Self") || (root_name == "self"));
+  if(!from_self, {
+    from_self = match(
+      expr_info_table_get(expr_info, ast_expr_id(&root)),
+      .Some(ri) => {
+        root_ty := t_slot_pointee(&ri.ty());
+        instance_constructor_fid(&root_ty) == fid
+      },
+      .None => false
+    );
+  });
+  if(!from_self, return(()));
+  receiver_ty := match(
+    expr_info_table_get(expr_info, ast_expr_id(&receiver)),
+    .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => t_slot_pointee(&ri.ty())),
+    .None => return(())
+  );
+  // A receiver whose type depends on a type variable is judged by the instance;
+  // the unit type is what a miss further in left behind.
+  if((instance_constructor_fid(&receiver_ty) != fid) && (type_contains_some_type(&receiver_ty) || is_unit_type(&receiver_ty)), return(()));
+  g_member_misses.with_mut({ fid, receiver_ty, name : ast_expr_text(&name_expr).*.clone(), env : env.clone(), error : error.clone() }(xs) => xs.push(_MemberMiss(ctor_fid : fid, receiver_ty : receiver_ty, name : name, env : env, error : error)));
+});
+/// Whether any impl of the program gives the type constructor `ctor_fid` a
+/// member `name`, for whatever arguments and under whatever `where`. A blanket
+/// impl (`impl(generic(T), T, ...)`) counts.
+_ctor_has_member :: (fn(ctor_fid : &String, name : &String, ensures(!r || (name.len() > usize(0)))) -> (r : bool))({
+  if(g_ctor_concrete_members.with({ key : `${ctor_fid}.${name}` }(m) => m.contains(&key)), return(true));
+  n_keys := g_impl_registry_entry_lists.with(_c_len_3);
+  (ki : usize) = usize(0);
+  while(ki < n_keys, ki = (ki + usize(1)), {
+    entry_list := match(g_impl_registry_entry_lists.with(xs => xs.get(ki).cloned()), .Some(l) => l, .None => ArrayList(ImplEntry).new());
+    (ei : usize) = usize(0);
+    while(ei < entry_list.len(), ei = (ei + usize(1)), {
+      match(
+        entry_list.get(ei).cloned(),
+        .Some(entry) => {
+          pattern := t_slot_pointee(&entry.*.receiver_type_pattern);
+          if(is_some_type(&pattern) || (instance_constructor_fid(&pattern) == ctor_fid.*), {
+            if(entry.*.field_names.iter().any(n => (n.* == name.*)) || get_trait_default(entry.*.trait_key.clone(), name.clone()).is_some(), {
+              return(true);
+            });
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+  false
+});
+/// Raises the recorded misses that no impl answers. Called once the program's
+/// modules are all evaluated.
+judge_member_misses :: (fn() -> unit)({
+  misses := g_member_misses.with_mut(xs => xs.split_off(usize(0)));
+  (i : usize) = usize(0);
+  while(i < misses.len(), i = (i + usize(1)), {
+    match(
+      misses.get(i).cloned(),
+      .Some(miss) => {
+        answered := cond(
+          (instance_constructor_fid(&miss.receiver_ty) == miss.ctor_fid) => _ctor_has_member(&miss.ctor_fid, &miss.name),
+          true => (get_receiver_methods_by_name_from_env(&miss.env, miss.name.clone(), &miss.receiver_ty, false).len() > usize(0))
+        );
+        if(!answered, {
+          miss.error.diagnostics.iter().for_each(d => emit_deferred_error(d));
+        });
+      },
+      .None => ()
+    );
+  });
+});
 /// Records a concrete impl's method for `impls_of_constructor_method`: called
 /// where a non-generic impl registers it.
 note_concrete_ctor_method :: (fn(receiver_ty : &TypeValue, method : &String, method_ty : &TypeValue, site : &String) -> unit)({
@@ -12896,4 +13056,5 @@ first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
   });
   .None
 });
+export(record_member_miss, judge_member_misses);
 export(field_types_at_instance, place_part_type, associated_type_written, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, impls_excluded_by_where);
