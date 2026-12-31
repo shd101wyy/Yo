@@ -1,9 +1,9 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. Yo compiles to C11, or to LLVM IR and C
-([`--backend`](#c-or-llvm-ir---backend)), so a working C compiler is part of every
-install.
+to. For a Linux or macOS target Yo writes LLVM IR and C, for Windows and
+WebAssembly C11 ([`--backend`](#c-or-llvm-ir---backend)). Either way a working C
+toolchain is part of every install.
 
 ## The install script
 
@@ -51,7 +51,7 @@ diagnosing a failed install.
 
 ### Linux
 
-Install **Clang** (18 or newer) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through a ring layer vendored into the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
+Install **Clang** (18 or newer) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
 
 ```bash
 # Ubuntu/Debian
@@ -75,7 +75,7 @@ these versions (the points-to analysis) can make wrong code of a correct program
 ([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
 switches it off in its first lines, so your program is right and may run slower.
 The worst case that we measured is a loop that pushes to an `ArrayList`: three
-times the cycles. C sources of your own (`add_c_source`) are compiled as your
+times the cycles. C sources of your own (`--extern`) are compiled as your
 flags say.
 
 #### Yo's own C toolchain (Linux)
@@ -144,7 +144,8 @@ $ yo compile main.yo --backend c -o app
 
 ### macOS
 
-Clang is included with Xcode Command Line Tools:
+Clang is included with Xcode Command Line Tools. `yo` needs Apple clang 17 or
+newer:
 
 ```bash
 $ xcode-select --install
@@ -205,7 +206,8 @@ Compiling to WebAssembly needs Emscripten on top of the above:
 ## Building from the portable C source
 
 Every release also publishes the compiler as C source, `yo.c`, that builds
-anywhere with a C compiler. `install.sh --from-source` downloads it, compiles
+anywhere with a C compiler, gcc included (the `yo` built from it still compiles
+your programs with what [The C toolchain](#the-c-toolchain) names). `install.sh --from-source` downloads it, compiles
 it with your toolchain and lays the result out like a prebuilt release. Use it
 where the prebuilt bundle cannot run (NixOS; the script says so when it detects
 such a system). `--c-compiler <cc>` or `--c-flags '<flags>'` choose the

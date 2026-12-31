@@ -2,6 +2,8 @@
 
 **Severity:** S3 — `fmt --check` reports false formatting failures on gitignored test-runner scratch files invisible in `git status`
 
+**2026-12-31:** half repaired. With the v0.2.98 release candidate 28a0683881 `yo fmt` skips the `.yo_selftest_batch_*` dot files, but it still walks a gitignored directory whose name does not start with a dot.
+
 **Status: OPEN.** Found 2026-09-09.
 
 ## Symptom

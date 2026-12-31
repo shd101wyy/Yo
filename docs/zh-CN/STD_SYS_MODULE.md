@@ -6,11 +6,11 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 
 | 平台        | 后端     | 状态      | 描述                                                                       |
 | ----------- | -------- | --------- | -------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；环形层已内嵌，无库依赖）        |
+| **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；自有环形层，无库依赖）        |
 | **macOS**   | kqueue   | ✅ 已完成 | kqueue 事件循环：socket/pipe 使用非阻塞 I/O，常规文件使用同步 pread/pwrite |
 | **Windows** | IOCP     | ✅ 已完成 | 使用重叠 I/O 的 I/O 完成端口                                               |
 
-所有异步 I/O 操作都在与其他异步任务**相同的线程**上运行——不涉及工作线程。
+所有异步 I/O 操作都与其他异步任务运行在**同一线程**上，只有一个例外：`getaddrinfo` 没有非阻塞形式，所以对名称的 DNS 查询在辅助线程上运行（同时最多四个），其结果在事件循环上处理。
 
 ### 为什么使用原生后端？
 
@@ -33,7 +33,7 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 3. **跨平台**：Linux/macOS/Windows 统一 API
 4. **高效**：使用平台原生后端（io_uring/kqueue/IOCP）
 5. **简洁 API**：async/await 语法，无回调
-6. **内存高效**：每个操作仅需状态机（约 200 字节）
+6. **内存高效**：操作位于等待它的任务的帧中，不分配任何内存
 
 ---
 
@@ -198,7 +198,9 @@ C 运行时被拆分为 `src/codegen/async/` 下的多个专注模块：
 | `runtime-io-linux.yo`   | Linux io_uring 异步 I/O                                                    |
 | `runtime-io-macos.yo`   | macOS kqueue 异步 I/O（socket/pipe 非阻塞，常规文件同步 pread/pwrite）     |
 | `runtime-io-windows.yo` | Windows IOCP 异步 I/O                                                      |
-| `runtime-io-common.yo`  | 跨平台：stat 辅助函数、定时器、文件扩展功能、DNS、信号、TTY、FS 事件、poll |
+| `runtime-io-common.yo`  | 跨平台：stat 辅助函数、定时器、文件扩展功能、信号、TTY、FS 事件、poll |
+| `runtime-dns.yo`        | 在辅助线程上运行 `getaddrinfo` |
+| `runtime-io-wasm.yo`    | WebAssembly 目标 |
 
 ### 各平台功能矩阵
 
@@ -224,7 +226,7 @@ C 运行时被拆分为 `src/codegen/async/` 下的多个专注模块：
 | **mkdtemp/mkstemp**         | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
 | **copyfile/sendfile**       | ✅（同步）            | ✅（同步）            | ✅ (CopyFileW；sendfile 通过 read/write 实现)      |
 | **statfs**                  | ✅（同步）            | ✅（同步）            | ✅ (GetDiskFreeSpaceEx)                            |
-| **DNS**                     | ✅（同步）            | ✅（同步）            | ✅（同步，WSAStartup 自动初始化）                  |
+| **DNS**                     | ✅（辅助线程）            | ✅（辅助线程）            | ✅（辅助线程，WSAStartup 自动初始化）                  |
 | **信号**                    | ✅（同步）            | ✅（同步）            | ✅（本地处理器 + kill(pid=0) + kill(pid,SIGKILL)） |
 | **TTY**                     | ✅（同步）            | ✅（同步）            | ✅ (Console API, GetConsoleScreenBufferInfo)       |
 | **Unix socket**             | ✅ (sockaddr_un)      | ✅ (sockaddr_un)      | ✅ (AF_UNIX Win10 1803+)                           |
@@ -310,7 +312,7 @@ io_uring 是 Linux 的现代异步 I/O 接口（内核 5.1 引入；本运行时
 - **批处理**：每次系统调用可提交多个 I/O 操作
 - **真正异步**：由内核执行 I/O，而非仅通知
 
-**无库依赖**：环形层（setup/mmap、提交、完成、SQE prep 辅助函数）以内嵌方式生成到 C 代码中，使用 `__yo_uring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
+**无库依赖**：环形层（setup/mmap、提交、完成、每种操作一个函数）是 Yo 自己依据内核接口编写的，作为生成的 C 代码的一部分，使用 `__yo_kring_*` 命名空间。编译出的程序只链接 libc——无需安装任何东西，是否存在 io_uring 由内核而非构建机器决定。
 
 **内核版本要求：**
 
@@ -322,7 +324,7 @@ io_uring 是 Linux 的现代异步 I/O 接口（内核 5.1 引入；本运行时
 | **5.19 / 6.0 / 6.1** | `COOP_TASKRUN` / `SINGLE_ISSUER` / `DEFER_TASKRUN` 设置标志——一并请求，内核拒绝时自动降级重试 |
 | **6.14+**          | 异步 `ftruncate`（更早的内核通过 future 返回 `-EINVAL`）              |
 
-若内核支持 io_uring 但早于某项操作所在行的版本，运行时会像 epoll 回退那样同步完成该操作。它在建立环形队列时向内核查询一次支持哪些操作码（`IORING_REGISTER_PROBE`），因此该操作仍然可用，而不会以 `-EINVAL` 失败。若 io_uring 完全无法初始化（Docker 默认 seccomp 配置、gVisor、加固内核等），运行时改用 epoll 回退，名称类操作以同步方式完成（见 `docs/zh-CN/ASYNC_AWAIT.md` 中的后端阶梯）。
+若内核支持 io_uring 但早于某项操作所在行的版本，运行时会像 epoll 回退那样同步完成该操作。它在建立环形队列时向内核查询一次支持哪些操作码（`IORING_REGISTER_PROBE`），因此该操作仍然可用，而不会以 `-EINVAL` 失败。若 io_uring 完全无法初始化（Docker 默认 seccomp 配置、gVisor、加固内核等），运行时改用 epoll 回退，名称类操作以同步方式完成（见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md) 中的后端阶梯）。
 
 ### macOS：kqueue
 
@@ -373,11 +375,11 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 
 | 资源                         | 开销                             |
 | ---------------------------- | -------------------------------- |
-| 状态机                       | 10,000 × ~200 字节 = **约 2 MB** |
+| 小任务                       | 10,000 × ~100 字节 = **约 1 MB** |
 | io_uring SQE（环形，可复用） | 1024 × 64 字节 = **64 KB**       |
-| **合计**                     | **约 2 MB**                      |
+| **合计**                     | **约 1 MB**                      |
 
-对比 10,000 个阻塞线程 × 1 MB 栈空间 = **10 GB** ❌
+10,000 个各保留 1 MB 栈的线程占用 10 GB 地址空间。
 
 ### 吞吐量
 
@@ -410,7 +412,6 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 ### Linux (io_uring)
 
 - [io_uring 文档](https://kernel.dk/io_uring.pdf)
-- [liburing](https://github.com/axboe/liburing)
 - [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
 
 ### macOS (kqueue)

@@ -87,6 +87,8 @@ json :: import("std/encoding/json");
   E_UNION_OF_TYPES,
   E_IMPL_IN_A_THIRD_MODULE,
   E_IMPL_INSIDE_A_TYPE,
+  E_TRAIT_MEMBER_FORM,
+  E_TYPED_BINDING_FORM,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -166,6 +168,7 @@ json :: import("std/encoding/json");
   E_BACKEND_TARGET,
   E_BACKEND_OPTION,
   E_BACKEND_FUNCTION,
+  E_BODY_TYPES,
   suggest_name
 } :: import("./diagnostics.yo");
 /// One registry entry: a code, its bilingual prose, and one bad→good
@@ -345,8 +348,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "已删除的写法",
       "This spelling was deleted: a borrow is written with the sigil of the call site, a by-value parameter as `x : T`.",
       "这种写法已被删除：借用使用与调用处相同的符号书写，按值参数写作 `x : T`。",
-      "A borrow is spelled `x : &T` (read-only) or `x : &mut T` (exclusive) in every slot that holds one: a parameter, a receiver (`self : &Self`), a closure parameter, an `Fn(...)` slot, a local borrow (`y := &place`, `y := &mut place`), a capture list (`{ &y, z : &mut p }`) and the borrowed loop (`for(&mut xs, x => ...)`). The mode words `imm(x)`, `mut(x)` and the older `inout(x)` were deleted, as were the consuming words `own(x)` and `sink(x)`: a by-value parameter `x : T` takes ownership (a `Copy` argument is copied, any other is moved), and `yo fix <path> --sink` rewrites every `sink(x) : T` to it. The `ref(...)` and `atomic(...)` declaration forms went with the v0.2.79 parser drop: shared ownership is `Rc(S)` (an `Rc(RefCell(S))` when handles mutate the payload), atomic shared ownership `Arc(S)`, and a single-owner record a plain `struct(...)` with `self : &mut Self` mutators.",
-      "借用在每个容纳它的位置都写作 `x : &T`（只读）或 `x : &mut T`（独占）：参数、接收者（`self : &Self`）、闭包参数、`Fn(...)` 位置、局部借用（`y := &place`、`y := &mut place`）、捕获列表（`{ &y, z : &mut p }`）以及借用循环（`for(&mut xs, x => ...)`）。模式关键字 `imm(x)`、`mut(x)` 以及更早的 `inout(x)` 已被删除，表示消耗的 `own(x)` 与 `sink(x)` 也已删除：按值参数 `x : T` 取得所有权（`Copy` 实参被复制，其余实参被移动），`yo fix <path> --sink` 会把每个 `sink(x) : T` 改写为这种写法。`ref(...)` 与 `atomic(...)` 声明形式随 v0.2.79 的解析器删除而移除：共享所有权写作 `Rc(S)`（句柄需要修改载荷时用 `Rc(RefCell(S))`），原子共享所有权写作 `Arc(S)`，单一所有者的记录用普通 `struct(...)` 加 `self : &mut Self` 的修改方法。",
+      "A borrow is spelled `x : &T` (read-only) or `x : &mut T` (exclusive) in every slot that holds one: a parameter, a receiver (`self : &Self`), a closure parameter, an `Fn(...)` slot, a local borrow (`y := &place`, `y := &mut place`), a capture list (`{ &y, z : &mut p }`) and the borrowed loop (`for(&mut xs, x => ...)`). The mode words `imm(x)`, `mut(x)` and the older `inout(x)` were deleted, as were the consuming words `own(x)` and `sink(x)`: a by-value parameter `x : T` takes ownership (a `Copy` argument is copied, any other is moved), and `yo fix <path> --sink` rewrites every `sink(x) : T` to it. The `ref(...)` and `atomic(...)` declaration forms went with the v0.2.79 parser drop: shared ownership is `Rc(S)` (an `Rc(RefCell(S))` when handles mutate the payload), atomic shared ownership `Arc(S)`, and a single-owner record a plain `struct(...)` with `self : &mut Self` mutators. `comptime(x) :: v` says twice that `x` is compile time: it is spelled `x :: v`.",
+      "借用在每个容纳它的位置都写作 `x : &T`（只读）或 `x : &mut T`（独占）：参数、接收者（`self : &Self`）、闭包参数、`Fn(...)` 位置、局部借用（`y := &place`、`y := &mut place`）、捕获列表（`{ &y, z : &mut p }`）以及借用循环（`for(&mut xs, x => ...)`）。模式关键字 `imm(x)`、`mut(x)` 以及更早的 `inout(x)` 已被删除，表示消耗的 `own(x)` 与 `sink(x)` 也已删除：按值参数 `x : T` 取得所有权（`Copy` 实参被复制，其余实参被移动），`yo fix <path> --sink` 会把每个 `sink(x) : T` 改写为这种写法。`ref(...)` 与 `atomic(...)` 声明形式随 v0.2.79 的解析器删除而移除：共享所有权写作 `Rc(S)`（句柄需要修改载荷时用 `Rc(RefCell(S))`），原子共享所有权写作 `Arc(S)`，单一所有者的记录用普通 `struct(...)` 加 `self : &mut Self` 的修改方法。`comptime(x) :: v` 两次说明 `x` 属于编译期：它写作 `x :: v`。",
       "{ String } :: import(\"std/string\");\nlen_of :: (fn(imm(s) : String) -> usize)(s.len());\nexport(len_of);\n",
       "{ String } :: import(\"std/string\");\nlen_of :: (fn(s : &String) -> usize)(s.len());\nexport(len_of);\n",
       "`imm(s) : String` is the deleted mode-word spelling of the read-only borrow `s : &String`.",
@@ -2288,6 +2291,36 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "无论闭包捕获什么，box 都只有一种类型；丢弃它时也会丢弃捕获的值。"
     )
   );
+  out.push(
+    _mk_explain(
+      E_TRAIT_MEMBER_FORM,
+      "a member of a `trait(...)` that is not declared `name : Type`",
+      "`trait(...)` 的成员没有按 `name : Type` 声明",
+      "A member of a `trait(...)` has a value, `LIMIT := usize(3)`, `LIMIT = usize(3)` or `LIMIT :: usize(3)`; or a default and no type, `LIMIT ?= usize(3)`; or it is an associated type with a default, `(Item : Type) ?= i32`; or the default of a constant names `Self`.",
+      "`trait(...)` 的某个成员带有值：`LIMIT := usize(3)`、`LIMIT = usize(3)` 或 `LIMIT :: usize(3)`；或者有默认值而没有类型：`LIMIT ?= usize(3)`；或者它是带默认值的关联类型：`(Item : Type) ?= i32`；或者某个常量的默认值用到了 `Self`。",
+      "A trait says which members a type has, and each `impl` gives them: `name : Type`. A function or a constant may have a default, `(name : Type) ?= value`, which an `impl` takes when it does not write the member. A value that no `impl` may change belongs to no type: define it with `::` beside the trait, and every module that imports it reads the same constant. An associated type has no default, since the types of the members beside it are written over it: each `impl` gives its own. A constant's default is evaluated once, in the trait, so it cannot depend on the type that takes it; a function may, `(limit : (fn() -> usize)) ?= (() -> size_of(Self))`.",
+      "trait 说明一个类型有哪些成员，由每个 `impl` 给出它们：`name : Type`。函数或常量可以有默认值 `(name : Type) ?= value`，`impl` 没有写出该成员时就取用它。不允许任何 `impl` 改变的值不属于某个类型：请在 trait 旁边用 `::` 定义它，导入它的每个模块读到的都是同一个常量。关联类型没有默认值，因为它旁边的成员的类型是基于它写出的：每个 `impl` 给出自己的类型。常量的默认值只在 trait 中求值一次，因此不能依赖取用它的类型；函数则可以：`(limit : (fn() -> usize)) ?= (() -> size_of(Self))`。",
+      "Limited :: trait(\n  LIMIT := usize(3),\n  used : (fn(self : &Self) -> usize)\n);\n",
+      "LIMIT :: usize(3);\nLimited :: trait(\n  (SPARE : usize) ?= usize(1),\n  used : (fn(self : &Self) -> usize)\n);\nPool :: struct(n : usize);\nimpl(Pool, Limited(used : (self -> (self.n + LIMIT))));\n",
+      "`LIMIT` is one constant for every type; `SPARE` is a member with a default, and `Pool.SPARE` is 1.",
+      "`LIMIT` 是所有类型共用的一个常量；`SPARE` 是带默认值的成员，`Pool.SPARE` 为 1。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TYPED_BINDING_FORM,
+      "a type is written beside `:=` or `::`, or a struct's field has a value and no type",
+      "在 `:=` 或 `::` 旁边写了类型，或者结构体的字段只有值而没有类型",
+      "A statement or a field of a struct is `(x : T) := v` or `(x : T) :: v`; or a field of a struct is `x := v`.",
+      "某条语句或结构体的某个字段写成了 `(x : T) := v` 或 `(x : T) :: v`；或者结构体的某个字段写成了 `x := v`。",
+      "`x := v` and `x :: v` take the type from the value. When the type is written, the operator is `=`, and the left side says whether the name is compile time: `(x : T) = v` for a run-time binding, `(comptime(x) : T) = v` for a constant. `x :: T(v)` says the same as the second, for a type that converts the value. In a `struct(...)`, a field that each value holds is `x : T`, with a default `(x : T) ?= v`, and a constant of the type is `x :: v`, read as `S.x`. `:=` makes a value when the program runs, and a type has no such field.",
+      "`x := v` 和 `x :: v` 从值得到类型。写出类型时，运算符是 `=`，由左侧说明这个名字是否属于编译期：运行时绑定写作 `(x : T) = v`，常量写作 `(comptime(x) : T) = v`。对于能够转换该值的类型，`x :: T(v)` 与后者相同。在 `struct(...)` 中，每个值都持有的字段写作 `x : T`，带默认值时写作 `(x : T) ?= v`；类型的常量写作 `x :: v`，以 `S.x` 读取。`:=` 在程序运行时产生值，而类型没有这样的字段。",
+      "(LIMIT : usize) :: 64;\nRing :: struct((size : usize) :: 8, head : usize);\n",
+      "(comptime(LIMIT) : usize) = 64;\nRing :: struct((comptime(size) : usize) = 8, head : usize);\nSPARE :: usize(LIMIT - Ring.size);\n",
+      "`LIMIT` and `Ring.size` are constants of the type `usize`.",
+      "`LIMIT` 和 `Ring.size` 是类型为 `usize` 的常量。"
+    )
+  );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────
   // These codes are raised OUTSIDE the evaluator — the ICE wrapper and the
   // dependency toolchain — so their examples are command and manifest
@@ -2455,6 +2488,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "$ yo compile app.yo --backend c",
       "The C backend has every function of the language.",
       "C 后端支持语言的每一种函数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_BODY_TYPES,
+      "the compiler gave one value two types",
+      "编译器给同一个值两种类型",
+      "The compiler typed a value in one way where it is made and in another where it goes. This is a fault of the compiler, not of the program.",
+      "编译器在产生某个值的地方和使用它的地方给出了不同的类型。这是编译器的错误，不是程序的错误。",
+      "Before a function is written, every value in it is compared with the place it goes to: an argument with the parameter of the function that is really called, a result, a field. Two types that only look alike are two types, and a number never becomes another number without a conversion in the program. The build stops here because the program would run and be wrong. Please report the program at https://github.com/shd101wyy/Yo/issues.",
+      "在写出函数之前，会把其中每个值与它去往的位置比较：实参与真正被调用的函数的形参、结果、字段。看起来相同的两种类型仍是两种类型；没有程序写出的转换，一个数不会变成另一种数。构建在此停止，因为否则程序会运行并得出错误的结果。请到 https://github.com/shd101wyy/Yo/issues 报告该程序。",
+      "$ yo compile app.yo\nerror[E1511]: the compiler gave one value two types: <the value and the place>\nhelp: this is a fault of the compiler, not of the program: please report it at https://github.com/shd101wyy/Yo/issues",
+      "$ yo compile app.yo   # after the call is written with one type for both values",
+      "A workaround is often to give the two values one type of the program's own, or to call a function that is not generic.",
+      "常见的绕过方法是让两个值使用程序自己定义的同一种类型，或调用一个非泛型函数。"
     )
   );
   out

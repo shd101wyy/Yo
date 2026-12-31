@@ -61,7 +61,7 @@
 { emitted_return_type_string, prototype_param_name } :: import("../functions/declarations.yo");
 { is_closure_fn } :: import("../../function-value.yo");
 { codegen_coded_error, codegen_user_error } :: import("../constants.yo");
-{ E_BACKEND_FUNCTION } :: import("../../diagnostics.yo");
+{ E_BACKEND_FUNCTION, E_BODY_TYPES } :: import("../../diagnostics.yo");
 { C_REFUSES, Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
@@ -73,6 +73,7 @@
 { LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
+{ disagreements_in } :: import("./agree.yo");
 { cast_to_handle } :: import("./calls.yo");
 { Calls, all_called, reached_functions } :: import("./collect.yo");
 { Backend, BUILD_THROUGH_C, backend_for, backend_is_a_knob } :: import("../../backend.yo");
@@ -183,7 +184,10 @@ _LeftBody :: struct(
   refused : Option(String),
   function : FuncId,
   /// The lowering has no closed body of the function (`_never_closed`).
-  never_closed : bool
+  never_closed : bool,
+  /// The C of the function is a stub that ends the program: the evaluation of
+  /// its body failed.
+  (hollow : bool) ?= false
 );
 (g_left : RefCell(ArrayList(_LeftBody))) = RefCell(ArrayList(_LeftBody)).new(ArrayList(_LeftBody).new());
 /// Whether `g_left` holds one, as a value that a contract reads.
@@ -251,7 +255,11 @@ _report_left :: (fn(left : &_LeftBody, ensures(left.keys.len() == old(left.keys.
   });
   match(
     &left.refused,
-    .Some(message) => if(left.by_llvm, codegen_coded_error(&left.at, E_BACKEND_FUNCTION, message, BUILD_THROUGH_C), codegen_user_error(&left.at, message)),
+    .Some(message) => cond(
+      left.hollow => codegen_user_error(&left.at, &`the program calls the function ${left.function}, whose body has no code: its evaluation at its definition failed (YO_DEBUG_SWALLOW=1 yo check shows why)`),
+      left.by_llvm => codegen_coded_error(&left.at, E_BACKEND_FUNCTION, message, BUILD_THROUGH_C),
+      true => codegen_user_error(&left.at, message)
+    ),
     .None => ()
   );
 });
@@ -282,8 +290,9 @@ _note_called :: (fn(names : &HashSet(FuncId), ensures(names.len() == old(names.l
   })
 );
 /// The C of the function `by` is written. If the printers left it, count it
-/// unless it is `dead`, a function no call reaches.
-settle_left :: (fn(by : &FuncId, dead : bool, ensures(!g_left_waits)) -> unit)({
+/// unless it is `dead`, a function no call reaches. One whose C is `hollow`, a
+/// stub, counts when the program calls it.
+settle_left :: (fn(by : &FuncId, dead : bool, hollow : bool, ensures(!g_left_waits)) -> unit)({
   g_left_waits = false;
   waiting := g_left.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
   names := take_lookups(_asks_who_is_named());
@@ -292,14 +301,16 @@ settle_left :: (fn(by : &FuncId, dead : bool, ensures(!g_left_waits)) -> unit)({
   });
   if(_asks_who_is_named(), g_calls.with_mut({ by, names }(calls) => calls.push(Calls(by : by.clone(), names : names))));
   for(waiting, left => {
-    if(left.never_closed, g_never_closed.with_mut({ left }(list) => list.push(left)), _report_left(&left));
+    mut(row) := left;
+    row.hollow = hollow;
+    if(hollow || row.never_closed, g_never_closed.with_mut({ row }(list) => list.push(row)), _report_left(&row));
   });
 });
 /// `settle_left` for a step of the literal `closure`, or for an initializer:
 /// nothing names the literal itself, so what its step names counts as called.
 _settle_left_step :: (fn(closure : &FuncId, ensures(!g_left_waits)) -> unit)({
   _note_called(&take_lookups(_asks_who_is_named()));
-  settle_left(closure, false);
+  settle_left(closure, false, false);
 });
 /// How many functions of each printer the program does not call.
 _Unnamed :: struct(yir : usize, llvm : usize);
@@ -597,6 +608,22 @@ _settle_futures :: (fn(n : &mut Dyn(CNames), body : &mut Body, ensures(body.loca
     );
   });
 });
+/// What `YO_BODY_TYPES` says: `report` writes a line for each disagreement and
+/// goes on, so that the C compiler can be asked about the same program.
+(g_only_reports_types : bool) = match(debug_knob(`YO_BODY_TYPES`), .Some(v) => if(v == "report", true, panic("YO_BODY_TYPES is report")), .None => false);
+_TYPES_HELP :: "this is a fault of the compiler, not of the program: please report it at https://github.com/shd101wyy/Yo/issues";
+/// Refuse `body` when one of its values has two types (`agree.yo`). `sig` is the
+/// type of the function that it is the body of.
+_check_types :: (fn(n : &mut Dyn(CNames), body : &Body, sig : Option(TypeValue), ensures(agree || !body.stmts.is_empty())) -> (agree : bool))({
+  found := disagreements_in(n, body, sig);
+  for(&found, wrong => {
+    if(g_only_reports_types, eprintln(`[types] ${token_position(&wrong.at)}: ${wrong.what}`), {
+      codegen_coded_error(&wrong.at, E_BODY_TYPES, &`the compiler gave one value two types: ${wrong.what}`, _TYPES_HELP);
+      return(false);
+    });
+  });
+  found.is_empty()
+});
 /// The body the LLVM printer left, for the printer after it.
 (g_left_body : RefCell(Option(Tuple(ExprId, Body)))) = RefCell(Option(Tuple(ExprId, Body))).new(Option(Tuple(ExprId, Body)).None);
 /// `_body_of` for the printers in turn: the body one of them left, or the one
@@ -627,6 +654,7 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
       result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
       future := returned_future(context, func_id, &result);
       symbol := CSymbol(name : c_name.clone(), sig : closed_signature(context, function_type, root), result : result, takes_captures : is_closure_fn(func_id), future : future);
+      _agree := _check_types(dyn(&mut names_of_context), &body, .Some(Rc.clone(symbol.sig)));
       match(
         print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
         .Ok(_) => {
@@ -660,6 +688,11 @@ _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, co
   _note_calls(func_id, &body);
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
+  // The LLVM printer, where it ran, has asked.
+  if(backend_for(&get_current_target()) == Backend.C, {
+    sig := closed_signature(context, function_type, root);
+    _agree := _check_types(dyn(&mut names_of_context), &body, .Some(sig));
+  });
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {
@@ -719,6 +752,7 @@ print_initializer_via_yir :: (fn(stmt : &AstExpr, c_name : &String, head : &Stri
       _note_called(&_names_of(&body));
       mut(names_of_context) := ContextNames.over(&mut context.*);
       _settle_futures(dyn(&mut names_of_context), &mut body);
+      _agree := _check_types(dyn(&mut names_of_context), &body, .None);
       frame := CFrame(sig : t_func_simple(ArrayList(String).new(), ArrayList(TypeValue).new(), &t_unit()), param_names : ArrayList(String).new(), result : String.from("void"), takes_captures : false);
       printed := print_body(dyn(&mut names_of_context), &body, &frame);
       if(printed.is_ok(), {
@@ -830,6 +864,9 @@ print_frame_fn_via_llvm :: (fn(id : &String, which : FrameFn, context : &mut Fun
     ended : `panic: a coroutine was resumed after it completed (the coroutine at ${baked_site_text(&info.site)})\n`
   );
   mut(names_of_context) := ContextNames.over(&mut context.*);
+  if(which == FrameFn.Step, {
+    _agree := _check_types(dyn(&mut names_of_context), &body, .None);
+  });
   printed := print_frame_fn(dyn(&mut names_of_context), &body, &of, which, _site_path);
   // The step is the one that is a body of the program.
   if(which == FrameFn.Step, {
@@ -882,6 +919,9 @@ _count_printed :: (fn(body : &Body, ensures(body.stmts.len() == old(body.stmts.l
 write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
   mut(names_of_context) := ContextNames.over(&mut context.*);
+  if(backend_for(&context.base.target_info) == Backend.C, {
+    _agree := _check_types(dyn(&mut names_of_context), &body, .None);
+  });
   match(
     print_step(dyn(&mut names_of_context), &body),
     .Ok(lines) => {
@@ -979,6 +1019,7 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
   _note_called(&_names_of(&body));
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
+  _agree := _check_types(dyn(&mut names_of_context), &body, .None);
   at_once := awaits_at_once(dyn(&mut names_of_context), &body);
   match(
     lay_out_frame(&mut body, &at_once),

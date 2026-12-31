@@ -58,6 +58,8 @@ if [ -z "$SMALL" ]; then
   cp -R "$STORE" "$T/cache/store"
 fi
 export YO_CACHE_DIR=$T/cache
+# With the image of std a small program is made again, not copied (COMPILE_TIME.md §5.10).
+export YO_IMAGE=off
 for d in "$A" "$B"; do
   (cd "$ROOT" && git ls-files -z -- src std scripts yo.toml yo.lock unsafe-baseline.tsv spec-baseline.tsv | tar --null -T - -cf -) | tar -C "$d" -xf - || stop "cannot copy the tree"
   [ -z "$SMALL" ] || cp -R "$ROOT/tests/cli-cases/shared-build-in-another-checkout/fixture/a" "$d/small" || stop "cannot copy the small project"

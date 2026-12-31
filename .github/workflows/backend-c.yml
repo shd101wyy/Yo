@@ -28,7 +28,6 @@ env:
   # See test.yml's APT_OPTS: every apt-get call needs these.
   APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
   YO_MAIN_STACK_MB: "4096"
-  YO_BACKEND: "c"
   # Leak verdicts come from the ASan legs of test.yml.
   YO_TEST_LEAK_VERDICT: "0"
 
@@ -50,6 +49,8 @@ jobs:
       - id: seed
         run: |
           echo "version=$(grep -hE '^ +SEED_VERSION: v' .github/workflows/test.yml | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      # Without YO_BACKEND: the entry of the cache is shared, and the backend that
+      # built this compiler is not what is tested here.
       - name: Stage 1 (cached on the compiler's inputs, the entry of test.yml and native.yml)
         uses: ./.github/actions/stage1-cached
         with:
@@ -79,6 +80,8 @@ jobs:
         with:
           name: yo-stage1
       - name: The language suite, and std on shard 0
+        env:
+          YO_BACKEND: "c"
         run: |
           for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
           sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
@@ -90,7 +93,6 @@ jobs:
       - name: A program that gcc compiles
         if: ${{ !cancelled() && matrix.shard == 0 }}
         run: |
-          unset YO_BACKEND
           printf '{ println } :: import("std/fmt");\nmain :: (fn() -> unit)(println("through gcc"));\nexport(main);\n' > hello.yo
           YO_STD="$PWD/std" ./yo-stage1 compile hello.yo --backend c --cc gcc --optimize 2 -o hello
           [ "$(./hello)" = "through gcc" ]

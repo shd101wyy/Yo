@@ -437,7 +437,7 @@ the loan-facts pass's until v0.2.96 is cut.
 
 1. the same C, byte for byte, however the entry file is typed,
 2. the same instruction count and peak memory, within 1%,
-3. one build: what the first directory built, the second one copies.
+3. one build: what the first directory built, the second one copies, unless making it takes less (§5.10).
 
 `scripts/bootstrap/worktree_gate.sh` checks all three, and that a build after an edit equals a clean one. CI runs it on
 a small project on every develop push (`memory-ratchet`, part `work`), and on `scripts/build-site.yo` once a day
@@ -691,6 +691,49 @@ Two limits that the image of std does not have:
    December 2026 (`issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md`,
    `issues/2026-11-19-check-watch-reports-e0920-on-unchanged-lines-the-cold-check-accepts.md`, still open). A test that
    makes random edits in markdown-yo and in std, and compares each round with a whole check, comes before the default.
+
+### 5.10 What a small build costs once std comes from its image
+
+`println` in one line, one word edited between two runs, x86_64 (M; instructions of `yo` and all its children; a shared
+machine, load about 40, so the seconds are CPU seconds and only their proportions count):
+
+| | Instructions | CPU |
+| --- | ---: | ---: |
+| `yo compile`, the shared build on (the default) | 3.55 G | 3.3 s |
+| `yo compile`, `YO_BUILD_NO_CACHE=1` | 1.11 G | 1.8 s |
+
+Two thirds were the bookkeeping of the shared build (§5.5), which pays only when std is evaluated: five more runs of the C
+compiler (`--version` twice, `-print-prog-name=ld`, `-print-search-dirs`, `-M`, `-E -P -dD`; 0.8 G) and SHA-256 over the
+18 MB of libraries and headers that the compile read (1.6 G). A hit is not cheaper than the compile either: it hashes the
+same files.
+
+So (v0.2.99), when std comes from its image:
+
+- a program with less than 512 KB of C is neither looked up nor kept, and one unit of it is compiled and linked by one
+  command (`_TOO_SMALL_TO_SHARE`, `src/cli.yo`);
+- the C compiler and `pkg-config` are asked for the second half of a key only when a build under the first half exists, or
+  when there is a build to keep;
+- the list of headers comes from the compile itself (`-MD`), for the depfile of `yo build` too;
+- OpenSSL is linked only for a program that calls std's TLS runtime or has C of its own.
+
+No answer of the C compiler and no hash of a file is kept between two runs, so none can be out of date.
+
+Measured after it (M; stage 2, x86_64 Linux, the image used in every run, instructions of `yo` and all its children; two
+runs each, equal within 1%):
+
+| | Before | After |
+| --- | ---: | ---: |
+| `yo build` of `println`, after an edit | 5.35 G | 1.99 G |
+| `yo compile` of `println` (135 KB of C), after an edit | 3.55 G | 1.03 G |
+| the same, nothing edited | 2.30 G | 1.03 G |
+| the same with `--optimize 2`, after an edit | 3.70 G | 1.15 G |
+| `HashMap`, `BTreeMap` and `ArrayList` (333 KB of C), after an edit | 4.72 G | 2.22 G |
+| the same, nothing edited | 2.31 G | 2.22 G |
+| the same with `--optimize 2`, after an edit | 5.90 G | 3.34 G |
+| the same with `--optimize 2`, nothing edited | 2.34 G | 3.34 G |
+
+The last row is the price: a program just below the limit that is optimized and compiled again unchanged was a copy, and is
+compiled now. `yo build` does not ask for that: it sees by itself that nothing changed (0.26 G).
 
 ## 6. Disk
 

@@ -1,0 +1,71 @@
+//! The text of an `f64` and an `f32`: the fewest digits that read back as the
+//! value, the same from `Display`, `Debug`, `json.stringify` and
+//! `toml.stringify` (std/fmt/float.yo).
+{ assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
+{ JsonValue, stringify } :: import("std/encoding/json");
+toml :: import("std/encoding/toml");
+Pair :: struct(a : f64, b : f32);
+derive(Pair, Debug);
+test("a float has the digits that tell it, at its own width", {
+  assert(f64(3.141592653589793).to_string() == `3.141592653589793`, "pi");
+  assert(f64(0.1).to_string() == `0.1`, "f64 0.1");
+  assert(f32(0.1).to_string() == `0.1`, "f32 0.1");
+  assert(f64(f32(0.1)).to_string() == `0.10000000149011612`, "the f64 that the f32 is");
+  assert((f64(0.1) + f64(0.2)).to_string() == `0.30000000000000004`, "17 digits");
+  assert(f64(123456789.0).to_string() == `123456789`, "more than six digits");
+  assert(f32(16777216.0).to_string() == `16777216`, "f32, eight digits");
+  assert(f32(3.4028234663852886e38).to_string() == `3.4028235e+38`, "the largest f32");
+  assert(f64(1.7976931348623157e308).to_string() == `1.7976931348623157e+308`, "the largest f64");
+  assert(f64(5e-324).to_string() == `5e-324`, "the smallest f64");
+  assert(f32(1e-45).to_string() == `1e-45`, "the smallest f32");
+});
+test("when a float has an exponent", {
+  assert(f64(1.0).to_string() == `1`, "a whole number has no point");
+  assert(f64(-0.0).to_string() == `-0`, "the sign of zero");
+  assert(f64(100000000000000.0).to_string() == `100000000000000`, "1e14");
+  assert(f64(1000000000000000.0).to_string() == `1e+15`, "1e15");
+  assert(f64(1234567890123456.0).to_string() == `1234567890123456`, "16 digits, no place left over");
+  assert(f64(0.0001).to_string() == `0.0001`, "1e-4");
+  assert(f64(0.00001).to_string() == `1e-05`, "1e-5");
+  assert(f32(1000000000000000.0).to_string() == `1e+15`, "an f32 follows the same rule (its value is 999999986991104)");
+  assert(f32(1000000000.0).to_string() == `1000000000`, "and is decimal below it");
+});
+test("every writer has the same text", {
+  x := f64(1234567.891);
+  assert(`${x}` == `1234567.891`, "Display");
+  assert(stringify(&JsonValue.Number(x)) == `1234567.891`, "json");
+  assert(toml.stringify(&toml.TomlValue.Float(x)) == `1234567.891`, "toml");
+  assert(toml.stringify(&toml.TomlValue.Float(f64(100.0))) == `100.0`, "a whole number in toml, which tells it from an integer");
+  assert(Pair(a : x, b : f32(0.3)).debug_string() == `Pair(1234567.891, 0.3)`, "Debug");
+  assert(`${x:>13}|${x:.1}|${-x:+}` == `  1234567.891|1234567.9|-1234567.891`, "under a spec");
+});
+_f64_of :: (fn(bits : u64) -> f64)(unsafe((*f64)(addr_of(bits)).*));
+_bits_of :: (fn(v : f64) -> u64)(unsafe((*u64)(addr_of(v)).*));
+_f32_of :: (fn(bits : u32) -> f32)(unsafe((*f32)(addr_of(bits)).*));
+_bits_of_f32 :: (fn(v : f32) -> u32)(unsafe((*u32)(addr_of(v)).*));
+test("the text of random bits reads back to the same bits", {
+  mut(x) := u64(0x9E3779B97F4A7C15);
+  for(i32(0) .. i32(20000), i => {
+    x = (x ^ (x << u64(13)));
+    x = (x ^ (x >> u64(7)));
+    x = (x ^ (x << u64(17)));
+    // Any bits, a power of two, a subnormal in turn.
+    bits := cond(
+      ((i % i32(3)) == i32(1)) => (x & u64(0xFFF0000000000000)),
+      ((i % i32(3)) == i32(2)) => ((x & u64(0x000FFFFFFFFFFFFF)) >> (x % u64(52))),
+      true => x
+    );
+    d := _f64_of(bits);
+    if((d - d) == f64(0.0), {
+      text := d.to_string();
+      assert(_bits_of(text.parse(f64).unwrap()) == bits, "f64");
+      assert(stringify(&JsonValue.Number(d)) == text, "json has the same text");
+    });
+    low := u32(bits >> u64(32));
+    f := _f32_of(low);
+    if((f - f) == f32(0.0), {
+      assert(_bits_of_f32(f.to_string().parse(f32).unwrap()) == low, "f32");
+    });
+  });
+});

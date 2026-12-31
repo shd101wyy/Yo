@@ -1,0 +1,89 @@
+// The length of a view: it is a part of the reference, so a view that is made
+// of an address and a count has that count, and a literal has the length of its
+// bytes (PROOF_KERNEL section 11.3, "Views"). The marks are those of
+// straight.yo; `main` runs one of the marked programs, by its number, and each
+// stops at the check that is marked.
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+// `as_bytes` makes the view of the address of `s` and its length, and writes
+// nothing.
+nth_byte :: (fn(s : &str, i : usize, requires(i < s.len()), ensures(done)) -> (done : bool))({
+  _b := s.as_bytes()(i);
+  true
+});
+same_length :: (fn(s : &str, ensures(n == s.len())) -> (n : usize))(s.as_bytes().len());
+literal :: (fn(ensures(n == usize(5))) -> (n : usize))("ab\u{e9}\n".len());
+sum :: (fn(s : &str, ensures(done)) -> (done : bool))({
+  bytes := s.as_bytes();
+  n := bytes.len();
+  (mut(i) : usize) = usize(0);
+  (mut(all) : u64) = u64(0);
+  while(i < n, i = (i + usize(1)), {
+    all = (all ^ u64(bytes(i)));
+  });
+  (all == u64(0)) || true
+});
+// The first byte of the rest: the view is one shorter.
+tail :: (fn(generic(p : Origin), xs : &([u8], p), requires(xs.len() > usize(0)), ensures(r.len() == (xs.len() - usize(1)))) -> (r : &([u8], p)))(
+  unsafe({
+    from := __yo_slice_ptr(xs);
+    view := __yo_slice_from_raw_parts(from.add(usize(1)), xs.len() - usize(1));
+    &view.*
+  })
+);
+tail_wrong :: (
+  fn(
+    generic(p : Origin),
+    xs : &([u8], p),
+    requires(xs.len() > usize(0)),
+    ensures(r.len() == xs.len()) // wrong
+  ) -> (r : &([u8], p))
+)(
+  unsafe({
+    from := __yo_slice_ptr(xs);
+    view := __yo_slice_from_raw_parts(from.add(usize(1)), xs.len() - usize(1));
+    &view.*
+  })
+);
+literal_wrong :: (
+  fn(
+    ensures(n == usize(4)) // wrong
+  ) -> (n : usize)
+)("ab\u{e9}\n".len());
+// The callee writes nothing, but whoever has its pointer can.
+address_of :: (fn(v : &mut u32) -> *u32)(unsafe(addr_of(v.*)));
+written_wrong :: (
+  fn(
+    v : &mut u32,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := v.*;
+  p := address_of(&mut v.*);
+  unsafe(consume(p.* = u32(77)));
+  v.* == before
+});
+// Each call is in a function of its own: a long `main` is not followed to the end.
+use_views :: (fn(ensures(done)) -> (done : bool))({
+  s := "abc";
+  _done := nth_byte(s, usize(2));
+  bytes := s.as_bytes();
+  t := tail(bytes);
+  t.len() == usize(2)
+});
+use_wrong :: (fn(ensures(n == usize(3))) -> (n : usize))({
+  s := "abc";
+  bytes := s.as_bytes();
+  tail_wrong(bytes).len()
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).map(w => w.clone()).unwrap_or(``);
+  mut(n) := u32(1);
+  cond(
+    (which == "0") => println(`${use_wrong()}`),
+    (which == "1") => println(`${literal_wrong()}`),
+    (which == "2") => println(`${written_wrong(&mut n)}`),
+    true => println(`${use_views()} ${same_length("abc")} ${literal()} ${sum("abc")}`)
+  );
+});
+export(main);

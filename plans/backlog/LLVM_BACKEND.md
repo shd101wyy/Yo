@@ -277,6 +277,18 @@ nothing to IR). So:
 
 Everything in §3.7 becomes such a row when its time comes.
 
+**What C refused, and IR does not.** `-Werror=incompatible-pointer-types` stopped the build when the evaluator gave a
+call the instance of another type: one struct's address where another's belongs. In IR every pointer is `ptr`, so the
+same fault is a program that runs and is wrong (`101 101` for `101 102` with v0.2.98 and `--backend llvm`). And C
+never refused a number of another type: it converts, on both routes. `src/codegen/yir/agree.yo` gives the check back,
+stricter. It asks once for each lowered body, before either printer writes it, that each value and the place it goes to
+have one type: a store, a field, an argument, a result, a new reference, a function taken as a value, the data of a
+constant, the parameters of the body itself. Types are compared by their names in C, so by what the program is made of
+and not by shape, through pointers, the length of an array and the signature of a function; a call against the
+signature of the function that it really calls. A dropped `const` is a difference; `void*` is none; a slot that hides
+its type (`Impl(...)`, a closure trait, a future) is let pass. The end is E1511 at the line of the program. The check of
+the check is clang: each program that it refuses for its types through C has to be refused here first.
+
 **Unwind tables.** A function with `nounwind` and without `uwtable` gets none (M: clang 21.1.8 for x86_64 Linux writes
 no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C). The writer adds the
 attribute on Windows, with debug information and under a sanitizer. Whoever needs a backtrace in another build adds it.
@@ -571,6 +583,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 | OL6 | **The fixpoint through LLVM**: stages 2 and 3 print identical IR | v0.2.97 |
 | OL7 | **Generated programs** under both backends with ASan: the same output and exit code | v0.2.97 |
 | OL8 | **The switch.** Under `auto` a fallback is counted by reason; under `llvm` it is an error | v0.2.96 |
+| OL9 | **One value, one type.** What clang refuses for its types through C, `agree.yo` has refused before (§3.6). `YO_BODY_TYPES=report` lets such a program go on to clang | before the flip |
 
 ### 7.2 The gate of the flip, per platform (G-L)
 
@@ -611,7 +624,7 @@ It has seven jobs after the flip, and each one fails loudly if the C backend rot
 | The seed chain and CI's cross-emit for the native legs | every battery: the native compilers are born as C |
 | The C unit of every LLVM build | every build: the header and chunk 0 are the C backend's printers |
 | The twin compilers (OL5) | every battery, one job |
-| The suite through C | `backend-c.yml`: on every develop push, not in `merge-gate`, green for a release cut, as `native.yml` is. The language suite, std and the C fixpoint, on Linux only. *Judgment:* 200 to 300 runner-minutes against the core battery's 1,700 |
+| The suite through C | `backend-c.yml`: the language suite and std on Linux, and a program that gcc compiles. By hand until the flip of Linux, then on every develop push, not in `merge-gate`, green for a release cut, as `native.yml` is. The C fixpoint stays in `test.yml`. *Judgment:* 200 to 300 runner-minutes against the core battery's 1,700 |
 | UBSan, gcc | `ubsan.yml` and the gcc legs are C by nature |
 | The two wasm targets | their legs, until they flip |
 
@@ -672,8 +685,9 @@ nothing. What each of the 71 is, and what became of it:
 | --- | --- | --- |
 | `build-link-static`, `build-dep-artifact`, `build-manifest-in-dependency`, `build-parallel-jobs`, `build-cache`, `build-system-root-frees-a-yo-librarys-string`, `build-declared-heap-links-a-yo-library`, `global-allocator-in-a-library` | a static library was refused | repaired: an archive of the C and the IR ([issue](../../issues/fixed/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)) |
 | `units-fall-back-to-one-c-file` | the linker reads no bitcode, and `--chunk-fallback` did nothing for IR | repaired: one file of IR and no ThinLTO; its own case is `backend-llvm-needs-no-lto-linker`. This one is about one C file: C |
-| `audit-rc-write-census`, `compile-profile`, `unwrap-and-expect-need-no-unsafe`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
-| `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638 | repaired: `backend-llvm-calls-what-a-header-says` |
+| `audit-rc-write-census`, `compile-profile`, `compile-lowers-a-program-that-drops-a-counted-cell`, `yir-lowers-the-drop-function-that-codegen-writes-for-a-cell` | `--skip-c-compiler` had no C compiler to ask about the headers | repaired by `ir_compiler`: the first on `PATH` that reads the IR |
+| `compile-a-c-include-declaration-that-disagrees-with-its-header-is-e0638` | a macro that needs a constant got a parameter; a wrong declaration was E1510 and not E0638; the errors came in another order | repaired: `backend-llvm-calls-what-a-header-says`, and the errors come in the order of the source through both |
+| `unwrap-and-expect-need-no-unsafe` | E1510 for `f := Option(i32).unwrap` | asks for C, which writes a name that nothing defines: through both backends such a value does not compile ([issue](../../issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md)) |
 | `a-constants-static-does-not-name-its-projects-directory`, `a-failed-body-gives-its-scopes-back`, `an-unused-module-leaves-the-c-unchanged`, `check-a-requires-over-compile-time-values-is-decided-at-the-call`, `compile-a-rest-pattern-binds-nothing`, `compile-asserts-every-runnable-clause`, `compile-erases-proved-checks`, `line-directives-c-error` | reads the C, or names the file for it | asks for C |
 | `an-edit-compiles-only-the-units-it-changes`, `compile-emit-chunks`, `compile-emit-chunks-memory-cap`, `chunk-cache-names-the-c-compiler`, `chunk-cache-names-the-c-headers`, `compile-verbose-prints-cc-line`, `shared-build-names-the-c-compiler`, `mimalloc-object-cache` | counts the C's units or the runs of the C compiler; the IR has its own files, and `backend-llvm-writes-units` counts those | asks for C |
 | `emit-via-auto-mixes-the-two-emitters`, `compile-prints-from-the-lowered-form`, `compile-report-prints-from-the-lowered-bodies`, `primitive-operator-lowering`, `async-await-fusion-lowered`, `-nested`, `-through-unsafe`, `-verdicts`, `the-evaluator-records-agree-with-the-emitter` | a report of the C emitters | asks for C |

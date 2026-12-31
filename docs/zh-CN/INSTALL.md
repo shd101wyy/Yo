@@ -1,7 +1,8 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，或 LLVM IR 加 C
-（[`--backend`](#c-还是-llvm-ir--backend)），因此每次安装都需要一个可用的 C 编译器。
+本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux 或 macOS 目标时，Yo 生成 LLVM IR 加 C；
+面向 Windows 和 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
+每次安装都需要一套可用的 C 工具链。
 
 ## 安装脚本
 
@@ -44,7 +45,7 @@ clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己
 
 ### Linux
 
-安装 **Clang**（18 或更新版本）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过内嵌在生成 C 中的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
+安装 **Clang**（18 或更新版本）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
 
 ```bash
 # Ubuntu/Debian
@@ -65,7 +66,7 @@ $ sudo pacman -S clang pkgconf
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
 关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
-循环：耗费三倍的周期。你自己的 C 源文件（`add_c_source`）按你给的标志编译。
+循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
 
 #### Yo 自己的 C 工具链（Linux）
 
@@ -121,7 +122,7 @@ $ yo compile main.yo --backend c -o app
 
 ### macOS
 
-Clang 包含在 Xcode 命令行工具中：
+Clang 包含在 Xcode 命令行工具中。`yo` 需要 Apple clang 17 或更新版本：
 
 ```bash
 $ xcode-select --install
@@ -180,7 +181,8 @@ $ scoop install vcpkg
 
 ## 从可移植的 C 源码构建
 
-每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它。
+每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它，gcc 也可以（由它构建出的 `yo` 编译你的程序时，
+仍使用 [C 工具链](#c-工具链)中列出的工具）。
 `install.sh --from-source` 下载它，用你的工具链编译，并按预编译发行包的布局安装结果。
 在预编译包无法运行的系统上（NixOS；脚本检测到这类系统时会提示）使用它。
 `--c-compiler <cc>` 或 `--c-flags '<flags>'` 选择工具链，并隐含 `--from-source`：

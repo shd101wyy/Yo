@@ -47,7 +47,7 @@ inline (macOS parity) is the remaining lever. It was offered and not taken.
 
 ## 3. Loop mechanics
 
-- **SQ overflow is not an error.** `__yo_io_get_sqe` flushes a full SQ and
+- **SQ overflow is not an error.** `__yo_io_take_request` flushes a full SQ and
   retries. Before, the 1,025th operation of a tick failed with `-EAGAIN`, and
   a full SQ could leave the cross-thread wake channel disarmed.
 - **No kernel entry without kernel work.** `__yo_io_poll` enters only when

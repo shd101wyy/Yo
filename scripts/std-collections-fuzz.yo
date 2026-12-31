@@ -1,0 +1,261 @@
+//! The program that scripts/std-collections-fuzz.py builds: random steps on six
+//! collections, each printed with its result and what the collection holds.
+//! `SEEDS` is replaced by one more than the number of seeds.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ BTreeMap } :: import("std/collections/btree-map");
+{ OrderedMap } :: import("std/collections/ordered-map");
+{ Deque } :: import("std/collections/deque");
+{ PriorityQueue } :: import("std/collections/priority-queue");
+Lcg :: struct(s : u64);
+impl(
+  Lcg,
+  next : (fn(self : &mut Self, n : u64) -> i32)({
+    self.s = self.s.wrapping_mul(u64(6364136223846793005)).wrapping_add(u64(1442695040888963407));
+    i32((self.s >> u32(33)) % n)
+  })
+);
+key :: (fn(n : i32) -> String)(`k${n}`);
+text_of :: (fn(o : Option(String)) -> String)(match(o, .Some(s) => s, .None => `-`));
+int_of :: (fn(o : Option(i32)) -> String)(match(o, .Some(s) => `${s}`, .None => `-`));
+int_ref_of :: (fn(o : Option(&i32)) -> String)(match(o, .Some(s) => `${s.*}`, .None => `-`));
+text_ref_of :: (fn(o : Option(&String)) -> String)(match(o, .Some(s) => s.clone(), .None => `-`));
+index_of_ :: (fn(o : Option(usize)) -> String)(match(o, .Some(s) => `${s}`, .None => `-`));
+run_hash :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := HashMap(String, i32).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(12));
+    k := g.next(u64(40));
+    v := g.next(u64(1000));
+    r := match(
+      op,
+      (i32(0) | i32(1) | i32(2) | i32(3)) => int_of(m.insert(key(k), v)),
+      (i32(4) | i32(5) | i32(6)) => int_of(m.remove(&key(k))),
+      i32(7) => int_ref_of(m.get(&key(k))),
+      i32(8) => {
+        p := m.entry(key(k)).or_insert(v);
+        p.* = (p.* + i32(1));
+        `${p.*}`
+      },
+      i32(9) => if(v < i32(60), {
+        m.clear();
+        `clear`
+      }, `${m.contains_key(&key(k))}`),
+      i32(10) => if(v < i32(300), {
+        m.retain(&mut (kk, vv) => ((vv.* % i32(3)) != i32(0)));
+        `retain`
+      }, `x`),
+      _ => match(
+        m.get_mut(&key(k)),
+        .Some(p) => {
+          p.* = v;
+          `set`
+        },
+        .None => `-`
+      )
+    );
+    mut(sum) := i64(0);
+    for(m.iter(), (kk, vv) => {
+      sum = (sum + (i64(kk.len()) * i64(1000)) + i64(vv.*));
+    });
+    println(`H${i} ${op} ${r} ${m.len()} ${sum}`);
+  });
+});
+run_btree :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := BTreeMap(String, i32).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(12));
+    k := g.next(u64(40));
+    v := g.next(u64(1000));
+    r := match(
+      op,
+      (i32(0) | i32(1) | i32(2) | i32(3)) => int_of(m.insert(key(k), v)),
+      (i32(4) | i32(5)) => int_of(m.remove(&key(k))),
+      i32(6) => match(m.pop_first(), .Some((a, b)) => `${a}=${b}`, .None => `-`),
+      i32(7) => int_ref_of(m.get(&key(k))),
+      i32(8) => match(m.pop_last(), .Some((a, b)) => `${a}=${b}`, .None => `-`),
+      i32(9) => match(m.first_key_value(), .Some((a, b)) => `${a.*}=${b.*}`, .None => `-`),
+      i32(10) => if(v < i32(300), {
+        m.retain(&mut (kk, vv) => ((vv.* % i32(3)) != i32(0)));
+        `retain`
+      }, `x`),
+      _ => match(m.last_key_value(), .Some((a, b)) => `${a.*}=${b.*}`, .None => `-`)
+    );
+    mut(all) := String.new();
+    for(m.iter(), (kk, vv) => {
+      t := `${kk.*}:${vv.*},`;
+      all.push_str(t.as_str());
+    });
+    println(`B${i} ${op} ${r} ${m.len()} ${all}`);
+  });
+});
+run_ordered :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := OrderedMap(i32, String).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(12));
+    k := g.next(u64(30));
+    v := g.next(u64(1000));
+    r := match(
+      op,
+      (i32(0) | i32(1) | i32(2) | i32(3)) => text_of(m.insert(k, key(v))),
+      (i32(4) | i32(5)) => text_of(m.remove(&k)),
+      (i32(6) | i32(7)) => text_of(m.swap_remove(&k)),
+      i32(8) => text_ref_of(m.get(&k)),
+      i32(9) => index_of_(m.index_of(&k)),
+      i32(10) => if(v < i32(60), {
+        m.clear();
+        `clear`
+      }, match(m.get_index(usize(k)), .Some((a, b)) => `${a.*}=${b.*}`, .None => `-`)),
+      _ => match(
+        m.get_mut(&k),
+        .Some(p) => {
+          p.* = key(v);
+          `set`
+        },
+        .None => `-`
+      )
+    );
+    mut(all) := String.new();
+    for(m.iter(), (kk, vv) => {
+      t := `${kk.*}:${vv.*},`;
+      all.push_str(t.as_str());
+    });
+    println(`O${i} ${op} ${r} ${m.len()} ${all}`);
+  });
+});
+run_deque :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := Deque(String).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(14));
+    k := g.next(u64(12));
+    v := g.next(u64(1000));
+    r := match(
+      op,
+      (i32(0) | i32(1) | i32(2)) => {
+        m.push_back(key(v));
+        `pb`
+      },
+      (i32(3) | i32(4) | i32(5)) => {
+        m.push_front(key(v));
+        `pf`
+      },
+      (i32(6) | i32(7)) => text_of(m.pop_front()),
+      (i32(8) | i32(9)) => text_of(m.pop_back()),
+      i32(10) => text_ref_of(m.get(usize(k))),
+      i32(11) => if(m.len() > usize(k), {
+        m.swap(usize(0), usize(k));
+        `swap`
+      }, `x`),
+      i32(12) => if(v < i32(300), {
+        m.truncate(usize(k));
+        `trunc`
+      }, `${m.contains(&key(v))}`),
+      _ => if(v < i32(400), {
+        m.retain(&mut s => ((s.len() % usize(2)) == usize(0)));
+        `retain`
+      }, text_ref_of(m.back()))
+    );
+    mut(all) := String.new();
+    for(m.iter(), s => {
+      t := `${s.*},`;
+      all.push_str(t.as_str());
+    });
+    println(`D${i} ${op} ${r} ${m.len()} ${all}`);
+  });
+});
+run_queue :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := PriorityQueue(i32).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(5));
+    v := g.next(u64(200));
+    r := match(
+      op,
+      (i32(0) | i32(1)) => {
+        m.push(v);
+        `push`
+      },
+      (i32(2) | i32(3)) => int_of(m.pop()),
+      _ => int_ref_of(m.peek())
+    );
+    println(`Q${i} ${op} ${r} ${m.len()}`);
+  });
+});
+run_list :: (fn(seed : u64, ops : i32) -> unit)({
+  mut(g) := Lcg(s : seed);
+  mut(m) := ArrayList(i32).new();
+  for(i32(0) .. ops, i => {
+    op := g.next(u64(16));
+    k := usize(g.next(u64(12)));
+    v := g.next(u64(30));
+    r := match(
+      op,
+      (i32(0) | i32(1) | i32(2) | i32(3)) => {
+        m.push(v);
+        `push`
+      },
+      i32(4) => if(k <= m.len(), {
+        m.insert(k, v);
+        `ins`
+      }, `x`),
+      i32(5) => if(k < m.len(), `${m.remove(k)}`, `x`),
+      i32(6) => if(k < m.len(), `${m.swap_remove(k)}`, `x`),
+      i32(7) => int_of(m.pop()),
+      i32(8) => {
+        m.reverse();
+        `rev`
+      },
+      i32(9) => {
+        m.sort();
+        r2 := match(m.binary_search(&v), .Ok(at) => (m(at) == v), .Err(at) => (((at == usize(0)) || (m(at - usize(1)) < v)) && ((at == m.len()) || (m(at) > v))));
+        `sort ${r2}`
+      },
+      i32(10) => {
+        m.dedup();
+        `dedup`
+      },
+      i32(11) => index_of_(m.index_of(&v)),
+      i32(12) => if(k <= m.len(), {
+        mut(b) := m.split_off(k);
+        b.reverse();
+        m.append(&mut b);
+        `split ${b.len()}`
+      }, `x`),
+      i32(13) => {
+        m.retain(&mut x => ((x.* % i32(4)) != i32(1)));
+        `retain`
+      },
+      i32(14) => if(v < i32(8), {
+        m.resize(k, &v);
+        `resize`
+      }, `x`),
+      _ => {
+        m.sort_by(&mut (a, b) => (b.* % i32(7)).cmp(&(a.* % i32(7))));
+        `sortby`
+      }
+    );
+    mut(all) := String.new();
+    for(m.iter(), s => {
+      t := `${s.*},`;
+      all.push_str(t.as_str());
+    });
+    println(`L${i} ${op} ${r} ${m.len()} ${all}`);
+  });
+});
+main :: (fn() -> unit)({
+  for(u64(1) .. u64(SEEDS), s => {
+    run_hash(s, i32(300));
+    run_btree(s, i32(200));
+    run_ordered(s, i32(200));
+    run_deque(s, i32(200));
+    run_queue(s, i32(200));
+    run_list(s, i32(300));
+  });
+});
+export(main);

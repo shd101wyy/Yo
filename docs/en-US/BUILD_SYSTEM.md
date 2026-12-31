@@ -573,15 +573,16 @@ A `-D` name the build file does not declare is an **error**, not a silent no-op 
 
 ## Cross-Compilation
 
-> **Note:** True cross-compilation (targeting a different CPU architecture or OS
-> than the host machine) is **not supported**. The target must match the host's
-> architecture and OS. The only exception is **WebAssembly** (WASM), which can
-> always be targeted from any host via `emcc`.
->
-> musl targets (`x86_64-unknown-linux-musl`) are only supported when running natively
-> on a musl-based system (e.g. Alpine Linux).
+A build for another target needs a C compiler and the C libraries of that target:
 
-Yo supports targeting WASM via target triples. Specify the target in `build.yo` or on the command line:
+- **WebAssembly** builds on any host, with `emcc` for `wasm32-unknown-emscripten`.
+- **Linux**, x86_64 and aarch64, each `-gnu` and `-musl`, builds from a Linux machine of
+  either architecture with Yo's own toolchain, `--cc bundled`
+  ([INSTALL.md](./INSTALL.md#yos-own-c-toolchain-linux)).
+- For everything else, build on the target's own OS and architecture. A `-musl` target
+  without the bundled toolchain needs a musl system, such as Alpine Linux.
+
+A target is named by its triple. Specify the target in `build.yo` or on the command line:
 
 ### In `build.yo`
 
@@ -768,7 +769,9 @@ that changed (with `--emit-chunks`).
 Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
 and builds with debug information on macOS. A shared build prints its warnings
 again. With debug information a build is shared only with the same directory, because the
-debugger's information names it.
+debugger's information names it. A small program (less than 512 KB of C) is not shared
+when the compiler starts from its evaluated standard library (`std.img`, see
+[INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
 
 The cache is kept under 1 GB: at most once an hour, a build removes what was
 used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit. `yo cache
@@ -797,9 +800,8 @@ file you add is watched from the next round on, and an edit made while a round r
 starts another. When a file of the standard library changes, the watch starts anew. A
 change of a C header starts no round; the next round sees it.
 
-`--profile` prints one line per round, `profile: watch round N <ms>`. There is no
-`--max-rss-mb` any more (since v0.2.96): what the watch holds of the standard library
-does not grow with the number of rounds.
+`--profile` prints one line per round, `profile: watch round N <ms>`. What the watch
+holds of the standard library does not grow with the number of rounds.
 
 ### Chunked C emission
 

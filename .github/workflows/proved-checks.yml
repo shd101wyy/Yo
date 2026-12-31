@@ -96,6 +96,16 @@ jobs:
         run: |
           bash scripts/lean-slice/check-proofs.sh /tmp/std.ndjson
           bash scripts/lean-slice/check-proofs.sh /tmp/fixtures.ndjson
+      # A check that the prover does not try is in the report, and counts as not proved. This number may only fall: lower it when
+      # it did. A rise means that the prover stopped reading something of std (PROOF_KERNEL section 11.2).
+      - name: No more checks of std are left untried than recorded
+        env:
+          NOT_TRIED: "2"
+        run: |
+          n=$(grep -c '(not tried: ' /tmp/std.txt || true)
+          echo "$n checks of std were not tried, $NOT_TRIED are recorded"
+          grep -o '(not tried: .*' /tmp/std.txt | sort | uniq -c | sort -rn | head -20 || true
+          [ "$n" -le "$NOT_TRIED" ] || { echo "::error::$n checks of std were not tried, $NOT_TRIED are recorded"; exit 1; }
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@v4

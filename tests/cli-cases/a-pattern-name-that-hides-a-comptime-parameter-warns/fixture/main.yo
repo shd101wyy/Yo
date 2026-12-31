@@ -1,0 +1,33 @@
+{ println } :: import("std/fmt");
+O :: enum(A, B(n : i32));
+derive(O, Copy, Clone);
+FOUR :: i32(4);
+last :: (fn(comptime(q) : i32, o : O) -> i32)(match(o, .A => i32(0), .B(q) => q));
+rest :: (fn(comptime(q) : i32, o : O) -> i32)(match(o, .B(q) => q, _ => i32(0)));
+folded :: (fn(comptime(q) : i32, comptime(o) : O) -> comptime(i32))(match(o, .B(q) => q, _ => i32(0)));
+variable :: (fn(comptime(o) : O) -> comptime(i32))({
+  mut(c) :: i32(4);
+  c = (c + i32(1));
+  match(o, .B(c) => c, _ => c)
+});
+guard :: (fn(comptime(q) : i32, o : O) -> i32)(match(o, (.B(v) && (v == q)) => i32(1), _ => i32(0)));
+constant :: (fn(o : O) -> i32)(match(o, .B(FOUR) => i32(1), _ => i32(0)));
+nested :: (fn(comptime(k) : O, comptime(o) : O) -> comptime(i32))(match(k, .B(m) => match(o, .B(m) => m, _ => m), _ => i32(0)));
+marked :: (fn(comptime(q) : i32, o : O) -> i32)(
+  match(
+    o,
+    .B(mut(q)) => {
+      q = (q + i32(1));
+      q
+    },
+    _ => i32(0)
+  )
+);
+main :: (fn() -> unit)({
+  o := O.B(runtime(i32(9)));
+  a :: folded(i32(4), O.B(i32(9)));
+  b :: variable(O.B(i32(9)));
+  c :: nested(O.B(i32(4)), O.B(i32(9)));
+  println(`${last(i32(4), o)} ${rest(i32(4), o)} ${a} ${b} ${guard(i32(4), o)} ${constant(o)} ${c} ${marked(i32(4), o)}`);
+});
+export(main);

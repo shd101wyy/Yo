@@ -294,9 +294,8 @@ sudocmd() {
 #     `git fetch` and `git checkout` (src/resolver.yo, src/fetch.yo).
 #     Compiling works without it; dependency management does not.
 #   * pkg-config on Linux — how a project's declared system libraries are
-#     resolved. (liburing used to live here too; the emitted runtime vendors
-#     the io_uring ring layer since plans/reference/DROP_LIBURING.md Phase 1, so async
-#     I/O needs no library at all.)
+#     resolved. (liburing used to live here too; the emitted runtime has
+#     an io_uring ring layer of its own, so async I/O needs no library at all.)
 #---------------------------------------------------------
 
 apt_get_install() {

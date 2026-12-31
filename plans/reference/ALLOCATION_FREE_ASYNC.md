@@ -119,7 +119,7 @@ field typed `Impl(Future(...))` is the one slot that already erases, through
 | `p7`: `twice(f : Impl(Future(i32, Io)), io)` called with two different futures | one state machine for `twice`: a by-value future parameter is **erased today, not monomorphized** (`src/types/guards.yo:921`) |
 | `p8`: who computes a size | the evaluator (`size_of(S)` works as an array length); an unknown size already lowers to C `sizeof` (`src/evaluator/builtins/sizeof.yo`) |
 | `p4`: recursive async `fib(15)` | runs; one cell per level |
-| `p9`: `impl(My, Future(i32, Io)())` on a user struct, then `io.await(My(...), io)` | E0602 at the await: a future cannot be implemented by hand. The impl itself is accepted silently (filed S3: `issues/2026-11-25-an-impl-of-future-on-a-user-type-is-accepted-and-does-nothing.md`) |
+| `p9`: `impl(My, Future(i32, Io)())` on a user struct, then `io.await(My(...), io)` | E0602 at the await: a future cannot be implemented by hand. The impl itself is accepted silently (filed S3: `issues/fixed/2026-11-25-an-impl-of-future-on-a-user-type-is-accepted-and-does-nothing.md`) |
 | census (`git grep`, develop `1ce232268`) | struct fields typed `Impl(Future(...))` in `std/` and `src/`: **0** (`tests/async-await.test.yo` only). `IoFuture` outside `std/sys`: `std/async/index.yo` and `waker.yo`. `unsafe(io.spawn(` in std: 3 (`timeout`, `select` ×2). `io.state(` in std and src: 1, in tests: 8. `io.async(` in std: 191 |
 
 "Allocation-free" is therefore **not** about `malloc` on the await path; the

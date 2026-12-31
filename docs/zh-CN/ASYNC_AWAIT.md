@@ -119,9 +119,9 @@ export(main);
 
 1. **简单性**：无需考虑线程安全，异步不需要 Send trait
 2. **无数据竞争**：所有异步代码在同一线程上运行
-3. **内存高效**：每个任务的状态机只需约 100-500 字节
+3. **内存高效**：一个小任务约 100 字节（[实测](#内存使用)）
 4. **海量并发**：可处理数百万个并发任务
-5. **零成本抽象**：编译期进行状态机变换
+5. **无需安装运行时**：任务在编译期变成状态机
 6. **熟悉的模型**：类似 JavaScript 的事件循环——经过验证且直观
 7. **无需原子操作**：引用计数不需要原子操作
 8. **显式能力**：通过 `io : Io` 显式声明 Io 能力
@@ -191,7 +191,7 @@ test("my test", {
 `Allocator` 是一个分配器那样。
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` 接收调用线程的原生 `Io`。`Thread` 或线程池任务拿到的是其工作线程的
@@ -388,7 +388,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`Io` 本身就是一个普通的 struct，两个字（`ctx` 和 `vtable`，见
+`Io` 本身就是一个普通的 struct，两个字（`_ctx` 和 `_vtable`，见
 “`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
 绑定到编译器自己的操作：
 
@@ -1025,7 +1025,7 @@ static _Thread_local size_t __yo_pending_io_count = 0;
 static _Thread_local size_t __yo_active_watch_count = 0;
 
 // 每线程 I/O 后端（以 Linux 为例）
-static _Thread_local struct __yo_uring __yo_io_ring;
+static _Thread_local __yo_kring_t __yo_io_ring;
 ```
 
 这意味着：
@@ -1063,7 +1063,7 @@ int main(int argc, char** argv) {
 
 | 平台    | 后端                                            | 文件                    |
 | ------- | ----------------------------------------------- | ----------------------- |
-| Linux   | `io_uring`（内嵌环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
+| Linux   | `io_uring`（自有环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
 | macOS   | `kqueue`（kevent 就绪通知 + 同步 pread/pwrite） | `src/codegen/async/runtime-io-macos.yo`   |
 | Windows | I/O 完成端口（IOCP）                            | `src/codegen/async/runtime-io-windows.yo` |
 | WASM    | POSIX I/O（NODERAWFS）+ 定时器队列              | `src/codegen/async/runtime-io-wasm.yo`    |
@@ -1285,9 +1285,8 @@ future 再次调用则复用其中一份。
 
 **对比：**
 
-- 10,000 个操作系统线程 × 1MB 栈 = 10GB ❌
-- 10,000 个 Go goroutine × 2KB = 20MB
-- 10,000 个 Yo 异步任务 × 约 100 字节 = 1MB ✅
+- 10,000 个各保留 1 MB 栈的操作系统线程：10 GB 地址空间
+- 10,000 个小的 Yo 任务 × 约 100 字节：1 MB
 
 ### 吞吐量
 
@@ -1567,7 +1566,7 @@ match(waiters.pop(), .Some(w) => w.wake(), .None => ());
 丢弃它会释放它的令牌。`Park` 也只能移动，`wait` 会消耗它。`Mutex` 和 `Channel` 就是这样
 维护它们的等待列表的。
 
-有三条性质值得记住，因为建立在它之上的原语都依赖它们：
+有四条性质值得记住，因为建立在它之上的原语都依赖它们：
 
 - **在等待方挂起之前到达的唤醒不会丢失。** await 点会先读取 future 的状态，
   再注册续延，所以一个已被唤醒的 park 会直接就地恢复，而不会挂起。
@@ -1650,14 +1649,14 @@ export(main);
 
 ## 与其他语言的比较
 
-| 语言                     | 模型           | 线程模型   | 每任务内存 | 最大并发数 |
-| ------------------------ | -------------- | ---------- | ---------- | ---------- |
-| **Yo**                   | 无栈状态机     | **单线程** | ~200 字节  | 百万级     |
-| **JavaScript**           | 无栈 Promise   | **单线程** | ~100 字节  | 百万级     |
-| **Python (asyncio)**     | 无栈协程       | **单线程** | ~200 字节  | 百万级     |
-| **Rust（单线程执行器）** | 无栈 Future    | **单线程** | ~100 字节  | 百万级     |
-| **Rust（tokio 多线程）** | 无栈 Future    | 多线程     | ~100 字节  | 百万级     |
-| **Go**                   | 有栈 goroutine | 多线程     | 2KB+       | 10万-100万 |
+| 语言                     | 模型           | 线程模型   |
+| ------------------------ | -------------- | ---------- |
+| **Yo**                   | 无栈状态机     | **单线程** |
+| **JavaScript**           | 无栈 Promise   | **单线程** |
+| **Python (asyncio)**     | 无栈协程       | **单线程** |
+| **Rust（单线程执行器）** | 无栈 Future    | **单线程** |
+| **Rust（tokio 多线程）** | 无栈 Future    | 多线程     |
+| **Go**                   | 有栈 goroutine | 多线程     |
 
 **注意**：Yo 的单线程异步模型与 JavaScript 和 Python asyncio 最为相似：
 
@@ -1675,13 +1674,12 @@ Yo 的 async/await 提供：
 1. **惰性执行** — `io.async(fn)` 创建冷 Future，在 `io.await` 或 `io.spawn` 之前不会启动；两者都会消耗 Future
 2. **单线程并发** — 所有异步代码运行在同一线程上
 3. **并发 spawn** — `io.spawn(f)` 启动冷 Future 但不等待，返回 `JoinHandle(T)`
-4. **无线程安全顾虑** — 不可能发生数据竞争
+4. **任务之间无需加锁** — 同一线程的任务从不同时运行
 5. **显式能力** — 通过 `io : Io` 显式声明 Io 能力
-6. **状态机变换** — 零成本抽象
+6. **状态机变换** — 每个任务是一个 struct 加一个 resume 函数
 7. **非原子引用计数** — 无同步开销
-8. **内存高效** — 数百万并发任务（每个约 200 字节）
-9. **公平性** — yield 点确保任务正确交替执行
-10. **零成本** — 编译为高效的 C 代码
+8. **任务很小** — 一个任务就是它的结果、捕获以及跨越 await 存活的局部变量
+9. **公平性** — yield 点让其他任务运行
 
 ### 快速参考
 
@@ -1716,7 +1714,6 @@ r2 := handle2.await(); // Option(T)
 8. **每个事件循环一个线程** — `io.spawn` 不要求 `Send`；`Io` 和 `JoinHandle` 是 `!Send`，任务离不开它的循环
 9. **非原子引用计数** — 简单的引用计数（无同步）
 10. **事件循环** — 运行就绪任务，检查 Io 完成
-11. **零成本** — 编译为高效的 C 代码
 
 ### 使用场景
 

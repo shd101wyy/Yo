@@ -1,0 +1,69 @@
+diff --git a/src/verifier/lean/prove.yo b/src/verifier/lean/prove.yo
+index a9b872bd88..d35272e7c4 100644
+--- a/src/verifier/lean/prove.yo
++++ b/src/verifier/lean/prove.yo
+@@ -204,6 +204,8 @@ impl(
+       }
+     )
+   }),
++  /// The proposition of `g` with every premise, as a term of the store.
++  statement : (fn(self : &mut Self, g : &Graph, ensures(r != NONE)) -> (r : u32))(state(&mut self.session.ck.st, &mut self.session.ck.sc, g).prop),
+   /// Drops what the kernel knows from the proofs before, and their terms.
+   forget : (fn(self : &mut Self, ensures(!self.session.ck.warm())) -> unit)(self.session.ck.forget(self._base)),
+   /// Builds the proof that `c.cert` stands for, and has the kernel judge it.
+diff --git a/src/verifier/prove.yo b/src/verifier/prove.yo
+index d981315f12..0b7a03f31e 100644
+--- a/src/verifier/prove.yo
++++ b/src/verifier/prove.yo
+@@ -369,22 +369,32 @@ impl(
+       &mut self.prover,
+       .None => _Verdict(proved : false, why : `nothing is proved in this run`, work : usize(0)),
+       .Some(p) => match(
+-        p.prove_graph(g, limits),
++        p.prove_graph(g.clone(), limits),
+         .Proved(prop, term, e) => {
+           // The two are terms of the prover's store until its next question.
+           match(&mut self.records, .Some(w) => w.theorem(&p.session.ck.st, key, prop, term), .None => ());
+           _Verdict(proved : true, why : String.new(), work : e.work)
+         },
+-        .NotProved(reason, e) => _Verdict(
+-          proved : false,
+-          why : match(
+-            reason,
+-            .NotEncoded(why) => `the prover does not read it: ${why}`,
+-            .Open(why) => if(why == "no refutation", `no proof was found`, `no proof was found (${why})`),
+-            .Refused(e) => `the kernel refused the proof: ${e}`
+-          ),
+-          work : e.work
+-        )
++        .NotProved(reason, e) => {
++          match(
++            &mut self.records,
++            .Some(w) => {
++              stated := p.statement(&g.inline());
++              w.theorem(&p.session.ck.st, &`open-${key.*}`, stated, stated);
++            },
++            .None => ()
++          );
++          _Verdict(
++            proved : false,
++            why : match(
++              reason,
++              .NotEncoded(why) => `the prover does not read it: ${why}`,
++              .Open(why) => if(why == "no refutation", `no proof was found`, `no proof was found (${why})`),
++              .Refused(e) => `the kernel refused the proof: ${e}`
++            ),
++            work : e.work
++          )
++        }
+       )
+     );
+     self.fresh.push(_verdict_line(at, &v));
+@@ -892,6 +902,7 @@ rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, en
+     _field(&mut keys, &mut vals, "why", JsonValue.Str(value : row.why.clone()));
+     _field(&mut keys, &mut vals, "unknown", _strings_json(&row.unknown));
+     _field(&mut keys, &mut vals, "through", _strings_json(&row.through));
++    _field(&mut keys, &mut vals, "id", JsonValue.Str(value : row.id.clone()));
+     checks.push(JsonValue.Object(keys : keys, values : vals));
+   });
+   mut(keys) := ArrayList(String).new();

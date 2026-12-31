@@ -1,7 +1,7 @@
 # A type constructor that calls itself by name crashes the compiler
 
 **Severity:** S2: the compiler dies with a segmentation fault and prints nothing.
-**Status:** fixed in v0.2.96, except the form with `recur`: `issues/2026-12-25-a-compile-time-recur-called-from-a-function-body-is-an-internal-compiler-error.md`.
+**Status:** fixed in v0.2.96; the form with `recur` in v0.2.99: `issues/fixed/2026-12-25-a-compile-time-recur-called-from-a-function-body-is-an-internal-compiler-error.md`.
 **Found:** 2026-12-28, on `try/batch3` 9e45aa1291, while testing local functions that call themselves.
 
 ```yo

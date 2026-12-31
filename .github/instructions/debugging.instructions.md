@@ -166,6 +166,10 @@ A user chooses it with `--backend llvm` (`docs/en-US/INSTALL.md`), which goes be
 
 `YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and the IR beside it, compiled by the same clang: `<output>_ir.ll`, or units `<output>_ir000.ll`, … (`src/codegen/llvm/units.yo`), as many as `--emit-chunks` says, and with no number asked one for each 8 MiB of IR. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
 
+### One value with two types: E1511 and `YO_BODY_TYPES`
+
+Before a body is printed, by either printer, `src/codegen/yir/agree.yo` compares each value with the place it goes to and each call with the function that is really called. E1511 is a fault of the evaluator (a wrong instance, most often) that LLVM would have built without a word. `YO_BODY_TYPES=report` writes every finding to stderr as `[types] <file>:<line>:<column>: …` and goes on, so that clang can be asked about the C of the same program (`--backend c`).
+
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
 
 Emitted C names are position hashes (`yo_id_<hash><occurrence>`). With `YO_DEBUG_FN_ORIGIN=1` every definition is preceded by `/* yo-origin <module>:<line> <c name> */`; `scripts/bootstrap/fid_name_map.py fresh.c fidmap.tsv` turns those into `fidmap.tsv` (`<c name>\t<file>:<line>\t<name>`) for `sample` profiles and rc-event reports.
