@@ -5,7 +5,8 @@
 
 - Filed: 2026-12-25 by the LLVM layout lane, beside
   `issues/fixed/2026-12-25-an-enum-with-a-discriminant-above-u32-is-sized-with-a-4-byte-tag.md`.
-- Status: open. Seen by reading the emitted C with clang 21 and `--target=x86_64-pc-windows-msvc`; not run on Windows.
+- Status: fixed 2026-12-30 (v0.2.99): the tag of such an enum is an `int64_t` on every target, and each variant a constant. Test: `tests/enum-wide-discriminant.test.yo`.
+- Seen by reading the emitted C with clang 21 and `--target=x86_64-pc-windows-msvc`; not run on Windows.
 
 ## Reproducer
 
