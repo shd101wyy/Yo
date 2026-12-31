@@ -106,8 +106,9 @@ test_step.depend_on(tests);
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
-| `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c`。这样的构建需要 `--backend c` |
+| `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c`。这样的步骤需要 `backend : .C` |
 | `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
+| `backend` | `Backend` | `Backend.Default` | 产物经由什么编译：`.Llvm`、`.C`，或目标的默认后端（见 [INSTALL.md](INSTALL.md) 的“C 还是 LLVM IR”）。`yo build --backend` 优先于它 |
 
 ### `StaticLibrary`
 
@@ -117,6 +118,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend` | `Backend` | `Backend.Default` | 产物经由什么编译：`.Llvm`、`.C`，或目标的默认后端（见 [INSTALL.md](INSTALL.md) 的“C 还是 LLVM IR”）。`yo build --backend` 优先于它 |
 
 ### `SharedLibrary`
 
@@ -126,6 +128,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `backend` | `Backend` | `Backend.Default` | 产物经由什么编译：`.Llvm`、`.C`，或目标的默认后端（见 [INSTALL.md](INSTALL.md) 的“C 还是 LLVM IR”）。`yo build --backend` 优先于它 |
 
 共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
 
@@ -141,6 +144,7 @@ test_step.depend_on(tests);
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
 | `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
 | `timeout`  | `usize`        | `60`          | 每个测试的时间上限（秒，即 `yo test --timeout`）；`0` 表示不限时 |
+| `backend` | `Backend` | `Backend.Default` | 产物经由什么编译：`.Llvm`、`.C`，或目标的默认后端（见 [INSTALL.md](INSTALL.md) 的“C 还是 LLVM IR”）。`yo build --backend` 优先于它 |
 
 ### 优化级别
 
