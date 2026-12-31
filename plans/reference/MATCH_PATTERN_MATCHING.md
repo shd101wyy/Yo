@@ -295,8 +295,9 @@ pattern as an expression; the LSP resolves pattern bindings by spelling
 
 `evaluate_match` (`src/evaluator/exprs/match.yo:1165`) evaluates the scrutinee
 (as a *place* when it is a variable / field chain, so no owning temp is minted —
-`is_place_expression`), refuses a raw pointer (E0623), resolves a leaked enum
-self-shell, then dispatches **on the scrutinee type**:
+`is_place_expression`), resolves a leaked enum
+self-shell (a raw pointer is refused only by a pattern that looks inside it,
+E0623), then dispatches **on the scrutinee type**:
 
 | Scrutinee type | Path | Accepted arm shapes | Exhaustiveness | Notes |
 | --- | --- | --- | --- | --- |

@@ -4,7 +4,7 @@
 
 ## Reproducer
 
-The tiny pkg-config library of `issues/2026-12-02-build-module-link-and-dep-module-propagate-nothing.md` (`tiny.h`, `libtiny.a`, `tiny.pc` on `PKG_CONFIG_PATH`), a project:
+The tiny pkg-config library of `issues/fixed/2026-12-02-build-module-link-and-dep-module-propagate-nothing.md` (`tiny.h`, `libtiny.a`, `tiny.pc` on `PKG_CONFIG_PATH`), a project:
 
 ```toml
 [package]

@@ -13,6 +13,7 @@ fs_walker :: import("std/fs/walker");
 fs_metadata :: import("std/fs/metadata");
 { temp_dir, path_join } :: import("../helper");
 { platform, Platform } :: import("std/process");
+{ symlink_metadata } :: import("std/fs/metadata");
 { Command } :: import("std/process/command");
 // Windows link tests use JUNCTIONS: creating a symlink needs
 // SeCreateSymbolicLinkPrivilege there, but `cmd /c mklink /J` creates a
@@ -162,12 +163,9 @@ test("copy copies contents, permission bits and returns the byte count", {
   io.await(fs_dir.remove_file(&dst_p, io)).expect("unexpected exception");
 });
 test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
-  // The plain nested tree is removed on EVERY platform. The symlink-as-link
-  // half is POSIX-only: creating a symlink needs SeCreateSymbolicLinkPrivilege
-  // on Windows (fs_dir.symlink throws EPERM without it), and a junction there
-  // is a directory the walker would follow into the target, so the
-  // link-not-target contract is not expressible
-  // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
+  // The symlink half is POSIX-only: creating a symlink needs
+  // SeCreateSymbolicLinkPrivilege on Windows (fs_dir.symlink throws EPERM
+  // without it).
   base := temp_dir();
   root := Path.new((path_join(base.clone(), `s3_rda_root`.to_string())).as_str());
   sub := Path.new((path_join(base.clone(), `s3_rda_root/sub/deeper`.to_string())).as_str());
@@ -187,6 +185,61 @@ test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
     still := io.await(fs_file.exists(Path.new((path_join(base.clone(), `s3_rda_outside.txt`.to_string())).as_str()), io));
     assert(still, "symlink TARGET untouched");
     io.await(fs_dir.remove_file(Path.new((path_join(base.clone(), `s3_rda_outside.txt`.to_string())).as_str()), io)).expect("unexpected exception");
+  });
+});
+_under :: (fn(base : &String, name : String) -> Path)(Path.new(path_join(base, &name).as_str()));
+_link_to :: (fn(link : &Path, target : &Path, io : Io) -> unit)(
+  io.await(fs_dir.symlink(target, link, io)).expect("a link")
+);
+/// Whether anything has this name, a link that names nothing included.
+_is_there :: (fn(path : &Path, io : Io) -> bool)(io.await(symlink_metadata(path, io)).is_ok());
+/// `base/target` with a file in it and one below it.
+_make_target :: (fn(base : &String, io : Io) -> unit)({
+  io.await(fs_dir.create_dir_all(_under(base, `target/deeper`), io)).expect("the target");
+  io.await(fs_file.write_string(_under(base, `target/keep.txt`), "kept", io)).expect("a file");
+  io.await(fs_file.write_string(_under(base, `target/deeper/keep.txt`), "kept", io)).expect("a file below it");
+});
+_target_is_whole :: (fn(base : &String, io : Io) -> bool)(
+  _is_there(_under(base, `target/keep.txt`), io) && _is_there(_under(base, `target/deeper/keep.txt`), io)
+);
+// issues/fixed/2027-01-01-remove-dir-all-deletes-the-files-behind-a-link.md
+test("remove_dir_all of a link takes the link away and leaves what it names", {
+  if(platform != Platform.Windows, {
+    base := path_join(temp_dir(), `yo_rda_link`);
+    _make_target(&base, io);
+    _link_to(_under(&base, `link`), _under(&base, `target`), io);
+    io.await(fs_walker.remove_dir_all(_under(&base, `link`), io)).expect("a link to a directory");
+    assert(!_is_there(_under(&base, `link`), io), "the link is gone");
+    assert(_target_is_whole(&base, io), "what it names is whole");
+    // A link that names nothing, and one that names itself.
+    _link_to(_under(&base, `broken`), _under(&base, `nothing`), io);
+    io.await(fs_walker.remove_dir_all(_under(&base, `broken`), io)).expect("a broken link");
+    assert(!_is_there(_under(&base, `broken`), io), "the broken link is gone");
+    _link_to(_under(&base, `itself`), _under(&base, `itself`), io);
+    io.await(fs_walker.remove_dir_all(_under(&base, `itself`), io)).expect("a link to itself");
+    assert(!_is_there(_under(&base, `itself`), io), "the link to itself is gone");
+    io.await(fs_walker.remove_dir_all(Path.new(base.as_str()), io)).expect("the rest");
+  });
+});
+test("remove_dir_all of a tree takes its links away and leaves what they name", {
+  if(platform != Platform.Windows, {
+    base := path_join(temp_dir(), `yo_rda_tree`);
+    _make_target(&base, io);
+    io.await(fs_dir.create_dir_all(_under(&base, `tree/sub`), io)).expect("the tree");
+    _link_to(_under(&base, `tree/sub/out`), _under(&base, `target`), io);
+    _link_to(_under(&base, `tree/sub/broken`), _under(&base, `nothing`), io);
+    _link_to(_under(&base, `tree/sub/up`), Path.new("../.."), io);
+    _link_to(_under(&base, `tree/one`), Path.new("two"), io);
+    _link_to(_under(&base, `tree/two`), Path.new("one"), io);
+    listed := io.await(fs_dir.read_dir(_under(&base, `tree/sub`), io)).expect("the entries");
+    assert(listed.len() == usize(3), "three links");
+    for(&listed, entry => {
+      assert(match(entry.file_type, .Symlink => true, _ => false), "read_dir says that it is a link");
+    });
+    io.await(fs_walker.remove_dir_all(_under(&base, `tree`), io)).expect("a tree with links");
+    assert(!_is_there(_under(&base, `tree`), io), "the tree is gone");
+    assert(_target_is_whole(&base, io), "what the links name is whole");
+    io.await(fs_walker.remove_dir_all(Path.new(base.as_str()), io)).expect("the rest");
   });
 });
 test("read_link returns the link target", {
