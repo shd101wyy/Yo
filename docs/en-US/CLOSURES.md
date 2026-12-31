@@ -322,6 +322,18 @@ test_error :: (fn() -> unit)({
 });
 ```
 
+A function's `Impl(Fn(...))` result is the type of the one closure that its body returns, captures
+included. A closure that captures what the function itself returns would have a type that contains
+itself, which is E0648. A boxed result has one type at every level:
+
+```yo
+repeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))({
+  if(n == i64(0), return(dyn(Rc.new((x : i64) => x))));
+  rest := repeated(n - i64(1));
+  dyn(Rc.new({ rest }(x : i64) => (rest.*(x) + i64(1))))
+});
+```
+
 A closure is never a bare function pointer. A parameter or field declared `fn(...) -> R` holds a
 named function or a capture-free `->` literal; a `=>` closure needs a closure-carrying type:
 
