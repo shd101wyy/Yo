@@ -1,6 +1,11 @@
 # One lowered form (YIR): what every reader after the evaluator reads
 
-**Status: DECIDED 2026-12-23, not built, and SCHEDULED BEFORE v0.3.0 by the amendment of the same day (§14).
+**Status: BUILT. The lowering, the loans pass over it, the C printer (the default from v0.2.98) and the LLVM printer
+read one form, and the emitter that walked the evaluated tree is deleted (v0.2.99, step 4b). What is open is L8 and L9
+(§8.1). What follows was written before the work: §15 lists the decisions of an emitter that is gone, and
+`YO_EMIT_VIA`, `DROPS.tsv` and `YO_CHECK_RECORDS` are gone with it.**
+
+**DECIDED 2026-12-23 and SCHEDULED BEFORE v0.3.0 by the amendment of the same day (§14).
 The first decision is the design audit's that the maintainer asked for on issue #2681 ("adding IR to Yo"), adopted
 with the PR that added this file, under the standing instruction to take the adviser's recommendation on a design
 matter. The maintainer then asked for the whole form before v0.3.x, and §14 is that plan: the lowering, the loans

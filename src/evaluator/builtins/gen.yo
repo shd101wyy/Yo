@@ -68,18 +68,12 @@
 { check_comptime_int_expr_fits } :: import("../values/integer.yo");
 { type_implements_trait_bool, is_coroutine_trait } :: import("../trait-checking.yo");
 { function_reaches_non_send_global, GenStepBody, GenStepBodyFn, set_gen_step_body_fn } :: import("../effects/mutation-summary.yo");
-{
-  gen_body_facts,
-  coro_body_facts,
-  SuspensionKind
-} :: import("../shared/suspension-analysis-types.yo");
+{ gen_body_facts, coro_body_facts } :: import("../shared/suspendable-body.yo");
 {
   enter_suspendable_body,
-  leave_suspendable_body,
-  analyze_yield_points_in_table,
-  register_gen_yield_analysis
+  leave_suspendable_body
 } :: import("../async/await-analysis.yo");
-{ CapturedVariableKind } :: import("../async/await-analysis-types.yo");
+{ walk_yields, record_yield_count } :: import("../shared/yield-walk.yo");
 // ---------------------------------------------------------------------------
 // The stack of bodies a `yield` may belong to
 // ---------------------------------------------------------------------------
@@ -372,11 +366,6 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
 /// never emits one as a closure function.
 (g_gen_closure_fids : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
 all_gen_closure_fids :: (fn() -> ArrayList(FuncId))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(FuncId))));
-/// The result type of the suspendable body whose frame is `t`, when it is a
-/// coroutine's: what a `return(v)` in its step stores (COROUTINES C3).
-coro_result_type_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
-  match(gen_type_info_of(t), .Some(gi) => if(gi.is_coro, Option(TypeValue).Some(Rc.clone(gi.ret)), Option(TypeValue).None), .None => Option(TypeValue).None)
-);
 // ---------------------------------------------------------------------------
 // The slot's item
 // ---------------------------------------------------------------------------
@@ -1400,26 +1389,17 @@ _gen_type_for :: (
   note_gen_drop_uses_roots(&struct_id, drop_uses);
   .Ok(ty)
 });
-/// The type a `yield` analysis' locals and the closure's captures give the
-/// frame: what its marker traits are judged by.
+/// The types of the closure's captures and of the values the frame may hold:
+/// what the frame's marker traits are judged by.
 _frame_types :: (fn(closure_fid : &FuncId, body : &AstExpr, ctx : &EvalContext) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
   match(get_closure_capture_info(closure_fid), .Some(cci) => out.push(Rc.clone(cci.capture_type)), .None => ());
-  analysis := analyze_yield_points_in_table(body, &ctx.expr_info_table);
+  walk := walk_yields(body, &ctx.expr_info_table);
   // The argument's `old(...)` snapshots (CV-1a) are set where each resume
   // enters and are no part of the frame: they do not decide its markers
   // (VERDICTS-118's hand-over 5).
-  for(
-    &analysis.captured_variables,
-    cv => match(
-      cv.kind,
-      .Local => if(!cv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
-        out.push(Rc.clone(cv.base.ty));
-      }),
-      .Outer => ()
-    )
-  );
-  register_gen_yield_analysis(closure_fid, &analysis);
+  for(&walk.values, v => if(!v.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), out.push(Rc.clone(v.ty))));
+  record_yield_count(closure_fid, walk.yields);
   out
 });
 /// G7: the origin of the value a `gen` or `coro` written here makes: what
@@ -4045,7 +4025,6 @@ export(
   reject_await_in_gen_body,
   reject_recur_in_gen_body,
   gen_body_item,
-  coro_result_type_of,
   all_gen_closure_fids,
   evaluate_gen,
   evaluate_coro,

@@ -135,51 +135,6 @@ line of each closed body of that name (`*`: of every body), a `[loan-facts-show]
 facts the pass derived for it, one a line: the loans, the flows, the equalities, the bounds. A verdict is traced
 with it: the body from `YO_YIR=dump:<name>`, its facts from this knob.
 
-## `DROPS.tsv`
-
-One row for each difference between the drop trace of the C emitter (`YO_DROP_TRACE=1`) and the `drop` and
-`storage_dead` statements of the lowered body (§8.2). `scripts/yir-drop-compare.sh` compiles each program once
-under both knobs and hands the logs to `scripts/yir-drop-compare.py`. The emitter's lines are `[drop-trace]`
-(`src/codegen/utils/drop-trace.yo`), the body's are `[yir-drops]` (`drop_lines` in
-`src/evaluator/loans/report.yo`), and both name a body by `<module>:<row>:<column>#<root node>`, which is the
-same number inside one process.
-
-What is compared, for each emission of a body:
-
-- **Drops.** A drop is a target (a variable's name and where it is declared, or a temporary and where it was
-  made) at a node (the block, the exit or the statement it stands at). Every emitted drop has a `drop` statement
-  with the same target at the same node, and the reverse. The two sides' reasons are printed and not compared:
-  the emitter has twelve and the body six.
-  Two shapes are counted and are not differences. The emitter writes a node's drops after the node, so at a call
-  that never returns they are C that never runs, and so are the drops at the end of a body no path of which
-  returns: the body ends in `diverge` there and has no statement (its trace says where: `diverge`, `never`). And
-  for a `consume(x)` the emitter names the argument where the body names the call.
-- **Order.** Where several drops stand at one node, they stand in one order.
-- **Temporaries.** Every `temp-end how=drop` of the trace (a temporary that ends right after its drop) has a
-  `storage_dead` of a local without a name at the same node. A `temp-end how=scope` (a temporary that was moved
-  out or has nothing to drop, ending with its C block) is paired the same way; one that finds no `storage_dead`
-  is counted ("temporaries the emitter ends with their block and the body does not have") and is not a
-  difference: a body that writes such a value straight into its place has no temporary for it, and rule V6
-  already holds every temporary the body has to a `storage_dead`. The reverse is not asked: the body makes a
-  temporary of every operand, the emitter of the ones it needs.
-- **Slots.** At each suspension every local the body finds live across it (`live_across`, `LiveMode.Value`) has
-  a frame slot, and the temporaries live across it are no more than the temporaries and operands the frame holds.
-  `--slots both` also reports a slot of a local that is not live across.
-
-Columns, separated by tabs:
-
-| Column | Holds |
-| --- | --- |
-| `id` | the unit: `unsound/<name>` for a program of the corpus, the path without `.test.yo` for a test file |
-| `body` | the body's position `<module>:<row>:<column>`, and ` [<instance>]` after it for an instance. Never a `#<node>` |
-| `difference` | the line the tool printed for it, after the body's name |
-| `kind` | `codegen-bug` (the emitter is wrong; an issue is filed), `facts-wrong` (the builder is wrong and is fixed), `order` (the same drops in another order, with no access between) |
-| `issue` | the stem of the `issues/` doc; a `codegen-bug` always has one |
-
-A difference with no row fails the job, and so does a row that closes nothing any more. An emitted body that was
-not lowered was not compared, and fails too unless the run says `--allow-unlowered`. With `--gate ck1` an open
-`facts-wrong` row fails: CK1 wants none ([`LOWERED_IR.md`](../../../plans/backlog/LOWERED_IR.md) §14.4).
-
 ## The lowering's counts
 
 `scripts/yir-lower-all.sh` is CK1's first item: it runs `check ./src`, `check ./std` and the language tests under

@@ -11,10 +11,10 @@
 //! and with one line for each body that was not lowered, for each finding
 //! of rule V8 and for each event a walk noted. `dump` and `dump:<name>` go on past a fault too, so
 //! that a program's bodies can be read while another body is refused; a
-//! gate runs `all`, which ends at the first fault. `YO_EMIT_VIA=auto|yir`
-//! (src/codegen/yir/switch.yo prints C from the bodies) is `all` with every
-//! body kept for `yir_take_kept`, and goes on past a fault without printing
-//! it: the body is then kept as one that has no lowered form.
+//! gate runs `all`, which ends at the first fault. A command that writes code
+//! (src/codegen/yir/switch.yo prints it from the bodies) lowers like `all`,
+//! keeps every body for `yir_take_kept`, and goes on past a fault without
+//! printing it: the body is then kept as one that has no lowered form.
 //!
 //! **The dispatch** (`lower_node`) asks of a node, in this order, which is
 //! the order of `generate_func_call` (src/codegen/exprs/generation.yo):
@@ -70,7 +70,7 @@
 { expr_tree_contains_return } :: import("../../expr-traversal.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Given } :: import("../loans/derive.yo");
-{ report_body, drop_lines } :: import("../loans/report.yo");
+{ report_body } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
 { pass_reports, loan_errors_add, loan_errors_kept, loan_errors_past, loan_errors_are_swallowed, note_no_verdict, note_verdict } :: import("../loans/verdicts.yo");
 { ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, unexpected } :: import("../loans/expected.yo");
@@ -106,7 +106,7 @@ derive(YirMode, Copy, Clone, Eq(YirMode));
 /// lowered bodies needs all of them, whatever the knob says.
 _level_at_start :: (fn(ensures((level == u8(1)) || (level == u8(2)))) -> (level : u8))(
   if(
-    _emit_via_yir(),
+    _other_backend(),
     u8(2),
     match(
       debug_knob(`YO_YIR`),
@@ -115,12 +115,11 @@ _level_at_start :: (fn(ensures((level == u8(1)) || (level == u8(2)))) -> (level 
     )
   )
 );
-/// Whether a knob or the backend asks for a printer of lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or the backend
-/// that was asked for is not C. With neither, a command that writes code asks
-/// for it (`yir_emit_c`).
-_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || (backend_asked() != Backend.C))) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || (backend_asked() != Backend.C)
+/// Whether the backend that was asked for (`--backend`, else `YO_BACKEND`) is
+/// another than C's: it reads lowered bodies. A command that writes code asks
+/// for them without it (`yir_emit_c`).
+_other_backend :: (fn(ensures(on == (backend_asked() != Backend.C))) -> (on : bool))(
+  backend_asked() != Backend.C
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -159,17 +158,14 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// Whether somebody asked for the counts of the run (`yir_print_report`), and
 /// for the lines that name a fault or a body without a verdict.
 (g_counts_asked : bool) = _counts_asked_at_start();
-/// `YO_DROP_TRACE`: each lowered body prints what it says of its drops
-/// (`drop_lines`), beside the emitter's trace (LOAN_FACTS_PASS §8.2).
-(g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
-(mut(g_keep) : bool) = _emit_via_yir();
+(mut(g_keep) : bool) = _other_backend();
 /// Whether a reader asked for the bodies (`yir_keep_bodies`,
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
 (mut(g_whole) : bool) = false;
 /// Whether codegen prints functions from what is kept.
-(mut(g_emits) : bool) = _emit_via_yir();
+(mut(g_emits) : bool) = _other_backend();
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -218,17 +214,12 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
 yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
   g_level = if(g_emits, u8(2), _level_at_start());
 });
-/// Whether codegen prints functions from their lowered bodies.
-yir_emits :: (fn(ensures(on == g_emits)) -> (on : bool))(g_emits);
-/// The command writes code (`yo compile`). Decided here and nowhere else, in
-/// this order: `YO_EMIT_VIA`; then the backend (`--backend`, else
-/// `YO_BACKEND`), whose LLVM printer reads lowered bodies; then the default,
-/// which lowers and keeps every body for the printer. A `check` lowers what the
-/// loans pass judges and no more. A compile asks after `set_backend_option`.
-yir_emit_c :: (fn(ensures(g_emits || debug_knob(`YO_EMIT_VIA`).is_some())) -> unit)({
-  g_emits = (debug_knob(`YO_EMIT_VIA`).is_none() || _emit_via_yir());
-  g_keep = (g_emits || g_whole);
-  g_level = if(g_emits, u8(2), _level_at_start());
+/// The command writes code (`yo compile`), so every body is lowered and kept
+/// for the printer. A `check` lowers what the loans pass judges and no more.
+yir_emit_c :: (fn(ensures(g_emits)) -> unit)({
+  g_emits = true;
+  g_keep = true;
+  g_level = u8(2);
 });
 /// Keep what becomes of every body from now on: for codegen, which prints a
 /// body, and for a test that compares its dump with a golden. While bodies are
@@ -245,11 +236,6 @@ yir_keep_bodies_to_prove :: (fn(ensures(g_keep && g_whole)) -> unit)({
   g_keep = true;
   g_whole = true;
 });
-/// Whether codegen prints every function from its lowered body, and leaves none
-/// to the old emitter.
-yir_emits_all :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some())) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v == "yir"), .None => false)
-);
 /// The proofs are done: codegen gets `entries` where it prints from them, and
 /// otherwise nothing is kept any more.
 yir_give_back :: (fn(entries : ArrayList(Kept), ensures(g_keep == g_emits)) -> unit)({
@@ -1830,9 +1816,6 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
           );
           _count(String.from("lowered"));
           asks = _judge_loans(spec, &built.body, &literals);
-          if(g_drop_lines, {
-            eprint(&drop_lines(&built.body));
-          });
           if(_holds_opaque(&built.body), {
             _count(String.from("holds opaque"));
           });
@@ -2150,5 +2133,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, _is_abstract(ctx));
 });
-export(YirMode, CountRow, yir_on, yir_emits, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_emit_c, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

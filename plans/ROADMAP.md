@@ -18,8 +18,8 @@ run is checked at run time, and `--report` says which checks the kernel proved
 (step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
 default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
-v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
-maintained.
+v0.2.100, and on Windows in the same release or the next one, before v0.3.0.
+The C backend stays maintained.
 
 ## Now: v0.2.99 to v0.2.101, then v0.3.0
 
@@ -41,9 +41,9 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
-| v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
+| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5): no function is left to the old emitter on any of the five targets; one complete run on the release's commit is open. KE has its own gate, else v0.3.1 |
+| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
+| v0.2.101 | Only if Windows missed v0.2.100: **LLVM is the default backend there**, x64 and arm64. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. `README.md` loses its line "Work in Progress :) Not Ready!" in the release PR (maintainer, 2026-12-31). | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
 **LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
@@ -82,7 +82,6 @@ Beside the rows, and holding nothing: the proof steps. What separates `--report`
 
 - **No gate waits for time to pass** (maintainer, 2026-12-30; `AGENTS.no-soak-time`). A gate is a state of one commit: when every check it names is green in one complete run, the next step lands. Work on the later rows goes on beside the earlier ones.
 - **The language is never frozen**, at v0.3.0 or at any other release (maintainer, 2026-12-25; `AGENTS.never-freeze`). A change to the syntax, a type, std or a rule lands in the release it is ready for, under "Changing the language" below. Nothing is rushed into a release, or dropped from the plan, because a later one would be too late.
-- **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
 - **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
 - **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. The frames step (v0.2.97) is merged, so the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 waits for them (LOWERED_IR §14.8, §16.1).
@@ -149,6 +148,15 @@ from the count of v0.3.3.
 targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
+**WebAssembly without Emscripten** (maintainer, 2027-01-01): `wasm32-wasip1` leaves it in an early v0.3.x release,
+built with the bundled toolchain and its wasi-libc ([`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md) W0).
+After the wasm targets print LLVM IR, the browser gets a target of its own, `wasm32-unknown-unknown`, with a small
+runtime in Yo and a small JavaScript loader (W4). `wasm32-unknown-emscripten` then stays only for programs that need
+a C library such as raylib, if it has to stay at all.
+
+**Freestanding targets** are planned with it (maintainer, 2027-01-01): programs with no OS and no C library, on one
+common floor whose first member is the browser target. The design is being written; its phases get their releases then.
+
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
@@ -179,7 +187,7 @@ the three admission questions of
 The reasons and the triggers are in SERIES_0_3 §8.
 
 - **Claims and gates:** calling a program "correct" with no reader; proofs about interleavings; validating the C of each compilation; a contract sweep of `src/`; a gate that only asks whether a spec exists.
-- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT and freestanding targets.
+- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT.
 - **Surface with no evidence yet:** must-consume types, `defer`, error return traces, half-open ranges, `Secret(T)`, lock ranks, a static stack bound, a restricted `Io`, user-defined derives, `a ?? b` (paused).
 - **Research:** a direct WebAssembly backend, a threaded evaluator, an executor that migrates tasks, the async runtime in Yo, async coroutines, composable effects beyond the error channel, a SICP edition.
 - **The candidate catalogues** ([`README`](README.md)) are pull-only: an item enters a release when a release needs it.

@@ -361,7 +361,7 @@ derive(RuntimeDestructuring, Clone);
 /// Measured setter calls per self-emit for the members are: converted_runtime_type
 /// 222,334 · case_executed 39,443 · runtime_destructurings 3,074 ·
 /// dyn_call_trait_values 1,066 · async_state_machine_struct_name 28 ·
-/// primitive_pattern_values 4 · is_primitive_match 2 · the other four 0.
+/// the others 0.
 /// `origin_type` (3,073,159 calls) was in here first and made 52% of all
 /// ExprInfos allocate a group — 446 MB — which cancelled the saving; it is inline
 /// now. Before adding a field here, profile its setter
@@ -431,8 +431,6 @@ ExprInfoRare :: (
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)),
     /// Trait values for `dyn()` dynamic dispatch (used by codegen vtable emit).
     dyn_call_trait_values : Option(ArrayList(EvalValue)),
-    /// Compile-time pattern values for primitive match (used by codegen C switch).
-    primitive_pattern_values : Option(ArrayList(Option(EvalValue))),
     /// C struct name for the async state machine (used by codegen).
     async_state_machine_struct_name : Option(String),
     /// FunctionValue implementing the closure body.
@@ -440,7 +438,6 @@ ExprInfoRare :: (
     doc_comment : Option(String),
     capture_type : Option(TypeValue),
     lowered_to : Option(AstExpr),
-    original_expr : Option(AstExpr),
     comptime_ref : Option(ComptimeRef),
     index_trait_ptr_type : Option(TypeValue),
     index_method_type : Option(TypeValue),
@@ -720,10 +717,8 @@ clone_expr_info_for_shared_begin_result :: (fn(src : &ExprInfo, env : &Environme
 // ---------------------------------------------------------------------------
 // ExprInfoRare accessors, and those of the marks
 _MARK_CASE_EXECUTED :: u16(0);
-_MARK_IS_PRIMITIVE_MATCH :: u16(2);
-_MARK_IS_INDEX_TRAIT_ADDRESS_OF :: u16(4);
-_MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT :: u16(6);
-_MARK_IS_ANONYMOUS_FUNCTION_DEFINITION :: u16(8);
+_MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT :: u16(2);
+_MARK_IS_ANONYMOUS_FUNCTION_DEFINITION :: u16(4);
 _mark :: (fn(info : &ExprInfo, at : u16, requires(at < u16(16)), ensures(r.is_none() || (info.*.*.with(_vh_ei_marks) != u16(0)))) -> (r : Option(bool)))({
   bits := ((info.*.*.with(_vh_ei_marks) >> at) & u16(3));
   if(bits == u16(0), .None, .Some(bits == u16(3)))
@@ -814,16 +809,6 @@ expr_info_set_lowered_to :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)
   _expr_info_rare_put(info, r);
   ()
 });
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_original_expr :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.original_expr = v.*.clone();
-  _expr_info_rare_put(info, r);
-  ()
-});
 _vh_expr_info_comptime_ref :: (fn(d : &ExprInfoData) -> Option(ComptimeRef))(
   match(
     &d.rare,
@@ -904,8 +889,6 @@ expr_info_set_index_method_value :: (fn(info : &ExprInfo, v : &Option(EvalValue)
   _expr_info_rare_put(info, r);
   ()
 });
-expr_info_is_index_trait_address_of :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF));
-expr_info_set_is_index_trait_address_of :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF, v));
 expr_info_is_compile_time_only_assignment :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT));
 expr_info_set_is_compile_time_only_assignment :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT, v));
 expr_info_is_anonymous_function_definition :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_ANONYMOUS_FUNCTION_DEFINITION));
@@ -970,13 +953,11 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     converted_runtime_type : Option(TypeValue).None,
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)).None,
     dyn_call_trait_values : Option(ArrayList(EvalValue)).None,
-    primitive_pattern_values : Option(ArrayList(Option(EvalValue))).None,
     async_state_machine_struct_name : Option(String).None,
     closure_function_value : Option(EvalValue).None,
     doc_comment : Option(String).None,
     capture_type : Option(TypeValue).None,
     lowered_to : Option(AstExpr).None,
-    original_expr : Option(AstExpr).None,
     comptime_ref : Option(ComptimeRef).None,
     index_trait_ptr_type : Option(TypeValue).None,
     index_method_type : Option(TypeValue).None,
@@ -1079,28 +1060,6 @@ expr_info_set_dyn_call_trait_values :: (
 /// For cond/match: true when this branch was executed.
 expr_info_case_executed :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_CASE_EXECUTED));
 expr_info_set_case_executed :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_CASE_EXECUTED, v));
-/// True when a match dispatches on a primitive type (an integer or a bool).
-expr_info_is_primitive_match :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_PRIMITIVE_MATCH));
-expr_info_set_is_primitive_match :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_PRIMITIVE_MATCH, v));
-_vh_expr_info_primitive_pattern_values :: (fn(d : &ExprInfoData) -> Option(ArrayList(Option(EvalValue))))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.primitive_pattern_values.clone(),
-    .None => Option(ArrayList(Option(EvalValue))).None
-  )
-);
-expr_info_primitive_pattern_values :: (
-  fn(info : &ExprInfo) -> Option(ArrayList(Option(EvalValue)))
-)(
-  info.*.*.with(_vh_expr_info_primitive_pattern_values)
-);
-expr_info_set_primitive_pattern_values :: (
-  fn(info : &ExprInfo, v : &Option(ArrayList(Option(EvalValue)))) -> unit
-)({
-  mut(r) := _expr_info_rare_take(info);
-  r.primitive_pattern_values = v.clone();
-  _expr_info_rare_put(info, r);
-});
 _vh_expr_info_async_state_machine_struct_name :: (fn(d : &ExprInfoData) -> Option(String))(
   match(
     &d.rare,
@@ -1268,8 +1227,8 @@ derive(ScopeBound, Clone);
 /// (`strip_proved_ensures_asserts`, evaluator/builtins/contracts.yo). The
 /// strip does not rewrite the function body, because an `AstExpr` is not
 /// written after it is built (V4: a call's `args` is the payload of an `Rc`,
-/// read-only through the handle, decision 46). The emitters read a block's
-/// statements through `emitted_block_statements` instead.
+/// read-only through the handle, decision 46). The lowering skips a
+/// recorded statement (`is_stripped_statement`).
 (g_stripped_statement_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
 /// Leave the statement `id` out of the emitted code (`g_stripped_statement_ids`).
 note_stripped_statement :: (fn(id : ExprId) -> unit)({
@@ -1280,28 +1239,6 @@ note_stripped_statement :: (fn(id : ExprId) -> unit)({
 is_stripped_statement :: (fn(id : ExprId) -> bool)(
   g_stripped_statement_ids.with(s => s.contains(&id))
 );
-/// The statements of a block that codegen emits: `stmts` without the ones a
-/// strip pass recorded (`note_stripped_statement`). With no stripped
-/// statement it returns `stmts` itself.
-emitted_block_statements :: (fn(stmts : ArrayList(AstExpr)) -> ArrayList(AstExpr))({
-  if(g_stripped_statement_ids.with(_c_is_empty_1), {
-    return(stmts);
-  });
-  kept := ArrayList(AstExpr).new();
-  (i : usize) = usize(0);
-  while(i < stmts.len(), i = (i + usize(1)), {
-    match(
-      stmts.get(i).cloned(),
-      .Some(st) => {
-        if(!is_stripped_statement(ast_expr_id(&st)), {
-          kept.push(st);
-        });
-      },
-      .None => ()
-    );
-  });
-  kept
-});
 /// The nodes the evaluator made a `&mut` reference VALUE of a place at
 /// (VERDICTS-57 §3.1): a `&mut` lend, or a read of a `&mut` reference
 /// binding, into a by-value slot whose type is `&mut T` (a parameter typed by
@@ -1405,16 +1342,6 @@ scope_release_note_query :: (fn(key : ExprId, name : &String) -> unit)(
     g_scope_queried.with_mut({ name_owned, key : key.clone() }(m) => m.insert(key, name_owned.clone()));
   })
 );
-/// 0 off, 1 shadow (envs kept, answers compared), 2 release.
-scope_release_mode :: (fn() -> usize)(g_scope_mode);
-/// Shadow mode: a site that answers from records at the decision level
-/// reports a decision that differs from the env's.
-scope_release_note_mismatch :: (fn(kind : &String) -> unit)({
-  g_scope_mismatch = (g_scope_mismatch + usize(1));
-  mp := match(g_scope_mm_kinds.with({ kind : &kind.* }(m) => m.get(kind.clone()).copied()), .Some(c) => c, .None => usize(0));
-  kind_owned := kind.clone();
-  g_scope_mm_kinds.with_mut({ kind_owned, mp : mp.clone() }(m) => m.insert(kind_owned.clone(), mp + usize(1)));
-});
 scope_release_depth :: (fn() -> usize)(g_scope_depth);
 scope_release_set_depth :: (fn(d : usize) -> unit)({
   g_scope_depth = d;
@@ -1810,7 +1737,7 @@ scope_release_report :: (fn() -> unit)(
     });
   })
 );
-export(scope_release_note_query, scope_release_mode, scope_release_note_mismatch, scope_release_note_binding, scope_release_set_table, scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, scope_release_report);
+export(scope_release_note_query, scope_release_note_binding, scope_release_set_table, scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, scope_release_report);
 /// Create a new empty ExprInfoTable.
 expr_info_table_new :: (fn() -> ExprInfoTable)(
   ExprInfoTable(data : Rc.new(RefCell(ExprInfoPages).new(ExprInfoPages.new())))
@@ -1910,10 +1837,6 @@ expr_info_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprIn
     true => table.data.*.with({ &id }(m) => m.get(id))
   )
 );
-/// Where each node stands whose entry `_drop_tree` dropped, under
-/// `YO_DROPPED_RECORDS`.
-(g_dropped_records : RefCell(HashMap(usize, String))) = RefCell(HashMap(usize, String)).new(HashMap(usize, String).new());
-(g_note_dropped_records : bool) = debug_knob(`YO_DROPPED_RECORDS`).is_some();
 /// Drop the entries of `root`'s tree up to the bodies of the functions in it.
 /// Such a body can be emitted from these very nodes: a method of a type that a
 /// generic function declares is registered by the function's trial, and the
@@ -1923,11 +1846,6 @@ _drop_tree :: (fn(table : &ExprInfoTable, root : &AstExpr) -> unit)({
     return(());
   });
   id := ast_expr_id(root);
-  if(g_note_dropped_records && table.data.*.with({ &id }(m) => m.get(id)).is_some(), {
-    tok := ast_expr_token(root);
-    at := `${module_text(&tok.*.module_path.*)}:${line_of_row(usize(tok.*.row))}:${tok.*.column + u32(1)}`;
-    _o := g_dropped_records.with_mut({ id, at }(m) => m.insert(id, at));
-  });
   table.data.*.with_mut(m => m.remove(&id));
   match(
     root,
@@ -1949,12 +1867,6 @@ forget_trial_records :: (fn(table : &ExprInfoTable, trial : &AstExpr, evaluated 
     for(evaluated, e => _drop_tree(table, e));
   })
 );
-/// Where `body` stands when its entry was dropped, under `YO_DROPPED_RECORDS`:
-/// codegen has no way to emit it.
-dropped_record_at :: (fn(body : &AstExpr) -> Option(String))({
-  id := ast_expr_id(body);
-  g_dropped_records.with({ &id }(m) => m.get(id).cloned())
-});
 /// Drop every entry whose key `keep` does not hold; returns how many went.
 /// The Phase 0 step 3 upper-bound experiment (`YO_CODEGEN_KEEP`).
 expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize)) -> usize)({
@@ -2111,7 +2023,7 @@ statement_start_token :: (fn(stmt : &AstExpr, ensures(r.*.character <= ast_expr_
 /// token is `at` is the statement's that starts at `stmt`
 /// (`statement_start_token`): in the same module and at or after it, and
 /// before the start `next` of the block's next
-/// statement where that one stands in the statement's module. Both emitters and
+/// statement where that one stands in the statement's module. The lowering and
 /// the loan pass ask this, so a temporary's drop and the end of its storage are
 /// at one place. A statement the evaluator made has the token of the form it
 /// came from, which stands after what the form holds
@@ -2128,61 +2040,6 @@ temporary_of_statement :: (
     .Some(n) => !((n.*.*.module_path.* == stmt.*.*.module_path.*) && ((n.*.*.row < at.*.*.row) || ((n.*.*.row == at.*.*.row) && (n.*.*.column <= at.*.*.column)))),
     .None => true
   )
-);
-/// The `:=` bindings R-TAIL bound as references (VERDICTS-41 Q1; the
-/// evaluator's `_bind_projection_result` chain path) and the run-time
-/// `ensures` check's bindings of a projection's result
-/// (`_bind_contract_exit_reference`), by the bound name's
-/// token, and the reference-binding-read leaves of their result chains, by
-/// the leaf's. Codegen reads them (`init_assignment`, `chain_leaf_pointer_code`):
-/// a reference-typed initializer is not a bound chain by its type alone —
-/// `t := a.*` on `a : &mut &i32` copies the reference value `a.*` holds.
-(g_chain_ref_bindings : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-(g_chain_ref_binding_leaves : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-note_chain_ref_binding :: (fn(name_tok : &Token, leaves : &ArrayList(AstExpr)) -> unit)({
-  name_key := token_site_key(name_tok);
-  _b := g_chain_ref_bindings.with_mut({ name_key }(s) => s.insert(name_key));
-  note_chain_ref_leaves(leaves);
-});
-/// The reference-binding-read leaves alone: a chain's, and an untyped tuple
-/// literal's components that read as the reference (`t := (k, i32(3))`).
-/// Such a leaf is typed `&U` but emitted as its place `(*k)`, so a tuple
-/// element takes its address (`_build_tuple`, codegen/exprs/tuple-fn.yo).
-note_chain_ref_leaves :: (fn(leaves : &ArrayList(AstExpr)) -> unit)({
-  (i : usize) = usize(0);
-  while(i < leaves.len(), i = (i + usize(1)), {
-    leaf_key := token_site_key(&ast_expr_token(&leaves(i)));
-    _l := g_chain_ref_binding_leaves.with_mut({ leaf_key }(s) => s.insert(leaf_key));
-  });
-});
-is_chain_ref_binding :: (fn(name_tok : &Token) -> bool)(
-  g_chain_ref_bindings.with({ name_tok : &name_tok.* }(s) => s.contains(&token_site_key(name_tok)))
-);
-is_chain_ref_binding_leaf :: (fn(tok : &Token) -> bool)(
-  g_chain_ref_binding_leaves.with({ tok : &tok.* }(s) => s.contains(&token_site_key(tok)))
-);
-/// The re-points by move (`a = m`, VERDICTS-76 row 10) whose source `m`
-/// holds a reference VALUE (`t := ident(&y)`, R-ASSIGN P1b-1b), by the
-/// re-point node's id: `m`'s C is the pointer itself, not the place `(*m)` a
-/// reference binding reads as, so codegen stores it as written
-/// (`generate_local_borrow_repoint`).
-(g_repoint_value_sources : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
-note_repoint_value_source :: (fn(id : usize) -> unit)({
-  _i := g_repoint_value_sources.with_mut({ id }(s) => s.insert(id));
-});
-is_repoint_value_source :: (fn(id : usize) -> bool)(
-  g_repoint_value_sources.with({ id }(s) => s.contains(&id))
-);
-/// The `:=` initializers that read a reference field as the reference it
-/// holds (`a := s.r`, R-ASSIGN's hidden `t := h.r`; P1b-1b), by the
-/// initializer's id: the field's read is the place it refers to, and the
-/// binding takes its address (`_reference_read_init_code`).
-(g_reference_read_inits : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
-note_reference_read_init :: (fn(id : usize) -> unit)({
-  _i := g_reference_read_inits.with_mut({ id }(s) => s.insert(id));
-});
-is_reference_read_init :: (fn(id : usize) -> bool)(
-  g_reference_read_inits.with({ id }(s) => s.contains(&id))
 );
 /// `consume(e)` call node ids whose argument's owned value the consume
 /// releases on the spot: `e` names an owned local (or is an owning result
@@ -3358,13 +3215,6 @@ record_fid_spec :: (fn(fid : &FuncId) -> unit)({
   g_fid_specs.with_mut({ fid_owned, n : n.clone() }(m) => m.insert(fid_owned.clone(), n + usize(1)));
   ()
 });
-/// True when every counted runtime call of `fid` was specialized (and at
-/// least one was) — the original body is dead and must not be emitted.
-fid_fully_specialized :: (fn(fid : &FuncId) -> bool)({
-  specs := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
-  calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
-  (specs > usize(0)) && (specs >= calls)
-});
 // The type a function's body evaluated to, kept past its module's ExprInfo
 // table. A call of a function that declares an `Impl(...)` result reads the
 // callee's body stamp to say what the result hides (calls/function.yo).
@@ -3678,7 +3528,7 @@ _names_no_data :: (fn(ty : &TypeValue, label : &String, ensures(!r || (label.* !
   )
 );
 export(callee_names_extern);
-export(note_stripped_statement, is_stripped_statement, emitted_block_statements, note_mut_lend_value, is_mut_lend_value);
+export(note_stripped_statement, is_stripped_statement, note_mut_lend_value, is_mut_lend_value);
 export(note_function_body_result, function_body_result, purge_function_body_results, function_body_result_count);
 export(PathCollection, path_collection_new, path_collection_of_name, set_name_path_sharing);
 export(path_contains_path, path_conflicts_with_path, path_collection_conflicts_with_path_collection);
@@ -3695,8 +3545,6 @@ export(expr_info_origin_type, expr_info_set_origin_type);
 export(expr_info_runtime_destructurings, expr_info_set_runtime_destructurings);
 export(expr_info_dyn_call_trait_values, expr_info_set_dyn_call_trait_values);
 export(expr_info_case_executed, expr_info_set_case_executed);
-export(expr_info_is_primitive_match, expr_info_set_is_primitive_match);
-export(expr_info_primitive_pattern_values, expr_info_set_primitive_pattern_values);
 export(
   expr_info_doc_comment,
   expr_info_set_doc_comment,
@@ -3707,7 +3555,6 @@ export(
   expr_info_set_capture_type,
   expr_info_lowered_to,
   expr_info_set_lowered_to,
-  expr_info_set_original_expr,
   expr_info_comptime_ref,
   expr_info_set_comptime_ref,
   expr_info_index_trait_ptr_type,
@@ -3716,8 +3563,6 @@ export(
   expr_info_set_index_method_type,
   expr_info_index_method_value,
   expr_info_set_index_method_value,
-  expr_info_is_index_trait_address_of,
-  expr_info_set_is_index_trait_address_of,
   expr_info_is_compile_time_only_assignment,
   expr_info_set_is_compile_time_only_assignment,
   expr_info_is_anonymous_function_definition,
@@ -3737,10 +3582,10 @@ export(
 );
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
-export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, forget_trial_records, dropped_record_at);
+export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, forget_trial_records);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, token_site_key, temporary_of_statement, statement_start_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
+export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, token_site_key, temporary_of_statement, statement_start_token, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
 export(register_module_level_global, is_module_level_global, module_global_c_suffix);
@@ -3905,18 +3750,6 @@ mark_fnonce_capture_drop :: (fn(id : usize) -> unit)({
   _m := g_fnonce_capture_drop_ids.with_mut(s => s.insert(id));
 });
 is_fnonce_capture_drop :: (fn(id : usize) -> bool)(g_fnonce_capture_drop_ids.with(s => s.contains(&id)));
-/// The `__yo_drop(name)` nodes `_drop_in_arms_that_keep` adds to a branch arm
-/// that keeps a value a sibling arm moves. The join marks the value moved
-/// where the branch ends, a token that can lie inside a `return` of the
-/// branch's last arm (or before a `try`'s, which sits past its operand); the
-/// arm owns the value until this drop, so at an exit inside the arm (the drop
-/// is on codegen's pending list only while the arm is generated) that move is
-/// not on the path.
-(g_arm_keep_drop_ids : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
-mark_arm_keep_drop :: (fn(id : usize) -> unit)({
-  _m := g_arm_keep_drop_ids.with_mut(s => s.insert(id));
-});
-is_arm_keep_drop :: (fn(id : usize) -> bool)(g_arm_keep_drop_ids.with(s => s.contains(&id)));
 /// The `__yo_drop(<callee>)` nodes released right after an `FnOnce(...)` call
 /// whose callee does not own its captures (an `Fn` closure in an `FnOnce`
 /// slot; `_record_fnonce_callee_release`, calls/function.yo). They are neither
@@ -4046,9 +3879,9 @@ print_spec_report_if_requested :: (fn() -> unit)({
     });
   });
 });
-export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
+export(record_fid_rtcall, record_fid_spec, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
-export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
+export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release);
 /// Whether the local `name` outlives the body its function's contract is
 /// checked around: a contract's own value (an `old(...)` snapshot, an exit's
 /// value, a coroutine's result). The body's locals are dropped before its
@@ -4161,25 +3994,6 @@ get_global_asm_texts :: (fn(ensures(r.len() == g_global_asms.with(xs => xs.len()
 );
 export(record_global_asm, get_global_asm_texts);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);
-// ---------------------------------------------------------------------------
-// The arguments that run before a call moves an earlier argument
-// ---------------------------------------------------------------------------
-/// The source span of a call's arguments after the one that moves a variable
-/// by value (`f(x, g())`, `f(mk(), g())` for the temporary of `mk()`, a
-/// struct or tuple literal's earlier field, a by-value receiver): the
-/// variable's `consumed_at_token` is the moving argument's own position, but
-/// the call moves it only once every argument is evaluated, so an exit inside
-/// the span (an early `return`, a failed `try`) still owns it. The evaluator's M3
-/// driver records the span (`exprs/begin.yo`); codegen's exit gate consults
-/// it (`codegen/exprs/return.yo`)
-/// (issues/fixed/2026-11-11-a-temporary-argument-leaks-when-a-later-argument-returns-continues-or-unwinds.md).
-ArgMoveRegion :: struct(start : Token, end : Token);
-derive(ArgMoveRegion, Clone);
-(g_arg_move_regions : RefCell(HashMap(usize, ArgMoveRegion))) = RefCell(HashMap(usize, ArgMoveRegion)).new(HashMap(usize, ArgMoveRegion).new());
-note_arg_move_region :: (fn(var_id : usize, start : Token, end : Token) -> unit)({
-  region := ArgMoveRegion(start : start, end : end);
-  _m := g_arg_move_regions.with_mut({ var_id, region }(m) => m.insert(var_id, region));
-});
 _amr_comparable :: (fn(left : &Token, right : &Token) -> bool)(
   tokens_of_one_source(left, right) && (left.*.*.input == right.*.*.input)
 );
@@ -4217,17 +4031,5 @@ ast_comparable_token_bounds :: (fn(node : &AstExpr, reference : &Token) -> Tuple
   init := if(_amr_comparable(&tok, reference), tok.clone(), reference.clone());
   _amr_bounds(node, reference, init.clone(), init)
 });
-/// Whether the whole of `node` lies inside the recorded span of the variable
-/// `var_id` (`ArgMoveRegion`): there the call that moves it has not run yet.
-arg_move_region_holds :: (fn(var_id : usize, node : &AstExpr) -> bool)(
-  match(
-    g_arg_move_regions.with({ var_id }(m) => m.get(&var_id).cloned()),
-    .Some(r) => {
-      b := ast_comparable_token_bounds(node, &r.start);
-      _amr_comparable(&b.0, &r.start) && ((r.start.*.character <= b.0.*.character) && (b.1.*.character <= r.end.*.character))
-    },
-    .None => false
-  )
-);
-export(ArgMoveRegion, note_arg_move_region, ast_comparable_token_bounds, arg_move_region_holds);
+export(ast_comparable_token_bounds);
 export(note_open_operand_operator, is_open_operand_operator);

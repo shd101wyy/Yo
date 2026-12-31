@@ -1,5 +1,6 @@
 import("std/fmt");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 {
   Arch,
@@ -23,6 +24,7 @@ import("std/fmt");
   parse_target,
   clang_triple,
   is_target_windows,
+  is_target_mingw,
   is_target_linux,
   is_target_macos,
   is_target_wasm,
@@ -179,7 +181,7 @@ test("parse_target: apple-darwin (no env)", {
   assert(x.arch == Arch.X86_64, "arch");
   assert(x.triple == "x86_64-apple-darwin", "triple round-trips");
 });
-test("parse_target: pc-windows msvc/gnu (env required)", {
+test("parse_target: pc-windows msvc/gnullvm/gnu (env required)", {
   ti := _ok("x86_64-pc-windows-msvc");
   assert(ti.os == Os.Windows, "os");
   assert(ti.abi == Option(Abi).Some(Abi.Msvc), "abi msvc");
@@ -192,6 +194,13 @@ test("parse_target: pc-windows msvc/gnu (env required)", {
   mingw := _ok("x86_64-pc-windows-gnu");
   assert(mingw.abi == Option(Abi).Some(Abi.Gnu), "abi gnu");
   assert(mingw.triple == "x86_64-pc-windows-gnu", "triple round-trips");
+  assert(is_target_mingw(&mingw) && !is_target_mingw(&ti), "gnu is MinGW's, msvc is not");
+  for(&ArrayList(String).from([`x86_64-pc-windows-gnullvm`, `aarch64-pc-windows-gnullvm`]), triple => {
+    llvm := parse_target(triple).unwrap();
+    assert(llvm.abi == Option(Abi).Some(Abi.GnuLlvm), "abi gnullvm");
+    assert(llvm.triple == triple.*, "triple round-trips");
+    assert(is_target_windows(&llvm) && is_target_mingw(&llvm), "is Windows with mingw-w64");
+  });
 });
 test("parse_target: unknown-freebsd (no env)", {
   ti := _ok("x86_64-unknown-freebsd");
@@ -272,11 +281,11 @@ test("parse_target: the vendor must be the OS's vendor", {
 });
 test("parse_target: env is required where it disambiguates, forbidden elsewhere", {
   assert(_err("x86_64-unknown-linux").contains(String.from("linux needs an environment: -gnu or -musl")), "linux without env");
-  assert(_err("x86_64-pc-windows").contains(String.from("windows needs an environment: -msvc or -gnu")), "windows without env");
+  assert(_err("x86_64-pc-windows").contains(String.from("windows needs an environment: -msvc, -gnullvm or -gnu")), "windows without env");
   assert(_err("aarch64-apple-darwin-gnu").contains(String.from("darwin takes no environment")), "darwin with env");
   assert(_err("wasm32-unknown-emscripten-gnu").contains(String.from("emscripten takes no environment")), "emscripten with env");
   assert(_err("x86_64-unknown-linux-msvc").contains(`linux takes the environment gnu or musl, not "msvc"`), "msvc on linux");
-  assert(_err("x86_64-pc-windows-musl").contains(`windows takes the environment msvc or gnu, not "musl"`), "musl on windows");
+  assert(_err("x86_64-pc-windows-musl").contains(`windows takes the environment msvc, gnullvm or gnu, not "musl"`), "musl on windows");
   assert(_err("x86_64-unknown-linux-p1").contains(`not "p1"`), "p1 is wasi-only");
 });
 test("parse_target: wasm32 and the wasm OSes go together", {
@@ -294,6 +303,7 @@ test("clang_triple: the canonical triple, except mingw and wasi", {
   assert(clang_triple(_ok("aarch64-apple-darwin")) == "aarch64-apple-darwin", "darwin");
   assert(clang_triple(_ok("x86_64-pc-windows-msvc")) == "x86_64-pc-windows-msvc", "msvc");
   assert(clang_triple(_ok("x86_64-pc-windows-gnu")) == "x86_64-w64-mingw32", "mingw is LLVM's w64-mingw32");
+  assert(clang_triple(_ok("aarch64-pc-windows-gnullvm")) == "aarch64-w64-mingw32", "and so is it with LLVM's runtime");
   assert(clang_triple(_ok("x86_64-unknown-freebsd")) == "x86_64-unknown-freebsd", "freebsd");
   assert(clang_triple(_ok("wasm32-wasip1")) == "wasm32-wasi", "wasi is LLVM's wasm32-wasi");
   assert(clang_triple(_ok("wasm32-unknown-emscripten")) == "wasm32-unknown-emscripten", "emscripten");
