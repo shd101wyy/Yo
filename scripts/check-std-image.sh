@@ -161,17 +161,11 @@ emit wasm "$T/p/linux-only.yo" --target wasm32-wasip1; refused wasm
 grep -q '^rc=0$' "$T/wasm.0.log" && bad "wasm: linux-only.yo compiles for wasm, so the case shows nothing"
 emit linux "$T/p/linux-only.yo"; used linux
 bash "$R/scripts/check-std-image-flags.sh" "$Y" "$T/compile.img" "$STD" || fail=1
-for o in "-g" "--backend llvm" "--backend llvm -g"; do
-  n=printed$(printf %s "$o" | tr -d ' ')
-  # shellcheck disable=SC2086
-  emit "$n" "$T/p/main.yo" $o; used "$n"
-  case $o in *llvm*) ;; *) continue ;; esac
-  for i in 0 1; do
-    if [ $i = 0 ]; then image=off; else image=$T/compile.img; fi
-    # shellcheck disable=SC2086
-    YO_IMAGE=$image "$Y" compile "$T/p/main.yo" $o --skip-c-compiler --emit-c-to "$T/ir.c" --emit-llvm "$T/$n.$i.ll" --std-path "$STD" > /dev/null 2>&1 || bad "$n: no LLVM IR with YO_IMAGE=$image"
-  done
-  cmp "$T/$n.0.ll" "$T/$n.1.ll" || bad "$n: the LLVM IR differs"
+emit symbols "$T/p/main.yo" -g; used symbols
+for g in "" -g; do
+  YO_IMAGE=off "$Y" compile "$T/p/main.yo" $g --backend llvm --skip-c-compiler --emit-llvm "$T/ir0$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g: $(tail -n 3 "$T/ir.log")"
+  YO_IMAGE="$T/compile.img" "$Y" compile "$T/p/main.yo" $g --backend llvm --skip-c-compiler --emit-llvm "$T/ir1$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g with the image: $(tail -n 3 "$T/ir.log")"
+  cmp "$T/ir0$g.ll" "$T/ir1$g.ll" || bad "the LLVM IR differs $g"
 done
 emit report "$T/p/main.yo" --report; refused report
 # What the compiler sets in its own environment before it compiles is no option of evaluation, nor is a name it does not know.

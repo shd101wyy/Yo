@@ -31,7 +31,13 @@ install :: build.step("install", "all");
 install.depend_on(exe);
 install.depend_on(fast);
 install.depend_on(lib);
+programs :: build.step("programs", "What the LLVM backend builds");
+programs.depend_on(exe);
+programs.depend_on(fast);
 YO
+# The target the image is for, in the key that stands in its head.
+HOST=$(head -c 4096 "$IMAGE" | tr '\0' '\n' | sed -n 's/^target //p' | head -n 1)
+[ -n "$HOST" ] || bad "$IMAGE names no target"
 
 # uses <times> <yo's arguments>: the command succeeds, and std came from the image each time it was asked for.
 # <times> is the least number of evaluations that shows that the command did what the line is about.
@@ -56,7 +62,6 @@ c -s
 c --optimize 2
 c --optimize s
 c --backend c
-c --backend llvm
 c --cc clang
 c --cc gcc
 c --sanitize address
@@ -69,7 +74,7 @@ c -I src -L src -l m
 c --static
 c --static-library
 c --shared-library
-c --target host
+c --target "$HOST"
 c --line-directives
 c --jobs 2
 c --no-cache
@@ -77,17 +82,18 @@ c --verbose
 c --profile
 c --max-frame-size 65536
 c --emit-deps out.d
-c --backend llvm --emit-llvm out.ll
+uses 1 compile src/main.yo --skip-c-compiler --backend llvm --emit-llvm out.ll
+uses 1 compile src/main.yo --skip-c-compiler --backend llvm -g --emit-llvm out.ll
 uses 1 compile src/main.yo --emit-c
 uses 1 compile src/main.yo --skip-codegen
 uses 1 compile src/main.yo --skip-c-compiler --optimize 2 --emit-chunks auto -o out
 uses 1 check src
-uses 1 check src --watch-once
 uses 1 build --list-steps
 uses 1 build --list-options
 uses 1 build --dry-run -Dloud=true
 refuses "a report of the proofs reads whole bodies, and an image holds packed ones" compile src/main.yo --skip-c-compiler --emit-c-to out.c --report
 refuses "a report of the proofs reads whole bodies, and an image holds packed ones" check src --report
+refuses "a watch evaluates a changed module again in the context that evaluation left, and an image has none" check src --watch-once
 refuses "another target has other branches and sizes" compile src/main.yo --skip-c-compiler --emit-c-to out.c --target wasm32-wasip1
 
 if command -v clang > /dev/null || command -v gcc > /dev/null; then
@@ -109,11 +115,11 @@ if command -v clang > /dev/null || command -v gcc > /dev/null; then
   b --backend c
   b --no-cache
   b --jobs 2
-  b --target host
+  b --target "$HOST"
   b -Dloud=true
   if command -v clang > /dev/null; then
     b --cc clang
-    b --backend llvm --cc clang
+    uses 3 build programs --backend llvm --cc clang
     t --backend llvm --cc clang
   fi
 else
