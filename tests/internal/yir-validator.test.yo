@@ -351,13 +351,15 @@ _walk :: (fn(how : Break) -> Body)({
     Stmt.Check(
       kind : CheckKind.Ensures,
       operand : Operand.Copy(place : guard_place),
-      fail : CheckFail(
-        clause : usize(51),
-        message : cond((how == Break.CheckSaysNumber) => one, true => says),
-        location : .Some(Operand.Copy(place : n_place)),
-        shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None),
-        id : .Some(kept),
-        detail : cond((how == Break.CheckAddsNumber) => .Some(Operand.Copy(place : n_place)), true => .None)
+      fail : Box.new(
+        CheckFail(
+          clause : usize(51),
+          message : cond((how == Break.CheckSaysNumber) => one, true => says),
+          location : .Some(Operand.Copy(place : n_place)),
+          shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None),
+          id : .Some(kept),
+          detail : cond((how == Break.CheckAddsNumber) => .Some(Operand.Copy(place : n_place)), true => .None)
+        )
       )
     ),
     prov_synth(&_tok(u32(14), u32(3)), Reason.Contract)
@@ -368,11 +370,13 @@ _walk :: (fn(how : Break) -> Body)({
     Stmt.Check(
       kind : CheckKind.Bounds,
       operand : Operand.Copy(place : guard_place),
-      fail : CheckFail(
-        clause : usize(52),
-        message : out_of_bounds,
-        location : .None,
-        shown : .Some(CheckShown(found : cond((how == Break.CheckShowsBool) => Operand.Copy(place : guard_place), true => Operand.Copy(place : i_place)), limit : Operand.Copy(place : n_place)))
+      fail : Box.new(
+        CheckFail(
+          clause : usize(52),
+          message : out_of_bounds,
+          location : .None,
+          shown : .Some(CheckShown(found : cond((how == Break.CheckShowsBool) => Operand.Copy(place : guard_place), true => Operand.Copy(place : i_place)), limit : Operand.Copy(place : n_place)))
+        )
       )
     ),
     prov(usize(52), &_tok(u32(14), u32(3)))
@@ -1080,9 +1084,9 @@ _with_range :: (fn(from : Impl(Fn(s : u32) -> u32)) -> Body)({
     match(
       &was,
       .Check(kind, operand, fail) => if(kind.* == CheckKind.Ensures, {
-        (mut(says) : CheckFail) = fail.*;
+        (mut(says) : CheckFail) = fail.*.*;
         says.from = .Some(from(u32(s)));
-        body.stmts(s) = Stmt.Check(kind : kind.*, operand : operand.*, fail : says);
+        body.stmts(s) = Stmt.Check(kind : kind.*, operand : operand.*, fail : Box.new(says));
       }),
       _ => ()
     );

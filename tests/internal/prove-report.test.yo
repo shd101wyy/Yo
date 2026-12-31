@@ -2,6 +2,7 @@
 //! §11.2, KR), and the watch over proved checks in a test run (net N4).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { assert } :: import("std/assert");
 { parse } :: import("../../src/parser.yo");
@@ -12,6 +13,7 @@
   CheckRow,
   CheckStatus,
   FUNCTION_WORK,
+  Fate,
   Proofs,
   ReportParts,
   _failures_name,
@@ -25,7 +27,8 @@
   proved_set,
   read_proofs_line,
   report_text,
-  rows_text
+  rows_text,
+  was_erasing
 } :: import("../../src/verifier/prove.yo");
 { Limits, default_limits } :: import("../../src/verifier/lean/search.yo");
 _row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
@@ -39,7 +42,8 @@ _row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
     why : if(status == CheckStatus.Proved, String.new(), `no proof was found`),
     unknown : ArrayList(String).new(),
     through : ArrayList(String).new(),
-    id : `${at} ${instance}`
+    id : `${at} ${instance}`,
+    fate : Fate.Undecided
   )
 );
 _proofs :: (fn(rows : ArrayList(CheckRow)) -> Proofs)({
@@ -95,7 +99,7 @@ test("rows survive the way from a compile to the build, each once", {
   from.rows(usize(2)).unknown.push(`what a loop does`);
   from.verdicts.push(`VERDICT\t00ff\truns\t12\tno proof was found`);
   mut(to) := no_proofs();
-  mut(seen) := HashSet(String).new();
+  mut(seen) := HashMap(String, usize).new();
   lines := proofs_lines(&from);
   for(&lines, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "a line of the report is read"));
   for(&lines, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "and read again"));
@@ -115,6 +119,29 @@ test("the summary says that every check still runs, and why nothing could be pro
   assert(counted.contains(", 1 not proved, 1 with nothing to prove; every"), "a clause that asks nothing is counted on its own");
   p.closed = `no slice`;
   assert(proofs_summary(&p, usize(0)).ends_with("; nothing could be proved: no slice"), "the reason ends the line");
+});
+test("a build's line counts a check as left out when one of its programs left it out", {
+  // Two artifacts of a build share `src/a.yo`: the first leaves out what it may, the second keeps everything.
+  mut(first) := _two();
+  first.rows(usize(0)).fate = Fate.Erased;
+  first.rows(usize(1)).fate = Fate.Stays(why : `its proof reads the body of f`);
+  second := _two();
+  none := ArrayList(String).new();
+  text := report_text(&first, &none, false, &Option(String).None).ok().expect("a report");
+  assert(text.contains("src/a.yo:12:5: Stack.push: overflow in i32: proved, erased"), &text);
+  assert(text.contains("src/a.yo:3:7: Stack.push: overflow in i32: proved (stays: its proof reads the body of f)"), &text);
+  for(usize(0) .. usize(2), turn => {
+    mut(to) := no_proofs();
+    mut(seen) := HashMap(String, usize).new();
+    (one, other) := if(turn == usize(0), (proofs_lines(&first), proofs_lines(&second)), (proofs_lines(&second), proofs_lines(&first)));
+    for(&one, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "a line of one is read"));
+    for(&other, l => assert(read_proofs_line(l.as_str(), &mut to, &mut seen), "and a line of the other"));
+    assert(was_erasing(&to) && (to.rows.len() == usize(3)), "each row once");
+    assert(proofs_summary(&to, usize(0)) == proofs_summary(&first, usize(0)), "in either order");
+  });
+  said := proofs_summary(&first, usize(0));
+  assert(said.contains("; erased 1 proved checks (set ") && said.ends_with("), every other check still runs"), &said);
+  assert(!was_erasing(&second) && proofs_summary(&second, usize(0)).ends_with("; every check still runs"), "without the setting all run");
 });
 test("a line names three of the things that are not known, and says how many more there are", {
   mut(p) := _two();

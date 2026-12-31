@@ -34,7 +34,7 @@
 { Environment, env_adopt } :: import("../../env.yo");
 { Variable } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enter_run_time_region, fn_ctx_returns_comptime } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val, is_runtime_only_unknown_val } :: import("../../value.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_bool, t_unit, t_never, t_ptr } :: import("../../types/creators.yo");
@@ -195,6 +195,7 @@ evaluate_cond :: (
   // when the earlier ones are false (`drop_cond_condition_moves_in_earlier_arms`).
   cond_moves := ArrayList(ArrayList(CondConditionMove)).new();
   (done_eval : bool) = false;
+  (asks_the_program : bool) = false;
   (ec_i : usize) = usize(0);
   while((ec_i < parsed_stmts.len()) && !done_eval, {
     pstmt := match(
@@ -270,6 +271,12 @@ evaluate_cond :: (
       );
     });
     cond_val := cond_info.value();
+    // From the first condition that only the program can answer on, what
+    // follows runs or not: the conditions after it, and every arm.
+    if(!asks_the_program && match(&cond_val, .Some(cv) => is_runtime_only_unknown_val(cv), .None => true), {
+      asks_the_program = true;
+      enter_run_time_region(ctx, &ast_expr_token(&evaluated_cond_expr));
+    });
     updated_case_env := expr_info_adopt_env(&cond_info);
     // Last condition must be compile-time known `true`.
     is_last := (ec_i == (parsed_stmts.len() - usize(1)));

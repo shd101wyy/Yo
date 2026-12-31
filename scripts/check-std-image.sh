@@ -200,6 +200,21 @@ for p in $pids; do wait "$p" || bad "two writers: one failed"; done
 [ "$(ls "$T/two")" = check.img ] || bad "two writers left: $(ls "$T/two" | tr '\n' ' ')"
 YO_IMAGE="$T/two/check.img" YO_IMAGE_VERBOSE=1 "$Y" check "$T/p/main.yo" --std-path "$STD" 2>&1 | grep -q '^image: used$' || bad "two writers: the image is not used"
 
+# `yo build` takes std for its build file from the image: --list-steps evaluates nothing else. The steps of a build file and the
+# message about a wrong one are the same without it.
+mkdir -p "$T/b/src" && cp "$T/p/main.yo" "$T/b/src/" && cd "$T/b" || exit 2
+printf '[package]\nname = "b"\nversion = "0.1.0"\n' > yo.toml
+printf 'build :: import("std/build");\nexe :: build.executable(.{ name : "b", root : "./src/main.yo" });\ninstall :: build.step("install", "all");\ninstall.depend_on(exe);\n' > build.yo
+YO_IMAGE="$T/compile.img" "$Y" build --std-path "$STD" > "$T/b.log" 2>&1 || bad "yo build failed: $(tail -n 3 "$T/b.log")"
+YO_IMAGE="$T/compile.img" YO_IMAGE_VERBOSE=1 "$Y" build --list-steps --std-path "$STD" 2>&1 | grep -q '^image: used$' || bad "yo build: the image was not used"
+for wrong in '' 'broken :: build.executable(.{ name : "c" });'; do
+  printf '%s\n' "$wrong" >> build.yo
+  "$Y" build --list-steps --std-path "$STD" > "$T/b.0" 2>&1; echo "rc=$?" >> "$T/b.0"
+  YO_IMAGE="$T/compile.img" "$Y" build --list-steps --std-path "$STD" > "$T/b.1" 2>&1; echo "rc=$?" >> "$T/b.1"
+  cmp -s "$T/b.0" "$T/b.1" || { bad "yo build --list-steps '$wrong': the output differs"; diff "$T/b.0" "$T/b.1" | head -10; }
+done
+cd "$T" || exit 2
+
 # A build with the image is found by a build without one, and the other way round: what std's files held is in the image.
 export YO_CACHE_DIR=$T/cache; unset YO_BUILD_NO_CACHE
 shared() { # shared <image or empty> <source> <expected: copied or built>

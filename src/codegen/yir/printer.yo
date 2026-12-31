@@ -7,11 +7,11 @@
 //! prototype is written by `functions/declarations.yo`, for this printer and
 //! for the tree emitter alike. A body is printed whole or not at all.
 //!
-//! **Control flow.** A region that has a statement is a `{ }`, and a local is
-//! declared, without an initializer, at the start of the block of the region
-//! that owns its storage. A `branch` and a `jump` are a `goto`, so the C
-//! follows the form's own targets and no `break` or `else` is guessed. A
-//! label stands outside the blocks that begin at its statement: the block is
+//! **Control flow.** A region that owns the storage of a local, and the arm of
+//! an `if`, is a `{ }`, and a local is declared, without an initializer, at the
+//! start of the block of the region that owns its storage. A `branch` and a
+//! `jump` are a `goto`, so the C follows the form's own targets and no `break`
+//! or `else` is guessed. A label stands outside the blocks that begin at its statement: the block is
 //! entered from its top, and a sanitizer sees its locals' lifetimes. At a
 //! loop's head it stands inside the blocks around the loop, whose locals
 //! live on.
@@ -20,7 +20,7 @@
 { replace } :: import("std/mem");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
+{ Body, stmt_token, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, Region, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { some_t_requires_future } :: import("../../layout/shape.yo");
@@ -36,7 +36,7 @@
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
 { async_literal } :: import("./starts.yo");
-{ step_local, dispatch, suspend_yield, suspend_await, finish, in_states } :: import("./steps.yo");
+{ step_local, keep_captures, dispatch, suspend_yield, suspend_await, finish, in_states } :: import("./steps.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -114,18 +114,68 @@ _place_locals :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, frame
   });
   .Ok(())
 });
-/// Declare the locals whose storage region `r` owns.
-_declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, r : RegionId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
-  for(body.locals.indices(), l => {
-    if(body.locals.index(l).storage == r, {
-      name := match(&p.locals(l), .Var(name) => Option(String).Some(name.clone()), .Nothing => .None, .At(_) => .None, .Outside => .None);
-      match(
-        (name, try(c_type_of(n, &body.locals.index(l).ty))),
-        (.Some(c_name), .Some(c_type)) => p.line(`${c_type} ${c_name};`.as_str()),
-        _ => ()
-      );
+/// `c_type` as C declares a variable of it beside others: what stands once
+/// before the names, and what stands before each. `.None` for a type that is
+/// written around the name's place.
+_declarator :: (fn(c_type : &String, ensures(match(&parts, .Some((base, _)) => (base.len() <= c_type.len()), .None => true))) -> (parts : Option(Tuple(String, String))))(
+  if(c_type.contains("(") || c_type.contains("["), .None, {
+    match(c_type.find("*"), .Some(at) => .Some((String.from(c_type.substring(usize(0), at).trim()), c_type.substring(at, c_type.len()))), .None => .Some((c_type.clone(), String.new())))
+  })
+);
+/// The C variables of a body by the region that owns their storage, in the
+/// order of the locals: a body of a thousand regions is written in one pass.
+/// The number of locals ends a list.
+_Owned :: struct(
+  /// Per region: its first variable.
+  first : ArrayList(usize),
+  /// Per local: the next variable of its region.
+  next : ArrayList(usize)
+);
+_owned :: (fn(p : &Printer, body : &Body, requires(p.locals.len() == body.locals.len()), ensures((owned.first.len() == body.regions.len()) && (owned.next.len() == body.locals.len()))) -> (owned : _Owned))({
+  end := body.locals.len();
+  mut(first) := ArrayList(usize).with_capacity(body.regions.len());
+  for(body.regions.indices(), _r => first.push(end));
+  mut(next) := ArrayList(usize).with_capacity(end);
+  for(body.locals.indices(), _l => next.push(end));
+  (mut(l) : usize) = end;
+  while(l > usize(0), {
+    l = (l - usize(1));
+    if(match(&p.locals(l), .Var(_) => true, _ => false), {
+      r := usize(body.locals.index(l).storage);
+      next(l) = first(r);
+      first(r) = l;
     });
   });
+  _Owned(first : first, next : next)
+});
+/// Declare the locals whose storage region `r` owns: those of one type in one
+/// line.
+_declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, owned : &_Owned, r : RegionId, requires(usize(r) < owned.first.len()), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  mut(bases) := ArrayList(String).new();
+  mut(lists) := ArrayList(String).new();
+  (mut(l) : usize) = owned.first(usize(r));
+  while(l < body.locals.len(), l = owned.next(l), {
+    name := match(&p.locals(l), .Var(name) => Option(String).Some(name.clone()), .Nothing => .None, .At(_) => .None, .Outside => .None);
+    match(
+      (name, try(c_type_of(n, &body.locals.index(l).ty))),
+      (.Some(c_name), .Some(c_type)) => match(
+        _declarator(&c_type),
+        .Some((base, stars)) => {
+          match(
+            bases.index_of(&base),
+            .Some(i) => lists(i).push_str(`, ${stars}${c_name}`.as_str()),
+            .None => {
+              bases.push(base);
+              lists.push(`${stars}${c_name}`);
+            }
+          );
+        },
+        .None => p.line(`${c_type} ${c_name};`.as_str())
+      ),
+      _ => ()
+    );
+  });
+  for(bases.indices(), i => p.line(`${bases.index(i)} ${lists.index(i)};`.as_str()));
   .Ok(())
 });
 /// Store each C parameter in the local of the Yo parameter it carries.
@@ -195,17 +245,130 @@ _gotos :: (fn(body : &Body, s : StmtId, ensures(targets.len() <= (body.targets.l
   );
   targets
 });
+/// Which statements of a body are written with C's `if` and `else` and not
+/// with a `goto`: gcc takes a jump by `goto` for one that is seldom made, and
+/// inlines less for it (plans/backlog/LOWERED_IR.md §14.4).
+_Arms :: struct(
+  /// The `branch` is the `if` of the block after it, one of its arms.
+  tests : ArrayList(bool),
+  /// The `jump` ends that arm, and what it goes to is after the `else`.
+  ends : ArrayList(bool),
+  /// The `else` arm begins here.
+  others : ArrayList(bool)
+);
+/// Where the statements of a body stand among its regions, which are in the
+/// order of their first statements.
+_Nest :: struct(
+  /// Per statement: the innermost region around it.
+  inside : ArrayList(RegionId),
+  /// Per statement: the first region that begins at it or after it.
+  begins : ArrayList(usize)
+);
+_nest :: (fn(body : &Body, ensures((nest.inside.len() == body.stmts.len()) && (nest.begins.len() == body.stmts.len()))) -> (nest : _Nest))({
+  mut(inside) := ArrayList(RegionId).with_capacity(body.stmts.len());
+  mut(begins) := ArrayList(usize).with_capacity(body.stmts.len());
+  mut(open) := ArrayList(RegionId).new();
+  (mut(next) : usize) = usize(0);
+  for(body.stmts.indices(), s => {
+    while((open.len() > usize(0)) && (usize(body.regions(usize(open(open.len() - usize(1)))).end) <= s), {
+      open.pop();
+    });
+    begins.push(next);
+    while((next < body.regions.len()) && (usize(body.regions(next).first) <= s), next = (next + usize(1)), {
+      if(usize(body.regions(next).end) > s, open.push(u32(next)));
+    });
+    inside.push(if(open.is_empty(), u32(0), open(open.len() - usize(1))));
+  });
+  _Nest(inside : inside, begins : begins)
+});
+/// The arm that begins at statement `s`, a region right inside `parent`.
+_arm_at :: (fn(body : &Body, nest : &_Nest, s : StmtId, parent : RegionId, requires(nest.begins.len() == body.stmts.len()), ensures(match(&r, .Some(arm) => (arm.first == s), .None => true))) -> (r : Option(Region)))({
+  if(usize(s) >= body.stmts.len(), {
+    return(.None);
+  });
+  (mut(i) : usize) = nest.begins(usize(s));
+  while((i < body.regions.len()) && (body.regions(i).first == s), i = (i + usize(1)), {
+    r := body.regions(i);
+    if((r.kind == RegionKind.Arm) && (r.end > s) && (r.parent == Option(RegionId).Some(parent)), {
+      return(.Some(r));
+    });
+  });
+  .None
+});
+/// The arms of `body` that lie next to each other. `uses` counts the `goto`s
+/// to each statement, and loses those that these arms do not need.
+_arms :: (fn(body : &Body, g : &Graph, uses : &mut ArrayList(usize), requires(uses.len() == body.stmts.len()), ensures(arms.tests.len() == body.stmts.len())) -> (arms : _Arms))({
+  mut(tests) := ArrayList(bool).new();
+  mut(ends) := ArrayList(bool).new();
+  mut(others) := ArrayList(bool).new();
+  nest := _nest(body);
+  for(body.stmts.indices(), _i => {
+    tests.push(false);
+    ends.push(false);
+    others.push(false);
+  });
+  for(body.stmts.indices(), i => {
+    s := u32(i);
+    next := (s + u32(1));
+    // The target that is not the next statement.
+    away := match(
+      &body.stmts(i),
+      .Branch(_, list) => if((list.count == u32(2)) && g.reachable.get(i), {
+        a := body.targets(usize(list.first));
+        b := body.targets(usize(list.first) + usize(1));
+        cond(((a == next) && (b != next)) => Option(StmtId).Some(b), ((b == next) && (a != next)) => Option(StmtId).Some(a), true => Option(StmtId).None)
+      }, Option(StmtId).None),
+      _ => Option(StmtId).None
+    );
+    parent := nest.inside(i);
+    arm := match(away, .Some(_) => _arm_at(body, &nest, next, parent), .None => Option(Region).None);
+    match(
+      (away, arm),
+      (.Some(to), .Some(first)) => if(first.end == to, {
+        tests(i) = true;
+        uses(usize(to)) = (uses(usize(to)) - usize(1));
+        last := usize(first.end - u32(1));
+        after := match(&body.stmts(last), .Jump(t) => if(g.reachable.get(last), Option(StmtId).Some(t.*), Option(StmtId).None), _ => Option(StmtId).None);
+        other := _arm_at(body, &nest, to, parent);
+        match(
+          (after, other),
+          (.Some(t), .Some(second)) => if((second.end == t) && (t != to) && (uses(usize(to)) == usize(0)), {
+            ends(last) = true;
+            others(usize(to)) = true;
+            uses(usize(t)) = (uses(usize(t)) - usize(1));
+          }),
+          _ => ()
+        );
+      }),
+      _ => ()
+    );
+  });
+  _Arms(tests : tests, ends : ends, others : others)
+});
 /// `branch` at `s`: on a `bool`, to the first target when it is true; on a
 /// variant's index, to the target it counts. Between two variants it is an
-/// `if` as on a `bool`, with the targets the other way round.
-_branch :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, tested : Operand, targets : TargetList, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+/// `if` as on a `bool`, with the targets the other way round. With `is_if` the
+/// next statement begins the block that the `if` runs.
+_branch :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, tested : Operand, targets : TargetList, is_if : bool, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
   code := match(try(operand(p, n, body, tested)), .Code(text) => text, _ => return(.Err(unprinted(Why.Form, String.from("a branch on no value")))));
   is_bool := match(operand_type(body, tested), .Ok(t) => match(&step_base(&t), Rc(.BoolT) => true, _ => false), .Err(e) => return(.Err(unprinted(Why.Form, e.message.clone()))));
   first := usize(targets.first);
   if(!is_bool && (targets.count != u32(2)), {
     p.line(`switch (${code}) {`.as_str());
+    // The values of one target stand before one `goto`.
     for(usize(0) .. usize(targets.count), i => {
-      p.line(`case ${i}: ${_goto(body.targets(first + i))}`.as_str());
+      target := body.targets(first + i);
+      (mut(is_first) : bool) = true;
+      mut(cases) := String.new();
+      for(usize(0) .. usize(targets.count), k => {
+        if(body.targets(first + k) == target, {
+          if(k < i, {
+            is_first = false;
+          });
+          cases.push_str(`case ${k}: `.as_str());
+        });
+      });
+      if(is_first, p.line(`${cases}${_goto(target)}`.as_str()));
     });
     p.line("default: __yo_abort();");
     p.line("}");
@@ -218,6 +381,7 @@ _branch :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId,
   no := body.targets(if(is_bool, first + usize(1), first));
   next := (s + u32(1));
   cond(
+    is_if => p.line(if(yes == next, `if (${code})`, `if (!${code})`).as_str()),
     (yes == no) => if(yes != next, p.line(_goto(yes).as_str())),
     (yes == next) => p.line(`if (!${code}) ${_goto(no)}`.as_str()),
     (no == next) => p.line(`if (${code}) ${_goto(yes)}`.as_str()),
@@ -293,7 +457,7 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
 });
 /// Statement `s`. Its value, if any, is in its local when this returns
 /// (`core.yo` rule 2).
-_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
+_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, arms : &_Arms, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
@@ -307,16 +471,16 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     .Read(_) => .Ok(()),
     .Drop(at, _, _) => drop_place(p, n, body, at.*),
     .StorageDead(_) => .Ok(()),
-    .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, fail, &body.provenance.index(usize(s)).token),
+    .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, &fail.*.*, &stmt_token(body, s)),
     .Suspend(kind, state, value, dest) => match(
       kind.*,
       .Yield => suspend_yield(p, n, body, state.*, value.*, dest.*),
       .Await(io) => suspend_await(p, n, body, state.*, io, value.*, dest.*)
     ),
     .Asm(template, ins, outs, noreturn) => asm_statement(p, n, body, template.*, ins.*, outs.*, noreturn.*),
-    .Branch(tested, targets) => _branch(p, n, body, s, tested.*, targets.*),
+    .Branch(tested, targets) => _branch(p, n, body, s, tested.*, targets.*, arms.tests(usize(s))),
     .Jump(target) => {
-      if(target.* != (s + u32(1)), p.line(_goto(target.*).as_str()));
+      if((target.* != (s + u32(1))) && !arms.ends(usize(s)), p.line(_goto(target.*).as_str()));
       .Ok(())
     },
     .Return => {
@@ -378,18 +542,20 @@ _label_depth :: (fn(body : &Body, opening : &ArrayList(RegionId), ensures((at ==
 /// for goes to `missing` and the walk goes on, so that the count says all
 /// that keeps the body from being printed.
 _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Graph, missing : &mut ArrayList(Unprinted), ensures(missing.len() >= old(missing.len()))) -> unit)({
-  mut(labelled) := ArrayList(bool).new();
+  mut(uses) := ArrayList(usize).new();
   for(body.stmts.indices(), _i => {
-    labelled.push(false);
+    uses.push(usize(0));
   });
   for(body.stmts.indices(), s => {
     if(g.reachable.get(s), {
       for(&_gotos(body, u32(s)), t => {
-        labelled(usize(t.*)) = true;
+        uses(usize(t.*)) = (uses(usize(t.*)) + usize(1));
       });
     });
   });
-  // The regions open, innermost last. Region 0 is the function's block.
+  arms := _arms(body, g, &mut uses);
+  owned := _owned(p, body);
+  // The blocks open, innermost last. Region 0 is the function's block.
   mut(open) := ArrayList(RegionId).new();
   (mut(next_region) : usize) = usize(1);
   for(body.stmts.indices(), s => {
@@ -406,26 +572,32 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
         opening.push(u32(next_region));
       });
     });
+    if(arms.others(s), p.line("else"));
+    // The arm of an `if` or an `else` is the outermost region that begins here.
+    is_arm := (arms.others(s) || ((s > usize(0)) && arms.tests(s - usize(1))));
     label_at := _label_depth(body, &opening);
+    labelled := (uses(s) > usize(0));
     for(usize(0) .. (opening.len() + usize(1)), i => {
       p.at = .None;
-      if(labelled(s) && (i == label_at), p.line(`__yo_s${s}: ;`.as_str()));
+      if(labelled && (i == label_at), p.line(`__yo_s${s}: ;`.as_str()));
       if(i < opening.len(), {
         r := opening(i);
-        p.line("{");
-        p.depth = (p.depth + usize(1));
-        open.push(r);
-        match(_declare(p, n, body, r), .Ok(_) => (), .Err(why) => missing.push(why));
+        if((owned.first(usize(r)) < body.locals.len()) || (is_arm && (i == usize(0))), {
+          p.line("{");
+          p.depth = (p.depth + usize(1));
+          open.push(r);
+          match(_declare(p, n, body, &owned, r), .Ok(_) => (), .Err(why) => missing.push(why));
+        });
       });
     });
     // A sum lives from its test to the statement after the check, on one path.
     is_check := match(&body.stmts(s), .Check(..) => true, .Assign(..) => true, _ => false);
-    if(labelled(s) || !opening.is_empty() || !is_check, {
+    if(labelled || !opening.is_empty() || !is_check, {
       p.sum = .None;
     });
     if(g.reachable.get(s), {
-      p.at = .Some(Rc.clone(body.provenance.index(s).token));
-      match(_statement(p, n, body, u32(s)), .Ok(_) => (), .Err(why) => missing.push(why));
+      p.at = .Some(stmt_token(body, u32(s)));
+      match(_statement(p, n, body, u32(s), &arms), .Ok(_) => (), .Err(why) => missing.push(why));
     });
   });
   p.at = .None;
@@ -465,13 +637,14 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
     },
     .Err(why) => missing.push(why)
   );
-  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  own := _owned(&p, body);
+  match(_declare(&mut p, n, body, &own, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
   match(_prologue(&mut p, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
   _statements(&mut p, n, body, &g, &mut missing);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _, kept : _ } => .Ok(lines))
 });
 /// The state of the printer for the step of `body`, or for the release of its
 /// frame.
@@ -506,6 +679,14 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
     }
   );
   g := build_graph(body);
+  loads := match(
+    keep_captures(&mut p, n, body),
+    .Ok(lines) => lines,
+    .Err(why) => {
+      missing.push(why);
+      return(.Err(missing));
+    }
+  );
   // The first resume of a `coro` brings the parameter.
   if(
     body.kind == BodyKind.Coroutine,
@@ -517,13 +698,15 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
   // The statements say which states the step comes back in.
   statements := replace(&mut p.lines, ArrayList(CLine).new());
   p.at = .None;
-  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  own := _owned(&p, body);
+  match(_declare(&mut p, n, body, &own, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  for(&loads, l => p.line(l.as_str()));
   dispatch(&mut p, body);
   p.lines.extend(statements);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _, kept : _ } => .Ok(lines))
 });
 /// The lines that drop what the frame of `body` holds, one list for each value
 /// in the order of the drops. Each tests the state, which is in `s`. A body
