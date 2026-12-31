@@ -690,7 +690,42 @@ Two limits that the image of std does not have:
 5. **What must hold first**: a round gives the messages that a whole check gives. Two faults were found in the rounds in
    December 2026 (`issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md`,
    `issues/2026-11-19-check-watch-reports-e0920-on-unchanged-lines-the-cold-check-accepts.md`, still open). A test that
-   makes random edits in markdown-yo and in std, and compares each round with a whole check, comes before the default.
+   makes random edits in markdown-yo and in std, and compares each round with a whole check, comes before the default
+   (`scripts/check-watch-rounds.py`, since v0.2.97).
+
+**A second design, forward only** (proposed 2027-01-01, not built, not decided). An image is taken as it is, and nothing in it is
+ever evaluated again: a module that changed, and the modules that import it, are simply not in the image that the build
+takes. So it needs no round of `check --watch`, and it is right for the reason that std's image is right.
+
+*It works with what exists* (M; markdown-yo 0.0.42 put into a copy of std, so that `yo __std-image` takes its modules; to C,
+the entry file outside of the image):
+
+| | Without the project's modules in the image | With them |
+| --- | ---: | ---: |
+| markdown-yo | 156.9 G, 139 s CPU (no image at all) | 13.7 G, 12.6 s; the same C, byte for byte |
+| the same with its two largest generated tables emptied | 57.0 G, 48.5 s | 5.1 G, 4.5 s; the same C |
+
+*What an edit costs then*: the changed module and all that import it. From the time of each of the 68 modules
+(`--profile-json`, 102.7 s together), every module as likely to be edited: 4.2 s in the median and 9.0 s in the mean. For `block/hr.yo`
+it is 3.8 s, where a round of the watch takes 2.4 s; for `common/utils.yo` 24.7 s against 5.2 s.
+
+*Which image* (E, computed from the same times): modules are evaluated in the order of how many others import them, and
+the image is stored in layers, each the pages that differ from the layer below. An edit takes the deepest layer that holds
+neither the changed module nor one that imports it. With three layers the first edit of a module costs 25 s in the mean, and with
+eight 20 s. The build after it puts that module and its importers last, so the next edit of it costs the 4.2 and 9.0 s above.
+
+*What has to be built*: a process that uses an image goes on taking blocks in its region and stores it again (points 1, 2 and
+4 of the design above, unchanged); layers; and the key of point 3, where a file that differs only chooses the layer.
+
+*The price is disk* (M): std alone 238 MB, the project's code 129 MB more, and its two generated tables (33,000 lines) 417 MB
+more, 12.6 KB a line. Rust's whole debug directory for `comrak` is 240 MB. `gzip -1` makes the 785 MB 117 MB, in 10 s, which
+is too slow to do on each build. So the first piece would be to find what a finished body leaves behind that no later module
+and no codegen reads, now that the tree emitter is gone. That lowers the peak memory of every compile too (690 MB here).
+
+*Against the rounds*: they save 1 to 20 s more for an edit, but each depends on every state that an evaluation leaves being
+taken back rightly, and for a compile the C has to be the same as well, which nobody has tried.
+`scripts/check-watch-rounds.py` found no wrong round in 80 random
+edits of markdown-yo, each made and taken back (seed 101, the two largest tables emptied). It compares the messages, and no C.
 
 ### 5.10 What a small build costs once std comes from its image
 
@@ -805,7 +840,7 @@ same edits in `check src --watch`, which holds the evaluated modules: 2.4 s in t
 
 | Rank | Item | An edit saves | What it is |
 | --- | --- | ---: | --- |
-| 1 | A5, the project's image (§5.9) | about 120 G, debug and release | Large: the image's writer for a project, the changed files at the start, and first a test that compares the rounds with whole checks |
+| 1 | A5, the project's image (§5.9) | about 120 G, debug and release | Large: the image's writer for a project, the choice of the image at the start, and less on disk |
 | 2 | The C of an optimized program in units | 190 G of a release edit | The compiler can do it (`--emit-chunks`, `--no-chunk-lto`: 351 to 161 G). The program runs 11% more instructions without optimization across units, and with ThinLTO the edit stays at 339 G, since the link optimizes every unit again. **A question, not a repair**: `cargo build --release` does not compile incrementally either |
 | 3 | The text of the units | up to 18 G of a debug edit, but 3 s of its 156 s (samples of CPU time) | Small. It is read and written byte by byte, seven times over, and all of it for each edit |
 | 4 | The keys of the shared build | up to 9 G | Small to middle: a build that will not be found is hashed in order to be kept |
@@ -815,8 +850,8 @@ A call in a function's body costs the evaluator about 3 M instructions (M: progr
 function: 5.5 M at 3,200 calls in one. That is EVALUATOR_PERFORMANCE's subject. It shortens a clean build too, and a factor
 of two there is worth 60 G here.
 
-**Order.** A5 first: it is most of the edit in both columns, and nothing else is a tenth of it in seconds. Its first step is the
-test that §5.9 asks for, random edits whose rounds are compared with whole checks. After A5 about 40 G are left, and 3, 4
+**Order.** A5 first: it is most of the edit in both columns, and nothing else is a tenth of it in seconds. §5.9 has two
+designs for it, and the second needs no round of the watch. After A5 about 40 G are left, and 3, 4
 and 5 are ranked again then.
 
 ## 6. Disk
