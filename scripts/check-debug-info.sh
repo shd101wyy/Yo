@@ -40,8 +40,9 @@ elif [ "${DEBUGGER:-}" = cdb ]; then
   # A stop prints no line, so each one asks for the callers; `dx` reads through the address that a frame has of a local.
   printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' 'bu `shown.yo:25`' 'bu `shown.yo:38`' g kn dv 'dx *at' g kn dv g kn dv 'dx i' 'bc 2' g kn dv 'dx before' q > cdb.txt
   cdb -lines -y . -cf cdb.txt ./shown.exe > d.log 2>&1
-  want cdb d.log "shown.yo @ 9" "by = 0n5" "sum = 0n7" "shown.yo @ 32" "shown.yo @ 16" "more = 0n8" "inside = 0n16" "shown.yo @ 25" "i = 0n0" \
-    "shown.yo @ 38" "before = 0n41"
+  tr -s ' ' < d.log > cdb.log
+  want cdb cdb.log "shown.yo @ 9" "by = 0n5" "sum = 0n7" "shown.yo @ 32" "shown.yo @ 16" "more = 0n8" "inside = 0n16" "shown.yo @ 25" "i : 0 [" \
+    "shown.yo @ 38" "before : 41 ["
 else
   lldb -b -o "b shown.yo:9" -o "b shown.yo:16" -o "b shown.yo:25" -o "b shown.yo:38" -o run -o bt -o "frame variable by sum" \
     -o c -o "frame variable more inside" -o c -o "frame variable i" -o "breakpoint delete 3" -o c -o "frame variable before" ./shown > d.log 2>&1
