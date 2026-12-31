@@ -13,478 +13,39 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ read_file_sync, find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
+{ find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
 { Path } :: import("std/path");
-{ panic } :: import("std/assert");
-{ Emitter } :: import("../../emitter.yo");
 { HashSet } :: import("std/collections/hash-set");
-{ RefCell } :: import("std/sync/refcell");
-{ is_test_part_body } :: import("../../test-harness.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_text, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, make_err_expr, BK_BEGIN, BK_RETURN, BK_ASSIGN, BK_INIT_ASSIGN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_text, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, make_err_expr } :: import("../../expr.yo");
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
-{ TypeValue, no_types, no_labels, slot_pointee_at, t_slot_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
-{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local, dropped_record_at } :: import("../../expr-info.yo");
-{ HollowBodyError, SpecInstantiation, trial_body_site, lookup_generic_trial_error, lookup_spec_instantiation, emitted_block_statements } :: import("../../expr-info.yo");
-{ YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
+{ TypeValue, no_types, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
+{ get_module_level_init_exprs, is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
-{ is_temp_variable_name, debug_knob, site_text, trace_warm, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
+{ debug_knob, is_std_module_key, canonical_module_file } :: import("../../utils.yo");
 { is_target_posix, is_target_windows, get_current_target } :: import("../../target.yo");
 { PaddingTable } :: import("../../layout/padding.yo");
-{ get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
-{ declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
+{ get_func_type, is_closure_fn } :: import("../../function-value.yo");
+{ get_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value, CodegenFunctionEntry } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
-{ check_opaque_result_record } :: import("../utils/record-check.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override, internal_function_linkage } :: import("./declarations.yo");
-{ _call_generate_expr } :: import("../exprs/dispatch.yo");
-{ resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
-{ generate_implicit_return_statement } :: import("../exprs/return.yo");
-{ generate_deferred_drop_expressions } :: import("../exprs/drop-dup.yo");
-{ _flush_stmt_temp_drops } :: import("../exprs/begin.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
-{ eprintln } :: import("std/fmt");
 { generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
 { generate_sys_runtime, generate_tls_runtime } :: import("../async/runtime-io-common.yo");
 { generate_async_runtime } :: import("../async/runtime.yo");
 { native_io_entry_c_name } :: import("../async/runtime-core.yo");
 { generate_parallelism_runtime } :: import("../parallelism/runtime.yo");
 { generate_ref_struct_constructor_functions, generate_ref_enum_constructor_functions, generate_closure_constructor_functions } :: import("./constructors.yo");
-{ codegen_fatal, codegen_report_error } :: import("../constants.yo");
+{ codegen_fatal } :: import("../constants.yo");
 { replace } :: import("std/mem");
-{ trace_body_begin, trace_body_end, trace_scope_end } :: import("../utils/drop-trace.yo");
-{ print_function_via_llvm, print_function_via_yir, print_initializer_via_yir, settle_left } :: import("../yir/switch.yo");
-
-// Insert `attr_line` on its own line immediately before the FIRST declaration
-// of `c_name` (clang requires the GNU error attribute on the first
-// declaration, not just the definition). Searches headers, then declarations,
-// then the code section: its spilled part (`Emitter.code_spilled_bytes`, read
-// back and rewritten on a hit — rare) and the in-memory buffer up to
-// `code_limit_b` (the definition site already carries the attribute inline). The needle is ` <name>(` — every prototype
-// and definition spells the name after a space, and prototypes precede any
-// call. No hit is fine: the definition was the first declaration.
-_insert_attr_before_first_decl :: (
-  fn(em : &mut Emitter, c_name : &String, attr_line : &String, code_limit_b : usize) -> unit
-)({
-  needle := ` ${c_name}(`;
-  (mut(bi) : usize) = usize(0);
-  while(bi < usize(4), {
-    // Read-only scans of the buffers in place (never the ~110 MB byte copy
-    // `to_bytes()` would make per stub). Stage 2 is the spilled code, if any.
-    rewritten := cond(
-      (bi == usize(0)) => _attr_scan(&em.headers, em.headers.len(), &needle, attr_line),
-      (bi == usize(1)) => _attr_scan(&em.declarations, em.declarations.len(), &needle, attr_line),
-      (bi == usize(2)) => if(em.code_spilled_bytes > usize(0), {
-        spilled := String.from_bytes(match(read_file_sync(em.code_spill_path.clone()), .Ok(v) => v, .Err(err) => panic(`yo: reading the C code spill file failed: ${err.*.to_string()}`)));
-        _attr_scan(&spilled, spilled.len(), &needle, attr_line)
-      }, Option(ArrayList(u8)).None),
-      true => _attr_scan(&em.code, code_limit_b, &needle, attr_line)
-    );
-    match(
-      rewritten,
-      .Some(out) => {
-        cond(
-          (bi == usize(0)) => {
-            em.headers = String.from_bytes(out);
-          },
-          (bi == usize(1)) => {
-            em.declarations = String.from_bytes(out);
-          },
-          (bi == usize(2)) => em.rewrite_code_spill(out),
-          true => {
-            em.code = String.from_bytes(out);
-          }
-        );
-        return(());
-      },
-      .None => ()
-    );
-    bi = (bi + usize(1));
-  });
-});
-/// `_insert_attr_before_first_decl`'s scan of one buffer: the bytes of `hay`
-/// with `attr_line` inserted on its own line before the first line holding
-/// `nb` at an offset below `limit`, or `.None` when there is no such line.
-_attr_scan :: (fn(hay : &String, limit : usize, nb : &String, attr_line : &String) -> Option(ArrayList(u8)))({
-  nlen := nb.len();
-  if(limit >= nlen, {
-    last_start := (limit - nlen);
-    (mut(si) : usize) = usize(0);
-    while(si <= last_start, {
-      (mut(mi) : usize) = usize(0);
-      (mut(all_eq) : bool) = true;
-      while((mi < nlen) && all_eq, {
-        a := match(hay.get_byte(si + mi), .Some(b0) => b0, .None => u8(0));
-        b := match(nb.get_byte(mi), .Some(b1) => b1, .None => u8(1));
-        if(a != b, {
-          all_eq = false;
-        });
-        mi = (mi + usize(1));
-      });
-      if(all_eq, {
-        // Walk back to the start of this line.
-        (mut(ls) : usize) = si;
-        while((ls > usize(0)) && match(hay.get_byte(ls - usize(1)), .Some(cb) => (cb != u8(10)), .None => false), {
-          ls = (ls - usize(1));
-        });
-        mut(out) := ArrayList(u8).new();
-        (mut(ci) : usize) = usize(0);
-        while(ci < ls, {
-          out.push(match(hay.get_byte(ci), .Some(cb) => cb, .None => u8(0)));
-          ci = (ci + usize(1));
-        });
-        ab := attr_line.clone();
-        (mut(ai) : usize) = usize(0);
-        while(ai < ab.len(), {
-          out.push(match(ab.get_byte(ai), .Some(cb) => cb, .None => u8(0)));
-          ai = (ai + usize(1));
-        });
-        out.push(u8(10));
-        (mut(ci2) : usize) = ls;
-        total := hay.len();
-        while(ci2 < total, {
-          out.push(match(hay.get_byte(ci2), .Some(cb) => cb, .None => u8(0)));
-          ci2 = (ci2 + usize(1));
-        });
-        return(Option(ArrayList(u8)).Some(out));
-      });
-      si = (si + usize(1));
-    });
-  });
-  Option(ArrayList(u8)).None
-});
+{ print_function_via_llvm, write_function_body, write_initializer } :: import("../yir/switch.yo");
 
 /// Args of a FnCall (empty for an Atom).
 _args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
-/// Shallow-copy a deferred-drop/dup expr list into a FRESH ArrayList (same AstExpr
-/// refs, independent list). `context.pending_deferred_drops` is MUTATED as drops are
-/// emitted on control-flow exits, so it must NOT alias the begin block's recorded
-/// `ei.deferred_drop_expressions` — which is re-read for the scope-end drops. Aliasing
-/// corrupted that list mid-codegen → memmove crash.
-_copy_expr_list :: (fn(opt : &Option(ArrayList(AstExpr))) -> ArrayList(AstExpr))({
-  mut(out) := ArrayList(AstExpr).new();
-  match(
-    opt,
-    .Some(d) => {
-      (mut(i) : usize) = usize(0);
-      while(i < d.len(), {
-        match(
-          d.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  out
-});
-/// Generate a function's body with proper return handling.
-generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
-  // Resolve a SomeT result through its concrete resolution BEFORE the unit
-  // check, so this agrees with what the PROTOTYPE renders (get_type_string
-  // resolves SomeT via its resolution / the global). A closure registered with the
-  // expected `T` (SomeT) whose resolution is unit rendered a `void` C
-  // signature while `is_unit_type(SomeT)=false` sent the body down the
-  // value-returning tail path — "void function should not return a value"
-  // (the async_await/worker void-closure class). A reference to a unit
-  // (`-> &unit`) is a pointer, a value like any other
-  // (issues/fixed/2026-12-25-a-function-that-returns-a-reference-to-a-unit-emits-no-return.md).
-  result_is_unit := match(function_type, Rc(.Func({ result : r })) => (!fn_result_is_ref(function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&r.*)))), _ => true);
-  if(ast_expr_is_fn_call_of(body_expr, BK_BEGIN, Option(usize).None), {
-    match(
-      context.base.get_expr_info(body_expr),
-      .Some(ei) => {
-        // Feed the function body's scope-end drops into the pending path
-        // (the begin codegen pushes its
-        // deferred drops on ENTRY). This is what lets a nested
-        // short-circuit branch flush a branch-scoped temp's drop IN-branch
-        // (the conditional-branch drop emitter scans pending) instead of the
-        // fn-end flush referencing an identifier whose C scope has closed.
-        // The old conservatism (empty pending — an early return would
-        // drop not-yet-live locals) is superseded by the C-declaration-order
-        // gate in the drop emitters (declared_c_var_names +
-        // is_temp/minted-temp check): a not-yet-declared local at an early
-        // return is skipped there.
-        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(&ei.deferred_drop_expressions()));
-      },
-      .None => ()
-    );
-    args := emitted_block_statements(_args(body_expr));
-    n := args.len();
-    // The body's OWN scope-end drops: the only ones a statement-end flush
-    // may release.
-    body_own_drops := match(context.base.get_expr_info(body_expr), .Some(bod_ei) => bod_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-    if(n > usize(0), {
-      (mut(find_return) : bool) = false;
-      (mut(i) : usize) = usize(0);
-      while((i < (n - usize(1))) && !find_return, {
-        match(
-          args.get(i).cloned(),
-          .Some(arg) => {
-            if(ast_expr_is_fn_call_of(&arg, BK_RETURN, Option(usize).None), {
-              find_return = true;
-            });
-            note_line_position(&mut context.base.emitter, &arg);
-            arg_code := _call_generate_expr(&arg, indent.clone(), context);
-            skip_temp := match(context.base.get_expr_info(&arg), .Some(aei) => is_temp_variable_name(&aei.env().module_path().*, arg_code.clone()), .None => false);
-            if((arg_code.len() > usize(0)) && !skip_temp, {
-              mut(line) := indent.clone();
-              line.push_str(arg_code.as_str());
-              line.push_str(";");
-              context.base.emitter.emit_string_line(&line);
-            });
-            // A non-final statement's LENT temporaries drop here, at the
-            // statement's end — Rust's temporary lifetime (a borrowed
-            // temporary lives to the end of the enclosing statement or
-            // `match`); the function's tail statement's drops flush with the
-            // body's own scope-end list and the return paths. After a
-            // `return`/control-flow statement the loop stops: a lent temp of
-            // the return statement itself is released by the return path's
-            // pending-drop flush, and nothing can run past it.
-            if(!find_return, {
-              match(
-                context.base.get_expr_info(&arg),
-                .Some(aei) => {
-                  nxt := args.get(i + usize(1)).cloned();
-                  _flush_stmt_temp_drops(&arg, &nxt, &body_own_drops, &aei, &indent.*, context);
-                },
-                .None => ()
-              );
-            });
-            if(!find_return, {
-              match(
-                context.base.get_expr_info(&arg),
-                .Some(aei) => if(has_any_control_flow(aei.control_flow()), {
-                  find_return = true;
-                }),
-                .None => ()
-              );
-            });
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      if(!find_return, {
-        match(
-          args.get(n - usize(1)).cloned(),
-          .Some(last_expr) => {
-            note_line_position(&mut context.base.emitter, &last_expr);
-            // Unit-result function: the tail emits as a plain STATEMENT, never
-            // `return <value>;`. Without
-            // this, a non-unit-typed tail (e.g. a trailing assignment, whose
-            // expression value is the OLD lhs value) emitted `return <temp>;`
-            // inside a `void` C function — clang "void function should not
-            // return a value" (the async_await/worker void-closure class,
-            // issues/retired/yo-self-async-emission-cluster.md item 3).
-            if(result_is_unit, {
-              u_code := _call_generate_expr(&last_expr, indent.clone(), context);
-              u_skip_temp := match(context.base.get_expr_info(&last_expr), .Some(uei) => is_temp_variable_name(&uei.env().module_path().*, u_code.clone()), .None => false);
-              if((u_code.len() > usize(0)) && !u_skip_temp, {
-                mut(u_line) := indent.clone();
-                u_line.push_str(u_code.as_str());
-                u_line.push_str(";");
-                context.base.emitter.emit_string_line(&u_line);
-              });
-              generate_deferred_drop_expressions(body_expr, indent.clone(), context);
-              return(());
-            });
-            expr_code := _call_generate_expr(&last_expr, indent.clone(), context);
-            // B1 (plans/archive/YO_SELF_RC_EMISSION_LAYER.md §8): materialize the result
-            // into a temp BEFORE the scope-end drops, so a drop does not free a
-            // local the result expression reads (e.g. `i32(xs.len())` after `xs`
-            // is dropped → reads freed memory).
-            // Only when there are drops + a non-unit return; else `return <expr>`.
-            ret_ty_opt := match(function_type, Rc(.Func({ result : r })) => Option(TypeValue).Some(t_slot_pointee(&r.*)), _ => Option(TypeValue).None);
-            // DEGRADED tail return when the tail expression itself failed to
-            // transpile (its ExprInfo was dropped by an eval throw inside
-            // this definition — e.g. a comptime_expect_error that did not
-            // error abandons the fn body's begin). `return <comment>` would
-            // splice the closing brace into the return ("expected
-            // expression", the fn batch clang error). The fn has no callers
-            // — the calling statements were dropped by the same throw.
-            if(expr_code.starts_with("// Failed to transpile"), {
-              ftl := indent.clone();
-              ftl.push_str(expr_code.as_str());
-              context.base.emitter.emit_string_line(&ftl);
-              return(());
-            });
-            // The tail expression IS a `return(...)`. The return codegen
-            // yields a COMPLETE `return X` statement and has already emitted the
-            // scope-end drops (the "// Drop local variables before early return"
-            // block). Feeding a statement into either path below produced
-            // invalid C — `T __yo_scope_ret = return X;` via the B1
-            // materialization, or `return return X;` without it.
-            if(expr_code.starts_with("return ") || (expr_code == "return"), {
-              rline := indent.clone();
-              rline.push_str(expr_code.as_str());
-              rline.push_str(";");
-              context.base.emitter.emit_string_line(&rline);
-              return(());
-            });
-            has_drops := match(context.base.get_expr_info(body_expr), .Some(bei) => match(&bei.deferred_drop_expressions(), .Some(d) => (d.len() > usize(0)), .None => false), .None => false);
-            mat_ty := cond(
-              (has_drops && !result_is_unit && (expr_code.len() > usize(0))) => ret_ty_opt,
-              true => Option(TypeValue).None
-            );
-            match(
-              mat_ty,
-              .Some(ret_ty) => {
-                decl := indent.clone();
-                // The signature's own return type when it was overridden (an
-                // `Impl(Future)` / type-variable result lowered to the body's
-                // state machine, `_return_type_override`) — the same choice
-                // return.yo makes. `get_type_string` of the declared type
-                // variable reads the shared resolved-concrete registry, which
-                // holds whichever specialization wrote it last: a `_call_it`
-                // specialized at a future then declared its temp as the OTHER
-                // specialization's `_P*`
-                // (issues/fixed/a-tail-return-temporary-takes-another-specializations-return-type.md).
-                // A projection (decision 24) returns its place's address.
-                decl.push_str(match(&context.override_return_type_str, .Some(ors) => ors.clone(), .None => if(fn_result_is_ref(function_type), pointer_c_type_string(&ret_ty, &mut context.base), get_type_string(&ret_ty, &mut context.base))).as_str());
-                decl.push_str(" __yo_scope_ret = ");
-                decl.push_str(expr_code.as_str());
-                decl.push_str(";");
-                context.base.emitter.emit_string_line(&decl);
-                generate_deferred_drop_expressions(body_expr, indent.clone(), context);
-                rl := indent.clone();
-                rl.push_str("return __yo_scope_ret;");
-                context.base.emitter.emit_string_line(&rl);
-              },
-              .None => {
-                generate_deferred_drop_expressions(body_expr, indent.clone(), context);
-                if(expr_code.len() > usize(0), {
-                  line := indent.clone();
-                  line.push_str("return ");
-                  line.push_str(expr_code.as_str());
-                  line.push_str(";");
-                  context.base.emitter.emit_string_line(&line);
-                }, {
-                  // The tail rendered NO code — every path through it diverges
-                  // (an all-arms-return statement match or cond as the tail).
-                  // The scope-end drops above land after the construct, so a
-                  // trap emitted by the construct's own emitter is not the
-                  // function's last statement either: close the function HERE,
-                  // after the drops. `__yo_abort` is `_Noreturn`, so gcc and
-                  // clang both treat the fall-through as unreachable and
-                  // -Werror=return-type cannot fire
-                  // (issues/fixed/2026-10-18-a-match-in-statement-position-falls-off-the-end-of-a-non-void-function.md).
-                  trap := indent.clone();
-                  trap.push_str("__yo_abort();  // unreachable: every path through the tail diverges");
-                  context.base.emitter.emit_string_line(&trap);
-                });
-              }
-            );
-          },
-          .None => ()
-        );
-      }, {
-        // find_return: a statement carried control flow, so the tail (and
-        // every statement after it) was dropped as unreachable — but the C
-        // construct that diverged is not PROVABLY closed to the C compiler (a
-        // switch over a struct's tag member, or arms whose own closers are
-        // buried under later epilogue lines). Close the function here, or
-        // gcc's -Werror=return-type fires on the fall-off
-        // (issues/fixed/2026-10-18-a-match-in-statement-position-falls-off-the-end-of-a-non-void-function.md);
-        // the trap is dead in every valid program.
-        if(!result_is_unit, {
-          fr_trap := indent.clone();
-          fr_trap.push_str("__yo_abort();  // unreachable: a statement before the tail diverges on every path");
-          context.base.emitter.emit_string_line(&fr_trap);
-        });
-      });
-    });
-  }, {
-    // Non-begin (bare tail-expression) body. Since _trial_eval_fn_body routes
-    // every fn body through evaluate_begin_expression, the body node carries
-    // the begin scope-end drops on its SHARED id. When the body is a bare
-    // `=` / `:=` STATEMENT (e.g. `___ := map.insert(...)` — the whole body of a
-    // unit fn like evaluator/types/field.yo register_struct_fields), the
-    // drops must be flushed AFTER the statement, matching the begin path's
-    // order for a unit tail (statement first, drops
-    // after — the begin-path body IS a begin node there). Flushing
-    // BEFORE emitted `__yo_drop(___)` against a NOT-YET-DECLARED named binding
-    // — the undeclared-identifier clang error in tests/internal batch 5 (the
-    // declared_c_var_names gate only covers minted temp names, on purpose).
-    // Assignment emitters do not flush node drops themselves, so the
-    // post-statement flush cannot double-emit. Every OTHER body shape keeps
-    // the flush-first order: its arg-temp
-    // drops are gate-skipped up front (not yet declared) and emitted by the
-    // expression's own post-call flush (other-fn-call.yo), which a second
-    // body-level flush would double-emit.
-    is_stmt_binding := (ast_expr_is_fn_call_of(body_expr, BK_INIT_ASSIGN, Option(usize).None) || ast_expr_is_fn_call_of(body_expr, BK_ASSIGN, Option(usize).None));
-    // Same pending feed as the begin path above: the shared-id body node's
-    // scope-end drops are what a short-circuit operand INSIDE the tail
-    // expression (`assert(c && (f() == "x"), …)` as the whole body) needs to
-    // drop its branch-scoped temps in the branch. Without it those drops
-    // were left to the tail call's post-call flush, after the `if (lhs) {`
-    // C block had closed — an undeclared identifier
-    // (issues/fixed/short-circuit-rhs-temp-in-bare-arm-body-drops-out-of-scope.md).
-    match(
-      context.base.get_expr_info(body_expr),
-      .Some(bei) => {
-        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(&bei.deferred_drop_expressions()));
-      },
-      .None => ()
-    );
-    // PARAM-targeted drops are excluded from the flush-first (`skip_param_drops`):
-    // on this SHARED-id body node they are function-scope drops (the own-param
-    // scope-end release), and emitting them BEFORE the body both double-freed
-    // (the tail call's post-emit flush emitted them again — the use_and_sink
-    // glibc tcache abort) and freed the param before a body that may read it.
-    // They are emitted at the correct function-level points below / inside
-    // generate_implicit_return_statement (see drop-dup.yo
-    // _drop_target_is_parameter).
-    if(!is_stmt_binding, {
-      generate_deferred_drop_expressions(body_expr, indent.clone(), context, true, false, true);
-    });
-    note_line_position(&mut context.base.emitter, body_expr);
-    if(result_is_unit, {
-      ec := _call_generate_expr(body_expr, indent.clone(), context);
-      if(ec.len() > usize(0), {
-        line := indent.clone();
-        line.push_str(ec.as_str());
-        line.push_str(";");
-        context.base.emitter.emit_string_line(&line);
-      });
-      if(is_stmt_binding, {
-        generate_deferred_drop_expressions(body_expr, indent.clone(), context);
-      }, {
-        // Own-param scope-end drops for a unit tail: AFTER the statement
-        // (matching the begin path's statement-then-drops order).
-        generate_deferred_drop_expressions(body_expr, indent.clone(), context, false, true, true);
-      });
-    }, {
-      generate_implicit_return_statement(body_expr, indent.clone(), context);
-    });
-  });
-});
 (g_debug_fn_origin : bool) = debug_knob(`YO_DEBUG_FN_ORIGIN`).is_some();
-/// The error for a hollow specialization (Phase 6 step 3): what the generic
-/// body's definition-time trial swallowed, followed by a note at the call
-/// that requested this specialization.
-_hollow_specialization_error :: (fn(rec : &HollowBodyError, si : &SpecInstantiation) -> YoError)({
-  entries := rec.diagnostics.clone();
-  if(entries.len() == usize(0), {
-    // A swallow that carried no structured diagnostics (a plain string from
-    // another layer): report its text at the call.
-    return(format_error_message(&si.call_token, rec.message.clone()));
-  });
-  entries.push(
-    note_diagnostic_of_token(
-      &si.call_token,
-      `required by ${si.description}, called here: the body's definition-time check reported the error above while its type variables were abstract, and these types do not resolve it`
-    )
-  );
-  yo_error_from_diagnostics(&entries)
-});
 /// Generate a single function (signature + linkage + body).
 generate_function :: (fn(function_value : &EvalValue, c_function_name : &String, context : &mut FunctionGenerationContext) -> unit)(
   match(
@@ -497,15 +58,6 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       if(rc_write_audit_enabled(), {
         audit_rc_writes(&func_id, &body_box, &context.base.info_table);
       });
-      // The net under `forget_trial_records`: the body's entries were dropped, and
-      // the function is not one that only its instances stand for.
-      match(
-        dropped_record_at(&body_box),
-        .Some(at) => if(!fid_fully_specialized(func_id.clone()), {
-          codegen_fatal(`The records of the body at ${at} were dropped as a trial's, and ${c_function_name.*} is emitted from them`);
-        }),
-        .None => ()
-      );
       // Impl(Future(T))-returning async fns: override the C return type with the
       // returned io.async block's state-machine struct. MUST match the forward
       // declaration's override (generate_function_
@@ -538,7 +90,6 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // the definition disagree ("conflicting types for 'fn_yo_id_…'").
       decl_body := Option(AstExpr).Some(Rc.clone(body_box));
       async_override := _return_type_override(&function_type, &decl_body, &mut context.base);
-      check_opaque_result_record(&func_id, &function_type, &decl_body, &async_override, &mut context.base);
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       // A function the LLVM module has is a prototype here and no definition.
       if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), return(()));
@@ -559,14 +110,6 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       open := linkage;
       open.push_str(prototype.as_str());
       open.push_str(" {");
-      // Mark the code position so a SUPERSEDED original whose body fails to
-      // transpile can be stubbed post-emission (see the check after the body).
-      // BYTE index (`String.len()` is the byte length, O(1)):
-      // the former `context.base.emitter.code.len()` counted CHARS — an O(total-code) walk
-      // per function — and the post-body check below sliced the WHOLE
-      // accumulated buffer char-indexed, making the emit O(code x
-      // functions). `sample` attributed 75% of a stage2 emit to that one
-      // substring call.
       // `YO_DEBUG_FN_ORIGIN=1`: name each emitted definition's source position,
       // so a profile or rc-event log over the emitted C maps `yo_id_…` frames
       // back to Yo functions (.github/instructions/debugging.instructions.md).
@@ -579,359 +122,13 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // function's end already restored) and restore again at the closing
       // brace so the scaffolding after this body reports honest C lines.
       context.base.emitter.clear_yo_line_position();
-      stub_mark_b := context.base.emitter.code.len();
       context.base.emitter.emit_string_line(&open);
       prev_name := replace(&mut context.base.current_function_name, String.new());
-      prev_type := context.current_function_type.clone();
-      prev_override := replace(&mut context.override_return_type_str, Option(String).None);
       context.base.current_function_name = c_function_name.clone();
-      context.current_function_type = Option(TypeValue).Some(Rc.clone(function_type));
-      // Thread the async return-type override into `return` statements (return.yo
-      // reads context.override_return_type_str) so the returned future is cast to
-      // the SM struct, matching the (overridden) signature. Restored after body.
-      context.override_return_type_str = async_override;
-      // Closure-capture codegen context: for a marked closure, set the capture
-      // struct C name + captured field names + defining frame level so the atom
-      // emitter rewrites captured vars (e.g. `base`) to
-      // `((<cap>*)closure_context)->base`. Restored after the body.
-      prev_caps := context.current_closure_captures.clone();
-      prev_cap_level := context.current_closure_capture_frame_level;
-      prev_cap_cname := context.current_closure_capture_type_c_name.clone();
-      prev_is_closure := context.current_function_is_closure;
-      context.current_function_is_closure = is_closure_fn(func_id.clone());
-      if(context.current_function_is_closure, {
-        match(
-          get_closure_capture_info(func_id.clone()),
-          .Some(ci) => {
-            cap_labels := match(&ci.capture_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-            context.current_closure_captures = Option(ArrayList(String)).Some(cap_labels.*.items.clone());
-            context.current_closure_capture_frame_level = Option(usize).Some(ci.frame_level);
-            context.current_closure_capture_type_c_name = Option(String).Some(get_type_string(&ci.capture_type, &mut context.base));
-          },
-          .None => ()
-        );
-      });
-      // Reset the per-function set of C variable names declared SO FAR (see
-      // declared_c_var_names / _keep_pending_drop): an early-return drop must be
-      // suppressed for a var whose C declaration has not yet been emitted at that
-      // point (a `x := match(...)` binding emits its declaration AFTER the RHS's
-      // switch, so a `return` inside the RHS would otherwise drop the not-yet-
-      // declared `x`). Seed it with the parameters, which ARE in scope from entry
-      // (they are declared by the prototype, not via get_variable_type_string).
-      context.base.declared_c_var_names = Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
-      // Also reset the block-scope stack (see declared_scopes / _keep_pending_drop's
-      // env-less path): the flat base frame is seeded with the parameters, which are
-      // in scope from entry. Body begin-blocks push/pop `"{"`-delimited sub-frames.
-      context.base.declared_scopes = Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-      match(
-        &function_type,
-        Rc(.Func({ param_types : _pt, meta : _pm })) => {
-          _pls := Rc.clone(_pm.*.*.param_labels);
-          _pn := _pt.len();
-          (_pi : usize) = usize(0);
-          while(_pi < _pn, {
-            _pnm := match(
-              _pls.get(_pi),
-              .Some(_lbl) => if(_lbl.len() > usize(0), sanitize_for_c_identifier(_lbl.clone(), false), {
-                _p := String.from("param");
-                _p.push_str(_pi.to_string().as_str());
-                _p
-              }),
-              .None => {
-                _p := String.from("param");
-                _p.push_str(_pi.to_string().as_str());
-                _p
-              }
-            );
-            declare_c_var_name(&context.base, _pnm.clone());
-            push_declared_scope(&context.base, &_pnm);
-            _pi = (_pi + usize(1));
-          });
-        },
-        _ => ()
-      );
-      // An FnOnce closure's owned captures are NOT seeded here: they live in
-      // `closure_context`, not in C locals, and these sets hold C names. The
-      // drop gates exempt a tagged capture drop (`is_fnonce_capture_drop`)
-      // instead. Seeding the Yo labels matched exactly the labels whose C
-      // spelling is the label itself (`_g_err`, `var_x`), so a moving read
-      // took the capture for an in-scope C local and emitted the bare,
-      // undeclared name
-      // (issues/fixed/2026-10-29-a-capture-list-entry-named-with-a-leading-underscore-is-emitted-bare-when-moved.md).
-      // Point the emitter at this function's declared_c_var_names so every body
-      // line that DECLARES a minted temp records it (in C-emission order),
-      // regardless of which codegen path built the declaration string — the
-      // drop-emission gate then never treats a declared temp as undeclared and
-      // skips its (live-RC) drop. Restored below.
-      // Likewise point scope_ref at declared_scopes so each body line pushes/pops
-      // scope frames and records declared names — the exit gate's liveness signal.
-      prev_emitter_ref := context.base.emitter.declared_ref.clone();
-      prev_scope_ref := context.base.emitter.scope_ref.clone();
-      context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
-      context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
-      trace_body_begin(&body_box, func_id.text(), c_function_name);
-      if(!print_function_via_yir(&body_box, &func_id, &function_type, c_function_name, context), {
-        generate_function_body(&body_box, &function_type, String.from("  "), context);
-      });
-      trace_scope_end(&body_box, context);
-      trace_body_end();
-      context.base.emitter.declared_ref = prev_emitter_ref;
-      context.base.emitter.scope_ref = prev_scope_ref;
-      context.current_closure_captures = prev_caps;
-      context.current_closure_capture_frame_level = prev_cap_level;
-      context.current_closure_capture_type_c_name = prev_cap_cname;
-      context.current_function_is_closure = prev_is_closure;
+      write_function_body(&body_box, &func_id, &function_type, c_function_name, context);
       context.base.current_function_name = prev_name;
-      context.current_function_type = prev_type;
-      context.override_return_type_str = prev_override;
       context.base.emitter.clear_yo_line_position();
       context.base.emitter.emit_string_line(String.from("}"));
-      // SUPERSEDED-original stub: when EVERY runtime call of this fid produced
-      // a call-site specialization (expr-info.yo counters — the callee infos
-      // all point at spec fids), the original is dispatch-dead; if its emitted
-      // body ALSO failed to transpile (a generic-impl body with unbound
-      // foralls, e.g. `SortedSet.new`'s `Self(_inner : SortedMap(T,
-      // bool).new())`), the broken C would fail the WHOLE compile for dead
-      // code. Replace
-      // just this function's body with an abort() stub — non-dispatch
-      // references (fn pointers) stay linkable, and a reachable stub aborting
-      // at runtime is a visible bug, not a silent one. Emittable originals
-      // (thread_spawn's) are left exactly as emitted.
-      // Suffix-only FTT scan over BYTES — no substring materialization, no
-      // char re-walk of the prefix. The needle is ASCII so byte search is
-      // exact.
-      (stub_found_ftt : bool) = false;
-      {
-        sb := &context.base.emitter.code;
-        total_b := sb.len();
-        needle := String.from("// Failed to transpile");
-        nb := needle;
-        nlen := nb.len();
-        if(total_b >= (stub_mark_b + nlen), {
-          (si : usize) = stub_mark_b;
-          last_start := (total_b - nlen);
-          while((si <= last_start) && !stub_found_ftt, {
-            (mi : usize) = usize(0);
-            (all_eq : bool) = true;
-            while((mi < nlen) && all_eq, {
-              a := match(sb.get_byte(si + mi), .Some(b0) => b0, .None => u8(0));
-              b := match(nb.get_byte(mi), .Some(b1) => b1, .None => u8(1));
-              if(a != b, {
-                all_eq = false;
-              });
-              mi = (mi + usize(1));
-            });
-            if(all_eq, {
-              // REJECT STRING-LITERAL MATCHES. The needle is not only a marker,
-              // it is also DATA inside this compiler: several files build or
-              // compare it with `"// Failed to transpile"` (codegen/exprs/
-              // generation.yo, inline-fns.yo, assignment.yo, dyn.yo, return.yo,
-              // other-fn-call.yo). On a SELF-compile an unanchored scan matches
-              // that source text and mistakes working emitter functions for
-              // stubs — measured: generalizing the rewrite without this check
-              // replaced 7 substantial `(expr, indent, context)` functions with
-              // abort() and stage 3 died with SIGABRT.
-              //
-              // The discriminator is the byte BEFORE the match. Every literal
-              // occurrence in emitted C is preceded by the opening quote
-              // (`(const uint8_t*)"// Failed to transpile"`), and a real marker
-              // never is. Do NOT line-anchor instead: a genuine marker can sit
-              // mid-line, as in `return // Failed to transpile x * i32(2);`,
-              // which anchoring would miss — and that one produces a `return`
-              // with no expression, i.e. C that does not even parse.
-              prev_ok := cond(
-                (si == usize(0)) => true,
-                true => match(sb.get_byte(si - usize(1)), .Some(qv) => (qv != u8(34)), .None => true)
-              );
-              if(prev_ok, {
-                stub_found_ftt = true;
-                if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-                  // The line the marker sits on, so a silent spec failure
-                  // (recorded=false) still names its expression.
-                  (ls : usize) = si;
-                  while((ls > usize(0)) && match(sb.get_byte(ls - usize(1)), .Some(lb) => (lb != u8(10)), .None => false), {
-                    ls = (ls - usize(1));
-                  });
-                  (le : usize) = si;
-                  while((le < total_b) && match(sb.get_byte(le), .Some(lb) => (lb != u8(10)), .None => false), {
-                    le = (le + usize(1));
-                  });
-                  ln := String.new();
-                  (lc : usize) = ls;
-                  while(lc < le, {
-                    match(
-                      sb.get_byte(lc),
-                      .Some(cb) => ln.push_byte(cb),
-                      .None => ()
-                    );
-                    lc = (lc + usize(1));
-                  });
-                  eprintln(`[ftt-marker] ${c_function_name.clone()}: ${ln.clone()}`);
-                });
-              });
-            });
-            si = (si + usize(1));
-          });
-        });
-      };
-      // ENTRY-POINT GATE. A `// Failed to transpile` marker in the program's own
-      // `main` is the one case where the marker is unambiguously HARMFUL: the C
-      // compiler skips the comment, so `main` loses that statement, links, runs
-      // and does nothing. That is precisely how a typo'd call compiled to a
-      // runnable no-op binary (issues/fixed/self-hosted-compile-swallows-undefined-call.md)
-      // with no diagnostic from anywhere — and it is the same condition the
-      // hollow-sweep detector calls HOLLOW (a batch `__yo_user_main` that is a
-      // marker reports every test as passed while running no assertions).
-      //
-      // Markers elsewhere are NOT made FATAL here: gating those was tried and
-      // reverted — it failed tests/fn.test.yo and tests/algebraic-effects.test.yo (since deleted),
-      // whose markers are dead superseded-generic code that never runs.
-      //
-      // But "never runs" does not make the C VALID. A marker in a NON-VOID
-      // function leaves a value-returning C function with no return statement,
-      // and falling off the end of one is undefined behaviour whether or not
-      // anything calls it — clang rejects it under -Werror=return-type
-      // regardless of liveness. So those bodies are REWRITTEN to abort() below,
-      // exactly as the superseded-generic path already does: the C becomes
-      // valid, dead stubs stay harmless, and a LIVE stub aborts loudly instead
-      // of returning whatever was in the return register. Measured: 6 such
-      // functions in the tests/ batch corpus today.
-      // See issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md.
-      // The functions `yo test --together` runs a file's tests through are
-      // entry points of the same kind.
-      if(stub_found_ftt && ((c_function_name.* == "__yo_user_main") || is_test_part_body(&body_box)), {
-        codegen_fatal(
-          `Failed to transpile part of main's body — the emitted C for "${c_function_name}" contains an untranspiled expression, so the program would run without it`
-        );
-      });
-      stub_is_superseded := fid_fully_specialized(func_id.clone());
-      settle_left(&func_id, stub_found_ftt || stub_is_superseded);
-      stub_ret_unit := match(
-        &function_type,
-        Rc(.Func({ result : stub_r })) => (!fn_result_is_ref(&function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r.*)))),
-        _ => true
-      );
-      // Phase 6 step 3 (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md): a SPECIALIZATION that
-      // reaches emission hollow, of a generic body whose definition-time trial
-      // swallowed an error while its type variables were abstract, is that
-      // error: the concrete types a call supplied did not resolve it. Report
-      // it, with the call that requested the specialization, instead of
-      // emitting an abort stub. A superseded generic original is dead code
-      // (every call dispatches a specialization) and keeps its stub.
-      if(stub_found_ftt, {
-        stub_site := trial_body_site(&body_box);
-        stub_inst := lookup_spec_instantiation(func_id.clone());
-        stub_rec := lookup_generic_trial_error(stub_site.clone());
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(
-            `[ftt-stub] kind=${cond(stub_is_superseded => String.from("superseded"), !stub_ret_unit => String.from("value"), true => String.from("unit"))} fn=${c_function_name.clone()} site=${site_text(&stub_site)} spec=${stub_inst.is_some().to_string()} recorded=${stub_rec.is_some().to_string()}`
-          );
-        });
-        if(!stub_is_superseded, {
-          match(
-            stub_inst,
-            .Some(si) => match(
-              stub_rec,
-              .Some(rec) => codegen_report_error(dyn(Box.new(_hollow_specialization_error(&rec, &si)))),
-              .None => ()
-            ),
-            .None => ()
-          );
-        });
-      });
-      // EVERY marker-bearing body is rewritten, including a unit-returning
-      // non-superseded one. That last class used to keep the marker as a C
-      // COMMENT, so the C compiler skipped the statement and the function
-      // silently ran without it — the residual silent-degradation hole in
-      // plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §1.1.
-      //
-      // MEASURED before making it unconditional: that class is EMPTY in the
-      // whole fast-suite corpus today (287 emitted batch `.c` files, 0
-      // surviving markers, 34 already-rewritten stubs — a rewritten body has
-      // its prefix truncated, so a marker LEFT in the C is exactly a residual
-      // case). So this is a defensive invariant with no behaviour delta on
-      // the corpus, not a bug fix: a dead stub stays harmless, and a LIVE one
-      // now says its own name and aborts instead of quietly doing less than
-      // the source said.
-      if(stub_found_ftt, {
-        // Truncate at the marker, in place. stub_mark_b is a byte offset taken
-        // at an emission point (a char boundary), so this is byte-exact with
-        // the former `substring(0, stub_mark)` and copies nothing.
-        if(trace_warm(), {
-          pb := &context.base.emitter.code;
-          // The rewrite below TRUNCATES the body at the marker, destroying the
-          // evidence of WHICH expression failed — print a window AROUND the
-          // marker here (the warm in-process campaign's FTT triage probe).
-          mk_win := ArrayList(u8).new();
-          (mw : usize) = if(stub_mark_b > usize(80), stub_mark_b - usize(80), usize(0));
-          (mw_end : usize) = (stub_mark_b + usize(320));
-          while((mw < mw_end) && (mw < pb.len()), {
-            match(
-              pb.get_byte(mw),
-              .Some(mwb) => mk_win.push(mwb),
-              .None => ()
-            );
-            mw = (mw + usize(1));
-          });
-          eprintln(`[fttstub] fn=${c_function_name.clone()} at=${stub_mark_b.to_string()} marker=${String.from_bytes(mk_win)}`);
-        });
-        context.base.emitter.code.truncate(stub_mark_b);
-        // The error attribute makes the C COMPILER the deadness oracle: the
-        // build fails IFF a call to the stub survives — a dead generic
-        // original (no callers) compiles clean, while a LIVE stub (a body
-        // whose definition-time evaluation failed and was swallowed — run
-        // yo check with YO_DEBUG_SWALLOW=1 to see the error it hit) becomes
-        // a compile error at every call instead of an rc=134 abort with no
-        // diagnostic. Text scans cannot decide liveness here: closures and
-        // their callers live in the declarations buffer, prototypes
-        // double-count, and fid_fully_specialized is not a deadness proof
-        // (issues/fixed/closure-nested-inside-io-async-closure-body-emits-abort-stub.md).
-        // Every supported C compiler is gcc/clang-family (clang, gcc,
-        // zig cc, emcc), so the GNU error attribute is always available.
-        stub_attr := `__attribute__((error("yo: the body of ${c_function_name} failed to transpile — its definition-time evaluation failed and was swallowed (run yo check with YO_DEBUG_SWALLOW=1); this call would abort at runtime")))`;
-        _insert_attr_before_first_decl(&mut context.base.emitter, c_function_name.clone(), stub_attr.clone(), stub_mark_b);
-        // THE ERROR ATTRIBUTE ALONE IS NOT A GATE AT -O2, WHICH IS EVERY BUILD.
-        // GNU's `error` attribute is diagnosed from the BACKEND, after
-        // optimization: the stub body is `abort()`, so at -O2 LLVM folds the
-        // call to a noreturn function away and the diagnostic never fires.
-        // MEASURED on one unchanged .c: `clang -O0` reports the call, `clang
-        // -O2` reports nothing, and neither `-fno-inline` nor `noinline` on the
-        // stub brings it back. So the attribute only guards `-O0` builds, while
-        // every real build is -O2 — which is how a live stub shipped in a
-        // release as an rc=134 abort with NO diagnostic anywhere
-        // (issues/fixed/derive-tostring-debug-body-is-unhygienic-and-aborts.md).
-        //
-        // Making the LINKER the oracle instead — have the body call an
-        // undefined extern symbol, so a surviving call fails the link at every
-        // -O level — was built and REVERTED: it has a false-positive class.
-        // An FTT stub whose ADDRESS is taken survives DCE even with no call,
-        // so the unresolved reference fails the link for a stub that never
-        // runs. Measured: tests/http batch 102 installs one as an exception
-        // handler, `(__yo_t16){ .throw = fn_yo_id_17122 }`, and that batch
-        // passes today. The linker cannot tell "address stored in a vtable"
-        // from "called", which is the same wall the comment above describes.
-        //
-        // What IS always safe is refusing to be SILENT. The stub now names
-        // itself on stderr before aborting, so a live stub is a legible
-        // failure at any optimization level instead of a bare rc=134, with no
-        // liveness judgement required. `yo check` still cannot see this — the
-        // marker is a codegen artifact — so the message carries the
-        // YO_DEBUG_SWALLOW hint that recovers the original error.
-        // Regression test: tests/cli-cases/ftt-stub-live-call-fails-the-build.
-        context.base.emitter.emit_string_line(&stub_attr);
-        context.base.emitter.emit_string_line(open.clone());
-        context.base.emitter.emit_string_line(
-          `  fflush(stdout); fprintf(stderr, "yo: FATAL: reached ${c_function_name}, whose body failed to transpile - its definition-time evaluation failed and was swallowed. Re-run \`yo check\` with YO_DEBUG_SWALLOW=1 to see the original error.\\n");`
-        );
-        context.base.emitter.emit_string_line(
-          cond(
-            stub_is_superseded => String.from("  __yo_abort(); /* superseded generic original: all call sites dispatch a specialization */"),
-            !stub_ret_unit => String.from("  __yo_abort(); /* untranspilable body in a value-returning fn: aborting beats falling off the end (UB) */"),
-            true => String.from("  __yo_abort(); /* untranspilable body in a unit fn: aborting beats silently running without the statement */")
-          )
-        );
-        context.base.emitter.emit_string_line(String.from("}"));
-      });
     },
     _ => ()
   )
@@ -1231,7 +428,6 @@ _io_field_type :: (fn(io : &TypeValue, label : &String) -> Option(TypeValue))({
 /// `generate_main_wrapper` can emit the initialization.
 ModuleLevelVarEntry :: struct(
   c_var_name : String,
-  rhs : AstExpr,
   /// The full init statement (`x := v` / `(x : T) = v` / `x = v`) the entry
   /// was collected from: the evaluator attaches the statement's intermediate
   /// temps' drops to THIS node (`_attach_module_init_temp_drops`), and the
@@ -1276,7 +472,7 @@ _module_init_var_atom :: (fn(init_expr : &AstExpr) -> Option(AstExpr))({
   Option(AstExpr).None
 });
 /// Emit file-scope `static` declarations for module-level mutable variables and
-/// return the (c_var_name, rhs) list for initialization. Dedups by resolved
+/// return them with their initializers. Dedups by resolved
 /// C name because the evaluator's multiple passes may record a global under
 /// several clone ids (the collection side-table dedups by expr id, but clones
 /// carry distinct ids — the C-name dedup here is the definitive guard against
@@ -1402,11 +598,9 @@ emit_module_level_variable_declarations :: (
                   });
                 });
               });
-              rhs := match(_args(&init_expr).get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
               result.push(
                 ModuleLevelVarEntry(
                   c_var_name : c_var_name,
-                  rhs : rhs,
                   init_expr : init_expr,
                   is_thread_local : mg_is_tl,
                   c_type_str : c_type_str,
@@ -1518,35 +712,12 @@ _emit_module_variable_table :: (fn(module_vars : &ArrayList(ModuleLevelVarEntry)
     }
   );
 });
-/// What codegen recorded of the C function around a helper, put back by
-/// `_close_c_helper`.
-_OuterCFunction :: struct(
-  declared : Rc(RefCell(HashSet(String))),
-  scopes : Rc(RefCell(ArrayList(String))),
-  declared_ref : Option(Rc(RefCell(HashSet(String)))),
-  scope_ref : Option(Rc(RefCell(ArrayList(String))))
-);
-/// Record the names and the blocks of the C function that opens here (the
-/// helper that runs module-level initializers), as `generate_function_body`'s
-/// caller does for a Yo function: a block's scope-end drops skip a temp whose
-/// declaration is in no open block, so without it they dropped none
-/// (issues/fixed/2026-12-25-a-temporary-in-a-block-of-a-module-level-initializer-leaks.md).
-_open_c_helper :: (fn(context : &mut FunctionGenerationContext, ensures(context.base.emitter.scope_ref.is_some() && context.base.emitter.declared_ref.is_some())) -> _OuterCFunction)({
-  declared := Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
-  scopes := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  _OuterCFunction(
-    declared : replace(&mut context.base.declared_c_var_names, Rc.clone(declared)),
-    scopes : replace(&mut context.base.declared_scopes, Rc.clone(scopes)),
-    declared_ref : replace(&mut context.base.emitter.declared_ref, .Some(declared)),
-    scope_ref : replace(&mut context.base.emitter.scope_ref, .Some(scopes))
-  )
-});
-_close_c_helper :: (fn(context : &mut FunctionGenerationContext, outer : _OuterCFunction, ensures(context.base.emitter.scope_ref.is_some() == old(outer.scope_ref.is_some()))) -> unit)({
-  { declared, scopes, declared_ref, scope_ref } := outer;
-  context.base.declared_c_var_names = declared;
-  context.base.declared_scopes = scopes;
-  context.base.emitter.declared_ref = declared_ref;
-  context.base.emitter.scope_ref = scope_ref;
+/// The C function `<head>(void)`, which runs the initializer of `mv`.
+_emit_initializer :: (fn(mv : &ModuleLevelVarEntry, head : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  context.base.emitter.emit_string_line(`${head}(void) {`);
+  write_initializer(&mv.init_expr, &mv.c_var_name, context);
+  context.base.emitter.clear_yo_line_position();
+  context.base.emitter.emit_string_line(String.from("}"));
 });
 /// Emit the lazy per-thread accessor for every thread-local in `module_vars`.
 ///
@@ -1581,10 +752,6 @@ emit_thread_local_accessors :: (
   if(!has_tl, {
     return();
   });
-  // Same deferred-drop reset as the module-init helper: the initializer's
-  // result is MOVED into the thread-local storage, never dropped.
-  saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
   context.base.emitter.emit_string(String.from("\n// Thread-local lazy accessors (one first touch per thread).\n"));
   (ai : usize) = usize(0);
   while(ai < module_vars.len(), {
@@ -1592,32 +759,7 @@ emit_thread_local_accessors :: (
       module_vars.get(ai).cloned(),
       .Some(mv) => if(mv.is_thread_local, {
         linkage := if(context.base.chunk_mode, String.new(), String.from("static "));
-        // The initializer runs in its OWN `void` helper, exactly as
-        // `__yo_main_module_init` does and for exactly the same reason: an
-        // EFFECTFUL initializer emits a bare `return;`, which is valid in a
-        // void function and not in the accessor, which returns a pointer.
-        //
-        // Emitting it inline gave
-        //   error: non-void function '..._tl_get' should return a value
-        // the first time std used the feature with a function call in the
-        // initializer (std/rand's per-thread generator). The module-init path
-        // documents this constraint — "a `void` helper so an effectful
-        // initializer's `return;` is valid" — and the accessor was written
-        // from that code without carrying the reason across.
-        init_fn := `${linkage}void ${mv.c_var_name}__tl_init_fn`;
-        if(!print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &init_fn, context), {
-          context.base.emitter.emit_string_line(`${init_fn}(void) {`);
-          outer := _open_c_helper(context);
-          rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
-          // Same scope-end flush as `__yo_main_module_init` above: the lazy
-          // accessor's helper has no begin epilogue either, so the statement's
-          // intermediate temps (init-node drops) must be released here or they
-          // leak on every thread's first touch.
-          generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
-          _close_c_helper(context, outer);
-          context.base.emitter.emit_string_line(String.from("}"));
-        });
+        _emit_initializer(&mv, &`${linkage}void ${mv.c_var_name}__tl_init_fn`, context);
         context.base.emitter.emit_string_line(`${linkage}${mv.c_type_str}* ${mv.c_var_name}__tl_get(void) {`);
         context.base.emitter.emit_string_line(`  if (!${mv.c_var_name}__tl_init) {`);
         context.base.emitter.emit_string_line(`    ${mv.c_var_name}__tl_init = true;`);
@@ -1630,7 +772,6 @@ emit_thread_local_accessors :: (
     );
     ai = (ai + usize(1));
   });
-  context.pending_deferred_drops = saved_pending;
 });
 /// Generate the C `main()` wrapper that calls `__yo_user_main`. On POSIX the
 /// program body runs on a large-stack (1 GiB, YO_MAIN_STACK_MB-overridable)
@@ -1700,32 +841,21 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
       hmv_i = (hmv_i + usize(1));
     });
   };
-  // Emit the module-level variable initialization helper `__yo_main_module_init()`
-  // directly (NOT into a detached string): an RC-returning initializer such as
-  // `HashMap(K, V).new()` makes `_call_generate_expr` emit auxiliary temp
-  // statements straight to the emitter, which must land INSIDE this function
-  // body — building a detached string would orphan them at file scope (an
-  // "initializer element is not a compile-time constant" C error). The helper is
-  // called first on the worker thread / from main on the direct path. Deferred
-  // drops are reset to a
-  // fresh empty list so the initializer's result is MOVED into the global (never
-  // dropped — module globals outlive the program body).
+  // Each initializer is a body of its own (`BodyKind.Init`), and so a C
+  // function; `__yo_main_module_init` runs them in the order the evaluator
+  // recorded them, first on the worker thread, or from main on the direct path.
   if(has_module_vars, {
-    // An initializer printed from its lowered body is a C function of its own,
-    // which the helper calls in its place: `<name>` here, `.None` for one that
-    // the tree emitter writes into the helper.
-    init_fns := ArrayList(Option(String)).new();
+    context.base.emitter.emit_string(String.from("\n// Module-level mutable variable initialization (runs first).\n"));
+    (mut(calls) : String) = String.new();
     for(module_vars.indices(), at => {
       mv := module_vars.index(at);
-      name := `${mv.c_var_name}__init_${at}`;
-      printed := (!mv.is_thread_local && print_initializer_via_yir(&mv.init_expr, &mv.c_var_name, &`static void ${name}`, context));
-      init_fns.push(if(printed, Option(String).Some(name), Option(String).None));
+      if(!mv.is_thread_local, {
+        name := `${mv.c_var_name}__init_${at}`;
+        _emit_initializer(mv, &`static void ${name}`, context);
+        calls.push_str(`  ${name}();\n`.as_str());
+      });
     });
-    saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-    context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
-    context.base.emitter.emit_string(
-      String.from("\n// Module-level mutable variable initialization (runs first).\nstatic void __yo_main_module_init(void) {\n")
-    );
+    context.base.emitter.emit_string_line(String.from("static void __yo_main_module_init(void) {"));
     // Under `yo test --allocator debug` every module global is a root of the exit
     // report's reachability scan: module globals are never dropped, so what
     // they still hold at exit is in use, not leaked.
@@ -1742,43 +872,9 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
         rti = (rti + usize(1));
       });
     });
-    outer := _open_c_helper(context);
-    (mvi : usize) = usize(0);
-    while(mvi < module_vars.len(), {
-      match(
-        module_vars.get(mvi).cloned(),
-        .Some(mv) => if(!mv.is_thread_local, {
-          match(
-            &init_fns(mvi),
-            .Some(name) => {
-              context.base.emitter.emit_string_line(`  ${name}();`);
-              mvi = (mvi + usize(1));
-              continue;
-            },
-            .None => ()
-          );
-          rhs_code := _call_generate_expr(&mv.rhs, String.from("  "), context);
-          context.base.emitter.emit_string_line(`  ${mv.c_var_name} = ${rhs_code};`);
-          // The statement's scope-end flush. In a function body the enclosing
-          // begin's epilogue releases an initializer's INTERMEDIATE temps (a
-          // String literal materialized to lend `&s` to a call in the
-          // initializer, e.g. `debug_knob(`YO_...`)`).
-          // `__yo_main_module_init` has no begin epilogue, so the evaluator
-          // attaches the statement's temp drops to the INIT node
-          // (`_attach_module_init_temp_drops`) and they are released here —
-          // without this every such temp leaked for the program's lifetime
-          // (the FV job's verifier batch under LSan). The initializer's
-          // RESULT moved into the global and is never on that list.
-          generate_deferred_drop_expressions(&mv.init_expr, String.from("  "), context);
-        }),
-        .None => ()
-      );
-      mvi = (mvi + usize(1));
-    });
+    context.base.emitter.emit_string(&calls);
     _emit_module_variable_table(module_vars, context);
-    _close_c_helper(context, outer);
     context.base.emitter.emit_string_line(String.from("}"));
-    context.pending_deferred_drops = saved_pending;
   });
   if(is_target_posix(&context.base.target_info), {
     init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
@@ -1835,6 +931,7 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
 // Worker entry - DWORD WINAPI, the Windows analogue of POSIX void*(void*).
 static DWORD WINAPI __yo_main_thread_entry(LPVOID __yo_unused_arg) {
   (void)__yo_unused_arg;
+  __YO_THREAD_FPU_INIT();
   __yo_is_main_thread = true;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
@@ -1945,6 +1042,6 @@ generate_value_functions :: (fn(context : &mut FunctionGenerationContext, ensure
     i = (i + usize(1));
   });
 });
-export(generate_function_body, generate_function, generate_all_functions, generate_value_functions, generate_main_wrapper);
+export(generate_function, generate_all_functions, generate_value_functions, generate_main_wrapper);
 export(io_native_needs_reactor, emit_io_native_declarations, emit_io_native_definitions);
 export(ModuleLevelVarEntry, emit_module_level_variable_declarations, emit_thread_local_accessors);

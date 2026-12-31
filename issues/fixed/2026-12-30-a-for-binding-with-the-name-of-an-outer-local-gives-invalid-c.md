@@ -2,6 +2,8 @@
 
 **Severity:** S2 (a right program does not compile)
 
+**Status:** fixed in v0.2.98 by the new printer; the old one went in v0.2.99. Test: `tests/c-of-lowered-bodies.test.yo`.
+
 Found 2026-12-30: a build of the compiler failed on it. v0.2.96 has it too.
 
 ```yo
