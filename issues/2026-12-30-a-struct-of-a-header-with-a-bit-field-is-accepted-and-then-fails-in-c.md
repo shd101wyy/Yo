@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the program ends with an error of the C compiler in generated code instead of a coded one, or compiles with one C compiler and not with another. No wrong value was found.
 
-**Found:** 2026-12-30, by the audit after [the negation of an unsigned `char`](fixed/2026-12-30-a-lowered-body-negates-an-unsigned-char-without-its-check.md). **Status:** open for the difference between the C compilers. Under `YO_EMIT_VIA=yir` the uses are decided: see "Done".
+**Found:** 2026-12-30, by the audit after [the negation of an unsigned `char`](fixed/2026-12-30-a-lowered-body-negates-an-unsigned-char-without-its-check.md). **Status:** open for the difference between the C compilers. The uses are decided: see "Done".
 
 ## Reproducer
 
@@ -43,13 +43,13 @@ The check of a header's declarations (`src/codegen/functions/ffi-checkers.yo`) i
 
 ## Done
 
-With the YIR printer, and so for every program once it is the default (`YO_EMIT_VIA=yir`, v0.2.98):
+With the printer of lowered bodies, the default from v0.2.98 and the only one from v0.2.99:
 
 - `&f.high` lent to a call that keeps no reference lends a copy, as the tree emitter does. The builder does this for every integer and `bool` field of a header's struct, since it cannot know which of them are bit-fields.
 - `f.high = v` writes the field.
 - `&mut f.high`, and a `&f.high` that a result keeps, are E0968. The printer records each such address, and a header checker (`FfiCheckForm.Address`) takes it, so the C compiler decides and the error is at the Yo source.
 
-Test: the CLI case `emit-via-yir-lends-a-bit-field`. The tree emitter keeps the behavior of the table until it is removed.
+Test: the CLI case `emit-via-yir-lends-a-bit-field`.
 
 ## Open
 
