@@ -137,29 +137,21 @@ positional_field_index :: (fn(fields : &ArrayList(TypeField), position : usize, 
   fields.len()
 });
 /// The bindings a closure capture struct's fields hold, by declaration site:
-/// `<struct id>|<label>|<decl site>` per field, and every struct id with a
-/// record. A capture struct is name-keyed, so its labels alone cannot tell the
+/// `<struct id>|<label>|<decl site>` per field. A capture struct is name-keyed, so its labels alone cannot tell the
 /// captured binding from a body binding that shares its name (a `match`
 /// pattern binding may shadow). A struct id is shared by re-evaluations of one
 /// closure, so a label accumulates every site they resolved it to; each is a
 /// binding declared outside the closure.
 (g_capture_field_decl_sites : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-(g_capture_structs_with_sites : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 register_capture_field_decl_site :: (fn(struct_id : &String, label : &String, decl_site : &String) -> unit)({
   // Owned captures: `with_mut`'s callback is a by-value parameter.
   key := `${struct_id}|${label}|${decl_site}`;
   g_capture_field_decl_sites.with_mut({ key }(s) => s.insert(key));
-  struct_id_owned := struct_id.clone();
-  g_capture_structs_with_sites.with_mut({ struct_id_owned }(s) => s.insert(struct_id_owned));
 });
 /// Whether field `label` of capture struct `struct_id` holds the binding
 /// declared at `decl_site`.
 is_capture_field_binding :: (fn(struct_id : &String, label : &String, decl_site : &String) -> bool)(
   g_capture_field_decl_sites.with({ struct_id : &struct_id.*, label : &label.*, decl_site : &decl_site.* }(s) => s.contains(`${struct_id}|${label}|${decl_site}`))
-);
-/// Whether capture struct `struct_id` recorded its fields' declaration sites.
-capture_struct_has_decl_sites :: (fn(struct_id : &String) -> bool)(
-  g_capture_structs_with_sites.with({ struct_id : &struct_id.* }(s) => s.contains(struct_id))
 );
 // ---------------------------------------------------------------------------
 // evaluate_type_field
@@ -911,6 +903,6 @@ evaluate_type_field :: (
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
 export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index, expr_names_self);
-export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
+export(register_capture_field_decl_site, is_capture_field_binding);
 export(type_implements_fn);
 export(evaluate_type_field);
