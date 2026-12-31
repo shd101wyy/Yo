@@ -60,7 +60,7 @@
 { some_t_bounds, TypeValue, TypeValueNode, shared_list, no_types, no_labels, slot_pointee_at, slot_pointees, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_slot_is_value_ref, t_origin_kind, t_origin_named } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
-{ adopt_never_type, reject_result_that_holds_itself, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message } :: import("../utils.yo");
+{ adopt_never_type, enter_result, leave_result, reject_result_that_holds_itself, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message } :: import("../utils.yo");
 { generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on, gbc_set_trial_where, gbc_errors_raised } :: import("../utils.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
@@ -2210,7 +2210,9 @@ try_to_implement_function_by_function_type :: (
           // closure-arg ExprInfo under the wip synthesis loosenings).
           flow_binders := if(is_type_hierarchy_type(&result_box), _ctor_binder_some_ids(&flow_env, &forall_labels.*.items, &param_labels.*.items), ArrayList(String).new());
           flow_depths := forcing_depths();
+          enter_result(&result_box);
           _trial_eval_fn_body(&fb, &flow_env, &mut flow_ctx, &mut flow_out);
+          leave_result();
           truncate_forcing_depths(flow_depths);
           pop_active_where_trait_ids();
           if(flow_binders.len() > usize(0), {
@@ -2545,7 +2547,7 @@ try_to_implement_function_by_function_type :: (
                   .Some(dts_binfo) => {
                     dts_bty := Rc.clone(dts_binfo.ty());
                     match(
-                      reject_result_that_holds_itself(&result_box, &dts_bty, ast_expr_token(&fb)),
+                      reject_result_that_holds_itself(&result_box, &dts_bty, &ast_expr_token(&fb)),
                       .Err(held) => {
                         mark_fn_unemittable(fn_val_id.clone());
                         return(.Err(held));

@@ -211,7 +211,7 @@
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
-{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string, extern_function_name } :: import("../../value.yo");
+{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_holds_run_time_part, value_to_string, extern_function_name } :: import("../../value.yo");
 /// Named call-result unknown: promotes a Type-universe result to
 /// `TypeVal(SomeT)`. The name is REQUIRED for Type-typed slots
 /// (an unnamed unknown cannot fill one — value.yo's
@@ -235,7 +235,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, E_VARIABLE_NOT_FOUND, float_method_import_hint, E_NO_MATCHING_CALL, E_POINTEE_WITHOUT_SIZE, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_RUNTIME_CONSTANT, E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, E_VARIABLE_NOT_FOUND, float_method_import_hint, E_NO_MATCHING_CALL, E_POINTEE_WITHOUT_SIZE, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation, raise_unowned_violation, raise_outlives_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -19668,6 +19668,24 @@ _evaluate_function_call_unanchored :: (
           // TypeVals and never runtime-marked, so this only fires for the
           // value-returning comptime-fn shape.
           (ct_out_val : EvalValue) = Rc.clone(ct_result.value);
+          if(!in_def_time_trial() && !ctx.is_analyzing_ctfe_capability && !is_type_hierarchy_type(&resolved_ret_ct) && value_holds_run_time_part(&ct_out_val), {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message_with_help(
+                        ast_expr_token(expr),
+                        &`\`${ast_expr_to_string(expr)}\` is computed while compiling, and what it returns is known only when the program runs.`,
+                        .Some(`the function reads a value that only the running program has: declare its result \`${type_to_string(&resolved_ret_ct)}\`, without \`comptime\``)
+                      ),
+                      E_RUNTIME_CONSTANT
+                    )
+                  )
+                )
+              )
+            );
+          });
           if(is_runtime_only_unknown_val(&ct_out_val) && !is_type_hierarchy_type(&resolved_ret_ct), {
             ct_out_val = create_unknown_val(&resolved_ret_ct);
           });
