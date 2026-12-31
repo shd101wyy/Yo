@@ -1,8 +1,9 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stages S0 and S1 are done: on a Linux host the bundled toolchain is the default.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
-1d4a7e535a with them on 2026-12-31 (run 52981205157: 28 jobs, Debian and Alpine, x86_64 and aarch64). The maintainer decided the goal and the shape; the
+**Status: DECIDED 2026-12-25; stages S0, S1 and S3 are done: on a Linux and on a Windows host the bundled toolchain is the default.** The archives of these
+four hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed with them on Linux (run
+52981205157 on 1d4a7e535a: 28 jobs, Debian and Alpine, x86_64 and aarch64) and on Windows (run 52998380797 on 970b522715: ten
+jobs, x86_64 and arm64). macOS (S2) is next. The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -228,6 +229,10 @@ and the system DLLs, which Windows 10 and later have, and no redistributable.
   default leaves a clean Windows machine unable to build, which is the goal; choosing by whether Visual Studio is
   installed makes one program two different binaries on two machines, which LB-D9 forbids for the backend and BT-D1
   forbids for the driver. Zig's default is the same.
+- **The command line decides, and nothing else does** (the coordinator, 2027-01-01). With no `--cc` or with `--cc bundled` a Windows host
+  builds for `-gnullvm`. With a compiler of the system named (`--cc clang|gcc|zig|cc`) it builds for `-msvc`, whose headers and
+  libraries that compiler takes from the machine: a system clang has no mingw-w64, so `-gnullvm` with it does not link. `--target` goes
+  before both. `host_target` in `src/target.yo` is the one place (`host_windows_abi`).
 - What changes for a program: it links `ucrtbase.dll` and not `vcruntime140.dll`; static libraries are
   `lib<name>.a`; a C library built by MSVC (vcpkg's `x64-windows`) is linked with `--target …-msvc`. `yo.exe`
   itself stays an `-msvc` build until its own gate.
@@ -289,6 +294,27 @@ for six hosts, so the next build, whenever it is made for its own reasons, carri
 | LLVM's **ARM** and **RISC-V** targets in `yo-cc` | `yo-cc` has X86, AArch64 and WebAssembly only (M: `--print-targets`). Without them no microcontroller triple can be served, and adding them later is another id for six hosts. About 3 MB packed for each host (E); the build job measures it first, and above 5 MB they are left out until a user asks |
 | compiler-rt's builtins for `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf` | soft `f64`, 64-bit division |
 | nothing else | no libc for a bare target; no `wasm32-wasip1-threads` sysroot; no C++ library; no mimalloc for wasm; no Binaryen; no wasm engine |
+
+**Tried on 2026-12-31** with the published Linux x86_64 archive of 22.1.8-3 and Wasmtime 51. The gate G-T builds nothing for wasm;
+`prove-yo-cc.sh` runs one WASI program and links one freestanding module. `$T` is `yo toolchain path`, and `$CC` stands for
+
+```bash
+$T/bin/yo-cc clang --target=wasm32-wasip1 --sysroot=$T/sysroot/wasm32-wasip1
+```
+
+| What | How | Result |
+| --- | --- | --- |
+| Files, `clock_gettime`, a heap of 5 MB, `sqrt`, `unsigned __int128` | `$CC -O2 a.c`, and with `-flto=thin`; `wasmtime run --dir=.` | right |
+| Debug information | `$CC -g a.c` | links |
+| `printf("%Lf")` | `$CC ld.c -lc-printscan-long-double` | right; without the library the program stops when it prints one |
+| `setjmp`, `longjmp` | `$CC -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false sj.c -lsetjmp`; `wasmtime run -W exceptions=y` | right; without `-wasm-use-legacy-eh=false` Wasmtime refuses the module |
+| 128-bit `*` and `/` with no libc | `$T/bin/yo-cc clang --target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib -Wl,--no-entry fr.c` | **`__multi3` and `__udivti3` are undefined**: there are no builtins for this target. It links with those of wasip1 (`lib/clang/22/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a`, 108 KB) named in the command |
+| Threads | `$CC -pthread -matomics -mbulk-memory a.c` | **does not link**: wasi-libc is built without atomics, and there is no `wasm32-wasip1-threads` sysroot |
+
+There is no C++ library for wasm and no object of mimalloc. The C that Yo emits for `hello.yo` with `--target wasm32-wasip1` does not
+compile against wasi-libc: 14 errors, all in the POSIX part of the runtime (`termios.h`, `sigaction` and its flags, `kill`, `mkstemp`,
+`mkdtemp`). `termios.h` is a fatal one, so there may be more behind it. That is W0's port. Not tried: a browser, and the archives
+of the five other hosts, which hold the same files for wasm.
 
 ### 5.7 FreeBSD
 
@@ -439,9 +465,9 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
+| S1, **done 2026-12-31** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the SDK of the machine (§5.5), signing, the gate | 4 to 6 days | v0.2.98 |
-| S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
+| S3, **done 2026-12-31** | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | The cross matrix (every host builds for every bundled target), with the wasm part of G-T below. The Emscripten fetch is dropped (VERDICTS-140) | 2 to 3 days | v0.2.100 |
 
 **Intel Macs** (the maintainer, 2026-12-31): Yo supports them until GitHub drops its Intel runners. Their archive is one row, so

@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the exported shared UTF-8 codec has zero callers while six open-coded copies drift — the dedup that would have prevented the over-read
 
-**Status:** OPEN (upstream — `vendor/markdown_yo`, submodule pinned
+**Status:** FIXED in markdown-yo 0.0.42 (was upstream — `vendor/markdown_yo`, submodule pinned
 `9f9340f606572f049f8d568a47ef55af525cfd5d`, `v0.0.4-8-g9f9340f`). Found
 2026-09-04 during the std-API-audit re-measurement of the D4 PR 9 row.
 Confirmed by code reading (`grep` over the whole vendor tree, including its
@@ -11,7 +11,7 @@ tests).
 *live* copies are not all equivalent to the dead one, and the divergences are
 real bugs: the dead helper returns U+FFFD for a truncated sequence where two
 live copies return the lead byte's own value
-(`issues/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`), and a
+(`issues/fixed/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md`), and a
 third live copy omits the bounds checks entirely and over-reads the heap
 (`issues/fixed/vendor-markdown-punycode-encode-reads-past-the-buffer.md`, fixed in markdown_yo v0.0.17). The
 duplication is what lets a decoder be wrong in one file and right in the next.
@@ -144,7 +144,7 @@ No new assertion is needed for the dedup itself; the vendor's existing fixture
 suite is the behaviour baseline, and the refactor must leave it byte-identical.
 Record the full fixture run before and after — the point of doing this as a
 separate change from
-`issues/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md` is that
+`issues/fixed/vendor-markdown-truncated-utf8-aliases-a-valid-link-label.md` is that
 the dedup is provably behaviour-preserving and the truncation fix is provably
 not.
 
@@ -157,3 +157,8 @@ This is the last surviving item of that row. The six non-vendor sites it lists
 deleted outright by `#290` when `Token.byte_offset` retired
 `_byte_offset_of_char_index`. `plans/archive/STD_API_AUDIT.md:284-288` still lists the
 whole row as remaining.
+
+## Fixed, 2027-01-01
+
+markdown-yo 0.0.42 has one decoder, `decode_utf8` in `src/common/utils.yo`, and the files that decoded by hand use it or the helpers over it. `yo.lock`
+names 0.0.42 since v0.2.99.
