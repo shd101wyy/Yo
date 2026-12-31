@@ -1,6 +1,6 @@
 # Should a blocking `io.await` that nothing can complete stop with a panic?
 
-**Status:** OPEN question. Raised 2026-12-17 (`plans/backlog/SILK_ADOPTION_CANDIDATES.md` §8 F3 and SK6, probe `p9`). Silk raises `StalledError` when the root is unfinished, no task is ready and no timer is pending; Go reports the same state as "all goroutines are asleep".
+**Status:** DECIDED 2027-01-01 for a target with no loop of its own (VERDICTS-140 §B.3): there it is a panic. The native half is still OPEN, with the recommendation below. Raised 2026-12-17 (`plans/backlog/SILK_ADOPTION_CANDIDATES.md` §8 F3 and SK6, probe `p9`). Silk raises `StalledError` when the root is unfinished, no task is ready and no timer is pending; Go reports the same state as "all goroutines are asleep".
 
 ## Observation
 
@@ -45,3 +45,15 @@ Options:
 ## Recommendation
 
 Option 1. The report already exists and is already trusted in the main-future loop; a spin at full CPU with no message is strictly worse than a panic, and the report names the number of live wakers. Do it with a test that runs `p9` and expects the panic line and rc 134 (a CLI case), plus a case where a spawned task sends after a delay, to pin that a pending timer is not a stall. Naming the waiting tasks (the study's SK6 wish) is separate and waits for EX-3 (`std/io/sim`).
+
+## Verdict
+
+Decided 2027-01-01 for one case
+([`VERDICTS-140`](../../plans/verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md) §B.3, adopted by the
+maintainer; registry row `VERDICTS-140.loader`). On `wasm32-unknown-unknown` the browser's event loop is the only
+loop, and a wasm call cannot block it. So a wait in a synchronous context that only the host can end is a
+**panic** whose message says so; a wait that finishes without the host (a task that only yields) works. It is
+built with phase FA of [`FREESTANDING`](../../plans/backlog/FREESTANDING.md).
+
+That is option 1's policy for the one target where a spin could never end. The native runtimes are not ruled on
+here: for them the question stays open with the recommendation above.

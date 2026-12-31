@@ -1,0 +1,20 @@
+// expect: E0916
+// A member with an exclusive receiver runs on a mutable module-level cell while what it lent is live.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ OnceLock } :: import("std/sync/once");
+Named :: struct(_cell : OnceLock(String));
+impl(
+  Named,
+  name : (fn(self : &Self) -> &String)(self._cell.get_or_init(() => String.from("hello heap"))),
+  reset : (fn(self : &mut Self) -> unit)({
+    self._cell = OnceLock(String).new();
+  })
+);
+(mut(G) : Named) = Named(_cell : OnceLock(String).new());
+main :: (fn() -> unit)({
+  r := G.name();
+  G.reset();
+  println(r);
+});
+export(main);

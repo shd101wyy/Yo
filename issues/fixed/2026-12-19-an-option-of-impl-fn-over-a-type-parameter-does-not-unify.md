@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid generic program is rejected at check time with "Cannot unify incompatible types" for two spellings of one type; it fails closed.
 
-Found on 2026-12-19 by the coordinator (GLM-5.4, ZCode) beside `issues/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md`. It reproduces on develop `de6ba802d7`'s stage 1 and on the v0.2.89 seed.
+Found on 2026-12-19 by the coordinator (GLM-5.4, ZCode) beside `issues/fixed/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md`. It reproduces on develop `de6ba802d7`'s stage 1 and on the v0.2.89 seed.
 
 ## Reproducer
 
@@ -58,7 +58,7 @@ Not located: this doc is filed from a probe. The unifier substitutes `U := _Ctr`
 
 Not fixed here. The shape is the closures plan's P5 (`Option`/`Result` callback slots by value), so the lane that opens those slots locates the cause and makes this reproducer its regression test: it compiles and prints `7`. Until then a caller writes the bare parameter and the `Option` at the call site's own level.
 
-Related, filed apart: `issues/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md` — the non-generic spelling passes the evaluator and fails the C compile.
+Related, filed apart: `issues/fixed/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md` — the non-generic spelling passes the evaluator and fails the C compile.
 
 ## Fixed (2026-12-30, v0.2.97)
 

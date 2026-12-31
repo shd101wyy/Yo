@@ -112,3 +112,105 @@ test("comptime_assert on a nested-fn CTFE result is not vacuous", {
   r :: c(20);
   comptime_expect_error(comptime_assert(r == 999), "comptime_assert");
 });
+// ── A called function defined OUTSIDE the converted one ──
+// (issues/fixed/2026-11-07-a-comptime-fn-whose-body-calls-a-function-defined-outside-it-emits-an-undeclared-c-name.md)
+_plus_one :: (fn(y : i32) -> i32)(y + i32(1));
+_twice_plus_one :: (fn(y : i32) -> i32)(_plus_one(y * i32(2)));
+_is_even :: (fn(n : i32) -> i32)(cond((n == 0) => 1, true => _is_odd(n - 1)));
+_is_odd :: (fn(n : i32) -> i32)(cond((n == 0) => 0, true => _is_even(n - 1)));
+_fact :: (fn(n : i32) -> i32)(cond((n <= 1) => 1, true => (n * _fact(n - 1))));
+_outer_of_module :: (fn(x : i32) -> i32)(_plus_one(x));
+_module_c :: comptime_fn(_outer_of_module);
+_MODULE_R :: _module_c(20);
+test("comptime_fn: a call of a module's function", {
+  assert(_MODULE_R == i32(21), "at module level");
+  outer :: (fn(x : i32) -> i32)(_twice_plus_one(x));
+  c :: comptime_fn(outer);
+  r :: c(20);
+  assert(r == i32(41), "through two functions of the module");
+});
+test("comptime_fn: a call of a function declared beside it", {
+  helper :: (fn(y : i32) -> i32)(y - i32(1));
+  outer :: (fn(x : i32) -> i32)(helper(helper(x)));
+  c :: comptime_fn(outer);
+  r :: c(20);
+  assert(r == i32(18), "two calls of it");
+  // The run-time function is the same function still.
+  assert(outer(i32(20)) == i32(18), "at run time");
+});
+test("comptime_fn: functions that call themselves and each other by name", {
+  f :: comptime_fn(_fact);
+  a :: f(5);
+  assert(a == i32(120), "5!");
+  e :: comptime_fn(_is_even);
+  b :: e(7);
+  c :: e(8);
+  assert((b == i32(0)) && (c == i32(1)), "even and odd");
+});
+// ── The compile-time version has the declared result type ──
+// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md)
+_acc :: (fn(n : i32, a : i32) -> i32)(cond((n < 1) => a, true => recur(n - 1, a * n)));
+_fact_by_acc :: (fn(n : i32) -> i32)(_acc(n, 1));
+_fact_by_return :: (fn(n : i32) -> i32)({
+  return(cond((n < 1) => 1, true => (n * recur(n - 1))));
+});
+_len_of :: (fn(n : usize) -> usize)(n * usize(2));
+_half_of :: (fn(x : f64) -> f64)(x / f64(2));
+test("comptime_fn: a tail call of `recur` in a function declared inside or outside", {
+  inside :: (fn(x : i32) -> i32)({
+    acc :: (fn(n : i32, a : i32) -> i32)({
+      return(cond((n < 1) => a, true => recur(n - 1, a * n)));
+    });
+    return(acc(x, 1));
+  });
+  a :: comptime_fn(inside);
+  r :: a(12);
+  assert(r == i32(479001600), "inside");
+  comptime_expect_error(comptime_assert(a(12) == 5), "Assertion failed");
+  b :: comptime_fn(_fact_by_acc);
+  s :: b(5);
+  assert(s == i32(120), "outside");
+  c :: comptime_fn(_fact_by_return);
+  t :: c(6);
+  assert(t == i32(720), "under a return");
+});
+test("comptime_fn: the result has the function's result type", {
+  f :: comptime_fn(_fact);
+  r :: f(5);
+  comptime_assert(Type.eq(type_of(r), i32));
+  (x : i32) = r;
+  assert(x == i32(120), "an `i32` takes it");
+  comptime_expect_error({
+    (y : u8) = r;
+  }, "Incompatible");
+  n :: comptime_fn(_len_of)(usize(3));
+  comptime_assert(Type.eq(type_of(n), usize));
+  xs := Array(i32, n).fill(i32(7));
+  assert(xs.len() == usize(6), "a length");
+  h :: comptime_fn(_half_of)(f64(5));
+  comptime_assert(Type.eq(type_of(h), f64));
+  assert(h == f64(2.5), "a float");
+});
+// A function literal in a compile-time function's body names its type parameter:
+// each call's table has functions of its own, and the literal in the body itself
+// is not emitted
+// (issues/fixed/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md).
+Named :: trait(id : (fn() -> i32), of : (fn(self : &Self) -> i32));
+First :: struct(n : i32);
+Second :: struct(n : i32);
+impl(First, Named(id : (() -> i32(1)), of : (self -> (self.n + i32(10)))));
+impl(Second, Named(id : (() -> i32(2)), of : (self -> (self.n + i32(20)))));
+Table :: struct(id : (fn() -> i32), plus : (fn(n : i32) -> i32));
+_table :: (fn(comptime(T) : Type, where(T <: Named)) -> comptime(Table))(
+  Table(id : (() -> T.id()), plus : ((n : i32) -> (n + T.id())))
+);
+_lending :: (fn(comptime(T) : Type, where(T <: Named)) -> comptime(fn(v : &T) -> i32))((fn(v : &T) -> i32)(v.of()));
+test("a function literal in a compile-time function names the type parameter", {
+  one :: _table(First);
+  two :: _table(Second);
+  assert((one.id)() == i32(1), "at one type");
+  assert((two.id)() == i32(2), "at another");
+  assert((two.plus)(i32(5)) == i32(7), "beside its own parameter");
+  of :: _lending(First);
+  assert(of(&First(n : i32(3))) == i32(13), "in its parameter's type");
+});
