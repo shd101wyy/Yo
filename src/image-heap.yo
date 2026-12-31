@@ -1,7 +1,7 @@
 //! The compiler's heap while std's image is made or used
 //! (plans/backlog/COMPILE_TIME.md §5.2; the image is `src/std-image.yo`).
 //!
-//! Without an image it is mimalloc and one comparison. A process that writes an
+//! Without an image it is the target's heap and one comparison. A process that writes an
 //! image (`YO_IMAGE_WRITE` is set when it starts) takes every block, from the
 //! first one, from one region at a fixed address, so that the evaluated state
 //! is one range of memory. A process that uses an image has that range mapped:
@@ -12,12 +12,25 @@
 //! its size, and the slab says which. The larger ones, and the slabs, come from
 //! a `TlsfHeap` over the rest of the region.
 { GlobalAlloc } :: import("std/heap/index");
-{ Mimalloc, MimallocAlloc } :: import("std/heap/mimalloc");
 { TlsfHeap } :: import("std/heap/tlsf");
 { memcpy, memset } :: import("std/libc/string");
 { getenv } :: import("std/libc/stdlib");
+{ platform, Platform } :: import("std/process");
 sys_mmap :: import("std/sys/mmap");
 { IMAGE_BASE, IMAGE_SPAN, IMAGE_SMALL, IMAGE_SLAB, IMAGE_IS_SLAB_AT, IMAGE_TLSF_AT, image_small_size, image_payload_size, _address, _at, _word } :: import("./image-region.yo");
+/// The heap of a process that writes no image (`src/main.yo` says why). Neither
+/// has a state, so a pointer to ours serves as its. The arm that is not taken
+/// imports nothing: std's mimalloc links the bundled one.
+_Heap :: cond(
+  (platform == Platform.Linux) => {
+    { MimallocAlloc } :: import("std/heap/mimalloc");
+    MimallocAlloc
+  },
+  true => {
+    { SystemAlloc } :: import("std/heap/system");
+    SystemAlloc
+  }
+);
 /// What the process does with its heap. A static is zero before the program
 /// runs, so `_UNKNOWN` holds until the first block.
 _UNKNOWN :: usize(0);
@@ -122,17 +135,17 @@ _region_free :: (fn(state : *ImageHeapAlloc, p : *void) -> unit)({
   });
 });
 _heap :: (fn(state : *ImageHeapAlloc, ensures(unsafe(_address((*void)(h))) >= unsafe(_address((*void)(state))))) -> (h : *TlsfHeap))(unsafe(addr_of(state.*._heap)));
-_mimalloc :: (fn(state : *ImageHeapAlloc) -> *MimallocAlloc)((*MimallocAlloc)((*void)(state)));
+_other :: (fn(state : *ImageHeapAlloc) -> *_Heap)((*_Heap)((*void)(state)));
 // A compile takes and gives back a block five million times, so `alloc`,
-// `realloc` and `free` do no more than ask one question before mimalloc's
-// function. What they do else is in functions that two places call: a C compiler
+// `realloc` and `free` do no more than ask one question before the
+// other heap's function. What they do else is in functions that two places call: a C compiler
 // puts a function that one place calls into it, however large, and the registers
 // that it needs were then saved on every call: 5 percent of a check.
 /// `alloc` for the first block of a process, and for one that writes an image.
 _alloc_other :: (fn(state : *ImageHeapAlloc, size : usize, align : usize, ensures(match(r, .Some(p) => ((unsafe(state.*._mode) == _NORMAL) || unsafe(in_image_region(p))), .None => true))) -> (r : ?*void))(
   cond(
     (unsafe(_begin(state)) == _WRITING) => unsafe(_region_alloc(state, size, align)),
-    true => unsafe(MimallocAlloc.alloc(_mimalloc(state), size, align))
+    true => unsafe(_Heap.alloc(_other(state), size, align))
   )
 );
 /// `free` for a block of the region.
@@ -162,7 +175,7 @@ impl(
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
       cond(
-        (unsafe(state.*._mode) == _NORMAL) => unsafe(MimallocAlloc.alloc(_mimalloc(state), size, align)),
+        (unsafe(state.*._mode) == _NORMAL) => unsafe(_Heap.alloc(_other(state), size, align)),
         true => unsafe(_alloc_other(state, size, align))
       )
     ),
@@ -171,7 +184,7 @@ impl(
         ptr,
         .None => unsafe(_realloc_other(state, .None, new_size, align)),
         .Some(p) => cond(
-          !unsafe(in_image_region(p)) => unsafe(MimallocAlloc.realloc(_mimalloc(state), ptr, new_size, align)),
+          !unsafe(in_image_region(p)) => unsafe(_Heap.realloc(_other(state), ptr, new_size, align)),
           true => unsafe(_realloc_other(state, ptr, new_size, align))
         )
       )
@@ -181,14 +194,14 @@ impl(
         ptr,
         .None => (),
         .Some(p) => cond(
-          !unsafe(in_image_region(p)) => unsafe(MimallocAlloc.free(_mimalloc(state), ptr, align)),
+          !unsafe(in_image_region(p)) => unsafe(_Heap.free(_other(state), ptr, align)),
           true => unsafe(_free_in_region(state, p))
         )
       )
     )
   )
 );
-/// The compiler's heap on Linux (`src/main.yo`), as it is before the first
+/// The compiler's heap on Linux and macOS (`src/main.yo`), as it is before the first
 /// block. A function, not a constant: a `TlsfHeap` is not copied.
 image_heap :: (fn() -> comptime(ImageHeapAlloc))(
   ImageHeapAlloc(_mode : _UNKNOWN, _heap : TlsfHeap(base : .None, len : usize(0), ready : false))

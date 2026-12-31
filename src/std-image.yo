@@ -48,7 +48,8 @@ _CENSUS :: comptime_read_file("./module-variables.tsv");
 /// imports. A module outside the list is evaluated on top.
 STD_IMAGE_MODULES :: "string/index.yo string/string.yo string/rune.yo string/string-builder.yo string/unicode.yo fmt/index.yo fmt/display.yo fmt/spec.yo error.yo assert.yo env.yo path.yo collections/index.yo collections/array-list.yo collections/hash-map.yo collections/hash-set.yo collections/btree-map.yo collections/btree-set.yo collections/deque.yo collections/ordered-map.yo collections/priority-queue.yo io/index.yo io/bufio.yo io/stdio.yo fs/index.yo fs/file.yo fs/dir.yo fs/metadata.yo fs/temp.yo fs/types.yo fs/walker.yo process/index.yo process/command.yo time/index.yo time/datetime.yo time/duration.yo time/instant.yo time/sleep.yo cli/arg-parser.yo build.yo";
 _MAGIC :: u64(0x31474d495f4f59);
-_PAGE :: usize(4096);
+/// The largest page of a target that has images: macOS on arm64.
+_PAGE :: usize(16384);
 // The header: words of eight bytes, then the key, one byte per variable (1 when
 // the image holds it), the variables' bytes. The heap starts at a page.
 _H_MAGIC :: usize(0);
@@ -358,19 +359,24 @@ _clear_padding :: (fn(path : &String, sizes : &ArrayList(usize), rows : PaddingR
     return(.Err(`${path.*} has ${_header(start, _H_ROWS)} variables, not ${sizes.len()}`));
   });
   mut(walk) := unsafe(PaddingWalk.new(rows, heap));
-  (mut(at) : usize) = (start + _header(start, _H_VARS));
-  for(sizes.indices(), i => {
-    row := usize(walk.roots(i));
-    known := walk.size_of_row(row);
-    if((known != usize(0)) && (known != sizes(i)) && walk.fault.is_empty(), {
-      walk.fault = `a variable of ${sizes(i)} bytes has the type ${walk.name(row)} of ${known}`;
+  for(usize(0) .. usize(2), round => {
+    walk.left_out = (round == usize(1));
+    (mut(at) : usize) = (start + _header(start, _H_VARS));
+    for(sizes.indices(), i => {
+      if(unsafe(_at(flags + i).*) == u8(0) == walk.left_out, {
+        row := usize(walk.roots(i));
+        known := walk.size_of_row(row);
+        if((known != usize(0)) && (known != sizes(i)) && walk.fault.is_empty(), {
+          walk.fault = `a variable of ${sizes(i)} bytes has the type ${walk.name(row)} of ${known}`;
+        });
+        walk.value(at, row);
+        // A variable of the process holds a time, or an address: none of it stays.
+        if(walk.left_out, clear_bytes(at, sizes(i)));
+      });
+      at = (at + _round_up(sizes(i), usize(8)));
     });
-    walk.value(at, row);
-    // A variable of the process holds a time, or an address: none of it stays.
-    if(unsafe(_at(flags + i).*) == u8(0), clear_bytes(at, sizes(i)));
-    at = (at + _round_up(sizes(i), usize(8)));
+    walk.finish();
   });
-  walk.finish();
   _r := unsafe(sys_mmap.munmap(_at(start), size));
   if(walk.fault.is_empty(), .Ok(walk), {
     _done_with(&walk);
@@ -422,6 +428,9 @@ _join_cleared :: (fn(a : &String, b : &String, walk : &PaddingWalk, ensures(matc
   moved := _word(pa + (_H_ANCHOR * usize(8))).wrapping_sub(_word(pb + (_H_ANCHOR * usize(8))));
   heap_at := _header(pa, _H_HEAP_AT);
   mut(fixes) := ArrayList(u8).new();
+  // A word in a block that only a left-out variable leads to is not read: a
+  // lock of the process, for one, which holds an address of its thread.
+  mut(unread) := ArrayList(usize).new();
   mut(strange) := ArrayList(String).new();
   (mut(n_strange) : usize) = usize(0);
   (mut(at) : usize) = _HEADER_BYTES;
@@ -429,14 +438,18 @@ _join_cleared :: (fn(a : &String, b : &String, walk : &PaddingWalk, ensures(matc
     wa := _word(pa + at);
     wb := _word(pb + at);
     if(wa != wb, {
-      if((moved != u64(0)) && (wa.wrapping_sub(wb) == moved), _push_word(&mut fixes, u64(at)), {
-        n_strange = (n_strange + usize(1));
-        if(n_strange <= usize(20), {
-          where_ := if(at >= heap_at, `heap+${at - heap_at}`, `head+${at}`);
-          what := if(at >= heap_at, walk.what_is_at(at - heap_at), String.from("a module variable"));
-          strange.push(`${where_}: ${wa:x} and ${wb:x}, ${what}`);
-        });
-      });
+      cond(
+        ((moved != u64(0)) && (wa.wrapping_sub(wb) == moved)) => _push_word(&mut fixes, u64(at)),
+        ((at >= heap_at) && walk.is_left_out(at - heap_at)) => unread.push(at),
+        true => {
+          n_strange = (n_strange + usize(1));
+          if(n_strange <= usize(20), {
+            where_ := if(at >= heap_at, `heap+${at - heap_at}`, `head+${at}`);
+            what := if(at >= heap_at, walk.what_is_at(at - heap_at), String.from("a module variable"));
+            strange.push(`${where_}: ${wa:x} and ${wb:x}, ${what}`);
+          });
+        }
+      );
     });
   });
   _r := unsafe(sys_mmap.munmap(_at(pa), size));
@@ -449,8 +462,10 @@ _join_cleared :: (fn(a : &String, b : &String, walk : &PaddingWalk, ensures(matc
   fd := unsafe(open_sync(c.ptr().unwrap(), O_WRONLY | O_CLOEXEC, i32(0)));
   mut(count) := ArrayList(u8).new();
   _push_word(&mut count, u64(n));
-  // The fixes first: an image without its count is not one that has none.
-  ok := ((fd >= i32(0)) && ((n == usize(0)) || _write_all(fd, unsafe(_address((*void)(fixes.ptr().unwrap()))), fixes.len(), size)) && _write_all(fd, unsafe(_address((*void)(count.ptr().unwrap()))), usize(8), _H_FIXES * usize(8)));
+  mut(zero) := ArrayList(u8).new();
+  _push_word(&mut zero, u64(0));
+  // The count of the fixes last: an image without it is not one that has none.
+  ok := ((fd >= i32(0)) && unread.iter().all(at => _write_all(fd, unsafe(_address((*void)(zero.ptr().unwrap()))), usize(8), at.*)) && ((n == usize(0)) || _write_all(fd, unsafe(_address((*void)(fixes.ptr().unwrap()))), fixes.len(), size)) && _write_all(fd, unsafe(_address((*void)(count.ptr().unwrap()))), usize(8), _H_FIXES * usize(8)));
   if(fd >= i32(0), {
     close_sync(fd);
   });
@@ -599,12 +614,17 @@ _use :: (fn(fd : i32, rows : &ArrayList(ModuleVariable), ensures(match(&r, .Err(
     });
     at = (at + _round_up(rows(i).size, usize(8)));
   });
+  // The two writers had the executable at one address, so no word is known to
+  // move with it: right for one that never moves, and by chance for another.
+  moved := u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))).wrapping_sub(_word(head + (_H_ANCHOR * usize(8))));
+  if((moved != u64(0)) && (n_fixes == usize(0)), {
+    return(.Err(String.from("it is for the executable at another address, and says of no word that it moves")));
+  });
   if(_map(fd, heap_at, heap, base).is_none(), {
     return(.Err(String.from("its address is taken")));
   });
   // Nothing fails from here on.
-  moved := u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))).wrapping_sub(_word(head + (_H_ANCHOR * usize(8))));
-  if((moved != u64(0)) && (n_fixes > usize(0)), {
+  if(moved != u64(0), {
     end := (heap_at + heap);
     fixes := match(
       _map(fd, end, n_fixes * usize(8), usize(0)),
