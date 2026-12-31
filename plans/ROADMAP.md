@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-30.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-31.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -21,10 +21,10 @@ is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
 maintained.
 
-## Now: v0.2.98 to v0.2.101, then v0.3.0
+## Now: v0.2.99 to v0.2.101, then v0.3.0
 
-Last published: v0.2.97 (2026-12-30), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.97>.
+Last published: v0.2.98 (2026-12-31), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.98>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -41,7 +41,6 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. With `YO_BORROW_FACTS=pass` the loan-facts pass judges every body or ends with an error ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm, for programs and shared libraries; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). Every host's bundle has the image of the evaluated std, so a `yo` command does not evaluate std again ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)). An applied trait takes `Tr(Item :: T)` beside `Tr(Item := T)` (VERDICTS-139). | Gate G-b (§14.5) |
 | v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
 | v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |

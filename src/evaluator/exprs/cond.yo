@@ -52,7 +52,7 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message } :: import("../../error.yo");
-{ merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms, witness_as_bool_note } :: import("../utils.yo");
+{ merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms, witness_as_bool_note, adopt_byte_pointer_literal } :: import("../utils.yo");
 { clause_head_of_check, condition_type_error } :: import("../clause-message.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -788,6 +788,11 @@ evaluate_cond :: (
           try(check_comptime_int_expr_fits(&ci_body, &vts.ty, ctx));
           try(check_comptime_int_expr_fits(&ci_body, &result_ty, ctx));
           ci_bi = (ci_bi + usize(1));
+        });
+        // Literal arms of a `*char` `cond` are C strings, each of them.
+        (bp_bi : usize) = usize(0);
+        while(bp_bi < bodies.len(), bp_bi = (bp_bi + usize(1)), {
+          match(bodies.get(bp_bi).cloned(), .Some(bp) => adopt_byte_pointer_literal(&bp, &result_ty, &env, ctx), .None => ());
         });
         (nb_ai : usize) = usize(0);
         while(nb_ai < never_bodies.len(), {

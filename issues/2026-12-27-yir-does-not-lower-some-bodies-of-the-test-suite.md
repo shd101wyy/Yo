@@ -10,7 +10,7 @@ A survey (`YO_YIR=survey`) over the 476 files of `tests/` on 2026-12-27, with th
 | `closure` 587 (a generic function whose value is a closure of one of two arms), `unsized-places` 378 | an expression with no lowering | none |
 | `generic-instantiation-compat` 180, 186, 189 | a variable of an enclosing body | none |
 | `c-function-value` 302 | a constant record that holds a C function | `issues/fixed/2026-12-27-yir-refuses-a-constant-record-that-holds-a-c-function.md` |
-| `spec/refine-types` 52, 133, 152 | nothing binds a type argument computed at compile time | `issues/2026-12-27-yir-refuses-a-call-whose-result-type-is-computed-from-a-compile-time-value.md` |
+| `spec/refine-types` 52, 133, 152 | nothing binds a type argument computed at compile time | `issues/fixed/2026-12-27-yir-refuses-a-call-whose-result-type-is-computed-from-a-compile-time-value.md` |
 
 The numbers are the lines of the bodies.
 

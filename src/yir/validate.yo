@@ -436,8 +436,35 @@ _v4_address :: (fn(object : &TypeValue, path : &ArrayList(u32), ty : &TypeValue,
 _pointee_of :: (fn(ty : &TypeValue, ensures(to.is_none() || _is_ref(ty) || _is_ptr(ty))) -> (to : Option(TypeValue)))(
   match(&step_base(ty), Rc(.Reference(to, _, _)) => .Some(Rc.clone(to)), Rc(.Pointer(to)) => .Some(Rc.clone(to)), _ => .None)
 );
+/// Whether a statement fills the whole of local `l` with a `captures` record,
+/// or with a reference to a local that one fills.
+_holds_captures :: (fn(body : &Body, l : LocalId, lent : bool, ensures(!holds || !body.stmts.is_empty())) -> (holds : bool))({
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    found := match(
+      &body.stmts(s),
+      .Assign(.Some(dest), rv) => if(
+        (usize(dest.*) < body.places.len()) && (body.places(usize(dest.*)).local == l) && (body.places(usize(dest.*)).step_count == u32(0)),
+        match(
+          rv,
+          .Aggregate(kind, _, _) => (kind.* == AggregateKind.Captures),
+          .Ref(_, of, _) => (
+            !lent && (usize(of.*) < body.places.len()) && (body.places(usize(of.*)).step_count == u32(0)) && recur(body, body.places(usize(of.*)).local, true)
+          ),
+          _ => false
+        ),
+        false
+      ),
+      _ => false
+    );
+    if(found, {
+      return(true);
+    });
+  });
+  false
+});
 /// V1 for `Body.slot_literals`: a row names a local of the body, once, and
-/// some statement fills the whole of that local with a `captures` record.
+/// that local holds a `captures` record or a reference to one.
 _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   (mut(r) : usize) = usize(0);
   while(r < body.slot_literals.len(), r = (r + usize(1)), {
@@ -451,46 +478,8 @@ _v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(
           _report(out, Rule.V1, .None, .Some(l), `slot literals ${k} and ${r} are both _${l}`);
         });
       });
-      (mut(filled) : bool) = false;
-      (mut(s) : usize) = usize(0);
-      while(s < body.stmts.len(), s = (s + usize(1)), {
-        match(
-          &body.stmts(s),
-          .Assign(dest, rv) => match(
-            dest,
-            .Some(d) => if((usize(d.*) < body.places.len()) && (body.places(usize(d.*)).local == l) && (body.places(usize(d.*)).step_count == u32(0)), {
-              match(
-                rv,
-                .Aggregate(kind, _, _) => if(kind.* == AggregateKind.Captures, {
-                  filled = true;
-                }),
-                .Use(_) => (),
-                .Ref(..) => (),
-                .AddrOf(_) => (),
-                .Call(..) => (),
-                .Discriminant(_) => (),
-                .Len(_) => (),
-                .Prim(..) => (),
-                .Cast(..) => (),
-                .Opaque(..) => ()
-              );
-            }),
-            .None => ()
-          ),
-          .Read(_) => (),
-          .Drop(..) => (),
-          .StorageDead(_) => (),
-          .Check(..) => (),
-          .Suspend(..) => (),
-          .Asm(..) => (),
-          .Branch(..) => (),
-          .Jump(_) => (),
-          .Return => (),
-          .Diverge => ()
-        );
-      });
-      if(!filled, {
-        _report(out, Rule.V1, .None, .Some(l), `slot literal ${r} is _${l}, which no statement fills with a captures record`);
+      if(!_holds_captures(body, l, false), {
+        _report(out, Rule.V1, .None, .Some(l), `slot literal ${r} is _${l}, which no statement fills with a captures record or a reference to one`);
       });
     });
   });

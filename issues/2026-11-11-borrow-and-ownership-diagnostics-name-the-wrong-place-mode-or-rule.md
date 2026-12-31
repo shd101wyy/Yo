@@ -9,7 +9,7 @@ Found 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 C8): one roll-up of every misleading message the ten
 probing lanes met, grouped by cause. Measured on develop `64f33c710`. Related open documents, not repeated here:
 `issues/e0908-calls-an-untyped-self-receiver-a-match-or-for-binding.md`,
-`issues/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md`,
+`issues/fixed/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md`,
 `issues/2026-11-07-origin-mismatch-diagnostics-print-the-declared-type-without-its-origins.md`,
 `issues/2026-11-07-e0909-is-raised-with-three-meanings-under-one-registry-entry.md`,
 `issues/2026-11-07-yo-explain-e0911-e0912-e0910-teach-the-pre-decision-43-model.md`,

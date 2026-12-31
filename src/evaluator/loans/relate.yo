@@ -1153,7 +1153,8 @@ _Slot :: struct(
   /// Those of `from` that the outermost type around it with an argument's
   /// shape says.
   outer : ArrayList(usize),
-  /// It is in a part that is written as an argument of the frame, which `from` says.
+  /// It is in a part that is written as an argument of the frame, or in the
+  /// frame's own type where a field holds it: `from` says which position it is.
   told : bool
 );
 derive(_Slot, Clone);
@@ -1424,6 +1425,7 @@ _match_itself :: (fn(f : &_Frame, slots : &mut ArrayList(_Slot), ensures(slots.l
       slots(o).from.push(j);
       slots(o).outer.clear();
       slots(o).outer.push(j);
+      slots(o).told = true;
       j = (j + usize(1));
     });
   });
@@ -1484,10 +1486,11 @@ _mark_told :: (fn(f : &mut _Frame, slots : &ArrayList(ArrayList(ArrayList(_Slot)
 });
 /// Whether `s` is a reference that the definition writes and does not name: it
 /// has no mark, and every argument of its shape is one that the constructor
-/// marked (`_mark_told`).
+/// marked (`_mark_told`). The arguments of the frame's own type have no mark
+/// where a field holds it (`next : Option(Box(Self))`), and are the frame's.
 _is_own_elision :: (fn(f : &_Frame, s : &_Slot, ensures(!yes || !s.from.is_empty())) -> (yes : bool))({
   unmarked := match(&s.own.origin, Rc(.OriginSet(places, elided)) => (elided.* && places.is_empty()), _ => false);
-  if(!unmarked || s.variable.is_some() || (s.own.kind != PositionKind.Reference) || s.from.is_empty(), {
+  if(!unmarked || s.told || s.variable.is_some() || (s.own.kind != PositionKind.Reference) || s.from.is_empty(), {
     return(false);
   });
   (mut(a) : usize) = usize(0);
@@ -2730,7 +2733,11 @@ BoundCall :: struct(
   /// The parameter that holds the function.
   param : Option(usize),
   bound : TypeValue,
-  callee : TypeValue
+  callee : TypeValue,
+  /// The instance names the capture record of a closure and not its function
+  /// type: `callee` is the slot's own trait, which does not say what an `R` in
+  /// its result holds.
+  by_slot : bool
 );
 derive(BoundCall, Clone);
 /// The calls that a signature's function traits let its callee make: one for
@@ -2754,7 +2761,7 @@ bound_calls :: (
   while(i < met.len(), i = (i + usize(1)), {
     at := match(_id_and_name(&met(i)), .Some((id, _)) => match(_binding_of(&id, &bindings.*), .Some(k) => k, .None => continue), .None => continue);
     is_ := bindings(at).clone();
-    callee := match(&is_.ty, .Some(ty) => match(function_of(ty), .Some(f) => f, .None => continue), .None => continue);
+    (callee, by_slot) := match(&is_.ty, .Some(ty) => match(_called_as(ty, &met(i)), .Some(f) => f, .None => continue), .None => continue);
     if(calls.iter().any({ as_ : &is_.as_ }(c) => (c.as_ == as_.*)), {
       continue;
     });
@@ -2773,17 +2780,23 @@ bound_calls :: (
         .None => ()
       );
     });
-    try(_calls_by_bound(&met(i), &is_.as_, param, &callee, &met, bindings, &mut calls));
+    try(_calls_by_bound(&met(i), &is_.as_, param, &callee, by_slot, &met, bindings, &mut calls));
   });
   i = usize(0);
   while((i < params.len()) && (i < insts.len()), i = (i + usize(1)), {
     slot := _referent(&params(i));
     if(match(&slot, Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false), {
-      match(function_of(&insts(i)), .Some(callee) => try(_calls_by_bound(&slot, &String.new(), .Some(i), &callee, &met, bindings, &mut calls)), .None => ());
+      match(_called_as(&insts(i), &slot), .Some((callee, by_slot)) => try(_calls_by_bound(&slot, &String.new(), .Some(i), &callee, by_slot, &met, bindings, &mut calls)), .None => ());
     });
   });
   .Ok(calls)
 });
+/// The function type that `inst`, what a call gives for `slot`, is called by, and
+/// whether only the slot says it: an instance made for a closure can have its
+/// capture record there.
+_called_as :: (fn(inst : &TypeValue, slot : &TypeValue, ensures(as_.is_none() || function_of(inst).is_some() || function_of(slot).is_some())) -> (as_ : Option(Tuple(TypeValue, bool))))(
+  match(function_of(inst), .Some(f) => .Some((f, false)), .None => match(function_of(slot), .Some(f) => .Some((f, true)), .None => .None))
+);
 /// One entry of `calls` for each function trait that the variable or `Impl`
 /// `slot` is bounded by.
 _calls_by_bound :: (
@@ -2792,6 +2805,7 @@ _calls_by_bound :: (
     as_ : &String,
     param : Option(usize),
     callee : &TypeValue,
+    by_slot : bool,
     met : &ArrayList(TypeValue),
     bindings : &mut ArrayList(TypeBinding),
     calls : &mut ArrayList(BoundCall),
@@ -2827,7 +2841,7 @@ _calls_by_bound :: (
           read := try(bind_from_instance(bindings.clone(), &parts, &given));
           bindings.* = read;
         });
-        calls.push(BoundCall(as_ : as_.clone(), param : param, bound : Rc.clone(bounds(b)), callee : Rc.clone(callee.*)));
+        calls.push(BoundCall(as_ : as_.clone(), param : param, bound : Rc.clone(bounds(b)), callee : Rc.clone(callee.*), by_slot : by_slot));
       },
       _ => ()
     );

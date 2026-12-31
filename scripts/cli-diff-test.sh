@@ -82,6 +82,10 @@
 #                                         a case that fetches a local git
 #                                         dependency (./remote.git) needs it,
 #                                         since --offline fetches nothing
+#                  backend=c              the case is about the C of a program,
+#                                         or about a C compiler that reads no
+#                                         LLVM IR: it runs with YO_BACKEND=c,
+#                                         whatever backend the run has
 #                  timeout=<seconds>      (default 300, per command)
 #                  env=K=V                extra environment for the run (one
 #                                         per line, repeatable). `<PROJ>` and
@@ -111,6 +115,14 @@
 #
 #   scripts/cli-diff-test.sh [case ...]            # score against goldens
 #   scripts/cli-diff-test.sh --record [case ...]   # (re)record the goldens
+#
+# ── Another backend ─────────────────────────────────────────────────────────
+#   YO_BACKEND=llvm scripts/cli-diff-test.sh       # the same goldens
+#
+# runs every case without `backend=c` through LLVM. What only says that it did
+# is left out of the comparison: the files a build leaves beside its output
+# (`<output>_ir.ll`, `<output>_chunk000.c`, …), and the lines that count
+# functions and files.
 #
 # ── Per-case verdicts (same vocabulary as scripts/diff-test.sh) ─────────────
 #   PASS         the run matches the recorded goldens
@@ -515,6 +527,8 @@ run_case() {
     mv "$fx" "${fx%.fixture}"
   done
 
+  [[ "$(opt "$cdir" backend "")" == c ]] && export YO_BACKEND=c
+
   local -a envkv=() kv
   # A case is hermetic unless it declares network=1: YO_OFFLINE=1 lets no
   # command fetch. A case that fetches a local git dependency declares
@@ -628,6 +642,13 @@ for cdir in "${CASES[@]}"; do
     continue
   fi
   normalize_stream "$work/run/proj" "$work/run/home" < "$work/run/stdout.raw" > "$work/run.out"
+  if [[ -n "${YO_BACKEND:-}" && "$(opt "$cdir" backend "")" != c ]]; then
+    extra_ignores+=$'\n*_ir.ll\n*_ir[0-9][0-9][0-9].ll\n*_chunk[0-9][0-9][0-9].c\n*_chunk_headers.c'
+    said='^\[emit\] llvm: printed [0-9]+ of '
+    grep -q '^chunks: ' "$cdir/expected_stdout" 2>/dev/null || said+='|^chunks: [0-9]+ unit'
+    grep -vE "$said" "$work/run.out" > "$work/run.kept" || true
+    mv "$work/run.kept" "$work/run.out"
+  fi
   apply_stdout_filters "$work/run.out"
   snapshot_tree "$work/run/proj" "$extra_ignores" > "$work/run.proj.manifest"
   snapshot_tree "$work/run/home" "$extra_ignores" > "$work/run.home.manifest"
