@@ -4,7 +4,9 @@
 option) that no code path reads; users reasonably believe private items were
 included in the output
 
-**Status:** open. Found 2026-10-03 while fixing
+**Fixed (2026-12-31):** cc4dc35fde removed the flag. Pinned by the CLI case `doc-document-private-is-unknown`.
+
+**Status:** open when filed. Found 2026-10-03 while fixing
 `yo-doc-without-std-path-silently-emits-token-only-docs.md` (the export filter
 added there had to decide whether `include_private` gates it — it cannot,
 because the flag is currently inert in the EVALUATED path too, and the two

@@ -3,7 +3,9 @@
 **Severity:** S3 — docs untruth on a user-facing reference surface; every
 other flag named there is real, so the one invented name erodes the block.
 
-**Status: OPEN.** Found 2026-10-03 while fixing
+**Fixed (2026-12-31):** the documentation no longer mentions `yo doc --name`; the repairing commit was not identified.
+
+**Status:** open when filed. Found 2026-10-03 while fixing
 `issues/fixed/yo-doc-help-omits-the-implemented---version-flag.md` (a
 help-truth audit of the same command).
 

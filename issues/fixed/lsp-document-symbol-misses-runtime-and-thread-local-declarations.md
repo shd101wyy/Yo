@@ -8,6 +8,8 @@ documentSymbol AND workspace/symbol. Found 2026-09-30 by the closeout
 review of the 2026-09-29 audit's documentSymbol fix — the audit itself only
 listed the typed-declaration form.
 
+**Fixed (2026-12-31):** the client-visible behaviour this asks for is in the tree; repaired by 75dea80d52 (#1064), the commit that also filed this document. Tests: `tests/internal/lsp-protocol.test.yo` and the `lsp-*` CLI cases.
+
 ## Reproduction
 
 ```rust

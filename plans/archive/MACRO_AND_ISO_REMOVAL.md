@@ -479,7 +479,7 @@ migrate every caller.
   `___drop` directly, and the assertion covers `for` only.
 - Token synthesis reuses `_synth_desugar_tok` (`src/expr.yo:1212`) and never
   clones `Token.input`: the first `if` desugar did, and cost 4× wall time
-  and 2.8× RSS (`issues/desugar-token-clones-evaluator-regression.md`).
+  and 2.8× RSS (`issues/fixed/desugar-token-clones-evaluator-regression.md`).
   Measure `check ./src` time and peak RSS before and after.
 
 **The retained-macro rule** (the `if` → `cond` precedent, MACRO_POLICY "What

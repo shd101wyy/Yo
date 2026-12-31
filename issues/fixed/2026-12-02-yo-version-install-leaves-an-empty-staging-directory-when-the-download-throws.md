@@ -2,6 +2,8 @@
 
 **Severity:** S3 — every failed download (no network, DNS failure) leaves one empty directory under `~/.cache/yo/versions/`; harmless individually, but 39 of them had accumulated on the reporting machine, next to the real version directories (found by the 2026-12-02 build-system audit).
 
+**Fixed (2026-12-31):** a download that throws leaves nothing in the version cache with yo-b1b (e298e7ce56); the repairing commit was not identified. Pinned by the CLI case `version-install-failed-download-leaves-nothing`.
+
 ## Reproducer
 
 A private `HOME` and no network (a network namespace without interfaces):
