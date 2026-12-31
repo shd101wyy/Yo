@@ -16,10 +16,10 @@ On `x86_64-pc-windows-msvc`, `yo compile a.yo --cc clang`:
 
 | Printer | The report |
 | --- | --- |
-| C from the lowered body (the default since v0.2.98), and LLVM | `integer addition overflow (at a.yo:266:418)` |
+| C from the lowered body (the default since v0.2.98) | `integer addition overflow (at a.yo:266:418)` |
 | C from the tree (`YO_EMIT_VIA=tree`) | another text at the same line of output; the exit code is the same |
 
-On Linux all three say the addition.
+On Linux both of them and LLVM say the same. The run stopped at this difference, so LLVM was not compared on Windows for this seed.
 
 ## Root cause
 
