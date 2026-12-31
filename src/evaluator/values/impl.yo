@@ -443,6 +443,12 @@ _c_len_u64 :: (fn(xs : &ArrayList(u64), ensures(n == xs.len())) -> (n : usize))(
 // Static-argument inference's candidate index (`impls_of_constructor_method`,
 // at the end of this file): the concrete impls' methods on instances of a type
 // constructor, and the generic candidates per `(constructor fid, method)`.
+_MemberMiss :: struct(ctor_fid : String, receiver_ty : TypeValue, name : String, env : Environment, error : YoError);
+derive(_MemberMiss, Clone);
+(g_member_misses : RefCell(ArrayList(_MemberMiss))) = RefCell(ArrayList(_MemberMiss)).new(ArrayList(_MemberMiss).new());
+/// `${ctor_fid}.${member}` of every member a CONCRETE impl registered on an
+/// instance of a type constructor.
+(g_ctor_concrete_members : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (g_ctor_concrete_methods : RefCell(ArrayList(_CtorConcreteMethod))) = RefCell(ArrayList(_CtorConcreteMethod)).new(ArrayList(_CtorConcreteMethod).new());
 (g_ctor_method_cache : RefCell(HashMap(String, _CtorMethodCacheEntry))) = RefCell(HashMap(String, _CtorMethodCacheEntry)).new(HashMap(String, _CtorMethodCacheEntry).new());
 /// ENV-THREADING variant of the hook. `TraitCheckResult` lives in
@@ -12688,12 +12694,6 @@ _CtorMethodCacheEntry :: struct(epoch : u64, impls : ArrayList(CtorMethodImpl));
 // every impl of the program is registered
 // (issues/fixed/2026-12-31-check-accepts-a-missing-method-on-self-in-a-generic-impl-nothing-instantiates.md).
 // ---------------------------------------------------------------------------
-_MemberMiss :: struct(ctor_fid : String, receiver_ty : TypeValue, name : String, env : Environment, error : YoError);
-derive(_MemberMiss, Clone);
-(g_member_misses : RefCell(ArrayList(_MemberMiss))) = RefCell(ArrayList(_MemberMiss)).new(ArrayList(_MemberMiss).new());
-/// `${ctor_fid}.${member}` of every member a CONCRETE impl registered on an
-/// instance of a type constructor.
-(g_ctor_concrete_members : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 _note_concrete_ctor_member :: (fn(receiver_ty : &TypeValue, name : &String) -> unit)({
   fid := instance_constructor_fid(receiver_ty);
   if(fid.len() > usize(0), {
