@@ -112,7 +112,7 @@
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since, expects_a_reference } :: import("../utils.yo");
 { type_key, trait_instance_key, no_value_bindings, integer_argument_text, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
-{ note_open_operand_operator } :: import("../../expr-info.yo");
+{ note_open_operand_operator, lookup_generic_trial_error, trial_body_site } :: import("../../expr-info.yo");
 { type_holds_closure_loans, reject_compile_time_exclusive_lend, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, origin_temporary_entry, call_params, method_call_receiver, _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { method_call_fn_type, lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body, float_digits_at_type } :: import("../utils.yo");
 
@@ -762,6 +762,99 @@ TypeParameterSelf :: enum(
   /// bug: what disagrees.
   Disagrees(text : String)
 );
+/// The record of `receiver` in an instance of a body whose check ended at an error
+/// that it kept for the calls to resolve (`record_generic_trial_error`): the check
+/// recorded nothing past that point. `own_ty` is the receiver's own type.
+///
+/// A parameter is typed as the definition declares it. Any other receiver of a
+/// type `&U` is typed by the type parameter that is bound to `&U`, unless another
+/// one is bound to `U`, whose reference it may be as well. `.None` where the
+/// receiver has no such parameter, and in a body whose check came to its end.
+_unchecked_receiver_of :: (
+  fn(receiver : &AstExpr, own_ty : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(rec) => (!rec.exact && t_slot_is_borrow(own_ty)), .None => true))) -> (r : Option(TypeParameterReceiver))
+)({
+  if(!t_slot_is_borrow(own_ty), {
+    return(Option(TypeParameterReceiver).None);
+  });
+  written := match(&ctx.currently_specializing_function, .Some(info) => match(&info.original_func_value, Rc(.FuncVal(fv, _)) => Rc.clone(fv), _ => return(Option(TypeParameterReceiver).None)), .None => return(Option(TypeParameterReceiver).None));
+  if(lookup_generic_trial_error(&trial_body_site(&written.*.body)).is_none(), {
+    return(Option(TypeParameterReceiver).None);
+  });
+  definition := get_func_type(&written.*.func_id);
+  if(!is_function_type(&definition), {
+    return(Option(TypeParameterReceiver).None);
+  });
+  slots := fn_param_slots(&definition);
+  if(ast_expr_is_atom(receiver), {
+    (i : usize) = usize(0);
+    while(i < written.*.params.len(), i = (i + usize(1)), {
+      if(ast_expr_is_atom_of(receiver, &written.*.params(i)), {
+        return(match(slots.get(i), .Some(slot) => _receiver_of_declared_type(&slot), .None => Option(TypeParameterReceiver).None));
+      });
+    });
+  });
+  own_key := type_key(&resolve_cell_chain(own_ty));
+  referent_key := type_key(&resolve_cell_chain(&t_slot_pointee(own_ty)));
+  (mut(found) : Option(TypeParameterReceiver)) = Option(TypeParameterReceiver).None;
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    for(&get_all_some_types(&match(slots.get(i), .Some(slot) => slot, .None => t_unit())), some_ty => {
+      match(
+        _receiver_of_declared_type(some_ty),
+        .Some(rec) => match(
+          _binding_of_type_parameter(&rec, env),
+          .Some(bound) => {
+            key := type_key(&bound);
+            if(key == referent_key, {
+              return(Option(TypeParameterReceiver).None);
+            });
+            if(key == own_key, {
+              found = Option(TypeParameterReceiver).Some(rec);
+            });
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  });
+  found
+});
+/// The record of a receiver that a definition declares with the type `declared`:
+/// `F`, or references to it.
+_receiver_of_declared_type :: (fn(declared : &TypeValue, ensures(match(&r, .Some(rec) => (!rec.exact && rec.binder.is_some()), .None => true))) -> (r : Option(TypeParameterReceiver)))({
+  (cur : TypeValue) = match(declared, Rc(.ValueSlot(held)) => Rc.clone(held), _ => Rc.clone(declared));
+  (n : usize) = usize(0);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    n = (n + usize(1));
+  });
+  match(
+    t_refine_inner(&cur),
+    Rc(.SomeT({ name })) => if(is_type_variable(&cur) && !name.*.is_empty() && (name.* != "Self"), Option(TypeParameterReceiver).Some(TypeParameterReceiver(depth : n, binder : Option(String).Some(name.clone()), exact : false)), Option(TypeParameterReceiver).None),
+    _ => Option(TypeParameterReceiver).None
+  )
+});
+/// What `env` binds the type parameter of `rec` to, `.None` when no concrete
+/// binding of it is in reach.
+_binding_of_type_parameter :: (fn(rec : &TypeParameterReceiver, env : &Environment, ensures(rec.binder.is_some() || r.is_none())) -> (r : Option(TypeValue)))(
+  match(
+    &rec.binder,
+    .Some(bn) => match(
+      find_variable_in_env(env, bn),
+      .Some(bv) => match(
+        bv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(bt))) => {
+          target := resolve_cell_chain(&bt);
+          if(is_some_type(&target), Option(TypeValue).None, Option(TypeValue).Some(target))
+        },
+        _ => Option(TypeValue).None
+      ),
+      .None => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
 /// `Self = F` for a receiver that the body's check typed by the type parameter
 /// of `rec`, now concrete: `own_ty`, the receiver's own type, with the recorded
 /// references taken off, which is what the parameter is bound to (`bound_ty`,
@@ -810,23 +903,7 @@ _type_parameter_self :: (
   ) -> (r : TypeParameterSelf)
 )({
   rec := match(g_type_parameter_receivers.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(d) => d, .None => return(TypeParameterSelf.NotAParameter));
-  bound_ty := match(
-    &rec.binder,
-    .Some(bn) => match(
-      find_variable_in_env(env, bn),
-      .Some(bv) => match(
-        bv.*.value().get(usize(0)),
-        .Some(Rc(.TypeVal(bt))) => {
-          target := resolve_cell_chain(&bt);
-          if(is_some_type(&target), Option(TypeValue).None, Option(TypeValue).Some(target))
-        },
-        _ => Option(TypeValue).None
-      ),
-      .None => Option(TypeValue).None
-    ),
-    .None => Option(TypeValue).None
-  );
-  type_parameter_self_of(&rec, &bound_ty, own_ty)
+  type_parameter_self_of(&rec, &_binding_of_type_parameter(&rec, env), own_ty)
 });
 /// The traits a call of `label` on a value of type `receiver` takes its method
 /// from inside a clause of a trait member: with `Self` the receiver, the trait
@@ -2974,6 +3051,9 @@ _find_receiver_method_of :: (
         .None => ()
       );
     }, {
+      if(g_type_parameter_receivers.with({ tp_site : &tp_site }(m) => m.get(tp_site).is_none()), {
+        match(_unchecked_receiver_of(&receiver_expr, &tp_own, env, ctx), .Some(rec) => g_type_parameter_receivers.with_mut({ tp_site, rec }(m) => m.insert(tp_site.clone(), rec.clone())), .None => Option(TypeParameterReceiver).None);
+      });
       match(
         _type_parameter_self(&tp_site, &tp_own, env),
         .Is(tp_ty) => {
