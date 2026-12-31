@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a correct proof that names a long text is not judged, and string literals take about a third of the time of a check of all of Lean's core
 
-**Status:** fixed in v0.2.98. Found 2026-12-30 by the early trial of step K3
+**Status:** fixed in v0.2.99. Found 2026-12-30 by the early trial of step K3
 ([`KERNEL_LEAN_CORE_TRIAL.md`](../../plans/backlog/KERNEL_LEAN_CORE_TRIAL.md)).
 
 `yo kernel check` accepts each of these. The time is linear in the length, and the factor is large (Lean 4.38.0-rc1, the
