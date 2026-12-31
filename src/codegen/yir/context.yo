@@ -20,7 +20,7 @@
 { is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { FfiCheck, FfiCheckForm, get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
 { FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
-{ should_skip_function_codegen, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
+{ should_skip_function_codegen, declare_value_function, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
 { generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { emit_unsized_place_drop } :: import("../exprs/rc-fns.yo");
@@ -54,7 +54,9 @@ returned_future :: (fn(context : &mut FunctionGenerationContext, instance : &Fun
 /// printed.
 _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
   entry := match(context.base.get_function_entry(instance), .Some(found) => found, .None => return(_member_symbol(context, instance.text())));
-  if((entry.c_name.len() == usize(0)) || should_skip_function_codegen(instance, &entry.c_name, &entry.value), {
+  // Calls of a function that only calls a builtin are the builtin: who asks
+  // for its symbol takes its address.
+  if((entry.c_name.len() == usize(0)) || (should_skip_function_codegen(instance, &entry.c_name, &entry.value) && !declare_value_function(instance, &mut context.base)), {
     return(.None);
   });
   result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
