@@ -2,8 +2,10 @@
 { assert } :: import("../assert");
 { FixedBufferAllocator } :: import("./fixed-buffer");
 registry :: import("./registry");
-// A buffer that starts one byte past its holder, so it is not 64-aligned.
-_Odd :: struct(pad : u8, data : Array(u8, 1024));
+/// The first index of `buf`, 0 or 1, whose address is no multiple of 64.
+_misaligned_from :: (fn(buf : &mut Array(u8, 1024), ensures(at <= usize(1))) -> (at : usize))(
+  if((unsafe(registry.address_of((*void)(addr_of(buf.*)))) % usize(64)) == usize(0), usize(1), usize(0))
+);
 test("freeing the most recent block gives its bytes back, freeing another does not", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
   fba := FixedBufferAllocator.new(&mut buf.*);
@@ -83,8 +85,10 @@ test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start
   assert(t.alloc(usize(64), usize(16)).is_none(), "a request past the remaining bytes is .None");
   assert(tiny.live_blocks() == usize(1), "a failed request counts nothing");
   unsafe(Allocator.free(.Some(first), usize(64), usize(16)));
-  mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
-  fba := FixedBufferAllocator.new(&mut odd.data.*);
+  mut(odd) := Array(u8, 1024).fill(u8(0));
+  from := _misaligned_from(&mut odd);
+  (_first, tail) := odd.*.split_at_mut(from);
+  fba := FixedBufferAllocator.new(tail);
   a := fba.allocator();
   // A raw vtable block of alignment 1 starts at the buffer's first byte.
   first_byte := unsafe(a.raw_vtable().*.alloc(a.raw_ctx(), usize(1), usize(1)).unwrap());
