@@ -1,0 +1,169 @@
+// The arm that a known value picks leaves: the function returns, the loop ends or
+// goes on, whatever the other arms do and wherever the `match` stands
+// (issues/fixed/2026-12-31-a-return-in-the-picked-arm-of-a-match-on-a-known-value-is-dropped.md).
+{ assert } :: import("std/assert");
+Sh :: enum(Dot, Line(n : i32));
+derive(Sh, Copy, Clone);
+THREE :: i32(3);
+LINE :: Sh.Line(i32(3));
+_literal :: (fn() -> i32)({
+  match(i32(3), i32(3) => return(i32(5)), _ => ());
+  i32(4)
+});
+_constant :: (fn() -> i32)({
+  match(THREE, i32(1) => (), i32(3) => return(i32(5)), _ => ());
+  i32(4)
+});
+_constant_variant :: (fn() -> i32)({
+  match(LINE, .Line(_) => return(i32(5)), _ => ());
+  i32(4)
+});
+_parameter :: (fn(comptime(n) : i32) -> i32)({
+  match(n, i32(3) => return(i32(5)), _ => ());
+  i32(4)
+});
+_condition :: (fn() -> i32)({
+  match(THREE == i32(3), true => return(i32(5)), false => ());
+  i32(4)
+});
+_block :: (fn() -> i32)({
+  match(
+    i32(3),
+    i32(3) => {
+      return(i32(5));
+    },
+    _ => ()
+  );
+  i32(4)
+});
+test("a return as a statement, of a literal, a constant, a comptime parameter", {
+  assert(_literal() == i32(5), "a literal");
+  assert(_constant() == i32(5), "a constant");
+  assert(_constant_variant() == i32(5), "a constant variant");
+  assert(_parameter(i32(3)) == i32(5), "a parameter that picks the arm");
+  assert(_parameter(i32(2)) == i32(4), "a parameter that picks another arm");
+  assert(_condition() == i32(5), "a known condition");
+  assert(_block() == i32(5), "a return in a block");
+});
+_bound :: (fn() -> i32)({
+  y := match(i32(3), i32(3) => return(i32(5)), _ => i32(7));
+  y + i32(100)
+});
+_operand :: (fn(n : i32) -> i32)(
+  n + match(
+    i32(3),
+    i32(3) => {
+      return(i32(5));
+    },
+    _ => i32(7)
+  )
+);
+_nested :: (fn() -> i32)({
+  y := if(THREE == i32(3), match(i32(4), i32(4) => return(i32(5)), _ => i32(8)), i32(7));
+  y + i32(100)
+});
+test("a return where the value of the match is used", {
+  assert(_bound() == i32(5), "bound to a name");
+  assert(_operand(i32(1)) == i32(5), "an operand");
+  assert(_nested() == i32(5), "a match in an if");
+});
+_in_a_loop :: (fn() -> i32)({
+  for(i32(0) .. i32(3), i => {
+    match(THREE, i32(3) => return(i + i32(5)), _ => ());
+  });
+  i32(4)
+});
+_in_a_closure :: (fn() -> i32)({
+  (f : Impl(Fn() -> i32)) = (
+    () => {
+      match(THREE, i32(3) => return(i32(5)), _ => ());
+      i32(4)
+    }
+  );
+  f() + i32(10)
+});
+_in_a_task :: (fn(io : Io) -> i32)(
+  io.await(
+    io.async((e : Io) => {
+      match(THREE, i32(3) => return(i32(5)), _ => ());
+      i32(4)
+    })
+  ) + i32(10)
+);
+test("a return in a loop, a closure, a task", {
+  assert(_in_a_loop() == i32(5), "a loop");
+  assert(_in_a_closure() == i32(15), "a closure returns from itself");
+  assert(_in_a_task(io) == i32(15), "a task returns from itself");
+});
+_loop :: (fn(comptime(ends) : bool) -> i32)({
+  (mut(after) : i32) = i32(0);
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    match(
+      ends,
+      true => {
+        break;
+      },
+      false => {
+        continue;
+      }
+    );
+    after = (after + i32(1));
+  });
+  (after * i32(10)) + i
+});
+_bare :: (fn() -> i32)({
+  (mut(after) : i32) = i32(0);
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), i = (i + i32(1)), {
+    match(THREE, i32(3) => continue, _ => ());
+    after = (after + i32(1));
+  });
+  while(i < i32(9), i = (i + i32(1)), {
+    match(THREE, i32(3) => break, _ => ());
+    after = (after + i32(1));
+  });
+  (after * i32(10)) + i
+});
+test("break and continue", {
+  assert(_loop(true) == i32(0), "the first round ends the loop");
+  assert(_loop(false) == i32(3), "each round goes on");
+  assert(_bare() == i32(3), "without a block");
+});
+test("in a generator", {
+  g := gen(() => {
+    yield(i32(1));
+    (mut(i) : i32) = i32(0);
+    while(i < i32(3), i = (i + i32(1)), {
+      match(
+        THREE,
+        i32(3) => {
+          break;
+        },
+        _ => ()
+      );
+      yield(i32(7));
+    });
+    yield(i32(2));
+    match(
+      THREE,
+      i32(3) => {
+        return;
+      },
+      _ => ()
+    );
+    yield(i32(9));
+  });
+  (mut(seen) : i32) = i32(0);
+  for(g, v => {
+    seen = ((seen * i32(10)) + v);
+  });
+  assert(seen == i32(12), "left the loop, then the generator");
+});
+_untaken :: (fn() -> i32)({
+  match(i32(3), i32(1) => return(i32(5)), _ => ());
+  i32(4)
+});
+test("a return in an arm that is not picked", {
+  assert(_untaken() == i32(4), "went on");
+});

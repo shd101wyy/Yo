@@ -1,9 +1,10 @@
-//! evaluator/literal-read — what a read of a field of a literal may skip.
+//! evaluator/literal-read — what a read of a part of a literal may skip.
 //!
-//! A field of a literal (`P(x : f(), y : i32(1)).y`) is read without building
-//! the literal exactly when no part's expression has an effect and no part of
-//! the value owns something. `literal_part_has_effect` answers the first half,
-//! `value_owns_something` the second
+//! A field of a literal (`P(x : f(), y : i32(1)).y`), or the variant of one
+//! (`match(Option(i32).Some(f()), .Some(_) => i32(1), …)`), is read without
+//! building the literal exactly when no part's expression has an effect
+//! (`literal_part_has_effect`) and no part of the value owns something
+//! (`value_owns_something`): `object_must_be_built`
 //! (issues/fixed/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md).
 { String } :: import("std/string");
 {
@@ -26,6 +27,7 @@
 { EvalContext } :: import("./context.yo");
 { resolve_enum_shell } :: import("../types/creators.yo");
 { TypeValue } :: import("../types/definitions.yo");
+{ value_contains_unknown } :: import("../value.yo");
 { type_contains_rc_cell_or_move_only } :: import("../types/utils.yo");
 { TokenKind } :: import("../token.yo");
 /// Whether dropping a value of `ty` releases something: a cell, a `Drop`. A
@@ -196,4 +198,21 @@ literal_part_has_effect :: (
     }
   )
 );
-export(literal_part_has_effect, value_owns_something);
+/// Whether `object`, a value built where it is read, has to be built: a part's
+/// expression has an effect, or a part of the value owns something. A
+/// compile-time evaluation builds nothing and drops nothing.
+object_must_be_built :: (fn(object : &AstExpr, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(object))) -> (r : bool))({
+  if(ast_expr_is_atom(object), {
+    return(false);
+  });
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(object)), .Some(i) => i, .None => return(false));
+  // A constructor records the arguments it builds from; a call of a
+  // compile-time function builds nothing at run time.
+  builds := (ast_expr_is_fn_call_of(object, BK_TUPLE, Option(usize).None) || match(&info.runtime_arg_exprs_in_order(), .Some(ra) => (ra.len() > usize(0)), .None => false));
+  if(!builds, return(false));
+  compile_time := ((ctx.ctfe_depth > usize(0)) || (ctx.force_compile_time_bindings || ctx.is_evaluating_function_body_or_async_block.is_none()));
+  // In a compile-time evaluation a known value came from nothing that runs.
+  known := match(info.value(), .Some(v) => !value_contains_unknown(&v), .None => false);
+  (!(compile_time && known) && literal_part_has_effect(object, &info.env(), ctx)) || (!compile_time && value_owns_something(&info.ty()))
+});
+export(literal_part_has_effect, value_owns_something, object_must_be_built);
