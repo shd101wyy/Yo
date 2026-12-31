@@ -330,7 +330,7 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | Sanitizer runtimes | 0.6 to 4.8 | M |
 | `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0. The symbolizer is in from S1: without it a sanitizer's stack trace has no function names or lines. `dsymutil` is S2's |
 | **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57 |
-| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,153 files |
+| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,154 files |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
 - **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0). `yo` decodes it

@@ -28,8 +28,8 @@ export MACOSX_DEPLOYMENT_TARGET SDKROOT
 MAJOR=$(ls "$TREE/lib/clang")
 mkdir -p "$BUILD/bin"
 for name in clang clang++; do ln -sf "$TREE/bin/yo-cc" "$BUILD/bin/$name"; done
-# No path of this machine in an object.
-MAP="-ffile-prefix-map=$SRC=src -ffile-prefix-map=$BUILD=build -ffile-prefix-map=$OUT=out -ffile-prefix-map=$MIMALLOC=mimalloc -ffile-prefix-map=$SDKROOT=sdk"
+# No path of this machine in an object. clang adds these to every command: the build of the builtins passes no flags on.
+export CCC_OVERRIDE_OPTIONS="# +-ffile-prefix-map=$SRC=src +-ffile-prefix-map=$BUILD=build +-ffile-prefix-map=$SDKROOT=sdk"
 
 # compiler-rt's cmake: <source dir> <build dir> <install dir> <options>
 runtimes() {
@@ -38,7 +38,7 @@ runtimes() {
   cmake -G Ninja -S "$src" -B "$dir" --log-level=WARNING \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
     -DCMAKE_C_COMPILER="$BUILD/bin/clang" -DCMAKE_CXX_COMPILER="$BUILD/bin/clang++" -DCMAKE_ASM_COMPILER="$BUILD/bin/clang" \
-    -DCMAKE_C_FLAGS="$MAP" -DCMAKE_CXX_FLAGS="$MAP" -DCMAKE_ASM_FLAGS="$MAP" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-oso_prefix,$BUILD/" \
     -DLLVM_CMAKE_DIR="$SRC/llvm/llvm/cmake/modules" -DCOMPILER_RT_INSTALL_PATH="$to" \
     -DCOMPILER_RT_ENABLE_IOS=OFF -DCOMPILER_RT_ENABLE_WATCHOS=OFF -DCOMPILER_RT_ENABLE_TVOS=OFF \
     -DCOMPILER_RT_ENABLE_XROS=OFF -DCOMPILER_RT_ENABLE_MACCATALYST=OFF "$@"
@@ -63,10 +63,9 @@ for arch in arm64 x86_64; do
   dir=$OUT/common/runtime/$target
   mkdir -p "$dir"
   for lto in "" thin; do
-    # shellcheck disable=SC2086 # a list of options
-    "$BUILD/bin/clang" --target=$target "-isysroot$SDKROOT" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w \
-      -O2 ${lto:+-flto=$lto} $MAP -I"$MIMALLOC/include" -DMI_BUILD_RELEASE -c "$MIMALLOC/src/static.c" \
-      -o "$dir/mimalloc${lto:+-lto}.o"
+    # Bitcode keeps the name of its source as it was given: a relative one.
+    (cd "$MIMALLOC" && "$BUILD/bin/clang" --target=$target "-isysroot$SDKROOT" -std=c11 -fno-strict-aliasing -fwrapv \
+      -ffp-contract=off -w -O2 ${lto:+-flto=$lto} -Iinclude -DMI_BUILD_RELEASE -c src/static.c -o "$dir/mimalloc${lto:+-lto}.o")
   done
 
   runtimes "$SRC/llvm/compiler-rt" "$BUILD/san-$arch" "$BUILD/san-$arch-out" "-DDARWIN_osx_ARCHS=$arch" \

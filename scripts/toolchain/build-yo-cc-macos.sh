@@ -21,6 +21,8 @@ TREE=$OUT/tree
 export PATH="$SRC/cmake-macos/CMake.app/Contents/bin:$SRC/ninja-macos:/usr/bin:/bin:/usr/sbin:/sbin"
 MACOSX_DEPLOYMENT_TARGET=$(awk '$1 == "macos-target" { print $2 }' toolchain.lock)
 export MACOSX_DEPLOYMENT_TARGET
+# No path of this machine in an object, whatever flags a build passes on: clang adds these to every command.
+export CCC_OVERRIDE_OPTIONS="# +-ffile-prefix-map=$SRC=src +-ffile-prefix-map=$BUILD=build"
 
 phase_start=$(date +%s)
 phase() {
