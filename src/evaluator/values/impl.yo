@@ -106,7 +106,7 @@
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
+{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided, fn_result_pointee } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
@@ -178,13 +178,12 @@
   sync_in_flight_ctx_at
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
+{ check_specialized_result, origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { ImplWritten } :: import("../loans/ties.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE, E_IMPL_IN_A_THIRD_MODULE, with_std_directory, emit_deferred_error } :: import("../../diagnostics.yo");
-{ propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { synthesize_types, SynthesizeOptions, TypePair }
@@ -6646,6 +6645,10 @@ _substitute_self_in_method_ty :: (
 /// The error `_materialize_default_body`'s swallow ate, for the caller's
 /// re-raise (a module-level channel: the swallower returns `unit`).
 (g_mat_default_err : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+_note_default_error :: (fn(err : &AnyError) -> unit)({
+  g_mat_default_err.with_mut(xs => xs.clear());
+  match(downcast(&err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
+});
 _materialize_default_body :: (
   fn(
     body : &AstExpr,
@@ -6697,12 +6700,17 @@ _materialize_default_body :: (
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
         eprintln(&with_std_directory(&`[mat-default-swallow] ${_err.*.to_string()}`));
       });
-      g_mat_default_err.with_mut(xs => xs.clear());
-      match(downcast(&_err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
+      _note_default_error(&_err);
       return(())
     }
   );
-  out.push(evaluated);
+  // The definition check of a default leaves a signature that names `Self` to
+  // the types that take it, so each compares the body with the result type.
+  match(
+    check_specialized_result(&evaluated, body, env, &mut body_ctx, &fn_result_pointee(fn_ty), fn_ty, &String.new()),
+    .Some(err) => _note_default_error(&err),
+    .None => out.push(evaluated)
+  );
 });
 /// Evaluate ONE colon-pair member of a concrete (Case 3) impl — the body the
 /// field loop ran inline before P3 (plans/reference/LAZY_TOPLEVEL_BINDINGS.md), pulled out
@@ -9980,7 +9988,7 @@ _evaluate_taken_default :: (
         (get_all_some_types(receiver_ty).len() == usize(0)) && (get_all_some_types(&d_sub_ty).len() == usize(0))
         && !match(&d_sub_ty, Rc(.Func({ meta : d_cm })) => d_cm.*.*.result_is_comptime_only, _ => false)
       );
-      if((d_out.len() == usize(0)) && d_concrete && !propagate_def_time_errors(), {
+      if((d_out.len() == usize(0)) && d_concrete, {
         match(
           g_mat_default_err.with(_c_first_yoerror),
           .Some(d_err) => {
