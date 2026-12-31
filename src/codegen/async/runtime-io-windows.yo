@@ -1557,7 +1557,7 @@ static int32_t __yo_fstat(int32_t fd, void* statxbuf) {
       // The CRT's st_ctime is the creation time on Windows; keep that meaning,
       // fix only its epoch.
       ws->stat.st_ctime = ws->btime_sec;
-      ws->ctime_nsec = ws->mtime_nsec;
+      ws->ctime_nsec = ws->btime_nsec;
       ws->file_index = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
       ws->stat.st_nlink = (short)info.nNumberOfLinks;
     }
@@ -1945,7 +1945,6 @@ static int32_t __yo_sync_mkstemp(char* template_str) {
 }
 
 static int32_t __yo_sync_copyfile(const char* src_path, const char* dst_path, int32_t flags) {
-  (void)flags;
   wchar_t* wsrc = __yo_win_utf8_to_wide(src_path);
   wchar_t* wdst = __yo_win_utf8_to_wide(dst_path);
   if (!wsrc || !wdst) {
@@ -1954,7 +1953,7 @@ static int32_t __yo_sync_copyfile(const char* src_path, const char* dst_path, in
     return -__yo_win_last_error_to_errno();
   }
 
-  BOOL ok = CopyFileW(wsrc, wdst, FALSE);
+  BOOL ok = CopyFileW(wsrc, wdst, (flags & 1) ? TRUE : FALSE);
   __yo_free(wsrc);
   __yo_free(wdst);
   return ok ? 0 : -__yo_win_last_error_to_errno();
@@ -3927,7 +3926,7 @@ static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const c
         ws->stat.st_mtime = sec;
         __yo_win_filetime_to_timespec(fad.ftCreationTime, &ws->btime_sec, &ws->btime_nsec);
         ws->stat.st_ctime = ws->btime_sec;
-        ws->ctime_nsec = ws->mtime_nsec;
+        ws->ctime_nsec = ws->btime_nsec;
       }
       // Get NTFS file index as inode equivalent
       DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;

@@ -353,6 +353,27 @@ _returns_plain_impl :: (fn(ret : &TypeValue) -> bool)(
 _func_value_body :: (fn(value : &EvalValue) -> Option(AstExpr))(
   match(value, Rc(.FuncVal(__fvd1, _)) => Option(AstExpr).Some(Rc.clone(__fvd1.*.*.body)), _ => Option(AstExpr).None)
 );
+/// Whether a parameter of a closure's type holds a type variable that nothing
+/// resolved, without being one.
+_closure_parameter_holds_type_variable :: (fn(ft : &TypeValue, ensures(!r || is_function_type(ft))) -> (r : bool))(
+  match(
+    ft,
+    Rc(.Func({ param_types })) => {
+      for(
+        usize(0) .. param_types.len(),
+        i => match(
+          slot_pointee_at(&param_types.*, i),
+          .Some(pt) => if(!is_some_type(&pt) && type_contains_some_type_for_codegen_param(&pt, ArrayList(String).new()), {
+            return(true);
+          }),
+          .None => ()
+        )
+      );
+      false
+    },
+    _ => false
+  )
+);
 /// Whether a collected function should be SKIPPED for C codegen (both its
 /// forward declaration AND its body). The declaration loop and the body loop
 /// MUST apply the same skip set, else a function whose prototype is
@@ -456,6 +477,13 @@ should_skip_function_codegen :: (fn(func_id : &FuncId, c_name : &String, value :
       }),
       .None => ()
     );
+  });
+  // The same generation when it captures nothing: `s => …` minted at a trial
+  // over `T` has `s : &mut St(T)`, and its prototype names a struct that has no
+  // C type. A parameter that IS a type variable is no such sign (the comment
+  // below).
+  if(!is_user_main && is_closure_fn(func_id.clone()) && _closure_parameter_holds_type_variable(&function_type), {
+    return(true);
   });
   // A closure marked for codegen (io.async closure) must be EMITTED even when its
   // synthesized type still has SomeT params (its body + result are concrete; the

@@ -1,0 +1,43 @@
+//! A closure that was minted while a generic method was tried over its type
+//! parameter is not emitted: the C named a struct that nobody declares
+//! (issues/fixed/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md).
+{ assert } :: import("std/assert");
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : UnsafeCell(T)));
+impl(
+  generic(T : Type),
+  Slot(T),
+  new : (fn(value : T) -> Self)(Self(value : UnsafeCell(T).new(value))),
+  with_mut : (fn(generic(R : Type), self : &Self, body : Impl(FnOnce(v : &mut T) -> R)) -> R)({
+    p := self.value.get();
+    unsafe(body(&mut p.*))
+  })
+);
+State :: (fn(comptime(Item) : Type) -> comptime(Type))(struct(n : usize, x : Option(Item)));
+Channel :: (fn(comptime(Item) : Type) -> comptime(Type))(struct(st : Rc(Slot(State(Item)))));
+impl(
+  generic(Item : Type),
+  Channel(Item),
+  new : (fn() -> Self)(Self(st : Rc.new(Slot(State(Item)).new(State(Item)(n : usize(0), x : Option(Item).None))))),
+  // Two closures without a capture: over `&mut State(Item)`, and one more that returns.
+  add : (fn(self : &Self) -> unit)(
+    self.st.*.with_mut(s => {
+      s.n = (s.n + usize(1));
+    })
+  ),
+  count : (fn(self : &Self) -> usize)(self.st.*.with_mut(s => s.n))
+);
+Sender :: (fn(comptime(T) : Type) -> comptime(Type))(struct(ch : Channel(T)));
+impl(
+  generic(T : Type),
+  Sender(T),
+  attach : (fn(ch : &Channel(T)) -> Self)({
+    ch.add();
+    Self(ch : Channel(T)(st : Rc.clone(ch.st)))
+  })
+);
+test("a closure reached through another generic impl first", {
+  c := Channel(i64).new();
+  t := Sender(i64).attach(&c);
+  c.add();
+  assert((c.count() == usize(2)) && (t.ch.count() == usize(2)), "one shared cell, two calls");
+});

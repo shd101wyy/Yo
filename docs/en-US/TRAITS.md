@@ -313,6 +313,12 @@ form names the trait. Bounds of two parameters do not meet: with
 `where(T <: T1), where(U <: T2)`, `t.get_number()` is `T1`'s and `u.get_number()`
 is `T2`'s, also when `T` and `U` are one type.
 
+A constant and an associated type follow the same rule: under `where(T <: T1)`,
+`T.K` is `T1`'s `K`, and so is `Self.K` in a default of `T1` or in an `impl` of
+it. On a type, `Point.K` is the type's own constant, else the one its traits
+agree on; where two of them give it different values it is E0616, and
+`(Point <: T1).K` names the trait.
+
 ## A trait as an interface: handlers and contracts
 
 A trait is also how a function takes a capability it has no type for: the

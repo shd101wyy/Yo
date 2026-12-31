@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""program-fuzz.py --yo <yo> [--seed N] [--programs N | --seconds S] [--via yir,tree,llvm] [--trace F,A,B]
+"""program-fuzz.py --yo <yo> [--seed N] [--programs N | --seconds S] [--via yir,llvm] [--trace F,A,B]
 
 Random run-time programs, compared with a model in Python.
 
 A program is a number of functions of two `i32`. A body holds locals, assignments, places (`p.x`, `xs(i)`), blocks,
 `if`, `match` with guards, nested and literal patterns, `while`, `for`, `break`, `continue`, `return`, `try`, closures,
-calls of earlier functions, `&mut` lends, lists, and values with a destructor in a local, a field, a list, an argument
-and a payload, moved on every path or on one. A body is that of a function, of one that returns a `Result`, of a
-generator that a `for` consumes (sometimes not to its end), or of a task with waits in it.
+calls of earlier functions, members of a trait (directly, through a bound, through a `Dyn`), `&mut` lends, lists, and
+values with a destructor in a local, a field, a list, an argument and a payload, moved on every path or on one. A body
+is that of a function, of one that returns a `Result`, of a generator that a `for` consumes (sometimes not to its end),
+or of a task with waits in it.
 
 Each construct is written here once, as a pair: its text, and a function that does the same in Python. So the answer
 does not come from another compiler or printer. Three numbers are compared for each call: the result, a trace, and the
@@ -17,7 +18,7 @@ they run, so an operand evaluated twice, too late or not at all shows, and so do
 It exists because a call in the subject of a `match`, and a `return` in its arm, were left out without a word when the
 compiler knew the arm (2026-12-31), and 504 test files did not show it.
 
-Not covered: overflow, floats, strings but as a payload, traits, threads, compile-time code
+Not covered: overflow, floats, strings but as a payload, threads, compile-time code
 (scripts/comptime-writes-fuzz.py), and or-patterns (scripts/match-fuzz.py).
 
 A failing program stays in --out. `--seed <seed> --programs 1` makes it again, and `--trace F,A,B` with it prints the
@@ -52,6 +53,23 @@ bump :: (fn(a : &mut i32, v : i32) -> i32)({ a.* = ((a.* + v) % i32(1000)); a.* 
 maybe :: (fn(v : i32) -> Option(i32))(if((v % i32(2)) == i32(0), Option(i32).Some(v), Option(i32).None));
 check :: (fn(v : i32) -> Result(i32, i32))(if((v % i32(3)) == i32(0), Result(i32, i32).Err(v), Result(i32, i32).Ok(v)));
 apply :: (fn(generic(F : Type), f : &F, v : i32, where(F <: (Fn(v : i32) -> i32))) -> i32)(f(v));
+Score :: trait(
+  score : (fn(self : &Self, k : i32) -> i32),
+  (twice : (fn(self : &Self, k : i32) -> i32)) ?= ((self, k) -> (self.score(k) + self.score(k + i32(1))))
+);
+impl(Tok, Score(score : ((self, k) -> say(k, self.n + k))));
+impl(Pt, Score(score : ((self, k) -> (self.x - k)), twice : ((self, k) -> (self.y + k))));
+Pack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, m : i32));
+impl(generic(T : Type), where(T <: Score), Pack(T), Score(score : ((self, k) -> (self.v.score(k) - self.m))));
+twice_of :: (fn(generic(T : Type), t : &T, k : i32, where(T <: Score)) -> i32)(t.twice(k));
+twice_of_dyn :: (fn(d : &Dyn(Score), k : i32) -> i32)(d.twice(k));
+eat :: (fn(generic(T : Type), t : T, k : i32, where(T <: Score)) -> i32)(t.twice(k));
+eat_boxed :: (fn(d : Box(Dyn(Score)), k : i32) -> i32)(d.*.twice(k));
+Duo :: enum(No, One(t : Tok), Two(a : Tok, b : Tok));
+duo :: (fn(k : i32, t : Tok, u : Tok) -> Duo)(
+  match(k, i32(0) => { _ := t; _ := u; Duo.No }, i32(1) => { _ := u; .One(t) }, _ => .Two(t, u))
+);
+first_of :: (fn(generic(T : Type), a : T, b : T) -> T)({ _ := b; a });
 '''
 CALLS = ((0, 0), (5, -3), (12, 7), (-8, 31))
 TEXT_LEN = len("a text on the heap")
@@ -236,6 +254,7 @@ class Writer:
             (4, self.x_leaf), (3, self.x_arithmetic), (2, self.x_say), (1, self.x_if), (1, self.x_block), (2, self.x_match), (1, self.x_bump),
             (1, self.x_element), (1, self.x_lend), (1, self.x_unwrap_or), (1, self.x_call), (1, self.x_take2), (1, self.x_closure_call),
             (1, self.x_try), (1, self.x_leave), (1, self.x_owned_field), (1, self.x_own), (1, self.x_match_owned),
+            (2, self.x_score), (1, self.x_eat), (1, self.x_eat_pack), (1, self.x_first_of), (1, self.x_match_duo),
         ]  # fmt: skip
         write = self.r.choices([c for _, c in choices], [w for w, _ in choices])[0]
         return write(scope, depth + 1) or self.leaf(scope)
@@ -393,6 +412,50 @@ class Writer:
 
         return f"match(opt({q[0]}, tok({a[0]})), .Some({n}) => {b[0]}, .None => {c[0]})", run
 
+    def x_match_duo(self, scope, d):
+        """An owned value whose parts an arm takes, or leaves out."""
+        k, a, b = self.int(scope, d), self.int(scope, d), self.int(scope, d)
+        arms = []
+        for size, variant in ((2, "Two"), (1, "One"), (2, "Two"), (1, "One")):
+            if self.r.random() < 0.3 or variant in [v for v, _, g, _ in arms if g is None]:
+                continue
+            names = [self.name("t") if self.r.random() < 0.6 else None for _ in range(size)]
+            inner = {**scope, **{n: "t" for n in names if n}}
+            guard = self.bool(inner, d + 1) if self.r.random() < 0.5 else None
+            arms.append((variant, names, guard, self.int(inner, d + 1)))
+        last = self.int(scope, d + 1)
+
+        def run(e):
+            which = rem(k[1](e), 3) % 3
+            x = self.m.make(a[1](e))
+            y = self.m.make(self.holding([x], b[1], e))
+            tokens = [x, y][:which]
+            for n in reversed([x, y][which:]):
+                self.m.drop(n)
+            for variant, names, guard, body in arms:
+                if len(names) != which:
+                    continue
+                inner = {**e, **{n: [t] for n, t in zip(names, tokens) if n}}
+                if guard and not self.holding(tokens, guard[1], inner):
+                    continue
+                for n, t in zip(names, tokens):
+                    if not n:
+                        self.m.drop(t)
+                bound = [t for n, t in zip(names, tokens) if n]
+                v = self.holding(bound, body[1], inner)
+                for t in reversed(bound):
+                    self.m.drop(t)
+                return v
+            for t in tokens:
+                self.m.drop(t)
+            return last[1](e)
+
+        texts = []
+        for variant, names, guard, body in arms:
+            pattern = f".{variant}({', '.join(n or '_' for n in names)})"
+            texts.append(f"{f'({pattern} && ({guard[0]}))' if guard else pattern} => {body[0]}")
+        return f"match(duo((((({k[0]}) % i32(3))) + i32(3)) % i32(3), tok({a[0]}), tok({b[0]})), {', '.join([*texts, f'_ => {last[0]}'])})", run
+
     def x_match(self, scope, d):
         v = self.shape(scope, d)
         arms, last = self.arms(scope, lambda s: self.int(s, d + 1))
@@ -419,6 +482,65 @@ class Writer:
             raise Return(self.wrap(a[1](e)))
 
         return f"return({self.wrap_text(a[0])})", give
+
+    # members of the trait `Score`: directly, through a bound and through a `Dyn`
+
+    def token_score(self, n, k):
+        self.m.note(k, f"say {k} {n + k}")
+        return n + k
+
+    def token_twice(self, n, k):
+        return self.token_score(n, k) + self.token_score(n, k + 1)
+
+    def x_score(self, scope, d):
+        n = self.pick(scope, "tMp")
+        if not n:
+            return None
+        a, of_point = self.int(scope, d), scope[n] == "p"
+        text = self.r.choice(("{n}.score({k})", "{n}.twice({k})", "twice_of(&{n}, {k})", "twice_of_dyn(dyn(&{n}), {k})"))
+        if text.startswith("{n}.score"):
+            run = lambda v, k: v[0] - k if of_point else self.token_score(v, k)
+        else:
+            run = lambda v, k: v[1] + k if of_point else self.token_twice(v, k)
+        return text.format(n=n, k=a[0]), lambda e: run(e[n][0], a[1](e))
+
+    def x_eat(self, scope, d):
+        """An owned value whose type a generic function does not know."""
+        a, b = self.int(scope, d), self.int(scope, d)
+        text = self.r.choice(("eat(tok({a}), {b})", "eat_boxed(dyn(Box.new(tok({a}))), {b})"))
+
+        def run(e):
+            x = self.m.make(a[1](e))
+            v = self.token_twice(x, self.holding([x], b[1], e))
+            self.m.drop(x)
+            return v
+
+        return text.format(a=a[0], b=b[0]), run
+
+    def x_eat_pack(self, scope, d):
+        a, m, b = self.int(scope, d), self.int(scope, d), self.int(scope, d)
+
+        def run(e):
+            x = self.m.make(a[1](e))
+            y, k = self.holding([x], lambda e: (m[1](e), b[1](e)), e)
+            v = self.token_score(x, k) - y
+            v += self.token_score(x, k + 1) - y
+            self.m.drop(x)
+            return v
+
+        return f"eat(Pack(Tok)(v : tok({a[0]}), m : {m[0]}), {b[0]})", run
+
+    def x_first_of(self, scope, d):
+        a, b = self.int(scope, d), self.int(scope, d)
+
+        def run(e):
+            x = self.m.make(a[1](e))
+            y = self.m.make(self.holding([x], b[1], e))
+            self.m.drop(y)
+            self.m.drop(x)  # the argument of `take`
+            return x
+
+        return f"take(first_of(tok({a[0]}), tok({b[0]})))", run
 
     # expressions of type bool and Sh
 
@@ -778,6 +900,7 @@ class Writer:
         if d > 3 or not xs:
             return None
         n = self.name("x")
+        in_generator = self.kind == "gen"  # it holds no borrow of its own list across a `yield` (E0942)
         body = self.block({**{k: v for k, v in scope.items() if k != xs}, n: "i"}, d, True)
 
         def run(e):
@@ -785,6 +908,9 @@ class Writer:
                 if not self.loop_body(body, {**e, n: [x]}):
                     break
 
+        if in_generator:
+            i = self.name("i")
+            return f"for({xs}.indices(), {i} => {{ {n} := {xs}({i}); {body[0][2:]});", run, False
         return f"for({xs}.iter().copied(), {n} => {body[0]});", run, False
 
     def s_leave(self, scope, d, loop, own):

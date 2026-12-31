@@ -12,7 +12,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
-{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
+{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, enum_tag_is_wide } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -385,8 +385,13 @@ generate_union_declaration :: (fn(union_type : &TypeValue, c_name : &String, con
     _ => ()
   )
 );
-/// Emit one `  <tag> = <discriminant><comma>` line per variant.
-_emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), variant_discriminants : &ArrayList(i64), context : &mut CodeGenContext) -> unit)({
+/// The C type `type_name` of an enum's tag, and the name of each variant's value.
+/// It is a C `enum`, but for discriminants that need 64 bits: C lets an enumerator
+/// be an `int` only, and the MSVC ABI cuts a larger one to 32 bits
+/// (issues/fixed/2026-12-25-a-discriminant-above-u32-is-truncated-on-the-msvc-abi.md).
+_emit_enum_tags :: (fn(type_name : &String, comment : &String, c_name : &String, variant_names : &ArrayList(String), variant_discriminants : &ArrayList(i64), context : &mut CodeGenContext) -> unit)({
+  wide := enum_tag_is_wide(variant_discriminants);
+  context.emitter.emit_declaration_string_line(if(wide, `typedef int64_t ${type_name};${comment}`, `typedef enum {${comment}`));
   // Enumerator prefixes derive from the PASSED c_name, never by re-keying the
   // enum type (get_enum_variant_c_name → get_type_c_name(type_key(t))): the
   // type_key render can EVOLVE between this entry's registration and its
@@ -404,9 +409,18 @@ _emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), var
     tag.push_str(clean.to_uppercase().as_str());
     comma := if(i < (n - usize(1)), ",", "");
     disc := match(variant_discriminants.get(i).copied(), .Some(d) => d, .None => i64(i));
-    context.emitter.emit_declaration_string_line(`  ${tag} = ${disc.to_string()}${comma}`);
+    context.emitter.emit_declaration_string_line(
+      cond(
+        !wide => `  ${tag} = ${disc.to_string()}${comma}`,
+        // C reads the least value as a negation of one that no type holds.
+        (disc == i64.MIN) => `#define ${tag} INT64_MIN`,
+        true => `#define ${tag} INT64_C(${disc.to_string()})`
+      )
+    );
     i = (i + usize(1));
   });
+  if(!wide, context.emitter.emit_declaration_string_line(`} ${type_name};`));
+  context.emitter.emit_declaration_line("");
 });
 /// Generate an enum declaration: a nullable-pointer typedef, a simple C enum,
 /// or a tag-enum + data-union + tagged-union struct.
@@ -426,17 +440,11 @@ generate_enum_declaration :: (fn(enum_type : &TypeValue, c_name : &String, conte
         },
         // Simple C enum (all variants fieldless).
         .Scalar(_) => {
-          context.emitter.emit_declaration_string_line(`typedef enum { // ${name} : ${type_to_string(enum_type)} (optimized as simple enum)`);
-          _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
-          context.emitter.emit_declaration_string_line(`} ${c_name};`);
-          context.emitter.emit_declaration_line("");
+          _emit_enum_tags(c_name, &` // ${name} : ${type_to_string(enum_type)} (optimized as simple enum)`, c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
         },
         .Record(names, members) => {
           // Tag enum.
-          context.emitter.emit_declaration_line("typedef enum {");
-          _emit_enum_tags(c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
-          context.emitter.emit_declaration_string_line(`} ${c_name}_tag;`);
-          context.emitter.emit_declaration_line("");
+          _emit_enum_tags(&`${c_name}_tag`, &String.new(), c_name, &variant_names.*.*.items, &variant_discriminants.*.*.items, context);
           _prewarm_member_types(&shape, context);
           // Data union: a struct per variant that has a field with storage.
           for(

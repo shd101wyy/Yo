@@ -366,6 +366,9 @@ len := arr.len(); // 5 (a runtime value; the length is in the TYPE, reachable
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // Returns n
 ```
 
+The length in the type is known at compile time: a literal, a `::` constant, a compile-time parameter or a
+call of a compile-time function. A length that only a run knows is E1101; use an `ArrayList(T)` for it.
+
 ### Array Length Inference
 
 Yo can infer array lengths using `_`:

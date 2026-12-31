@@ -353,6 +353,8 @@ len := arr.len(); // 5（运行时读取；长度也在类型里）
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // 返回 n
 ```
 
+类型中的长度在编译期已知：字面量、`::` 常量、编译期参数，或对编译期函数的调用。只有运行时才知道的长度是 E1101；这种情况请使用 `ArrayList(T)`。
+
 ### 数组长度推断
 
 Yo 可以使用 `_` 来推断数组长度：

@@ -856,7 +856,7 @@ Not Silk ideas. The study was read-only; these were filed afterwards (2026-12-17
 | F2 | `yo test` has no limit on a test's run: a test that loops was still running at 100 s. `--compile-timeout-ms` covers the compile only | `p7` | gap, S3 (SK10), fixed in v0.2.93 | `issues/fixed/2026-12-17-yo-test-has-no-limit-on-a-tests-run-time.md` |
 | F3 | An `io.await` nothing can complete hangs the program with no diagnostic (re-measured: it spins at 100 % of a core) | `p9` | question (SK6) | `issues/questions/2026-12-17-should-a-blocking-await-that-nothing-can-complete-stop-with-a-panic.md` |
 | F4 | An unused import is not reported, while an unused local is | `p2` | gap, S3 (SK13) | `issues/2026-12-17-an-unused-import-is-not-reported.md` |
-| F5 | A plain function's `io.await`, called from a task, passes `check` and codegen | `p5` | known: K6. Not a new finding | a corpus note in `issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md` |
+| F5 | A plain function's `io.await`, called from a task, passes `check` and codegen | `p5` | known: K6. Not a new finding | a corpus note in `issues/fixed/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md` |
 
 One number to check on an idle box before it is quoted elsewhere: each
 `yo check` of a 10-to-50-line probe cost 10.7 to 15.2 s of user CPU here
