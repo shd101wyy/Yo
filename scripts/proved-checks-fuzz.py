@@ -7,7 +7,8 @@ that a destructor, a callee, a struct, a cell or a closure kept, parameters that
 only the `ensures` are known; members that an impl leaves to the default of its trait;
 tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait;
 `unsafe` helpers that keep a reference, a cell or a closure behind a raw pointer and get it out again; allocators, destructors,
-texts, copies, hashes and iterators of the program that write a place when the run time or std calls them) and random claims about them: `ensures` and `assert`. Most claims are false for some
+texts, copies, hashes and iterators of the program that write a place when the run time or std calls them; reads of a
+`thread_local` or a C macro, and waits, that run code) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
@@ -1166,7 +1167,106 @@ class Called:
     run = Later.run
 
 
-def program(seed, functions, inputs, later, defaults, behind, called):
+
+HIDDEN_HEADER = '''#ifndef FUZZ_TICK_H
+#define FUZZ_TICK_H
+#include <stdint.h>
+/* A name that Yo reads as a value, and that is a call. */
+static uint32_t *fuzz_tick_at;
+static uint32_t fuzz_ticks;
+static inline uint32_t fuzz_tick(void) { if (fuzz_tick_at) ++*fuzz_tick_at; return ++fuzz_ticks; }
+#define FUZZ_TICK fuzz_tick()
+static inline void fuzz_tick_to(void *at) { fuzz_tick_at = (uint32_t *)at; }
+#endif
+'''
+READ = '''{ sleep_blocking } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+{ on_signal, Signal } :: import("std/signal");
+{ FUZZ_TICK, fuzz_tick_to } :: c_include("\\"fuzz_tick.h\\"", FUZZ_TICK : u32, fuzz_tick_to : (fn(at : ?*void) -> unit));
+extern("c", ualarm : (fn(after : u32, every : u32) -> u32));
+// What a read or a wait runs: it writes the place whose address is here.
+(mut(read_at) : ?*u32) = .None;
+read_to :: (fn(x : &mut u32) -> unit)({ read_at = .Some(unsafe(addr_of(x.*))); });
+read_writes :: (fn() -> u32)({ match(read_at, .Some(at) => unsafe({ at.* = at.*.wrapping_add(u32(1)); }), .None => ()); u32(1) });
+tick_to :: (fn(x : &mut u32) -> unit)(unsafe(fuzz_tick_to(.Some((*void)(addr_of(x.*))))));
+rung :: (fn(data : *u8) -> unit)({ consume(data); consume(read_writes()); });
+ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(1000), u32(0)))); });
+nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(6))));
+Lazy :: struct(n : u32, k : u32);
+derive(Lazy, Copy, Clone);
+seen_one :: (fn(x : &u32) -> u32)(x.*);
+'''
+
+
+class Read:
+    """A read, or a wait, that runs code: the first read of a `thread_local` runs its initializer, a name of a C header may be
+    a macro that calls something, and a signal handler runs while the thread sleeps."""
+
+    def __init__(self, rnd, n):
+        self.n, self.kind = n, 'plain'
+        lit = lambda: f'u32({rnd.choice([0, 1, 2, 7, 100, 4294967295])})'
+        what = rnd.choice(['lazy', 'lazy', 'field', 'mut', 'macro', 'macro', 'signal'])
+        out, z = [], f'lz{n}'
+        if what in ('lazy', 'mut'):
+            out.append(f'(thread_local({z if what == "lazy" else f"mut({z})"}) : u32) = read_writes();')
+        elif what == 'field':
+            out.append(f'(thread_local({z}) : Lazy) = Lazy(n : read_writes(), k : u32(3));')
+        e = {'lazy': z, 'mut': z, 'field': rnd.choice([f'{z}.n', f'{z}.k']), 'macro': 'FUZZ_TICK', 'signal': ''}[what]
+        acts = [f'y := {e}; consume(y)', f'(mut(y) : u32) = v; y = {e}; consume(y)', f'if({e} > v, consume(v))', f'consume({e}.wrapping_add(v))']
+        if what not in ('macro', 'mut'):
+            acts += [f'consume(seen_one(&{e}))']
+        if what == 'mut':
+            acts += [f'{z} = v', f'{z} = {z}.wrapping_add(v)']
+        if what == 'signal':
+            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(6)))']
+        act = rnd.choice(acts)
+        spot = rnd.choice(['local', 'local', 'local', 'field', 'handed'])
+        decl, place = {'local': ('(mut(x) : u32) = p0', 'x'), 'field': ('mut(x) := Two(a : p0, b : p1)', 'x.a'), 'handed': ('x.* = p0', 'x.*')}[spot]
+        body = [decl, '(mut(z) : u32) = p1', f'{ {"macro": "tick_to", "signal": "ring_soon"}.get(what, "read_to") }(&mut {place})']
+        if what != 'signal' and rnd.random() < 0.5:
+            body.append(f'{place} = {rnd.choice(["p0", "p1", lit()])}')
+        body.append(f'before := {place}')
+        far = rnd.choice(['here', 'here', 'near', 'again', 'long', 'clause'])
+        head = f'act{n} :: (fn(m : u32, v : u32'
+        if far == 'near':
+            out.append(f'{head}) -> unit)({{ consume(m); {act}; }});')
+        elif far == 'again':
+            out.append(f'{head}) -> unit)({{ if(m > u32(0), {{ recur(m - u32(1), v); return(()); }}); {act}; }});')
+        elif far == 'long':
+            out.append(f'{head}) -> unit)({{ consume(m); (mut(y0) : u32) = v; ' + ' '.join(f'y0 = (y0.wrapping_mul(u32({2 * j + 3})) ^ u32({j}));' for j in range(60)) + f' consume(y0); {act}; }});')
+        elif far == 'clause':
+            clause = f'(({e} ^ m) >= u32(0))' if what != 'signal' else f'napped{n}()'
+            if what == 'signal':
+                out.append(f'napped{n} :: (fn() -> bool)({{ nap(); true }});')
+            far_address = 'mut(far) := v; consume(unsafe(addr_of(far)));' if rnd.random() < 0.6 else 'consume(v);'
+            out.append(f'{head}, {rnd.choice(["requires", "ensures"])}({clause})) -> unit)({{ {far_address} }});')
+        does = [f'v := {rnd.choice(["p1", lit()])}', act] if far == 'here' else [f'act{n}(u32({rnd.randint(0, 2)}), {rnd.choice(["p1", lit()])})']
+        claim = f'assert({place} {rnd.choice(["==", "==", "==", "<=", ">=", "!="])} before, "claimed")'
+        k = rnd.random()
+        if k < 0.3:
+            body.append(f'(mut(i) : u32) = u32(0);\n  while(i < u32({rnd.randint(1, 2)}), i = (i + u32(1)), {{ {claim}; {"; ".join(does)}; }})')
+        elif k < 0.45:
+            body.append(f'if({rnd.choice(["p1", "p0"])} {rnd.choice([">", "!="])} {lit()}, {{ {"; ".join(does)}; }})')
+        else:
+            body += does
+        body.append(claim)
+        if what == 'macro':
+            if rnd.random() < 0.3:
+                body += ['one := FUZZ_TICK', 'two := FUZZ_TICK', f'assert(one {rnd.choice(["==", "!=", "<="])} two, "claimed")']
+            body.append('unsafe(fuzz_tick_to(.None))')
+        else:
+            body.append('read_at = .None')
+        body.append(f'assert(z {rnd.choice(["==", "<="])} p1, "claimed")')
+        name, extra = (f'fn{n}_in', 'x : &mut u32, ') if spot == 'handed' else (f'fn{n}', '')
+        out.append(f'{name} :: (fn({extra}p0 : u32, p1 : u32) -> u32)({{\n  ' + ';\n  '.join(body) + f';\n  {place}\n}});')
+        if spot == 'handed':
+            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1) }});')
+        self.text = '\n'.join(out) + '\n'
+
+    run = Later.run
+
+
+def program(seed, functions, inputs, later, defaults, behind, called, read):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
@@ -1181,6 +1281,7 @@ def program(seed, functions, inputs, later, defaults, behind, called):
     # Beside the others and each from a source of its own, so that the others of a seed stay what they are.
     all_ += [Behind(random.Random(f'behind/{seed}/{n}'), n) for n in range(functions, functions + behind)]
     all_ += [Called(random.Random(f'called/{seed}/{n}'), n) for n in range(functions + behind, functions + behind + called)]
+    all_ += [Read(random.Random(f'read/{seed}/{n}'), n) for n in range(functions + behind + called, functions + behind + called + read)]
     main = '''main :: (fn(io : Io) -> unit)({
   which := _given("FUZZ_FUNCTION");
   (mut(k) : usize) = _given("FUZZ_INPUT");
@@ -1190,7 +1291,7 @@ def program(seed, functions, inputs, later, defaults, behind, called):
 });
 export(main);
 ''' % (inputs, ''.join(f.run() for f in all_))
-    return HEAD + (BEHIND if behind else '') + (CALLED if called else '') + ''.join(f.text for f in all_) + main
+    return HEAD + (BEHIND if behind else '') + (CALLED if called else '') + (READ if read else '') + ''.join(f.text for f in all_) + main
 
 
 ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
@@ -1204,9 +1305,9 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read))
     exe = os.path.join(where, name)
-    c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
+    c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-I', where, '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
         lines = [l for l in (c.stdout + c.stderr).split('\n') if l]
         at = next((i for i, l in enumerate(lines) if l.startswith('error')), max(0, len(lines) - 12))
@@ -1219,7 +1320,7 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions + opts.behind + opts.called):
+    for fn in range(opts.functions + opts.behind + opts.called + opts.read):
         k = 0
         while k < opts.inputs:
             try:
@@ -1261,6 +1362,7 @@ def main():
     p.add_argument('--defaults', type=float, default=0.1, help='the share of functions that call members which an impl leaves to the default of its trait (class Defaults)')
     p.add_argument('--behind', type=int, default=10, help='how many functions more, whose places an `unsafe` helper keeps behind a raw pointer (class Behind)')
     p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
+    p.add_argument('--read', type=int, default=6, help='how many functions more, in which a read or a wait runs code that writes a place (class Read)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
@@ -1271,6 +1373,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         where = os.path.abspath(opts.keep or tmp)
         os.makedirs(where, exist_ok=True)
+        with open(os.path.join(where, 'fuzz_tick.h'), 'w') as f:
+            f.write(HIDDEN_HEADER)
         with ThreadPoolExecutor(opts.jobs) as pool:
             got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + count)))
     got = [g for g in got if g]

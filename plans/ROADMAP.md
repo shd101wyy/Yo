@@ -15,7 +15,7 @@ origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
 run is checked at run time, and `--report` says which checks the kernel proved
-(step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
+(step KR, v0.2.95). Builds remove those on request from v0.2.100 (KE), and by
 default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and on Windows in the same release or the next one, before v0.3.0.
