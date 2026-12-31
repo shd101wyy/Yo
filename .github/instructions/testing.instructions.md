@@ -265,6 +265,17 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   assignments, to `match` on a known value or to how a compile-time call runs. `--only <i> --keep <dir>` leaves one
   function's program.
 
+### std against a model
+
+Both make random programs or steps, compute the answers in Python and exit with 1 on a difference. Run them with new
+seeds after a change to the part of std they cover, or to how its code is compiled.
+
+- `scripts/std-values-fuzz.py --yo <yo> --seed 1 --seeds 4`: the integer methods, `parse`, the string methods, format
+  specs and the text of floats.
+- `scripts/std-collections-fuzz.py --yo <yo> --seeds 300`: `HashMap`, `BTreeMap`, `OrderedMap`, `Deque`,
+  `PriorityQueue` and `ArrayList` against dict and list, under AddressSanitizer. Its Yo half is
+  `scripts/std-collections-fuzz.yo`.
+
 ### Partial application (`_`)
 
 Syntax lives in `yo-syntax.instructions.md`; tests in `tests/fn.test.yo`. `_` works only on comptime
@@ -441,7 +452,8 @@ after each.
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
-asks for the C with `--emit-c-to`.
+asks for the C with `--emit-c-to`. A program with less than 512 KB of C is neither looked up nor kept when std comes from an
+image: a test of the cache sets `YO_IMAGE=off`.
 
 **A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
 without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
@@ -716,6 +728,9 @@ An invalid proof that is accepted is an S1. Each rule's negative tests are in `t
 The checker keeps what it knows from one declaration to the next (`Checker.keep`, `PROOF_KERNEL.kept-tables`). A table, or a
 new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
 one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
+
+A `match` goes straight to its branch (`Checker._straight`). `Checker.both` takes the ordinary steps too and counts the results
+that differ: `scripts/kernel-trial/trial.yo --both` runs it over an export. Run that after a change to either way.
 
 ## CLI cases (`tests/cli-cases/`)
 
@@ -1102,7 +1117,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
   instructions per iteration (perf, else callgrind) for a two-await await chain, `select`, `timeout`,
   spawn + join and a channel round trip (`scripts/bench/async-chain.yo`, `BENCH_MODE`/`BENCH_COUNT`). A
   count, so it is stable on a shared box; the plan's baseline table is `plans/reference/ALLOCATION_FREE_ASYNC.md` §5.
-- Nothing in the Linux pipeline links liburing (the ring layer is vendored).
+- Nothing in the Linux pipeline links liburing (the ring layer is Yo's own).
 
 ## macOS async-runtime testing and prototyping
 

@@ -47,7 +47,6 @@ has "Copyright Mathias Bynens"
 has "University of Illinois/NCSA"
 has "END OF TERMS AND CONDITIONS"
 has "Mozilla Public License Version 2.0"
-has "Copyright 2020 Jens Axboe"
 
 # The versions it names are the ones in use.
 value() { # <what> <file> <sed script that prints it>

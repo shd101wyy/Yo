@@ -1,14 +1,10 @@
-//! Pins the vendored io_uring ring layer in the emitted Linux async runtime
-//! (plans/reference/DROP_LIBURING.md Phase 1).
+//! Pins the io_uring ring layer in the emitted Linux async runtime.
 //!
-//! The Linux runtime stopped depending on liburing: the ring layer
-//! (setup/mmap, get_sqe, submit/enter, CQ peek/wait — the ~10 symbols that
-//! used to be linked from liburing.so) is emitted inline under the
-//! `__yo_uring_*` namespace, and the `#if __has_include(<liburing.h>)` /
-//! `#else`-stubs split is gone entirely — async I/O is always compiled on
-//! Linux. These pins hold that state: the vendored layer is present, the
-//! liburing surface is absent, and the common runtime's Linux timer arms
-//! through the vendored ring instead of the old `__YO_HAS_LIBURING` guard.
+//! The layer (`__yo_kring_*`: open and close the ring, take, submit and await
+//! requests, look at and consume answers, one `ask_` function per operation)
+//! is Yo's own, written from the kernel's published interface, and is always
+//! emitted for Linux: no library is included or linked. These pins hold that
+//! state, and how the runtime around the layer uses it.
 //! The port of `tests/internal/gc-runtime-atomics.test.yo`'s technique: call
 //! the emitter functions directly and pin the emitted C text.
 { String } :: import("std/string");
@@ -23,7 +19,7 @@
 { parse_target, host_target, is_target_linux, is_target_macos, is_target_wasm, is_target_windows } :: import("../../src/target.yo");
 { assert, panic } :: import("std/assert");
 /// The emitted Linux platform runtime (sync helpers + the async section that
-/// carries the vendored ring layer).
+/// carries the ring layer).
 emit_linux_runtime :: (fn() -> String)({
   mut(em) := Emitter.new();
   generate_platform_sys_runtime_linux(&mut em);
@@ -43,7 +39,7 @@ emit_linux_common :: (fn() -> String)({
   generate_async_runtime_io_common(&mut em, &t);
   em.print()
 });
-/// The macOS runtime, for the negative pin: the vendored layer must stay a
+/// The macOS runtime, for the negative pin: the ring layer must stay a
 /// Linux-only emission.
 emit_macos_runtime :: (fn() -> String)({
   mut(em) := Emitter.new();
@@ -69,14 +65,15 @@ emit_macos_common :: (fn() -> String)({
   generate_async_runtime_io_common(&mut em, &t);
   em.print()
 });
-test("linux runtime: the vendored ring layer is emitted", {
+test("linux runtime: the ring layer is emitted", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("__yo_uring_queue_init(&__yo_io_ring, __YO_IO_RING_ENTRIES, &params)")), String.from("ring init call missing"));
-  assert(c.contains(String.from("__yo_uring_get_sqe(&__yo_io_ring)")), String.from("get_sqe missing"));
-  assert(c.contains(String.from("__YO_IORING_ENTER_GETEVENTS")), String.from("GETEVENTS enter missing"));
-  assert(c.contains(String.from("_Static_assert(sizeof(struct __yo_uring_sqe) == 64")), String.from("SQE layout assert missing"));
-  assert(c.contains(String.from("syscall(__NR_io_uring_setup, entries, p)")), String.from("setup syscall missing"));
-  assert(c.contains(String.from("__yo_uring_prep_cancel")), String.from("cancel prep missing"));
+  assert(c.contains(String.from("__yo_kring_open(&__yo_io_ring, __YO_IO_RING_ENTRIES, &setup)")), String.from("ring init call missing"));
+  assert(c.contains(String.from("__yo_kring_take(&__yo_io_ring)")), String.from("taking a request slot missing"));
+  assert(c.contains(String.from("__YO_KRING_ENTER_GETEVENTS")), String.from("GETEVENTS enter missing"));
+  assert(c.contains(String.from("_Static_assert(sizeof(__yo_kring_request_t) == 64")), String.from("submission entry size assert missing"));
+  assert(c.contains(String.from("_Static_assert(sizeof(__yo_kring_answer_t) == 16")), String.from("completion entry size assert missing"));
+  assert(c.contains(String.from("syscall(__NR_io_uring_setup, count, setup)")), String.from("setup syscall missing"));
+  assert(c.contains(String.from("__yo_kring_ask_cancel")), String.from("the cancel request is missing"));
 });
 test("linux runtime: no liburing surface remains", {
   c := emit_linux_runtime();
@@ -88,13 +85,16 @@ test("linux runtime: no liburing surface remains", {
   assert(!c.contains(String.from("io_uring_submit(")), String.from("unprefixed io_uring_submit call"));
   assert(!c.contains(String.from("not supported without liburing")), String.from("stub-arm abort text leaked back"));
   assert(!c.contains(String.from("io_uring_queue_exit")), String.from("unprefixed io_uring_queue_exit"));
+  // The names of the layer that followed liburing, and owed it a notice.
+  assert(!c.contains(String.from("__yo_uring_")), String.from("a name of the old ring layer is back"));
+  assert(!c.contains(String.from("__YO_IORING_")), String.from("a constant of the old ring layer is back"));
 });
 test("linux runtime: the DEFER_TASKRUN probe is the plain GETEVENTS enter", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("(void)__yo_uring_getevents(&__yo_io_ring);")), String.from("zero-timeout probe not replaced by getevents"));
+  assert(c.contains(String.from("(void)__yo_kring_run_deferred(&__yo_io_ring);")), String.from("the poll does not run the deferred work"));
   assert(!c.contains(String.from("__kernel_timespec")), String.from("timeout probe leftover"));
   // Queued SQEs ride the probe's enter (issues/fixed/io-uring-poll-submits-and-reaps-in-two-enters.md).
-  assert(c.contains(String.from("ret = __yo_uring_submit_and_wait(&__yo_io_ring, 0);")), String.from("poll no longer submits and reaps in one enter"));
+  assert(c.contains(String.from("ret = __yo_kring_submit_and_await(&__yo_io_ring, 0);")), String.from("poll no longer submits and reaps in one enter"));
 });
 test("common runtime: the Linux timer is a heap node on either backend, unguarded", {
   c := emit_linux_common();
@@ -104,14 +104,13 @@ test("common runtime: the Linux timer is a heap node on either backend, unguarde
   // per sleep, no timerfd (plans/reference/LINUX_ASYNC_IO_PERFORMANCE.md).
   assert(c.contains(String.from("__yo_timer_arm(future, milliseconds);")), String.from("sleep does not arm the timer heap"));
   assert(!c.contains(String.from("timerfd_create")), String.from("the timerfd sleep is back"));
-  assert(!c.contains(String.from("__yo_uring_prep_timeout(sqe, &timer_future->ts);")), String.from("a per-sleep ring timeout is back"));
-  assert(!c.contains(String.from("__yo_uring_prep_read(sqe, tfd")), String.from("timerfd read prep is back"));
+  assert(!c.contains(String.from("__yo_kring_ask_")), String.from("a sleep puts a request on the ring"));
   assert(!c.contains(String.from("__YO_HAS_LIBURING")), String.from("timer feature guard leaked back"));
   assert(!c.contains(String.from("No liburing: same symbol")), String.from("timer -ENOSYS stub arm leaked back"));
 });
 test("linux runtime: the ring's blocking wait carries the earliest timer deadline", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("__YO_IORING_ENTER_EXT_ARG")), String.from("EXT_ARG wait missing"));
+  assert(c.contains(String.from("__YO_KRING_ENTER_EXT_ARG")), String.from("EXT_ARG wait missing"));
   assert(c.contains(String.from("__yo_ring_arm_wait_timeout(timeout_ns);")), String.from("pre-5.11 timeout fallback missing"));
   // One enter per wakeup: the wait's completions are reaped from the ring, not
   // by a second polling enter.
@@ -120,25 +119,25 @@ test("linux runtime: the ring's blocking wait carries the earliest timer deadlin
 });
 test("linux runtime: a full SQ is flushed, not reported as EAGAIN", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("static struct __yo_uring_sqe* __yo_io_get_sqe(void) {")), String.from("SQE reservation helper missing"));
-  assert(c.contains(String.from("  __yo_io_flush_sq();\n  return __yo_uring_get_sqe(&__yo_io_ring);")), String.from("full-SQ flush and retry missing"));
+  assert(c.contains(String.from("static __yo_kring_request_t* __yo_io_take_request(void) {")), String.from("request reservation helper missing"));
+  assert(c.contains(String.from("  __yo_io_flush_sq();\n  return __yo_kring_take(&__yo_io_ring);")), String.from("full-SQ flush and retry missing"));
 });
 test("linux runtime: what the kernel always punts to io-wq runs inline", {
   c := emit_linux_runtime();
   assert(c.contains(String.from("__yo_inline_statx_op(future, dirfd, path, flags, mask, statxbuf);")), String.from("statx is not inline"));
-  assert(!c.contains(String.from("__YO_IORING_OP_STATX")), String.from("a ring statx is back"));
+  assert(!c.contains(String.from("__YO_KRING_OP_STATX")), String.from("a ring statx is back"));
   assert(c.contains(String.from("__yo_pwrite_nowait(fd, buffer, size, offset)")), String.from("nowait write attempt missing"));
   assert(c.contains(String.from("recv(sockfd, buf, len, flags | MSG_DONTWAIT)")), String.from("inline recv attempt missing"));
-  assert(c.contains(String.from("SOCK_NONBLOCK);\n  __yo_uring_sqe_set_data(sqe, future);")), String.from("accept does not ask for a nonblocking socket"));
+  assert(c.contains(String.from("SOCK_NONBLOCK);\n  __yo_kring_set_owner(request, future);")), String.from("accept does not ask for a nonblocking socket"));
 });
 test("linux runtime: watched descriptors can end a blocked wait", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("__yo_uring_prep_poll_add(sqe, __yo_watch_epfd, POLLIN);")), String.from("watch-set POLL_ADD missing"));
+  assert(c.contains(String.from("__yo_kring_ask_poll(request, __yo_watch_epfd, POLLIN);")), String.from("watch-set POLL_ADD missing"));
   assert(c.contains(String.from("static int32_t __yo_io_watch_set(int32_t fd, uint32_t events) {")), String.from("watch-set API missing"));
 });
-test("macos runtime: the vendored ring layer is not emitted", {
+test("macos runtime: the ring layer is not emitted", {
   c := emit_macos_runtime();
-  assert(!c.contains(String.from("__yo_uring_queue_init")), String.from("ring layer leaked into the macOS runtime"));
+  assert(!c.contains(String.from("__yo_kring_")), String.from("ring layer leaked into the macOS runtime"));
 });
 test("linux runtime: the epoll fallback backend and the selection ladder are emitted", {
   c := emit_linux_runtime();
@@ -172,13 +171,13 @@ test("linux runtime: a ring datagram op keeps its msghdr in a free-listed record
   c := emit_linux_runtime();
   assert(!c.contains(String.from("__yo_dgram_future_t")), String.from("the larger datagram cell is back"));
   assert(c.contains(String.from("static _Thread_local __yo_ring_dgram_t* __yo_ring_dgram_free = NULL;")), String.from("the datagram record has no free list"));
-  assert(c.contains(String.from("__yo_uring_prep_sendmsg(sqe, sockfd, &dg->msg, (unsigned)flags);")), String.from("sendto's msghdr is not the record's"));
-  assert(c.contains(String.from("__yo_uring_prep_recvmsg(sqe, sockfd, &dg->msg, (unsigned)flags);")), String.from("recvfrom's msghdr is not the record's"));
+  assert(c.contains(String.from("__yo_kring_ask_sendmsg(request, sockfd, &dg->msg, flags);")), String.from("sendto's msghdr is not the record's"));
+  assert(c.contains(String.from("__yo_kring_ask_recvmsg(request, sockfd, &dg->msg, flags);")), String.from("recvfrom's msghdr is not the record's"));
   assert(c.contains(String.from("__yo_ring_link_node(&dg->node, future, sockfd, 0);")), String.from("the record is not the op's tracking node"));
   assert(c.contains(String.from("  if (node->dgram) {\n    __yo_ring_dgram_give((__yo_ring_dgram_t*)node);")), String.from("an unlinked record does not go back to its free list"));
   // The length is read before the untrack recycles the record.
   wb := c.find(String.from("*dg->addrlen_out = (uint32_t)dg->msg.msg_namelen;")).unwrap_or(usize(0));
-  untrack := c.find(String.from("bool fd_closed = __yo_ring_untrack_fd(future, cqe->res);")).unwrap_or(usize(0));
+  untrack := c.find(String.from("bool fd_closed = __yo_ring_untrack_fd(future, answer->result);")).unwrap_or(usize(0));
   assert((wb != usize(0)) && (wb < untrack), String.from("the address length is read after the record is recycled"));
   assert(c.contains(String.from("  while (__yo_ring_dgram_free) {")), String.from("the teardown keeps the datagram records"));
 });

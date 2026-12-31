@@ -1,7 +1,8 @@
 //! A measuring tool, not a gate: checks a Lean export as `yo kernel check` does and
 //! goes on after a declaration that fails (plans/backlog/KERNEL_LEAN_CORE_TRIAL.md).
 //!
-//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--quiet]
+//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--both] [--quiet]
+//!   trial --go-on < <export>
 //!
 //! It prints a line for each declaration, with tabs: `d`, the line in the file, the
 //! kind, the verdict, judgements, terms built, microseconds of CPU, the name and
@@ -13,7 +14,13 @@
 //! theorems of `yo check --report --proofs-to`, after std's slice of Lean core). With
 //! `--preload` only the terms of the first of them are read, which shows what a larger
 //! store costs. With `--keep` what is known of a theorem after a `-` is kept for the ones
-//! after it, as the prover does. An inductive type is always judged, because its data is needed.
+//! after it, as the prover does. With `--both` each `match` that goes straight to its
+//! branch is reduced the ordinary way too, and the last line counts the results that
+//! differ. An inductive type is always judged, because its data is needed.
+//! `--go-on` reads standard input as it comes and keeps what is known from one declaration to
+//! the next, as `yo kernel check` does, so memory holds the terms and not the text. It names each
+//! declaration that failed. It never says that a file is accepted, and neither does its exit
+//! code: 1 when a declaration was refused, else 2.
 //! The judge is `src/kernel/driver.yo`'s `_declare`, written again: that one is private.
 //! It leaves out two things: the rule that universe parameters differ, and `unsafe`
 //! declarations, which it judges like the others. The verdict on a file is `yo kernel check`'s.
@@ -21,8 +28,10 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { panic } :: import("std/assert");
+{ replace } :: import("std/mem");
 { args } :: import("std/env");
 { clock_gettime } :: import("std/sys/clock");
+{ exit } :: import("std/libc/stdlib");
 { Mimalloc } :: import("std/heap/mimalloc");
 fcntl :: import("std/libc/fcntl");
 unistd :: import("std/libc/unistd");
@@ -152,14 +161,142 @@ _number :: (fn(s : &String) -> usize)({
   });
   n
 });
+/// Takes the lines before `from` out of `src` and reads up to 16 MB of standard input after
+/// the rest, which starts at 0 then. Whether there was any.
+_more :: (fn(src : &mut ArrayList(u8), from : &mut usize) -> bool)({
+  rest := (src.len() - from.*);
+  (mut(i) : usize) = usize(0);
+  while(i < rest, i = (i + usize(1)), {
+    src(i) = src(from.* + i);
+  });
+  from.* = usize(0);
+  stop := (rest + usize(16777216));
+  src.resize_with_byte(stop, int(0));
+  (mut(at) : usize) = rest;
+  (mut(open) : bool) = true;
+  while(open && (at < stop), {
+    n := i64(unsafe(unistd.read(int(0), (*void)(src.ptr().unwrap().add(at)), u32(stop - at))));
+    if(n < i64(0), panic("cannot read standard input"));
+    open = (n > i64(0));
+    at = (at + usize(n));
+  });
+  src.truncate(at);
+  at > rest
+});
+_Waiting :: struct(line : usize, decl : Decl);
+/// `--go-on`. The steps are those of `src/kernel/driver.yo`'s `Stream`, but a declaration that
+/// fails is named and then assumed.
+_Going :: struct(ck : Checker, nat : Native, waiting : ArrayList(_Waiting), good : usize, refused : usize, failed : usize);
+impl(
+  _Going,
+  settle : (fn(self : &mut Self) -> unit)({
+    waiting := replace(&mut self.waiting, ArrayList(_Waiting).new());
+    m := self.ck.st.mark();
+    self.ck.forget(m);
+    for(&waiting, w => {
+      d := &w.decl;
+      alone := match(d, (.Inductives(_) | .Quot(..)) => true, .Def(h, _, _, _) => self.nat.watches(&self.ck, h.name), _ => false);
+      if(self.ck.full(usize(1048576)), self.ck.forget(m));
+      self.ck.keep = !alone;
+      warm := (!alone && self.ck.warm());
+      em := self.ck.env.mark();
+      (mut(r) : Result(unit, KernelError)) = _judge(&mut self.ck, &self.nat, d);
+      if(r.is_err() && warm, {
+        self.ck.env.release(em);
+        self.ck.forget(m);
+        r = _judge(&mut self.ck, &self.nat, d);
+      });
+      match(
+        &r,
+        .Ok(_) => {
+          self.good = (self.good + usize(1));
+        },
+        .Err(e) => {
+          self.ck.env.release(em);
+          no := (e.verdict() == Verdict.Refused);
+          if(no, {
+            self.refused = (self.refused + usize(1));
+          }, {
+            self.failed = (self.failed + usize(1));
+          });
+          { kind, name } := _kind_and_name(d);
+          println(`${if(no, "refused", "not judged")}: line ${w.line}, ${kind} ${name_text(&self.ck.st, name)}: ${e}`);
+        }
+      );
+      match(
+        _stated(d),
+        .Some(c) => if(!self.ck.env.taken(c.name), {
+          self.ck.env.add(c);
+          if(c.kind == C_DEF, {
+            match(self.nat.settle(&mut self.ck, c.name), .Ok(_) => (), .Err(e) => println(`line ${w.line}, an operation of 'Nat' that is not granted: ${e}`));
+          });
+        }),
+        .None => ()
+      );
+      if(alone, self.ck.forget(m));
+    });
+    self.ck.keep = false;
+    self.ck.forget(m);
+  })
+);
+_go_on :: (fn() -> int)({
+  mut(ck) := Checker.new(Store.new());
+  nat := Native.new(&mut ck);
+  mut(g) := _Going(ck : ck, nat : nat, waiting : ArrayList(_Waiting).new(), good : usize(0), refused : usize(0), failed : usize(0));
+  mut(rd) := Reader.new();
+  mut(src) := ArrayList(u8).new();
+  (mut(from) : usize) = usize(0);
+  (mut(line) : usize) = usize(0);
+  (mut(whole) : bool) = true;
+  (mut(before) : usize) = usize(0);
+  while(whole && ((from < src.len()) || _more(&mut src, &mut from)), {
+    (mut(stop) : usize) = from;
+    while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
+    if(stop >= src.len(), {
+      if(_more(&mut src, &mut from), {
+        continue;
+      });
+      stop = src.len();
+    });
+    line = (line + usize(1));
+    match(
+      rd.line(&mut g.ck.st, &src, from, stop),
+      .Err(e) => {
+        println(`line ${line} cannot be read: ${e}`);
+        whole = false;
+      },
+      .Ok(.None) => (),
+      .Ok(.Some(d)) => {
+        g.waiting.push(_Waiting(line : line, decl : d));
+        if((g.ck.st.term_count() - before) >= usize(1048576), {
+          g.settle();
+          before = g.ck.st.term_count();
+        });
+      }
+    );
+    from = (stop + usize(1)).min(src.len());
+  });
+  g.settle();
+  println(`${line} lines, ${g.good} declarations judged and passed, ${g.ck.st.term_count()} terms`);
+  println(
+    cond(
+      !whole => `the file was not read to its end: not accepted`,
+      ((g.refused + g.failed) > usize(0)) => `${g.refused} refused, ${g.failed} not judged, each assumed by the ones after it: not accepted`,
+      true => `none failed, and this is no verdict: \`yo kernel check\` gives it`
+    )
+  );
+  if(g.refused > usize(0), int(1), int(2))
+});
 main :: (fn(io : Io) -> unit)({
   argv := args();
+  if((argv.len() == usize(2)) && (argv(usize(1)) == "--go-on"), unsafe(exit(_go_on())));
   (mut(last) : usize) = usize(0);
   (mut(shard) : usize) = usize(0);
   (mut(shards) : usize) = usize(1);
   (mut(read_only) : bool) = false;
   (mut(quiet) : bool) = false;
   (mut(keep) : bool) = false;
+  (mut(both) : bool) = false;
   // Whether declarations are passed over, up to the next `-`.
   (mut(preload) : bool) = false;
   (mut(a) : usize) = usize(2);
@@ -187,6 +324,9 @@ main :: (fn(io : Io) -> unit)({
       (o == "--keep") => {
         keep = true;
       },
+      (o == "--both") => {
+        both = true;
+      },
       (o == "--quiet") => {
         quiet = true;
       },
@@ -195,6 +335,7 @@ main :: (fn(io : Io) -> unit)({
   });
   src := _read(&argv(usize(1)));
   mut(ck) := Checker.new(Store.new());
+  ck.both = both;
   nat := Native.new(&mut ck);
   mut(rd) := Reader.new();
   (mut(base) : Mark) = ck.st.mark();
@@ -289,6 +430,6 @@ main :: (fn(io : Io) -> unit)({
     from = (stop + usize(1));
   });
   all := (_cpu() - begun);
-  println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}`);
+  println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}\tcompared ${ck.compared}\tapart ${ck.apart}`);
 });
 export(main);

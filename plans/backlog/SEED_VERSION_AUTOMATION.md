@@ -95,19 +95,6 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
-## Seed-gated follow-up (2026-12-24): the words of `Io` and `Allocator` are spelled `_ctx` and `_vtable`
-
-**Generation B of VERDICTS-112 (v0.2.94):** the two words are private to std, but std still spells them `ctx` and
-`vtable`: the v0.2.93 seed builds stage 1 with the tree's std, and its codegen finds the fields by those labels
-(`io_vtable_struct_of`, "the prelude's Io is not `{ ctx : ?*void, vtable : *IoVTable }`"). So the compiler of v0.2.94
-knows the two types by name (`_is_handle_word`, `src/utils.yo`; the exemption in `_type_exposes_raw_pointer`,
-`src/types/utils.yo`), and its codegen reads both spellings (`handle_word_label`, `src/codegen/utils/index.yo`).
-
-**Once `SEED_VERSION` is v0.2.94 or later:** `std/prelude.yo` and `std/allocator.yo` rename the four fields to `_ctx`
-and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()` and `raw_vtable()`), and the
-compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
-by-name exemption and `handle_word_label`. No program changes.
-
 ## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
 
 **Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
@@ -192,3 +179,28 @@ bundle without an image and says so in the job's summary and in the smoke tests.
 **Once `SEED_VERSION` is v0.2.98 or later** the step fails when no image is written or used, without an edit. Then
 delete its `an older one built it` branch, so that a compiler that loses a table fails too. Failure mode if forgotten:
 SILENT (a notice in a green job).
+
+## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
+
+`src/evaluator/exprs/pattern-compile.yo` compiles a structural pattern at a unique `Box(T)` position against `T`.
+`Box(p)` spells that (decision 31), and every seed since it carries the spelling. **The gate is open**: sweep
+`src/`, `std/` and `tests/` to `Box(p)`, then reject the implicit form (a breaking change).
+
+## Open follow-up (2026-12-31): `src/` is exempt from the rule for `mut` below module level
+
+`is_global_mut_rule_exempt` (`src/evaluator/memory-safety.yo`, decision 47 step 2) still leaves the trees that the
+seed builds out. **The gate is open** (since the v0.2.72 seed): mark every written binding of `src/` `mut` and delete
+the exemption.
+
+## Open follow-up (2026-12-31): `black_box` takes scalars only
+
+Both faults that kept `std/testing/bench`'s `black_box` from passing an aggregate by address are fixed
+(issues/fixed/address-of-a-parameter-in-a-generic-fn-emits-a-placeholder.md,
+issues/fixed/rc-value-copied-address-taken-and-returned-is-double-dropped.md). **The gate is open**: widening it is a
+change of its own, with its sanitizer tests.
+
+## Open follow-up (2026-12-31): `sm_lowering_restore_scope` copies the logs back
+
+`src/codegen/functions/context.yo` clones the three logs out of the consumed `Option(SmLoweringScope)`, written when a
+binding of it was a borrow under the seed. Move them once the file is next edited, unless the deletion of the tree
+emitter takes it first.

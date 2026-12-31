@@ -1,0 +1,76 @@
+// What a call takes from the clauses of a callee that is not walked, when the
+// clause calls a function and there are two returns, or when the result is a
+// reference that the callee made (PROOF_KERNEL section 11.3, "Contracts"). The
+// marks are those of straight.yo; `main` runs one of the marked programs, by its
+// number, and each stops at the check that is marked.
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Pair :: struct(a : usize, b : usize);
+// Each return has its own call of `count` in its copy of the clause.
+count :: (fn(s : &str, ensures(n == s.len())) -> (n : usize))(s.len());
+shorter :: (fn(s : &str, x : &mut usize, ensures(r <= count(s))) -> (r : usize))({
+  p := unsafe(addr_of(x.*));
+  if(s.len() < usize(4), {
+    return(usize(0));
+  });
+  unsafe(consume(p.* = usize(1)));
+  s.len() - usize(1)
+});
+shorter_used :: (fn(s : &str, x : &mut usize, ensures(r <= s.len())) -> (r : usize))(shorter(s, &mut x.*));
+shorter_wrong :: (
+  fn(
+    s : &str,
+    x : &mut usize,
+    ensures(r < s.len()) // wrong
+  ) -> (r : usize)
+)(shorter(s, &mut x.*));
+// The result is a `&mut` that a local held until the clause was checked.
+first_of :: (fn(p : &mut Pair, x : &mut usize, ensures(r.* == old(p.a))) -> (r : &mut(usize, p)))({
+  q := unsafe(addr_of(x.*));
+  consume(q);
+  at := &mut p.a;
+  &mut at.*
+});
+first_used :: (fn(p : &mut Pair, x : &mut usize, ensures(r == old(p.a))) -> (r : usize))(first_of(&mut p.*, &mut x.*).*);
+first_written_wrong :: (
+  fn(
+    p : &mut Pair,
+    x : &mut usize,
+    ensures(p.a == old(p.a)) // wrong
+  ) -> unit
+)({
+  at := first_of(&mut p.*, &mut x.*);
+  at.* = usize(9);
+});
+// One return gives the one field and the other the other.
+one_of :: (fn(p : &mut Pair, x : &mut usize, ensures(r.* <= usize(5))) -> (r : &mut(usize, p)))({
+  q := unsafe(addr_of(x.*));
+  unsafe(consume(q.* = usize(1)));
+  if(p.a <= usize(5), {
+    return(&mut p.a);
+  });
+  p.b = usize(5);
+  &mut p.b
+});
+one_wrong :: (
+  fn(
+    p : &mut Pair,
+    x : &mut usize,
+    ensures(r < usize(5)) // wrong
+  ) -> (r : usize)
+)(one_of(&mut p.*, &mut x.*).*);
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).map(w => w.clone()).unwrap_or(``);
+  mut(x) := usize(0);
+  mut(p) := Pair(a : usize(7), b : usize(8));
+  cond(
+    (which == "0") => println(`${shorter_wrong("", &mut x)}`),
+    (which == "1") => {
+      first_written_wrong(&mut p, &mut x);
+      println("done");
+    },
+    (which == "2") => println(`${one_wrong(&mut p, &mut x)}`),
+    true => println(`${shorter_used("abcde", &mut x)} ${first_used(&mut p, &mut x)}`)
+  );
+});
+export(main);
