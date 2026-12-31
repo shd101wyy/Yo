@@ -34,7 +34,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
 - **The program ends.** A function that loops for ever satisfies every `ensures`. Only a proved `decreases` speaks
   of ending.
 - **The program never stops early.** An overflow, a failed allocation and a `panic` end the process, and the proof
-  is about calls that return. A check that is itself proved is the exception: it never fires.
+  is about calls that return. A check that is itself proved is the exception: it never fires. To have the place of a `panic`
+  proved unreachable, write `assert(false, "…")` there (OPT-4).
+- **What other threads do is covered.** A proof is about one call in one thread. It assumes nothing of a place that another
+  thread may write, so it proves nothing about one either (THR-1, THR-2).
 - **It is fast, small, or free of deadlocks.** No clause can say so.
 
 And "not proved" does not mean wrong. If the clause can run, its check stays in the program and stops it when the
@@ -187,7 +190,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | ASY-2 | not yet | What an awaited future gives | `ensures(io.await(r) > n)` | refused: not tested | none | none | no plan | Put the clause on an ordinary function that the async body calls |
 | ASY-3 | not yet | The checks inside an async body | no clause needed | guard: not tested | none | not tested | L6 | |
 | THR-1 | not yet | A function's own clauses, when a thread runs it | `ensures(r > n)` | runs: not tested | none | not tested | KR | Nothing will be known of what `join` returns |
-| THR-2 | not yet | Data that threads share | `ensures(m.with_lock(v => v.*) > i32(1))` | runs: not tested | none | not tested | no plan | Another thread may change it right after the check. There is no clause for what a lock guards |
+| THR-2 | not yet | Data that threads share | `ensures(m.with_lock(v => v.*) > i32(1))` | runs: not tested | runs: `prove-yir/shared.yo#locked_twice_wrong`, `prove-yir/shared.yo#read_twice_wrong` | not tested | no plan | Another thread may change it right after the check. There is no clause for what a lock guards |
 | THR-3 | can | No data race in safe code | no clause needed | decided: `tests/send-sync.test.yo`, `cli/check-spawn-reaches-non-send-global-rejected` | none | none | done | By `Send` and `Sync`, not by the prover |
 | THR-4 | cannot | No deadlock; a waiting task runs again; the order of tasks | none | no clause | none | none | never | By design: a clause speaks of one moment in one call. One case is caught at run time: a thread that locks its own mutex again |
 
@@ -196,9 +199,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | FFI-1 | cannot | A contract on a C function | `requires(x > i32(0))` on an `extern` | refused: `invalid/contract-on-c-include.yo` | none | none | never | In principle: there is no Yo body to prove. Write it on the Yo function around the call |
-| FFI-2 | cannot | What a C function does | `ensures(r >= i32(0))` on the function around it | runs: not tested | none | none | never | In principle, as FFI-1. The clause around it is checked at run time |
+| FFI-2 | cannot | What a C function does | `ensures(r >= i32(0))` on the function around it | runs: not tested | runs: `prove-yir/shared.yo#from_c_wrong` | none | never | In principle, as FFI-1. The clause around it is checked at run time |
 | FFI-3 | cannot | Code inside `unsafe(...)` | `requires(unsafe(p.*) > i32(0))` | runs: not tested | none | none | never | By decision D15 of `DEFAULT_ON_VERIFICATION`: such a function keeps its contract as run-time checks |
-| FFI-4 | cannot | A function marked `assumed()` | `ensures(r >= i32(0)), assumed()` | runs: not tested | none | assumed: `valid/assumed-body.yo#assumed_double` | never | By request: the mark says "believe this" |
+| FFI-4 | cannot | A function marked `assumed()` | `ensures(r >= i32(0)), assumed()` | runs: not tested | none | assumed: `valid/assumed-body.yo#assumed_double` | never | By request: the mark says "believe this". The builds' prover believes nothing: a clause that can run is a check of that function, and a caller uses it because the call has passed it; one that cannot run is no premise (`prove-yir/shared.yo#believed_wrong`) |
 | IO-1 | not yet | A function that reads, writes or connects | `ensures(r.is_ok())` | runs: not tested | none | not tested | KR | Nothing will be known of what the call gives, so both `.Ok` and `.Err` must fit the clause |
 | IO-2 | cannot | What a file, the network, the clock or a user gives | none | no clause | none | none | never | In principle: it is not in the program. Check the input, and state what the checked value satisfies |
 | MEM-1 | cannot | An allocation succeeds | none | guard: `cli/global-allocator-tlsf-oom` | none | none | never | A failed one ends the process |
