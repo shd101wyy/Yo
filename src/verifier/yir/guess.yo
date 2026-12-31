@@ -20,8 +20,6 @@
 //! - one that is set back now and then stays below one that only goes up;
 //! - what a comparison says of a sum or a difference it says of its parts:
 //!   `(i + 8) <= n` and `(n - i) >= 8` both keep `i <= n`;
-//! - what the loop tests before it assigns holds of what it assigned:
-//!   `while((x * k) <= m, { x = (x * k); })` keeps `x <= m`;
 //! - one that goes either way stays within what it was at the start: the upper
 //!   end of a binary search.
 { String } :: import("std/string");
@@ -286,29 +284,6 @@ _defined_as :: (fn(t : &VcTerm, known : &_Known, ensures(r.is_none() || match(&r
   });
   .None
 });
-/// Whether two terms are one value by what `known` says of their names.
-_one_value :: (fn(a : &VcTerm, b : &VcTerm, known : &_Known, left : &mut usize, ensures(left.* <= old(left.*))) -> (one : bool))({
-  if(_alike(a, b), {
-    return(true);
-  });
-  if(left.* == usize(0), {
-    return(false);
-  });
-  left.* = (left.* - usize(1));
-  match(
-    (_defined_as(a, known), _defined_as(b, known)),
-    (.Some(Rc(.App(op, xs))), .Some(Rc(.App(o, ys)))) => {
-      mut(all) := ((op == o) && (xs.len() == ys.len()));
-      (mut(i) : usize) = usize(0);
-      while(all && (i < xs.len()) && (i < ys.len()), i = (i + usize(1)), {
-        all = recur(&xs(i), &ys(i), known, &mut left.*);
-      });
-      all
-    },
-    (.Some(x), .Some(y)) => _alike(&x, &y),
-    _ => false
-  )
-});
 /// The two operands of `t` when it is defined as `op` of two.
 _operands :: (fn(t : &VcTerm, op : VcOp, known : &_Known, ensures(match(&r, .Some(_) => match(t, Rc(.BvLit(..)) => false, _ => true), .None => true))) -> (r : Option(Tuple(VcTerm, VcTerm))))(
   match(
@@ -426,16 +401,6 @@ claims_of :: (fn(moving : &ArrayList(Moving), facts : &ArrayList(VcTerm), fixed 
       y := match(_side_of(&part.y, &at, fixed, &known), .Some(s) => s, .None => continue);
       k := match(&x, .At(k) => k.*, .Is(_) => match(&y, .At(k) => k.*, .Is(_) => continue));
       _add(&mut claims, x, y, moving(k).signed);
-    });
-  });
-  // What is tested and then assigned.
-  for(moving.indices(), k => {
-    m := moving.index(k);
-    for(&compared, c => {
-      mut(left) := _MAX_NODES;
-      if(m.backs.iter().any({ known : &known, left : &mut left, c }(b) => _one_value(b, &c.x, known, left)), {
-        match(_side_of(&c.y, &at, fixed, &known), .Some(y) => _add(&mut claims, Side.At(k : k), y, m.signed), .None => ());
-      });
     });
   });
   // One that is set back, below one that only goes up; and one that goes
