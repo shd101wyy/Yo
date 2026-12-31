@@ -26,3 +26,10 @@ error[E0406]: No member "N" on the type A: it has no field, constant or method w
 The `impl` materializes a default only for a member of function type (`d_provided`, `is_function_type(&d_ty)` in
 `src/evaluator/values/impl.yo`). Either a constant's default is materialized too, or the trait refuses it where it is
 written.
+
+## Repair (v0.2.99)
+
+The default of a constant is materialized like a function's: `(N : usize) ?= usize(3)` gives `A.N`. The untyped
+`N ?= usize(3)` is E0646.
+
+Test: `tests/trait-member-forms.test.yo`.

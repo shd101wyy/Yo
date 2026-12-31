@@ -267,14 +267,14 @@ _evaluate_default :: (
   .Ok(EvaluatedDefault(expr : evaluated_dv, info : dv_info))
 });
 /// Whether `e` names `Self`.
-_names_self :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_text(e).* == "Self")))) -> (r : bool))(
+expr_names_self :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_text(e).* == "Self")))) -> (r : bool))(
   match(
     e,
     Rc(.Atom(..)) => (ast_expr_text(e).* == "Self"),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
-      (found : bool) = _names_self(&f.*);
+      (found : bool) = expr_names_self(&f.*);
       for(&args.*, a => {
-        found = (found || _names_self(a));
+        found = (found || expr_names_self(a));
       });
       found
     }
@@ -725,7 +725,7 @@ evaluate_type_field :: (
   // constructor's struct belongs to one instance: both are evaluated where a
   // struct is built (`instantiate_field_default`), the second one here too,
   // for its errors.
-  self_default := ((for_type.* == "struct") && field_type.is_some() && match(&default_value_expr, .Some(d) => _names_self(d), .None => false));
+  self_default := ((for_type.* == "struct") && field_type.is_some() && match(&default_value_expr, .Some(d) => expr_names_self(d), .None => false));
   if(default_value_expr.is_some() && (self_default || ((for_type.* == "struct") && (ctx.ctfe_depth > usize(0)))), {
     default_env = Option(Environment).Some(snapshot_env(&env));
   });
@@ -880,7 +880,7 @@ evaluate_type_field :: (
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
-export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index);
+export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index, expr_names_self);
 export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
 export(type_implements_fn);
 export(evaluate_type_field);
