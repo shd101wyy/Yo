@@ -18,8 +18,9 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
-{ TypeValue, SharedList } :: import("../../types/definitions.yo");
-{ is_dyn_type, is_function_type, is_void_type } :: import("../../types/guards.yo");
+{ TypeValue, SharedList, t_reference } :: import("../../types/definitions.yo");
+{ can_optimize_as_nullable_pointer, enum_decls_differ, is_comptime_string_type, is_dyn_type, is_function_type, is_void_type } :: import("../../types/guards.yo");
+{ t_str } :: import("../../types/creators.yo");
 { is_gen_struct_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { AggregateKind, Body, Callee, CastKind, DataKind, FnRef, Operand, OperandList, PlaceId, PrimOp, Rvalue, Stmt, StmtId, linkage_is_extern, rvalue_operands, stmt_token } :: import("../../yir/body.yo");
@@ -30,6 +31,12 @@
 /// Two types that one value has: at the statement of `at`, `what` says where.
 Disagreement :: struct(at : Token, what : String);
 derive(Disagreement, Clone);
+/// `ty` as a value has it when the program runs: a string known while compiling
+/// is a `&str`.
+_at_run_time :: (fn(ty : &TypeValue, ensures(!is_comptime_string_type(&base))) -> (base : TypeValue))({
+  base := step_base(ty);
+  if(is_comptime_string_type(&base), t_reference(&t_str(), false), base)
+});
 /// `ty` hides what it holds.
 _hides :: (fn(ty : &TypeValue, ensures(!hides || !is_dyn_type(ty))) -> (hides : bool))(
   is_gen_struct_type(ty) || match(ty, Rc(.SomeT({ id : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, Rc(.FutureTraitT({ base_name : _ })) => true, Rc(.TraitT({ name : _ })) => true, Rc(.TypeAppT(..)) => true, _ => false)
@@ -39,45 +46,75 @@ _hides :: (fn(ty : &TypeValue, ensures(!hides || !is_dyn_type(ty))) -> (hides : 
 _is_made :: (fn(ty : &TypeValue, ensures(!made || !is_dyn_type(ty))) -> (made : bool))(
   match(ty, Rc(.Reference(..)) => true, Rc(.Pointer(_)) => true, Rc(.SliceT(_)) => true, Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, Rc(.Func({ result : _ })) => true, _ => false)
 );
+/// What two types that are typedefs of what they hold are compared by: the one
+/// field of two instances of one newtype (`Box(T)` over `F` and over the capture
+/// record that `F` hides are one pointer), and the pointer that two instances of
+/// one enum are (`Option(Box(T))`). `.None` for any other pair, whose names say
+/// all.
+_held_by :: (fn(pair : &Tuple(TypeValue, TypeValue), ensures(held.is_none() || !is_dyn_type(&pair.0))) -> (held : Option(Tuple(TypeValue, TypeValue))))(
+  match(
+    pair,
+    (Rc(.Struct({ is_newtype : true, constructor_func_id : h_ctor, field_types : hs })), Rc(.Struct({ is_newtype : true, constructor_func_id : w_ctor, field_types : ws }))) => if(
+      h_ctor.is_empty() || (h_ctor.* != w_ctor.*),
+      .None,
+      match(hs.get(usize(0)), .Some(h) => match(ws.get(usize(0)), .Some(w) => .Some((h, w)), .None => .None), .None => .None)
+    ),
+    (Rc(.EnumT({ id : h_id })), Rc(.EnumT({ id : w_id }))) => if(
+      enum_decls_differ(h_id, w_id),
+      .None,
+      match(can_optimize_as_nullable_pointer(&pair.0), .Some(h) => match(can_optimize_as_nullable_pointer(&pair.1), .Some(w) => .Some((h, w)), .None => .None), .None => .None)
+    ),
+    _ => .None
+  )
+);
 /// Whether the types of `have` are those of `want`, in order.
-_all_agree :: (fn(n : &mut Dyn(CNames), have : &ArrayList(TypeValue), want : &ArrayList(TypeValue), ensures(!agree || (have.len() == want.len()))) -> (agree : bool))({
+_all_agree :: (fn(n : &mut Dyn(CNames), have : &ArrayList(TypeValue), want : &ArrayList(TypeValue), depth : u32, ensures(!agree || (have.len() == want.len()))) -> (agree : bool))({
   if(have.len() != want.len(), {
     return(false);
   });
   for(have.indices(), i => {
-    if(!_agrees(n, &have(i), &want(i)), {
+    if(!_agree_at(n, &have(i), &want(i), depth), {
       return(false);
     });
   });
   true
 });
-/// A place of type `want` takes a value of type `have`.
-_agrees :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(agrees || !Rc.ptr_eq(have, want))) -> (agrees : bool))({
+/// A place of type `want` takes a value of type `have`. Two recursive newtypes
+/// may never come to a name of their own: past a hundred steps the two are not
+/// one.
+_agree_at :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, depth : u32, ensures(agrees || !Rc.ptr_eq(have, want))) -> (agrees : bool))({
   if(Rc.ptr_eq(have, want), {
     return(true);
   });
-  h := step_base(have);
-  w := step_base(want);
+  h := _at_run_time(have);
+  w := _at_run_time(want);
   if(Rc.ptr_eq(&h, &w) || _hides(&h) || _hides(&w), {
     return(true);
   });
   pair := (Rc.clone(h), Rc.clone(w));
   match(
     &pair,
-    (Rc(.Reference(hp, h_mut, _)), Rc(.Reference(wp, w_mut, _))) => ((h_mut.* || !w_mut.*) && recur(n, hp, wp)),
-    (Rc(.Pointer(hp)), Rc(.Pointer(wp))) => (is_void_type(&step_base(hp)) || is_void_type(&step_base(wp)) || recur(n, hp, wp)),
-    (Rc(.SliceT(he)), Rc(.SliceT(we))) => recur(n, he, we),
-    (Rc(.Array(he, h_len, h_var)), Rc(.Array(we, w_len, w_var))) => (((h_len.* == w_len.*) || !h_var.is_empty() || !w_var.is_empty()) && recur(n, he, we)),
-    (Rc(.Tuple(_, hs)), Rc(.Tuple(_, ws))) => _all_agree(n, &hs.*.*.items, &ws.*.*.items),
-    (Rc(.Func({ result : hr })), Rc(.Func({ result : wr }))) => (_all_agree(n, &sig_params(&h), &sig_params(&w)) && recur(n, hr, wr)),
-    _ => if(_is_made(&h) || _is_made(&w), false, (has_no_bytes(&h) && has_no_bytes(&w)) || (n.type_c_name(&h) == n.type_c_name(&w)))
+    (Rc(.Reference(hp, h_mut, _)), Rc(.Reference(wp, w_mut, _))) => ((h_mut.* || !w_mut.*) && recur(n, hp, wp, depth + u32(1))),
+    (Rc(.Pointer(hp)), Rc(.Pointer(wp))) => (is_void_type(&step_base(hp)) || is_void_type(&step_base(wp)) || recur(n, hp, wp, depth + u32(1))),
+    (Rc(.SliceT(he)), Rc(.SliceT(we))) => recur(n, he, we, depth + u32(1)),
+    (Rc(.Array(he, h_len, h_var)), Rc(.Array(we, w_len, w_var))) => (((h_len.* == w_len.*) || !h_var.is_empty() || !w_var.is_empty()) && recur(n, he, we, depth + u32(1))),
+    (Rc(.Tuple(_, hs)), Rc(.Tuple(_, ws))) => _all_agree(n, &hs.*.*.items, &ws.*.*.items, depth + u32(1)),
+    (Rc(.Func({ result : hr })), Rc(.Func({ result : wr }))) => (_all_agree(n, &sig_params(&h), &sig_params(&w), depth + u32(1)) && recur(n, hr, wr, depth + u32(1))),
+    _ => cond(
+      (_is_made(&h) || _is_made(&w)) => false,
+      ((has_no_bytes(&h) && has_no_bytes(&w)) || (n.type_c_name(&h) == n.type_c_name(&w))) => true,
+      (depth > u32(100)) => false,
+      true => match(_held_by(&pair), .Some((hf, wf)) => recur(n, &hf, &wf, depth + u32(1)), .None => false)
+    )
   )
 });
+/// `_agree_at` from the two types themselves.
+_agrees :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(agrees || !Rc.ptr_eq(have, want))) -> (agrees : bool))(_agree_at(n, have, want, u32(0)));
 /// A parameter of type `want` takes an argument of type `have`. The two sides
 /// of a call may differ by the reference around the value (a `Self` that is
 /// `&T`): what passes is then the value (`CParam.by_ref`).
 _passes :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(passes || !Rc.ptr_eq(have, want))) -> (passes : bool))({
-  pair := (step_base(have), step_base(want));
+  pair := (_at_run_time(have), _at_run_time(want));
   match(
     &pair,
     (Rc(.Reference(..)), Rc(.Reference(..))) => _agrees(n, have, want),

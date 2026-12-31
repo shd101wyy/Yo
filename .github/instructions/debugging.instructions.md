@@ -168,7 +168,7 @@ A user chooses it with `--backend llvm` (`docs/en-US/INSTALL.md`), which goes be
 
 ### One value with two types: E1511 and `YO_BODY_TYPES`
 
-Before a body is printed, by either printer, `src/codegen/yir/agree.yo` compares each value with the place it goes to and each call with the function that is really called. E1511 is a fault of the evaluator (a wrong instance, most often) that LLVM would have built without a word. `YO_BODY_TYPES=report` writes every finding to stderr as `[types] <file>:<line>:<column>: <function>: …` and goes on, so that clang can be asked about the C of the same program (`--backend c`).
+Before a body is printed, by either printer, `src/codegen/yir/agree.yo` compares each value with the place it goes to and each call with the function that is really called. E1511 is a fault of the evaluator (a wrong instance, most often) that LLVM would have built without a word. `YO_BODY_TYPES=report` writes every finding to stderr as `[types] <file>:<line>:<column>: …` and goes on, so that clang can be asked about the C of the same program (`--backend c`).
 
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
 
