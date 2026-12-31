@@ -20,19 +20,13 @@
 //! );
 //! ```
 //!
-//! ## Platform caveat — Windows naming is not atomic
+//! ## Windows
 //!
-//! `mkdtemp`/`mkstemp` are POSIX primitives that PICK the name and CREATE
-//! the entry in one uninterruptible step, retrying until they win. The
-//! Windows runtime cannot: it calls `_wmktemp_s` to invent a name and then
-//! `_wmkdir`/`_wopen(_O_CREAT | _O_EXCL)` to create it
-//! (`src/codegen/async/runtime-io-windows.yo`). That leaves a window between
-//! the two, and `_wmktemp_s` offers only 26 candidate names per template per
-//! process with no retry here, so both constructors can fail with `EEXIST` on
-//! Windows where POSIX would simply pick another name
-//! (`issues/stddoc-io-windows-temp-naming-is-not-atomic.md`). Treat a
-//! `TempDir`/`TempFile` construction as fallible on that platform even when
-//! the parent directory is perfectly writable.
+//! `mkdtemp`/`mkstemp` are POSIX primitives that pick the name and create the
+//! entry, retrying until the name is unused. The Windows runtime has neither,
+//! and does the same itself: it picks six characters and creates the entry
+//! exclusively, and picks again when the name is taken
+//! (`src/codegen/async/runtime-io-windows.yo`).
 //!
 //! ## Stability
 //!
@@ -112,8 +106,7 @@ impl(
   /// The name is `parent/yo_tmp_XXXXXX` resolved by `mkdtemp(3)`, which
   /// creates the directory itself with mode `0700` — a temporary directory
   /// is never briefly world-readable — and retries until the name is unused.
-  /// Windows takes the non-atomic path described in the module header. Async:
-  /// awaited on the event loop, and it resolves to `.Err(IoError)` if
+  /// Async: awaited on the event loop, and it resolves to `.Err(IoError)` if
   /// `parent` does not exist, is not writable, or a name cannot be won.
   new_in : (fn(generic(P : ?Sized), parent : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(TempDir, IoError))))(
     TempDir._new_in(parent.to_path(), io)
@@ -244,8 +237,8 @@ impl(
   ///
   /// `mkstemp(3)` does the naming, so on POSIX the create-and-open is atomic
   /// (`O_EXCL`) and the file is mode `0600` from the instant it exists — a
-  /// temporary is never briefly world-readable. Windows takes the non-atomic
-  /// path described in the module header. Async: awaited on the event loop,
+  /// temporary is never briefly world-readable. On Windows the create is
+  /// exclusive too (the module header). Async: awaited on the event loop,
   /// and `.Err(IoError)` with the errno on failure.
   new_in : (fn(generic(P : ?Sized), parent : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(TempFile, IoError))))(
     TempFile._new_in(parent.to_path(), io)
