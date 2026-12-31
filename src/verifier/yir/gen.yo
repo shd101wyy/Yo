@@ -244,7 +244,8 @@ Variables :: struct(
   declared : ArrayList(VcDecl),
   /// For a variable of a symbol the walk lost the value of, why.
   whys : HashMap(String, String),
-  /// For a variable that is an enum's variant, that the enum has that one.
+  /// For a variable that is an enum's variant, that the enum has that one; for
+  /// an alignment, that it is not 0.
   ranges : HashMap(String, VcTerm)
 );
 derive(Variables, Clone);
@@ -1658,7 +1659,23 @@ impl(
     if(literal, {
       match(_constant_val(&c.text, &c.ty, u32(0)), .Some(v) => return(v), .None => ());
     });
-    self.unknown(&c.ty, "constant")
+    v := self.unknown(&c.ty, "constant");
+    // C's: an alignment is a positive power of two. Of a size nothing is said.
+    if(
+      match(&c.kind, .AlignOf(_) => true, _ => false),
+      match(
+        self.term_of(&v),
+        .Some(t) => match(
+          &t,
+          Rc(.Var(name, _)) => {
+            _new := self.vars.ranges.insert(name.clone(), app2(VcOp.BvUle, &bv_term(u64(1), pointer_bits()), &t));
+          },
+          _ => ()
+        ),
+        .None => ()
+      )
+    );
+    v
   }),
   /// Forget what a callee that is handed `v` may have written: the place of
   /// each `&mut` in it, or everything a `&mut` it holds may name.
