@@ -782,7 +782,7 @@ x :: 12;                           // a true constant
 - `issues/fixed/2026-10-14-the-vendored-mimalloc-is-compiled-in-debug-mode.md` (S3): fixed 2026-10-16 (`-DMI_BUILD_RELEASE` on every line that links mimalloc); `check ./src` 292 s → 202 s on the Linux box.
 - `issues/fixed/2026-10-14-windows-af-unix-accept-blocks-the-event-loop.md`: fixed 2026-10-20 (the blocking accept runs on a thread-pool worker).
 - `issues/a-generic-function-passed-to-an-impl-fn-parameter-fails-in-codegen.md`.
-- `issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md`.
+- `issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`.
 - `issues/fixed/a-struct-field-of-type-option-box-emits-invalid-c.md`: fixed by #1411.
 - `issues/arc-of-a-named-function-value-fails-its-send-bound.md`. Root cause corrected 2026-10-17 (#1424): the `Arc(V)` type constructor's where-clause re-check rejects the bare `fn` type, and a sound fix waits on `issues/retired/2026-10-17-how-a-named-function-value-carries-send.md`. Filed with it: `issues/2026-10-17-a-declared-send-binding-of-a-named-function-is-rejected.md` and `issues/fixed/2026-10-17-a-closure-typed-field-accepts-a-named-function-and-emits-invalid-c.md` (S2 each).
 - `issues/fixed/a-captured-closure-is-judged-by-its-capture-struct-so-a-send-closure-is-rejected.md`: fixed 2026-10-17 (#1424). #612 and #902 had already fixed the value routes; this branch fixes the type-level route, where `Arc(T)`'s `Send` impl judged a closure-over-a-closure's capture struct field by field and refused it. `tests/thread_safety.test.yo` pins the helper accept/reject pair and `arc` of a nested closure crossing a thread.

@@ -59,4 +59,4 @@ first". It compiles and runs a `::` array of string literals, a runtime `[&str, 
 and `[&Dyn, &Dyn]`. Before the fix the C compile failed with `unknown type name`.
 
 A union named by value in a struct or an array wrapper has the same ordering problem through a different pass. It is
-filed separately: `issues/2026-12-18-a-union-held-by-value-in-a-struct-is-emitted-after-the-struct.md`.
+filed separately: `issues/fixed/2026-12-18-a-union-held-by-value-in-a-struct-is-emitted-after-the-struct.md`.
