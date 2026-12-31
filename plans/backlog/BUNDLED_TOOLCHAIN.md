@@ -572,6 +572,9 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - The language suite and std's tests, in four parts of 12 to 24 minutes: 8,574 of 8,575 pass on arm64 and 8,568 on x86_64. One test on
   both took every Windows for MSVC. Six on x86_64 showed that a `longdouble` had 53 bits and printed wrong
   ([issue](../../issues/fixed/2026-12-31-a-longdouble-on-x64-mingw-w64-has-53-bits-in-a-new-thread-and-prints-wrong.md)).
+- **G-T is green on both** with those repaired: run 52985693393 on d02d88caee, ten jobs, the archives of run 52836843406 and the
+  `yo.exe` of run 52981233801. All 8,738 tests pass on each architecture. The C of `src/main.yo` built at `-O2` in 429 s (x86_64) and
+  508 s (arm64).
 
 **Not measured, not verified:**
 
