@@ -71,7 +71,6 @@ IO_path :: import("../sys/path");
 IO_file :: import("../sys/file");
 IoTraits :: import("../io");
 { AT_FDCWD, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND, O_CLOEXEC, DEFAULT_FILE_MODE } :: import("../sys/constants");
-{ ENOENT, ENOTDIR } :: import("../libc/errno");
 { chmod } :: import("../libc/sys/stat");
 { metadata } :: import("./metadata");
 // ============================================================================
@@ -467,8 +466,9 @@ _exists :: (fn(generic(P : ?Sized), path : &P, io : Io, where(P <: ToPath)) -> I
 );
 /// `n` zeroed bytes an async body owns: an abort at its await releases them,
 /// where a `malloc`ed buffer would be left behind.
-_owned_bytes :: (fn(n : usize, ensures(bytes.len() == n)) -> (bytes : ArrayList(u8)))({
-  mut(owned) := ArrayList(u8).new();
+_owned_bytes :: (fn(n : usize, ensures(bytes.len() == n, bytes.ptr().is_some())) -> (bytes : ArrayList(u8)))({
+  // Room for one byte at least, so that the buffer is there for no bytes too.
+  mut(owned) := ArrayList(u8).with_capacity(cond((n == usize(0)) => usize(1), true => n));
   owned.resize(n, &u8(0));
   owned
 });
@@ -499,10 +499,12 @@ _try_exists :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(bool, IoErr
     buf_bytes := _owned_bytes(buf_size);
     buf := buf_bytes.ptr().unwrap();
     result := e.await(unsafe(IO_file.statx(AT_FDCWD, cstr, AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e)));
-    cond(
-      (result >= i32(0)) => .Ok(true),
-      (((i32(0) - result) == i32(ENOENT)) || ((i32(0) - result) == i32(ENOTDIR))) => .Ok(false),
-      true => return(.Err(IoError.from_errno(i32(0) - result)))
+    match(
+      IoError.check(result),
+      .Ok(_) => .Ok(true),
+      .Err(.NotFound) => .Ok(false),
+      .Err(.NotADirectory) => .Ok(false),
+      .Err(err) => return(.Err(err))
     )
   })
 });

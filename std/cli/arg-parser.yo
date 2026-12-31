@@ -48,6 +48,7 @@
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
 { Error } :: import("../error");
+{ assert } :: import("../assert");
 { Display } :: import("../fmt");
 /// Why `parse` returned no `ParsedArgs`, as clap's error kinds name it. Its
 /// `Display` text is what to show the user.
@@ -235,11 +236,13 @@ impl(
   /// alone; an unregistered name yields an empty list.
   get_options : (fn(self : &Self, name : &str, ensures(r.len() <= self._option_names.len())) -> (r : ArrayList(String)))({
     mut(found) := ArrayList(String).new();
+    names := self._option_names.as_slice();
+    vals := self._option_values.as_slice();
+    assert(vals.len() >= names.len(), "ParsedArgs: each option has a value");
     mut(i) := usize(0);
-    len := self._option_names.len();
-    while(i < len, i = (i + usize(1)), {
+    while(i < names.len(), i = (i + usize(1)), {
       cond(
-        (self._option_names(i) == name.*) => found.push(self._option_values(i).clone()),
+        (names(i) == name.*) => found.push(vals(i).clone()),
         true => ()
       );
     });
@@ -250,10 +253,10 @@ impl(
   get_flag_count : (fn(self : &Self, name : &str, ensures(r <= self._set_flags.len())) -> (r : usize))({
     mut(count) := usize(0);
     mut(i) := usize(0);
-    len := self._set_flags.len();
-    while(i < len, i = (i + usize(1)), {
+    flags := self._set_flags.as_slice();
+    while(i < flags.len(), i = (i + usize(1)), {
       cond(
-        (self._set_flags(i) == name.*) => {
+        (flags(i) == name.*) => {
           count = (count + usize(1));
         },
         true => ()

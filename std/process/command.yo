@@ -550,8 +550,9 @@ _mark_parent_end :: (fn(fd : i32) -> Result(unit, IoError))({
 });
 /// `n` zeroed bytes an async body owns: an abort at its await releases them,
 /// where a `malloc`ed buffer would be left behind.
-_owned_bytes :: (fn(n : usize, ensures(bytes.len() == n)) -> (bytes : ArrayList(u8)))({
-  mut(owned) := ArrayList(u8).new();
+_owned_bytes :: (fn(n : usize, ensures(bytes.len() == n, bytes.ptr().is_some())) -> (bytes : ArrayList(u8)))({
+  // Room for one byte at least, so that the buffer is there for no bytes too.
+  mut(owned) := ArrayList(u8).with_capacity(cond((n == usize(0)) => usize(1), true => n));
   owned.resize(n, &u8(0));
   owned
 });
@@ -569,7 +570,7 @@ _drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError
       n := e.await(unsafe(IO_file.read(fd, buf, u32(buf_size), u64(0), e)));
       cond(
         (n < i32(0)) => {
-          return(.Err(IoError.from_errno(i32(0) - n)));
+          _ := try(IoError.check(n));
         },
         (n == i32(0)) => break,
         true => {
@@ -627,7 +628,7 @@ impl(
       pr2 := unsafe(IO_pipe.pipe(err_fd));
       cond(
         (pr2 < i32(0)) => {
-          return(.Err(IoError.from_errno(i32(0) - pr2)));
+          _ := try(IoError.check(pr2));
         },
         true => ()
       );

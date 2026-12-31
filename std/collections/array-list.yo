@@ -216,7 +216,7 @@ impl(
   /// passes a copy: `ArrayList(T).from(arr.clone())`.
   /// `N` comes from the array's type, so the exact capacity is reserved up
   /// front and no growth happens.
-  from : (fn(generic(N : usize), arr : Array(T, N)) -> Self)({
+  from : (fn(generic(N : usize), arr : Array(T, N), ensures(r._length == N, r._ptr.is_some())) -> (r : Self))({
     // At least one slot, so the buffer exists even for `N == 0` and the move
     // below takes no branch (a move on one arm only is E0907 for a
     // move-only `T`).
@@ -237,7 +237,7 @@ impl(
   /// panics with the same message), and on allocation failure. A zero-sized
   /// element type takes the one-byte anchor buffer instead of allocating
   /// `cap` of nothing.
-  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= r._cap()), assumed()) -> (r : Self))(
+  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= r._cap(), (cap == usize(0)) || r._ptr.is_some()), assumed()) -> (r : Self))(
     unsafe(
       match(
         alloc,
@@ -917,7 +917,7 @@ impl(
   /// anything, so — like `fill_with_byte` — this is for a plain-data `T`
   /// only; `resize(new_len, value)` is the type-safe form. Growing may
   /// reallocate and can panic on allocation failure.
-  resize_with_byte : (fn(self : &mut Self, new_len : usize, byte_val : int) -> unit)({
+  resize_with_byte : (fn(self : &mut Self, new_len : usize, byte_val : int, ensures(self._length == new_len, (new_len == usize(0)) || self._ptr.is_some())) -> unit)({
     n := self._length;
     cond(
       (new_len <= n) => {
@@ -2199,7 +2199,7 @@ impl(
   ///
   /// Distinct from `resize_with_byte`, which memsets raw storage and is only
   /// meaningful for a plain-old-data element type.
-  resize : (fn(self : &mut Self, new_len : usize, value : &T) -> unit)({
+  resize : (fn(self : &mut Self, new_len : usize, value : &T, ensures(self._length == new_len, (new_len == usize(0)) || self._ptr.is_some())) -> unit)({
     cond(
       (new_len < self._length) => {
         self.truncate(new_len);

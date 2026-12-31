@@ -52,8 +52,8 @@ SockInfo :: import("../sys/sockinfo");
 // encoder and ONE decoder for the whole `net` layer. This file used to carry a
 // byte-for-byte copy of the encoder, which is how the hardcoded-"::1" bug
 // (plans/archive/STD_API_AUDIT.md C2) had to be fixed twice.
-_throw_net_io :: (fn(errno_val : i32) -> Result(unit, IoError))(
-  return(.Err(IoError.from_errno(errno_val)))
+_throw_net_io :: (fn(result : i32) -> Result(unit, IoError))(
+  match(IoError.check(result), .Ok(_) => .Ok(()), .Err(e) => .Err(e))
 );
 // ============================================================================
 // UdpSocket
@@ -93,10 +93,8 @@ _recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Res
     // `sockaddr_storage` is 128 bytes on both POSIX platforms this targets,
     // which is what `accept` and the `bind` read-back also use.
     // Owned, so an abort at the await releases them.
-    mut(sa_bytes) := ArrayList(u8).new();
-    sa_bytes.resize(usize(128), &u8(0));
-    mut(sa_size) := ArrayList(u32).new();
-    sa_size.push(u32(128));
+    sa_bytes := ArrayList(u8).from(Array(u8, usize(128)).fill(u8(0)));
+    sa_size := ArrayList(u32).from([u32(128),]);
     sa_buf := sa_bytes.ptr().unwrap();
     sa_len := sa_size.ptr().unwrap();
     r := e.await(unsafe(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e)));
@@ -129,7 +127,7 @@ impl(
       cond(
         (bind_r < i32(0)) => {
           e.await(IO_udp.close(held.take(), e));
-          try(_throw_net_io(i32(0) - bind_r));
+          try(_throw_net_io(bind_r));
         },
         true => ()
       );
@@ -161,7 +159,7 @@ impl(
       r := e.await(unsafe(IO_tcp.connect(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (r < i32(0)) => {
-          try(_throw_net_io(i32(0) - r));
+          try(_throw_net_io(r));
         },
         true => ()
       );
@@ -259,7 +257,7 @@ impl(
           r := e.await(IO_udp.close(self._cell.*._fd, e));
           cond(
             (r < i32(0)) => {
-              try(_throw_net_io(i32(0) - r));
+              try(_throw_net_io(r));
             },
             true => ()
           );
@@ -277,7 +275,7 @@ impl(
       r := e.await(unsafe(IO_udp.setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (*u8)(val_ptr), u32(4), e)));
       cond(
         (r < i32(0)) => {
-          try(_throw_net_io(i32(0) - r));
+          try(_throw_net_io(r));
         },
         true => ()
       );

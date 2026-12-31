@@ -33,6 +33,7 @@
 { ArrayList } :: import("../collections/array-list");
 { HashMap } :: import("../collections/hash-map");
 { replace } :: import("../mem");
+{ assert } :: import("../assert");
 { atof, strtoll } :: import("../libc/stdlib");
 { Error } :: import("../error");
 { Display } :: import("../fmt");
@@ -131,11 +132,14 @@ impl(
     match(
       self,
       .Object(keys, values) => {
+        names := keys.as_slice();
+        vals := values.as_slice();
+        assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
         mut(i) := usize(0);
-        while(i < keys.len(), i = (i + usize(1)), {
+        while(i < names.len(), i = (i + usize(1)), {
           cond(
-            (keys(i) == key.*) => {
-              return(.Some(values(i).clone()));
+            (names(i) == key.*) => {
+              return(.Some(vals(i).clone()));
             },
             true => ()
           );
@@ -193,10 +197,13 @@ impl(
     match(
       self,
       .Object(keys, values) => {
+        names := keys.as_slice();
+        vals := values.as_slice();
+        assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
         mut(result) := ArrayList(JsonKV).new();
         mut(i) := usize(0);
-        while(i < keys.len(), i = (i + usize(1)), {
-          result.push(JsonKV(key : keys(i).clone(), value : values(i).clone()));
+        while(i < names.len(), i = (i + usize(1)), {
+          result.push(JsonKV(key : names(i).clone(), value : vals(i).clone()));
         });
         .Some(result)
       },
@@ -217,10 +224,13 @@ _json_pointer_at :: (fn(v : &JsonValue, tokens : &ArrayList(String), ti : usize)
   match(
     v,
     .Object(keys, values) => {
+      names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
-        if(keys(i) == token, {
-          return(_json_pointer_at(&values(i), tokens, ti + usize(1)));
+      while(i < names.len(), i = (i + usize(1)), {
+        if(names(i) == token, {
+          return(_json_pointer_at(&vals(i), tokens, ti + usize(1)));
         });
       });
       Option(JsonValue).None
@@ -1302,6 +1312,8 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
     },
     .Object(keys, values) => {
       names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
       out.push(u8(123)); // '{'
       mut(i) := usize(0);
       while(i < names.len(), i = (i + usize(1)), {
@@ -1313,7 +1325,7 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
         );
         _write_str_escaped(names(i).as_str(), out);
         out.push(u8(58)); // ':'
-        recur(&values(i), out);
+        recur(&vals(i), out);
       });
       out.push(u8(125)); // '}'
     }
@@ -1372,6 +1384,8 @@ _stringify_pretty_into :: (
     },
     .Object(keys, values) => {
       names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
       out.push(u8(123)); // '{'
       cond(
         (names.len() == usize(0)) => (),
@@ -1389,7 +1403,7 @@ _stringify_pretty_into :: (
             _write_str_escaped(names(i).as_str(), out);
             out.push(u8(58)); // ':'
             out.push(u8(32)); // ' '
-            recur(&values(i), indent, depth + usize(1), out);
+            recur(&vals(i), indent, depth + usize(1), out);
           });
           out.push(u8(10));
           _write_spaces(indent * depth, out);
@@ -1447,9 +1461,12 @@ _json_clone :: (fn(v : &JsonValue) -> JsonValue)(
       mut(out_keys) := ArrayList(String).new();
       mut(out_values) := ArrayList(JsonValue).new();
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
-        out_keys.push(keys(i).clone());
-        out_values.push(_json_clone(&values(i)));
+      names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "JsonValue: an object holds a value for each key");
+      while(i < names.len(), i = (i + usize(1)), {
+        out_keys.push(names(i).clone());
+        out_values.push(_json_clone(&vals(i)));
       });
       JsonValue.Object(out_keys, out_values)
     }
@@ -1514,6 +1531,9 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
       .Object(b_keys, b_values) => {
         a_names := a_keys.as_slice();
         b_names := b_keys.as_slice();
+        a_vals := a_values.as_slice();
+        b_vals := b_values.as_slice();
+        assert((a_vals.len() >= a_names.len()) && (b_vals.len() >= b_names.len()), "JsonValue: an object holds a value for each key");
         if(a_names.len() != b_names.len(), {
           return(false);
         });
@@ -1523,7 +1543,7 @@ _json_eq :: (fn(lhs : &JsonValue, rhs : &JsonValue) -> bool)(
           mut(j) := usize(0);
           while(j < b_names.len(), j = (j + usize(1)), {
             if(b_names(j) == a_names(i), {
-              if(!_json_eq(&a_values(i), &b_values(j)), {
+              if(!_json_eq(&a_vals(i), &b_vals(j)), {
                 return(false);
               });
               found = true;

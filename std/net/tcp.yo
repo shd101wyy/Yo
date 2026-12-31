@@ -108,8 +108,8 @@ sockaddr_to_socket_addr :: (fn(buf : *u8) -> SocketAddr)({
     true => SocketAddr.new(IpAddr.any_v4(), u16(0))
   )
 });
-_throw_io :: (fn(errno_val : i32) -> Result(unit, IoError))(
-  return(.Err(IoError.from_errno(errno_val)))
+_throw_io :: (fn(result : i32) -> Result(unit, IoError))(
+  match(IoError.check(result), .Ok(_) => .Ok(()), .Err(e) => .Err(e))
 );
 // ============================================================================
 // TcpStream (declared before TcpListener so accept can reference it)
@@ -163,7 +163,7 @@ _close_stream_state :: (fn(st : *_TcpStreamState, io : Io) -> Impl(Future(Result
         r := e.await(IO_tcp.close(unsafe(st.*._fd), e));
         cond(
           (r < i32(0)) => {
-            try(_throw_io(i32(0) - r));
+            try(_throw_io(r));
           },
           true => ()
         );
@@ -307,10 +307,8 @@ impl(
           // The raw accept: this stream reports failure IN the item, built
           // from the errno below.
           // Owned, so an abort at the await releases them.
-          mut(addr_bytes) := ArrayList(u8).new();
-          addr_bytes.resize(usize(128), &u8(0));
-          mut(addr_size) := ArrayList(u32).new();
-          addr_size.push(u32(128));
+          addr_bytes := ArrayList(u8).from(Array(u8, usize(128)).fill(u8(0)));
+          addr_size := ArrayList(u32).from([u32(128),]);
           addr_buf := addr_bytes.ptr().unwrap();
           addr_len := addr_size.ptr().unwrap();
           client_fd := io.await(unsafe(IO_tcp.accept(self._listener._cell.*._fd, addr_buf, addr_len, io)));
@@ -366,7 +364,7 @@ impl(
       cond(
         (bind_result < i32(0)) => {
           e.await(IO_tcp.close(held.take(), e));
-          try(_throw_io(i32(0) - bind_result));
+          try(_throw_io(bind_result));
         },
         true => ()
       );
@@ -375,7 +373,7 @@ impl(
       cond(
         (listen_result < i32(0)) => {
           e.await(IO_tcp.close(held.take(), e));
-          try(_throw_io(i32(0) - listen_result));
+          try(_throw_io(listen_result));
         },
         true => ()
       );
@@ -396,16 +394,14 @@ impl(
     io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._fd;
       // Space for the peer address. Owned, so an abort at the await releases it.
-      mut(addr_bytes) := ArrayList(u8).new();
-      addr_bytes.resize(usize(128), &u8(0));
-      mut(addr_size) := ArrayList(u32).new();
-      addr_size.push(u32(128));
+      addr_bytes := ArrayList(u8).from(Array(u8, usize(128)).fill(u8(0)));
+      addr_size := ArrayList(u32).from([u32(128),]);
       addr_buf := addr_bytes.ptr().unwrap();
       addr_len := addr_size.ptr().unwrap();
       client_fd := e.await(unsafe(IO_tcp.accept(fd, addr_buf, addr_len, e)));
       cond(
         (client_fd < i32(0)) => {
-          try(_throw_io(i32(0) - client_fd));
+          try(_throw_io(client_fd));
         },
         true => ()
       );
@@ -413,7 +409,7 @@ impl(
       cond(
         (own < i32(0)) => {
           e.await(IO_tcp.close(client_fd, e));
-          try(_throw_io(i32(0) - own));
+          try(_throw_io(own));
         },
         true => ()
       );
@@ -459,7 +455,7 @@ impl(
           r := e.await(IO_tcp.close(self._cell.*._fd, e));
           cond(
             (r < i32(0)) => {
-              try(_throw_io(i32(0) - r));
+              try(_throw_io(r));
             },
             true => ()
           );
@@ -497,7 +493,7 @@ impl(
       cond(
         (own < i32(0)) => {
           stream.close_sync();
-          try(_throw_io(i32(0) - own));
+          try(_throw_io(own));
         },
         true => ()
       );
@@ -506,7 +502,7 @@ impl(
       cond(
         (conn_result < i32(0)) => {
           stream.close_sync();
-          try(_throw_io(i32(0) - conn_result));
+          try(_throw_io(conn_result));
         },
         true => ()
       );
@@ -522,7 +518,7 @@ impl(
       r := e.await(IO_tcp.shutdown(fd, raw_how, e));
       cond(
         (r < i32(0)) => {
-          try(_throw_io(i32(0) - r));
+          try(_throw_io(r));
         },
         true => ()
       );
@@ -576,7 +572,7 @@ impl(
       r := e.await(unsafe(IO_tcp.setsockopt(sock_fd, IPPROTO_TCP, TCP_NODELAY, (*u8)(val_ptr), u32(4), e)));
       cond(
         (r < i32(0)) => {
-          try(_throw_io(i32(0) - r));
+          try(_throw_io(r));
         },
         true => ()
       );
@@ -592,7 +588,7 @@ impl(
       r := e.await(unsafe(IO_tcp.setsockopt(sock_fd, SOL_SOCKET, SO_KEEPALIVE, (*u8)(val_ptr), u32(4), e)));
       cond(
         (r < i32(0)) => {
-          try(_throw_io(i32(0) - r));
+          try(_throw_io(r));
         },
         true => ()
       );

@@ -30,8 +30,8 @@ IO_unix :: import("../sys/unix");
 SockInfo :: import("../sys/sockinfo");
 IoTraits :: import("../io");
 
-_throw_io :: (fn(errno_val : i32) -> Result(unit, IoError))(
-  return(.Err(IoError.from_errno(errno_val)))
+_throw_io :: (fn(result : i32) -> Result(unit, IoError))(
+  match(IoError.check(result), .Ok(_) => .Ok(()), .Err(e) => .Err(e))
 );
 /// A Unix-domain socket descriptor behind a `UnixStream`'s `Box`. Its
 /// `Drop` closes the socket unless `close` already did.
@@ -93,7 +93,7 @@ _close_unix :: (fn(st : *_UnixSocketState, io : Io) -> Impl(Future(Result(unit, 
         r := e.await(IO_unix.close(unsafe(st.*._fd), e));
         cond(
           (r < i32(0)) => {
-            try(_throw_io(i32(0) - r));
+            try(_throw_io(r));
           },
           true => ()
         );
@@ -129,7 +129,7 @@ impl(
       cond(
         (bind_result < i32(0)) => {
           e.await(IO_unix.close(held.take(), e));
-          try(_throw_io(i32(0) - bind_result));
+          try(_throw_io(bind_result));
         },
         true => ()
       );
@@ -137,7 +137,7 @@ impl(
       cond(
         (listen_result < i32(0)) => {
           e.await(IO_unix.close(held.take(), e));
-          try(_throw_io(i32(0) - listen_result));
+          try(_throw_io(listen_result));
         },
         true => ()
       );
@@ -150,14 +150,14 @@ impl(
       fd := self._cell.*._sock._fd;
       client_fd := e.await(IO_unix.accept(fd, e));
       cond(
-        (client_fd < i32(0)) => try(_throw_io(i32(0) - client_fd)),
+        (client_fd < i32(0)) => try(_throw_io(client_fd)),
         true => ()
       );
       own := SockInfo.own_stream_socket(client_fd);
       cond(
         (own < i32(0)) => {
           e.await(IO_unix.close(client_fd, e));
-          try(_throw_io(i32(0) - own));
+          try(_throw_io(own));
         },
         true => ()
       );
@@ -202,7 +202,7 @@ impl(
         (own < i32(0)) => {
           sock._is_closed = true;
           e.await(IO_unix.close(fd, e));
-          try(_throw_io(i32(0) - own));
+          try(_throw_io(own));
         },
         true => ()
       );
@@ -223,7 +223,7 @@ impl(
         (conn_result < i32(0)) => {
           sock._is_closed = true;
           e.await(IO_unix.close(fd, e));
-          try(_throw_io(i32(0) - conn_result));
+          try(_throw_io(conn_result));
         },
         true => ()
       );

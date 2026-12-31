@@ -40,6 +40,7 @@
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { Error } :: import("../error");
+{ assert } :: import("../assert");
 { Display } :: import("../fmt");
 { float_text, FLOAT_TEXT_SIZE } :: import("../fmt/float");
 { DateTime } :: import("../time/datetime");
@@ -282,11 +283,14 @@ impl(
     match(
       self,
       .Table(keys, values) => {
+        names := keys.as_slice();
+        vals := values.as_slice();
+        assert(vals.len() >= names.len(), "TomlValue: a table holds a value for each key");
         mut(i) := usize(0);
-        while(i < keys.len(), i = (i + usize(1)), {
+        while(i < names.len(), i = (i + usize(1)), {
           cond(
-            (keys(i) == key.*) => {
-              return(Option(TomlValue).Some(values(i).clone()));
+            (names(i) == key.*) => {
+              return(Option(TomlValue).Some(vals(i).clone()));
             },
             true => ()
           );
@@ -618,11 +622,14 @@ impl(
   /// table value and is therefore closed.
   kind_of : (fn(self : &mut Self, path : &str) -> Option(_TableKind))({
     (mut(found) : Option(_TableKind)) = Option(_TableKind).None;
+    paths := self.paths.as_slice();
+    kinds := self.kinds.as_slice();
+    assert(kinds.len() >= paths.len(), "toml: each path has a kind");
     mut(i) := usize(0);
-    while(i < self.paths.len(), i = (i + usize(1)), {
+    while(i < paths.len(), i = (i + usize(1)), {
       cond(
-        (self.paths(i) == path.*) => {
-          found = Option(_TableKind).Some(self.kinds(i));
+        (paths(i) == path.*) => {
+          found = Option(_TableKind).Some(kinds(i));
         },
         true => ()
       );
@@ -933,7 +940,7 @@ _parse_simple_key :: (fn(p : &mut _Parser) -> Result(String, TomlError))({
 /// A dotted key path: one or more simple keys separated by `.`, with
 /// optional spaces around the dots. `a.b.c` is three keys, never one key
 /// containing dots.
-_parse_key_path :: (fn(p : &mut _Parser) -> Result(ArrayList(String), TomlError))({
+_parse_key_path :: (fn(p : &mut _Parser, ensures(match(&r, .Ok(ks) => !ks.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(String), TomlError)))({
   mut(keys) := ArrayList(String).new();
   (mut(going) : bool) = true;
   while(going, {
@@ -1638,11 +1645,12 @@ _Slot :: enum(
 );
 derive(_Slot, Copy, Clone);
 /// The position of `key` in a table's key list, or `.None`.
-_key_index :: (fn(keys : &ArrayList(String), key : &str) -> Option(usize))({
+_key_index :: (fn(keys : &ArrayList(String), key : &str, ensures(match(r, .Some(j) => (j < keys.len()), .None => true))) -> (r : Option(usize)))({
+  names := keys.as_slice();
   mut(i) := usize(0);
-  while(i < keys.len(), i = (i + usize(1)), {
+  while(i < names.len(), i = (i + usize(1)), {
     cond(
-      (keys(i) == key.*) => {
+      (names(i) == key.*) => {
         return(Option(usize).Some(i));
       },
       true => ()
@@ -1764,15 +1772,17 @@ _insert_inline :: (
     keys : &ArrayList(String),
     value : TomlValue,
     dotted : &mut ArrayList(String),
-    pos : usize
+    pos : usize,
+    requires(!keys.is_empty())
   ) -> Result(unit, TomlError)
 )({
   mut(steps) := ArrayList(_Step).new();
   (mut(path) : String) = String.new();
-  last := (keys.len() - usize(1));
+  names := keys.as_slice();
+  last := (names.len() - usize(1));
   mut(i) := usize(0);
   while(i < last, i = (i + usize(1)), {
-    k := keys(i).clone();
+    k := names(i).clone();
     child_path := _path_key(path.as_str(), k.as_str());
     match(
       _probe_at(table, &steps, usize(0), k.as_str()),
@@ -1805,7 +1815,7 @@ _insert_inline :: (
     steps.push(_Step.Key(k));
     path = child_path;
   });
-  final_key := keys(last).clone();
+  final_key := names(last).clone();
   match(
     _probe_at(table, &steps, usize(0), final_key.as_str()),
     .Missing => (),
@@ -2011,13 +2021,15 @@ _walk_header_path :: (
     keys : &ArrayList(String),
     upto : usize,
     steps : &mut ArrayList(_Step),
-    pos : usize
+    pos : usize,
+    requires(upto <= keys.len())
   ) -> Result(String, TomlError)
 )({
   (mut(path) : String) = String.new();
+  names := keys.as_slice();
   mut(i) := usize(0);
   while(i < upto, i = (i + usize(1)), {
-    k := keys(i).clone();
+    k := names(i).clone();
     child_path := _path_key(path.as_str(), k.as_str());
     (mut(next_path) : String) = child_path.clone();
     match(
@@ -2210,14 +2222,15 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
 /// from a CLONE of the current table's path: the dots extend this line's
 /// path only, never `p.cur`.
 _insert_keyval :: (
-  fn(p : &mut _Parser, root : &mut TomlValue, keys : &ArrayList(String), value : TomlValue, pos : usize) -> Result(unit, TomlError)
+  fn(p : &mut _Parser, root : &mut TomlValue, keys : &ArrayList(String), value : TomlValue, pos : usize, requires(!keys.is_empty())) -> Result(unit, TomlError)
 )({
   mut(steps) := p.cur.clone();
   (mut(path) : String) = p.cur_path.clone();
-  last := (keys.len() - usize(1));
+  names := keys.as_slice();
+  last := (names.len() - usize(1));
   mut(i) := usize(0);
   while(i < last, i = (i + usize(1)), {
-    k := keys(i).clone();
+    k := names(i).clone();
     child_path := _path_key(path.as_str(), k.as_str());
     match(
       _probe_at(root, &steps, usize(0), k.as_str()),
@@ -2245,7 +2258,7 @@ _insert_keyval :: (
     steps.push(_Step.Key(k));
     path = child_path;
   });
-  final_key := keys(last).clone();
+  final_key := names(last).clone();
   match(
     _probe_at(root, &steps, usize(0), final_key.as_str()),
     .Missing => (),
@@ -2592,6 +2605,8 @@ _write_inline :: (fn(value : &TomlValue, out : &mut ArrayList(u8)) -> unit)(
     },
     .Table(keys, values) => {
       names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "TomlValue: a table holds a value for each key");
       out.push(_LBRACE);
       mut(i) := usize(0);
       while(i < names.len(), i = (i + usize(1)), {
@@ -2601,7 +2616,7 @@ _write_inline :: (fn(value : &TomlValue, out : &mut ArrayList(u8)) -> unit)(
         );
         _write_key(names(i).as_str(), out);
         _push_lit(" = ", out);
-        recur(&values(i), out);
+        recur(&vals(i), out);
       });
       cond(
         (names.len() > usize(0)) => _push_lit(" ", out),
@@ -2652,9 +2667,11 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
     table,
     .Table(keys, values) => {
       names := keys.as_slice();
+      vals := values.as_slice();
+      assert(vals.len() >= names.len(), "TomlValue: a table holds a value for each key");
       mut(i) := usize(0);
       while(i < names.len(), i = (i + usize(1)), {
-        v := values(i).clone();
+        v := vals(i).clone();
         cond(
           (v.is_table() || _is_array_of_tables(&v)) => (),
           true => {
@@ -2667,7 +2684,7 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
       });
       mut(j) := usize(0);
       while(j < names.len(), j = (j + usize(1)), {
-        v2 := values(j).clone();
+        v2 := vals(j).clone();
         key_text := _key_string(names(j).as_str());
         child_prefix := cond(
           prefix.is_empty() => key_text,
@@ -2812,6 +2829,9 @@ _toml_eq :: (fn(lhs : &TomlValue, rhs : &TomlValue) -> bool)(
       .Table(b_keys, b_values) => {
         a_names := a_keys.as_slice();
         b_names := b_keys.as_slice();
+        a_vals := a_values.as_slice();
+        b_vals := b_values.as_slice();
+        assert((a_vals.len() >= a_names.len()) && (b_vals.len() >= b_names.len()), "TomlValue: a table holds a value for each key");
         cond(
           (a_names.len() != b_names.len()) => {
             return(false);
@@ -2828,7 +2848,7 @@ _toml_eq :: (fn(lhs : &TomlValue, rhs : &TomlValue) -> bool)(
               (b_names(j) == a_names(i)) => {
                 found = true;
                 cond(
-                  !recur(&a_values(i), &b_values(j)) => {
+                  !recur(&a_vals(i), &b_vals(j)) => {
                     same = false;
                   },
                   true => ()
