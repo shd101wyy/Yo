@@ -1105,32 +1105,6 @@ them:
 2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
    slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
-> **The first one, measured 2026-12-31: nine of ten open obligations are false as they are stated, so no tactic closes them.** They lack
-> facts, not search. `scripts/kernel-trial/ceiling/run.sh` repeats it: Lean 4.38.0-rc1, std on the first batch of v0.2.98.
->
-> The report over std has 1,638 checks with "no proof was found". Behind them are 1,085 different obligations. Lean's `bv_decide`, which decides
-> goals over machine integers, had 20 s for the SAT solver of each:
->
-> | Answer | Obligations | |
-> | --- | --- | --- |
-> | false | 981 | 90%. There are values that satisfy all that the prover was told and break the goal |
-> | proved | 90 | 8% |
-> | no answer in 20 s | 12 | 1%, each with a product and a division |
-> | failed | 2 | |
->
-> - **"False" is not a fault of the program.** The prover is told what the walk of the body knows, and a value of which nothing is known may be anything. It does say
->   that no better search, and no lemma about integers, closes such a check.
-> - **What is missing**, by the report's own rows (a check can name several): what a loop does 564, the body of a callee that is not at hand 444, a raw pointer 355, a call through
->   a function value 287, memory that was written to 238, a form that is not followed 204, a body too long to follow 117, a global 79. 380 name nothing.
-> - **What a stronger search is worth: 90 of the 1,085, at most 104.** 65 of the 90 have a product or a division, 6 only shifts or masks, and 19 only
->   sums and comparisons. Those 19 are in reach of pass 2.
-> - **Pass 4 closes checks, although no written clause of std needs it.** The table below counts clauses, and most open checks are overflows. 76 of the 90
->   certificates have fewer than 13,000 steps, a size that the second measurement evaluated in a minute; the largest has 182,213.
-> - **The other tactics add nothing.** Over 208 of the obligations, `bv_omega`, `simp_all` and `grind` closed none, and `bv_decide` 16. One goal took `simp_all` 55 minutes.
-> - **The control:** of 248 obligations that Yo's prover had proved, `bv_decide` proved 247, and the last one ran into the 20 s.
->
-> So the order of the passes matters less than what the walk knows. By these counts loops, bodies of callees and raw pointers come before passes 4 and 5.
-
 > **The second one, measured 2026-12-30: fast enough, with a checker of our own.** Every figure is of `scripts/kernel-trial/lrat/run.sh`
 > on Linux, Lean 4.38.0-rc1, the kernel of v0.2.98 with its kept tables and straight matches.
 >
