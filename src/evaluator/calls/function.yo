@@ -152,7 +152,8 @@
   reference_blanket_method_noted,
   note_rprobe_call,
   rprobe_stats_on,
-  enclosing_instance
+  enclosing_instance,
+  trait_of_default_in_progress
 } :: import("../context.yo");
 { is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
@@ -161,7 +162,7 @@
 { type_to_string, type_to_string_for_message } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, type_mentions_some_type, type_requires_comptime_modifier, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, has_free_type_variable, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
-{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
+{ type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, site_in_default, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { write_back_lent_arguments } :: import("../values/compile-time-place.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -595,6 +596,19 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry),
     site_owned := site.clone();
     g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
   });
+});
+/// `_record_bound_method_site` in the body `ctx` evaluates: also under the key of the
+/// trait whose default the body is (`site_in_default`).
+_record_bound_method_sites :: (fn(site : &String, hits : &ArrayList(MethodEntry), is_static : bool, env : &Environment, ctx : &EvalContext) -> unit)({
+  _record_bound_method_site(site, hits, is_static, env);
+  match(&ctx.self_trait_type, .Some(of) => _record_bound_method_site(&site_in_default(site, &type_id_or_empty(of)), hits, is_static, env), .None => ());
+});
+/// The key under which the call at `site` of the body `ctx` evaluates was recorded.
+_recorded_site :: (fn(site : String, ctx : &EvalContext, ensures(key.len() >= old(site.len()))) -> (key : String))({
+  of := trait_of_default_in_progress(ctx);
+  if(of.is_empty(), return(site));
+  own := site_in_default(&site, &of);
+  if(g_bound_method_sites.with({ &own }(m) => m.contains_key(own)), own, site)
 });
 _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
   match(g_bound_method_sites.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(ts) => ts, .None => ArrayList(String).new())
@@ -2774,8 +2788,9 @@ _find_receiver_method_of :: (
     (!is_static && !clause_traits.is_empty()) => clause_traits.clone(),
     true => {
       site_traits := ArrayList(String).new();
-      by_name := g_bound_sites_by_name.with({ bound_site : &bound_site }(m) => m.get(bound_site).copied()).unwrap_or(false);
-      for(_bound_method_site_traits(&bound_site), t => site_traits.push(trait_id_in_env(&t, env, by_name)));
+      recorded_site := _recorded_site(bound_site.clone(), ctx);
+      by_name := g_bound_sites_by_name.with({ &recorded_site }(m) => m.get(recorded_site).copied()).unwrap_or(false);
+      for(_bound_method_site_traits(&recorded_site), t => site_traits.push(trait_id_in_env(&t, env, by_name)));
       if(site_traits.is_empty(), site_traits, _trait_ids_of_entries(&site_traits, &get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty)))
     }
   );
@@ -2796,11 +2811,11 @@ _find_receiver_method_of :: (
     });
   });
   if(recv_is_type_param, {
-    _record_bound_method_site(&bound_site, &hits, is_static, env);
+    _record_bound_method_sites(&bound_site, &hits, is_static, env, ctx);
   });
   if(static_is_type_param, {
     of_bounds := members_of_type_parameter_bounds(env, &method_name, &lookup_ty);
-    _record_bound_method_site(&bound_site, &of_bounds, is_static, env);
+    _record_bound_method_sites(&bound_site, &of_bounds, is_static, env, ctx);
     // The lookup of a static member reads no bounds, and the property access
     // it is left to takes the first one that has it: two are E0616.
     if(!_bounds_that_share_a_member(&of_bounds).is_empty(), {
