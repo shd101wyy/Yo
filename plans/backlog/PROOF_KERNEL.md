@@ -928,6 +928,10 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
    checks it itself (`_older`): a symbol is as young as the value it is a part of, the referent of a reference as young as the last
    write that may have reached it, and an element at an index that is no literal as young as its first reading.
    A wrap makes no claim true: a step that wraps by name has no fact that it fits, and then the way back is not proved.
+   Five kinds are guessed: a counter stays on its side of where it began; it stays on its side of what the loop compares it with; and, from v0.3.1, what a
+   comparison says of a sum or a difference it says of its parts (`(i + 8) <= n` keeps `i <= n`); one that is set back now and then stays below one
+   that only goes up; one that goes either way stays within what it was at the start, as the upper end of a binary search does. The last three prove 13 more checks of std and lose none, for
+   3% more instructions. A sixth, about a value that is tested and then assigned, won nothing and is not there (`tests/prove-yir/guesses.yo`).
 
 **Contracts: what a call of a body that is not walked says, and why** (v0.2.97; `src/verifier/yir/contract.yo`,
 `_open_contract` and `_close_contract` in `gen.yo`). A callee whose body is not walked (too long, recursive, with a raw pointer) has
