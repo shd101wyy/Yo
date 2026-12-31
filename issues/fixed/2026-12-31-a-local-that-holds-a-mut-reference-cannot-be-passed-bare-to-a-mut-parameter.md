@@ -2,6 +2,8 @@
 
 **Severity:** S3 (a right program is refused; `&mut t.*` is the way round it). v0.2.97 has it too.
 
+**Status:** fixed (v0.2.99). A `&T` parameter refused the local the same way.
+
 ## Reproducer
 
 ```yo ignore
@@ -24,4 +26,13 @@ error[E0914]: Parameter "r" is a `&mut` borrow (`r : &mut T`): lend `t` with `&m
 
 ## Root cause
 
-Not traced. `reference_argument_as_referent` keeps a `&mut` reference as it is, since a `&mut U` below a `&` is not `Copy`.
+The call-site marker rule took the local for a place that owns a value (`_marker_place_of_syntax`), so a bare argument read as a pass by value.
+A reference binding is a borrow there. The rewrite of a bare reference into its referent (`reference_argument_as_referent`) left every `&mut`
+reference as it was.
+
+## Fix
+
+Such a local is a borrow passed whole, and the argument is rewritten to `t.*`: the call borrows the referent for as long as it holds it, as
+`&mut t.*` does, and `t` keeps the reference (`src/evaluator/calls/helper.yo`). By value the reference still moves.
+
+Test: `tests/borrow-spelling.test.yo`.
