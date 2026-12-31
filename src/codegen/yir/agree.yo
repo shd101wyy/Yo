@@ -19,11 +19,13 @@
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 { TypeValue, SharedList } :: import("../../types/definitions.yo");
-{ is_dyn_type, is_gen_struct_type, is_function_type, is_void_type } :: import("../../types/guards.yo");
+{ is_dyn_type, is_function_type, is_void_type } :: import("../../types/guards.yo");
+{ is_gen_struct_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { AggregateKind, Body, Callee, CastKind, DataKind, FnRef, Operand, OperandList, PlaceId, PrimOp, Rvalue, Stmt, StmtId, linkage_is_extern, rvalue_operands, stmt_token } :: import("../../yir/body.yo");
 { step_base, part_type, place_type, operand_type, callee_sig, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { has_no_bytes } :: import("./core.yo");
+{ pointee_of } :: import("./constants.yo");
 { CNames, CSymbol } :: import("./names.yo");
 /// Two types that one value has: at the statement of `at`, `what` says where.
 Disagreement :: struct(at : Token, what : String);
@@ -59,8 +61,9 @@ _agrees :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensur
   if(Rc.ptr_eq(&h, &w) || _hides(&h) || _hides(&w), {
     return(true);
   });
+  pair := (Rc.clone(h), Rc.clone(w));
   match(
-    (&h, &w),
+    &pair,
     (Rc(.Reference(hp, h_mut, _)), Rc(.Reference(wp, w_mut, _))) => ((h_mut.* || !w_mut.*) && recur(n, hp, wp)),
     (Rc(.Pointer(hp)), Rc(.Pointer(wp))) => (is_void_type(&step_base(hp)) || is_void_type(&step_base(wp)) || recur(n, hp, wp)),
     (Rc(.SliceT(he)), Rc(.SliceT(we))) => recur(n, he, we),
@@ -73,15 +76,16 @@ _agrees :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensur
 /// A parameter of type `want` takes an argument of type `have`. The two sides
 /// of a call may differ by the reference around the value (a `Self` that is
 /// `&T`): what passes is then the value (`CParam.by_ref`).
-_passes :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(passes || !Rc.ptr_eq(have, want))) -> (passes : bool))(
+_passes :: (fn(n : &mut Dyn(CNames), have : &TypeValue, want : &TypeValue, ensures(passes || !Rc.ptr_eq(have, want))) -> (passes : bool))({
+  pair := (step_base(have), step_base(want));
   match(
-    (&step_base(have), &step_base(want)),
+    &pair,
     (Rc(.Reference(..)), Rc(.Reference(..))) => _agrees(n, have, want),
     (Rc(.Reference(held, _, _)), _) => _agrees(n, held, want),
     (_, Rc(.Reference(held, _, _))) => _agrees(n, have, held),
     _ => _agrees(n, have, want)
   )
-);
+});
 /// What is said of a value of type `have` where `place` has the type `want`.
 _said :: (fn(n : &mut Dyn(CNames), have : &TypeValue, place : &String, want : &TypeValue, ensures(said.contains(place.as_str()))) -> (said : String))({
   h := type_to_string_for_message(have);
@@ -98,13 +102,12 @@ _shared :: (fn(list : &SharedList(TypeValue), ensures(types.len() == list.len())
 /// is no part of it.
 _parts_of :: (fn(kind : AggregateKind, ty : &TypeValue, ensures((kind != AggregateKind.FutureOf) || parts.is_none())) -> (parts : Option(ArrayList(TypeValue))))(
   match(
-    (kind, &step_base(ty)),
-    (.FutureOf, _) => .None,
-    (.Variant(v), Rc(.EnumT({ variant_fields }))) => variant_fields.get(usize(v)).map(fields => _shared(&fields)),
-    (.Union(i), Rc(.Union(_, _, fields))) => fields.get(usize(i)).map(field => ArrayList(TypeValue).from([field,])),
-    (_, Rc(.Struct({ field_types }))) => .Some(_shared(field_types)),
-    (_, Rc(.Tuple(_, fields))) => .Some(_shared(fields)),
-    (_, Rc(.Array(element, _, _))) => .Some(ArrayList(TypeValue).from([Rc.clone(element),])),
+    &step_base(ty),
+    Rc(.EnumT({ variant_fields })) => match(kind, .Variant(v) => variant_fields.get(usize(v)).map(fields => _shared(&fields)), _ => .None),
+    Rc(.Union(_, _, fields)) => match(kind, .Union(i) => fields.get(usize(i)).map(field => ArrayList(TypeValue).from([field,])), _ => .None),
+    Rc(.Struct({ field_types })) => if(kind == AggregateKind.FutureOf, .None, .Some(_shared(field_types))),
+    Rc(.Tuple(_, fields)) => .Some(_shared(fields)),
+    Rc(.Array(element, _, _)) => .Some(ArrayList(TypeValue).from([Rc.clone(element),])),
     _ => .None
   )
 );
@@ -181,13 +184,17 @@ _in_call :: (fn(n : &mut Dyn(CNames), body : &Body, callee : &Callee, args : Ope
     });
   });
   // The future that a call returns is the one its body says.
-  if(symbol.and_then(found => found.future).is_some(), {
+  if(match(&symbol, .Some(found) => found.future.is_some(), .None => false), {
     return(.None);
   });
   match(
-    (sig_result(&sig), into),
-    (.Some(result), .Some(place)) => if(_agrees(n, &result, place), .None, .Some(_said(n, &result, &`the place for the result of ${name}`, place))),
-    _ => .None
+    into,
+    .Some(place) => match(
+      sig_result(&sig),
+      .Some(result) => if(_agrees(n, &result, place), .None, .Some(_said(n, &result, &`the place for the result of ${name}`, place))),
+      .None => .None
+    ),
+    .None => .None
   )
 });
 /// What is wrong with the operator `op` over operands of the types `have`, whose
@@ -209,17 +216,26 @@ _in_prim :: (fn(n : &mut Dyn(CNames), op : PrimOp, ty : &TypeValue, have : &Arra
 });
 /// What is wrong with the conversion `kind` from `have` to `want`.
 _in_cast :: (fn(n : &mut Dyn(CNames), kind : CastKind, have : &TypeValue, want : &TypeValue, ensures(said.is_none() || (kind == CastKind.RefToPtr) || (kind == CastKind.Unsize))) -> (said : Option(String)))({
+  pair := (step_base(have), step_base(want));
   right := match(
-    (kind, &step_base(have), &step_base(want)),
-    (.RefToPtr, Rc(.Reference(from, _, _)), Rc(.Pointer(to))) => (is_void_type(&step_base(to)) || _agrees(n, from, to)),
-    (.Unsize, Rc(.Reference(from, _, _)), Rc(.Reference(to, _, _))) => match((&step_base(from), &step_base(to)), (Rc(.Array(given, _, _)), Rc(.SliceT(held))) => _agrees(n, given, held), _ => true),
+    &pair,
+    (Rc(.Reference(from, _, _)), Rc(.Pointer(to))) => ((kind != CastKind.RefToPtr) || is_void_type(&step_base(to)) || _agrees(n, from, to)),
+    (Rc(.Reference(from, _, _)), Rc(.Reference(to, _, _))) => ((kind != CastKind.Unsize) || match(&step_base(from), Rc(.Array(given, _, _)) => match(&step_base(to), Rc(.SliceT(held)) => _agrees(n, given, held), _ => true), _ => true)),
     _ => true
   );
   if(right, .None, .Some(_said(n, have, &String.from("the result of the conversion"), want)))
 });
+/// What is wrong with a new reference to a place of type `held`, which goes to
+/// one of type `into`.
+_in_reference :: (fn(n : &mut Dyn(CNames), held : &TypeValue, into : &TypeValue, ensures(said.is_none() || !_hides(&step_base(into)))) -> (said : Option(String)))(
+  match(
+    &pointee_of(into),
+    .Some(to) => if(is_void_type(&step_base(to)) || _agrees(n, held, to), .None, .Some(_said(n, held, &String.from("what the reference leads to"), to))),
+    .None => if(_hides(&step_base(into)), .None, .Some(_said(n, held, &String.from("the place for a reference to it"), into)))
+  )
+);
 /// What is wrong with the value `rv`, which goes to a place of type `into`.
 _in_rvalue :: (fn(n : &mut Dyn(CNames), body : &Body, rv : &Rvalue, into : &Option(TypeValue), ensures(said.is_none() || (body.stmts.len() > usize(0)))) -> (said : Option(String)))({
-  the_place := String.from("the place it goes to");
   // A value by its own type, for a kind that has one, and what is wrong inside.
   (own, inside) := match(
     rv,
@@ -229,26 +245,16 @@ _in_rvalue :: (fn(n : &mut Dyn(CNames), body : &Body, rv : &Rvalue, into : &Opti
     .Aggregate(kind, ty, operands) => (if(kind.* == AggregateKind.FutureOf, .None, .Some(Rc.clone(ty))), _in_parts(n, kind.*, ty, &_types_of(body, operands.*))),
     .Prim(op, ty, operands) => (.Some(Rc.clone(ty)), _in_prim(n, op.*, ty, &_types_of(body, operands.*))),
     .Cast(kind, operand, ty) => (.Some(Rc.clone(ty)), match(operand_type(body, operand.*), .Ok(from) => _in_cast(n, kind.*, &from, ty), .Err(_) => .None)),
-    // A new reference has the type of the place, seen through the reference that
-    // the value goes to.
-    (.Ref(_, at, _) | .AddrOf(at)) => match(
-      (place_type(body, at.*), into),
-      (.Ok(held), .Some(place)) => match(
-        &step_base(place),
-        (Rc(.Reference(to, _, _)) | Rc(.Pointer(to))) => return(if(is_void_type(&step_base(to)) || _agrees(n, &held, to), .None, .Some(_said(n, &held, &String.from("what the reference leads to"), to)))),
-        _ => return(if(_hides(&step_base(place)), .None, .Some(_said(n, &held, &String.from("the place for a reference to it"), place))))
-      ),
-      _ => (.None, .None)
-    ),
+    (.Ref(_, at, _) | .AddrOf(at)) => return(match(into, .Some(place) => match(place_type(body, at.*), .Ok(held) => _in_reference(n, &held, place), .Err(_) => .None), .None => .None)),
     (.Discriminant(_) | .Len(_) | .Opaque(..)) => (.None, .None)
   );
   if(inside.is_some(), {
     return(inside);
   });
   match(
-    (&own, into),
-    (.Some(have), .Some(want)) => if(_agrees(n, have, want), .None, .Some(_said(n, have, &the_place, want))),
-    _ => .None
+    &own,
+    .Some(have) => match(into, .Some(want) => if(_agrees(n, have, want), .None, .Some(_said(n, have, &String.from("the place it goes to"), want))), .None => .None),
+    .None => .None
   )
 });
 /// What is wrong with statement `s`.
@@ -281,6 +287,17 @@ _in_stmt :: (fn(n : &mut Dyn(CNames), body : &Body, s : StmtId, requires(usize(s
     _ => .None
   )
 );
+/// What is wrong with the address of a part of type `held`, written as a value of
+/// type `into`. The whole of an array may be seen as a slice of it.
+_in_address :: (fn(n : &mut Dyn(CNames), held : &TypeValue, into : &TypeValue, ensures(said.is_none() || !_hides(&step_base(into)))) -> (said : Option(String)))({
+  to := match(pointee_of(into), .Some(pointee) => step_base(&pointee), .None => return(_in_reference(n, held, into)));
+  pair := (step_base(held), to);
+  match(
+    &pair,
+    (Rc(.Array(given, _, _)), Rc(.SliceT(element))) => if(_agrees(n, given, element), .None, .Some(_said(n, given, &String.from("an element of the slice"), element))),
+    _ => _in_reference(n, held, into)
+  )
+});
 /// What is wrong with the values that the body writes out as data.
 _in_data :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(said.is_none() || (body.data.len() > usize(0)))) -> (said : Option(String)))({
   for(&body.data, row => {
@@ -293,20 +310,11 @@ _in_data :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(said.is_none() || (b
       },
       .Func(f) => _in_function(n, body.fns.index(usize(f.*))),
       .Address(object, path) => {
-        (mut(part) : Option(TypeValue)) = match(&step_base(&body.statics(usize(object.*)).ty), (Rc(.Reference(to, _, _)) | Rc(.Pointer(to))) => .Some(Rc.clone(to)), _ => .None);
+        (mut(part) : Option(TypeValue)) = pointee_of(&body.statics(usize(object.*)).ty);
         for(path, i => {
           part = match(&part, .Some(whole) => part_type(whole, i.*), .None => .None);
         });
-        match(
-          (&part, &step_base(&row.ty)),
-          // The whole of an array may be seen as a slice of it.
-          (.Some(have), Rc(.Reference(to, _, _)) | Rc(.Pointer(to))) => match(
-            (&step_base(have), &step_base(to)),
-            (Rc(.Array(given, _, _)), Rc(.SliceT(held))) => if(_agrees(n, given, held), .None, .Some(_said(n, given, &String.from("an element of the slice"), held))),
-            _ => if(is_void_type(&step_base(to)) || _agrees(n, have, to), .None, .Some(_said(n, have, &String.from("what the address leads to"), to)))
-          ),
-          _ => .None
-        )
+        match(&part, .Some(have) => _in_address(n, have, &row.ty), .None => .None)
       },
       _ => .None
     );
