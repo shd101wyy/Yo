@@ -1,5 +1,22 @@
 # No libc by default: a Yo program links nothing it did not bring
 
+> **Split 2027-01-01 ([`VERDICTS-140`](../verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md), part H;
+> [`FREESTANDING`](FREESTANDING.md) §6):** the targets with no operating system get a plan of their own, and four
+> pieces of this one are its floor, built once for both:
+>
+> | Phase here | Becomes |
+> | --- | --- |
+> | P0's header gating, the freestanding `mem*`, the compiler-rt audit | the floor, FREESTANDING F1 |
+> | P2: the panic sink, the owned console writer | the floor, F1 |
+> | P3: formatting and parsing | the floor, F2 |
+> | P8: libm | the floor, F2. The subset is C on every target (DIRECT_WASM_BACKEND's Q1 is answered) |
+> | P0's syscall wrappers and `--libc` flag, P0b, P1, P4, P4b, P5, P6, P9 | Linux only. They stay this plan's and start from a tree that already has F1 and F2 |
+> | P7: DNS | neither: std-only, as before |
+> | P10 | split: "a freestanding profile as a consumer of the same seam" is FREESTANDING; "Windows without the CRT" stays P10, on a trigger |
+>
+> D8's wasm line changes: `wasm32-wasip1` keeps wasi-libc, now the bundled toolchain's and not Emscripten's;
+> `wasm32-unknown-unknown` has no C library; `wasm32-unknown-emscripten` goes (DIRECT_WASM_BACKEND §9, E1).
+>
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/fixed/stddoc-str-string-builder-write-f64-truncates.md`, `issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
 >
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x, whose theme this plan was. It is one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md), with no release number; its two std-only phases, P3 and P7, are placed earlier there because they close four open S2s.
@@ -422,7 +439,9 @@ POSIX-fd emulation (about 55 `_get_osfhandle`-family sites),
 `_beginthreadex` starts threads, plus the printf family and malloc (§1.1)
 — and is P10, decided by measurement after Linux lands.
 wasm: `wasm32-wasip1` keeps wasi-libc (that IS its libc);
-`wasm32-unknown-emscripten` keeps Emscripten's runtime.
+`wasm32-unknown-emscripten` keeps Emscripten's runtime until it is deleted
+(VERDICTS-140), and `wasm32-unknown-unknown` has no C library at all
+(FREESTANDING).
 
 **D9 — The compiler, the seed chain and the portable C stay hosted.** The
 `yo` binary itself links libc forever after the flip (it shells out, uses
@@ -470,7 +489,7 @@ assertions" in a gate means §5's mechanical definition.
 | P7 | DNS (D6): the async resolver replaces the implementation behind the existing `std/net/dns` + `std/sys/dns` surface, forward and reverse (`getnameinfo`) lookup, in **both** link modes; `getaddrinfo` stays only as an explicit NSS opt-in. **Std-only over the existing runtime sockets: may start now** — it closes `issues/fixed/stddoc-io-dns-resolution-blocks-the-event-loop.md` and `issues/fixed/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md` (both S2). | `std/net` + `std/http` tests against a local server green in both modes; a resolv.conf/hosts fixture corpus; a lookup does not block the event loop (a concurrent timer probe); no duplicate addresses; the NSS caveat documented in both `docs/` languages. | M–L |
 | P8 | Math and the local UTC offset: vendored musl libm subset used by `std/math` in both modes (D5); `std/time/datetime.yo`'s `_local_utc_offset` off `localtime_r` — UTC by default, TZ per Q5 (the civil-calendar math is already Yo's). | Accuracy tests of the vendored subset vs glibc libm over a value corpus (±0 ULP except a documented divergence list); math output byte-identical between modes (same code); datetime goldens; `yo test ./std` green. | M |
 | P9 | **The flip.** Linux targets default to `--libc auto`; `--libc on` / `build.executable({ libc : LibcMode.On })` opt in. Full Generation A sweep: `tests/`, both `docs/` languages, cli-cases goldens, the skills' copy, `docs/en-US/BUILD_SYSTEM.md`'s cross-compilation note. The release bundles are the hosted compiler (D9) and stay static musl; P9 changes only what the bundled compiler emits by default. | Develop's battery green with the no-libc leg (§5) promoted; optionally a no-libc hello-world link/size probe in the release job as a non-seed check, never a default asset. | M |
-| P10 (optional, later) | Windows CRT-less default; freestanding/embedded profile (`*-none` style targets, no OS) as a consumer of the same seam. | Decided by measurement and by the first embedded consumer (FIXED_REGION_ALLOCATOR P4's trigger). | — |
+| P10 (optional, later) | Windows CRT-less default. *(The freestanding profile left this row on 2027-01-01: it is [`FREESTANDING`](FREESTANDING.md).)* | Decided by measurement. | — |
 
 Ordering is load-bearing: P0 then P0b first (everything sits on the seam,
 and every no-libc gate needs startup and TLS), P1 and P2 next (no
