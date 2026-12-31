@@ -1,8 +1,9 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stages S0 and S1 are done: on a Linux host the bundled toolchain is the default.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
-1d4a7e535a with them on 2026-12-31 (run 52981205157: 28 jobs, Debian and Alpine, x86_64 and aarch64). The maintainer decided the goal and the shape; the
+**Status: DECIDED 2026-12-25; stages S0, S1 and S3 are done: on a Linux and on a Windows host the bundled toolchain is the default.** The archives of these
+four hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed with them on Linux (run
+52981205157 on 1d4a7e535a: 28 jobs, Debian and Alpine, x86_64 and aarch64) and on Windows (run 52998380797 on 970b522715: ten
+jobs, x86_64 and arm64). macOS (S2) is next. The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -448,9 +449,9 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
+| S1, **done 2026-12-31** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the SDK of the machine (§5.5), signing, the gate | 4 to 6 days | v0.2.98 |
-| S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
+| S3, **done 2026-12-31** | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
 
 **Intel Macs** (the maintainer, 2026-12-31): Yo supports them until GitHub drops its Intel runners. Their archive is one row, so
