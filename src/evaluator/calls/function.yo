@@ -162,6 +162,7 @@
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
+{ write_back_lent_arguments } :: import("../values/compile-time-place.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { is_alternatives, union_of_types_error } :: import("../error-enum.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
@@ -19411,6 +19412,7 @@ _evaluate_function_call_unanchored :: (
             )
           );
           ctx.self_type = old_self_ty_ct;
+          match(ct_func_value, Rc(.FuncVal(ct_lent_fvd, _)) => try(write_back_lent_arguments(&ct_func_type, &ct_lent_fvd.*.params, &fresh_env, &args, env, ctx)), _ => ());
           // A `comptime(Self)`-returning generic Array impl method (e.g.
           // `Array.fill : (fn(...) -> comptime(Self))` under `impl(generic(T, U),
           // Array(T, U), ...)`) yields a declared return type whose Array
@@ -20311,6 +20313,7 @@ _evaluate_function_call_unanchored :: (
               )
             );
             ctx.self_type = m_self_ty_saved;
+            match(m_fv, Rc(.FuncVal(m_lent_fvd, _)) => try(write_back_lent_arguments(&method_info.method_ty, &m_lent_fvd.*.params, &m_env, &all_args, env, ctx)), _ => ());
             Option(EvalValue).Some(Rc.clone(m_ctfe.value))
           }, Option(EvalValue).Some(_call_result_unknown(&call_result_m.return_type, &callee_env)));
           // Gap-6 attempt #8(a), method-dispatch arm: THE stamping that types
