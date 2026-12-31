@@ -66,6 +66,7 @@
   type_has_a_part_in
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
+{ enter_callee_body, leave_callee_body } :: import("../context.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
 { format_error_message, format_error_message_with_help, with_code, note_diagnostic_of_token, YoError } :: import("../../error.yo");
 { E_COMPTIME_ARGUMENT, E_RECURSIVE_ORIGIN_CHANGED, E_SPECIALIZATION_DEPTH, Diagnostic } :: import("../../diagnostics.yo");
@@ -2207,7 +2208,12 @@ evaluate_comptime_fn_call :: (
   old_origin_args := ctx.origin_arguments_bound;
   ctx.origin_arguments_bound = false;
   _enter_constructor(&func_id_str, function_value, &all_arg_vals, true, _MemoPlace(bucket : the_entry_idx, entry : temp_cache_index), function_callee_expr);
+  old_captures_owned := ctx.captures_owned_by_body;
+  ctx.captures_owned_by_body = false;
+  named_was := enter_callee_body();
   named_body := evaluate_begin_expression(&body_expr, callee_env, ctx, ArrayList(Variable).new(), true);
+  leave_callee_body(named_was);
+  ctx.captures_owned_by_body = old_captures_owned;
   _leave_constructor();
   ctx.origin_arguments_bound = old_origin_args;
   ctx.expected_type = call_expected.clone();
@@ -2227,7 +2233,11 @@ evaluate_comptime_fn_call :: (
         ctx.origin_arguments_bound = has_origin_arg;
         _enter_constructor(&func_id_str, function_value, &all_arg_vals, false, _MemoPlace(bucket : the_entry_idx, entry : temp_cache_index), function_callee_expr);
         ctx.expected_type = body_expected.clone();
+        ctx.captures_owned_by_body = false;
+        bound_was := enter_callee_body();
         bound_body := evaluate_begin_expression(&body_expr, &bound_env, ctx, ArrayList(Variable).new(), true);
+        leave_callee_body(bound_was);
+        ctx.captures_owned_by_body = old_captures_owned;
         _leave_constructor();
         ctx.origin_arguments_bound = old_origin_args;
         ctx.expected_type = call_expected.clone();

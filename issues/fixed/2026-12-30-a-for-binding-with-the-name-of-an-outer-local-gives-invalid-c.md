@@ -29,6 +29,12 @@ error: passing '__yo_t_..._struct *' to parameter of incompatible type '__yo_t_.
 `t.*` is a `String`, and the C passes the reference without reading through it. With another name for the binding or for the counter it is right, and so
 it is over a list of `usize`.
 
+## Fix (v0.2.98)
+
+The C of a body is printed from YIR since v0.2.98 (`plans/backlog/LOWERED_IR.md`). A local is a number there, so two locals of one
+name are two. Test: "a `for` binding with the name of an outer local is the one that is read" in `tests/for-read-walk.test.yo`,
+which v0.2.97 does not compile.
+
 ## Root cause
 
 Not established. The comparison of two `String` values has its operands lowered by name, and the name `t` has two locals there.
