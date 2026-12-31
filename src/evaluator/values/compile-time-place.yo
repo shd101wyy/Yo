@@ -1,0 +1,352 @@
+//! Where a write that compile-time code makes lands, and who sees it.
+//!
+//! A compile-time variable owns its value alone: what is stored into it is a
+//! copy (`compile_time_value_to_keep`), as a run-time store copies. So an
+//! element may be written in place (`ComptimeRef`), and a field is written by
+//! new values along its path. A `&mut T` parameter of a compile-time function
+//! is a variable of the callee: its last value goes back to the place that the
+//! call lent (`write_back_lent_arguments`). Every write is noted, to be undone
+//! at the end of a `match` arm that is not taken (`compile_time_writes_undo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AstExpr, AstExprNode, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_strip_borrow_marker, BF_DOT } :: import("../../expr.yo");
+{ ComptimeRef, expr_info_table_get, expr_info_comptime_ref } :: import("../../expr-info.yo");
+{ Environment, Variable, make_variable, value_cell_of, variable_value_type, get_variables_from_env, update_existing_variable, note_compile_time_element_write } :: import("../../env.yo");
+{ EvalContext, fn_ctx_returns_comptime, in_untaken_match_arm } :: import("../context.yo");
+{ EvalValue, EvalValueNode, is_module_val, is_unknown_val, value_cell_new, shared_values } :: import("../../value.yo");
+{ TypeValue, TypeValueNode, SharedList, fn_param_slots, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ parse_raw_int } :: import("../../utils.yo");
+{ TokenAndError, format_error_message, format_error_messages_with_help, with_code } :: import("../../error.yo");
+{ E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
+{ raise_flow_violation } :: import("../../types/flowability.yo");
+{ type_requires_comptime_modifier } :: import("../../types/utils.yo");
+{ in_compile_time_fn_body, place_root_binding } :: import("../utils.yo");
+{ Token } :: import("../../token.yo");
+{ AnyError } :: import("std/error");
+{ clone_value } :: import("./clone-value.yo");
+// ---------------------------------------------------------------------------
+// rebuild_list_with_index
+// ---------------------------------------------------------------------------
+/// `vals` with the value at `i` replaced by `v`: the value list of a known
+/// struct, tuple, array or enum value that a write rebuilds.
+rebuild_list_with_index :: (fn(vals : ArrayList(EvalValue), i : usize, v : &EvalValue, ensures(r.len() == old(vals.len()))) -> (r : ArrayList(EvalValue)))({
+  mut(out) := vals;
+  if(i < out.len(), {
+    out(i) = Rc.clone(v.*);
+  });
+  out
+});
+/// The value that a compile-time store keeps: a copy, as the value of a `::`
+/// binding is. An element is written in place (`ComptimeRef`), so a store that
+/// kept the cell of `xs` or of a constant would let `ys(i) = v` write that one
+/// too (issues/fixed/2026-12-31-a-compile-time-array-write-changes-the-array-it-was-copied-from.md).
+compile_time_value_to_keep :: (fn(v : &Option(EvalValue)) -> Option(EvalValue))(
+  match(v, .Some(x) => Option(EvalValue).Some(cond(is_module_val(x) => Rc.clone(x.*), true => clone_value(x, true))), .None => .None)
+);
+/// Where the field `label` of a known value of type `ty` lies, and its type.
+/// `.None` when the value has no such field, or is not known.
+_known_field_of :: (fn(v : &EvalValue, ty : &TypeValue, label : &String, ensures(r.is_none() || !is_unknown_val(v))) -> (r : Option(Tuple(usize, TypeValue))))(
+  match(
+    (Rc.clone(v.*), Rc.clone(ty.*)),
+    (Rc(.StructVal(..)), Rc(.Struct({ field_labels, field_types }))) => _labelled_field(&field_labels, &field_types, label),
+    (Rc(.TupleVal(_)), Rc(.Tuple(labels, types))) => _labelled_field(&labels, &types, label),
+    (Rc(.ArrayVal(elements)), Rc(.Array(element, _, _))) => match(
+      parse_raw_int(label),
+      .Some(i) => if((i >= i64(0)) && (usize(i) < elements.len()), Option(Tuple(usize, TypeValue)).Some((usize(i), Rc.clone(element))), .None),
+      .None => .None
+    ),
+    (Rc(.EnumVal(variant, _)), Rc(.EnumT({ variant_names, variant_fields, variant_field_labels }))) => {
+      for(
+        usize(0) .. variant_names.len(),
+        k => match(
+          (variant_names.get(k), variant_field_labels.get(k), variant_fields.get(k)),
+          // `EnumT.variant_names` holds bare names ("Circle"), an `EnumVal` the
+          // dotted form (".Circle")
+          // (issues/fixed/comptime-enum-payload-field-assignment-is-a-silent-no-op.md).
+          (.Some(name), .Some(labels), .Some(types)) => if((name == variant) || (`.${name}` == variant), {
+            return(_labelled_field(&labels, &types, label));
+          }),
+          _ => ()
+        )
+      );
+      .None
+    },
+    _ => .None
+  )
+);
+_labelled_field :: (fn(labels : &SharedList(String), types : &SharedList(TypeValue), label : &String, ensures(r.is_none() || (labels.len() > usize(0)))) -> (r : Option(Tuple(usize, TypeValue))))({
+  for(
+    usize(0) .. labels.len(),
+    i => match(
+      (labels.get(i), types.get(i)),
+      (.Some(l), .Some(t)) => if(l == label.*, {
+        return(.Some((i, t)));
+      }),
+      _ => ()
+    )
+  );
+  .None
+});
+/// The known value `v` with the field that `path` names, from `at` on, set to
+/// `rhs`: new values along the path, so no other holder of `v` sees the write.
+/// `.Err` holds the value that has no field of the next name.
+_with_field_written :: (fn(v : &EvalValue, ty : &TypeValue, path : &ArrayList(String), at : usize, rhs : &EvalValue, ensures(r.is_ok() || (at < path.len()))) -> (r : Result(EvalValue, EvalValue)))({
+  if(at >= path.len(), {
+    return(.Ok(Rc.clone(rhs.*)));
+  });
+  (i, field_type) := match(_known_field_of(v, ty, path.index(at)), .Some(f) => f, .None => return(.Err(Rc.clone(v.*))));
+  before := match(
+    v,
+    Rc(.StructVal(_, _, values)) => values.get(i),
+    Rc(.TupleVal(values)) => values.get(i),
+    Rc(.ArrayVal(values)) => values.get(i),
+    Rc(.EnumVal(_, values)) => values.get(i),
+    _ => Option(EvalValue).None
+  );
+  new_value := match(before, .Some(o) => try(recur(&o, &field_type, path, at + usize(1), rhs)), .None => return(.Err(Rc.clone(v.*))));
+  .Ok(
+    match(
+      v,
+      Rc(.StructVal(name, labels, values)) => Rc.new(EvalValueNode.StructVal(name.clone(), Rc.clone(labels), value_cell_new(rebuild_list_with_index(values.*.*.with(xs => xs.clone()), i, &new_value)))),
+      Rc(.TupleVal(values)) => Rc.new(EvalValueNode.TupleVal(value_cell_new(rebuild_list_with_index(values.*.*.with(xs => xs.clone()), i, &new_value)))),
+      Rc(.ArrayVal(values)) => Rc.new(EvalValueNode.ArrayVal(value_cell_new(rebuild_list_with_index(values.*.*.with(xs => xs.clone()), i, &new_value)))),
+      Rc(.EnumVal(variant, values)) => Rc.new(EvalValueNode.EnumVal(variant.clone(), shared_values(rebuild_list_with_index(values.*.*.items.clone(), i, &new_value)))),
+      _ => Rc.clone(v.*)
+    )
+  )
+});
+/// The element or the pointee that the evaluated place `e` is or lies in, with
+/// its cell and its type: for `base.f.g` where `base` is one, `base`'s, with the
+/// names of the fields pushed on `path`.
+_element_of_place :: (fn(e : &AstExpr, path : &mut ArrayList(String), ctx : &EvalContext, ensures(path.len() >= old(path.len()))) -> Option(Tuple(ComptimeRef, TypeValue)))({
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(info) => match(
+      expr_info_comptime_ref(&info),
+      .Some(at_cell) => {
+        return(.Some((at_cell, info.ty())));
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  match(
+    e,
+    // Not through a `*`: a pointer whose pointee is not known here may have the
+    // cell that its address was taken from, which is not the pointer's own.
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && ast_expr_is_atom(&parts(usize(1))) && !ast_expr_is_atom_of(&parts(usize(1)), "*"), {
+      found := recur(&parts(usize(0)), path, ctx);
+      path.push(ast_expr_text(&parts(usize(1))).*.clone());
+      found
+    }, .None),
+    _ => .None
+  )
+});
+/// What a write of the field `field` says where the value `at` has none.
+_no_field_text :: (fn(at : &EvalValue, field : &String, ensures(text.len() > field.len())) -> (text : String))(
+  match(
+    at,
+    Rc(.EnumVal(variant, _)) => `Cannot assign the compile-time payload field "${field}": variant ${variant} has no such field.`,
+    _ => `Cannot assign the compile-time field "${field}": its value has no such field.`
+  )
+);
+// ---------------------------------------------------------------------------
+// make_variable_with_value
+// ---------------------------------------------------------------------------
+/// Return a copy of `v` with the `value` field replaced by `new_value`.
+///
+/// Used when updating a compile-time variable after field/index assignment.
+make_variable_with_value :: (
+  fn(
+    v : &Variable,
+    new_value : &Option(EvalValue)
+  ) -> Variable
+)(
+  make_variable(
+    id : v.*.*.id(),
+    name : v.*.*.name.clone(),
+    bound_ty : variable_value_type(v),
+    frame_level : v.*.*.frame_level,
+    value : value_cell_of(new_value),
+    is_owning_the_same_rc_value_as : v.*.*.is_owning_the_same_rc_value_as(),
+    token : Rc.clone(v.*.*.token),
+    initialized_at_token : v.*.*.initialized_at_token(),
+    consumed_at_token : v.*.*.consumed_at_token(),
+    rare : v.*.*.rare(),
+    is_compile_time_only : v.*.*.is_compile_time_only(),
+    is_owning_the_rc_value : v.*.*.is_owning_the_rc_value(),
+    is_reassignable : v.*.*.is_reassignable(),
+    is_implicit : v.*.*.is_implicit(),
+    is_created_from_destructuring_atom_variable : v.*.*.is_created_from_destructuring_atom_variable(),
+    is_effect_param : v.*.*.is_effect_param(),
+    is_module_level : v.*.*.is_module_level(),
+    is_ref : false,
+    is_parameter : false
+  )
+);
+/// Store `kept` (`compile_time_value_to_keep`) at the evaluated place `place`,
+/// when it is one of compile-time code: a field of a compile-time variable, the
+/// variable that a `&mut T` parameter is (`p.*`), an element, or a field of an
+/// element. Returns whether it was.
+write_compile_time_place :: (fn(place : &AstExpr, kept : &EvalValue, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(true) => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)).is_some(), _ => true))) -> (r : Result(bool, AnyError)))({
+  mut(fields) := ArrayList(String).new();
+  match(
+    _element_of_place(place, &mut fields, ctx),
+    .Some((at_cell, ty)) => {
+      (cell, i) := match(
+        at_cell,
+        .ArrayRef(cells, k) => (cells, k),
+        .ComptimeListRef(cells, k) => (cells, k),
+        .StructRef(cells, k) => (cells, k),
+        .TupleRef(cells, k) => (cells, k)
+      );
+      match(
+        cell.get(i),
+        .Some(held) => match(
+          _with_field_written(&held, &ty, &fields, usize(0), kept),
+          .Ok(new_value) => {
+            note_compile_time_element_write(&cell, i);
+            cell.set(i, new_value);
+          },
+          .Err(at) => if(!is_unknown_val(&at), {
+            return(.Err(dyn(Box.new(format_error_message(ast_expr_token(place), _no_field_text(&at, fields.index(fields.len() - usize(1))))))));
+          })
+        ),
+        .None => ()
+      );
+      return(.Ok(true));
+    },
+    .None => ()
+  );
+  path := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)),
+    .Some(info) => info.path_collection().get(usize(0)).cloned().unwrap_or(ArrayList(String).new()),
+    .None => ArrayList(String).new()
+  );
+  if(path.is_empty(), {
+    return(.Ok(false));
+  });
+  match(
+    get_variables_from_env(env, path.index(usize(0))).last().cloned(),
+    .Some(v) => match(
+      v.*.value().get(usize(0)),
+      .Some(value) => if(v.*.is_compile_time_only(), {
+        match(
+          _with_field_written(&value, &variable_value_type(&v), &path, usize(1), kept),
+          .Ok(new_value) => update_existing_variable(env, &v, make_variable_with_value(&v, &Option(EvalValue).Some(new_value))),
+          .Err(at) => if(!is_unknown_val(&at), {
+            return(.Err(dyn(Box.new(format_error_message(ast_expr_token(place), _no_field_text(&at, path.index(path.len() - usize(1))))))));
+          })
+        );
+        .Ok(true)
+      }, .Ok(false)),
+      .None => .Ok(false)
+    ),
+    .None => .Ok(false)
+  )
+});
+/// E0918: a write of the compile-time binding `v` (`v :: x`,
+/// `comptime(v) := x`) that runs when the program runs. Every use of such a
+/// binding is folded to its value while compiling, so a runtime write gives
+/// one name two values: the folded uses keep the old one, and the evaluator
+/// carries the new one into whatever it folds afterwards
+/// (issues/fixed/2026-10-15-a-module-level-comptime-constant-can-be-assigned-at-runtime.md).
+///
+/// The write runs at runtime when it sits in a function, closure, `io.async`
+/// or test body that is not itself compile-time code: not a body whose result
+/// is compile-time (`-> comptime(...)`, `-> Type`: the E1104 test,
+/// `in_compile_time_fn_body`), not a CTFE execution or capability analysis
+/// (`force_compile_time_bindings`, `ctfe_depth`). There it is rejected when
+/// the binding is declared outside that body (module level, or an enclosing
+/// function), when the value written is a runtime one (`rhs_is_runtime`), or
+/// when the binding is declared before a branch or loop that a runtime value
+/// decides about and the write is inside it (`EvalContext.run_time_region`,
+/// issues/fixed/2026-12-31-a-compile-time-variable-written-in-a-run-time-branch-is-written-once-while-compiling.md).
+/// Otherwise a body's own `mut(a) :: 1; a = 2;` stays a compile-time reassignment
+/// (decision 47: a compile-time binding written at all is declared
+/// `mut(a) ::` or `comptime(mut(a)) :=`, E0917 otherwise), and so does the
+/// same write of a runtime value: still E0918.
+reject_runtime_write_of_comptime_binding :: (
+  fn(v : &Variable, write_tok : &Token, rhs_is_runtime : bool, ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  if(!v.*.*.is_compile_time_only() || ctx.is_analyzing_ctfe_capability || (ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx), {
+    return(.Ok(()));
+  });
+  // The program decides whether this write happens, and the uses after it are
+  // folded to one value. The value of a `::` in such code (`d :: { c = 5; 3 }`)
+  // is no way around that. (In an arm that a known `match` does not take the
+  // write is undone.)
+  decided_at := match(&ctx.run_time_region, .Some(r) => if((v.*.*.id() < r.first_id) && !in_untaken_match_arm(ctx), Option(Token).Some(Rc.clone(r.at)), Option(Token).None), .None => Option(Token).None);
+  if(ctx.force_compile_time_bindings && decided_at.is_none(), {
+    return(.Ok(()));
+  });
+  sub := match(&ctx.is_evaluating_function_body_or_async_block, .Some(s) => s.clone(), .None => return(.Ok(())));
+  // A function body's own parameters sit in the top frame of its `eval_env`;
+  // an async or test block has none (as in `_captured_root_of_place`).
+  own_floor := match(sub.kind, .FunctionBody => (sub.eval_env.frame_count() - usize(1)), _ => sub.eval_env.frame_count());
+  outside := (v.*.*.frame_level < own_floor);
+  if(!outside && !rhs_is_runtime && decided_at.is_none(), {
+    return(.Ok(()));
+  });
+  name := v.*.*.name.clone();
+  // A compile-time binding never carries `is_module_level` (that flag marks
+  // the runtime globals emitted as C statics), so the definition label below
+  // is what shows where it lives.
+  first := cond(
+    (!outside && !rhs_is_runtime) => `Cannot assign "${name}" here: it is a compile-time constant (a \`::\` binding) declared outside this code, and the program decides when it runs whether, or how often, the assignment happens. Every use of it after this is folded to one value while compiling.`,
+    outside => `Cannot assign "${name}" when the program runs: it is a compile-time constant (a \`::\` binding) declared outside this body. Every use of it was folded to its value while compiling, so a runtime write would leave the folded uses reading the old value.`,
+    true => `Cannot assign a runtime value to "${name}": it is a compile-time constant (a \`::\` binding), whose value must be known while compiling.`
+  );
+  no_run_time_form := type_requires_comptime_modifier(&variable_value_type(v));
+  help := cond(
+    (!outside && !rhs_is_runtime) => cond(
+      no_run_time_form => `move the assignment out of the branch or the loop`,
+      true => `declare it as a mutable runtime binding (\`mut(${name}) := ...;\`), which the program can write, or move the assignment out of the branch or the loop`
+    ),
+    true => `declare it as a mutable runtime binding instead (\`mut(${name}) := ...;\`, at module level for a global), which the program can write`
+  );
+  entries := ArrayList(TokenAndError).new();
+  entries.push(TokenAndError(token : Rc.clone(write_tok.*), error_message : first));
+  entries.push(TokenAndError(token : Rc.clone(v.*.*.token), error_message : `"${name}" is defined here:`));
+  match(
+    decided_at,
+    .Some(at) => if(!outside && !rhs_is_runtime, {
+      entries.push(TokenAndError(token : at, error_message : `This is what the program decides it by:`));
+    }),
+    .None => ()
+  );
+  try(
+    raise_flow_violation(
+      with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_COMPTIME_BINDING_RUNTIME_WRITE),
+      ctx
+    )
+  );
+  .Ok(())
+});
+/// A compile-time call of a function of type `callee_type` has ended: what its
+/// `&mut T` parameters hold in `callee_env` goes back to the places the call
+/// lent for them. `args` are the call's arguments, the receiver first.
+write_back_lent_arguments :: (fn(callee_type : &TypeValue, names : &ArrayList(String), callee_env : &Environment, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext, ensures(env.frames_len() == old(env.frames_len()))) -> Result(unit, AnyError))({
+  slots := fn_param_slots(callee_type);
+  for(
+    usize(0) .. names.len().min(args.len()),
+    i => if(match(slots.get(i), .Some(slot) => t_slot_is_mut_ref(&slot), .None => false), {
+      held := match(get_variables_from_env(callee_env, names.index(i)).last(), .Some(p) => compile_time_value_to_keep(&p.*.*.value().get(usize(0))), .None => Option(EvalValue).None);
+      match(
+        held,
+        .Some(value) => {
+          lent := ast_expr_strip_borrow_marker(args.index(i));
+          match(
+            place_root_binding(&lent, env, ctx),
+            .Some(root) => try(reject_runtime_write_of_comptime_binding(&root, ast_expr_token(&lent), false, ctx)),
+            .None => ()
+          );
+          _lent := try(write_compile_time_place(&lent, &value, env, ctx));
+        },
+        .None => ()
+      );
+    })
+  );
+  .Ok(())
+});
+export(compile_time_value_to_keep, write_compile_time_place, reject_runtime_write_of_comptime_binding, write_back_lent_arguments);
