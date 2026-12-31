@@ -87,6 +87,7 @@ _is_no_input_of_a_build :: (fn(name : &String, ensures(!r || name.starts_with("Y
   || (name.* == "YO_ASSUME_MEMORY_MB")
   || (name.* == "YO_CC_IN_PROCESS")
   || (name.* == "YO_CC_CHECKED")
+  || (name.* == "YO_CC_ANSWERS")
   // The same build with the image of std as without one.
   || (name.* == "YO_IMAGE")
   || (name.* == "YO_IMAGE_VERBOSE")
@@ -115,6 +116,19 @@ _compile_environment :: (fn() -> String)(_environment_lines(name => (_reads_as_c
 /// place to search. In a package's own build `out` is the package.
 without_shell_output :: (fn(flags : &String, out : &String, ensures((r == flags.*) || out.ends_with("/outputs/out"))) -> (r : String))(
   if(out.ends_with("/outputs/out"), flags.replace(`-rpath ${out}/lib`, ""), flags.clone())
+);
+/// Take the shell's own directory out of what the linker is told, for this
+/// process and those it starts: no program names the shell it was built in. A
+/// command does it before its C compiler is asked anything, so that the answers
+/// of one process are good for the next (src/cc-answers.yo).
+leave_shell_output_out :: (fn() -> unit)(
+  match(
+    env.var("NIX_LDFLAGS"),
+    .Ok(flags) => {
+      _set := env.set_var("NIX_LDFLAGS", without_shell_output(&flags, &env.var("out").unwrap_or(String.new())).as_str());
+    },
+    .Err(_) => ()
+  )
 );
 /// The part of the environment this compiler reads, the debug knobs included.
 yo_environment :: (fn() -> String)(_environment_lines(name => (name.starts_with("YO_") && !_is_no_input_of_a_build(name))));
@@ -511,27 +525,6 @@ tool_identity :: (fn(name : &String, io : Io, ensures(r.len() >= name.len())) ->
   });
   name.clone()
 });
-/// What a C compiler prints for one question about its own directories.
-/// `tool` is the first argument of a compiler that is one of several tools.
-ask_compiler :: (fn(cc : &String, tool : &Option(String), question : &str, io : Io, ensures(!r.ends_with("\n"))) -> (r : String))({
-  mut(args) := ArrayList(String).new();
-  match(tool, .Some(t) => args.push(t.clone()), .None => ());
-  args.push(String.from(question));
-  match(_run_tool(cc, &args, io), .Some(out) => String.from_bytes(out).trim().to_string(), .None => String.new())
-});
-/// The directories the linker looks for libraries in, those of the options
-/// first.
-library_directories :: (fn(cc : &String, tool : &Option(String), given : &ArrayList(String), io : Io, ensures(r.len() >= given.len())) -> (r : ArrayList(String)))({
-  mut(out) := given.clone();
-  for(ask_compiler(cc, tool, "-print-search-dirs", io).split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
-    match(
-      line.strip_prefix("libraries: ="),
-      .Some(dirs) => out.extend(dirs.split(":").map(d => d.to_string()).collect(ArrayList(String))),
-      .None => ()
-    );
-  });
-  out
-});
 /// The files a rule of `cc -M` lists, the C file itself left out.
 rule_files :: (fn(rule : &String, c_file : &String, ensures(!r.contains(c_file))) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
@@ -717,10 +710,10 @@ share_build :: (
   base := `${dir}/${share.key}-${sha256_hex(text.to_bytes()).substring(usize(0), usize(32))}`;
   _put_copy(output, &`${base}.out`, io) && _put_text(&text, &`${base}.inputs`, io)
 });
-export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, library_directories, tool_identity, ask_compiler, compiler_content_id);
+export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, tool_identity, compiler_content_id);
 export(kept_text, keep_text);
 export(shared_objects_dir, partial_name, finish_shared, touch_shared, prune_shared_cache, nanoseconds_now, written_after);
-export(without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options);
+export(without_shell_output, leave_shell_output_out, is_link_only_flag, is_shareable_cflag, shareable_options);
 export(BuildInput, BuildShare, SharedBuild, build_input, record_line, parse_record_line, named_path, header_files, linked_files, beside_the_list, shared_build_begins, find_shared_build, use_shared_build, share_build);
 // Exported for tests/internal/shared-cache.test.yo.
 export(_record_text, _parse_record, rule_files, _is_no_input_of_a_build, _reads_as_c_option);

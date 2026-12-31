@@ -541,6 +541,10 @@ run_case() {
 
   [[ "$(opt "$cdir" backend "")" == c ]] && export YO_BACKEND=c
 
+  # Windows keeps a cache in %LOCALAPPDATA%, which HOME does not move: the case would share the user's own, and one that
+  # collects it would delete from it (issues/fixed/2027-01-01-on-windows-the-cli-cases-use-the-cache-of-the-user.md).
+  if [[ "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then export XDG_CACHE_HOME="$home/.cache"; fi
+
   local -a envkv=() kv
   # A case is hermetic unless it declares network=1: YO_OFFLINE=1 lets no
   # command fetch. A case that fetches a local git dependency declares

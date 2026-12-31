@@ -26,7 +26,7 @@
 { get_func_param_comptime } :: import("../../function-value.yo");
 { Token } :: import("../../token.yo");
 { type_contains_some_type } :: import("../../types/utils.yo");
-{ find_methods_from_generic_impls } :: import("../values/impl.yo");
+{ instance_function_type } :: import("../values/impl.yo");
 { String } :: import("std/string");
 import("std/fmt");
 { Environment } :: import("../../env.yo");
@@ -91,8 +91,10 @@ evaluate_closure_of_type :: (
 /// function that makes the call, `(a, ...) -> _Cell(i32).make(a, ...)`, under
 /// the id of `expr`
 /// (issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md).
-/// Any other `expr` stays as it is, and so does a function with a type
-/// parameter of its own, which only a call can give.
+/// The type is the instance's, its origins too (`instance_function_type`). Any
+/// other `expr` stays as it is: a function of an impl whose only binders are
+/// origins is one function, and one with a type parameter of its own is given it
+/// by a call alone.
 hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_ok() || ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))))) -> (r : Result(unit, AnyError)))({
   if(!ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))), {
     return(.Ok(()));
@@ -109,9 +111,7 @@ hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Ev
   held_by := match(object, .Some(o) => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .None => Option(ExprInfo).None);
   holder := match(held_by, .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
   name := match(member, .Some(m) => ast_expr_token(&m).*.value.*.clone(), .None => return(.Ok(())));
-  if(find_methods_from_generic_impls(&holder, &name, env).is_empty(), {
-    return(.Ok(()));
-  });
+  held_ty := match(instance_function_type(&holder, &name, &ty, env), .Some(at_instance) => at_instance, .None => return(.Ok(())));
   tok := ast_expr_token(expr);
   mut(names) := ArrayList(AstExpr).with_capacity(slots.len());
   mut(given) := ArrayList(AstExpr).with_capacity(slots.len());
@@ -122,6 +122,6 @@ hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Ev
     given.push(name_atom_at(&label, &tok));
   });
   call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), clone_expr_fresh_ids(expr), Rc.new(given), false, tok.clone()));
-  _function_of_type(id, "->", names, call, &ty, &tok, env, ctx)
+  _function_of_type(id, "->", names, call, &held_ty, &tok, env, ctx)
 });
 export(evaluate_closure_of_type, hold_instance_function);

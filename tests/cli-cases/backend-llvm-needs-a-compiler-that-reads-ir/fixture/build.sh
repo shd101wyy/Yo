@@ -17,7 +17,7 @@ while [ "$1" != -- ]; do options+=("$1"); shift; done
 shift
 rm -rf bin taken && mkdir bin
 while [ $# -gt 0 ]; do
-  printf '#!/bin/sh\ncase "$*" in *--version*) cat <<X\n%s\nX\n;; *) echo %s > taken; exit 1 ;; esac\n' "$2" "$1" > bin/$1
+  printf '#!/bin/sh\ncase "$*" in "-###"*) exit 1 ;; *--version*) cat <<X\n%s\nX\n;; *) echo %s > taken; exit 1 ;; esac\n' "$2" "$1" > bin/$1
   chmod +x bin/$1
   shift 2
 done
