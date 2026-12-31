@@ -905,6 +905,18 @@ argument to a captured closure, or that has an `F <: FnMut(a : A)` or an `Impl(F
 own caller or literal (`OriginAsked`; `bound_flows`, `is_called`; `impl_stores`). Rows: `closure-state-behind-*`,
 `closure-keeps-*`, `closure-given-*`.
 
+**§6.3a A lent `Dyn`** (2026-12-31). A `Dyn` that owns its value (`Box(Dyn(Tr))`) hides only what is `static` (E0909).
+`&Dyn(Tr)` and `&mut Dyn(Tr)` erase nothing: the value stays where it is. So such a type has one position, the
+reference's own, and `dyn(&k)` sends all that `k` holds into it, as Rust reads `&'a dyn Tr` (`_lent_dyn`, `relate.yo`; `_erase`,
+`derive.yo`). It is a flow at one statement, so nothing may come to be in the value later that the reference does not
+know of. Where that can happen, what `k` holds has to be `static`, as it had for every value before: a position in a cell,
+behind a `&mut`, or in what may hide a cell, such as a generator's frame (`can_be_filled`); a `&mut Dyn` of a value with
+two positions, since a member may put one into the other; a `&mut Dyn` of a closure that takes an argument with a named
+origin, which it may keep (`takes_a_named_origin`); and a trait whose member gives out a named origin
+(`gives_a_named_origin`). Nothing replaces the value under a `&mut Dyn`, which has no size. The result of a call of a closure
+behind a `Dyn` holds what the closure holds (§6.3): the reference's position, and for an owned `Dyn` that the call lends right
+there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6

@@ -1,0 +1,17 @@
+// expect: E0912
+// The lent value is a generator that holds a borrow, which is changed while the generator lives. Nothing says that no cell is in the frame of a generator, so what it holds has to be `static`.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+Src :: trait(give : (fn(self : &Self) -> usize));
+main :: (fn() -> unit)({
+  mut(b) := String.from("hello heap string");
+  s := b.as_str();
+  mut(g) := gen({ s }() => {
+    yield(s.len());
+  });
+  (d : &mut Dyn(Iterator(Item := usize))) = dyn(&mut g);
+  b = String.from("another");
+  match(d.next(), .Some(n) => println(`${n}`), .None => ());
+});
+export(main);
