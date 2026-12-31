@@ -35,3 +35,7 @@ E0631 (`src/evaluator/types/struct.yo`), and with `Impl(Fn(...))` an error of `s
 
 One rule for every `Impl(...)` in a field, E0631, whose help names `Box(Dyn(Num))` and a type parameter of the struct. `E0644` (an `Impl(...)` inside
 the type of a result or a parameter) has the walk that finds one deeper in the field's type, `unknown_impl_types` (`src/types/utils.yo`).
+
+## Fixed (v0.2.98)
+
+`reject_impl_in_a_field` (`src/evaluator/types/function.yo`): E0631 for every `Impl(...)` that a field of a struct, an enum or a union writes, alone, inside another type or through an alias. A type parameter set to such a type (`Holds(type_of(v))`) names one type and stays accepted. Tests: `tests/type-soundness.test.yo`.
