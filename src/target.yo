@@ -31,8 +31,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { platform, Platform, arch, Arch : ProcessArch } :: import("std/process");
-{ Command } :: import("std/process/command");
 { file_exists_sync } :: import("./manifest.yo");
+{ cc_version } :: import("./cc-answers.yo");
 // ── Supported architectures ───────────────────────────────────────────
 Arch :: enum(X86_64, Aarch64, X86, Arm, Wasm32);
 derive(Arch, Copy, Clone);
@@ -260,12 +260,47 @@ detect_host :: (fn() -> HostInfo)({
   );
   HostInfo(platform : host_os, arch : host_arch)
 });
-/// Return a TargetInfo representing the host machine (native compilation).
+/// The C compiler that the options of a command name, the last one when there are several, and empty when there is none. What
+/// follows `--` is for the program that `yo` runs.
+named_compiler :: (fn(argv : &ArrayList(String), ensures(r.is_empty() || !argv.is_empty())) -> (r : String))({
+  mut(named) := String.new();
+  mut(option) := String.new();
+  for(argv, a => {
+    if(a.* == "--", return(named));
+    if((option == "--cc") || (option == "-cc") || (option == "--c-compiler"), {
+      named = a.clone();
+    });
+    match(
+      a.strip_prefix("--cc=").or(a.strip_prefix("--c-compiler=")),
+      .Some(value) => {
+        named = value.to_string();
+      },
+      .None => ()
+    );
+    option = a.clone();
+  });
+  named
+});
+/// The C library of a Windows host's own programs, from the C compiler that the command line names (`cc`, empty when it names
+/// none). The bundled toolchain brings mingw-w64's, and a compiler of the system takes Visual Studio's from the machine.
+host_windows_abi :: (fn(cc : &String, ensures((r == Abi.GnuLlvm) || (r == Abi.Msvc))) -> (r : Abi))(
+  if(cc.is_empty() || (cc.* == "bundled"), Abi.GnuLlvm, Abi.Msvc)
+);
+(g_windows_abi : RefCell(Abi)) = RefCell(Abi).new(Abi.GnuLlvm);
+/// Say which C compiler the command line names, empty when it names none. Before anything asks for `host_target`.
+name_host_compiler :: (fn(cc : &String) -> unit)({
+  abi := host_windows_abi(cc);
+  g_windows_abi.with_mut({ abi }(slot) => {
+    slot.* = abi;
+  });
+});
+/// The machine as a target: what a command without `--target` builds for. On Windows the command line alone decides between the
+/// two C libraries (`host_windows_abi`), and never what is installed.
 host_target :: (fn() -> TargetInfo)({
   host := detect_host();
   abi := cond(
     (host.platform == Os.Linux) => Option(Abi).Some(detect_linux_abi()),
-    (host.platform == Os.Windows) => Option(Abi).Some(Abi.Msvc),
+    (host.platform == Os.Windows) => Option(Abi).Some(g_windows_abi.with(abi => abi.*)),
     (host.platform == Os.Wasi) => Option(Abi).Some(Abi.P1),
     true => Option(Abi).None
   );
@@ -511,16 +546,6 @@ is_target_posix :: (fn(target : &TargetInfo) -> bool)(
   !is_target_windows(target) && !is_target_wasm(target)
 );
 // ── Host C compiler discovery ─────────────────────────────────────────
-/// `compiler --version` probe — stdio ignored, availability = exit 0.
-_check_compiler_available :: (fn(compiler : &String, io : Io) -> bool)({
-  mut(probe) := Command.new(compiler.as_str());
-  probe = probe.arg("--version");
-  // A spawn failure (missing binary) is an `.Err` — treat it as
-  // "not available" rather than propagating.
-
-  out := match(io.await(probe.output(io)), .Ok(v) => v, .Err(_e) => return(false));
-  out.status.raw == i32(0)
-});
 /// First available C compiler — tries clang, cc, gcc, zig in that order.
 /// The one discovery both `yo compile` (`--cc` unset) and `yo build` (no
 /// `--cc`/`--c-compiler`) resolve their default through, so the two commands
@@ -537,7 +562,7 @@ _find_available_compiler :: (fn(io : Io) -> Option(String))({
   (fci : usize) = usize(0);
   while(fci < candidates.len(), {
     c := match(candidates.get(fci).cloned(), .Some(x) => x, .None => String.from(""));
-    if(_check_compiler_available(c.clone(), io), {
+    if(cc_version(&c, io).is_some(), {
       return(Option(String).Some(c));
     });
     fci = (fci + usize(1));
@@ -569,6 +594,9 @@ export(
   parse_target,
   clang_triple,
   zig_triple,
+  named_compiler,
+  host_windows_abi,
+  name_host_compiler,
   is_target_windows,
   is_target_mingw,
   is_target_linux,
@@ -578,6 +606,5 @@ export(
   is_target_standalone_wasi,
   is_target_musl,
   is_target_posix,
-  _find_available_compiler,
-  _check_compiler_available
+  _find_available_compiler
 );

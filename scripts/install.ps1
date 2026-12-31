@@ -15,6 +15,7 @@ param(
   [switch]$Force,
   [switch]$Uninstall,
   [switch]$NoDeps,
+  [switch]$NoToolchain,
   [switch]$NoVerify,
   [switch]$DryRun,
   [switch]$Quiet,
@@ -27,6 +28,7 @@ $Repo        = if ($env:YO_REPO) { $env:YO_REPO } else { 'shd101wyy/Yo' }
 $DistBaseUrl = "https://github.com/$Repo/releases/download"
 $ApiUrl      = "https://api.github.com/repos/$Repo/releases"
 $TempDir     = $null
+$HaveToolchain = $false   # set once the bundled C toolchain is installed
 
 function Info($msg) { if (-not $Quiet) { Write-Host $msg } }
 function Warn($msg) { Write-Warning $msg }
@@ -58,6 +60,7 @@ options:
   -Force            overwrite an existing install / skip prompts
   -Uninstall        uninstall instead of install
   -NoDeps           do not install system dependencies
+  -NoToolchain      do not fetch Yo's own C toolchain
   -NoVerify         skip the post-install hello-world compile
   -DryRun           show what would happen, change nothing
   -Quiet            suppress output
@@ -121,11 +124,11 @@ function Test-AssetExists {
 # ---------------------------------------------------------------------------
 # Dependencies
 #
-#   * clang — REQUIRED. `yo compile` invokes `clang` by default (a different
-#     compiler can be selected with --cc).
+#   * clang — for a release without a C toolchain of its own (Install-Toolchain).
+#     `yo compile` then invokes `clang` (--cc selects another compiler).
 #   * git — REQUIRED for `yo add` / `yo install`, which resolve dependencies
 #     by shelling out to git. Compiling works without it.
-#   * the Windows SDK — REQUIRED, and NOT installable from here. See
+#   * the Windows SDK — with that clang, and NOT installable from here. See
 #     Test-CToolchain below for why this cannot be a package in the list above.
 #
 # There is no liburing on Windows (io_uring is Linux-only), and mimalloc is
@@ -136,11 +139,11 @@ function Test-AssetExists {
 function Install-Dependencies {
   if ($NoDeps) { Info 'Skipping dependency installation (-NoDeps).'; return }
 
-  $wantClang = -not (Has-Cmd 'clang')
+  $wantClang = -not $script:HaveToolchain -and -not (Has-Cmd 'clang')
   $wantGit   = -not (Has-Cmd 'git')
   if (-not $wantClang -and -not $wantGit) { return }
 
-  Info 'Installing dependencies (clang, git)..'
+  Info "Installing dependencies ($((@($(if ($wantClang) {'clang'}), $(if ($wantGit) {'git'})) | Where-Object { $_ }) -join ', ')).."
   if (Has-Cmd 'winget') {
     if ($wantClang) { winget install --id LLVM.LLVM -e --silent --accept-package-agreements --accept-source-agreements | Out-Null }
     if ($wantGit)   { winget install --id Git.Git  -e --silent --accept-package-agreements --accept-source-agreements | Out-Null }
@@ -160,7 +163,7 @@ function Install-Dependencies {
 }
 
 function Check-Dependencies {
-  if (-not (Has-Cmd 'clang') -and -not (Has-Cmd 'gcc')) {
+  if (-not $script:HaveToolchain -and -not (Has-Cmd 'clang') -and -not (Has-Cmd 'gcc')) {
     Warn @'
 No C compiler found on PATH. Yo compiles to C, so 'yo compile' will fail.
 Install LLVM (winget install LLVM.LLVM) and reopen your terminal.
@@ -173,7 +176,7 @@ git was not found on PATH. 'yo compile' works without it, but 'yo add' and
 Install it with: winget install Git.Git
 '@
   }
-  Test-CToolchain
+  if (-not $script:HaveToolchain) { Test-CToolchain }
 }
 
 # `clang` on PATH is NOT the same as a working C toolchain on Windows, and this
@@ -386,6 +389,33 @@ function Add-ToUserPath($dir) {
 }
 
 # ---------------------------------------------------------------------------
+# The bundled C toolchain
+#
+# The installed `yo` fetches its own: clang and lld with mingw-w64, checked
+# against the hash that is in `yo` itself. With it nothing of Visual Studio is
+# needed. A release that has none says so, and clang then comes from the package
+# manager.
+# ---------------------------------------------------------------------------
+
+function Install-Toolchain {
+  if ($NoToolchain -or $DryRun) { return }
+  $exe = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $Prefix 'lib') 'yo') $Version) 'bin') 'yo.exe'
+  Info "Fetching Yo's own C toolchain (about 40 MB).."
+  # See Test-CToolchain for 'Continue'.
+  $ErrorActionPreference = 'Continue'
+  $log = & $exe toolchain install 2>&1 | Out-String
+  $ErrorActionPreference = 'Stop'
+  if ($LASTEXITCODE -eq 0) {
+    $script:HaveToolchain = $true
+    Info ($log.Trim() -split "`n" | Select-Object -Last 1)
+  } elseif ($log -match 'no toolchain is published|unknown subcommand') {
+    Info "$Version has none for this machine."
+  } else {
+    Warn "The C toolchain could not be installed:`n$($log.Trim())"
+  }
+}
+
+# ---------------------------------------------------------------------------
 # Verify
 #
 # A downloaded binary is not a working install: std must resolve, the vendored
@@ -395,7 +425,7 @@ function Add-ToUserPath($dir) {
 
 function Verify-Install {
   if ($NoVerify -or $DryRun) { return }
-  if (-not (Has-Cmd 'clang') -and -not (Has-Cmd 'gcc')) {
+  if (-not $script:HaveToolchain -and -not (Has-Cmd 'clang') -and -not (Has-Cmd 'gcc')) {
     Warn 'Skipping verification: no C compiler available.'
     return
   }
@@ -488,9 +518,10 @@ try {
   }
 
   Resolve-Version
+  Install-Dist
+  Install-Toolchain
   Install-Dependencies
   Check-Dependencies
-  Install-Dist
   if ($DryRun) { exit 0 }
   Verify-Install
   Info ''

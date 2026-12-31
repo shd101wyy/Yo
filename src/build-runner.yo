@@ -72,8 +72,10 @@ _(env : warm_dbg_env) :: import("std/env");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
 { module_fs_path, module_key_of_path } :: import("./utils.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm } :: import("./target.yo");
-{ default_cc } :: import("./toolchain.yo");
+{ BUNDLED_CC, default_cc } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
+{ cc_version } :: import("./cc-answers.yo");
+{ leave_shell_output_out } :: import("./shared-cache.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -2532,6 +2534,11 @@ compile_artifact :: (
     // Before the compile, which then says nothing.
     if(!_finds_its_own_compiler(&ctx.*, &step_backend), {
       warn_of_gcc_fault(&if(is_target_wasm(&eff_ti_cc), String.from("emcc"), ctx.*.c_compiler.clone()), e);
+      // Asked here, once: each compile that this build starts has the answer. The bundled toolchain is `yo`'s own: a
+      // small program asks it nothing.
+      if(!is_target_wasm(&eff_ti_cc) && (ctx.*.c_compiler != BUNDLED_CC), {
+        _said := cc_version(&ctx.*.c_compiler, e);
+      });
     });
     // A round of the watch has a copy for it that has evaluated std (build-copies.yo).
     (in_a_copy : Option(i32)) = Option(i32).None;
@@ -3628,6 +3635,7 @@ run_build :: (
     // `_resolve_c_compiler`. The literal "clang" this replaces died with a
     // bare ENOENT on any box whose PATH had no clang
     // (issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md).
+    leave_shell_output_out();
     c_compiler := try(_resolve_c_compiler(&owned_options.c_compiler, e));
     // The project's manifest (yo.toml): its `[package]` table is what
     // `build.manifest` reads during the evaluation below, its dependency

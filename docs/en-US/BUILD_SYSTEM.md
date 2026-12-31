@@ -110,6 +110,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
 | `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `StaticLibrary`
 
@@ -119,6 +120,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `SharedLibrary`
 
@@ -128,6 +130,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
 
@@ -143,6 +146,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
 | `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
 | `timeout`  | `usize`        | `60`          | The limit of each test, in seconds (`yo test --timeout`); `0` = no limit |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### Optimization Levels
 
@@ -152,6 +156,16 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `Optimize.ReleaseSafe`  | `-O2`          | Optimized with safety checks   |
 | `Optimize.ReleaseFast`  | `-O3`          | Maximum performance            |
 | `Optimize.ReleaseSmall` | `-Os`          | Optimize for binary size       |
+
+### Backends
+
+| Value             | What the C compiler builds                             |
+| ----------------- | ------------------------------------------------------ |
+| `Backend.Default` | The compiler's default, as `yo compile` without a flag |
+| `Backend.C`       | C                                                      |
+| `Backend.Llvm`    | LLVM IR ([C or LLVM IR](INSTALL.md#c-or-llvm-ir---backend)) |
+
+`yo build --backend <c|llvm>` goes before the field, for every step.
 
 ### The heap
 
@@ -777,8 +791,8 @@ that changed (with `--emit-chunks`).
 Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
 and builds with debug information on macOS. A shared build prints its warnings
 again. With debug information a build is shared only with the same directory, because the
-debugger's information names it. A small program (less than 512 KB of C) is not shared
-when the compiler starts from its evaluated standard library (`std.img`, see
+debugger's information names it. A small program (less than 1 MB of C, or 512 KB with
+`--optimize`) is not shared when the compiler starts from its evaluated standard library (`std.img`, see
 [INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
 
 The cache is kept under 1 GB: at most once an hour, a build removes what was

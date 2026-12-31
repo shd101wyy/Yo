@@ -1,0 +1,20 @@
+// expect: E0911
+// A method gives its function a `T`, and `T` is a borrow of the caller's: what the function gives back holds that.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Keep :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  Keep(T),
+  with : (fn(generic(R : Type), self : &Self, f : &mut Impl(FnMut(v : T) -> R)) -> R)(f(self.v))
+);
+main :: (fn() -> unit)({
+  mut(x) := String.from("a text of the caller, on the heap");
+  k := Keep(Option(&String))(v : .Some(&x));
+  (mut(f) : Impl(FnMut(v : Option(&String)) -> Option(&String))) = (v => v);
+  r := k.with(&mut f);
+  x = String.from("another text of the caller, on the heap");
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);

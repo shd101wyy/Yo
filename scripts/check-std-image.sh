@@ -21,7 +21,7 @@ PROGRAMS=("$@")
 [ $# -gt 0 ] || PROGRAMS=(
   a-requires-reports-its-message/fixture/main a-scoped-child-costs-no-cell/fixture/src/main
   afa9b-std-io-calls-allocate-nothing/fixture/main an-unused-module-leaves-the-c-unchanged/fixture/main
-  async-await-fusion-nested/fixture/main async-state-machine-pools/fixture/src/main
+  emit-via-yir-starts-and-waits-for-futures/fixture/src/main async-state-machine-pools/fixture/src/main
   contracts-runtime-inherited-steps/fixture/accepts contracts-runtime-inherited-steps/fixture/coroutine-yields
   contracts-runtime-inherited-steps/fixture/yields deep-struct-dag-with-borrows-checks-fast/fixture/opaque-result
   global-allocator-lazy-init/fixture/main global-allocator-tlsf-root/fixture/src/main
@@ -32,7 +32,7 @@ CASES=(
   check-generic-extern-called-with-a-callers-binder check-prelude-in-tree check-report check-report-loops
   check-std-import-repair-json check-struct-literal-vs-block heap-page-allocator-is-a-compile-error-on-wasm
   version-dispatch-exit-code yir-lowers-the-drop-function-that-codegen-writes-for-a-cell
-  the-evaluator-records-agree-with-the-emitter
+  emit-via-yir-lowers-every-instance
   audit-inout-borrow-resolves-a-dot-call-that-omits-a-defaulted-argument
   audit-inout-borrow-lists-collection-writes
 )
@@ -234,7 +234,7 @@ shared() { # shared <image or empty> <source> <expected: copied or built>
 # A program with little C is made sooner than it is found again: with the image it is not shared.
 for p in main linux-only; do
   { [ $p = main ] || echo '{ String } :: import("std/string");'
-    printf 'text :: "%s";\n' "$(head -c 600000 /dev/zero | tr '\0' x)"
+    printf 'text :: "%s";\n' "$(head -c 1100000 /dev/zero | tr '\0' x)"
     sed 's/(println("hello"))/(println(text))/; s/`on the heap`/String.from(text)/' "$T/p/$p.yo"; } > "$T/p/large-$p.yo"
 done
 shared "$T/compile.img" "$T/p/large-main.yo" built
