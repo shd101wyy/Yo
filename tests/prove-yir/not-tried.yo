@@ -4,6 +4,7 @@
 // one program, by its number, and each stops at the check that is marked.
 // Whoever makes the prover try these bodies turns the mark into `wrong`: they
 // stay unproved. `suspended_wrong` was one of them.
+{ assert } :: import("std/assert");
 { String } :: import("std/string");
 { args } :: import("std/env");
 { println } :: import("std/fmt");
@@ -29,6 +30,14 @@ asm_wrong :: (
   unsafe(cond((arch == Arch.X86_64) => asm("movl $99, ({0})", in(reg, at), clobber("memory")), true => asm("str wzr, [{0}]", in(reg, at), clobber("memory"))));
   x == u32(2)
 });
+// The report has a row for an `assert` of std there too.
+asserted_wrong :: (fn() -> unit)({
+  mut(x) := u32(1);
+  at := unsafe(addr_of(x));
+  x = u32(2);
+  unsafe(cond((arch == Arch.X86_64) => asm("movl $99, ({0})", in(reg, at), clobber("memory")), true => asm("str wzr, [{0}]", in(reg, at), clobber("memory"))));
+  assert(x == u32(2), "x is still 2"); // not tried
+});
 suspended_wrong :: (fn(io : Io) -> u32)(
   io.await(
     io.async(io => {
@@ -45,6 +54,7 @@ main :: (fn(io : Io) -> unit)({
   cond(
     (which == "0") => println(`${asm_wrong()}`),
     (which == "1") => println(`${suspended_wrong(io)}`),
+    (which == "2") => asserted_wrong(),
     true => ()
   );
 });
