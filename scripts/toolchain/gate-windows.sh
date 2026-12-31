@@ -100,7 +100,7 @@ case $part in
     is "yo compile -g" "$(./hello-g.exe)" "hello 2 16"
     [ -s hello-g.pdb ] || fail "no hello-g.pdb"
     echo "ok: its debug information is in hello-g.pdb"
-    yo compile hello.yo --cc bundled --target $own --static-library -o libhello.a >/dev/null
+    yo compile hello.yo --cc bundled --target $own --static-library -o libhello >/dev/null
     [ -s libhello.a ] || fail "no libhello.a"
     echo "ok: yo compile --static-library"
 
