@@ -254,7 +254,7 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple, _check_compiler_available } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
@@ -5135,6 +5135,9 @@ CcPlan :: struct(
   /// STATIC_LIB: the object `argv` writes and the archive it goes into.
   obj_path : String,
   ar_out : String,
+  /// STATIC_LIB: the archiver, with the argument that chooses it in a program
+  /// of several tools (`_archiver`).
+  ar : ArrayList(String),
   /// Every C file of the program, the header the units share first, and the
   /// flags they are compiled with: what the headers are asked under.
   units : ArrayList(String),
@@ -5172,6 +5175,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
     ar_out : String.new(),
+    ar : ArrayList(String).new(),
     units : ArrayList(String).new(),
     unit_flags : ArrayList(String).new(),
     deps_to : String.new(),
@@ -5273,6 +5277,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   // This image is the one that knows how to print a position.
   _cc_plan_push_list(&mut out, "module_names", &module_names_state());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
+  _cc_plan_push_list(&mut out, "ar", &plan.ar);
   _cc_plan_push_list(&mut out, "mimalloc_flag", &plan.mimalloc_flags);
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
   _cc_plan_push_list(&mut out, "chunk_file", &plan.chunk_files);
@@ -5366,6 +5371,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "argv") => {
             plan.argv.push(val);
+          },
+          (key == "ar") => {
+            plan.ar.push(val);
           },
           (key == "chunk_flag") => {
             plan.chunk_flags.push(val);
@@ -5943,22 +5951,40 @@ _program_flags :: (fn(recorded : &ArrayList(String), link_only_sources : &ArrayL
   });
   flags
 });
+/// The archiver for the objects `cc` makes for `target`. LLVM's knows the
+/// objects of every system. The `ar` of GNU binutils knows those it was built
+/// for: of others it writes an archive without an index, which no linker reads,
+/// and says nothing. A Windows machine often has no `ar`.
+_archiver :: (fn(cc : &String, target : &TargetInfo, io : Io, ensures(!r.is_empty())) -> (r : ArrayList(String)))({
+  mut(words) := ArrayList(String).new();
+  match(
+    cc_subcommand(cc),
+    .Some(tool) => {
+      // Zig, and the bundled toolchain: the archiver is in the same program.
+      words.push(cc.clone());
+      words.push(String.from(if(tool == "clang", "llvm-ar", "ar")));
+    },
+    .None => {
+      llvm := if(is_target_windows(target), ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=llvm-ar", io), String.new());
+      words.push(if(!llvm.is_empty() && _check_compiler_available(&llvm, io), llvm, String.from("ar")));
+    }
+  );
+  words
+});
 /// Write the archive of a static library from the object files `objects`. One
 /// that was there goes first: `ar` replaces the members of the same name and
 /// keeps the others, which may be of a build in other units.
-_archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(!plan.ar_out.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
-  // The bundled toolchain has its own archiver, in the same executable.
-  own_ar := cc_subcommand(&plan.cc).is_some_and(tool => (tool == "clang"));
-  mut(words) := ArrayList(String).new();
-  if(own_ar, words.push(String.from("llvm-ar")));
+_archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(!plan.ar_out.is_empty() && !plan.ar.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
+  mut(words) := plan.ar.clone();
+  program := words.remove(usize(0));
   words.push(String.from("rcs"));
   words.push(plan.ar_out.clone());
   words.extend(objects.clone());
-  if(plan.verbose, _print_cc_argv(if(own_ar, plan.cc.clone(), String.from("ar")), &words));
+  if(plan.verbose, _print_cc_argv(program.clone(), &words));
   if(file_exists_sync(&plan.ar_out), {
     try(io.await(remove_file(Path.new(plan.ar_out.as_str()), io)));
   });
-  mut(command) := Command.new(if(own_ar, plan.cc.as_str(), "ar"));
+  mut(command) := Command.new(program.as_str());
   for(&words, word => {
     command = command.arg(word.as_str());
   });
@@ -6257,6 +6283,7 @@ _share_key :: (
     )
   );
   text.push(tool_identity(&String.from("ar"), io));
+  text.push(tool_identity(&String.from("llvm-ar"), io));
   text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
   text.push(g_openssl_includes.with(xs => xs.join("\n")));
   .Some(`${first_half}${sha256_hex(text.join("\n").to_bytes()).substring(usize(0), usize(48))}`)
@@ -8123,6 +8150,7 @@ run_compile :: (
     lib_plan.chunk_max_bytes = chunk_max_bytes;
     lib_plan.jobs_memory_capped = jobs_defaulted;
     lib_plan.ar_out = artifact;
+    lib_plan.ar = _archiver(&cc_program, &target, io);
     lib_plan.verbose = verbose;
     lib_plan.units = c_units;
     lib_plan.unit_flags = _program_flags(&unit_flags, &link_only_sources);

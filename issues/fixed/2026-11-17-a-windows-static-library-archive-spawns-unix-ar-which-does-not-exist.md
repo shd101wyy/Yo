@@ -25,3 +25,21 @@ causally: with an `ar.exe` (a copy of `llvm-ar.exe`) first on PATH, the same com
 Probe `ar`, then `llvm-ar`, then `llvm-lib` (the MSVC librarian), like the C-compiler probe
 (`--cc` accepts only cc|gcc|clang|zig|emcc, but the archiver was never given a Windows story). A
 cli-cases golden for the probe order rides the fix.
+
+## A second face, and the repair (2026-12-31)
+
+A Windows arm64 machine of GitHub has an `ar`, of GNU binutils for x64, and there the archive was made and could not be
+linked (run 52984688395, `scripts/check-yo-libraries.sh`):
+
+```text
+lld-link: error: undefined symbol: first_sum
+```
+
+That `ar` does not know an arm64 object, so it writes the archive without an index, and it exits with 0. The same on
+Linux: `ar rcs` of an arm64 COFF object, and `nm -s` lists no index; of an x64 object it lists one. A linker reads no
+member of an archive without an index.
+
+Repaired in `src/cli.yo` (`_archiver`): `zig ar` with `--cc zig`, on every target; for a Windows target the `llvm-ar` that
+clang names (`-print-prog-name`), and `ar` when there is none. The CLI case
+`a-static-library-takes-the-archiver-of-its-target` has the order. `llvm-lib` is not needed: LLVM's `ar` writes the index
+that `lld-link` and `link.exe` read.
