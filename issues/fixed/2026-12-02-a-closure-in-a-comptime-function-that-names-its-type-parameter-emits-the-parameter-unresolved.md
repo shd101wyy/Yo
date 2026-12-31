@@ -83,7 +83,8 @@ reproducer above is the test to add with the fix (expect `7`).
 The value that `_table(S)` gives holds the right function. The C that did not compile was a second one: the literal in the body of
 `_table` itself, whose `T` is a variable. The collection of the functions to emit met `_table` as the value of the callee's name
 and went into its body, though `_table` runs while compiling. It passes over such a function there now, as it did at the call
-(`_find_function_calls_in_node`, `src/codegen/functions/collection.yo`). A table made at module level compiled before: nothing
+(`_find_function_calls_in_node`, `src/codegen/functions/collection.yo`), and so does the
+walk that collects types (`src/codegen/types/collection.yo`). A table made at module level compiled before: nothing
 that runs names `_table` then.
 
 Test: `tests/comptime-fn-nested.test.yo`, "a function literal in a compile-time function names the type parameter".

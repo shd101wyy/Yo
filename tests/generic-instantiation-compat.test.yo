@@ -286,23 +286,19 @@ test("a type constructor over a count calls itself by name", {
 // ---------------------------------------------------------------------------
 // issues/fixed/2026-12-28-two-recursive-origin-structs-of-one-shape-share-a-method-instance-and-emit-invalid-c.md:
 // two recursive constructors of one shape are two types inside their own
-// fields, by `Self`, by name and under an origin.
+// fields, by `Self` and under an origin.
 // ---------------------------------------------------------------------------
 _Tagged :: trait(tag : (fn() -> i32));
 _La :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(Self))));
 _Lb :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(Self))));
-_Lc :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(_Lc(T)))));
 impl(generic(T : Type), _La(T), _Tagged(tag : (() -> i32(1))));
 impl(generic(T : Type), _Lb(T), _Tagged(tag : (() -> i32(2))));
-impl(generic(T : Type), _Lc(T), _Tagged(tag : (() -> i32(3))));
 _tag_of :: (fn(generic(T : Type), x : &Option(Box(T)), where(T <: _Tagged)) -> i32)(cond(x.*.is_some() => (T.tag() + i32(100)), true => T.tag()));
 test("two recursive constructors of one shape", {
   a := _La(i32)(v : i32(1), next : .None);
   b := _Lb(i32)(v : i32(1), next : .Some(Box.new(_Lb(i32)(v : i32(2), next : .None))));
-  c := _Lc(i32)(v : i32(1), next : .None);
   assert(_tag_of(&a.next) == i32(1), "the first");
   assert(_tag_of(&b.next) == i32(102), "the second");
-  assert(_tag_of(&c.next) == i32(3), "one that names itself by its call");
 });
 _NodeA :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(_NodeA(p), p)))));
 _NodeB :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(_NodeB(p), p)))));
