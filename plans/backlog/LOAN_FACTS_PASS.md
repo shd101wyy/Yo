@@ -695,6 +695,12 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   variable of the call that is handed nowhere may hold the place: nothing can carry it out. It is reachability
   between variables, not a loan: the place has no `PlaceId`, and C1 has nothing to ask of it. It is judged with
   the classes, before the lazy pass, and is no rule of the second solve.
+  Changed 2026-12-31: which type the function is read by. A literal written as the argument, also behind the `&mut` of
+  a `&mut Impl(FnMut(…))`, is judged by the slot it fills, so its own body answers. Any other closure is read by the
+  type it has in the caller (`_own_function`): the slot's type, `Impl(FnMut(v : &T) -> R)`, says nothing of what an
+  `R` that holds `v` came from, and a closure bound to a name first gave its parameter back
+  (`issues/fixed/2026-12-31-a-closure-bound-to-a-name-gives-its-lent-parameter-back.md`; rows
+  `unsound/one-call-lend-*`; the `given` family of `scripts/origins-gen.py`).
 
 A local whose storage ends while a loan of it is live is C1 (E0911, Rust's E0597). The conflict is found at the
 `storage_dead`, and its entry stands at the statement that made the loan: the program wrote nothing where a scope

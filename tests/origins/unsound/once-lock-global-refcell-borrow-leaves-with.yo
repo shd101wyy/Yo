@@ -1,0 +1,14 @@
+// expect: E0923
+// The borrow `with` gives of a `RefCell` in a module-level `OnceLock` leaves the closure as its result.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ OnceLock } :: import("std/sync/once");
+{ RefCell } :: import("std/sync/refcell");
+G := OnceLock(RefCell(String)).new();
+main :: (fn() -> unit)({
+  c := G.get_or_init(() => RefCell(String).new(String.from("hello heap")));
+  r := c.with(v => Option(&String).Some(v));
+  consume(c.replace(String.from("other")));
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);
