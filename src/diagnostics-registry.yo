@@ -162,6 +162,10 @@ json :: import("std/encoding/json");
   E_STORE_INTEGRITY_MISMATCH,
   E_NO_MATCHING_VERSION,
   E_INVALID_PACKAGE_NAME,
+  E_BACKEND_COMPILER,
+  E_BACKEND_TARGET,
+  E_BACKEND_OPTION,
+  E_BACKEND_FUNCTION,
   suggest_name
 } :: import("./diagnostics.yo");
 /// One registry entry: a code, its bilingual prose, and one bad→good
@@ -924,10 +928,10 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_COMPTIME_BINDING_RUNTIME_WRITE,
       "a compile-time constant is assigned at runtime",
       "在运行时给编译期常量赋值",
-      "Code that runs when the program runs assigns a `::` binding: a function body writes a module-level `::` or one declared in an enclosing function, or writes a runtime value to a `::` local.",
-      "程序运行时执行的代码给 `::` 绑定赋值：函数体写入模块级的 `::` 或外层函数中声明的 `::`，或者把运行时值写入一个 `::` 局部绑定。",
-      "A `::` binding (and `comptime(name) := v`) is a compile-time constant: it is evaluated while compiling, and every use of it is folded to its value. A write in a function body that runs when the program runs cannot reach those folded uses, so the program would compute with two values for one name; with `G :: i32(1); H :: (G + i32(10));`, a function that runs `G = i32(3)` and returns `G + H` would see `G` as 3 while `H` was folded from 1. Such a write is therefore rejected where it is written, naming the binding and its definition. A binding the program writes at runtime is a runtime binding: declare it with `:=` (`mut(G) := i32(1);` at module level, since a written global needs `mut` (E0917); `a := i32(1);` in a body). Writes that run while compiling stay legal: a body declared `-> comptime(...)`, a function executed at compile time, and a body's own `a :: 1; a = 2;` with a compile-time value, which reassigns the constant before any code is generated (spelled `mut(a) :: 1`).",
-      "`::` 绑定（以及 `comptime(name) := v`）是编译期常量：它在编译时求值，对它的每次使用都会被折叠为它的值。程序运行时执行的函数体中的写入无法影响这些已折叠的使用，因此程序会对同一个名字使用两个不同的值；例如 `G :: i32(1); H :: (G + i32(10));`，一个执行 `G = i32(3)` 并返回 `G + H` 的函数会看到 `G` 为 3，而 `H` 是由 1 折叠得到的。因此这样的写入会在写入处被拒绝，并指出该绑定及其定义。程序在运行时写入的绑定是运行时绑定：请用 `:=` 声明它（模块级写作 `mut(G) := i32(1);`，因为被写入的全局变量需要 `mut`（E0917）；函数体内写作 `a := i32(1);`）。在编译时执行的写入仍然合法：声明为 `-> comptime(...)` 的函数体、在编译期执行的函数，以及函数体自身以编译期值写的 `a :: 1; a = 2;`，它在生成任何代码之前就重新赋值了该常量（写作 `mut(a) :: 1`）。",
+      "Code that runs when the program runs assigns a `::` binding: a function body writes a module-level `::` or one declared in an enclosing function, or writes a runtime value to a `::` local. Or a branch or loop that is decided when the program runs writes a `::` local declared before it.",
+      "程序运行时执行的代码给 `::` 绑定赋值：函数体写入模块级的 `::` 或外层函数中声明的 `::`，或者把运行时值写入一个 `::` 局部绑定。另一种情况：在程序运行时才决定的分支或循环中，写入在它之前声明的 `::` 局部绑定。",
+      "A `::` binding (and `comptime(name) := v`) is a compile-time constant: it is evaluated while compiling, and every use of it is folded to its value. A write in a function body that runs when the program runs cannot reach those folded uses, so the program would compute with two values for one name; with `G :: i32(1); H :: (G + i32(10));`, a function that runs `G = i32(3)` and returns `G + H` would see `G` as 3 while `H` was folded from 1. Such a write is therefore rejected where it is written, naming the binding and its definition. A binding the program writes at runtime is a runtime binding: declare it with `:=` (`mut(G) := i32(1);` at module level, since a written global needs `mut` (E0917); `a := i32(1);` in a body). The same holds inside one body: after `mut(c) :: i32(1); if(n > i32(3), { c = i32(5); });` the uses of `c` are folded to one value, and only the program knows which. So a branch, an operand after `&&` or `||`, or a loop body that a runtime value decides about writes only the `::` bindings that it declares itself, and a binding that the ways out of an unrolled loop leave with different values is not read until it is assigned again. Writes that run while compiling stay legal: a body declared `-> comptime(...)`, a function executed at compile time, and a body's own `a :: 1; a = 2;` with a compile-time value, which reassigns the constant before any code is generated (spelled `mut(a) :: 1`).",
+      "`::` 绑定（以及 `comptime(name) := v`）是编译期常量：它在编译时求值，对它的每次使用都会被折叠为它的值。程序运行时执行的函数体中的写入无法影响这些已折叠的使用，因此程序会对同一个名字使用两个不同的值；例如 `G :: i32(1); H :: (G + i32(10));`，一个执行 `G = i32(3)` 并返回 `G + H` 的函数会看到 `G` 为 3，而 `H` 是由 1 折叠得到的。因此这样的写入会在写入处被拒绝，并指出该绑定及其定义。程序在运行时写入的绑定是运行时绑定：请用 `:=` 声明它（模块级写作 `mut(G) := i32(1);`，因为被写入的全局变量需要 `mut`（E0917）；函数体内写作 `a := i32(1);`）。同一个函数体内也是如此：在 `mut(c) :: i32(1); if(n > i32(3), { c = i32(5); });` 之后，`c` 的使用被折叠为一个值，而只有程序知道是哪一个。因此，由运行时值决定的分支、`&&` 或 `||` 之后的操作数以及循环体，只能写入它自己声明的 `::` 绑定；如果一个展开的循环的各个出口给某个绑定留下不同的值，则在重新赋值之前不能读取它。在编译时执行的写入仍然合法：声明为 `-> comptime(...)` 的函数体、在编译期执行的函数，以及函数体自身以编译期值写的 `a :: 1; a = 2;`，它在生成任何代码之前就重新赋值了该常量（写作 `mut(a) :: 1`）。",
       "G :: i32(1);\nbump :: (fn() -> i32)({\n  G = i32(3);\n  G\n});\nexport(bump);\n",
       "mut(G) := i32(1);\nbump :: (fn() -> i32)({\n  G = i32(3);\n  G\n});\nexport(bump);\n",
       "`G :: i32(1)` is folded wherever it is used, so `bump`'s runtime write could not reach those uses; `mut(G) := i32(1)` is a mutable runtime binding, which `bump` writes and reads like any variable.",
@@ -2391,6 +2395,66 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "[dependencies]\nmy-lib = { path = \"../my lib\" }\n$ yo install\n$ yo add ./libs/my.lib --name my-lib\nAdded my-lib = { path = \"libs/my.lib\" } to [dependencies] in yo.toml",
       "The key is the import name, not the path: `import(\"my-lib\")` resolves the dependency whatever its directory is called.",
       "键是导入名而不是路径：无论依赖所在目录叫什么，`import(\"my-lib\")` 都能解析到它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_BACKEND_COMPILER,
+      "the C compiler does not read LLVM IR",
+      "C 编译器不能读取 LLVM IR",
+      "A build with --backend llvm needs clang 18 or newer (Apple clang 17), zig, or the bundled toolchain, and the compiler that was given or found is none of them.",
+      "使用 --backend llvm 的构建需要 clang 18 或更新版本（Apple clang 17）、zig 或自带的工具链，而给出或找到的编译器都不是。",
+      "The LLVM backend writes the functions of a program as LLVM IR and the rest of it as C, and one C compiler compiles both. gcc does not read LLVM IR, and a clang older than 18 does not read all of what Yo writes. Without --cc, yo takes the first of clang, cc and zig on PATH that does, and then an installed bundled toolchain. It does not go over to the C backend by itself: which backend a program gets never depends on what is installed. `gcc` is refused on macOS too, where it is Apple clang under another name: pass --cc clang.",
+      "LLVM 后端把程序的函数写成 LLVM IR，其余部分写成 C，并由同一个 C 编译器编译两者。gcc 不能读取 LLVM IR，早于 18 的 clang 不能读取 Yo 写出的全部内容。没有 --cc 时，yo 使用 PATH 中 clang、cc、zig 里第一个能读取的，然后是已安装的自带工具链。它不会自行改用 C 后端：程序使用哪个后端从不取决于安装了什么。macOS 上的 `gcc` 其实是 Apple clang，也会被拒绝：请传入 --cc clang。",
+      "$ yo compile app.yo --backend llvm --cc gcc\nerror[E1507]: the LLVM backend needs clang 18 or newer (Apple clang 17), or zig; `--cc gcc` is gcc 14.3.0\nhelp: install clang, or build the program through C: --backend c",
+      "$ yo compile app.yo --backend llvm --cc clang\n$ yo compile app.yo --backend c --cc gcc",
+      "Either the compiler changes or the backend does; both are named on the command line.",
+      "要么换编译器，要么换后端；两者都写在命令行上。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_BACKEND_TARGET,
+      "the LLVM backend does not build this target",
+      "LLVM 后端不支持此目标",
+      "--backend llvm was asked for a target that only the C backend builds: WebAssembly, or a 32-bit machine.",
+      "对只有 C 后端才能构建的目标（WebAssembly 或 32 位机器）使用了 --backend llvm。",
+      "The LLVM backend has the 64-bit x86 and Arm targets of Linux, macOS and Windows. wasm32-wasip1 and wasm32-unknown-emscripten go through C and Emscripten. Leave --backend out, or pass --backend c. In a build file, give the backend to the steps of the other targets only: --backend on the command line of yo build is for every step.",
+      "LLVM 后端支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。wasm32-wasip1 和 wasm32-unknown-emscripten 经由 C 和 Emscripten 构建。请去掉 --backend，或传入 --backend c。在构建文件中，只给其他目标的步骤指定后端：yo build 命令行上的 --backend 作用于每个步骤。",
+      "$ yo compile app.yo --backend llvm --target wasm32-wasip1\nerror[E1508]: the LLVM backend does not build wasm32-wasip1\nhelp: build the program through C: --backend c",
+      "$ yo compile app.yo --target wasm32-wasip1",
+      "WebAssembly is built through C.",
+      "WebAssembly 经由 C 构建。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_BACKEND_OPTION,
+      "an option of the other backend",
+      "属于另一个后端的选项",
+      "The option has no meaning for the backend that builds this program, or that backend cannot do it yet.",
+      "该选项对构建此程序的后端没有意义，或者该后端还不能做到。",
+      "--emit-llvm writes LLVM IR, so it needs --backend llvm. --emit-c, --emit-c-to and --line-directives are about C, and with --backend llvm the functions are not C. So is --sanitize undefined: LLVM has no such check for IR, and the build would look checked and not be. The other sanitizers work with both backends.",
+      "--emit-llvm 写出 LLVM IR，因此需要 --backend llvm。--emit-c、--emit-c-to 和 --line-directives 针对 C，而使用 --backend llvm 时函数不是 C。--sanitize undefined 也是如此：LLVM 对 IR 没有这种检查，构建会看起来像检查过，其实没有。其他清理器两个后端都可用。",
+      "$ yo compile app.yo --emit-llvm app.ll\nerror[E1509]: `--emit-llvm` writes the LLVM IR of a program, and this build goes through C\nhelp: add --backend llvm",
+      "$ yo compile app.yo --backend llvm --emit-llvm app.ll",
+      "The option and the backend agree.",
+      "选项与后端一致。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_BACKEND_FUNCTION,
+      "a function that the LLVM backend cannot compile yet",
+      "LLVM 后端尚不能编译的函数",
+      "The program is right, and one of its functions uses something that the LLVM backend has no code for.",
+      "程序是正确的，但其中一个函数使用了 LLVM 后端还没有代码的功能。",
+      "With --backend llvm every function of the program is LLVM IR, and yo does not put C in the place of one it cannot write: it stops, and the message names the function and the reason. The C backend compiles the same program. Please report the function at https://github.com/shd101wyy/Yo/issues.",
+      "使用 --backend llvm 时，程序的每个函数都是 LLVM IR；yo 不会用 C 代替它不能写出的函数，而是停止，并在消息中指出函数和原因。C 后端可以编译同一个程序。请到 https://github.com/shd101wyy/Yo/issues 报告该函数。",
+      "$ yo compile app.yo --backend llvm\nerror[E1510]: the LLVM backend cannot compile this function yet: <the reason>\nhelp: build the program through C: --backend c",
+      "$ yo compile app.yo --backend c",
+      "The C backend has every function of the language.",
+      "C 后端支持语言的每一种函数。"
     )
   );
   out

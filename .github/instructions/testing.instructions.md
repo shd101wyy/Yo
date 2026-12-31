@@ -337,7 +337,10 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - `yo check <path> --report` also lists every check a function runs as `proved`, `runs` or `cannot run`
   (`docs/en-US/FORMAL_VERIFICATION.md`). What guards the word `proved` (PROOF_KERNEL §11.6): a golden of the
   rows (cli-case `check-report`), Z3 beside the kernel on the marked programs (`prove-yir*.test.yo`,
-  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), and Lean's own
+  `YO_TEST_Z3=1`), `yo test <path> --prove-checks` (fails a test in which a proved check fails), `scripts/proved-checks-fuzz.py --yo <yo>`
+  (the same for generated programs; run it after a change to the obligations or the prover; 100 of them every night, and on a branch
+  with `gh workflow run proved-checks.yml --ref <branch> -f parts=generated`; a prover with a fault planted by `scripts/planted-faults/`
+  must be caught by it, so a new rule of the prover comes with its shape in the generator), and Lean's own
   kernel on the theorems of `--proofs-to <file>` (`scripts/lean-slice/check-proofs.sh`, nightly).
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
@@ -711,6 +714,8 @@ writes goldens. Always read each GOLDEN-DIFF before `--record`, and record with 
 SAME tree (one built before a merge silently drops the other side's changes).
 `--shard I/N` scores every N-th case of the sorted list (CI's `cli-cases` job runs three stripes;
 `gates_fast.sh` GATE 7 runs them all locally unless `T1_SKIP_CLI=1`).
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the same goldens through LLVM (`backend-llvm.yml`, part `cli`). A case
+that reads the C of a program, counts its C files or uses gcc has `backend=c` in its `opts` and runs through C always.
 
 - **`yo fmt` a fixture BEFORE recording.** CI's fmt check scans every fixture `.yo`, and the fixture's
   hash is part of `expected_tree`. Order: `yo fmt` the fixture, `--record <case>`, re-score without

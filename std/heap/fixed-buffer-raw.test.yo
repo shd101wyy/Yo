@@ -2,8 +2,6 @@
 { assert } :: import("../assert");
 { FixedBufferAllocator } :: import("./fixed-buffer");
 registry :: import("./registry");
-// A buffer that starts one byte past its holder, so it is not 64-aligned.
-_Odd :: struct(pad : u8, data : Array(u8, 1024));
 test("freeing the most recent block gives its bytes back, freeing another does not", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
   fba := FixedBufferAllocator.new(&mut buf.*);
@@ -83,16 +81,24 @@ test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start
   assert(t.alloc(usize(64), usize(16)).is_none(), "a request past the remaining bytes is .None");
   assert(tiny.live_blocks() == usize(1), "a failed request counts nothing");
   unsafe(Allocator.free(.Some(first), usize(64), usize(16)));
-  mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
-  fba := FixedBufferAllocator.new(&mut odd.data.*);
-  a := fba.allocator();
-  // A raw vtable block of alignment 1 starts at the buffer's first byte.
-  first_byte := unsafe(a.raw_vtable().*.alloc(a.raw_ctx(), usize(1), usize(1)).unwrap());
-  unsafe(a.raw_vtable().*.free(a.raw_ctx(), .Some(first_byte), usize(1), usize(1)));
-  assert((unsafe(registry.address_of(first_byte)) % usize(64)) != usize(0), "the buffer does start misaligned");
-  p := a.alloc(usize(8), usize(64)).unwrap();
-  assert((unsafe(registry.address_of(p)) % usize(64)) == usize(0), "the block is 64-aligned");
-  unsafe(Allocator.free(.Some(p), usize(8), usize(64)));
+  mut(buf) := Array(u8, 1024).fill(u8(0));
+  // One of two neighbouring addresses is no multiple of 64.
+  mut(misaligned) := usize(0);
+  for(usize(0) .. usize(2), from => {
+    (_first, tail) := buf.*.split_at_mut(from);
+    fba := FixedBufferAllocator.new(tail);
+    a := fba.allocator();
+    // A raw vtable block of alignment 1 starts at the buffer's first byte.
+    first_byte := unsafe(a.raw_vtable().*.alloc(a.raw_ctx(), usize(1), usize(1)).unwrap());
+    unsafe(a.raw_vtable().*.free(a.raw_ctx(), .Some(first_byte), usize(1), usize(1)));
+    if((unsafe(registry.address_of(first_byte)) % usize(64)) != usize(0), {
+      misaligned = (misaligned + usize(1));
+    });
+    p := a.alloc(usize(8), usize(64)).unwrap();
+    assert((unsafe(registry.address_of(p)) % usize(64)) == usize(0), "the block is 64-aligned");
+    unsafe(Allocator.free(.Some(p), usize(8), usize(64)));
+  });
+  assert(misaligned >= usize(1), "a buffer did start misaligned");
 });
 test("a dropped allocator's Allocator is not the next one's, though the slot is reused", {
   mut(prev) := Allocator.global();

@@ -1,10 +1,7 @@
 //! The LLVM printer in front of the C printers (plans/backlog/LLVM_BACKEND.md
-//! §3.1, §3.5; LOWERED_IR §16.3 R4): `YO_BACKEND=c|auto|llvm`, read once.
-//!
-//! - `c`, the default: nothing here runs.
-//! - `auto`: a function whose lowered body this printer has is written to one
-//!   IR module; every other one stays C, counted with its reason.
-//! - `llvm`: a function this printer leaves is an error.
+//! §3.1, §3.5; LOWERED_IR §16.3 R4). Which backend a program gets is
+//! `src/backend.yo`'s: with C, nothing here runs. Else a function whose lowered
+//! body this printer has is written to one IR module.
 //!
 //! A program built so has the chunked layout: the header and the chunks of C,
 //! and `<output>_ir.ll` beside them, compiled by the same clang. The targets of
@@ -28,37 +25,15 @@
 { Emitter } :: import("../../emitter.yo");
 { debug_knob, module_fs_path } :: import("../../utils.yo");
 { debug_info_asked } :: import("../../debug-info.yo");
-{ TargetInfo, is_target_wasm } :: import("../../target.yo");
 { Body } :: import("../../yir/body.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ abi_family } :: import("./abi.yo");
 { DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
 { Writer } :: import("./writer.yo");
 { IrUnits, unit_count, split_module, unit_text } :: import("./units.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
-/// The three answers of `YO_BACKEND`.
-Backend :: enum(C, Auto, Llvm);
-derive(Backend, Copy, Clone, Eq(Backend));
-backend_of :: (fn(value : &Option(String), ensures(value.is_some() || (backend == .Some(Backend.C)))) -> (backend : Option(Backend)))(
-  match(
-    value,
-    .None => .Some(Backend.C),
-    .Some(v) => cond(
-      (v.* == "c") => .Some(Backend.C),
-      (v.* == "auto") => .Some(Backend.Auto),
-      (v.* == "llvm") => .Some(Backend.Llvm),
-      true => .None
-    )
-  )
-);
-(g_backend : Backend) = match(backend_of(&debug_knob(`YO_BACKEND`)), .Some(b) => b, .None => panic("YO_BACKEND is c, auto or llvm"));
-/// The backend of a program for `target`.
-backend_for :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || !is_target_wasm(target))) -> (backend : Backend))(
-  cond((is_target_wasm(target) || abi_family(target).is_none()) => Backend.C, true => g_backend)
-);
 /// The module of the program being compiled, `.None` while nothing is in it.
 (g_module : RefCell(Option(Printer))) = RefCell(Option(Printer)).new(Option(Printer).None);
 SitePath :: (fn(module_path : &String, written : bool) -> String);
@@ -160,6 +135,21 @@ c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.s
 ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
   g_module.with(m => match(m, .Some(p) => Option(ArrayList(String)).Some(p.w.symbols.keys().cloned().collect(ArrayList(String))), .None => .None))
 );
+/// The symbols of the module that a library has for itself: those it defines,
+/// and those of Yo's own that the C unit does. The others are of a C library.
+ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())) -> (names : ArrayList(String)))(
+  g_module.with(
+    m => match(
+      m,
+      .Some(p) => p.w.symbols.keys().filter(name => (name.starts_with("__yo_") || match(p.w.symbols.get(name), .Some(.Fn(f)) => p.w.fns(usize(f.id)).body.is_some(), _ => false))).cloned().collect(ArrayList(String)),
+      .None => ArrayList(String).new()
+    )
+  )
+);
+/// Give each symbol of the module the name that `names` has for it.
+rename_ir_symbols :: (fn(names : &HashMap(String, String), ensures(ir_module_symbols().is_some() == old(ir_module_symbols().is_some()))) -> unit)(
+  g_module.with_mut({ names }(m) => match(m, .None => (), .Some(p) => p.w.rename_symbols(names)))
+);
 /// Give the module's symbols the names that `emitter`, which has written all
 /// the C, gave them: a temporary's name in one is not the one it was made with.
 name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() == old(emitter.code.len()))) -> unit)({
@@ -189,4 +179,4 @@ take_ir_units :: (fn(asked : usize, most : usize, by_module : bool, ensures(matc
   .Some(split_module(replace(&mut p.w, Writer.new()), &ids, n, by_module))
 });
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
-export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_units, unit_text);
+export(print_as_ir, c_half, ir_module_symbols, ir_own_symbols, rename_ir_symbols, name_symbols_as_written, take_ir_units, unit_text);

@@ -20,12 +20,12 @@
 //! ```
 //!
 //! The printers are a list, tried in order (`_printers`). The LLVM printer
-//! stands in front of it when `YO_BACKEND` asks for it
-//! (`src/codegen/llvm/driver.yo`): a function it prints has no C definition, so
-//! it is asked before one is begun (`print_function_via_llvm`).
+//! stands in front of it when `--backend llvm` or `YO_BACKEND` asks for it
+//! (`src/backend.yo`): a function it prints has no C definition, so it is asked
+//! before one is begun (`print_function_via_llvm`).
 //!
 //! The counts are printed on stderr when the functions are written, for `auto`
-//! and `yir`:
+//! and `yir`, and not for the option `--backend`:
 //!
 //! ```text
 //! [emit] yir: printed 12 of 340
@@ -60,8 +60,9 @@
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { emitted_return_type_string, prototype_param_name } :: import("../functions/declarations.yo");
 { is_closure_fn } :: import("../../function-value.yo");
-{ codegen_user_error } :: import("../constants.yo");
-{ Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ codegen_coded_error, codegen_user_error } :: import("../constants.yo");
+{ E_BACKEND_FUNCTION } :: import("../../diagnostics.yo");
+{ C_REFUSES, Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
@@ -74,7 +75,8 @@
 { awaits_at_once } :: import("./steps.yo");
 { cast_to_handle } :: import("./calls.yo");
 { Calls, all_called, reached_functions } :: import("./collect.yo");
-{ Backend, backend_for, print_as_ir, FrameType, FrameFn, print_frame_fn, print_task_fn } :: import("../llvm/driver.yo");
+{ Backend, BUILD_THROUGH_C, backend_for, backend_is_an_option } :: import("../../backend.yo");
+{ print_as_ir, FrameType, FrameFn, print_frame_fn, print_task_fn } :: import("../llvm/driver.yo");
 { panic_site_path, baked_site_text } :: import("../exprs/panic.yo");
 { guard_path_text, get_type_string, take_lookups } :: import("../utils/index.yo");
 { get_current_target } :: import("../../target.yo");
@@ -230,9 +232,10 @@ _leave :: (fn(by : &str, root : &AstExpr, func_id : &FuncId, c_name : &String, m
     });
   });
   by_llvm := (by == "llvm");
+  // The C unit reports a wrong declaration at its own line.
   refused := if(
-    alone,
-    Option(String).Some(`${if(by_llvm, "YO_BACKEND=llvm", "YO_EMIT_VIA=yir")}: the function ${c_name} is not printed ${if(by_llvm, "as LLVM IR", "from its lowered body")}: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`),
+    alone && !missing(usize(0)).detail.contains(C_REFUSES),
+    Option(String).Some(`${if(by_llvm, String.from("the LLVM backend cannot compile this function yet"), `YO_EMIT_VIA=yir: the function ${c_name} is not printed from its lowered body`)}: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`),
     Option(String).None
   );
   left := _LeftBody(by_llvm : by_llvm, keys : _left_keys(missing), lines : lines, at : ast_expr_token(root), refused : refused, function : func_id.clone(), never_closed : _never_closed(&missing(usize(0))));
@@ -246,7 +249,11 @@ _report_left :: (fn(left : &_LeftBody, ensures(left.keys.len() == old(left.keys.
   if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
     for(&left.lines, line => eprintln(line));
   });
-  match(&left.refused, .Some(message) => codegen_user_error(&left.at, message), .None => ());
+  match(
+    &left.refused,
+    .Some(message) => if(left.by_llvm, codegen_coded_error(&left.at, E_BACKEND_FUNCTION, message, BUILD_THROUGH_C), codegen_user_error(&left.at, message)),
+    .None => ()
+  );
 });
 /// Whether the run counts the functions a printer leaves.
 _asks_who_is_named :: (fn(ensures(asks || !g_llvm_asked)) -> (asks : bool))((_via() != EmitVia.Tree) || g_llvm_asked);
@@ -343,7 +350,7 @@ print_emit_report :: (fn(roots : &HashSet(FuncId)) -> unit)({
     _print_report("yir", &yir, unnamed.yir);
   });
   llvm := g_llvm_report.with_mut(r => replace(r, _new_report()));
-  if(llvm.functions > usize(0), {
+  if((llvm.functions > usize(0)) && (!backend_is_an_option() || debug_knob(`YO_EMIT_REPORT`).is_some()), {
     _print_report("llvm", &llvm, unnamed.llvm);
   });
 });

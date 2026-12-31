@@ -108,6 +108,15 @@ and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()
 compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
 by-name exemption and `handle_word_label`. No program changes.
 
+## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
+
+**Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
+backend. A build file that needs it calls the builtin directly (the cli case `backend-of-a-build-step`).
+
+**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo` gets `Backend :: enum(Default, C, Llvm)`,
+and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
+functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
+
 ## Follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked, waits for a repair)
 
 `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock` `_value_ptr` and async `Mutex._value_ptr` can spell
@@ -119,6 +128,17 @@ by-name exemption and `handle_word_label`. No program changes.
 nobody declares (`issues/2026-12-31-a-method-that-returns-a-pointer-from-a-cells-get-names-an-undeclared-c-type.md`),
 with every printer and with v0.2.97. **Once that is fixed and `SEED_VERSION` carries the fix:** respell the five
 accessors, and drop the three `_value_ptr` lines of `std/spec-baseline.tsv`; `raw_get` stays in the prelude.
+
+## Seed-gated follow-up (2026-12-30): `proved_checks` in the configs of `std/build.yo` (PROOF_KERNEL KE)
+
+**Generation A (v0.2.98):** the artifact builtins take a last argument `"keep"` or `"erase"`
+(`_build_erases_proved_checks`, `src/evaluator/builtins/build.yo`), and `std/build.yo` passes none. A build file that
+wants `"erase"` calls the builtin directly (the cli case `build-erases-proved-checks`).
+
+**Generation B (parked, with the public setting):** `Executable`, `StaticLibrary` and `SharedLibrary` in `std/build.yo` get
+`(proved_checks : ProvedChecks) ?= .Keep` (`Keep`, `Erase`) and pass it, and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` and
+`FORMAL_VERIFICATION.md` name it. A seed before v0.2.98 refuses `"erase"` alone, so only a build file that the seed runs
+(the repository's own) has to wait for `SEED_VERSION`.
 
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
