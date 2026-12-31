@@ -55,7 +55,7 @@ The ranges in `std/regex/unicode.yo` are written by hand.
 
 | Piece | Where | Licence | State |
 | --- | --- | --- | --- |
-| Bundled C toolchain | releases `toolchain-22.1.8-1`, `-2` and `-3` | LLVM's, GPL-3.0 with the exception, LGPL-2.1, GPL-2.0 with the syscall note, MIT, BSD, Zlib; from -3 on ZPL-2.1 (mingw-w64) | `NOTICES/`, `manifest.tsv` and the sources of glibc and GCC are there. The texts of the work by others inside LLVM and GCC's C++ library are inside from -2 on and beside the archives of -1, [issue](../../issues/fixed/2026-12-30-the-toolchain-archives-lack-the-licences-inside-llvm.md) |
+| Bundled C toolchain | releases `toolchain-22.1.8-1`, `-2` and `-3` | LLVM's, GPL-3.0 with the exception, LGPL-2.1, GPL-2.0 with the syscall note, MIT, BSD, Zlib; from -3 on ZPL-2.1 (mingw-w64) | `NOTICES/`, `manifest.tsv` and the sources of glibc and GCC are there. The texts of the work by others inside LLVM and GCC's C++ library are inside from `toolchain-22.1.8-2` on and beside the archives of -1, [issue](../../issues/fixed/2026-12-30-the-toolchain-archives-lack-the-licences-inside-llvm.md) |
 | Exports of Lean's core | release `lean-slice` | Apache-2.0 | met: `LICENSE.txt`, `ATTRIBUTION.txt` |
 | Lean Kernel Arena, a part | release `kernel-arena-2026-12-21` | Apache-2.0 | met: `LICENSE.txt`, `ATTRIBUTION.txt`; eleven tests that transcribe a paper are left out |
 

@@ -952,7 +952,7 @@ def traced(seed, count, index, a, b):
     return text + main_text([f"  v := {f.name}(i32({a}), i32({b}){io});", "  println(`gave ${v}`);"]), machine.log + [f"gave {v}"]
 
 
-ENV = {"yir": {"YO_EMIT_VIA": "yir"}, "tree": {"YO_EMIT_VIA": "tree"}, "llvm": {"YO_BACKEND": "llvm"}}
+ENV = {"yir": {}, "llvm": {"YO_BACKEND": "llvm"}}
 
 
 def output(a, src, via):

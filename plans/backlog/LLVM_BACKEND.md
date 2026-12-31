@@ -28,10 +28,10 @@ The first draft of this file was a proposal by another tool, for an optional bac
 clang, gcc and the sanitizer link, and its overflow-check timings, are kept in §11 with their source. §10 lists what
 it had wrong.
 
-Touches: LOWERED_IR.L-D1, LOWERED_IR.L-D7, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
+Touches: LOWERED_IR.L-D1, LOWERED_IR.default, TARGET_TRIPLES.rust-triple, PROOF_KERNEL.K-D13
 
-`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter stands, and a second reader of the form is stated
-not to fall under it (LOWERED_IR §16). `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
+`L-D1` gains a reader. `L-D7`'s fixes-only rule for the old emitter ended with that emitter in v0.2.99; a second reader
+of the form never fell under it (LOWERED_IR §16). `default` is kept: the C printer writes what LLVM's leaves. `rust-triple` is kept: the backend is a flag, never a triple. `K-D13` is kept, without
 the freeze it amended (`AGENTS.never-freeze`).
 
 ## 1. The decisions

@@ -1,5 +1,10 @@
 # Await-site fusion: an immediately awaited single-await wrapper runs in its caller's frame
 
+> **Gone with the emitter it was written for (v0.2.99,** [`LOWERED_IR`](../backlog/LOWERED_IR.md) **§14.4, step 4b).** A task's step is printed from its
+> lowered body, and the C compiler makes the wrapper part of its caller: a wrapper that is small and waits in one place
+> is declared `always_inline` (`_declare_inline`, `src/codegen/exprs/async.yo`). `YO_ASYNC_FUSION`, `YO_DEBUG_FUSION`
+> and `fused_awaits` of the async statistics are gone. The record below is history.
+
 > **Trued 2026-11-07 (plans audit after VBD):** DONE 2026-10-03: F0–F3 landed in #1073 and #1085 (await-site fusion on by default, std/raw 1.00–1.01; `YO_ASYNC_FUSION=0` disables it). Moved to reference/ as the design record of the fused lowering. Later fixes: #1325, #1538, #1695, #1729, #1817.
 
 **Status:** BACKLOG. Written 2026-09-29; not started. It is the detailed
