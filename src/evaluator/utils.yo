@@ -152,15 +152,6 @@ derive(BorrowMatchSourceDecl, Clone);
 /// borrow is listed exactly while its block evaluates; `comptime_expect_error`
 /// restores the length a thrown-through body left.
 (g_local_borrows : RefCell(ArrayList(LocalBorrowInfo))) = RefCell(ArrayList(LocalBorrowInfo)).new(ArrayList(LocalBorrowInfo).new());
-/// O-2's FLOW SETS (§7 "A local's flow set after a `&mut` lend", the `=`
-/// join): the holder entries the join and `lend_through`'s write-back
-/// register. They are NOT truncated with the joining block's borrows — the
-/// holder's live range routinely extends past the block the assignment sat
-/// in (a slot filled inside a loop, read after it) — so they live in their
-/// own table and `local_borrow_access` scans it beside `g_local_borrows`.
-/// Liveness is the entry's token range, as for every entry, so a stale entry
-/// from an ended scope is inert. A whole-holder assignment REPLACES the
-/// value, so the join clears the holder's entries first (kill + gen).
 /// O-3 (VERDICTS-37 Q3): `BorrowCaptureOuter` by capture binding id, and
 /// the capture stores waiting for their literal's end.
 (g_borrow_capture_outer : RefCell(HashMap(usize, BorrowCaptureOuter))) = RefCell(HashMap(usize, BorrowCaptureOuter)).new(HashMap(usize, BorrowCaptureOuter).new());
@@ -12026,8 +12017,7 @@ origin_temporary_entry :: (fn(operand : &AstExpr, is_mut : bool) -> OriginRootPl
 /// block's tail, a `match` arm's binding under the arm's value. The entry's
 /// `text` is the binding's name and its `root_decl` the binding's
 /// declaration. Like R-TEMP's entry it names no binding and overlaps no
-/// place, and every sink that keeps the value rejects it (`bind`, the `=`
-/// join, `return_check`).
+/// place, and a sink that keeps the value rejects it.
 ORIGIN_SCOPED_ROOT :: "#scoped";
 /// `roots`, the origin of a value computed in the scope `scope` (a block, a
 /// `match` arm) that is about to close, with each root DECLARED inside
@@ -13721,8 +13711,7 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// binding of the same name would capture
 /// (issues/fixed/2026-11-09-a-call-results-type-keeps-its-callees-origin-names.md).
 /// Those origins are elided in the call's type: the value's origin is
-/// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
-/// `lend_through` reads. A method's result also names the binders of its impl
+/// `origin_of`'s, R-CALL over the arguments. A method's result also names the binders of its impl
 /// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
 /// which are the callee's scope as well: `declared` is the result type of the
 /// method's own definition, `.None` for a call of no method
