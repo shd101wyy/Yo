@@ -53,6 +53,7 @@ _(env : warm_dbg_env) :: import("std/env");
 } :: import("./evaluator/builtins/build.yo");
 {
   Manifest,
+  ImportRoot,
   ImportRoots,
   MANIFEST_FILENAME,
   find_manifest,
@@ -788,8 +789,8 @@ derive(_ImportedPackage, Clone);
 /// `path` as the walk over a program's imports names a file.
 _module_file :: (fn(path : &String) -> String)(module_fs_path(&module_key_of_path(path)));
 /// The name and the root file of a `name=/abs/root.yo` line.
-_import_line_parts :: (fn(line : &String) -> Option((String, String)))(
-  line.find("=").map(k => (line.substring(usize(0), k), line.substring(k + usize(1), line.len())))
+_import_line_parts :: (fn(line : &String) -> Option(ImportRoot))(
+  line.find("=").map(k => ImportRoot(name : line.substring(usize(0), k), root : line.substring(k + usize(1), line.len())))
 );
 /// The root file of the module `module_name` of the package of `manifest`.
 _module_root_file :: (fn(manifest : &Manifest, module_name : &String) -> Option(String))(
@@ -817,7 +818,7 @@ _module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, imp
       import_lines,
       line => match(
         _import_line_parts(line),
-        .Some((name, root)) => if(name == wanted, found.push(_ModuleLibrary(root : _module_file(&root), system_library : l.system_library_name.clone()))),
+        .Some(named) => if(named.name == wanted, found.push(_ModuleLibrary(root : _module_file(&named.root), system_library : l.system_library_name.clone()))),
         .None => ()
       )
     );
@@ -838,7 +839,7 @@ _imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String)
           manifest := match(load_manifest(&path), .Ok(m) => m, .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`)))));
           build_file := abs_under(&manifest.dir, &String.from("build.yo"));
           if(file_exists_sync(&build_file), {
-            package_name := name.split("/").next().map(head => head.to_string()).unwrap_or(name);
+            package_name := named.name.split("/").next().map(head => head.to_string()).unwrap_or(named.name);
             packages.push(_ImportedPackage(name : package_name, manifest : manifest, build_file : build_file));
           });
         }),
