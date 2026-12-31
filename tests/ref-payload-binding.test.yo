@@ -681,3 +681,52 @@ comptime_expect_error(
   }),
   "`rest` is a reference (`&str`)"
 );
+
+// A field write through a `&mut` match's binding of a `&mut` payload writes the
+// referent
+// (issues/fixed/2026-11-30-a-field-write-through-a-mut-match-binding-of-a-mut-payload-has-no-error-code.md).
+_MpX :: struct(n : i32);
+_MpE :: enum(V(r : &mut _MpX), Z);
+_mp_poke :: (fn(e : &mut _MpE) -> unit)(
+  match(
+    e,
+    .V(r) => {
+      r.n = i32(5);
+    },
+    .Z => ()
+  )
+);
+test("a field write through a matched mut payload", {
+  mut(x) := _MpX(n : i32(1));
+  {
+    mut(e) := _MpE.V(r : &mut x);
+    _mp_poke(&mut e);
+  };
+  assert(x.n == i32(5), "the referent is written");
+});
+
+// A call that returns a reference is the result of a function that returns one
+// (issues/fixed/2026-12-11-e0901-at-a-projection-call-in-a-reference-results-tail-does-not-name-the-lend.md,
+// issues/fixed/2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601.md).
+_fw_id :: (fn(a : &String) -> &String)(a);
+_fw_pass :: (fn(a : &String) -> &String)(_fw_id(a));
+_fw_apply :: (fn(f : Impl(Fn(x : &i32) -> &i32), v : &i32) -> &i32)(f(v));
+test("a reference result forwarded by a bare call", {
+  s := String.from("abc");
+  assert(_fw_pass(&s).len() == usize(3), "a named function");
+  o := i32(3);
+  r := _fw_apply(x => &x.*, &o);
+  assert(r.* == i32(3), "an Impl(Fn) parameter");
+});
+
+// issues/fixed/2026-11-23-box-new-of-a-reference-holding-payload-reports-an-e0911-from-inside-box-new.md
+test("Box.new of a payload that holds a reference", {
+  s := String.from("abc");
+  b := Box.new(Option(&String).Some(&s));
+  n := match(
+    &b.*,
+    .Some(held) => held.len(),
+    .None => usize(0)
+  );
+  assert(n == usize(3), "the box reads its referent");
+});

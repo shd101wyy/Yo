@@ -215,8 +215,8 @@ Yo uses pointers (`*(T)`) for direct memory access, similar to C. Operations tha
 
 ```yo
 // Pointer type: *(T)
-x := 1;
-y := 2;
+mut(x) := i32(1);
+mut(y) := i32(2);
 
 swap :: (fn(a : *i32, b : *i32) -> unit)(
   unsafe({
@@ -226,7 +226,7 @@ swap :: (fn(a : *i32, b : *i32) -> unit)(
   })
 );
 
-swap(addr_of(x), addr_of(y)); // Pass pointers to x and y
+unsafe(swap(addr_of(x), addr_of(y))); // Pass pointers to x and y
 // Now x == 2, y == 1
 ```
 
@@ -238,19 +238,19 @@ For day-to-day in-place mutation, prefer the `name : &mut T` parameter form (see
 
 ```yo
 // Create a pointer with addr_of
-x := 42;
-ptr := addr_of(x); // ptr: *(i32)
+mut(x) := i32(42);
+ptr := unsafe(addr_of(x)); // ptr: *(i32)
 // Dereference with .* (requires unsafe — may read invalid memory)
 value := unsafe(ptr.*); // value == 42
 // Modify through pointer (requires unsafe — could write to invalid memory)
-unsafe(ptr.* = 100); // x is now 100
+unsafe(ptr.* = i32(100)); // x is now 100
 // Pointer arithmetic (requires unsafe — could produce OOB address)
-arr := [1, 2, 3, 4, 5];
-ptr := addr_of(arr(0)); // Pointer to first element
-ptr2 := unsafe(ptr.add(2)); // Point to third element
-value := unsafe(ptr2.*); // value == 3
+arr := [i32(1), i32(2), i32(3), i32(4), i32(5)];
+first := unsafe(addr_of(arr(usize(0)))); // Pointer to first element
+third := unsafe(first.add(usize(2))); // Point to third element
+three := unsafe(third.*); // three == 3
 // Pointer casting (safe — just changes type label on the address)
-float_ptr := (*f32)(ptr); // Cast pointer to *(f32)
+float_ptr := (*f32)(first); // Cast pointer to *(f32)
 ```
 
 ### Pointer Arithmetic and Comparison
@@ -321,16 +321,18 @@ Yo uses `Option(*(T))` for nullable pointers:
 
 ```yo
 // malloc returns Option(*(void)) — it is NOT generic, so cast before use.
-some_ptr := malloc(size_of(i32));
+some_ptr := unsafe(malloc(size_of(i32)));
 match(
   some_ptr,
   .Some(vp) => {
     ptr := (*i32)(vp);
-    ptr.* = i32(42);
-    printf("value: %d\n", ptr.*);
-    free(some_ptr);
+    unsafe(consume(ptr.* = i32(42)));
+    unsafe(printf("value: %d\n", ptr.*));
+    unsafe(free(some_ptr));
   },
-  .None => printf("Allocation failed\n")
+  .None => {
+    unsafe(printf("Allocation failed\n"));
+  }
 );
 ```
 

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program does not compile; no wrong code is emitted.
 
+**2026-12-31:** with yo-b1b (e298e7ce56) the reproducer is refused with E0613 ("Cannot infer the type of this argument: `array(i32(1), i32(2))` has the type `Array(T, 2)` ...") instead of the internal compiler error. Still open: a valid program does not compile.
+
 - Filed: 2026-12-23 (lane `v93-comptime-slots`, a probe of the slots an array constant can reach). Seen on develop's stage 1 `typed-literal-refs` of 2026-12-23.
 - Status: open.
 
