@@ -215,7 +215,8 @@ the ordinary suspension/resume machinery.
 Neither `match` nor a pattern reads through a raw pointer (E0623): `.*` is the
 only dereference, so write `match(p.*, …)` inside `unsafe(...)`, or
 `match(&p.*, …)` when the value is not `Copy`. A binding or `_` at a raw
-pointer position, inside a payload or a field, takes the pointer itself.
+pointer position (as the scrutinee, or inside a payload or a field) takes the
+pointer itself.
 
 ## How a `match` takes its scrutinee
 

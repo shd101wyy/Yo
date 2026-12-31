@@ -1,0 +1,18 @@
+//! What `src/cc-answers.yo` reads out of the one question clang is asked.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ commands_of, version_of } :: import("../../src/cc-answers.yo");
+_SAID :: "clang version 21.1.7\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /opt/llvm/bin\n (in-process)\n \"/opt/llvm/bin/clang-21\" \"-cc1\" \"-D\" \"A=\\\"b c\\\"\" \"-x\" \"c\" \"-\"\n \"/usr/bin/ld\" \"-L/one dir/lib\" \"-L/two\" \"-lc\"";
+test("the version is what stands before the first command", {
+  assert(version_of(&String.from(_SAID)) == "clang version 21.1.7\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /opt/llvm/bin", "with commands");
+  assert(version_of(&String.from("clang version 21.1.7")) == "clang version 21.1.7", "without");
+  assert(version_of(&String.new()).is_empty(), "nothing");
+});
+test("each command has its words, without their quotes", {
+  commands := commands_of(&String.from(_SAID));
+  assert(commands.len() == usize(2), "a compile and a link");
+  assert(commands(usize(0)).join("|") == "/opt/llvm/bin/clang-21|-cc1|-D|A=\"b c\"|-x|c|-", "the compile");
+  assert(commands(usize(1)).join("|") == "/usr/bin/ld|-L/one dir/lib|-L/two|-lc", "the link");
+  assert(commands_of(&String.from("clang version 21.1.7")).is_empty(), "no command");
+});

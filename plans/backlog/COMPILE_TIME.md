@@ -709,8 +709,8 @@ same files.
 
 So (v0.2.99), when std comes from its image:
 
-- a program with less than 512 KB of C is neither looked up nor kept, and one unit of it is compiled and linked by one
-  command (`_TOO_SMALL_TO_SHARE`, `src/cli.yo`);
+- a program with less than 1 MB of C, or 512 KB with `--optimize`, is neither looked up nor kept, and one unit of it is
+  compiled and linked by one command (`_too_small_to_share`, `src/cli.yo`; the numbers behind the limit are in §5.11);
 - the C compiler and `pkg-config` are asked for the second half of a key only when a build under the first half exists, or
   when there is a build to keep;
 - the list of headers comes from the compile itself (`-MD`), for the depfile of `yo build` too;
@@ -734,6 +734,53 @@ runs each, equal within 1%):
 
 The last row is the price: a program just below the limit that is optimized and compiled again unchanged was a copy, and is
 compiled now. `yo build` does not ask for that: it sees by itself that nothing changed (0.26 G).
+
+### 5.11 What is left of a small build
+
+Where one hit of the shared cache pays for one miss (M; x86_64 Linux, clang 21, the image used in every run,
+instructions of `yo` and all its children, 2026-12-31):
+
+| | C | not shared | a miss | a hit |
+| --- | ---: | ---: | ---: | ---: |
+| a program that reads a file | 860 KB | 3.0 G | 4.5 G | 1.6 G |
+| the same, `--optimize 2` | 860 KB | 9.1 G | 10.7 G | 1.7 G |
+| http-server-demo-yo | 1.2 MB | 8.0 G | 9.5 G | 1.6 G |
+| the same, `--optimize 2` | 1.2 MB | 17.7 G | 19.3 G | 1.7 G |
+| markdown-it-yo | 3.6 MB | 29.1 G | 31.4 G | 2.5 G |
+
+A miss costs 1.5 G more than no cache, so a hit has to save as much: the compile must cost 3.1 G. The first program is
+just below that without optimization, and the limit stands above it. The price is a second checkout of such a program:
+it compiles for 3.0 G what it could have copied for 1.6 G.
+
+The parts of a compile without the cache (M):
+
+| | `yo`, to the C | `cc1` | of that, headers | GNU `ld` | `ld.lld` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `println` | 0.26 G | 0.49 G | 0.25 G | 0.21 G | 0.06 G |
+| `HashMap`, `BTreeMap`, `ArrayList` | 1.05 G | 0.90 G | 0.29 G | 0.21 G | 0.06 G |
+| a program that reads a file | 0.67 G | 1.74 G | 0.34 G | 0.21 G | 0.06 G |
+
+- **The compiler is asked once** (`src/cc-answers.yo`): `clang -###` gives its version, its linker and the directories
+  of that linker in one run, and a `yo` gives the answers to the ones it starts. Each question cost 0.04 G, and 0.08 G
+  through Nix's wrapper. Nothing is kept between two runs of `yo`.
+- **`ld.lld` links the program** on Linux when it stands beside the clang of the build, `--target` is this machine and
+  `--cflags` has no word for the linker (`_quick_linker`, `src/cli.yo`).
+- **A small program does not read headers that nothing in it needs.** `<math.h>` was in every program for the spelling of
+  infinity and NaN and for `fmod`; the C has gcc's and clang's builtins for them now. The synchronous system helpers (files,
+  signals, the terminal, sockets) and their headers are there only when the program calls one of them, starts a task or a
+  thread, or uses TLS (`_needs_sys_runtime`, `src/codegen/functions/generation.yo`). A program that names something of C
+  itself (`c_include`, `extern`) has all of it as before, since its C may lean on them. `clang -c` of that C, x86_64
+  Linux (M):
+
+  | | before | without the helpers | without `<math.h>` too |
+  | --- | ---: | ---: | ---: |
+  | `println` | 0.53 G | 0.47 G | 0.34 G |
+  | the same, `-O2` | 0.65 G | 0.59 G | 0.46 G |
+  | `HashMap`, `BTreeMap`, `ArrayList` | 0.98 G | 0.92 G | 0.79 G |
+  | the same, `-O2` | 2.11 G | 2.05 G | 1.91 G |
+- **Not done, waits until LLVM is the default on Linux: the async runtime as an object of its own.** It is the same 184
+  functions of C in every program with `io.async`, compiled again each time. In a shared object the program that reads a
+  file costs 1.27 G instead of 1.68 G in `cc1`, and 4.80 G instead of 8.24 G with `--optimize 2` (M, by hand).
 
 ## 6. Disk
 

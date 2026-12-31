@@ -3,7 +3,7 @@
 **Severity:** S2. A right program is refused.
 
 - Filed: 2026-12-28 (v0.2.96, lane future-param). Not a regression: the v0.2.95 candidate and a build of `17a646fd6c` do the same.
-- Component: `src/evaluator/trait-checking.yo` (the comparison of a member's result with the trait's).
+- Component: `src/evaluator/values/impl.yo` (the comparison of a member's result with the trait's).
 
 ## Reproducer
 
@@ -38,3 +38,9 @@ the `io.async` that captures `k`.
 ## Fix
 
 Map the origin of a call's result through the arguments at each call before the member's result is compared.
+
+## Checked again (2027-01-01, v0.2.99 batch)
+
+Still E0923. The refusal is the comparison of an impl member's result with its
+trait's (`src/evaluator/values/impl.yo`), not the tree checker or the loan-facts
+pass of a body, so removing the tree checker does not change it.

@@ -110,6 +110,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 | `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
 | `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file. With an optimized build it is one file as well where the C compiler cannot link units with ThinLTO |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `StaticLibrary`
 
@@ -119,6 +120,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### `SharedLibrary`
 
@@ -128,6 +130,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
 
@@ -143,6 +146,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
 | `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
 | `timeout`  | `usize`        | `60`          | The limit of each test, in seconds (`yo test --timeout`); `0` = no limit |
+| `backend`  | `Backend`      | `Backend.Default` | Backend (see [Backends](#backends)) |
 
 ### Optimization Levels
 
@@ -152,6 +156,16 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `Optimize.ReleaseSafe`  | `-O2`          | Optimized with safety checks   |
 | `Optimize.ReleaseFast`  | `-O3`          | Maximum performance            |
 | `Optimize.ReleaseSmall` | `-Os`          | Optimize for binary size       |
+
+### Backends
+
+| Value             | What the C compiler builds                             |
+| ----------------- | ------------------------------------------------------ |
+| `Backend.Default` | The compiler's default, as `yo compile` without a flag |
+| `Backend.C`       | C                                                      |
+| `Backend.Llvm`    | LLVM IR ([C or LLVM IR](INSTALL.md#c-or-llvm-ir---backend)) |
+
+`yo build --backend <c|llvm>` goes before the field, for every step.
 
 ### The heap
 
@@ -306,7 +320,7 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 
 | Method                          | Description                                                            |
 | ------------------------------- | ---------------------------------------------------------------------- |
-| `step.depend_on(other)`         | Add a dependency — `other` is built before `step`                      |
+| `step.depend_on(other)`         | Add a dependency — `other` is built (or run) before `step`, of any kind |
 | `step.link(library)`            | Link a library to an artifact (static, shared, or system lib)          |
 | `step.add_c_flags(flags)`       | Add custom C compiler/linker flags (space-separated string)            |
 
@@ -367,7 +381,7 @@ default = "src/lib.yo"
 shapes  = "src/shapes.yo"
 ```
 
-`build.yo` refers to a module when it needs to attach system libraries to it. When another package imports the module, its system libraries are propagated to the consumer's build:
+`build.yo` refers to a module when it needs to attach system libraries to it. Every artifact that imports the module, directly or through other modules, then compiles and links with those libraries: an artifact of this package, and one of a package that depends on it, whose build file says nothing about them:
 
 ```yo
 build :: import("std/build");
@@ -777,8 +791,8 @@ that changed (with `--emit-chunks`).
 Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
 and builds with debug information on macOS. A shared build prints its warnings
 again. With debug information a build is shared only with the same directory, because the
-debugger's information names it. A small program (less than 512 KB of C) is not shared
-when the compiler starts from its evaluated standard library (`std.img`, see
+debugger's information names it. A small program (less than 1 MB of C, or 512 KB with
+`--optimize`) is not shared when the compiler starts from its evaluated standard library (`std.img`, see
 [INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
 
 The cache is kept under 1 GB: at most once an hour, a build removes what was
@@ -1224,7 +1238,7 @@ Building demo    → yo-out/<target>/bin/demo
 
 A dependency's artifact is built from the DEPENDENCY's directory: its `root` is relative to that package, it compiles against that package's own `yo.toml` closure (its modules and its dependencies, not yours), and its output lands under `deps/<package>/` so two packages may define a library of the same name. `-D<dep>.<name>=<value>` on your command line reaches that dependency's `build.option("<name>")` with the prefix stripped; your own `-D` options are not visible to it. A dependency that has no `build.yo`, or whose build file defines no artifact of that name, fails the build saying so; `.artifact()` accepts a static library only.
 
-`.module("x").link(sys)` propagates the system libraries the dependency declares into the link line of whatever links it.
+The system libraries that the dependency's own build file attached to a module come with the import of that module, and nothing is written for them here. `.module("x").link(sys)` attaches one more, declared in this build file, to the dependency's module `x`. A static library's are linked by the artifact that links the library.
 
 ### Global Cache
 
@@ -1319,7 +1333,7 @@ build.system_library(.{
 });
 ```
 
-When `pkg-config` is available (Linux, macOS), it automatically resolves include paths and link flags using the `name` as the pkg-config package name. The fallback fields are used when `pkg-config` is not found (common on Windows).
+When `pkg-config` is available (Linux, macOS), it automatically resolves include paths and link flags using the `name` as the pkg-config package name. The fallback fields are used when `pkg-config` is not found (common on Windows). Relative fallback paths of a dependency's build file are relative to the dependency.
 
 `defines` is a space-separated list of preprocessor definitions that Yo passes to the C compiler (`-D...` on clang/gcc, `/D...` on MSVC) for any artifact that links this system library. This is useful for header fixups, feature toggles, or platform-specific compatibility macros that belong to the library integration rather than the compiler itself.
 
