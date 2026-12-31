@@ -4630,6 +4630,7 @@ _compile_chunks_parallel :: (
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
     verbose : bool,
+    quiet : bool,
     ffi_checks : &ArrayList(Diagnostic),
     io : Io
   ) -> Result(ArrayList(String), AnyError)
@@ -4674,7 +4675,7 @@ _compile_chunks_parallel :: (
   });
   hits := (chunk_c_files.len() - missing.len());
   hits_out.push(hits);
-  println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${missing.len().to_string()} to compile (jobs=${jobs.to_string()})`);
+  if(!quiet, println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${missing.len().to_string()} to compile (jobs=${jobs.to_string()})`));
   if(missing.len() == usize(0), {
     return(.Ok(objs));
   });
@@ -5085,6 +5086,9 @@ CcPlan :: struct(
   /// the exec-handoff child re-runs the plan in a fresh image where the CLI
   /// flag is gone.
   verbose : bool,
+  /// CHUNKED: the units were not asked for, so how many there are is told with
+  /// `-v` alone.
+  quiet_units : bool,
   /// EXE / CHUNKED, when a module links the bundled mimalloc: the source as
   /// `argv` names it, and the flags its object is compiled with
   /// (`_mimalloc_object`). Empty otherwise.
@@ -5126,6 +5130,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     capture_cc : false,
     ffi_checks : get_ffi_check_errors(),
     verbose : false,
+    quiet_units : false,
     mimalloc_source : String.new(),
     mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
@@ -5215,6 +5220,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`jobs_memory_capped ${if(plan.jobs_memory_capped, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`capture_cc ${if(plan.capture_cc, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`verbose ${if(plan.verbose, String.from("1"), String.from("0"))}\n`.as_str());
+  out.push_str(`quiet_units ${if(plan.quiet_units, String.from("1"), String.from("0"))}\n`.as_str());
   out.push_str(`cc ${_cc_plan_escape(&plan.cc)}\n`.as_str());
   out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
   out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
@@ -5278,6 +5284,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "verbose") => {
             plan.verbose = (val == "1");
+          },
+          (key == "quiet_units") => {
+            plan.quiet_units = (val == "1");
           },
           (key == "cc") => {
             plan.cc = val;
@@ -5927,6 +5936,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut hits,
         plan.verbose,
+        plan.quiet_units,
         &plan.ffi_checks,
         io
       )
@@ -5983,6 +5993,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         false,
         &mut chunk_hits,
         plan.verbose,
+        plan.quiet_units,
         &plan.ffi_checks,
         io
       )
@@ -6027,6 +6038,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           true,
           &mut retry_hits,
           plan.verbose,
+          plan.quiet_units,
           &plan.ffi_checks,
           io
         )
@@ -8164,6 +8176,7 @@ run_compile :: (
   plan.jobs_memory_capped = jobs_defaulted;
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
+  plan.quiet_units = (units_unasked && !verbose);
   plan.mimalloc_source = mimalloc_source;
   plan.mimalloc_flags = mimalloc_flags;
   plan.units = c_units;
@@ -13833,7 +13846,7 @@ _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
       tr(
         `Usage: yo compile <file.yo> [options]
 
-Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
+Compile a '.yo' source file to a native executable (via LLVM IR, or C11).
 
 Options:
   -o <path>                 Output binary path
@@ -13899,10 +13912,10 @@ Options:
 Examples:
   $ yo compile main.yo -o app
   $ yo compile main.yo --optimize 2 --target x86_64-unknown-linux-gnu -o app
-  $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`,
+  $ yo compile main.yo --backend c --emit-c --skip-c-compiler --optimize 2`,
         `用法：yo compile <file.yo> [options]
 
-把 '.yo' 源文件编译为原生可执行文件（经 C11 或 LLVM IR）。
+把 '.yo' 源文件编译为原生可执行文件（经 LLVM IR 或 C11）。
 
 选项：
   -o <path>                 输出二进制路径
@@ -13964,7 +13977,7 @@ Examples:
 示例：
   $ yo compile main.yo -o app
   $ yo compile main.yo --optimize 2 --target x86_64-unknown-linux-gnu -o app
-  $ yo compile main.yo --emit-c --skip-c-compiler --optimize 2`
+  $ yo compile main.yo --backend c --emit-c --skip-c-compiler --optimize 2`
       )
     ),
     "build" => Option(String).Some(
