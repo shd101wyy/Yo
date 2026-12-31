@@ -6,7 +6,7 @@ Yo integrates platform-native async I/O APIs with the single-threaded async/awai
 
 | Platform    | Backend  | Status      | Description                                                                                    |
 | ----------- | -------- | ----------- | ---------------------------------------------------------------------------------------------- |
-| **Linux**   | io_uring | ✅ Complete | True async I/O with kernel-performed operations (kernel 5.6+; ring layer vendored, no library) |
+| **Linux**   | io_uring | ✅ Complete | True async I/O with kernel-performed operations (kernel 5.6+; own ring layer, no library)      |
 | **macOS**   | kqueue   | ✅ Complete | kqueue event loop with non-blocking I/O for sockets/pipes, sync pread/pwrite for regular files |
 | **Windows** | IOCP     | ✅ Complete | I/O Completion Ports with overlapped I/O                                                       |
 
@@ -315,7 +315,7 @@ io_uring is Linux's modern async I/O interface (introduced in kernel 5.1; this r
 - **Batching**: Multiple I/O operations per syscall
 - **True async**: Kernel performs I/O, not just notification
 
-**No library dependency**: the ring layer (setup/mmap, submission, completion, the SQE prep helpers) is vendored into the emitted C under the `__yo_uring_*` namespace. A compiled program links against libc only — nothing to install, and the kernel, not the build box, decides whether io_uring exists.
+**No library dependency**: the ring layer (setup/mmap, submission, completion, one function per operation) is Yo's own, written from the kernel's interface, and is part of the emitted C under the `__yo_kring_*` namespace. A compiled program links against libc only — nothing to install, and the kernel, not the build box, decides whether io_uring exists.
 
 **Kernel version requirements:**
 
@@ -419,7 +419,6 @@ Compare to 10,000 blocking threads × 1 MB stack = **10 GB** ❌
 ### Linux (io_uring)
 
 - [io_uring documentation](https://kernel.dk/io_uring.pdf)
-- [liburing](https://github.com/axboe/liburing)
 - [io_uring man pages](https://man7.org/linux/man-pages/man7/io_uring.7.html)
 
 ### macOS (kqueue)

@@ -34,3 +34,12 @@ the manual does not ask users for it.
 
 Maintainer, 2026-12-30: do what is recommended. The layer is written anew from the kernel's header and man pages in v0.2.99, by somebody who does not look at liburing.
 Until then `THIRD-PARTY-NOTICES.txt` keeps liburing's section. Close this when the new layer has landed.
+
+## Closed (v0.2.99)
+
+The old layer was cut out of the file by somebody else than the writer, who then wrote the new one into the gap from
+`<linux/io_uring.h>` (`GPL-2.0 WITH Linux-syscall-note OR MIT`), io_uring(7), io_uring_setup(2), io_uring_enter(2) and
+io_uring_register(2). It has names of its own (`__yo_kring_*`). liburing was not opened. The writer is a language model, which has
+probably seen liburing in its training: this is no clean room in the strict sense, and the pull request says from which section of
+which source each function comes. liburing's section is gone from `THIRD-PARTY-NOTICES.txt`.
+`tests/internal/uring-runtime.test.yo` fails when a name of the old layer comes back.
