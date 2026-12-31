@@ -1,8 +1,10 @@
 //! evaluator/builtins/comptime-expect-error — evaluate_comptime_expect_error.
 //!
 //! Evaluates `comptime_expect_error(expr)` — expects the argument to produce a
-//! compile-time error.  If the argument evaluates without error, this builtin
-//! fails with "Expected compile error, but the expression was evaluated successfully".
+//! compile-time error.  An argument that evaluates without an error can still be
+//! refused by the loan-facts pass, which judges it with the body around it
+//! (`yir_expected_error`); when nothing refuses it, this builtin fails with
+//! "Expected compile error, but the expression was evaluated successfully".
 { String } :: import("std/string");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { AnyError } :: import("std/error");
@@ -10,7 +12,8 @@
   AstExpr,
   ast_expr_token,
   ast_expr_to_string,
-  ast_expr_id
+  ast_expr_id,
+  ast_expr_is_atom
 } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -29,7 +32,9 @@
 } :: import("../../expr-info.yo");
 { module_cache_has } :: import("../module-loader.yo");
 { local_borrows_mark, local_borrows_truncate, local_borrow_flow_restore } :: import("../utils.yo");
-{ loan_argument_begin, loan_argument_end } :: import("../loans/rejections.yo");
+{ loan_argument_begin, loan_argument_end, no_verdict_mark, drop_no_verdict_since } :: import("../loans/rejections.yo");
+{ ExpectedError, holds_text, wrong_error, unanswered_mark, drop_unanswered_since } :: import("../loans/expected.yo");
+{ yir_expected_error } :: import("../yir-build/build.yo");
 { ArgumentFn, argument_fns_mark, argument_fns_take, mark_fn_rejected, is_fn_rejected } :: import("../../function-value.yo");
 { t_unit } :: import("../../types/creators.yo");
 { set_propagate_def_time_errors, propagate_def_time_errors, set_cee_observed_error, clear_cee_observed_error, cee_observed_error, record_cee_error_message, cee_observed_messages } :: import("../../types/flowability.yo");
@@ -62,22 +67,21 @@ _mark_written_in :: (
     Rc(.Atom(..)) => ()
   );
 });
-/// Evaluate `arg_expr` and report whether it FAILED with a compile error:
-/// `evaluate_expression_raw` returns the error, and this helper returns `true`
-/// for it. If the eval succeeds, control reaches the final `false`.
-_comptime_expect_error_arg_threw :: (
-  fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
+/// Evaluate `arg_expr`: the node the evaluation gave, and `.None` when it FAILED
+/// with a compile error.
+_evaluated_without_error :: (
+  fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(node.is_none() || !cee_observed_error())) -> (node : Option(AstExpr))
 )({
   clear_cee_observed_error();
   wraps_mark := pending_unsafe_wraps_mark();
-  _r := match(
+  evaluated := match(
     evaluate_expression_raw(arg_expr, env, ctx),
     .Ok(v) => v,
     .Err(_err) => {
       drop_pending_unsafe_wraps_since(wraps_mark);
       // The text too, for the expected-text check.
       record_cee_error_message(error_message_text(&_err));
-      return(true);
+      return(.None);
     }
   );
   // An `unsafe(...)` the argument evaluated is judged here (E1002), not when
@@ -86,7 +90,7 @@ _comptime_expect_error_arg_threw :: (
     judge_pending_unsafe_wraps_since(wraps_mark),
     .Some(e1002) => {
       record_cee_error_message(error_message_text(&e1002));
-      return(true);
+      return(.None);
     },
     .None => ()
   );
@@ -94,7 +98,26 @@ _comptime_expect_error_arg_threw :: (
   // error); in propagate mode it records them on the observation channel —
   // count that as an observed compile error (see flowability.yo). The caller
   // reads the recorded messages, then clears the channel.
-  cee_observed_error()
+  if(cee_observed_error(), .None, .Some(evaluated))
+});
+/// The value of the call's second argument: the text the error must hold.
+_second_argument :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(v) => (v.is_none() || !ast_expr_is_atom(expr)), .Err(_) => true))) -> (r : Result(Option(EvalValue), AnyError)))({
+  written := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(1)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
+  match(
+    written,
+    .Some(text_expr) => {
+      evaluated := try(evaluate_expression_raw(&text_expr, env, ctx));
+      .Ok(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(info) => info.value(), .None => .None))
+    },
+    .None => .Ok(.None)
+  )
+});
+/// The call `expr` is a statement with no value.
+_unit_call :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ast_expr_id(&node) == ast_expr_id(expr))) -> (node : AstExpr))({
+  out_unit := new_expr_info(env, t_unit());
+  out_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unit);
+  Rc.clone(expr.*)
 });
 evaluate_comptime_expect_error :: (
   fn(
@@ -295,7 +318,10 @@ evaluate_comptime_expect_error :: (
   sites_mark := unsafe_wrap_sites_mark();
   loans_mark := loan_argument_begin(&arg_expr);
   fns_mark := argument_fns_mark();
-  (arg_threw : bool) = _comptime_expect_error_arg_threw(arg_expr.clone(), env, ctx);
+  waits_mark := unanswered_mark();
+  faults_mark := no_verdict_mark();
+  arg_result := _evaluated_without_error(arg_expr.clone(), env, ctx);
+  (arg_threw : bool) = arg_result.is_none();
   refusal := loan_argument_end(loans_mark, arg_threw);
   // A body that threw has marked its own definition. The borrow checker's
   // refusal comes when the argument has evaluated, with every definition in it
@@ -310,6 +336,10 @@ evaluate_comptime_expect_error :: (
     },
     .None => ()
   );
+  if(arg_threw, {
+    drop_unanswered_since(waits_mark);
+    drop_no_verdict_since(faults_mark);
+  });
   observed_msgs := cee_observed_messages();
   clear_cee_observed_error();
   if(saved_observed, {
@@ -430,102 +460,57 @@ evaluate_comptime_expect_error :: (
     // The optional second argument is the text the error must contain: an
     // error is expected, and it must be THIS error. Without the check a case
     // went green on whatever unrelated error its snippet happened to hit.
-    args := match(
-      expr,
-      Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.clone(),
-      _ => {
-        return(.Ok(Rc.clone(expr.*)));
-      }
-    );
     match(
-      args.get(usize(1)).cloned(),
-      .Some(want_expr) => {
-        want_eval := try(evaluate_expression_raw(&want_expr, env, ctx));
-        want_text := match(
-          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&want_eval)),
-          .Some(wi) => match(wi.value(), .Some(wv) => match(Rc.clone(wv), Rc(.StrLit(raw)) => str_lit_unquote_bytes(&raw), _ => value_to_string(&wv)), .None => String.new()),
-          .None => String.new()
-        );
-        (matched : bool) = (want_text.len() == usize(0));
-        (mi : usize) = usize(0);
-        while((mi < observed_msgs.len()) && !matched, {
-          if(match(observed_msgs.get(mi).cloned(), .Some(m) => m.contains(want_text.clone()), .None => false), {
-            matched = true;
-          });
-          mi = (mi + usize(1));
-        });
+      try(_second_argument(expr, env, ctx)),
+      .Some(want) => {
+        want_text := match(&want, Rc(.StrLit(raw)) => str_lit_unquote_bytes(raw), _ => value_to_string(&want));
         // `yo fix --unsafe-wraps` recorded a site here instead of raising the
         // error this argument expects; the later error is not the expected one.
-        if(!matched && !drop_unsafe_wrap_sites_since(sites_mark), {
-          got := match(observed_msgs.get(usize(0)).cloned(), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(expr),
-                    `comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${want_text}\n- Raised: ${got}`
-                  )
-                )
-              )
-            )
-          );
+        if(!holds_text(&observed_msgs, &want_text) && !drop_unsafe_wrap_sites_since(sites_mark), {
+          return(.Err(dyn(Box.new(wrong_error(&ast_expr_token(expr), &want_text, &observed_msgs)))));
         });
       },
       .None => ()
     );
-    out_unit := new_expr_info(env, t_unit());
-    out_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
-    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unit);
-    return(.Ok(Rc.clone(expr.*)));
+    return(.Ok(_unit_call(expr, env, ctx)));
   });
   // `yo fix --unsafe-wraps` recorded a site here instead of raising the error
   // this argument expects.
   if(drop_unsafe_wrap_sites_since(sites_mark), {
-    fix_unit := new_expr_info(env, t_unit());
-    fix_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
-    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &fix_unit);
-    return(.Ok(Rc.clone(expr.*)));
+    return(.Ok(_unit_call(expr, env, ctx)));
   });
-  // No error was thrown — evaluate optional message argument for a better diagnostic.
-  match(
-    match(
-      expr,
-      Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.get(usize(1)).cloned(),
-      _ => Option(AstExpr).None
-    ),
-    .Some(msg_expr) => {
-      eval_msg := try(evaluate_expression_raw(&msg_expr, env, ctx));
-      msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
-      match(
-        msg_info_opt,
-        .Some(msg_info) => {
-          match(
-            msg_info.value(),
-            .Some(v) => {
-              err_msg := match(Rc.clone(v), Rc(.StrLit(raw)) => raw.clone(), _ => value_to_string(&v));
-              return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg)))));
-            },
-            .None => ()
-          );
-        },
-        .None => ()
-      );
-    },
-    .None => ()
-  );
-  return(
-    .Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Expected compile error, but the expression was evaluated successfully:\n") +
-              ast_expr_to_string(&arg_expr)
-          )
-        )
-      )
+  // The evaluation raised no error. The second argument says so in the
+  // program's words.
+  want := try(_second_argument(expr, env, ctx));
+  otherwise := format_error_message(
+    &ast_expr_token(expr),
+    &match(
+      &want,
+      .Some(Rc(.StrLit(raw))) => raw.clone(),
+      .Some(v) => value_to_string(v),
+      .None => (String.from("Expected compile error, but the expression was evaluated successfully:\n") + ast_expr_to_string(&arg_expr))
     )
+  );
+  // What the evaluation accepts, the loan-facts pass can still refuse.
+  match(
+    arg_result,
+    .Some(arg) => {
+      expected := ExpectedError(
+        arg : arg,
+        at : ast_expr_token(expr),
+        text : match(&want, .Some(Rc(.StrLit(raw))) => Option(String).Some(str_lit_unquote_bytes(raw)), .Some(v) => Option(String).Some(value_to_string(v)), .None => Option(String).None),
+        otherwise : otherwise
+      );
+      match(
+        yir_expected_error(ast_expr_id(expr), expected, ctx),
+        .Some(refused) => .Err(dyn(Box.new(refused))),
+        .None => {
+          _mark_written_in(&arg_expr, &evaluated);
+          .Ok(_unit_call(expr, env, ctx))
+        }
+      )
+    },
+    .None => .Err(dyn(Box.new(otherwise)))
   )
 });
 export(evaluate_comptime_expect_error);

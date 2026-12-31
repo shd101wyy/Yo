@@ -1,0 +1,23 @@
+// expect: E0923
+// A member that calls a function with what the bounded value holds gives it too.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Tell :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(tell : (fn(self : &Self, f : &mut Impl(FnMut(v : T) -> unit)) -> unit)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Tell(T)(tell : (fn(self : &Self, f : &mut Impl(FnMut(v : T) -> unit)) -> unit)(f(self.c))));
+put :: (fn(generic(S : Type, q : Origin), s : &S, out : &mut ArrayList(&(str, q)), where(S <: Tell(&(str, q)))) -> unit)(
+  s.tell(
+    &mut ({ out : &mut out.* }(v : &(str, q)) => out.push(v))
+  )
+);
+main :: (fn() -> unit)({
+  mut(x) := String.from("a string long enough for the heap, quite long");
+  y := String.from("y, long enough to be on the heap");
+  k := K(&str)(c : x.as_str());
+  mut(out) := ArrayList(&str).new();
+  put(&k, &mut out);
+  x = String.from("another string that is long enough too");
+  println(out(usize(0)));
+});
+export(main);

@@ -159,6 +159,13 @@ export(main);
   (`ArrayList(type_of(f))`), an `io.async` body or a slot carrying `Escapable`
   or `Send` (E0909), and it may not outlive what it borrows (E0911/E0912). A
   `&mut` capture also makes the closure move-only (E0901 on a copy).
+- **A closure that can be called again does not hand out what its `&mut` capture
+  refers to**, as in Rust: `{ &mut x }() => x.as_str()` at an `FnMut` slot is
+  E0912, because the next call could write what the first result reads. Return
+  an owned value, or let the caller pass the place as a parameter. A closure
+  with a capture list at an `FnOnce` slot is called once and may return it. What
+  the captured value itself refers to (a `&str` read out of a captured list) may
+  be returned at every call.
 - **`Copy` and `Clone` follow the capture record**, as in Rust: a closure is
   `Copy` (`Clone`) exactly when every by-value capture is. A closure whose
   captures are all `&` is `Copy`; one that owns a `String`, an `Rc` or a

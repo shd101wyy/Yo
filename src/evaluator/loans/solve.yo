@@ -1548,11 +1548,39 @@ _conflict_code :: (
 _of_frame :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!frame || (body.locals(usize(body.places(usize(facts.loans(usize(loan)).place)).local)).kind != LocalKind.GlobalMut))) -> (frame : bool)
 )((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && !t.through_ref.get(usize(loan)));
+/// The loan `loan` is of what a `&mut` that the closure captured refers to, and
+/// the body may run again: the next call reaches the same place while the
+/// result of this one is live. Not beyond a `&`, whose place no call may write,
+/// and not in an `FnOnce` literal's body, which owns its captures.
+_of_mut_capture :: (fn(body : &Body, facts : &Facts, loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!of_it || (body.kind == BodyKind.Closure))) -> (of_it : bool))({
+  place := body.places(usize(facts.loans(usize(loan)).place));
+  record := match(body.signature.captures, .Some(c) => (c == place.local), .None => false);
+  if((body.kind != BodyKind.Closure) || body.signature.captures_owned || !record, {
+    return(false);
+  });
+  (mut(through) : bool) = false;
+  (mut(k) : u32) = u32(0);
+  while(k < place.step_count, k = (k + u32(1)), {
+    match(
+      body.steps(usize(place.first_step + k)),
+      .DerefRef(is_mut) => {
+        if(!is_mut, {
+          return(false);
+        });
+        through = true;
+      },
+      .DerefRaw => return(false),
+      _ => ()
+    );
+  });
+  through
+});
 /// What N2 reports for `loan` in a class whose named member is `origin`, or
 /// `.None` when the loan may be there. A loan of the frame's own storage
 /// leaves the body: E0912 for a result, E0923 for an item, what a `yield`
 /// hands out (G2, C2). A `coro` may not hand out a reborrow whose first
-/// `deref-ref` is a `&mut` either (C2: it names the capture).
+/// `deref-ref` is a `&mut` either (C2: it names the capture), nor may a closure
+/// that can be called again (`_of_mut_capture`).
 _n2_refuses :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, origin : OriginId, loan : LoanId, requires((usize(loan) < facts.loans.len()) && (usize(origin) < body.signature.origins.len())), ensures(!match(code, .Some(c) => (c == Code.E0911), .None => false))) -> (code : Option(Code))
 )({
@@ -1562,7 +1590,7 @@ _n2_refuses :: (
   cond(
     !t.switches.has(Rule.N2) => .None,
     is_item => if(of_frame || (exclusive && (body.kind == BodyKind.Coroutine)), Option(Code).Some(Code.E0923), Option(Code).None),
-    of_frame => .Some(Code.E0912),
+    (of_frame || _of_mut_capture(body, facts, loan)) => .Some(Code.E0912),
     true => .None
   )
 });

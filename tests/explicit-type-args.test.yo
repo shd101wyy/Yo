@@ -46,3 +46,17 @@ test("explicit type argument in a comptime call", {
 test("explicit type argument rejects a mismatching argument", {
   comptime_expect_error(pick(generic(i32), u8(1), u8(2)));
 });
+// `n` was dropped without a word, and `n + usize(1)` accepted: the C had an
+// undeclared `N`
+// (issues/fixed/2026-12-31-a-run-time-value-for-a-value-binder-is-accepted.md).
+_plus_n :: (fn(generic(N : usize), acc : usize) -> usize)(acc + N);
+_plus_down :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((N == usize(0)) => acc, true => _plus_down(generic(N - usize(1)), acc + usize(1)))
+);
+test("a value binder takes a value known at compile time", {
+  n := usize(4);
+  comptime_expect_error(_plus_n(generic(n), usize(5)), "takes a value known at compile time");
+  comptime_expect_error(_plus_n(generic(n + usize(1)), usize(5)), "takes a value known at compile time");
+  assert(_plus_n(generic(usize(3) + usize(1)), usize(5)) == usize(9), "a constant");
+  assert(_plus_down(generic(usize(3)), usize(5)) == usize(8), "one computed from the binder");
+});
