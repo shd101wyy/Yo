@@ -229,7 +229,6 @@ _shutdown_to_how :: (fn(how : Shutdown) -> i32)(
     .Both => SHUT_RDWR
   )
 );
-export(Shutdown, make_sockaddr, sockaddr_to_socket_addr);
 /// A `SockAddr` an async body owns across an await: its `Drop` frees the
 /// buffer on every exit, an abort at the await included.
 _OwnedSockAddr :: struct(_addr : IO_tcp.SockAddr);
@@ -241,6 +240,7 @@ impl(
     )
   )
 );
+export(Shutdown, make_sockaddr, sockaddr_to_socket_addr, _OwnedSockAddr);
 /// The socket and its address behind a `TcpListener`'s `Box`. Its `Drop`
 /// closes the socket unless `close` already did.
 _TcpListenerState :: struct(
@@ -359,9 +359,8 @@ impl(
       reuse_ptr := unsafe(addr_of(reuse_val));
       e.await(unsafe(IO_tcp.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (*u8)(reuse_ptr), u32(4), e)));
       // Bind
-      saddr := make_sockaddr(addr);
-      bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr.buf, saddr.len, e)));
-      unsafe(IO_tcp.free_sockaddr(saddr));
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      bind_result := e.await(unsafe(IO_tcp.bind(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (bind_result < i32(0)) => {
           e.await(IO_tcp.close(fd, e));
