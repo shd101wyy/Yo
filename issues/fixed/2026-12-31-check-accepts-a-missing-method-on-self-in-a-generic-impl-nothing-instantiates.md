@@ -46,17 +46,22 @@ function (`n := self.n; n(i32(1))`).
 
 ## Cause
 
-From reading the code, not confirmed by a run of a changed compiler: a call
-whose callee has no value is not reported at all during a definition-time trial
-(`src/evaluator/calls/function.yo`, the `!in_def_time_trial()` gate before
-"A method the receiver lacks"), and every other error of the trial is swallowed
-unless it is marked `generic_independent`
-(`src/evaluator/calls/function-type.yo`, `generic_trial_independent_error`).
+A call whose callee has no value is not reported during a definition-time trial
+(`src/evaluator/calls/function.yo`), and every other error of the trial is
+dropped unless it is marked `generic_independent`
+(`src/evaluator/calls/function-type.yo`).
 
 Related: `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`
 is std's side of bodies that nothing instantiates.
 
-## Open
+## Repair
 
-Where the line is: what does not depend on a type variable should be refused at
-the definition. No repair yet.
+The trial stays closed. It records each miss on `Self`, on a value of `Self`'s
+type constructor and on a concrete type reached from one, and
+`judge_member_misses` (`src/evaluator/values/impl.yo`) raises those that no
+`impl` of the program answers, after all of them are registered. Tests:
+`tests/cli-cases/check-a-missing-member-of-self-in-a-generic-impl` and
+`tests/cli-cases/check-a-member-of-self-some-impl-gives`.
+
+Not covered: `n := self.n; n(i32(1))`, a call of a local, and a generic method
+of a type that no type constructor made.

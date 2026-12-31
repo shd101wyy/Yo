@@ -113,6 +113,10 @@ help: add `where(T <: Clone)` to the signature that declares `T`, or `duck(T)` t
 
 该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数由签名的一个 `duck(...)` 子句指出，它的用法随后在每次实例化时检查（[FUNCTIONS.md](./FUNCTIONS.md#泛型函数)）。
 
+## 泛型 `impl` 中 `Self` 的成员
+
+若类型构造器的任何 `impl`（无论针对何种实参）都没有给出 `Self` 的某个方法或字段，则在定义处即报错，不论该类型是否被实例化：`self.no_such()` 与 `Self.no_such()` 是 E0610，不存在的字段是 E0406，与非泛型函数中相同。若某个 `impl` 在 `where` 条件下或针对其他实参给出了该成员，定义处接受，由各个实例判断。该判断在程序中所有 `impl` 注册完毕后进行，因此靠后的 `impl` 或其他模块中的 `impl` 同样算数。
+
 ## 警告
 
 `check`、`compile` 与 `build` 还会携带警告级别的诊断，针对能编译但看起来有问题的代码。第一个家族是**未使用的变量**：已初始化但没有任何读取的局部变量，会在其作用域结束时警告一次：
