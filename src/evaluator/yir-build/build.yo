@@ -51,11 +51,11 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, in_def_time_trial } :: import("../context.yo");
@@ -65,6 +65,7 @@
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
+{ expr_tree_contains_return } :: import("../../expr-traversal.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
@@ -974,6 +975,58 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
     _ => .None
   )
 });
+/// The type of what the body rooted at `root` gives: the root's own, or, when it ends in
+/// a `return` and has none, that of the value of the first `return` in it, none of a function
+/// literal's (`expr_tree_contains_return`).
+_given_type :: (fn(root : &AstExpr, infos : &ExprInfoTable) -> Option(TypeValue))({
+  info := expr_info_table_get(infos, ast_expr_id(root));
+  match(
+    &info,
+    .Some(i) => {
+      ty := i.ty();
+      if(!is_unit_type(&ty) && !is_never_type(&ty), {
+        return(.Some(ty));
+      });
+    },
+    .None => ()
+  );
+  args := match(root, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(.None));
+  if(ast_expr_is_fn_call_of(root, "return", .Some(usize(1))), {
+    return(expr_info_table_get(infos, ast_expr_id(&args(usize(0)))).map(i => i.ty()));
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < args.len(), k = (k + usize(1)), {
+    if(ast_expr_is_fn_call(&args(k)) && expr_tree_contains_return(&args(k)), {
+      found := recur(&args(k), infos);
+      if(found.is_some(), {
+        return(found);
+      });
+    });
+  });
+  .None
+});
+_bind_each_by_shape :: (fn(ours : &SharedList(TypeValue), theirs : &SharedList(TypeValue), bound : &mut Substitution) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while((ours.len() == theirs.len()) && (i < ours.len()), i = (i + usize(1)), {
+    match((ours.get(i), theirs.get(i)), (.Some(a), .Some(b)) => _bind_by_shape(&a, &b, bound), _ => ());
+  });
+});
+/// Bind each open type variable of the declared type `slot` to the part of `given`, the
+/// type of a value of it, that stands in its place.
+_bind_by_shape :: (fn(slot : &TypeValue, given : &TypeValue, bound : &mut Substitution) -> unit)({
+  match(
+    (slot, given),
+    (Rc(.ValueSlot(a)), Rc(.ValueSlot(b))) => recur(a, b, bound),
+    (Rc(.ValueSlot(a)), _) => recur(a, given, bound),
+    (Rc(.SomeT({ name, frame_level : level })), _) => if(_names_type_variable(slot), subst_add(bound, name, level.*, given)),
+    (Rc(.Reference(a, _, _)), Rc(.Reference(b, _, _))) => recur(a, b, bound),
+    (Rc(.Array(a, _, _)), Rc(.Array(b, _, _))) => recur(a, b, bound),
+    (Rc(.Tuple(_, a)), Rc(.Tuple(_, b))) => _bind_each_by_shape(a, b, bound),
+    (Rc(.Struct({ type_arguments : a })), Rc(.Struct({ type_arguments : b }))) => _bind_each_by_shape(a, b, bound),
+    (Rc(.EnumT({ type_arguments : a })), Rc(.EnumT({ type_arguments : b }))) => _bind_each_by_shape(a, b, bound),
+    _ => ()
+  )
+});
 /// Whether `ty` is an `Impl(...)`, and no type variable that a call binds.
 _is_impl :: (fn(ty : &TypeValue, ensures(!impl_type || is_some_type(ty))) -> (impl_type : bool))(match(ty, Rc(.SomeT({ name : name })) => (name.* == "Impl"), _ => false));
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
@@ -1003,7 +1056,23 @@ _opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, e
         .None => ()
       );
     });
-    return(substitute(&mut bound, &slot));
+    known := substitute(&mut bound, &slot);
+    if(!_names_type_variable(&known), {
+      return(known);
+    });
+    // The item of an iterator over `Impl(...)` values has no name in the scope: the value
+    // that the body gives shows it.
+    return(
+      match(
+        _given_type(root, infos),
+        .Some(shown) => {
+          mut(by_value) := subst_new();
+          _bind_by_shape(&known, &shown, &mut by_value);
+          substitute(&mut by_value, &known)
+        },
+        .None => known
+      )
+    );
   });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
