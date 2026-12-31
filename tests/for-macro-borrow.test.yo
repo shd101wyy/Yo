@@ -359,13 +359,14 @@ comptime_expect_error(
   nested_borrowed_loops_over_the_same_collection :: (fn() -> unit)({
     mut(a) := ArrayList(i32).new();
     a.push(i32(1));
-    total := i32(0);
+    mut(total) := i32(0);
     for(&mut a, x => {
       for(&mut a, y => {
-        total = (total + (x * y));
+        total = (total + (x.* * y.*));
       });
     });
-  })
+  }),
+  "borrows `a` with `&mut`"
 );
 test("borrowed for over a rvalue collection", {
   make :: (fn() -> ArrayList(i32))({
@@ -453,28 +454,31 @@ comptime_expect_error(
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
     for(&mut xs, x => {
-      xs.push(x);
+      xs.push(x.*);
     });
-  })
+  }),
+  "borrows `xs` with `&mut`"
 );
 comptime_expect_error(
   read_of_the_borrowed_collection :: (fn() -> unit)({
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    total := i32(0);
+    mut(total) := i32(0);
     for(&mut xs, x => {
       total = (total + (x.* * i32(xs.len())));
     });
-  })
+  }),
+  "borrows `xs` with `&mut`"
 );
 comptime_expect_error(
   insert_into_the_borrowed_map :: (fn() -> unit)({
     mut(m) := HashMap(i32, i32).new();
     m.insert(i32(1), i32(1));
     for(&mut m, (k, v) => {
-      m.insert(k + i32(1), v);
+      _old := m.insert(k.* + i32(1), v.*);
     });
-  })
+  }),
+  "borrows `m` with `&mut`"
 );
 // A write walk while a `&` loan into the collection is live: the loop's
 // `(&mut xs).into_iter()` makes a `&mut` reference value of `xs`, a write of

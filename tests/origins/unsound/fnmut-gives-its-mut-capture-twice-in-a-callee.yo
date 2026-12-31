@@ -1,0 +1,20 @@
+// expect: E0912
+// As fnmut-gives-its-mut-capture-to-a-variable, with both calls in the callee, which knows nothing of the closure.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+two :: (fn(generic(U : Type), f : &mut Impl(FnMut() -> U)) -> Tuple(U, U))((f(), f()));
+main :: (fn() -> unit)({
+  mut(x) := String.from("a string long enough for the heap, quite long");
+  (mut(f) : Impl(FnMut() -> Option(&mut String))) = ({ &mut x }() => Option(&mut String).Some(&mut x.*));
+  (p, q) := two(&mut f);
+  (a : &str) = match(p, .Some(p) => p.as_str(), .None => "none");
+  match(
+    q,
+    .Some(p) => {
+      p.* = String.from("another string that is long enough too");
+    },
+    .None => ()
+  );
+  println(a);
+});
+export(main);

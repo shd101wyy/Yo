@@ -313,3 +313,16 @@ accumulated universe; the test-runner twin of #756's build-side FTT cascade.
 Tracked in issues/fixed/warm-test-batches-doc-stability-genericimplentry.md;
 un-gating needs per-batch reachability (owner-tagged registry purges /
 per-compile emission scoping) — the §7 item-1 residue.
+
+## Module-level initializers and threads (2026-12-31)
+
+A program with module-level variables whose initializers call functions of its own,
+and with a `Thread.spawn`, is red (v0.2.98 before its release, `YO_EMIT_VIA=tree` and
+`yir` alike). The two C files differ in names and in dead code:
+
+- Pass 2 writes functions that only the initializers call, `width :: (fn(n : &Noisy) ->
+  usize)(…)` for `(first : usize) = width(&noisy("temporary"))`. Pass 1 leaves them out.
+- The closure that `Thread.spawn` makes has the capture type `capture_…` in pass 1 and
+  `capture_…_x1` in pass 2, so its C name differs as well.
+
+The gate's fixtures have neither, so the gate stays green.

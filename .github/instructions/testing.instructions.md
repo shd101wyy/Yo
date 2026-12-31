@@ -176,7 +176,9 @@ test("Async test", {
   `tests/cli-cases/compile-comptime-assert-in-fn-body`.
 - `comptime_expect_error(expr, "text")`: expects a compile-time error whose message or help contains
   `text`. Always pass `text`: the one-argument form goes green on any unrelated error. It handles
-  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body.
+  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body. A borrow error of the argument is found by the
+  loan-facts pass, which judges the body around the call with the argument in its place (`src/evaluator/loans/expected.yo`): the
+  answer comes when that body ends, and a call that no judged body holds (a generic function that nothing calls) is an error.
 - A diverging panic in a VALUE-position `match`/`cond` arm uses `__yo_panic("...")`: `std/assert`'s
   `panic` returns `unit` and cannot adopt the sibling arm's type.
 - Prefer `opt.is_none()` over `opt == Option(T).None`: the latter needs `Eq` specialized on the payload.
@@ -254,6 +256,14 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
     `fetch_with` a `with_timeout`, so a mis-parse is `HttpError.Timeout`, not a hang;
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
+
+### Generated programs for compile-time code
+
+- `scripts/comptime-writes-fuzz.py --yo <yo> --seed 1 --seeds 4`: random functions that write scalars, elements,
+  fields and whole arrays in `if`, `match`, loops and through `&mut`, each once with compile-time variables and
+  once with run-time ones, against the answer Python computes. Run it with new seeds after a change to compile-time
+  assignments, to `match` on a known value or to how a compile-time call runs. `--only <i> --keep <dir>` leaves one
+  function's program.
 
 ### Partial application (`_`)
 
