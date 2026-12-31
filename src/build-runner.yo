@@ -855,6 +855,15 @@ _imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String)
 _names_a_module :: (fn(build_file : &String, std_path : &String, ensures(!named || file_exists_sync(build_file))) -> (named : bool))(
   mm_files_imported_from(build_file, &ArrayList(String).new(), std_path).iter().any(file => match(read_file_sync(file), .Ok(bytes) => String.from_bytes(bytes).contains("module"), .Err(_) => false))
 );
+/// Whether an artifact whose files are one of `files` imports a module of the
+/// package of `manifest`.
+_imports_a_module_of :: (fn(files : &ArrayList(ArrayList(String)), manifest : &Manifest, ensures(!imported || !manifest.modules.is_empty())) -> (imported : bool))({
+  for(&manifest.modules, m => {
+    root := _module_file(&abs_under(&manifest.dir, &m.root));
+    for(files, of_one => if(of_one.contains(&root), return(true)));
+  });
+  false
+});
 /// The indices in `registry.artifacts` of the artifact `name` and of the static
 /// libraries that it links, directly or through one of them.
 _with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String, ensures(reached.len() <= registry.artifacts.len())) -> (reached : ArrayList(usize)))({
@@ -898,7 +907,8 @@ _link_libraries_of_imported_modules :: (
     imported := try(_imported_packages(&owned_manifest, &import_lines));
     // The watch builds again when one of them changes.
     e.await(note_read(&imported.iter().map(p => p.build_file.clone()).collect(ArrayList(String)), e));
-    packages := imported.into_iter().filter({ &std_path }(p) => _names_a_module(&p.build_file, std_path)).collect(ArrayList(_ImportedPackage));
+    packages := ArrayList(_ImportedPackage).new();
+    for(imported, p => if(_names_a_module(&p.build_file, &std_path), packages.push(p)));
     if(module_libraries.is_empty() && packages.is_empty(), return(.Ok(registry)));
     // The files of each artifact, in the order of `registry.artifacts`.
     files := ArrayList(ArrayList(String)).new();
@@ -909,11 +919,7 @@ _link_libraries_of_imported_modules :: (
     (pi : usize) = usize(0);
     while(pi < packages.len(), pi = (pi + usize(1)), {
       package := packages(pi).clone();
-      is_imported := package.manifest.modules.iter().any(m => {
-        root := _module_file(&abs_under(&package.manifest.dir, &m.root));
-        files.iter().any(fs => fs.contains(&root))
-      });
-      if(is_imported, {
+      if(_imports_a_module_of(&files, &package.manifest), {
         dep_registry := try(e.await(_evaluate_dependency_build_file(&package.name, &package.manifest.dir, &package.build_file, &owned_defines, e)));
         try(_reject_undeclared_dependency_options(&package.name, &dep_registry, &package.build_file));
         module_libraries.extend(_module_libraries_of(&dep_registry, &package.manifest, &import_lines));
