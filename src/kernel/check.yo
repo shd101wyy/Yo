@@ -194,10 +194,11 @@ Checker :: struct(
   env : Env,
   known : Known,
   /// Whether `Nat` is the inductive type its literals need, and whether byte
-  /// arrays are.
+  /// arrays and strings are.
   nat_ok : bool,
   bytes_ok : bool,
-  /// The byte strings that have been shown to be string literals.
+  string_ok : bool,
+  /// The string literals whose first field has been shown to be their bytes.
   _strings : Memo,
   /// The operations computed in one step: from a constant's term to its `OP_*`.
   ops : Memo,
@@ -269,6 +270,7 @@ impl(
       nat_ok : false,
       _strings : Memo.new(),
       bytes_ok : false,
+      string_ok : false,
       ops : Memo.new(),
       _params : EMPTY,
       _eager : false,
@@ -328,7 +330,7 @@ impl(
   }),
   /// How many entries the tables hold that `forget` empties.
   known_facts : (fn(self : &Self, ensures(r >= self._checked.len())) -> (r : usize))(
-    self._vars.len() + self._types.len() + self._checked.len() + self._core.len() + self._whnf.len() + self._equal.len() + self._different.len() + self._unequal.len() + self._unit.len() + self._values.len() + self._rules.len() + self._proof_major.len()
+    self._vars.len() + self._types.len() + self._checked.len() + self._core.len() + self._whnf.len() + self._equal.len() + self._different.len() + self._unequal.len() + self._unit.len() + self._values.len() + self._rules.len() + self._proof_major.len() + self._strings.len()
   ),
   /// Whether something is known from an earlier declaration.
   warm : (fn(self : &Self, ensures(r == (self._warm || (self._steps > u64(0))))) -> (r : bool))(self._warm || (self._steps > u64(0))),
@@ -363,6 +365,7 @@ impl(
     self._values.clear();
     self._rules.clear();
     self._proof_major.clear();
+    self._strings.clear();
   }),
   /// How many judgements the declaration has taken so far.
   steps : (fn(self : &Self, ensures(r == self._steps)) -> (r : u64))(self._steps),
@@ -655,7 +658,7 @@ impl(
         .Ok(self.st.constant(self.known.byte_array, EMPTY))
       },
       (k == T_STR) => {
-        if(only == u32(0), try(self._grant_string(t)));
+        if(only == u32(0), try(self._grant_strings()));
         .Ok(self.st.constant(self.known.string, EMPTY))
       },
       // Only a bound variable is left, and `_infer` has refused it.
@@ -745,18 +748,45 @@ impl(
     self.bytes_ok = ((byte_of.ty == of_ty) && (byte_of.params == EMPTY) && (mk.ty == mk_ty) && self._builds(self.known.list_nil, self.known.list, false, false) && self._builds(self.known.list_cons, self.known.list, true, true) && self._builds(self.known.array_mk, self.known.array_, false, true));
     if(self.bytes_ok, .Ok(()), .Err(.BytesLiteralWithoutByteArray))
   }),
-  /// Checks that the string literal `t` means something: the characters it
-  /// shows, given to `String.ofList`, are a `String` whose first field is the
-  /// literal's bytes. The other field is a proof, and the literal's is that one.
-  _grant_string : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self._strings.len() > usize(0)))) -> (r : Result(unit, KernelError)))({
-    b := self.st.term(t).a;
-    if(self._strings.get(b, u32(0)) != NONE, {
+  /// Checks, once, that every string literal means something: `String.ofList` of its
+  /// characters. `String` is an inductive type, and `String.ofList` and the constants
+  /// a list of characters is built from have the types they have in Lean. As for
+  /// byte arrays, none of those types depends on a value, so that term is a `String` for
+  /// every text, and nothing is asked of the text itself. What the term's first field
+  /// is depends on `String.ofList`: `_grant_string` looks at it when it is asked for.
+  _grant_strings : (fn(self : &mut Self, ensures(r.is_err() || self.string_ok)) -> (r : Result(unit, KernelError)))({
+    if(self.string_ok, {
       return(.Ok(()));
     });
     i := self.env.find(self.known.string);
-    if((i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    of := self.env.find(self.known.char_of_nat);
+    ol := self.env.find(self.known.string_of_list);
+    if(!self.nat_ok || (i == NONE) || (of == NONE) || (ol == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
       return(.Err(.StringLiteralWithoutString));
     });
+    nat := self.st.constant(self.known.nat, EMPTY);
+    char := self.st.constant(self.known.char, EMPTY);
+    string := self.st.constant(self.known.string, EMPTY);
+    zero := self.st.list1(ZERO);
+    list := self.st.constant(self.known.list, zero);
+    chars := self.st.app(list, char);
+    of_ty := self.st.pi(ANONYMOUS, u8(0), nat, char);
+    ol_ty := self.st.pi(ANONYMOUS, u8(0), chars, string);
+    char_of := self.env.consts(usize(of));
+    of_list := self.env.consts(usize(ol));
+    self.string_ok = ((char_of.ty == of_ty) && (char_of.params == EMPTY) && (of_list.ty == ol_ty) && (of_list.params == EMPTY) && self._builds(self.known.list_nil, self.known.list, false, false) && self._builds(self.known.list_cons, self.known.list, true, true));
+    if(self.string_ok, .Ok(()), .Err(.StringLiteralWithoutString))
+  }),
+  /// Checks that the first field of the string literal with the bytes `b` is those
+  /// bytes: that `String.ofList` of its characters, which is what the literal means,
+  /// has them there. The other field is a proof, and the literal's is that one.
+  /// This takes some hundred judgements for each byte, so it waits until a reduction
+  /// asks for the field.
+  _grant_string : (fn(self : &mut Self, b : u32, ensures(r.is_err() || (self._strings.len() > usize(0)))) -> (r : Result(unit, KernelError)))({
+    if(self._strings.get(b, u32(0)) != NONE, {
+      return(.Ok(()));
+    });
+    try(self._grant_strings());
     try(self._grant_bytes());
     zero := self.st.list1(ZERO);
     char := self.st.constant(self.known.char, EMPTY);
@@ -891,7 +921,7 @@ impl(
           },
           (n.kind == T_PROJ) => {
             c := try(if(cheap, self.whnf_core(n.c, true), self.whnf(n.c)));
-            f := self._field(c, n.a, n.b);
+            f := try(self._field(c, n.a, n.b));
             if(f == NONE, {
               done = true;
             }, {
@@ -943,28 +973,29 @@ impl(
   }),
   /// Field `idx` of `c` when `c` is built by the constructor of `sname`, or is
   /// a literal whose first field is asked for; else `NONE`.
-  _field : (fn(self : &mut Self, c : u32, sname : u32, idx : u32, ensures((r == NONE) || (self.st.term(r).lbr <= self.st.term(c).lbr))) -> (r : u32))({
+  _field : (fn(self : &mut Self, c : u32, sname : u32, idx : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || (self.st.term(x_out.*).lbr <= self.st.term(c).lbr)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     mut(args) := ArrayList(u32).new();
     h := self.st.term(spine(&self.st, c, &mut args));
     if((h.kind == T_STR) && (sname == self.known.string) && (idx == u32(0)), {
-      return(self.st.bytes_lit(h.a));
+      try(self._grant_string(h.a));
+      return(.Ok(self.st.bytes_lit(h.a)));
     });
     if((h.kind == T_BYTES) && (sname == self.known.byte_array) && (idx == u32(0)), {
-      return(self._byte_data(h.a));
+      return(.Ok(self._byte_data(h.a)));
     });
     if(h.kind != T_CONST, {
-      return(NONE);
+      return(.Ok(NONE));
     });
     i := self.env.find(h.a);
     if((i == NONE) || (self.env.consts(usize(i)).kind != C_CTOR), {
-      return(NONE);
+      return(.Ok(NONE));
     });
     ctor := self.env.ctors(usize(self.env.consts(usize(i)).data));
     at := (usize(ctor.num_params) + usize(idx));
     if((ctor.induct != sname) || (idx >= ctor.num_fields) || (at >= args.len()), {
-      return(NONE);
+      return(.Ok(NONE));
     });
-    args(at)
+    .Ok(args(at))
   }),
   /// One step of the recursor or the quotient operation `f` applied to `args`,
   /// or `NONE`.
@@ -1909,8 +1940,8 @@ impl(
     if(step == _Step.Equal, {
       return(.Ok(true));
     });
-    x := self._field(p.t, a.a, a.b);
-    y := self._field(p.s, a.a, a.b);
+    x := try(self._field(p.t, a.a, a.b));
+    y := try(self._field(p.s, a.a, a.b));
     if((x != NONE) && (y != NONE), {
       return(self.def_eq(x, y));
     });

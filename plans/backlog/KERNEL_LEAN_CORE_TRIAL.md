@@ -1,7 +1,7 @@
-# Yo's kernel on all of Lean's core: a trial before step K3
+# Yo's kernel on all of Lean's core and on Mathlib: a trial before step K3
 
 **Status: MEASURED 2026-12-30 — a report, and nothing gates on it. Yo's kernel accepts all 223,497 declarations of Lean
-4.38.0-rc1's core (`Init`, `Std` and `Lean`), and refuses none. Mathlib was not run. Step K3 is in
+4.38.0-rc1's core (`Init`, `Std` and `Lean`), and refuses none. On 2026-12-31 it accepted all of Mathlib (§5). Step K3 is in
 [`PROOF_KERNEL.md`](PROOF_KERNEL.md) §5 and §10.**
 
 **M** marks a figure measured for this document and *Estimate* one that is not. GB is 10⁹ bytes.
@@ -12,10 +12,10 @@
    `unsafe` and `partial` declarations, and nothing is claimed of those (§2).
 2. **Cost (M).** Against Lean's own kernel on the same files and the same machine: 1.24, 1.28 and 1.85 times the
    instructions, and 1.8 to 2.2 times the memory. The time grows with the size of the file. There is no
-   declaration that takes more than 6.5 s.
-3. **Mathlib.** *Estimate:* 5.3 T instructions, between 3.9 T and 9.3 T: about one hour on one core of the machine used
-   here, and about two at the high end. The time fits a nightly job of 6 h without threads. The memory does not fit safely: 13.7 to 15.7 GB of a
-   runner's 16 GB, and almost half of that is the text of the file.
+   declaration that takes more than 6.5 s. These are the figures before v0.2.98; §4 has the ones of v0.2.99.
+3. **Mathlib (M).** Accepted: 820,384 constants, 0 refused, 0 not judged. It took 3.74 T instructions, 78 minutes of CPU and 5.5 GB on one
+   core of the machine used here, and the exporter 13.6 GB beside it. The first run and the second stopped short, and each showed a
+   fault of the kernel that nothing smaller had (§5).
 4. **What must change first.** The export is read as a stream, and an axiom that is declared and never used stops being a refusal
    (§6). Everything after these two makes the check faster and is not needed to start.
 5. **The prover's proofs (M).** The same cause as in Lean's core: building the terms that unfolding a `match` or a `casesOn`
@@ -127,32 +127,52 @@ Share of the samples, by the part of `src/kernel/` that ran (`perf record`, on t
   `_inst`. A walk visits 10 nodes on average, and 7.5 in `Init`.
 - **The memo of a substitution hardly ever hits:** 2% of its lookups in the proofs and 4% in `Init`.
 - **The contracts cost 22%.** `src/kernel/` has 395 `requires` and `ensures` clauses that run on every call.
-- **String literals.** Checking that a literal has its bytes costs 120 judgements and 0.25 ms for each byte. That is about 5% of the
-  judging of `Init`, 6% of `Std` and a third of `Lean`, which has 646 KB of them, most of it documentation. It is the reason
-  that `Lean`'s ratio in §3 is higher than the other two (*Estimate:* 1.3 without them). Filed as
-  [an issue](../../issues/2026-12-30-a-string-literal-costs-the-kernel-120-judgements-for-each-byte.md).
+- **String literals.** Checking that a literal has its bytes cost 120 judgements and 0.25 ms for each byte. That was about 5% of the
+  judging of `Init`, 6% of `Std` and a third of `Lean`, which has 646 KB of them, most of it documentation. Since v0.2.99 the bytes are
+  looked at only when a proof asks for them ([the issue](../../issues/fixed/2026-12-30-a-string-literal-costs-the-kernel-120-judgements-for-each-byte.md)): `Lean`
+  went from 402 G to 287 G instructions, `Std` from 221 G to 209 G and `Init` from 136 G to 130 G.
 
-## 5. An estimate for Mathlib
+## 5. Mathlib
 
-The arena publishes the size of its Mathlib export (6.74 GB, 118.7 M lines, for the same Lean version) and the instructions of
-each checker on `init` and `mathlib` (read 2026-12-29). None of the three ways below is a run.
+**Yo's kernel accepts all of Mathlib (M, 2026-12-31).** `yo kernel check` ended with exit code 0, as a program that
+holds the kernel alone. Nothing was refused, left unjudged or assumed.
 
-| Way | Instructions |
+| | |
 | --- | --- |
-| By lines: the `Lean` run, and the other 102 M lines at the rate of `Init` and `Std` (42.7 K a line) | 5.3 T |
-| By other checkers: `mathlib` over `init` for the 34 that accept both is 12.3 to 28.1, median 16.6 | 3.9 to 9.0 T, median 5.3 T |
-| By Lean's own kernel, 7.2 T on `mathlib`, times our ratio on `Init` and `Std` | 9.0 to 9.3 T |
+| Source | Mathlib at `59eeb892afd065d2c2235b764388c2ea2f47e00b`, Lean 4.38.0-rc1, exported by Lean's own `leanexport` 3.2.0 |
+| The export | 118,667,316 lines, 6,744,548,877 bytes, sha256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`: the arena's `mathlib`, byte for byte |
+| Checked | 573,487 theorems, 235,623 definitions, 3,695 opaque constants, 7,575 inductive types, 4 quotient constants |
+| Axioms used | `propext`, `Quot.sound`, `Classical.choice`. `sorryAx` is stated and used by nothing |
+| The kernel's cost | 3,735 G instructions, 4,672 s of CPU on one core, 5.5 GB |
+| The exporter's memory | 13.6 GB; both together 18.7 GB |
+| On the clock | 2 h 22 min, with exporter and kernel at the same time on a machine that other jobs shared |
 
-- **Hours.** This machine ran 1.75 to 1.98 G instructions of the check in a second of CPU, under load. With the larger table (§3)
-  *Estimate:* 1.4 to 1.9. That gives 55 minutes for 5.3 T, 35 minutes at the low end and 1 hour 50 at the high end, on one core.
-  A runner that is half as fast stays below 4 hours.
-- **Memory.** 108 to 112 M terms at 65 to 80 bytes are 7.0 to 9.0 GB. The text is 6.7 GB more. Together 13.7 to 15.7 GB.
-- **What the estimate assumes.** That Mathlib has no declaration on which this kernel does far worse than others do. Core shows
-  none, and Mathlib is six times as large. That no limit of this kernel is met: none is in core, and Mathlib's
-  terms are 42% of `MAX_TERMS` before a declaration builds any.
-- **Not covered: the export itself.** `leanexport` needs 0.59, 0.76 and 1.14 GB for the three exports, and maps Lean's compiled files besides (M).
-  *Estimate:* 7 to 8 GB for Mathlib. So the exporter and the kernel do not fit one 16 GB runner at the same time, even with
-  row 1 of §6: the export goes to the disk first, packed or not. Fetching Mathlib's compiled files was not looked at.
+The arena gives 7,245 G instructions for Lean's own kernel on this file. That is its published figure, on its machine, and was not measured here.
+
+**What it says, and what not.**
+
+- Every declaration in the file has the type it claims, by this kernel's rules, over those three axioms. It is one run, on one machine.
+- That the file is what Mathlib's source says rests on Lean's exporter, which skips `unsafe` and `partial` declarations.
+- It is no evidence that the kernel refuses what is wrong. The arena's suite, the altered exports and the planted mistakes test that, and they ran
+  on the same kernel: 455 of 455 exports of the arena, and 2,725 altered ones with none wrong.
+- The kernel is that of v0.2.99. The kernel of v0.2.98 stops at the first declaration below.
+
+**What it took.** A run ends at the first declaration that the kernel cannot judge. `trial --go-on` names it, assumes it and goes on.
+
+| Run | Result | Cause |
+| --- | --- | --- |
+| 1 | stopped after 31% of the file | A proof by `rfl` over a text of 2.66 million characters. The kernel looked at each character to give the literal a type (§4) |
+| 2, with `--go-on` | 6 not judged, 0 refused | The way straight to a branch of a `match` (§6), as first written. A comparison took it through every definition that ends in a `match`, and evaluated `Nat.all` over 55,296 numbers where the two sides were the same after one unfolding. Now it takes it through abbreviations only, which is what Lean makes of a `match` |
+| 3 | accepted | |
+
+Both had passed Lean's core, std's proofs and the arena. So a larger corpus finds limits that a smaller one does not have. Neither could have let
+a wrong proof in: both ended in "not judged".
+
+**The estimate before the run** was 5.3 T instructions, between 3.9 T and 9.3 T, for the kernel of 2026-12-29. That kernel did not run on Mathlib, so the run does not
+say how good the estimate was. The memory was expected at 7.0 to 9.0 GB without the text, which is no longer held, and is 5.5 GB: 48 bytes for each of the 113 M terms, where
+65 to 80 were expected.
+
+**For the nightly job:** exporter and kernel together do not fit a runner of 16 GB. The export goes to the disk first, or the runner is larger. The kernel alone fits.
 
 ## 6. What has to change, in order
 
@@ -185,7 +205,8 @@ proofs. The check of a file empties them at places that the file fixes.
 **In v0.2.99:** a `casesOn` or a `match` goes straight to the branch that is taken. The same delta, beta and iota steps are
 made, but an argument is instantiated only where it is needed, so the motive and the other branches never are. `Checker.both` takes both
 ways and compares the results (`trial --both`): 9.4 million comparisons over the prover's proofs and 0.5 million over a prefix of `Init`,
-and none differs. This mode nests deeper: 43 of the 1,824 theorems reach the limit on depth in it, and none without it.
+and none differs. This mode nests deeper: 43 of the 1,824 theorems reach the limit on depth in it, and none without it. In a comparison only
+abbreviations are passed over on the way (§5, run 2).
 
 The whole of `Init` with rows 3 to 6 together: 311 G instructions become 215 G (−30.8%), and all 68,493 declarations are
 accepted. Row 6 is in the list for the time, which the instructions do not show. It took 6 to 7% less time with
@@ -193,8 +214,6 @@ the larger stores of §3, but as much with the small one, and that is within the
 
 Not measured:
 
-- **String literals.** At most a third of `Lean`'s time and 5 to 6% of `Init`'s and `Std`'s. *Estimate:* about 6% of Mathlib's, if it
-  holds all of `Lean`'s.
 - **Substitution that waits.** `casesOn` and a `match` got all their branches substituted, and one is used (since v0.2.99 only
   that one is). A machine with environments would do so for every term. Its ceiling is the store, the memo tables and the substitution
   together: 57% of the instructions in `Init` and 77% in the proofs. This is the large one, and a redesign of `whnf_core`: §10.
@@ -228,6 +247,9 @@ leanchecker --from-export Init.ndjson    # Lean's own kernel
 yo compile scripts/kernel-trial/trial.yo --std-path ./std --optimize 2 --cc clang -o trial
 ./trial Init.ndjson > init.tsv
 ./trial Init.ndjson --lines 700000       # a prefix
+# Mathlib, with its compiled files and those of its packages in LEAN_PATH. Nothing is written to the disk:
+leanexport Mathlib | yo kernel check - --axioms propext,Quot.sound,Classical.choice
+leanexport Mathlib | ./trial --go-on     # names every declaration that fails; never an acceptance
 # The prover's proofs over the slice:
 yo check ./std --std-path ./std --report --proofs-to std.ndjson
 { cat std/spec/lean-slice.ndjson; printf -- '-\n'; cat std.ndjson; } > proofs.ndjson
@@ -236,11 +258,10 @@ yo check ./std --std-path ./std --report --proofs-to std.ndjson
 
 ## 9. What was not run
 
-- Mathlib, CSLib or any other export but the three.
+- CSLib or any other export but the three and Mathlib's.
 - Anything on a GitHub runner. Its speed is assumed.
 - `unsafe` and `partial` declarations.
-- The arena's suite, because the kernel in the tree was not changed.
-- A second run of the times of §3. The machine was busy: read a difference of 15% in CPU time as noise. The
+- A second run of Mathlib's check, or of the times of §3. The machine was busy: read a difference of 15% in CPU time as noise. The
   instructions repeat to within 0.1%.
 
 ## 10. How the fastest checkers do it, and what Yo's kernel can take
@@ -258,7 +279,7 @@ A design note of 2026-12-30. No code is adopted by it. The numbers of other chec
 | corn | C, 4,200 | 8 | 22 G | 291 G | 0.7 GB | substitution |
 | Pestka | Aver, 34,000 | 8 | 75 G | 1,635 G | 3.9 GB | substitution |
 | Lean's kernel | C++ | 1 | 258 G | 7,245 G | 6.2 GB | substitution |
-| Yo's kernel (this machine, develop) | Yo, 6,700 | 1 | 320 G | – | – | substitution |
+| Yo's kernel (this machine; develop, and v0.2.99) | Yo, 6,700 and 7,300 | 1 | 320 G, 130 G | –, 3,735 G | –, 5.5 GB | substitution |
 
 "Values" is normalization by evaluation: a term is evaluated in an environment, a function is kept as its body with that
 environment, and nothing is substituted into a body until something looks at it.
