@@ -2,7 +2,7 @@
 
 **Severity:** S3: `--backend llvm --static-library` is refused with a message (E1509) that names `--backend c`, which builds the library.
 
-**To do before LLVM is the default on a platform** ([LLVM_BACKEND](../plans/backlog/LLVM_BACKEND.md) §7.2): a build step `build.static_library` names no backend, so with another default it would stop building.
+**Fixed in v0.2.99.**
 
 ## Reproducer
 
@@ -25,6 +25,12 @@ An archive is made of one object, compiled from one C file (`_CC_PLAN_STATIC_LIB
 
 Several objects in one archive are not enough: the units call each other by symbols of external linkage, so two Yo libraries in one program, or a library and the program itself, would define the same functions of std twice.
 
-## Repair
+## Fix
 
-Link the units into one object (`ld -r`, or `clang -r`) and make every symbol local that is no export of the library, before `ar`. `-fvisibility=hidden` does not do that: a hidden symbol still collides in a static link. Not tried: what replaces the second step on Windows (COFF has no hidden symbols, and `lld-link` has no `-r`).
+The archive has one object for the C and one for the IR, and every name that is no export gets an ending that is the library's own (`library_names`, `src/codegen/chunk-assembly.yo`): the hash of its export names, since two libraries in one program have no export in common. The IR has the new names, and the C has a `#define` for each. So no tool has to make a symbol local, on any platform. The names in a single C file stay `static`, and that route is as before.
+
+`-flto=thin` is left out: the linker of the program may read no bitcode.
+
+## Test
+
+`tests/cli-cases/backend-llvm-links-two-yo-libraries`: two libraries and the program have the same functions of std. `tests/internal/chunk-assembly.test.yo`, "a library gives each name that only its units share one of its own".

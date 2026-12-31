@@ -751,6 +751,8 @@ writes goldens. Always read each GOLDEN-DIFF before `--record`, and record with 
 SAME tree (one built before a merge silently drops the other side's changes).
 `--shard I/N` scores every N-th case of the sorted list (CI's `cli-cases` job runs three stripes;
 `gates_fast.sh` GATE 7 runs them all locally unless `T1_SKIP_CLI=1`).
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the same goldens through LLVM (`backend-llvm.yml`, part `cli`). A case
+that reads the C of a program, counts its C files or uses gcc has `backend=c` in its `opts` and runs through C always.
 
 - **`yo fmt` a fixture BEFORE recording.** CI's fmt check scans every fixture `.yo`, and the fixture's
   hash is part of `expected_tree`. Order: `yo fmt` the fixture, `--record <case>`, re-score without
