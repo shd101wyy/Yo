@@ -153,7 +153,7 @@
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { unpack } :: import("./yir/pack.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, program_names_c, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -254,8 +254,8 @@
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -268,8 +268,6 @@
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_uses_tls, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
-{ ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
-{ closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 { Cell } :: import("std/sync/cell");
@@ -4387,8 +4385,13 @@ _thin_link_args :: (fn(linker : &ThinLinker, jobs : usize, cache_dir : &String, 
           words.push(`/opt:lldltojobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`/lldltocache:${cache_dir.*}`));
         },
-        // The names of `lld` for MinGW are not tried.
-        is_target_windows(target) => (),
+        is_target_macos(target) => {
+          words.push(`--thinlto-jobs=${jobs}`);
+          if(!cache_dir.is_empty(), {
+            words.push(String.from("-cache_path_lto"));
+            words.push(cache_dir.clone());
+          });
+        },
         true => {
           words.push(`--thinlto-jobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`--thinlto-cache-dir=${cache_dir.*}`));
@@ -4465,9 +4468,11 @@ _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : S
     .None => ()
   );
   probe = probe.arg("--version");
+  // An update of Apple's SDK comes with another Apple clang, and with the same bundled one.
+  sdk := match(macos_sdk(io), .Some(dir) => tool_identity(&`${dir}/SDKSettings.json`, io), .None => String.new());
   match(
     io.await(probe.output(io)),
-    .Ok(out) => `${tool_identity(cc, io)}\n${String.from_bytes(out.stdout.clone())}`,
+    .Ok(out) => `${tool_identity(cc, io)}\n${sdk}\n${String.from_bytes(out.stdout.clone())}`,
     .Err(_) => cc.clone()
   )
 });
@@ -4959,8 +4964,7 @@ _write_depfile :: (
 /// one process — the second pass with `--warm-reuse`, holding the first
 /// pass's module cache, prelude env and shared ExprInfoTable, exactly the
 /// state a resident `build`/`test` evaluator would hold — then require the
-/// two emitted C files to be byte-identical and the second to carry ZERO
-/// "Failed to transpile" markers. Exit 0 only when both hold. This is the
+/// two emitted C files to be byte-identical. Exit 0 only when they are. This is the
 /// red-first oracle for lifting run_compile's self-containment invariant;
 /// whatever it reports is the Phase-4 work list (issues found land in
 /// issues/warm-compile-selfcheck.md).
@@ -5069,18 +5073,10 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
   a := String.from_bytes(try(read_file_sync(out_a.clone())));
   b := String.from_bytes(try(read_file_sync(out_b.clone())));
   (identical : bool) = (a == b);
-  // Count "Failed to transpile" markers in the WARM emission.
-  (ftt : usize) = usize(0);
-  marker := String.from("Failed to transpile");
-  (scan : Option(usize)) = b.find(marker.clone());
-  while(scan.is_some(), {
-    ftt = (ftt + usize(1));
-    scan = b.find(marker.clone(), match(scan, .Some(k) => (k + marker.len()), .None => usize(0)));
-  });
   eprintln(
-    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} ftt_pass2=${ftt.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
+    `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
   );
-  if(!identical || (ftt > usize(0)), {
+  if(!identical, {
     unsafe(exit(int(1)));
   });
   unsafe(exit(int(0)));
@@ -5947,10 +5943,59 @@ _program_flags :: (fn(recorded : &ArrayList(String), link_only_sources : &ArrayL
   });
   flags
 });
+/// Write the archive of a static library from the object files `objects`. One
+/// that was there goes first: `ar` replaces the members of the same name and
+/// keeps the others, which may be of a build in other units.
+_archive :: (fn(plan : &CcPlan, objects : &ArrayList(String), io : Io, requires(!plan.ar_out.is_empty()), ensures(match(&r, .Ok(output) => (output.status.raw == i32(0)), .Err(_) => true))) -> (r : Result(Output, AnyError)))({
+  // The bundled toolchain has its own archiver, in the same executable.
+  own_ar := cc_subcommand(&plan.cc).is_some_and(tool => (tool == "clang"));
+  mut(words) := ArrayList(String).new();
+  if(own_ar, words.push(String.from("llvm-ar")));
+  words.push(String.from("rcs"));
+  words.push(plan.ar_out.clone());
+  words.extend(objects.clone());
+  if(plan.verbose, _print_cc_argv(if(own_ar, plan.cc.clone(), String.from("ar")), &words));
+  if(file_exists_sync(&plan.ar_out), {
+    try(io.await(remove_file(Path.new(plan.ar_out.as_str()), io)));
+  });
+  mut(command) := Command.new(if(own_ar, plan.cc.as_str(), "ar"));
+  for(&words, word => {
+    command = command.arg(word.as_str());
+  });
+  made := try(io.await(command.output(io)));
+  if(!made.stdout.is_empty(), print(String.from_bytes(made.stdout.clone())));
+  if(!made.stderr.is_empty(), eprint(String.from_bytes(made.stderr.clone())));
+  if(made.status.raw != i32(0), {
+    return(.Err(dyn(Box.new(`compile: ar failed (exit ${made.status.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
+  });
+  .Ok(made)
+});
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
 _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   cc := plan.cc.clone();
+  if((plan.mode == _CC_PLAN_STATIC_LIB) && !plan.chunk_files.is_empty(), {
+    mut(hits) := ArrayList(usize).new();
+    objs := try(
+      _compile_chunks_parallel(
+        cc.clone(),
+        &plan.chunk_flags,
+        &plan.chunk_files,
+        &plan.chunk_hashes,
+        &plan.chunk_probe,
+        if(plan.jobs_memory_capped, _chunk_jobs_for_memory(plan.jobs, plan.chunk_max_bytes), plan.jobs),
+        false,
+        &mut hits,
+        plan.verbose,
+        &plan.ffi_checks,
+        io
+      )
+    );
+    archived := try(_archive(plan, &objs, io));
+    try(_record_c_inputs(plan, &archived, &plan.ar_out, io));
+    if(!_object_cache_off(), prune_shared_cache(io));
+    return(.Ok(()));
+  });
   if(plan.mode == _CC_PLAN_STATIC_LIB, {
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
@@ -5959,26 +6004,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(cst.status.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.status.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
-    // The bundled toolchain has its own archiver, in the same executable.
-    own_ar := cc_subcommand(&cc).is_some_and(tool => (tool == "clang"));
-    mut(arcmd) := Command.new(if(own_ar, cc.as_str(), "ar"));
-    if(own_ar, {
-      arcmd = arcmd.arg("llvm-ar");
-    });
-    arcmd = arcmd.arg("rcs");
-    arcmd = arcmd.arg(plan.ar_out.as_str());
-    arcmd = arcmd.arg(plan.obj_path.as_str());
-    if(plan.verbose, {
-      ar_argv := ArrayList(String).new();
-      ar_argv.push(String.from("rcs"));
-      ar_argv.push(plan.ar_out.clone());
-      ar_argv.push(plan.obj_path.clone());
-      _print_cc_argv(if(own_ar, `${cc} llvm-ar`, String.from("ar")), &ar_argv);
-    });
-    ast := try(io.await(arcmd.status(io)));
-    if(ast.raw != i32(0), {
-      return(.Err(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
-    });
+    _archived := try(_archive(plan, &ArrayList(String).from([plan.obj_path.clone(),]), io));
     return(_record_c_inputs(plan, &cst, &plan.ar_out, io))
   });
   // The bundled mimalloc: its object from the cache stands where `argv` names
@@ -6154,7 +6180,7 @@ _is_small :: (fn(units : &ArrayList(String), io : Io, ensures(r || !units.is_emp
 /// compiler and `pkg-config` are asked for the rest once there is a build to
 /// share.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), bundled : &Option(BundledCc), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6210,6 +6236,15 @@ _share_key :: (
     match(f.strip_prefix("-L"), .Some(d) => dirs.push(d.to_string()), .None => ());
     match(f.strip_prefix("-l"), .Some(n) => names.push(n.to_string()), .None => ());
   });
+  // What the bundled toolchain takes from the machine: its libraries, its loader, Apple's SDK.
+  match(
+    bundled,
+    .Some(b) => {
+      text.push(`${b.flags.join(" ")} ${b.link_flags.join(" ")}`);
+      for(&b.link_flags, f => match(f.strip_prefix("-Wl,-L"), .Some(d) => dirs.push(d.to_string()), .None => ()));
+    },
+    .None => ()
+  );
   text.push(_cc_identity(cc, io));
   linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
   text.push(tool_identity(&linker, io));
@@ -6546,9 +6581,6 @@ run_compile :: (
         erase = try(_erases_proved_checks(`compile`, &asked));
         if(erase && debug_knob(`YO_ERASE_PROVED_CHECKS`).is_none(), {
           return(.Err(dyn(Box.new(`compile: --proved-checks erase is not available yet: in this release every proved check still runs`))));
-        });
-        if(erase && !yir_emits_all(), {
-          return(.Err(dyn(Box.new(`compile: --proved-checks erase takes the checks out of the lowered bodies, so the C must be printed from these: set YO_EMIT_VIA=yir`))));
         });
         ai = (ai + _opt_step(&a_val));
       },
@@ -6970,7 +7002,7 @@ run_compile :: (
   try(check_backend_target(&target));
   try(
     check_backend_options(
-      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, static_library : static_library, sanitize : sanitize.clone()),
+      &BackendOptions(emit_llvm_to : emit_llvm_to.clone(), emit_c : emit_c, emit_c_to : emit_c_to.clone(), line_directives : line_directives, sanitize : sanitize.clone()),
       &target
     )
   );
@@ -6980,8 +7012,12 @@ run_compile :: (
   with_ir := (backend_for(&target) != Backend.C);
   (units_unasked : bool) = false;
   if(with_ir && (emit_chunks == usize(0)) && !emit_chunks_auto, {
-    // `--emit-llvm` names one file.
-    if(emit_llvm_to.is_empty(), {
+    // `--emit-llvm` names one file. The linker of a static library is another
+    // program's and may read no bitcode, so its objects are machine code.
+    if(static_library, {
+      chunk_no_lto = true;
+    });
+    if(emit_llvm_to.is_empty() && !static_library, {
       units_unasked = true;
       chunk_by_module = true;
       emit_chunks_auto = true;
@@ -6997,9 +7033,9 @@ run_compile :: (
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
   if((cc == BUNDLED_CC) && (!skip_cc || with_ir), {
-    try(fetch_missing_toolchain(io));
+    try(fetch_missing_toolchain(&target, &sysroot, io));
     bundled = match(
-      bundled_cc(&target, &sysroot, static_link, shared_library),
+      bundled_cc(&target, &sysroot, static_link, shared_library, io),
       .Ok(found) => .Some(found),
       .Err(why) => return(.Err(dyn(Box.new(`compile: ${why}`))))
     );
@@ -7098,9 +7134,20 @@ run_compile :: (
     }
   );
   // Several units of an optimized program are as fast as one with ThinLTO alone.
-  if(units_unasked && (optimize != "") && (optimize != "0") && (chunk_no_lto || match(&thin_linker, .Missing(_) => true, _ => false)), {
-    emit_chunks = usize(1);
-    emit_chunks_auto = false;
+  if(with_ir && (units_unasked || chunk_fallback) && (optimize != "") && (optimize != "0"), {
+    match(
+      &thin_linker,
+      .Missing(why) => {
+        if(!units_unasked, println(`One IR file and no ThinLTO: ${why.*}`));
+        emit_chunks = usize(1);
+        emit_chunks_auto = false;
+        chunk_no_lto = true;
+      },
+      _ => if(units_unasked && chunk_no_lto, {
+        emit_chunks = usize(1);
+        emit_chunks_auto = false;
+      })
+    );
   });
   if(chunk_fallback && !with_ir, {
     match(
@@ -7118,7 +7165,7 @@ run_compile :: (
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, true, io),
+      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, true, io),
       .Some(key) => {
         found := if(key.len() == usize(64), find_shared_build(&key, &program, io), Option(SharedBuild).None);
         match(
@@ -7226,8 +7273,6 @@ run_compile :: (
     // They are made from positions, and a clean build has the rows of the text.
     assert(!parses_have_rows(), "rows of a watch in a compile");
     fresh_local_counts_reset();
-    ref_spill_counter_reset();
-    closure_capture_counter_reset();
     if(!warm_reuse && !watch_mode && !starts_with_std(), {
       // Ids are mint-ordinal-shaped, so a COLD compile resets the counters
       // (fresh-process no-op; hygiene for multi-compile processes). A WARM
@@ -7870,6 +7915,8 @@ run_compile :: (
   });
   if(debug_symbols, {
     cmd.arg("-g");
+    // What Visual Studio and WinDbg read, as in a build for `-msvc`; the link writes it to a `.pdb` beside the program.
+    if(bundled.is_some() && is_target_mingw(&target), cmd.arg("-gcodeview"));
     if(line_directives, {
       for(module_key_directories(), named => cmd.arg(`-fdebug-prefix-map=${named.0}=${named.1}`.as_str()));
     });
@@ -7989,7 +8036,7 @@ run_compile :: (
       share.key = String.new();
     });
     if(share.key.len() == usize(16), {
-      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, false, io).unwrap_or(String.new());
+      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, false, io).unwrap_or(String.new());
     });
   });
   for(&_target_flags(&cc, &bundled, &target_triple, &target, &sysroot), flag => cmd.arg(flag.as_str()));
@@ -8056,6 +8103,8 @@ run_compile :: (
   if(static_library, {
     unit_flags := cmd.recorded.clone();
     obj_path := `${output}.o`;
+    chunk_compile_flags = _program_flags(&unit_flags, &link_only_sources);
+    if(!is_target_windows(&target), chunk_compile_flags.push(String.from("-fPIC")));
     cmd.arg("-c");
     if(!is_target_windows(&target), {
       cmd.arg("-fPIC");
@@ -8066,6 +8115,13 @@ run_compile :: (
     lib_plan := _new_cc_plan(_CC_PLAN_STATIC_LIB, cc_program.clone(), c_path.clone(), output.clone());
     lib_plan.argv = cmd.recorded.clone();
     lib_plan.obj_path = obj_path;
+    lib_plan.chunk_flags = chunk_compile_flags;
+    lib_plan.chunk_files = chunk_c_files;
+    lib_plan.chunk_hashes = chunk_text_hashes;
+    lib_plan.chunk_probe = chunk_probe;
+    lib_plan.jobs = jobs;
+    lib_plan.chunk_max_bytes = chunk_max_bytes;
+    lib_plan.jobs_memory_capped = jobs_defaulted;
     lib_plan.ar_out = artifact;
     lib_plan.verbose = verbose;
     lib_plan.units = c_units;
@@ -8224,7 +8280,15 @@ run_compile :: (
     cmd.arg("-lsecur32");
     cmd.arg("-lcrypt32");
   });
-  match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  match(
+    &bundled,
+    .Some(b) => {
+      for(&b.link_flags, flag => cmd.arg(flag.as_str()));
+      for(&nix_store_rpaths(&target, &cmd.recorded), flag => cmd.arg(flag.as_str()));
+      if(debug_symbols && is_target_mingw(&target), cmd.arg("-Wl,--pdb="));
+    },
+    .None => ()
+  );
   // The runtime names this function weakly, for a C library that has none, and
   // a linker takes no member out of a static library for a weak name: without
   // this, a child process with a directory of its own is ENOSYS in every static
@@ -12122,7 +12186,8 @@ _cache_gc :: (
   context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
   report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
-  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
+  toolchains := try(gc_toolchains(io));
+  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s), ${toolchains.to_string()} C toolchain(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
   .Ok(())
 });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
@@ -13173,7 +13238,8 @@ run_version_cmd :: (
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        bring_toolchain_of(&cached_binary_path(&dir), io);
       });
     },
     (action == "list") => {
@@ -13560,6 +13626,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
     _dir := try(io.await(download_version_to(&latest.version, &dest, io)));
+    bring_toolchain_of(&new_exe, io);
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(
@@ -14743,6 +14810,7 @@ Examples:
 
 The bundled C toolchain: clang and lld in one program, with the C library of
 each Linux target, so that '--cc bundled' needs no C compiler on the machine.
+A macOS program is built on a Mac, with the SDK of Apple's Command Line Tools.
 
 Actions:
   path                      Print the toolchain's directory
@@ -14752,10 +14820,11 @@ Actions:
 
 It is looked for in $YO_TOOLCHAIN_DIR, then beside the installed versions of
 yo (<prefix>/lib/yo/toolchains/<id>), then in the cache
-(<cache>/toolchains/<id>). '--cc bundled' fetches it into the cache when it is
+(<cache>/toolchains/<id>). The first build fetches it into the cache when it is
 in none of them, unless YO_OFFLINE=1.
 
-Without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
+On Linux yo compiles with it unless --cc names another compiler. Elsewhere, and
+without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
 bundled toolchain when there is none.
 
 Examples:
@@ -14765,7 +14834,7 @@ Examples:
         `用法：yo toolchain <action>
 
 自带的 C 工具链：一个程序里的 clang 和 lld，加上每个 Linux 目标的 C 库，因此
-'--cc bundled' 不需要机器上有 C 编译器。
+'--cc bundled' 不需要机器上有 C 编译器。macOS 程序在 Mac 上构建，使用 Apple 命令行工具里的 SDK。
 
 动作：
   path                      打印工具链所在目录
@@ -14774,11 +14843,11 @@ Examples:
                             缺少工具链时的错误信息会给出该文件
 
 查找顺序：$YO_TOOLCHAIN_DIR，然后是已安装的 yo 版本旁边
-（<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，'--cc bundled' 会把它下载到缓存，除非
+（<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，第一次构建会把它下载到缓存，除非
 YO_OFFLINE=1。
 
-不带 --cc 时，yo 使用 PATH 上 clang、cc、gcc、zig 中的第一个；都没有时使用自带的
-工具链。
+在 Linux 上，除非用 --cc 指定别的编译器，yo 都用它编译。在其他系统上不带 --cc 时，yo 使用 PATH 上
+clang、cc、gcc、zig 中的第一个；都没有时使用自带的工具链。
 
 示例：
   $ yo toolchain path

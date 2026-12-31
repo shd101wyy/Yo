@@ -165,8 +165,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `Backend.C`       | C                                                      |
 | `Backend.Llvm`    | LLVM IR ([C or LLVM IR](INSTALL.md#c-or-llvm-ir---backend)) |
 
-`yo build --backend <c|llvm>` goes before the field, for every step. A static
-library is not built through LLVM IR yet (E1509): give it `Backend.C`.
+`yo build --backend <c|llvm>` goes before the field, for every step.
 
 ### The heap
 
@@ -213,6 +212,10 @@ are in `THIRD-PARTY-NOTICES.txt` beside `LICENSE.md` in the Yo download, ready t
 | musl | a static musl build: `--target *-unknown-linux-musl`, or a static link on a musl machine | MIT |
 | Unicode data | it calls `to_lowercase` or `to_uppercase` of a string, itself or through `std` | Unicode License v3 |
 | WHATWG's character names | it uses `std/encoding/html` | BSD-3-Clause |
+| mingw-w64's runtime | a build for `*-pc-windows-gnullvm` or `-gnu` | Zope Public License 2.1, and MIT and BSD notices |
+
+The texts for mingw-w64 are in the C toolchain: the files `NOTICES/mingw-w64*.txt` in the directory that `yo toolchain path`
+prints.
 
 A library that you link, OpenSSL for `std/crypto/tls` among them, has its own licence; a static link puts its code into
 the program. A WebAssembly build holds parts of the C library of Emscripten or of the WASI SDK, whose licence texts are in
@@ -240,6 +243,8 @@ those tools. This is our reading of the licences, not legal advice.
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                   |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64                |
 | `CompilationTarget.Aarch64_Pc_Windows_Msvc` | `aarch64-pc-windows-msvc` | Windows ARM64                 |
+| `CompilationTarget.X86_64_Pc_Windows_Gnullvm` | `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `CompilationTarget.Aarch64_Pc_Windows_Gnullvm` | `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly (Emscripten)      |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly (standalone WASI) |
 
@@ -640,6 +645,8 @@ yo build --target wasm32-unknown-emscripten
 | `x86_64-apple-darwin`         | macOS Intel                   |
 | `x86_64-pc-windows-msvc`  | Windows x86-64                |
 | `aarch64-pc-windows-msvc` | Windows ARM64                 |
+| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `wasm32-unknown-emscripten`    | WebAssembly (Emscripten)      |
 | `wasm32-wasip1`          | WebAssembly (standalone WASI) |
 

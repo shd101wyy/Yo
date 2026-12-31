@@ -42,8 +42,6 @@
   has_any_control_flow,
   merge_control_flows,
   expr_info_set_case_executed,
-  expr_info_set_is_primitive_match,
-  expr_info_set_primitive_pattern_values,
   expr_info_adopt_env,
   expr_info_set_lowered_to,
   push_branch_group,
@@ -107,7 +105,7 @@
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
 { in_compile_time_fn_body } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
-{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
+{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, adopt_byte_pointer_literal, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrows_truncate, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 { set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_held, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
 { evaluate_begin_expression, attach_consumed_binding_exit_drops, attach_guard_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
@@ -141,8 +139,7 @@
   new_pattern_ctx,
   compile_pattern,
   match_value,
-  arm_is_classic,
-  pattern_const_values
+  arm_is_classic
 } :: import("./pattern-compile.yo");
 { literal_part_has_effect, object_must_be_built } :: import("../literal-read.yo");
 { AnyError } :: import("std/error");
@@ -231,10 +228,8 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
     )
   );
 });
-/// True when `ty` is a primitive type the pre-IR `switch` emitter handles
-/// (int, float, bool, comptime_*). A match whose scrutinee is one of these and
-/// whose arms are all literal/constant/or-of-literal is stamped
-/// `is_primitive_match` so codegen keeps emitting the `switch`.
+/// Whether a match on a value of type `ty` can test it against literals (int,
+/// float, bool, comptime_*).
 is_matchable_primitive_type :: (fn(ty : &TypeValue) -> bool)(
   is_integer_type(ty) || is_float_type(ty) || is_c_compatible_type(ty) ||
     is_bool_type(ty) || is_comptime_int_type(ty)
@@ -2310,12 +2305,6 @@ _evaluate_match_impl :: (
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&arm_expr), &arm_info);
         });
       });
-      if(scrutinee_is_primitive && classic, {
-        pvals := pattern_const_values(&arm.pattern);
-        if(pvals.len() > usize(0), {
-          expr_info_set_primitive_pattern_values(&mae_info, Option(ArrayList(Option(EvalValue))).Some(pvals));
-        });
-      });
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&pattern_ast), &mae_info);
       // Evaluate arm body
       is_arm_executing := (
@@ -2874,7 +2863,6 @@ _evaluate_match_impl :: (
   // ---------------------------------------------------------------------------
   // Post-loop: final result
   // ---------------------------------------------------------------------------
-  is_primitive_switch := (scrutinee_is_primitive && all_classic);
   // The arm that a known scrutinee takes leaves (`break`, or a `return` of
   // compile-time code): so does the `match`, whatever the other arms do. In code
   // that runs, a `return` stays the arm's: the C holds the other arms too, and
@@ -2888,9 +2876,6 @@ _evaluate_match_impl :: (
         out_taken.set_value(ti.value());
         out_taken.set_path_collection(ti.path_collection());
         out_taken.set_control_flow(ti.control_flow());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_taken, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_taken);
         return(.Ok(Rc.clone(expr.*)));
       }),
@@ -3079,6 +3064,11 @@ _evaluate_match_impl :: (
       try(check_comptime_int_expr_fits(&ci_mb, &result_ty_final_em, ctx));
       ci_mi = (ci_mi + usize(1));
     });
+    // Literal arms of a `*char` `match` are C strings (the cond twin).
+    (bp_mi : usize) = usize(0);
+    while(bp_mi < bodies.len(), bp_mi = (bp_mi + usize(1)), {
+      match(bodies.get(bp_mi).cloned(), .Some(bp) => adopt_byte_pointer_literal(&bp, &result_ty_final_em, &env, ctx), .None => ());
+    });
     (nb_mi : usize) = usize(0);
     while(nb_mi < never_bodies_em.len(), {
       match(never_bodies_em.get(nb_mi).cloned(), .Some(nb) => adopt_never_type(&nb, &result_ty_final_em, ctx), .None => ());
@@ -3088,9 +3078,6 @@ _evaluate_match_impl :: (
     out_em.set_value(out_val_em);
     if(arm_value_roots_computed && type_carries_origin(&result_ty_final_em), {
       expr_info_set_origin(&out_em, &Option(ArrayList(OriginRootPlace)).Some(origin_close_scrutinee_temporary(&arm_value_roots, &scrutinee_expr)));
-    });
-    if(is_primitive_switch, {
-      expr_info_set_is_primitive_match(&out_em, Option(bool).Some(true));
     });
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_em);
     attach_temp_variable_to_expr(expr, true, ctx);
@@ -3215,9 +3202,6 @@ _evaluate_match_impl :: (
             out_ret_em := new_expr_info(&env, &rt);
             out_ret_em.set_value(ret_val_em);
             out_ret_em.set_control_flow(final_cf_em.clone());
-            if(is_primitive_switch, {
-              expr_info_set_is_primitive_match(&out_ret_em, Option(bool).Some(true));
-            });
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ret_em);
           }
         );
@@ -3240,9 +3224,6 @@ _evaluate_match_impl :: (
         out_brk_em := new_expr_info(&env, t_unit());
         out_brk_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_brk_em.set_control_flow(final_cf_em.clone());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_brk_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_brk_em);
       },
       has_control_flow(final_cf_em, .Continue) => {
@@ -3263,9 +3244,6 @@ _evaluate_match_impl :: (
         out_cnt_em := new_expr_info(&env, t_unit());
         out_cnt_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_cnt_em.set_control_flow(final_cf_em);
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_cnt_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_cnt_em);
       },
       true => ()

@@ -1119,6 +1119,7 @@ jobs:
           "$S1" init ./tmp/hello-world --name hello-world
           cd tmp/hello-world
           # --offline: this smoke has no dependency to fetch (S3-8).
+          "$S1" toolchain install
           "$S1" build run --offline
 
   # The Linux language suite, sharded 4 ways (`--shard i/n` stripes the sorted
@@ -1362,8 +1363,8 @@ jobs:
   # then each binary self-emits, ~27 each), which ran back to back as one
   # 93-115 min job. Each leg now builds ONE compiler and emits its C
   # (chunked_gate.sh SIDE=single / SIDE=chunked, the same commands), and
-  # `chunked-gate-compare` runs the unchanged hollow count and byte
-  # comparison on the two uploaded emissions. Same checkout path, same
+  # `chunked-gate-compare` runs the byte comparison
+  # on the two uploaded emissions. Same checkout path, same
   # S1, same flags on both runners, as the bootstrap-fixpoint-stage3 job's
   # cross-runner comparison already relies on.
   chunked-gate:
@@ -1455,12 +1456,12 @@ jobs:
           path: /tmp
           merge-multiple: true
 
-      - name: Compare the two emissions (hollow count + byte identity)
+      - name: Compare the two emissions (byte identity)
         run: SIDE=compare bash scripts/bootstrap/chunked_gate.sh
 
   # Stage 1 built ONCE per battery and shared. Before this job, five Linux jobs
   # (bootstrap-fixpoint, bootstrap-self-test, compiler-internal-tests-selfhosted,
-  # test-tsan, hollow-sweep) each ran their own ~12-minute `yo build` of the
+  # test-tsan) each ran their own ~12-minute `yo build` of the
   # identical seed-built binary: ~50 redundant runner-minutes per battery, and
   # on a runner-constrained queue that is wall-clock too. Since phase 2 of
   # plans/CI_ONE_HOUR.md it is the ONLY seed build of stage 1 in this
@@ -1665,7 +1666,7 @@ jobs:
     # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
     # is printed and there is nothing to compare. They are reports
     # (`continue-on-error`) until their gate is reached, and each then loses
-    # that line: `lower` at CK1's first item, `drops` at its third, `facts`
+    # that line: `lower` at CK1's first item, `facts`
     # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
     #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
     #          or is counted under a reason of LOAN_FACTS_PASS §2
@@ -1673,9 +1674,6 @@ jobs:
     #          checker's over tests/origins and the generators corpus, against
     #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
     #          same logs
-    #   drops  scripts/yir-drop-compare.sh: the emitter's drop trace beside
-    #          the lowered body's drops over the accepted programs of
-    #          tests/origins/unsound, against tests/origins/facts/DROPS.tsv
     name: YIR ledgers (${{ matrix.part }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: [changes, tree-hygiene, stage1]
     if: needs.changes.outputs.code == 'true'
@@ -1690,8 +1688,6 @@ jobs:
           - { part: facts, shard: 1, shards: 4 }
           - { part: facts, shard: 2, shards: 4 }
           - { part: facts, shard: 3, shards: 4 }
-          - { part: drops, shard: 0, shards: 2 }
-          - { part: drops, shard: 1, shards: 2 }
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -1702,10 +1698,8 @@ jobs:
         if: matrix.part == 'tools'
         run: |
           python3 -I scripts/yir-facts-compare.py --self-test
-          python3 -I scripts/yir-drop-compare.py --self-test
           bash -n scripts/yir-facts-gate.sh
           bash -n scripts/check-programs.sh
-          bash -n scripts/yir-drop-compare.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1
         if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
@@ -1737,12 +1731,6 @@ jobs:
         if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
         continue-on-error: true
         run: bash scripts/yir-lower-all.sh --sum /tmp/yir-facts/logs/*.log
-      - name: The drop trace beside the body's drops (stripe ${{ matrix.shard }}/${{ matrix.shards }})
-        if: matrix.part == 'drops' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
-        run: |
-          SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 \
-            bash scripts/yir-drop-compare.sh --only origins --gate ck1
 
   kernel-arena:
     # The gate of `yo kernel check` (plans/backlog/PROOF_KERNEL.md, K2): every
@@ -1986,7 +1974,7 @@ jobs:
             env HOME="$HOME" YO_MAIN_STACK_MB=4096 nice -n 10 /usr/bin/time -v \
             /tmp/yo-stage1 compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/yo-stage2
           kill $SAMPLER || true
-          markers=$(grep -cE '^\s*// (Failed to transpile|Unknown type:)' /tmp/yo-stage2.c || true)
+          markers=$(grep -cE '^\s*// Unknown type:' /tmp/yo-stage2.c || true)
           echo "stage-2 markers: $markers"
           test "$markers" = "0"
 
@@ -2086,10 +2074,6 @@ jobs:
       # swap was simply less than the demand. That was the pre-v0.2.43 heap
       # (plans/archive/BUILD_ON_8GB_MACHINES.md): on the v0.2.43 seed this job peaks at
       # ~5.2 GB RAM with no swap used, so the swapfile is an 8 GB safety net.
-      # A wrong name here compiles, and only an aborted task shows it.
-      - name: "The stage-2 C: a task's moved-out flags guard their own locals"
-        run: python3 -I scripts/check-moved-out-flags.py /tmp/stage2/yo-stage2.c
-
       - name: "Stage 3: self-emit with the stage-2 binary and compare (fixpoint)"
         run: |
           echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled || true
@@ -2295,8 +2279,8 @@ jobs:
   # function bodies — see plans/archive/YO_SELF_STAGE2_HANDOFF.md).
   #
   # Runs scripts/bootstrap/gates_fast.sh, the same tier-1 gate used locally on
-  # every change: two repro compiles, a 23-file battery via `<bin> test` WITH
-  # HOLLOW DETECTION, the codegen-bootstrap corpus diff-test (byte-compared against the
+  # every change: two repro compiles, a 23-file battery via `<bin> test`,
+  # the codegen-bootstrap corpus diff-test (byte-compared against the
   # RECORDED GOLDENS — the TS reference arm it used to diff against is gone with
   # src/), `<bin> check ./std`, `<bin> check ./src` (GATE 4
   # — the compiler type-checking ITSELF; ~137 s, and the only gate that covers
@@ -2304,20 +2288,12 @@ jobs:
   # closure and were type-checked by NOTHING). The script exits non-zero if any
   # of those fail.
   #
-  # HOLLOW DETECTION is the point of the battery: a batch whose `__yo_user_main`
-  # contains "Failed to transpile" reports tests as passing while running nothing
-  # — that once counted 33 files green (issues/retired/yo-self-hollow-test-batch-main.md),
-  # so a bare "N passed" is never sufficient.
-  #
   # Default (libc) allocator on purpose: measured 2026-08-05, mimalloc costs +53%
   # wall and +15% peak footprint on this workload. The fixpoint jobs still use
   # mimalloc because a self-EMIT is memory-bound on a 16 GB box; compiling small
   # test programs is not.
   #
-  # NOW GATES PRs (continue-on-error dropped 2026-08-06). It went green once the
-  # -luring link flag, the atomic refcount cast width and the sync-await RC dup were
-  # fixed; the 20-file battery's HOLLOW detection is the only gate that catches a
-  # batch reporting passes while running nothing.
+  # NOW GATES PRs (continue-on-error dropped 2026-08-06).
   bootstrap-self-test:
     name: Self-hosted `test` subcommand (yo-self tier-1 gates)
     needs: [changes, tree-hygiene, stage1]
@@ -2637,7 +2613,7 @@ jobs:
       - name: Run tests/internal under the self-hosted binary (differential)
         env:
           YO_MAIN_STACK_MB: "4096"
-          # SAME STAGING RATCHET as the tier-1 gates and hollow-sweep jobs,
+          # SAME STAGING RATCHET as the tier-1 gates job,
           # which this job was missed by when the ratchet was wired: the
           # runner's LeakSanitizer verdicts fail a leaking child, and the
           # compiler's in-process compiles have tracked leak debt
@@ -3257,116 +3233,6 @@ jobs:
             --parallel 2 --bail --verbose --target wasm32-wasip1 --profile \
             --shard ${{ matrix.shard }}/2
 
-  # Full-corpus HOLLOW SWEEP under the self-hosted binary.
-  #
-  # Why this exists: bootstrap-self-test runs `<bin> test` on only the 23-file
-  # gates_fast battery, so the other 165 language .test.yo files were exercised
-  # SOLELY by the TypeScript compiler — the one plans/archive/SELF_HOSTING_COMPLETION.md
-  # Phase 2 deletes. scripts/bootstrap/hollow_sweep69.sh was written to close
-  # that and had never been wired into any workflow.
-  #
-  # It scores each file HONESTLY: GREEN requires exit 0 AND an emitted batch
-  # `__yo_user_main` that is not a `// Failed to transpile` comment. A hollow
-  # batch runs no assertions while still reporting "N passed" — the first sweep
-  # found 3 such files, one of them claiming 49 passed
-  # (issues/fixed/yo-self-hollow-language-test-files.md).
-  #
-  # Gated as a RATCHET against scripts/bootstrap/known-failing.tsv so it blocks
-  # any NEW regression today while the known ones are worked down. It compares
-  # <path, verdict> PAIRS and fails in both directions — an un-allowlisted failure
-  # fails, a listed entry that no longer matches fails, and a missing allowlist
-  # file fails loudly rather than scoring everything as new.
-  #
-  # The first CI run of this job also found 2 RED files that PASS on macOS
-  # (tests/ref_local_binding, tests/string/string) — a Linux-only divergence in
-  # yo-self that had never been visible, since neither file is in the 23-file
-  # battery. They are allowlisted with that note.
-  hollow-sweep:
-    name: Full-corpus hollow sweep (language files, self-hosted, stripe ${{ matrix.shard }}/2)
-    needs: [changes, tree-hygiene, stage1]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    # Two stripes since 2026-11-26 (phase 2 of plans/CI_ONE_HOUR.md): one leg
-    # took 40-68 min for every language file. SHARD=i/2 sweeps every other
-    # file of the sorted list and gates the allowlist rows of its own files.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      # The seed-built stage-1 is a NATIVE self-emit: ~9-11.5 GB peak (AGENTS.md),
-      # where the TS-built stage-1 it replaced was capped at 4 GB by
-      # --max-old-space-size. On a 16 GB runner that is marginal, and it showed —
-      # this job died with "The hosted runner lost communication with the server"
-      # (the CPU/memory-starvation signature) on the first seed-driven run, while
-      # the other two converted jobs survived by luck. Take the same headroom the
-      # bootstrap-fixpoint job already does. NOTE /swapfile is taken (the runner
-      # ships with one active — "Text file busy"); use the /mnt resource disk.
-      - name: Add swap space
-        run: |
-          sudo fallocate -l 8G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-          free -h
-
-      - name: Install OpenSSL dev (for std/http in the compiler closure)
-        run: |
-          # Drop the runner image's third-party apt sources first — see APT_OPTS.
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
-
-      # 2.3: NO bun/node — the sweep scores only the self-hosted binary; the
-      # SEED builds stage-1.
-      - name: Install the seed compiler (previous release)
-        uses: ./.github/actions/install-seed
-        with:
-          version: ${{ env.SEED_VERSION }}
-
-      - name: Fetch the project's Yo dependencies
-        uses: ./.github/actions/install-deps
-
-      - name: "Stage 1: download the self-hosted compiler (built ONCE by the `stage1` job)"
-        # One `yo build` per battery instead of one per self-hosted job — the
-        # binary is the same seed-built stage 1 every one of these jobs used to
-        # rebuild for itself (P2.5 step 24b: `yo build` stays the canonical
-        # builder; it just runs in `stage1`).
-        uses: actions/download-artifact@v8
-        with:
-          name: yo-stage1
-      - name: Install the stage-1 binary
-        run: |
-          chmod +x yo-stage1
-          mv yo-stage1 /tmp/yo-stage1
-
-      - name: Sweep every language test file through the self-hosted binary
-        env:
-          YO_MAIN_STACK_MB: "4096"
-          # Same staging ratchet as the tier-1 job — see that job's comment.
-          YO_TEST_LEAK_VERDICT: "0"
-        run: SHARD=${{ matrix.shard }}/2 BIN=/tmp/yo-stage1 OUT=/tmp/hsweep bash scripts/bootstrap/hollow_sweep69.sh
-
-      # results.txt alone is a scorecard, not a diagnosis — the first CI run of
-      # this job reported two RED files with no way to see WHY. Upload the
-      # per-file logs too (they are one small log per test file).
-      - name: Upload sweep results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hollow-sweep-results-${{ matrix.shard }}
-          path: |
-            /tmp/hsweep/results.txt
-            /tmp/hsweep/*.log
-          if-no-files-found: ignore
-
   # ── The single required check ──────────────────────────────────────────────
   #
   # WHY THIS JOB EXISTS (added 2026-10-06): the ruleset's required-checks list
@@ -3422,7 +3288,6 @@ jobs:
       - test-wasm32_emscripten-smoke
       - test-wasm32_wasi
       - tree-hygiene
-      - hollow-sweep
     # Runs when dependencies succeeded OR failed (so it can report the
     # failure), but not when the run itself is cancelled/superseded: a
     # cancelled battery reports no verdict and the merge must stay blocked —
