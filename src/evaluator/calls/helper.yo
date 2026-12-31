@@ -851,6 +851,51 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
   );
   .Ok(())
 });
+/// `place.*` of an evaluated place that holds a reference: what it refers to,
+/// read where `expected` is expected.
+read_through_reference :: (fn(place : &AstExpr, expected : &Option(ExpectedTypeCtx), env : &Environment, ctx : &mut EvalContext, ensures(!node_is_preevaluated(ast_expr_id(place)) || r.is_err())) -> (r : Result(AstExpr, AnyError)))({
+  // The node `place.*` as a user's `lhs.*.*` reads: a written star (not
+  // `make_deref_expr`'s synthesized one, which the deref evaluator reads as a
+  // `Deref` payload step), so the evaluator's `.*`-on-a-reference-place arm
+  // yields the referent. The star sits just past the place's token, never
+  // AT a recorded deref site.
+  ra_at := ast_expr_token(place);
+  ra_dot := Rc.new(
+    TokenData(
+      kind : TokenKind.Dot,
+      value : intern_token_str(String.from(".")),
+      row : ra_at.*.row,
+      column : ra_at.*.column,
+      character : ra_at.*.character,
+      byte_offset : ra_at.*.byte_offset,
+      module_path : Rc.clone(ra_at.*.module_path),
+      input : Rc.clone(ra_at.*.input)
+    )
+  );
+  ra_star := Rc.new(
+    TokenData(
+      kind : TokenKind.Operator,
+      value : intern_token_str(String.from("*")),
+      row : ra_at.*.row,
+      column : ra_at.*.column,
+      character : ra_at.*.character,
+      byte_offset : (ra_at.*.byte_offset + u32(ra_at.*.value.*.len())),
+      module_path : Rc.clone(ra_at.*.module_path),
+      input : Rc.clone(ra_at.*.input)
+    )
+  );
+  ra_args := ArrayList(AstExpr).new();
+  ra_args.push(Rc.clone(place));
+  ra_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ra_star)));
+  ra_deref := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ra_dot.clone())), Rc.new(ra_args), true, ra_dot));
+  ra_saved_exp := ctx.expected_type.clone();
+  ctx.expected_type = expected.clone();
+  mark_node_preevaluated(ast_expr_id(place));
+  ra_out := try(evaluate_expression_raw(&ra_deref, env, ctx));
+  unmark_node_preevaluated(ast_expr_id(place));
+  ctx.expected_type = ra_saved_exp;
+  .Ok(ra_out)
+});
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
 /// borrow by its type). The slot takes a place of type `U`, and the argument
@@ -900,47 +945,7 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   if(!referent_is_slot && (!are_types_compatible(&t_slot_pointee(&ra_ty), resolved_pt) || (!slot_is_open && are_types_compatible(&ra_ty, resolved_pt))), {
     return(.Ok(evaled_arg));
   });
-  // The node `arg.*` as a user's `lhs.*.*` reads: a written star (not
-  // `make_deref_expr`'s synthesized one, which the deref evaluator reads as a
-  // `Deref` payload step), so the evaluator's `.*`-on-a-reference-place arm
-  // yields the referent. The star sits just past the argument's token, never
-  // AT a recorded deref site.
-  ra_at := ast_expr_token(&evaled_arg);
-  ra_dot := Rc.new(
-    TokenData(
-      kind : TokenKind.Dot,
-      value : intern_token_str(String.from(".")),
-      row : ra_at.*.row,
-      column : ra_at.*.column,
-      character : ra_at.*.character,
-      byte_offset : ra_at.*.byte_offset,
-      module_path : Rc.clone(ra_at.*.module_path),
-      input : Rc.clone(ra_at.*.input)
-    )
-  );
-  ra_star := Rc.new(
-    TokenData(
-      kind : TokenKind.Operator,
-      value : intern_token_str(String.from("*")),
-      row : ra_at.*.row,
-      column : ra_at.*.column,
-      character : ra_at.*.character,
-      byte_offset : (ra_at.*.byte_offset + u32(ra_at.*.value.*.len())),
-      module_path : Rc.clone(ra_at.*.module_path),
-      input : Rc.clone(ra_at.*.input)
-    )
-  );
-  ra_args := ArrayList(AstExpr).new();
-  ra_args.push(evaled_arg.clone());
-  ra_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ra_star)));
-  ra_deref := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ra_dot.clone())), Rc.new(ra_args), true, ra_dot));
-  ra_saved_exp := ctx.expected_type.clone();
-  ctx.expected_type = Option(ExpectedTypeCtx).None;
-  mark_node_preevaluated(ast_expr_id(&evaled_arg));
-  ra_out := try(evaluate_expression_raw(&ra_deref, env, ctx));
-  unmark_node_preevaluated(ast_expr_id(&evaled_arg));
-  ctx.expected_type = ra_saved_exp;
-  .Ok(ra_out)
+  read_through_reference(&evaled_arg, &Option(ExpectedTypeCtx).None, env, ctx)
 });
 /// `v` is a local whose VALUE is a `&mut` reference, not a reference binding.
 _holds_mut_reference :: (fn(v : &Variable) -> bool)(
@@ -7128,8 +7133,9 @@ create_specialized_function_inline :: (
                         .Some(_) => t_slot_with_pointee(match(sp_slot_f.get(sp_si).cloned(), .Some(s) => s, .None => Rc.new(TypeValueNode.Unit)), &sp_st),
                         .None => cond(
                           // A binder-typed by-value slot keeps its mode at the
-                          // specialization (`v : T` at `T := &U`, R3).
-                          match(sp_slot_f.get(sp_si).cloned(), .Some(os) => t_slot_is_binder_slot(&os), .None => false) => t_value_slot(&sp_st),
+                          // specialization (`v : T` at `T := &U`, R3), and so
+                          // does the binder with no name of `v : Impl(Tr)`.
+                          match(sp_slot_f.get(sp_si).cloned(), .Some(os) => (t_slot_is_binder_slot(&os) || (is_opaque_impl_type(&os) && t_slot_is_borrow(&sp_st))), .None => false) => t_value_slot(&sp_st),
                           true => t_slot(&sp_st, match(sp_pir_f.get(sp_si).copied(), .Some(b) => b, .None => false), match(sp_pio_f.get(sp_si).copied(), .Some(b) => b, .None => false))
                         )
                       )
@@ -11707,7 +11713,7 @@ export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers,
 export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
-export(check_if_function_parameter_matches_argument, reference_argument_as_referent, reject_reference_to_a_reference, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
+export(check_if_function_parameter_matches_argument, read_through_reference, reference_argument_as_referent, reject_reference_to_a_reference, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
 export(validate_where_constraints_for_call, check_decided_requires_for_call);
 export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);

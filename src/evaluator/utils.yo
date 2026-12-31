@@ -12098,7 +12098,17 @@ _arg_lends_slot :: (
   arg_depth := match(
     if(projection_call_mode_of(&s, ctx).is_some(), projection_call_callee_type(&s, ctx), Option(TypeValue).None),
     .Some(cft) => _reference_depth(&fn_result_slot(&cft)),
-    .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&s)), .Some(ai) => _reference_depth(&ai.ty()), .None => usize(0))
+    .None => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&s)),
+      // A reference binding passed on (`id(x)`, `x : &(T, p)`) is read as the
+      // place it refers to, one level under the reference the call passes.
+      .Some(ai) => match(
+        ai.source_variable(),
+        .Some(v) => if(ast_expr_is_atom(&s) && variable_is_reference_binding(&v) && !is_reference_deref_site(&ast_expr_token(&s)), _reference_depth(&variable_slot_type(&v)), _reference_depth(&ai.ty())),
+        .None => _reference_depth(&ai.ty())
+      ),
+      .None => usize(0)
+    )
   );
   (arg_depth > usize(0)) && (arg_depth < slot_depth)
 });
