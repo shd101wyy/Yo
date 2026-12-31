@@ -32,6 +32,8 @@ A template string lends what it prints, and so does any `&T` parameter. `constan
 
 The field is an object of its own, of static storage, as a constant is: one for the type when its declaration gives the value, one for each constant that holds it when a construction does. A method may return `&self.n`: the object is not the frame's.
 
+The object that the field is read off still runs, once, when it is computed (`&make().tag`): `static_lend` leaves that form to `lower`, and `lower_path` gives the constant after the object.
+
 ## Test
 
-`tests/constant-lend.test.yo`, "a compile-time field".
+`tests/constant-lend.test.yo`, "a compile-time field" and "a compile-time field of a call's result".

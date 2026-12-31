@@ -2,6 +2,8 @@
 // 3), so its address is a static object, valid after the function returns.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 { Display } :: import("std/fmt");
 Foo :: struct(n : i32);
 Pair :: struct(b : Foo, k : i32);
@@ -155,6 +157,22 @@ _makes :: (fn(count : &mut i32) -> _Tagged)({
   count.* = (count.* + i32(1));
   _Tagged(k : i32(2))
 });
+_Log :: struct(seen : Rc(RefCell(i32)));
+impl(
+  _Log,
+  make : (fn(self : &Self) -> _Tagged)({
+    self.seen.*.with_mut(n => {
+      n.* = (n.* + i32(1));
+    });
+    _Tagged(k : i32(2))
+  }),
+  count : (fn(self : &Self) -> i32)(self.seen.*.with(n => n.*))
+);
+_Shelf :: struct(items : ArrayList(_Tagged));
+impl(
+  _Shelf,
+  tag_at : (fn(self : &Self, i : usize) -> &i32)(&self.items(i).tag)
+);
 _SEVEN_NINE :: _Counted(n : i32(9), k : i32(1));
 _HOLDER :: _Holder(inner : _Counted(n : i32(11), k : i32(3)), m : i32(4));
 test("a compile-time field", {
@@ -169,7 +187,26 @@ test("a compile-time field", {
   a := _Of(i32(3))(k : i32(0));
   b := _Of(i32(5))(k : i32(0));
   assert(_plus(&a.size, &b.size) == i32(8), "of two instances");
+});
+// The object is computed, so it still runs, once.
+test("a compile-time field of a call's result", {
   (mut(made) : i32) = i32(0);
-  assert(_plus(&_makes(&mut made).tag, &i32(1)) == i32(8), "of a call's result");
-  assert(made == i32(1), "the call runs once");
+  assert(_plus(&_makes(&mut made).tag, &i32(1)) == i32(8), "lent to a call");
+  assert(made == i32(1), "lent to a call: once");
+  assert(_plus(_makes(&mut made).tag, i32(1)) == i32(8), "lent without `&`");
+  assert(made == i32(2), "without `&`: once");
+  assert(`${_makes(&mut made).tag}` == "7", "in a template string");
+  assert(made == i32(3), "in a template string: once");
+  x := _makes(&mut made).tag;
+  assert((x == i32(7)) && (made == i32(4)), "by value: once");
+  counted := _Log(seen : Rc.new(RefCell(i32).new(i32(0))));
+  assert(_plus(&counted.make().tag, &i32(0)) == i32(7), "of a method without a `&mut`");
+  assert(counted.count() == i32(1), "a method without a `&mut`: once");
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  mut(items) := ArrayList(_Tagged).new();
+  items.push(_Tagged(k : i32(5)));
+  shelf := _Shelf(items : items);
+  p := shelf.tag_at(usize(0));
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(p.* == i32(7), "of an element, returned from a method");
 });
