@@ -765,6 +765,19 @@ The parts of a compile without the cache (M):
   through Nix's wrapper. Nothing is kept between two runs of `yo`.
 - **`ld.lld` links the program** on Linux when it stands beside the clang of the build, `--target` is this machine and
   `--cflags` has no word for the linker (`_quick_linker`, `src/cli.yo`).
+- **A small program does not read headers that nothing in it needs.** `<math.h>` was in every program for the spelling of
+  infinity and NaN and for `fmod`; the C has gcc's and clang's builtins for them now. The synchronous system helpers (files,
+  signals, the terminal, sockets) and their headers are there only when the program calls one of them, starts a task or a
+  thread, or uses TLS (`_needs_sys_runtime`, `src/codegen/functions/generation.yo`). A program that names something of C
+  itself (`c_include`, `extern`) has all of it as before, since its C may lean on them. `clang -c` of that C, x86_64
+  Linux (M):
+
+  | | before | without the helpers | without `<math.h>` too |
+  | --- | ---: | ---: | ---: |
+  | `println` | 0.53 G | 0.47 G | 0.34 G |
+  | the same, `-O2` | 0.65 G | 0.59 G | 0.46 G |
+  | `HashMap`, `BTreeMap`, `ArrayList` | 0.98 G | 0.92 G | 0.79 G |
+  | the same, `-O2` | 2.11 G | 2.05 G | 1.91 G |
 - **Not done, waits until LLVM is the default on Linux: the async runtime as an object of its own.** It is the same 184
   functions of C in every program with `io.async`, compiled again each time. In a shared object the program that reads a
   file costs 1.27 G instead of 1.68 G in `cc1`, and 4.80 G instead of 8.24 G with `--optimize 2` (M, by hand).
