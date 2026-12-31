@@ -818,20 +818,14 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
   if(!(t_slot_is_borrow(&arg_ty) && (type_key(&t_slot_pointee(&arg_ty)) == type_key(pointee))), {
     return(.Ok(()));
   });
-  (mut(declared) : TypeValue) = bound.clone();
-  // A parameter whose pointee is a reference takes one level more.
-  if(t_slot_is_borrow(pointee), {
-    declared = t_slot_pointee(&declared);
-  });
-  if(!(t_slot_is_borrow(&declared) && t_slot_is_borrow(&t_slot_pointee(&declared))), {
-    return(.Ok(()));
-  });
   deref_site := is_reference_deref_site(&ast_expr_token(arg));
   lent := peeled_lend_marker(ast_expr_id(arg)).is_some();
-  if(deref_site && !lent && !t_slot_is_borrow(&t_slot_pointee(&t_slot_pointee(&declared))), {
+  if(lent && !deref_site, {
     return(.Ok(()));
   });
-  if(lent && !deref_site, {
+  // `r.*` holds one reference less than `r`, and `&r.*` is as deep as `r`.
+  read := if(deref_site && !lent, usize(1), usize(0));
+  if(reference_depth(&bound) <= (reference_depth(pointee) + usize(1) + read), {
     return(.Ok(()));
   });
   name := ast_expr_token(arg).*.value.*.clone();
