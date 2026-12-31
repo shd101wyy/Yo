@@ -255,6 +255,17 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
 
+### std against a model
+
+Both make random programs or steps, compute the answers in Python and exit with 1 on a difference. Run them with new
+seeds after a change to the part of std they cover, or to how its code is compiled.
+
+- `scripts/std-values-fuzz.py --yo <yo> --seed 1 --seeds 4`: the integer methods, `parse`, the string methods, format
+  specs and the text of floats.
+- `scripts/std-collections-fuzz.py --yo <yo> --seeds 300`: `HashMap`, `BTreeMap`, `OrderedMap`, `Deque`,
+  `PriorityQueue` and `ArrayList` against dict and list, under AddressSanitizer. Its Yo half is
+  `scripts/std-collections-fuzz.yo`.
+
 ### Partial application (`_`)
 
 Syntax lives in `yo-syntax.instructions.md`; tests in `tests/fn.test.yo`. `_` works only on comptime
