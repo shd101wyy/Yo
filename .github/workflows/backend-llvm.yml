@@ -120,11 +120,12 @@ jobs:
               'cli': numbered(6),
               'twins': [{'label': 'compilers'}],
               'memory': [{'label': 'peak'}],
-              'clangs': [{'label': cc, 'cc': cc} for cc in ('18.1.8', '22.1.8', '23.1.5', 'zig')],
+              'clangs': [{'label': cc, 'cc': cc} for cc in ('17.0.6', '22.1.8', '23.1.5', 'zig')],
               'repeat': [{'label': f'{name}-O{o}', 'files': files, 'optimize': o} for name, files in (('threads', THREADS), ('tasks', TASKS), ('io', IO)) for o in (0, 2)],
               'checks': numbered(4),
               'programs': [{'label': seed} for seed in ('1000', '2000', '3000')],
               'debug': [{'label': 'information'}],
+              'examples': [{'label': 'projects'}],
           }
           windows = [p for p in platforms if p.startswith('windows') and p in NATIVE and set(ON_WINDOWS) & set(parts)]
           unknown = [p for p in platforms if p not in {**TARGETS, **LINUX}]
@@ -908,11 +909,31 @@ jobs:
           YO_EMIT_REPORT: "1"
         run: |
           CC=clang; [ "${{ matrix.cc }}" = zig ] && { CC=zig; SAN=--disable-sanitize; }
-          set -o pipefail; r=0
-          bash scripts/test-groups.sh ./yo-suite.exe 16 ./std -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/std.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
-          bash scripts/test-groups.sh ./yo-suite.exe 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4 \
-            -- --verbose --c-compiler $CC $SAN 2>&1 | tee logs/suite.log | grep -v 'llvm: \(printed\|left\) \S*:' || r=1
+          r=0
+          # Once (arm64, 2026-12-31) the script of a job ended without a word: its code and the machine's room are said.
+          part() { # part <log> <which tests>...
+            local log=logs/$1.log rc; shift
+            bash scripts/test-groups.sh ./yo-suite.exe 16 "$@" -- --verbose --c-compiler $CC $SAN > "$log" 2>&1; rc=$?
+            grep -v 'llvm: \(printed\|left\) \S*:' "$log" || true
+            echo "$log: rc=$rc"
+            [ $rc = 0 ] || { r=1; df -h .; grep -E '^(Mem|Swap)' /proc/meminfo; }
+          }
+          part std ./std
+          part suite ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4
           exit $r
+      # raylib is built from its release, for a program that finds it with pkg-config.
+      - name: The example projects
+        if: ${{ matrix.part == 'examples' }}
+        run: |
+          choco install pkgconfiglite -y --no-progress > choco.txt || { tail -15 choco.txt; exit 1; }
+          raylib=$(cygpath -m "$RUNNER_TEMP")/raylib
+          git clone -q --depth 1 --branch 5.5 https://github.com/raysan5/raylib "$raylib-src"
+          cmake -S "$raylib-src" -B "$raylib-out" -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$raylib"
+          cmake --build "$raylib-out"
+          cmake --install "$raylib-out" > /dev/null
+          export PKG_CONFIG_PATH="$raylib/lib/pkgconfig" PATH="$(cygpath -u "$raylib")/bin:$PATH"
+          pkg-config --cflags --libs raylib
+          TEST_OPTIONS="$SAN" bash scripts/example-projects.sh ./yo-suite.exe "$RUNNER_TEMP/examples"
       - name: Repeat
         if: ${{ matrix.part == 'repeat' }}
         env:

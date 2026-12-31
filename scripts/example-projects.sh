@@ -3,7 +3,8 @@
 # backend (llvm and c when none is named) with this tree's std. They are cloned into <directory> when they are not there.
 # Exit 1 when one does not build or a test of it fails.
 #
-# raylib-yo and tetris-yo need raylib where pkg-config finds it. EXAMPLES="a b" takes some of them.
+# raylib-yo and tetris-yo need raylib where pkg-config finds it. EXAMPLES="a b" takes some of them. TEST_OPTIONS are more
+# options of `yo test`: --disable-sanitize on Windows arm64, where LLVM has no sanitizer runtime.
 set -u
 [ $# -ge 2 ] || { echo "usage: example-projects.sh <yo> <directory> [backend ...]"; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd); std=$root/std
@@ -29,7 +30,7 @@ for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo te
   for b in "$@"; do
     rm -rf yo-out
     run "$p-build-$b" "$yo" build $step --std-path "$std" --backend "$b" || continue
-    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" --parallel 1
+    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" --parallel 1 ${TEST_OPTIONS:-}
   done
 done
 exit $failed
