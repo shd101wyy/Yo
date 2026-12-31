@@ -5292,6 +5292,14 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
 /// through a `ref` handle the binding holds or through a borrow it is does
 /// not write the binding and is not listed.
 (g_audit_mut_bindings : bool) = debug_knob(`YO_AUDIT_MUT_BINDINGS`).is_some();
+/// `yo fix` repairs every E0917 of a file in one evaluation: a site that has
+/// a repair is recorded (`emit_deferred_error`) and the evaluation goes on. It
+/// stopped at the first one, and `fix` gives up after ten passes
+/// (issues/fixed/2026-12-31-fix-marks-one-binding-a-pass-and-stops-after-ten.md).
+(mut(g_mut_repairs_collect) : bool) = false;
+set_mut_repairs_collect :: (fn(v : bool) -> unit)({
+  g_mut_repairs_collect = v;
+});
 // ---------------------------------------------------------------------------
 // Decision 43 N1f/N3: a closure that is `FnMut` by its captures at an `Fn` slot
 // ---------------------------------------------------------------------------
@@ -5475,16 +5483,16 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
   // `mut(...)`. Lexical and unambiguous for a local, pattern, destructuring
   // or compile-time binding, whose declaration token IS the name; a
   // parameter-like binding takes no marker, so it gets none.
-  try(
-    raise_flow_violation(
-      if(
-        !is_param_like && (v.*.*.token.*.value.* == name),
-        with_primary_repair_at_token(&err, &v.*.*.token, &`mut(${name})`, &`declare \`${name}\` as \`mut(${name})\``),
-        err
-      ),
-      ctx
-    )
-  );
+  if(is_param_like || (v.*.*.token.*.value.* != name), {
+    try(raise_flow_violation(err, ctx));
+    return(.Ok(()));
+  });
+  repaired := with_primary_repair_at_token(&err, &v.*.*.token, &`mut(${name})`, &`declare \`${name}\` as \`mut(${name})\``);
+  if(g_mut_repairs_collect, {
+    repaired.diagnostics.iter().for_each(d => emit_deferred_error(d));
+    return(.Ok(()));
+  });
+  try(raise_flow_violation(repaired, ctx));
   .Ok(())
 });
 /// The binding whose own storage the place `place` names: `x`, a field of a
@@ -21281,4 +21289,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, set_mut_repairs_collect, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

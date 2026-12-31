@@ -231,7 +231,7 @@
   flush_stdout
 } :: import("./diagnostics.yo");
 { set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
-{ set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
+{ set_generic_bounds_check, gbc_is_duck_binder, set_mut_repairs_collect } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
 { set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
@@ -3319,6 +3319,7 @@ run_fix :: (
     return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   try(_index_std_exports(std_path.clone(), io));
+  set_mut_repairs_collect(true);
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -3405,7 +3406,8 @@ run_fix :: (
           diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
-            .Some(r) => if(r.span.path == file, {
+            // Two writes of one binding carry the same repair: one edit.
+            .Some(r) => if((r.span.path == file) && !announced.iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
               pending.push(
                 _PendingFix(
                   row : r.span.row,
@@ -3480,6 +3482,7 @@ run_fix :: (
       });
     });
   });
+  set_mut_repairs_collect(false);
   cond(
     dry_run => println(`fix: dry run — nothing written`),
     (total_applied == usize(0)) => println(`fix: no repairs applied`),
