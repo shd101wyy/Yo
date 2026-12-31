@@ -52,7 +52,7 @@ template put a backslash before an interpolation, which a Yo template does
 not interpolate — it built a literal `${vname}` into the path and returned
 `.None` everywhere, masked before 2026-09-03 by mingw's runtime sitting on
 PATH. Fixed with it; the trap itself is
-[`issues/backslash-then-interpolation-in-a-template-is-not-interpolated.md`](../backslash-then-interpolation-in-a-template-is-not-interpolated.md).)
+[`issues/fixed/backslash-then-interpolation-in-a-template-is-not-interpolated.md`](../backslash-then-interpolation-in-a-template-is-not-interpolated.md).)
 Second, the CI route: `test-native` already installs
 the choco LLVM clang and puts it first on PATH, and that clang's
 x86_64-pc-windows-msvc ASan runtime ships INSIDE the LLVM distribution

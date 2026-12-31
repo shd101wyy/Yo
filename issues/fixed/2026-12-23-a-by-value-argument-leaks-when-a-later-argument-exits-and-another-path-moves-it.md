@@ -69,4 +69,4 @@ out. It is not repaired: it goes with v0.2.99.
 
 Tests: `tests/return-operand-exit-drops.test.yo`.
 
-Related: `issues/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md`, the same exit with a temporary.
+Related: `issues/fixed/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md`, the same exit with a temporary.

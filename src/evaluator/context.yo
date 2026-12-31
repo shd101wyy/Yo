@@ -438,7 +438,10 @@ CalledComptimeFnCache :: struct(
   arg_facts : ArrayList(CtfeArgFacts),
   facts_epoch : u64,
   /// `eval_value_marks(&arg_values)`.
-  arg_marks : ArrayList(TypeMark)
+  arg_marks : ArrayList(TypeMark),
+  /// The module whose evaluation made the call (`logged_owner`): the functions in
+  /// `value` are its functions, and go with it.
+  made_by : String
 );
 /// Per-function CTFE cache bucket, keyed by `func_id`.
 ///
@@ -4621,15 +4624,16 @@ newest_impl_in_flight_index_for :: (fn(recv_id : &String) -> Option(usize))({
   found
 });
 /// The stack index of the newest in-flight impl whose receiver is `receiver`
-/// and whose trait entry being evaluated declares the function `label`.
-impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
+/// and whose trait entry being evaluated declares `label`: a function, or with
+/// `function` false a constant or an associated type.
+impl_in_flight_index_declaring :: (fn(receiver : &TypeValue, label : &String, function : bool, ensures(r.is_none() || (impl_in_flight_len() > usize(0)))) -> (r : Option(usize)))({
   (receiver_key : Option(String)) = Option(String).None;
   (i : usize) = impl_in_flight_len();
   while(i > usize(0), {
     i = (i - usize(1));
-    declares := g_impls_in_flight.with({ i, label : &label.* }(xs) => match(
+    declares := g_impls_in_flight.with({ i, function, label : &label.* }(xs) => match(
       &xs(i).current_trait_ty,
-      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => is_function_type(&body.field_types()(at)), .None => false),
+      .Some(Rc(.TraitT({ body }))) => match(body.field_labels().index_of(label), .Some(at) => (is_function_type(&body.field_types()(at)) == function), .None => false),
       _ => false
     ));
     if(declares, {

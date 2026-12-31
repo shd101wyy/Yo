@@ -1,0 +1,47 @@
+//! The length of an array is known while its type is made
+//! (issues/fixed/2026-12-31-an-array-type-whose-length-is-a-run-time-value-has-the-length-zero.md).
+{ assert } :: import("std/assert");
+
+twice :: (fn(n : usize) -> usize)(n * usize(2));
+
+twice_at_compile_time :: (fn(comptime(n) : usize) -> comptime(usize))(n * usize(2));
+
+test("a length that only a run knows is refused", {
+  comptime_expect_error({
+    S :: struct(w : Array(u8, twice(usize(3))));
+    size_of(S)
+  }, "known at compile time");
+  comptime_expect_error(size_of(Array(u8, usize(7).min(usize(3)))), "known at compile time");
+  comptime_expect_error({
+    f :: (fn(n : usize) -> usize)(size_of(Array(u8, n)));
+    f(usize(3))
+  }, "known at compile time");
+  comptime_expect_error({
+    n := twice(usize(3));
+    a := Array(u8, n).fill(u8(1));
+    a.len()
+  }, "known at compile time");
+  comptime_expect_error({
+    H :: (fn(comptime(N) : usize) -> comptime(Type))(struct(w : Array(u8, twice(N))));
+    size_of(H(usize(3)))
+  }, "known at compile time");
+});
+
+Row :: (fn(comptime(N) : usize) -> comptime(Type))(struct(cells : Array(u8, twice_at_compile_time(N)), last : Array(u8, N + usize(1))));
+
+COUNT :: usize(4);
+
+LIMIT :: Option(usize).Some(usize(5));
+
+Picked :: struct(w : Array(u8, match(LIMIT, .Some(n) => n, .None => usize(0))));
+
+pair_of :: (fn(generic(T : Type, N : usize), xs : &Array(T, N)) -> usize)(size_of(Array(T, N)) + xs.len());
+
+test("a length that the compiler works out", {
+  assert(size_of(Row(usize(3))) == usize(10), "6 + 4");
+  assert(size_of(Array(u16, COUNT)) == usize(8), "a constant");
+  assert(size_of(Picked) == usize(5), "a match");
+  assert(size_of(Array(u8, size_of(u64))) == usize(8), "a size");
+  xs := Array(u8, _)(1, 2, 3);
+  assert(pair_of(&xs) == usize(6), "a generic parameter");
+});
