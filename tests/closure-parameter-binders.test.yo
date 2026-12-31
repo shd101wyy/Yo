@@ -1,0 +1,34 @@
+//! A closure literal at an `Impl(Fn(...))` slot whose parameters mention a type
+//! variable that no field holds (`Tag(A)`), or an array of a length the call
+//! binds (`Array(T, N)`): the closure is checked and compiled at the call's
+//! types
+//! (issues/fixed/2026-12-25-a-closure-parameter-over-a-phantom-type-variable-emits-c-that-does-not-compile.md,
+//! issues/fixed/2026-12-26-a-closure-parameter-over-an-array-of-a-generic-length-emits-c-that-does-not-compile.md).
+{ assert } :: import("std/assert");
+Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
+Pair :: (fn(comptime(T) : Type, comptime(U) : Type) -> comptime(Type))(struct(n : i32, u : U));
+_tagged :: (fn(generic(A : Type), s : A, f : Impl(Fn(v : Tag(A)) -> i32)) -> i32)(f(Tag(A)(n : i32(2))));
+_lent :: (fn(generic(A : Type), s : A, f : Impl(Fn(v : &Tag(A)) -> i32)) -> i32)({
+  t := Tag(A)(n : i32(3));
+  f(&t)
+});
+_deep :: (fn(generic(A : Type), s : A, f : Impl(Fn(v : Tag(Option(A))) -> i32)) -> i32)(f(Tag(Option(A))(n : i32(4))));
+_back :: (fn(generic(A : Type), s : A, f : Impl(Fn(n : i32) -> Tag(A))) -> i32)(f(i32(5)).n);
+_half :: (fn(generic(A : Type, B : Type), a : A, b : B, f : Impl(Fn(v : Pair(A, B)) -> B)) -> B)(f(Pair(A, B)(n : i32(1), u : b)));
+test("a phantom type argument", {
+  assert(_tagged(i32(1), v => v.n) == i32(2), "at i32");
+  assert(_tagged("s", v => (v.n * i32(10))) == i32(20), "at str");
+  assert(_lent(i32(1), v => v.n) == i32(3), "lent");
+  assert(_deep(i32(1), v => v.n) == i32(4), "under another type");
+  assert(_back(true, n => Tag(bool)(n : (n + i32(1)))) == i32(6), "in the result");
+  assert(_half("s", i32(7), v => (v.u + v.n)) == i32(8), "beside one that a field holds");
+});
+_first :: (fn(generic(N : usize), v : Array(u8, N), f : Impl(Fn(x : Array(u8, N)) -> usize)) -> usize)(f(v));
+_each :: (fn(generic(T : Type, N : usize), v : Array(T, N), f : Impl(Fn(x : &Array(T, N)) -> usize)) -> usize)(f(&v));
+_two :: (fn(generic(N : usize, M : usize), a : Array(u8, N), b : Array(u8, M), f : Impl(Fn(x : Array(u8, N), y : Array(u8, M)) -> usize)) -> usize)(f(a, b));
+test("an array of the call's length", {
+  assert(_first(Array(u8, usize(3)).fill(u8(1)), x => (usize(x(usize(2))) + x.len())) == usize(4), "three");
+  assert(_first(Array(u8, usize(5)).fill(u8(2)), x => (usize(x(usize(4))) + x.len())) == usize(7), "five");
+  assert(_each(Array(i32, usize(4)).fill(i32(9)), x => (usize(x.*(usize(3))) + x.*.len())) == usize(13), "lent, of any element");
+  assert(_two(Array(u8, usize(1)).fill(u8(1)), Array(u8, usize(2)).fill(u8(1)), (x, y) => ((x.len() * usize(10)) + y.len())) == usize(12), "two lengths");
+});

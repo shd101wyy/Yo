@@ -1,0 +1,33 @@
+//! `T.name(x)` where `T` has a static function of that name from several
+//! impls: the argument picks one, on a primitive as on a struct or an enum. The
+//! first impl answered on a primitive, so `i32.from(x)` with an `i16` converted
+//! it as another type
+//! (issues/fixed/2026-12-17-static-from-or-try-from-on-an-integer-with-several-impls-picks-the-first-impl.md).
+{ assert } :: import("std/assert");
+Named :: (fn(comptime(S) : Type) -> comptime(Trait))(trait(named : (fn(value : S) -> i32)));
+impl(bool, Named(i8)(named : (fn(value : i8) -> i32)(i32(value) + i32(100))));
+impl(bool, Named(i32)(named : (fn(value : i32) -> i32)(value + i32(200))));
+impl(bool, Named(&(str, static))(named : (fn(value : &(str, static)) -> i32)(i32(value.len()) + i32(300))));
+Pt :: struct(v : i32);
+impl(Pt, Named(i8)(named : (fn(value : i8) -> i32)(i32(value) + i32(100))));
+impl(Pt, Named(i32)(named : (fn(value : i32) -> i32)(value + i32(200))));
+test("From of an integer from several types", {
+  assert(i32.from(i16(-3)) == i32(-3), "from an i16");
+  assert(i32.from(i8(-4)) == i32(-4), "from an i8");
+  assert(i32.from(u16(65535)) == i32(65535), "from a u16");
+  assert(i64.from(u32(4294967295)) == i64(4294967295), "from a u32");
+  x := i16(300);
+  assert(i32.from(x) == i32(300), "from a local");
+});
+test("a trait of one's own on a primitive and on a struct", {
+  assert(bool.named(i8(5)) == i32(105), "the first impl");
+  assert(bool.named(i32(300)) == i32(500), "the second impl");
+  assert(bool.named("four") == i32(304), "the third impl");
+  assert(Pt.named(i8(5)) == i32(105), "a struct's first impl");
+  assert(Pt.named(i32(300)) == i32(500), "a struct's second impl");
+});
+_through :: (fn(generic(S : Type), v : S, where(bool <: Named(S))) -> i32)((bool <: Named(S)).named(v));
+test("the overload a bound names", {
+  assert(_through(i8(1)) == i32(101), "i8");
+  assert(_through(i32(1)) == i32(201), "i32");
+});
