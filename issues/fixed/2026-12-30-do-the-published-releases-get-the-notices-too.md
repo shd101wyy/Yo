@@ -31,15 +31,15 @@ archive is touched; the notes get one line that names the file.
 ## Done, 2026-12-31
 
 `THIRD-PARTY-NOTICES.txt` was added to the 93 releases v0.2.0 to v0.2.96 that have archives or portable C: v0.2.98's
-text, the sentence above with the differences of older releases under it, and the GPL-2.0 text as section 11 (sha256
-`06b94fbdee4307eee4b99b835f896745bae308988fc907906c96f2b8ae25fa7c`). v0.2.97 got the same file as
-`THIRD-PARTY-NOTICES-2.txt`. A comparison of the releases before and after showed no change to any earlier asset, release
-text, date or the "latest" mark.
+text with the notices of mdurl, case-anything, mimoza, html-escaper and vscode-markdown-extended added, the sentence above
+with the differences of older releases under it, and the GPL-2.0 text as section 11 (sha256
+`31a2123e68c0cccef8d1b094cda3b2f28245cec3fe1940bc6835912cbe30660f`). v0.2.97 got the same file as
+`THIRD-PARTY-NOTICES-2.txt`. v0.2.98, whose archives hold the notices without those five, got them as
+`THIRD-PARTY-NOTICES-2.txt` (sha256 `ea3e5f4deb9d7dbb46e360e0df09fc2236f47384eed36ed38e6ffb425e40068d`).
 
-Two parts of the verdict were left out, so that nothing that was already published is changed:
+Two parts of the verdict were left out, so that nothing that others may rely on is changed:
 
 - v0.2.97's earlier `THIRD-PARTY-NOTICES.txt` is not replaced; the new file stands beside it.
 - No release's notes got a line that names the file.
 
-The uploaded file does not name mdurl (MIT), which `src/common/normalize-link.yo` of markdown-yo follows. That was found
-after the uploads, and `THIRD-PARTY-NOTICES.txt` of this repository has it since.
+The first upload, of the same day, lacked the five notices. Those files, which nothing else had published, were replaced.
