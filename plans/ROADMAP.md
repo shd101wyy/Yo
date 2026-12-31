@@ -110,8 +110,8 @@ its gates, and counts as part of this roadmap.
 else** (maintainer, 2026-12-29; `SERIES_0_3.order`). When lanes or build slots
 are short, a higher rank is staffed first. The goal under it has not changed: a
 program that a model wrote is right. A contract is an assert, and an assert
-checks only the inputs some run supplies; a proof covers them all. So what a
-proof stands on is proof work too: an S1 that breaks what a proof assumes, and
+checks only the inputs some run supplies; a proof covers them all, for one call
+in one thread. So what a proof stands on is proof work too: an S1 that breaks what a proof assumes, and
 the tests that look for a false one.
 
 | Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
