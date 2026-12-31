@@ -420,6 +420,16 @@ _payload_of_variant :: (fn(ty : &TypeValue, variant : &String, ensures(r.is_none
     _ => .None
   )
 );
+/// Whether a variant of the enum type `ty` holds a `comptime_int` or a
+/// `comptime_float`. A constant of another variant, `Option(comptime_int).None`,
+/// has the type all the same.
+_enum_holds_untyped_number :: (fn(ty : &TypeValue, ensures(!r || is_enum_type(ty))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_fields })) => variant_fields.*.*.items.iter().any(fields => fields.*.*.items.iter().any(t => (is_comptime_int_type(t) || is_comptime_float_type(t)))),
+    _ => false
+  )
+);
 /// A constant of an enum with an untyped number in its payload
 /// (`O :: Option(comptime_int).Some(3)`) in a slot of the enum type `slot_ty`:
 /// each payload becomes one of the slot's payload type, or is E1102
@@ -429,8 +439,7 @@ _adopt_enum_slot_type :: (fn(e : &AstExpr, slot_ty : &TypeValue, ctx : &EvalCont
   from := info.ty();
   (variant, fields) := match(info.value(), .Some(Rc(.EnumVal(name, values))) => (name.clone(), Rc.clone(values)), _ => return(.Ok(())));
   (from_types, to_types) := match((_payload_of_variant(&from, &variant), _payload_of_variant(slot_ty, &variant)), (.Some(a), .Some(b)) => (a, b), _ => return(.Ok(())));
-  untyped := from_types.*.items.iter().any(t => (is_comptime_int_type(t) || is_comptime_float_type(t)));
-  if(!untyped || (from_types.len() != fields.len()) || (to_types.len() != fields.len()) || type_contains_some_type(slot_ty) || !are_types_compatible(&from, slot_ty), {
+  if(!_enum_holds_untyped_number(&from) || (from_types.len() != fields.len()) || (to_types.len() != fields.len()) || type_contains_some_type(slot_ty) || !are_types_compatible(&from, slot_ty), {
     return(.Ok(()));
   });
   at_type := ArrayList(EvalValue).new();
