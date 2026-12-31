@@ -33,7 +33,7 @@ different: its walk makes an `index-in-bounds` obligation for a list too.
 1. **State the check as a `requires`**, with the present text as its message, and delete the `if`. The caller then
    owes it, KR reports it and KE2 skips it. For `String.byte_at`, an inherent method, that is one line. For `index`
    and `index_mut` the clause belongs to the trait: an implementation may not ask for more than `Index` states
-   ([the open S2](../2026-12-22-a-members-own-requires-is-not-compared-with-a-trait-that-states-none.md)). So `Index`
+   ([the open S2](../retired/2026-12-22-a-members-own-requires-is-not-compared-with-a-trait-that-states-none.md)). So `Index`
    would state it through an observer, for example `requires(self.has_index(idx))`, which each implementation
    defines. That changes a prelude trait and the messages in some CLI goldens.
 2. Lower the index of a known std type to a `check(Bounds)` in the caller, as for a fixed array. No std change, and a
@@ -108,7 +108,7 @@ default; and a generic function with `requires(c.has_index(&i))`. Nothing in std
   generic function can now pass the duty on: `requires(c.has_index(&i))`. `IndexMut` gains `where(Self <:
   Index(Idx))`; every std type with `IndexMut` has `Index` (`String` has `Index` alone).
 - **Variance.** The impl's clause is the trait's own condition, so nothing is strengthened, and the design is what
-  lets [the open S2](../2026-12-22-a-members-own-requires-is-not-compared-with-a-trait-that-states-none.md) be fixed
+  lets [the open S2](../retired/2026-12-22-a-members-own-requires-is-not-compared-with-a-trait-that-states-none.md) be fixed
   as "a member may not state a `requires` its trait does not" without breaking std.
 - **Run-time cost.** The comparison moves from the body to the entry; the observer is one more call until the C
   compiler inlines it. *Not measured.* At KE2 a proved call skips it, which is the point.

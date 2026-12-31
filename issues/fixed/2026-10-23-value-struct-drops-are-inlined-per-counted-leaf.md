@@ -2,7 +2,9 @@
 
 **Severity:** S3 — a value type that nests a struct or tuple holding counted fields at several levels (a "diamond", `struct(a : T, b : T)` applied `n` times) gets drop code, compile time and compiler memory proportional to its 2^n counted leaves at every drop site; at `n = 20` a one-local program takes over three minutes and 2.2 GB to compile
 
-**Status:** open. Found 2026-10-23 by the review of
+**Fixed (2026-12-31):** with yo-b1c (961fe83f18) the C of the reproducer (14 levels) has no drop line per counted leaf; the repairing commit was not identified. A size report; no separate test.
+
+**Status:** open when filed. Found 2026-10-23 by the review of
 `issues/fixed/yo-self-rc-depth-cap-skips-deep-teardown.md`. That fix exposed
 it: before, every type nested more than 8 levels deep answered "nothing to
 drop", so its drop code stopped growing at depth 8, and the value leaked. The
@@ -10,7 +12,7 @@ drop it emits now is correct; only its size is the problem.
 
 ## Reproducer
 
-[`issues/repros/2026-10-23-value-struct-drops-are-inlined-per-counted-leaf.yo`](repros/2026-10-23-value-struct-drops-are-inlined-per-counted-leaf.yo)
+[`issues/repros/2026-10-23-value-struct-drops-are-inlined-per-counted-leaf.yo`](../repros/2026-10-23-value-struct-drops-are-inlined-per-counted-leaf.yo)
 binds `P(T) :: struct(a : T, b : T)` and one `Option(P^14(Tracked)).None`
 local, where `Tracked` is a `ref` with `Drop`.
 

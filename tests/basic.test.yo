@@ -2890,3 +2890,15 @@ test("a tuple literal whose element holds a runtime field builds it at run time"
   assert(t.0.x == i32(2), "the runtime field");
   assert((t.0.y == i32(2)) && (t.1 == i32(5)), "the known fields");
 });
+
+// A local named like a compiler temporary is still read before the next argument writes it
+// (issues/fixed/2026-10-25-a-user-local-named-temp-digits-skips-the-operand-spill.md).
+_minus :: (fn(a : i32, b : i32) -> i32)(a - b);
+_set_ten :: (fn(p : &mut i32) -> i32)({
+  p.* = i32(10);
+  i32(1)
+});
+test("a local named like a temporary is an ordinary operand", {
+  (mut(x_temp_1) : i32) = i32(3);
+  assert(_minus(x_temp_1, _set_ten(&mut x_temp_1)) == i32(2), "the value before the write");
+});

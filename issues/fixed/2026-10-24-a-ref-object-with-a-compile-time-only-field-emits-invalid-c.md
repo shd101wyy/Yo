@@ -4,7 +4,9 @@
 diagnostic: `ref(struct(x : Type))` is accepted by the evaluator, and its
 constructor is emitted with an `// Unknown type: Type` parameter.
 
-**Status:** OPEN — found 2026-10-24 by the adversarial review of
+**Fixed (2026-12-31):** `ref` is gone, and a counted payload with a `Type` field is refused by Yo with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/type-soundness.test.yo`.
+
+**Status:** open when filed — found 2026-10-24 by the adversarial review of
 `feat/yo-cell-primitive-gen-a`. The cell primitive got its own check on that
 branch (`__yo_cell(Type)` is rejected: "a cell's payload is a run-time value,
 and Type exists only at compile time"); the `ref` object form is unchanged.

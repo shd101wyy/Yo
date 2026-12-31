@@ -47,4 +47,4 @@ The same body where another output is expected had two more faults:
   `never` has no value and names no type variable, so it unifies with any type (`src/evaluator/types/synthesizer.yo`).
 
 A value that holds a `never` is open:
-[`a-payload-of-type-never-is-invalid-c`](../2026-12-27-a-payload-of-type-never-is-invalid-c.md).
+[`a-payload-of-type-never-is-invalid-c`](2026-12-27-a-payload-of-type-never-is-invalid-c.md).

@@ -2,6 +2,8 @@
 
 **Severity:** S2: an implementation that breaks its trait's contract is accepted. `impl(generic(T : Type), T, ClampBound(get : get_weaker))`, whose member promises only `result >= i - 1` where the trait promises `result >= i`, passes `yo verify`; the same member on a concrete receiver is `refuted`.
 
+**2026-12-31:** changed. No command proves a variance task now. with yo-b1c (961fe83f18) `yo check --report` lists the concrete impl's as "variance: cannot run" and counts it unchecked; the generic impl's is neither listed nor counted.
+
 Found 2026-12-06 by lane v85-fixes, while probing what
 `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`
 left open. It reproduces with the tree compiler at `5a657887b` (a stage-1 build with the v0.2.84

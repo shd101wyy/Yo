@@ -77,5 +77,5 @@ working call today.
 
 ## Related
 
-`issues/stddoc-io-arg-parser-help-is-an-error-and-errors-are-strings.md` — the
+`issues/fixed/stddoc-io-arg-parser-help-is-an-error-and-errors-are-strings.md` — the
 typed `ArgError` that item 1 needs a variant from.
