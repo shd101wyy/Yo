@@ -182,13 +182,12 @@ test("a refused CONNECT names the proxy, the target and the status", {
   task.await();
 });
 test("a proxy that is not there is named, without its credentials", {
-  listener := io.await(_bind(io));
-  port := listener.local_addr().port;
-  io.await(listener.close(io)).expect("close the listener");
-  opts := _opts(`http://alice:secret@127.0.0.1:${port}`);
+  // Not a port that was just closed: the system may have given it to a listener
+  // of another test. It gives nobody port 1.
+  opts := _opts(`http://alice:secret@127.0.0.1:1`);
   for("http://origin.invalid/ https://secure.invalid/".split(" "), url => {
     failure := io.await(_failure(url, &opts, io));
-    assert(failure.starts_with(`HTTP connection failed: could not connect to the proxy 127.0.0.1:${port}: `), `${failure}`);
+    assert(failure.starts_with(`HTTP connection failed: could not connect to the proxy 127.0.0.1:1: `), `${failure}`);
     assert(!failure.contains(`secret`), `${failure}`);
   });
 });
