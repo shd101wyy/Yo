@@ -942,6 +942,8 @@ ReceiverMethodResult :: struct(
   // the one whose parameters match the arguments — the full candidate
   // array is kept for overload resolution.
   all_hits : ArrayList(MethodEntry),
+  // The index in `all_hits` of the entry the fields above describe.
+  hit : usize,
   // R-PROBE (decision 43 N1f-2): each hit's probe step, parallel to
   // `all_hits`; empty when the probe did not run (no reference receiver and
   // no reference impl in the program), and then every hit is one step.
@@ -1038,7 +1040,7 @@ _reject_private_method_call :: (
     }
   );
   name_tok := ast_expr_token(&name_expr);
-  owner := match(mi.all_hits.get(usize(0)).cloned(), .Some(h) => h.owner.clone(), .None => String.new());
+  owner := match(mi.all_hits.get(mi.hit).cloned(), .Some(h) => h.owner.clone(), .None => String.new());
   owner_opt := cond((owner.len() > usize(0)) => Option(String).Some(owner), true => Option(String).None);
   if(private_member_blocked(name_tok.*.value.*.clone(), &owner_opt, &name_tok.*.module_path.*), {
     recv_str := cond(
@@ -1953,6 +1955,23 @@ _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalCont
       return(.Err(dyn(Box.new(format_error_message(at, String.from("A cell's allocator argument needs the prelude's `Option(Allocator)`, which is not visible here."))))))
     }
   )
+});
+/// The members a union literal gives a value: each argument's label, or the
+/// member at its position.
+_union_members_given :: (fn(args : &ArrayList(AstExpr), labels : &ArrayList(String), ensures(given.len() == args.len())) -> (given : ArrayList(String)))({
+  given := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), invariant((given.len() == i) && (i <= args.len())), {
+    arg := &args(i);
+    given.push(
+      match(
+        arg,
+        Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(ast_expr_is_fn_call_of(arg, ":", .Some(usize(2))) => ast_expr_text(&parts(usize(0))).*.clone(), true => labels.get_cloned(i).unwrap_or(String.new())),
+        Rc(.Atom(..)) => labels.get_cloned(i).unwrap_or(String.new())
+      )
+    );
+  });
+  given
 });
 _reject_private_construction :: (
   fn(
@@ -3079,6 +3098,7 @@ _find_receiver_method_of :: (
       needs_pointer_conversion : first.needs_pointer_conversion,
       receiver_value : receiver_value,
       all_hits : hits,
+      hit : usize(0),
       probe_ranks : probe_ranks,
       probe_receivers : probe_receivers.clone(),
       probe_ref : probe_ref,
@@ -4885,6 +4905,7 @@ _select_matching_overload :: (
         needs_pointer_conversion : w_cand.needs_pointer_conversion,
         receiver_value : base.receiver_value.clone(),
         all_hits : base.all_hits.clone(),
+        hit : winner_hi,
         probe_ranks : base.probe_ranks.clone(),
         probe_receivers : base.probe_receivers.clone(),
         probe_ref : base.probe_ref,
@@ -17046,7 +17067,7 @@ _evaluate_function_call_unanchored :: (
             if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
               eprintln(`[call-struct] id=${struct_id} name=${struct_name}`);
             });
-            try(_reject_private_construction(struct_id.clone(), struct_name.clone(), &struct_field_labels.*.*.items, &tok));
+            try(_reject_private_construction(struct_id.clone(), type_to_string(&func_type), &struct_field_labels.*.*.items, &tok));
             // A cell primitive's constructor takes the allocator after the
             // payload: `__yo_cell(V)(v, alloc)` with `alloc : Option(Allocator)`
             // (plans/archive/VALUES_BY_DEFAULT.md §3.5). `.None` places the cell in
@@ -17269,7 +17290,9 @@ _evaluate_function_call_unanchored :: (
           // ----------------------------------------------------------------
           // Union construction: UnionType(field_value).
           // ----------------------------------------------------------------
-          Rc(.Union(_, union_labels, union_types)) => {
+          Rc(.Union(union_id, union_labels, union_types)) => {
+            // One member is given, so a union with a private member is still built from another of its members.
+            try(_reject_private_construction(union_id, type_to_string(&func_type), &_union_members_given(&args, &union_labels.*.*.items), &tok));
             tf_u := ArrayList(TypeField).new();
             (tfi_u : usize) = usize(0);
             while(tfi_u < union_labels.len(), {
@@ -20039,7 +20062,7 @@ _evaluate_function_call_unanchored :: (
           // (rule T); while its impl is being evaluated the entry is the
           // trait's signature, with no value to read a body from.
           m_tok := ast_expr_token(expr);
-          m_is_trait_member := match(method_info.all_hits.get(usize(0)).cloned(), .Some(mh) => (mh.source_trait_id.len() > usize(0)), .None => false);
+          m_is_trait_member := match(method_info.all_hits.get(method_info.hit).cloned(), .Some(mh) => (mh.source_trait_id.len() > usize(0)), .None => false);
           if(!m_is_trait_member &&
             !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
               _rule_p_takes_raw_pointer(&method_info.method_ty, &method_info.method_val_opt) &&
