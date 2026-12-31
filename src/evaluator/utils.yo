@@ -174,7 +174,7 @@
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation, raise_unowned_violation, raise_outlives_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_RUNTIME_CONSTANT, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_RUNTIME_CONSTANT, E_IMPL_HOLDS_ITSELF, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, E_TYPED_BINDING_FORM, E_DELETED_SPELLING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { note_temporary_node } :: import("../lowering-records.yo");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
@@ -188,7 +188,7 @@
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_answers_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
+{ is_open_impl_type, type_holds_open_impl, some_type_id, resolution_chain_end, pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -7421,6 +7421,38 @@ _arm_closure_capture_struct :: (fn(info : &ExprInfo) -> Option(TypeValue))(
     )
   )
 );
+/// E0648: `result`, the `Impl(...)` that a function declares and only its body
+/// resolves, is the one type of what the body returns, `body_ty`. A body whose type
+/// holds a value of `result` (a closure that captures what the function returns)
+/// asks for a type that contains itself, and a body that returns nothing but what
+/// the function returns names no type.
+reject_result_that_holds_itself :: (fn(result : &TypeValue, body_ty : &TypeValue, tok : Token) -> Result(unit, AnyError))({
+  id := some_type_id(result);
+  if(!is_open_impl_type(result) || !type_holds_open_impl(body_ty, &id), {
+    return(.Ok(()));
+  });
+  shown := type_to_string(result);
+  bound := shown.strip_prefix("Impl(").and_then(s => s.strip_suffix(")")).unwrap_or(shown.as_str());
+  why := cond(
+    (some_type_id(&resolution_chain_end(body_ty)) == id) => String.from("this body returns nothing but the function's own result, which names no type"),
+    true => `the type of this body's value, \`${type_to_string(body_ty)}\`, holds a value of the function's own result, so it would contain itself`
+  );
+  boxed := `Rc(Dyn(${bound}))`;
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            &`The result \`${shown}\` is one type, that of the value the body returns, and ${why}.`,
+            Option(String).Some(`return a boxed value, whose type is the same at every level: declare the result \`${boxed}\` and build it with \`dyn(Rc.new(...))\`. A function that takes or combines such values takes \`${boxed}\` too.`)
+          ),
+          E_IMPL_HOLDS_ITSELF
+        )
+      )
+    )
+  )
+});
 /// Impl(...) RESULT rule for a `cond`/`match` join: arms yielding DIFFERENT
 /// closures cannot unify into one value (static dispatch —
 /// `(c : Impl(Fn...)) = cond(a => closureA, b => closureB)` is rejected, and so
@@ -8767,7 +8799,7 @@ export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_
 export(local_borrow_root_variable, loans_active, access_place, access_variable, access_move, access_expr);
 export(doc_comment_lookup_key_from_token);
 export(_last_token_of);
-export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, split_compile_time_values, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms);
+export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reject_result_that_holds_itself, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, split_compile_time_values, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms);
 export(are_values_equal);
 /// Render an f64 with ROUND-TRIP precision (`%.17g`) for a FloatLit raw.
 /// The naive `v.to_string()` is C `%g` — SIX significant digits — and

@@ -88,7 +88,7 @@
   is_unit_type,
   is_function_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier, is_open_impl_type } :: import("../../types/utils.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { E_USE_OF_MOVED_VALUE, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { type_implements_dispose, type_is_comptime_only_full } :: import("../trait-checking.yo");
@@ -96,7 +96,7 @@
 { generate_new_temp_variable_name, is_temp_variable_name, canonical_module_path } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { is_mut_binding, for_desugar_site_of, ast_rewritten_node } :: import("../../expr.yo");
-{ convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
+{ convert_comptime_type_to_runtime_type, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { get_gadt_variant_args, get_gadt_type_constructor_args } :: import("../types/gadt-registry.yo");
 { check_comptime_int_expr_fits } :: import("../values/integer.yo");
@@ -1492,8 +1492,15 @@ _evaluate_match_impl :: (
     local_borrows_active() => local_borrow_scrutinee_source(&scrutinee_expr, &env, ctx),
     true => Option(LocalBorrowInfo).None
   );
-  scrutinee_type := Rc.clone(scr_info.ty());
   scrutinee_val_opt := scr_info.value();
+  // An array or a tuple of literals without a written type, matched in code that
+  // runs and not picked apart while compiling, is the constant the program holds:
+  // its elements are `i32`, `f64` and `&(str, static)`, as where its name is read
+  // (issues/fixed/2026-12-25-a-method-of-an-element-of-an-untyped-string-table-bound-by-a-pattern-does-not-compile.md).
+  if(!_is_compile_time_code(ctx) && !match(&scrutinee_val_opt, .Some(sv) => _is_literal_val(sv), .None => false) && match(&scr_info.ty(), Rc(.Array(..)) => true, Rc(.Tuple(..)) => true, _ => false), {
+    scr_info.set_ty(run_time_aggregate_type(&scr_info.ty(), &env));
+  });
+  scrutinee_type := Rc.clone(scr_info.ty());
   // Check pointer type — dereference one level
   (matched_type : TypeValue) = Rc.clone(scrutinee_type);
   (is_ptr_match : bool) = false;
@@ -2617,6 +2624,11 @@ _evaluate_match_impl :: (
                 rt_joined := join_static_bit(&rt, &body_info.ty(), u32(0));
                 if(!unsafe(__yo_ptr_eq(&rt_joined, &rt)), {
                   result_type_em = Option(TypeValue).Some(rt_joined);
+                });
+                // As in exprs/cond.yo: a function's call of itself has the
+                // function's `Impl(...)` result, whose one type the other arm says.
+                if(is_open_impl_type(&rt) && !is_open_impl_type(&body_info.ty()), {
+                  result_type_em = Option(TypeValue).Some(Rc.clone(body_info.ty()));
                 });
               });
               if(!are_types_compatible(&body_info.ty(), &rt), {
