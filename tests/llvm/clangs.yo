@@ -8,6 +8,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { env } :: import("std/env");
 { Command, Output } :: import("std/process/command");
+{ platform, Platform } :: import("std/process");
 /// A clang to run and the LLVM its text is written for.
 Clang :: struct(command : String, major : u32);
 derive(Clang, Clone);
@@ -28,8 +29,10 @@ clangs :: (fn(io : Io) -> ArrayList(Clang))({
   });
   found
 });
+/// `command` with the library of C's mathematics, which is in the C library on Windows.
+with_libm :: (fn(command : Command) -> Command)(if(platform == Platform.Windows, command, command.arg("-lm")));
 /// What a run left, for a message.
 report :: (fn(what : &String, out : &Output) -> String)(
   `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
 );
-export(Clang, clangs, report);
+export(Clang, clangs, with_libm, report);
