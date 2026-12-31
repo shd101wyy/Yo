@@ -112,6 +112,22 @@ test("`Self` in an impl of a bare type parameter is the parameter, at a referenc
   assert_eq(String.from("own").dup().as_str(), "own", "a value that is moved");
   assert(i32(5).dup() == i32(5), "a number");
 });
+// A receiver that no binding holds is lent for the statement, as `b.held()` is.
+_Held :: trait(held : (fn(self : Self) -> Self));
+_OfRef :: trait(of_ref : (fn(self : Self) -> usize));
+_Sack :: struct(s : String);
+impl(&_Sack, _OfRef(of_ref : (fn(self : Self) -> usize)(self.s.len())));
+impl(generic(T : Type), where(T <: _OfRef), T, _Held(held : (fn(self : Self) -> Self)(self)));
+_sack :: (fn() -> _Sack)(_Sack(s : String.from("abc")));
+test("a bare blanket that a reference alone satisfies, called on an owner", {
+  b := _sack();
+  assert_eq(b.held().*.s.len(), usize(3), "a name");
+  assert_eq(_sack().held().*.s.len(), usize(3), "a value with no name");
+  comptime_expect_error({
+    x := _sack().held();
+    assert(x.*.s.len() == usize(3), "read after its statement");
+  }, "a temporary that ends with its statement");
+});
 _Tagged :: trait(tag : (fn(self : &Self, n : i32) -> i32));
 impl(generic(T : Type), T, _Tagged(tag : (fn(self : &Self, n : i32) -> i32)(n + i32(1))));
 _tag_of :: (fn(generic(T : Type), x : &T, where(T <: _Tagged)) -> i32)((T <: _Tagged).tag(x, i32(1)));

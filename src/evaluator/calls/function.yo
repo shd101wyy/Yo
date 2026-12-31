@@ -2961,7 +2961,7 @@ _find_receiver_method_of :: (
     tp_site := _type_parameter_site(&method_tok, &receiver_expr);
     if(recv_is_type_param, {
       match(
-        _type_parameter_receiver_of(&tp_own, env),
+        match(_type_parameter_receiver_of(&tp_own, env), .Some(named) => Option(TypeParameterReceiver).Some(named), .None => _opaque_receiver_of(&tp_own)),
         .Some(tp_rec) => {
           // The body's own check says which parameter types the receiver. An
           // instance whose argument is a caller's parameter (`_hash` at
@@ -2989,16 +2989,7 @@ _find_receiver_method_of :: (
           );
           return(Option(ReceiverMethodResult).None);
         },
-        // An opaque receiver is recorded by the body's own check alone.
-        .NotAParameter => if(enclosing_instance(ctx).is_empty(), {
-          match(
-            _opaque_receiver_of(&tp_own),
-            .Some(op_rec) => g_type_parameter_receivers.with_mut({ tp_site, op_rec }(m) => if(m.get(&tp_site).is_none(), {
-              m.insert(tp_site.clone(), op_rec.clone());
-            })),
-            .None => ()
-          );
-        })
+        .NotAParameter => ()
       );
     });
     match(
