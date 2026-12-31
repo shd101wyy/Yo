@@ -5319,22 +5319,22 @@ _unknown_impl_types_of_all :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayL
 is_open_impl_type :: (fn(t : &TypeValue, ensures(!open || is_some_type(t))) -> (open : bool))(
   match(t, Rc(.SomeT({ name, bounds })) => ((name.* == "Impl") && !_any_future_trait(&bounds.required()) && is_some_type(&resolution_chain_end(t))), _ => false)
 );
-/// The id of an open `Impl(...)` type (`is_open_impl_type`) of `ids` that a value of
+/// The open `Impl(...)` type (`is_open_impl_type`) with an id of `ids` that a value of
 /// type `t` holds in whatever it is made of: a capture, a field, a payload, an
 /// element, a type argument, what a pointer points at. What a `Dyn` erases and
 /// what a function type or a bound spells is no part of `t`.
-held_open_impl :: (fn(t : &TypeValue, ids : &ArrayList(String), ensures(match(&held, .Some(id) => ids.contains(id), .None => true))) -> (held : Option(String)))({
+held_open_impl :: (fn(t : &TypeValue, ids : &ArrayList(String), ensures(match(&held, .Some(open) => ids.contains(&some_type_id(open)), .None => true))) -> (held : Option(TypeValue)))({
   met := ArrayList(TypeValue).new();
   _held_open_impl_in(t, ids, &mut met)
 });
-_held_open_impl_in :: (fn(t_in : &TypeValue, ids : &ArrayList(String), met : &mut ArrayList(TypeValue), ensures(met.len() >= old(met.len()))) -> Option(String))({
+_held_open_impl_in :: (fn(t_in : &TypeValue, ids : &ArrayList(String), met : &mut ArrayList(TypeValue), ensures(met.len() >= old(met.len()))) -> Option(TypeValue))({
   t := resolve_enum_shell(resolve_struct_shell(t_in));
   if(!first_type_visit(met, &t), {
     return(.None);
   });
   match(
     &t,
-    Rc(.SomeT({ id, resolution })) => match(resolution, .Some(hidden) => recur(hidden, ids, met), .None => if(ids.contains(id), .Some(id.clone()), .None)),
+    Rc(.SomeT({ id, resolution })) => match(resolution, .Some(hidden) => recur(hidden, ids, met), .None => if(ids.contains(id), .Some(Rc.clone(t)), .None)),
     Rc(.ValueSlot(part)) => recur(part, ids, met),
     Rc(.Reference(pointee : part)) => recur(part, ids, met),
     Rc(.Pointer(pointee : part)) => recur(part, ids, met),
@@ -5343,21 +5343,21 @@ _held_open_impl_in :: (fn(t_in : &TypeValue, ids : &ArrayList(String), met : &mu
     Rc(.Array(element : part, _, _)) => recur(part, ids, met),
     Rc(.Tuple({ field_types })) => _any_held_open_impl(field_types, ids, met),
     Rc(.Union({ field_types })) => _any_held_open_impl(field_types, ids, met),
-    Rc(.Struct({ field_types, type_arguments })) => match(_any_held_open_impl(field_types, ids, met), .Some(id) => .Some(id), .None => _any_held_open_impl(type_arguments, ids, met)),
+    Rc(.Struct({ field_types, type_arguments })) => match(_any_held_open_impl(field_types, ids, met), .Some(open) => .Some(open), .None => _any_held_open_impl(type_arguments, ids, met)),
     Rc(.EnumT({ variant_fields, type_arguments })) => {
       (i : usize) = usize(0);
       while(i < variant_fields.len(), i = (i + usize(1)), {
-        match(variant_fields.get(i), .Some(fields) => match(_any_held_open_impl(&fields, ids, met), .Some(id) => return(.Some(id)), .None => ()), .None => ());
+        match(variant_fields.get(i), .Some(fields) => match(_any_held_open_impl(&fields, ids, met), .Some(open) => return(.Some(open)), .None => ()), .None => ());
       });
       _any_held_open_impl(type_arguments, ids, met)
     },
     _ => .None
   )
 });
-_any_held_open_impl :: (fn(ts : &SharedList(TypeValue), ids : &ArrayList(String), met : &mut ArrayList(TypeValue), ensures(met.len() >= old(met.len()))) -> Option(String))({
+_any_held_open_impl :: (fn(ts : &SharedList(TypeValue), ids : &ArrayList(String), met : &mut ArrayList(TypeValue), ensures(met.len() >= old(met.len()))) -> Option(TypeValue))({
   (i : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
-    match(ts.get(i), .Some(x) => match(_held_open_impl_in(&x, ids, met), .Some(id) => return(.Some(id)), .None => ()), .None => ());
+    match(ts.get(i), .Some(x) => match(_held_open_impl_in(&x, ids, met), .Some(open) => return(.Some(open)), .None => ()), .None => ());
   });
   .None
 });

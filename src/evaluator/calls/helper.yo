@@ -86,7 +86,7 @@
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ variable_holds_reference_value, enter_result, leave_result, reject_result_that_holds_itself, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, adopt_byte_pointer_literal, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ variable_holds_reference_value, enter_result, leave_result, reject_result_that_holds_itself, reject_argument_of_open_result, lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, adopt_byte_pointer_literal, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { instance_payload_types, some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_by_value, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, fn_result_pointee } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -101,6 +101,7 @@
   type_somes_all_resolve_concrete,
   is_opaque_value_type,
   is_opaque_impl_type,
+  is_open_impl_type,
   opaque_types_text,
   is_type_variable,
   somes_all_opaque_values,
@@ -7439,6 +7440,9 @@ create_specialization_at_call :: (
   ) -> Result(EvalValue, AnyError)
 )({
   try(_reject_unsized_type_binder_arguments(ft, av, call_tok, callee_name, names));
+  for(&av.args, arg => {
+    try(reject_argument_of_open_result(&arg.arg_type, callee_name, call_tok));
+  });
   callee_in_std := match(fv, Rc(.FuncVal(fvd, _)) => is_std_module_path(&ast_expr_token(&fvd.*.*.body).*.module_path.*, ctx.std_path.clone()), _ => false);
   description := _instantiation_description(callee_name, names, &av.forall_args);
   // E1106: a recursion at a growing instantiation never reaches one in
@@ -11541,6 +11545,22 @@ try_to_call_function_with_arguments :: (
           // No body to read (a `Dyn(Fn)` value, a function pointer): an
           // unknown mask is a write.
           _ => try(d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, ctx))
+        );
+      });
+      // Recursion at the very instantiation that is being minted returns that
+      // instantiation's result: the `Impl(...)` evaluated above for this call is
+      // one more type variable, which the body never resolves.
+      if(is_open_impl_type(&return_type), {
+        match(
+          (&func_val.*, &spec_func_val),
+          (.Some(of), .Some(Rc(.FuncVal(minted, _)))) => match(
+            _specialization_in_progress(ctx, &minted.*.*.func_id, of),
+            .Some(pending) => {
+              return_type = pending;
+            },
+            .None => ()
+          ),
+          _ => ()
         );
       });
       if(s9_dbg, {
