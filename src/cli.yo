@@ -150,7 +150,8 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ unpack } :: import("./yir/pack.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -260,6 +261,7 @@
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
@@ -1046,7 +1048,12 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
       entry,
       .Lowered(b, l) => {
         leaks.push(l);
-        b
+        b.into_inner()
+      },
+      // The prover asked for whole bodies (`yir_keep_bodies_to_prove`).
+      .Packed(b, l) => {
+        leaks.push(l);
+        unpack(b.into_inner())
       },
       .Not(key, name, kind, why) => {
         back.push(Kept.Not(key : key, name : name, kind : kind, why : why));
@@ -1081,7 +1088,7 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
   });
   mut(n) := usize(0);
   for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
-    back.push(Kept.Lowered(body : if(erase && !erasable(n).gone.is_empty(), _without(&body, &erasable(n).gone), body), leaks : leaks(n)));
+    back.push(Kept.Lowered(body : Box.new(if(erase && !erasable(n).gone.is_empty(), _without(&body, &erasable(n).gone), body)), leaks : leaks(n)));
     n = (n + usize(1));
   });
   yir_give_back(back);
@@ -6303,6 +6310,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
         try(io.await(write_string(Path.new(plan_path.as_str()), _cc_plan_serialize(plan).as_str(), io)));
         // What `main` would have printed at exit must not die with this image.
         flush_user_warnings(resolve_std_path(), get_global_cache_dir());
+        _print_yir_counts();
         unsafe(fflush(.Some(stdout)));
         unsafe(fflush(.Some(stderr)));
         exec_cstrs := ArrayList(ArrayList(u8)).new();
@@ -6500,6 +6508,7 @@ run_compile :: (
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
+  yir_emit_c();
   started := nanoseconds_now();
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
@@ -7260,6 +7269,7 @@ run_compile :: (
       _ => ()
     );
   });
+  if(watch_mode || warm_first || warm_reuse, compiles_again());
   if(!warm_reuse && !warm_first && !watch_mode && !verbose && (is_target_linux(&target) || is_target_macos(&target)), {
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
@@ -12509,6 +12519,7 @@ _hold_std :: (
   if(!mm_has_prelude_env(), {
     // As for a `yo compile`: nothing invalidates a module here or in a round.
     set_owner_logs_enabled(false);
+    yir_emit_c();
     table := expr_info_table_new();
     mm_set_shared_expr_info_table(&table);
     _from_image := mm_take_std_image(&std_path, false);

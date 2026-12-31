@@ -511,15 +511,15 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
     .StorageDead(local) => `storage_dead _${local.*}`,
     .Check(kind, operand, fail) => {
       mut(text) := match(
-        fail.id,
+        fail.*.*.id,
         .Some(clause) => `check(${check_kind_name(kind.*)} c${clause}, ${operand_text(body, operand.*)}, `,
         .None => `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `
       );
-      match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
-      match(fail.detail, .Some(said) => text.push_str(`, says ${operand_text(body, said)}`.as_str()), .None => ());
-      match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
-      match(fail.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
-      match(fail.from, .Some(first) => text.push_str(`, from s${first}`.as_str()), .None => ());
+      match(body.consts.get(usize(fail.*.*.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.*.*.message}`.as_str()));
+      match(fail.*.*.detail, .Some(said) => text.push_str(`, says ${operand_text(body, said)}`.as_str()), .None => ());
+      match(fail.*.*.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
+      match(fail.*.*.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
+      match(fail.*.*.from, .Some(first) => text.push_str(`, from s${first}`.as_str()), .None => ());
       text.push_str(")");
       text
     },
@@ -810,6 +810,8 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
       text.push_str("  frame");
       for(&frame.locals, l => text.push_str(` _${l.*}`.as_str()));
       if(frame.param_ends, text.push_str("  param ends at the first suspension"));
+      if(frame.kept.len() > usize(0), text.push_str("  keeps"));
+      for(&frame.kept, p => text.push_str(` ${place_text(body, p.*)}`.as_str()));
       text.push_str("\n");
       for(frame.states.indices(), k => {
         state := frame.states.index(k);
@@ -1001,7 +1003,7 @@ check_ids :: (fn(body : &Body, ensures(ids.len() == body.stmts.len())) -> (ids :
       .StorageDead(_) => Option(String).None,
       .Check(kind, _, fail) => Option(String).Some(
         match(
-          fail.id,
+          fail.*.*.id,
           .Some(clause) => clause_name(body, clause),
           .None => match(
             body.provenance.get(s),
