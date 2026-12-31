@@ -28,6 +28,6 @@ It printed `1 2`. Both are calls of `T`'s own `d`, and `T` is `&Dyn(D)`, whose i
 
 The evaluator resolved `b.d()` to the method of `&Dyn(D)`. The lowering to YIR read only the receiver's type: any receiver that reaches a `Dyn` through references, with a member of the object's name, was a call through its vtable (`_try_dyn_member`).
 
-A call that the evaluator resolved to a method of a reference type is no call through a vtable now (`_is_member_of_a_reference`). `e.d()` outside a generic body is still the object's method.
+A call that the evaluator resolved to a method of a reference type is no call through a vtable now (`_is_member_of_a_reference`). `e.d()` outside a generic body is still the object's method: there the evaluator had recorded the reference's method too, because the object's has no value to try, and only the lowering's reading of the type gave the right call. The selection itself takes the object's member now (`_declared_member_comes_before`).
 
 Test: `tests/reference-type-arguments-nested.test.yo`, the test "a generic body at a reference to a Dyn".

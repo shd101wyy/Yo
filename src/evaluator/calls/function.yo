@@ -4678,6 +4678,16 @@ _ambiguous_method_message :: (
   other_way := cond(of_unnamed => "where a type parameter `T` takes the place of the `Impl(...)`", true => "or call it where a where(T <: Trait) bound selects one");
   `The call to "${amb_name}" is ambiguous: ${amb_list} ${how}, and nothing says which one is meant.\nName the trait: ${repair_list}, ${other_way}.`
 });
+/// The first of the hits of `base`, which stand in the order of their probe steps,
+/// is the member of a bound or of a `Dyn`, which has no value, and its step is
+/// before the one of the hit `candidate`.
+_declared_member_comes_before :: (fn(base : &ReceiverMethodResult, candidate : usize, ensures(!r || (base.all_hits.len() > usize(0)))) -> (r : bool))(
+  (base.probe_ranks.len() == base.all_hits.len()) && match(
+    base.all_hits.get(usize(0)),
+    .Some(first) => (first.value.is_none() && !first.source_trait_id.is_empty() && is_function_type(&first.ty)),
+    .None => false
+  ) && match((base.probe_ranks.get(usize(0)).copied(), base.probe_ranks.get(candidate).copied()), (.Some(own), .Some(other)) => (own < other), _ => false)
+);
 _select_matching_overload :: (
   fn(base : &ReceiverMethodResult, args : &ArrayList(AstExpr), func_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(ReceiverMethodResult, AnyError)
 )({
@@ -4731,6 +4741,15 @@ _select_matching_overload :: (
     hi = (hi + usize(1));
   });
   ctx.is_in_function_call_checking_phase = smo_checking_was;
+  // The member of a bound or of a `Dyn` has no value to try, and it applies by its
+  // declaration. It answers before a candidate of a later probe step: `e.d()` with
+  // `e : &Dyn(D)` is the object's `d`, whatever an `impl` of `D` for every `&Q`
+  // gives a `&Dyn(D)` (VERDICTS-25 Q2 §1).
+  tried := if(matching.is_empty(), matching_unmet.get(usize(0)).copied(), matching.get(usize(0)).copied());
+  if(match(tried, .Some(earliest) => _declared_member_comes_before(base, earliest), .None => false), {
+    matching.clear();
+    matching_unmet.clear();
+  });
   // A candidate whose trial needed a bound the generic body does not
   // declare applies only when no other does (the real call reports it).
   if(matching.len() == usize(0), {
