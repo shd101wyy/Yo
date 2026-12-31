@@ -2,8 +2,8 @@
 
 **Severity:** S2
 
-**Status:** the fixes are in `scripts/toolchain/musl/`. The archives of `toolchain-22.1.8-1` and `toolchain-22.1.8-2` were built
-without them: the next id has them.
+**Status:** fixed in `toolchain-22.1.8-3`. The archives of `toolchain-22.1.8-1` and `toolchain-22.1.8-2` were built without the
+fixes, which are in `scripts/toolchain/musl/`.
 
 musl 1.2.6 has no release with the fixes of its known security faults, so `scripts/toolchain/build-sysroots.sh` applies them as
 Alpine carries them. On 2026-12-30 Alpine 3.25 added two (`musl` 1.2.6-r9), which the published archives do not have:
@@ -28,8 +28,7 @@ replaced it (run 52802419905: `musl-dev-1.2.6-r9: breaks: world[musl-dev=1.2.6-r
 **The released `yo`** (v0.2.97, both Linux archives) is built in Alpine 3.20 and does not have the faulty functions in it (`nm`: no
 `getifaddrs`, `if_nameindex` or `regcomp`). Alpine 3.20's musl lacks the two fixes.
 
-**What is left**
-
-- Archives of the id 22.1.8-3 for every host, with a `libc.a` that has the two fixes.
-- `toolchain.lock`: the Alpine packages of the Linux `yo-cc`, from a place that keeps them. The libraries no longer pin any.
-- Something that tells of the next fix sooner, such as the nightly job comparing the pinned Alpine packages with the current ones.
+> **Fixed 2026-12-31:** `yo` pins `toolchain-22.1.8-3`, whose `libc.a` has the two fixes. On x86_64 and arm64 (run 52821328166)
+> `regcomp` refuses the pattern and the forged packet is ignored. The texts of the releases of -1 and -2 name -3. A static program
+> linked with one of those two that calls the functions has to be linked again. What would tell of the next fix sooner is an open
+> point of `plans/backlog/BUNDLED_TOOLCHAIN.md` §5.1.
