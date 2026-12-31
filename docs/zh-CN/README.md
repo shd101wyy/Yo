@@ -4,8 +4,6 @@
 
 [English](../../README.md) | **简体中文**
 
-**开发中 :) 尚未就绪！**
-
 https://shd101wyy.github.io/Yo
 
 **模型来写，编译器来查，人可审计。**

@@ -4,8 +4,6 @@
 
 **English** | [简体中文](./docs/zh-CN/README.md)
 
-**Work in Progress :) Not Ready!**
-
 https://shd101wyy.github.io/Yo
 
 **Written by models. Checked by the compiler. Auditable by people.**
