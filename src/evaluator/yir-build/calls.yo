@@ -1604,8 +1604,9 @@ _trait_of_slot :: (
     ensures(match(&found, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
   ) -> (found : Option(TypeValue))
 )({
-  // A by-value slot of a binder is a `ValueSlot` around it.
-  held := if(t_slot_is_borrow(slot), Rc.clone(slot.*), t_slot_pointee(slot));
+  // A by-value slot of a binder is a `ValueSlot` around it, and a callee that
+  // calls more than once takes a `&mut Impl(FnMut(...))`.
+  held := t_slot_pointee(slot);
   bounds := match(&held, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
   (mut(only) : Option(TypeValue)) = .None;
   (mut(i) : usize) = usize(0);
@@ -1623,11 +1624,24 @@ _trait_of_slot :: (
   });
   only
 });
+/// What `&x` or `&mut x`, written as an argument, lends; another argument is itself.
+_lent_literal :: (fn(arg : &AstExpr) -> AstExpr)(
+  match(
+    arg,
+    Rc(.FnCall(_, _, Rc(inner), _, _)) => if(
+      ast_expr_is_fn_call_of(arg, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(arg, "&", Option(usize).Some(usize(1))),
+      Rc.clone(&inner(usize(0))),
+      Rc.clone(arg.*)
+    ),
+    Rc(.Atom(..)) => Rc.clone(arg.*)
+  )
+);
 /// Tell the body of each closure literal written as an argument of the call of
 /// `f` which slot it fills. The callee's definition says what the literal is
 /// called with and what its result holds, and a program writes neither in a
 /// literal; one that is bound to a name first is judged by its own type. A
-/// literal's record is a temporary of its own, which nothing else calls.
+/// literal's record is a temporary of its own, which nothing else calls; a
+/// `&mut Impl(FnMut(...))` is given a reference to it.
 _fill_slots :: (
   fn(lx : &mut Lower, args : &ArrayList(AstExpr), operands : &ArrayList(Operand), f : FnRefId, requires((args.len() == operands.len()) && (usize(f) < lx.b.body.fns.len())), ensures(lx.literals.len() == old(lx.literals.len()))) -> Result(unit, Stop)
 )({
@@ -1640,11 +1654,12 @@ _fill_slots :: (
   });
   (mut(i) : usize) = usize(0);
   while((i < args.len()) && (i < slots.len()), i = (i + usize(1)), {
-    if(!ast_expr_is_fn_call_of(&args(i), "=>", Option(usize).Some(usize(2))), {
+    literal := _lent_literal(&args(i));
+    if(!ast_expr_is_fn_call_of(&literal, "=>", Option(usize).Some(usize(2))), {
       continue;
     });
     slot := match(_trait_of_slot(&slots(i)), .Some(t) => t, .None => continue);
-    info := try(lx.info(&args(i)));
+    info := try(lx.info(&literal));
     root := match(literal_function(&info), .Some(Rc(.FuncVal(data, _))) => Rc.clone(data.*.body), _ => continue);
     held := match(&operands(i), .Move(at) => usize(at.*), .Copy(at) => usize(at.*), _ => continue);
     if(lx.literal_fills(&root, &slot, &bound), {

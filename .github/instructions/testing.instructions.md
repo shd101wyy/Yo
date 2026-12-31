@@ -672,7 +672,7 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   F2 (#2136). Re-run `origins-corpus.sh today`, `origins-unsound.sh` and `model-corpus` over every program
   after the last develop merge.
 - G-D, the generator: `YO=<binary> python3 -I scripts/origins-gen.py` renders borrow programs (families
-  `slot`, `args`, `valpos`, `join`) plus rustc twins and minimizes each use-after-free or rustc
+  `slot`, `args`, `valpos`, `join`, `given`) plus rustc twins and minimizes each use-after-free or rustc
   disagreement into `tests/origins/gen-findings/`. `YO_GEN_SEED=<n>` replays, `--sig <signature>` runs
   one program, `--verify-known` reports which `tests/origins/gen-known.tsv` rows still reproduce (delete
   the row in the PR that fixes it). Needs clang (nix shell), optionally `rustc`. Nightly in
