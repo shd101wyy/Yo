@@ -78,6 +78,10 @@ Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
 only on a machine without it: install `clang`, or use
 [Yo's own toolchain](#yos-own-c-toolchain-linux).
 
+On Linux, a program compiled with `clang` is linked with LLVM's `ld.lld` when that is installed beside `clang` (the
+`lld` package), which takes less time than GNU's `ld`. `--verbose` names the linker. A flag of your own for the linker
+in `--cflags` (`-fuse-ld=…`, `-Wl,…`, `-Xlinker`) leaves the choice to `clang`.
+
 #### Yo's own C toolchain (Linux)
 
 A release can bring its own C toolchain: clang and lld in one program, with the

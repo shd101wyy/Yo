@@ -67,6 +67,10 @@ $ sudo pacman -S clang pkgconf
 不带 `--cc` 时，只要安装了 `clang`，`yo` 就会使用它，所以只有在没有 `clang` 的机器上才会看到这条警告：
 请安装 `clang`，或使用 [Yo 自己的工具链](#yo-自己的-c-工具链linux)。
 
+在 Linux 上，如果 `clang` 旁边装有 LLVM 的 `ld.lld`（`lld` 软件包），用 `clang` 编译的程序就由它链接，比 GNU 的 `ld`
+更快。`--verbose` 会打印所用的链接器。`--cflags` 中若有你自己给链接器的标志（`-fuse-ld=…`、`-Wl,…`、`-Xlinker`），
+则由 `clang` 自行选择链接器。
+
 #### Yo 自己的 C 工具链（Linux）
 
 发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标的 C 库。
