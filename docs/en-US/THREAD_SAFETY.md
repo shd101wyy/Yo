@@ -1,8 +1,10 @@
 # Thread Safety
 
-Yo provides **data-race-freedom by default** for code outside `unsafe(...)`. Every shared-mutable handoff between threads goes through an audited synchronization primitive in `std/sync/`. Sharing unsynchronized state across threads is a compile error.
+Code outside `unsafe(...)` is designed to be **free of data races**. Every shared-mutable handoff between threads goes through an audited synchronization primitive in `std/sync/`. Sharing unsynchronized state across threads is a compile error.
 
 ## The Guarantee
+
+This is what the rules on this page are designed to give. They rest on a borrow checker that has holes ([Known Holes](#known-holes)).
 
 > For every program that writes no `unsafe(...)` and uses only primitives from `std/`, every shared cross-thread mutable access is mediated by a synchronization primitive. The program is data-race-free under the C11 memory model.
 
@@ -484,7 +486,7 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 
 - **Deadlock prevention** — same as Rust. Lock ordering is the user's responsibility.
 - **`AtomicPtr(T)`** — there is no generic atomic pointer. Every use of the pointer it held would go inside `unsafe(...)`.
-- **TSan covers the thread corpus, not every program.** The Linux/Clang CI job (a required status check) runs `tests/sync` and, through `scripts/tsan-thread-corpus.sh`, the thread corpus under `--sanitize thread`: `tests/thread.test.yo`, `thread_pool`, `arc`, `send_sync`, `cross_thread_wake`, `async/wake-after-main`, `spawn_blocking`, `parallelism_soundness`, `encoding/html`. Each file must spawn at least one thread (a file that spawns none is reported HOLLOW), and a both-ways ratchet (`scripts/bootstrap/tsan-known-failing.tsv`) fails the job when an unlisted file reports a race or a listed one stops reporting one. The compile-time rules are pinned by `tests/thread-safety.test.yo` and `tests/parallelism-soundness.test.yo`, which carries one rejection block and one over-rejection canary per rule.
+- **Races inside `unsafe(...)`** and inside the C code you call. ThreadSanitizer finds the ones that a run reaches: `YO_TEST_SANITIZE=thread yo test` (on Linux and macOS). Yo's own CI runs its thread tests that way.
 
 ## Known Holes
 
@@ -494,5 +496,5 @@ program that reaches one can race.
 
 ## See Also
 
-- `docs/en-US/PARALLELISM.md` — Thread, ThreadPool, and Channel API
-- `docs/en-US/MEMORY_SAFETY.md` — memory safety pass
+- [PARALLELISM.md](./PARALLELISM.md) — Thread, ThreadPool, and Channel API
+- [MEMORY_SAFETY.md](./MEMORY_SAFETY.md) — memory safety pass

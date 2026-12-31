@@ -11,7 +11,7 @@ callback, thunk and memoized promise uses.
   writing §3.4's memoized `delay`/`force`.
 - No duplicate: `issues/` holds no doc about a zero-argument `Dyn` call. The
   nearest is
-  [`2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601`](../2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601.md)
+  [`2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601`](2026-11-10-a-bare-call-of-an-impl-fn-callable-as-a-projection-body-is-e0601.md)
   (a different receiver kind, a different error) and
   [`2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument`](2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument.md)
   (a call argument, not the callee).

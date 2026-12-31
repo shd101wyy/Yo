@@ -4,6 +4,8 @@
 **Found:** 2026-10-05, while testing decision 32 (`plans/VALUES_BY_DEFAULT.md`): `a2 := a.clone()` on an `Arc(i32)` forwards to the payload, so `a2` is an `i32`, and the natural next line `a2.*` hit this.
 **Measured:** yo 0.2.52 seed.
 
+**2026-12-31:** half repaired. with yo-b1b (e298e7ce56) `x.*` on an `i32` is E0621; `x.foo` still gets the uncoded "Failed to evaluate, got (x.foo)".
+
 ## Repro
 
 ```rust

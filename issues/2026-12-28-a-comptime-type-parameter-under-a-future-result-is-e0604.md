@@ -21,7 +21,24 @@ error[E0604]: Function body has type `Impl(Future(T))`, but the declared result 
 The same with `f : Impl(Fn() -> T)` and the body `io.async({ f }(_io : Io) => f())`. A result `Impl(Fn() -> T)` is right:
 `(fn(comptime(T) : Type, f : Impl(Fn() -> T)) -> Impl(Fn() -> T))({ f }() => f())` checks.
 
-## Cause (suspected, not traced)
+## What to write instead
 
-The two types print the same, so the `T` in the declared result and the `T` in the future's output are two type variables of
-one name. A `generic` binder has one occurrence that both share.
+`(fn(generic(T : Type), f : Impl(Future(T)), io : Io) -> Impl(Future(T)))`, called without the type. The E0604 says so.
+
+## Cause (traced in part, 2026-12-31)
+
+A body with a `comptime` parameter is evaluated at the definition, a `generic` one only per instance. Inside a future's
+output the two spellings of `T` do not compare as one variable, so the definition is refused.
+
+Skipping that check is not enough: a call of such a function does not get `T` in its result. A trial that skipped it found
+
+- the runtime call path (`_evaluate_funcval_runtime_call`, `src/evaluator/calls/function.yo`) has no `comptime` parameter
+  among the binders it substitutes into an `Impl(Future(T))` wrapper, and the re-evaluated result type `Impl(Future(i32))`
+  is computed but not adopted;
+- resolving the wrapper's carriers by name from the callee env there, and substituting the parameter in
+  `create_specialized_function_inline`, still left `Impl(Future(T))` at `io.await`.
+
+So the type of the call is taken from somewhere else that was not found.
+
+The same gap shows without E0604, in programs `yo check` accepts, and with `Impl(Fn(...))` results:
+[`a-comptime-type-parameter-under-an-impl-result-miscompiles`](2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md).

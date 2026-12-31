@@ -60,7 +60,7 @@ yo-out/
 
 ## `build.yo`
 
-构建文件是一个普通的 Yo 源文件，通过导入 `std/build` 模块来使用。所有构建函数在编译期执行，用于注册产物和步骤。
+构建文件是一个普通的 Yo 源文件，通过导入 `std/build` 模块来使用。所有构建函数在编译期执行，用于注册产物和步骤。包本身是什么（它的名称、其他包可以导入的模块、它的依赖）写在旁边的数据文件 `yo.toml` 里（见[依赖管理](#依赖管理)）；`build.yo` 只说明如何构建它。
 
 ```yo
 build :: import("std/build");
@@ -336,7 +336,7 @@ yo build --summary
 
 ```
 Build Summary: 3/3 steps succeeded
-install success
+install ok (0 ms)
 ├── compile exe my-app ok (1289 ms)
 │   └── compile lib math ok (295 ms)
 └── compile lib my-app-lib ok (310 ms)
@@ -569,13 +569,15 @@ Available options:
 
 ## 交叉编译
 
-> **注意：** 真正的交叉编译（目标 CPU 架构或操作系统与宿主机不同）**不受支持**。
-> 目标必须与宿主机的架构和操作系统相匹配。唯一的例外是 **WebAssembly（WASM）**，
-> 可以通过 `emcc` 在任意宿主机上编译。
->
-> musl 目标（`x86_64-unknown-linux-musl`）仅在 musl 原生系统（如 Alpine Linux）上受支持。
+为另一个目标构建，需要该目标的 C 编译器和 C 库：
 
-Yo 通过目标三元组支持 WASM 目标。可以在 `build.yo` 中或命令行上指定目标：
+- **WebAssembly** 可以在任意宿主机上构建，`wasm32-unknown-emscripten` 使用 `emcc`。
+- **Linux** 的 x86_64 和 aarch64（各有 `-gnu` 与 `-musl`）可以用 Yo 自己的工具链 `--cc bundled`
+  从任一架构的 Linux 机器上构建（[INSTALL.md](./INSTALL.md#yo-自己的-c-工具链linux)）。
+- 其他目标请在目标自己的操作系统和架构上构建。不使用自带工具链时，`-musl` 目标需要 musl 系统，
+  例如 Alpine Linux。
+
+目标用三元组命名。可以在 `build.yo` 中或命令行上指定目标：
 
 ### 在 `build.yo` 中
 
@@ -774,8 +776,7 @@ Copied the same build from the shared cache
 运行期间所做的编辑会触发新的一轮。标准库文件发生变化时，监听会重新启动。修改 C 头文件不会触发新的
 一轮，但下一轮会看到这个修改。
 
-`--profile` 每轮打印一行 `profile: watch round N <ms>`。`--max-rss-mb` 选项从 v0.2.96 起
-不再存在：监听进程保留的标准库内容不会随轮数增长。
+`--profile` 每轮打印一行 `profile: watch round N <ms>`。监听进程保留的标准库内容不会随轮数增长。
 
 ### 分块 C 输出
 
