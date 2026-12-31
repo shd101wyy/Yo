@@ -995,7 +995,8 @@ _Decimal :: struct(
 /// `1e_2`, or trailing bytes. This VALIDATES rather than scanning loosely
 /// and handing the span to `atof`, which is how the old parser turned
 /// `99999999999999999999` into a wrapped `Int`.
-_clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(_Decimal))({
+_clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize, requires(to <= src.len())) -> Option(_Decimal))({
+  bytes := src.as_slice();
   mut(out) := ArrayList(u8).new();
   (mut(k) : usize) = from;
   (mut(bad) : bool) = false;
@@ -1010,19 +1011,19 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
       (k >= to) => {
         going = false;
       },
-      _is_digit(src(k)) => {
+      _is_digit(bytes(k)) => {
         cond(
           (int_count == usize(0)) => {
-            first_digit = src(k);
+            first_digit = bytes(k);
           },
           true => ()
         );
-        out.push(src(k));
+        out.push(bytes(k));
         int_count = (int_count + usize(1));
         prev_us = false;
         k = (k + usize(1));
       },
-      (src(k) == _UNDERSCORE) => {
+      (bytes(k) == _UNDERSCORE) => {
         cond(
           ((int_count == usize(0)) || prev_us) => {
             bad = true;
@@ -1053,7 +1054,7 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
   );
   // --- fraction
   cond(
-    (!bad && (k < to) && (src(k) == _DOT)) => {
+    (!bad && (k < to) && (bytes(k) == _DOT)) => {
       is_float = true;
       out.push(_DOT);
       k = (k + usize(1));
@@ -1065,13 +1066,13 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
           (k >= to) => {
             going2 = false;
           },
-          _is_digit(src(k)) => {
-            out.push(src(k));
+          _is_digit(bytes(k)) => {
+            out.push(bytes(k));
             frac_count = (frac_count + usize(1));
             prev_us2 = false;
             k = (k + usize(1));
           },
-          (src(k) == _UNDERSCORE) => {
+          (bytes(k) == _UNDERSCORE) => {
             cond(
               ((frac_count == usize(0)) || prev_us2) => {
                 bad = true;
@@ -1099,13 +1100,13 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
   );
   // --- exponent
   cond(
-    (!bad && (k < to) && ((src(k) == u8(101)) || (src(k) == u8(69)))) => {
+    (!bad && (k < to) && ((bytes(k) == u8(101)) || (bytes(k) == u8(69)))) => {
       is_float = true;
       out.push(u8(101));
       k = (k + usize(1));
       cond(
-        ((k < to) && ((src(k) == _PLUS) || (src(k) == _MINUS))) => {
-          out.push(src(k));
+        ((k < to) && ((bytes(k) == _PLUS) || (bytes(k) == _MINUS))) => {
+          out.push(bytes(k));
           k = (k + usize(1));
         },
         true => ()
@@ -1118,13 +1119,13 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
           (k >= to) => {
             going3 = false;
           },
-          _is_digit(src(k)) => {
-            out.push(src(k));
+          _is_digit(bytes(k)) => {
+            out.push(bytes(k));
             exp_count = (exp_count + usize(1));
             prev_us3 = false;
             k = (k + usize(1));
           },
-          (src(k) == _UNDERSCORE) => {
+          (bytes(k) == _UNDERSCORE) => {
             cond(
               ((exp_count == usize(0)) || prev_us3) => {
                 bad = true;
@@ -1164,14 +1165,15 @@ _clean_decimal :: (fn(src : &ArrayList(u8), from : usize, to : usize) -> Option(
 });
 /// A prefixed integer's digits (`0x`, `0o`, `0b`): at least one digit of the
 /// radix, underscores only between digits. Returns the underscore-free text.
-_clean_radix :: (fn(src : &ArrayList(u8), from : usize, to : usize, radix : u32) -> Option(String))({
+_clean_radix :: (fn(src : &ArrayList(u8), from : usize, to : usize, radix : u32, requires(to <= src.len())) -> Option(String))({
+  bytes := src.as_slice();
   mut(out) := ArrayList(u8).new();
   (mut(bad) : bool) = false;
   (mut(count) : usize) = usize(0);
   (mut(prev_us) : bool) = false;
   mut(i) := from;
   while(i < to, i = (i + usize(1)), {
-    b := src(i);
+    b := bytes(i);
     d := _hex_digit(b);
     ok_digit := ((d != u8(255)) && (u32(d) < radix));
     cond(
@@ -2602,31 +2604,33 @@ _write_inline :: (fn(value : &TomlValue, out : &mut ArrayList(u8)) -> unit)(
     ),
     .Datetime(d) => _write_datetime(d.*, out),
     .Array(items) => {
+      elems := items.as_slice();
       out.push(_LBRACKET);
       mut(i) := usize(0);
-      while(i < items.len(), i = (i + usize(1)), {
+      while(i < elems.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => _push_lit(", ", out),
           true => ()
         );
-        recur(&items(i), out);
+        recur(&elems(i), out);
       });
       out.push(_RBRACKET);
     },
     .Table(keys, values) => {
+      names := keys.as_slice();
       out.push(_LBRACE);
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
+      while(i < names.len(), i = (i + usize(1)), {
         cond(
           (i > usize(0)) => _push_lit(", ", out),
           true => _push_lit(" ", out)
         );
-        _write_key(keys(i).as_str(), out);
+        _write_key(names(i).as_str(), out);
         _push_lit(" = ", out);
         recur(&values(i), out);
       });
       cond(
-        (keys.len() > usize(0)) => _push_lit(" ", out),
+        (names.len() > usize(0)) => _push_lit(" ", out),
         true => ()
       );
       out.push(_RBRACE);
@@ -2673,13 +2677,14 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
   match(
     table,
     .Table(keys, values) => {
+      names := keys.as_slice();
       mut(i) := usize(0);
-      while(i < keys.len(), i = (i + usize(1)), {
+      while(i < names.len(), i = (i + usize(1)), {
         v := values(i).clone();
         cond(
           (v.is_table() || _is_array_of_tables(&v)) => (),
           true => {
-            _write_key(keys(i).as_str(), out);
+            _write_key(names(i).as_str(), out);
             _push_lit(" = ", out);
             _write_inline(&v, out);
             out.push(_LF);
@@ -2687,9 +2692,9 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
         );
       });
       mut(j) := usize(0);
-      while(j < keys.len(), j = (j + usize(1)), {
+      while(j < names.len(), j = (j + usize(1)), {
         v2 := values(j).clone();
-        key_text := _key_string(keys(j).as_str());
+        key_text := _key_string(names(j).as_str());
         child_prefix := cond(
           prefix.is_empty() => key_text,
           true => `${prefix}.${key_text}`
@@ -2708,8 +2713,9 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
           },
           _is_array_of_tables(&v2) => {
             items := match(v2.as_array(), .Some(xs) => xs, .None => ArrayList(TomlValue).new());
+            elems := items.as_slice();
             mut(k) := usize(0);
-            while(k < items.len(), k = (k + usize(1)), {
+            while(k < elems.len(), k = (k + usize(1)), {
               cond(
                 (out.len() > usize(0)) => out.push(_LF),
                 true => ()
@@ -2718,7 +2724,7 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList
               _push_string(child_prefix.as_str(), out);
               _push_lit("]]", out);
               out.push(_LF);
-              recur(&items(k), child_prefix.as_str(), out);
+              recur(&elems(k), child_prefix.as_str(), out);
             });
           },
           true => ()
@@ -2805,17 +2811,19 @@ _toml_eq :: (fn(lhs : &TomlValue, rhs : &TomlValue) -> bool)(
     .Array(a) => match(
       rhs,
       .Array(b) => {
+        xs := a.as_slice();
+        ys := b.as_slice();
         cond(
-          (a.len() != b.len()) => {
+          (xs.len() != ys.len()) => {
             return(false);
           },
           true => ()
         );
         (mut(same) : bool) = true;
         mut(i) := usize(0);
-        while(i < a.len(), i = (i + usize(1)), {
+        while(i < xs.len(), i = (i + usize(1)), {
           cond(
-            !recur(&a(i), &b(i)) => {
+            !recur(&xs(i), &ys(i)) => {
               same = false;
             },
             true => ()
@@ -2828,20 +2836,22 @@ _toml_eq :: (fn(lhs : &TomlValue, rhs : &TomlValue) -> bool)(
     .Table(a_keys, a_values) => match(
       rhs,
       .Table(b_keys, b_values) => {
+        a_names := a_keys.as_slice();
+        b_names := b_keys.as_slice();
         cond(
-          (a_keys.len() != b_keys.len()) => {
+          (a_names.len() != b_names.len()) => {
             return(false);
           },
           true => ()
         );
         (mut(same) : bool) = true;
         mut(i) := usize(0);
-        while(i < a_keys.len(), i = (i + usize(1)), {
+        while(i < a_names.len(), i = (i + usize(1)), {
           (mut(found) : bool) = false;
           mut(j) := usize(0);
-          while(j < b_keys.len(), j = (j + usize(1)), {
+          while(j < b_names.len(), j = (j + usize(1)), {
             cond(
-              (b_keys(j) == a_keys(i)) => {
+              (b_names(j) == a_names(i)) => {
                 found = true;
                 cond(
                   !recur(&a_values(i), &b_values(j)) => {
