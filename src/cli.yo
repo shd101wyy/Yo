@@ -3320,6 +3320,11 @@ run_fix :: (
   });
   try(_index_std_exports(std_path.clone(), io));
   set_mut_repairs_collect(true);
+  // The files asked for, by where they are: a repair names its module.
+  targets := HashMap(String, String).new();
+  for(&files, f => {
+    targets.insert(module_fs_path(&mm_resolve_entry_abs(f.clone(), std_path.clone())), f.clone());
+  });
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -3396,33 +3401,46 @@ run_fix :: (
           ddj = (ddj + usize(1));
         });
       });
-      pending := ArrayList(_PendingFix).new();
+      // The repairs, one group a file: an evaluation reports the sites of the
+      // modules it imports too, and every one of them that was asked for is
+      // repaired now.
+      paths := ArrayList(String).new();
+      mut(groups) := ArrayList(ArrayList(_PendingFix)).new();
       // One entry per repair (its first span), for the report and the count:
       // a rename's `also_at` edits belong to the one repair.
       announced := ArrayList(_PendingFix).new();
+      announced_in := ArrayList(String).new();
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
           diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
-            // Two writes of one binding carry the same repair: one edit.
-            .Some(r) => if((r.span.path == file) && !announced.iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
-              pending.push(
-                _PendingFix(
-                  row : r.span.row,
-                  col : r.span.col,
-                  len : r.span.len,
-                  replacement : r.replacement.clone(),
-                  description : r.description.clone()
-                )
+            .Some(r) => {
+              target := if(r.span.path == file, Option(String).Some(file.clone()), targets.get(module_fs_path(&r.span.path)).cloned());
+              match(
+                target,
+                .Some(tf) => {
+                  (gi : usize) = usize(0);
+                  while((gi < paths.len()) && !(paths(gi) == tf), gi = (gi + usize(1)), ());
+                  if(gi == paths.len(), {
+                    paths.push(tf.clone());
+                    groups.push(ArrayList(_PendingFix).new());
+                  });
+                  // Two writes of one binding carry the same repair: one edit.
+                  if(!groups(gi).iter().any(p => ((p.row == r.span.row) && (p.col == r.span.col) && (p.replacement == r.replacement))), {
+                    groups(gi).push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    announced_in.push(tf.clone());
+                    // A rename's other edits (E0407): the uses of the binder.
+                    for(&r.also_at, sp => {
+                      groups(gi).push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
+                    });
+                  });
+                },
+                .None => ()
               );
-              announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              // A rename's other edits (E0407): the uses of the binder.
-              for(&r.also_at, sp => {
-                pending.push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
-              });
-            }),
+            },
             .None => ()
           ),
           .None => ()
@@ -3433,7 +3451,7 @@ run_fix :: (
       while(pi < announced.len(), {
         match(
           announced.get(pi).cloned(),
-          .Some(p) => println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
+          .Some(p) => println(`fix: ${announced_in(pi)}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
         pi = (pi + usize(1));
@@ -3450,35 +3468,40 @@ run_fix :: (
       // error; issues/fixed/evaluator-diagnostics-are-flattened-to-strings-before-the-typed-stash.md).
       // Both paths are pinned: fix-applies-an-evaluator-rename asserts the
       // repair lands, fix-says-what-it-cannot-repair asserts this message.
-      if(pending.len() == usize(0), {
+      if(paths.len() == usize(0), {
         println(
           `fix: ${file} has errors, but no machine-applicable repair was available — run \`yo check ${file}\` for the diagnostics`
         );
       });
-      if(!dry_run && (pending.len() > usize(0)), {
-        n_applied := try(_apply_fixes_to_file(file.clone(), &mut pending, io));
+      (wi : usize) = usize(0);
+      while(!dry_run && (wi < paths.len()), wi = (wi + usize(1)), {
+        target := paths(wi).clone();
+        mut(pending) := groups(wi).clone();
+        n_applied := try(_apply_fixes_to_file(target.clone(), &mut pending, io));
         if(n_applied > usize(0), {
-          total_applied = (total_applied + announced.len());
           progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            module_fs_path(&mm_resolve_entry_abs(file.clone(), std_path.clone()))
+            module_fs_path(&mm_resolve_entry_abs(target.clone(), std_path.clone()))
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
-          if(_parse_or_none(&fixed_src, &file).is_some(), {
+          fixed_src := source_text(try(io.await(read(Path.new(target.as_str()), io))));
+          if(_parse_or_none(&fixed_src, &target).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
             fmt_argv.push(String.from("fmt"));
-            fmt_argv.push(file.clone());
+            fmt_argv.push(target.clone());
             try(run_fmt(&fmt_argv, io));
           });
         });
+      });
+      if(!dry_run, {
+        total_applied = (total_applied + announced.len());
       });
     });
   });
@@ -8802,6 +8825,37 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
   c := path.to_cstr();
   _r := unsafe(unlink((*char)(c.ptr().unwrap())));
 });
+/// The name of signal `n`: `SIGSEGV (11)`. The numbers are those of Linux and
+/// macOS, which differ only for SIGBUS; the Windows runtime maps its crash
+/// codes onto them.
+_signal_text :: (fn(n : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  name := cond(
+    (n == i32(1)) => "SIGHUP",
+    (n == i32(2)) => "SIGINT",
+    (n == i32(3)) => "SIGQUIT",
+    (n == i32(4)) => "SIGILL",
+    (n == i32(5)) => "SIGTRAP",
+    (n == i32(6)) => "SIGABRT",
+    (n == if(platform == Platform.Macos, i32(10), i32(7))) => "SIGBUS",
+    (n == i32(8)) => "SIGFPE",
+    (n == i32(9)) => "SIGKILL",
+    (n == i32(11)) => "SIGSEGV",
+    (n == i32(13)) => "SIGPIPE",
+    (n == i32(14)) => "SIGALRM",
+    (n == i32(15)) => "SIGTERM",
+    true => ""
+  );
+  if(name == "", `signal ${n.to_string()}`, `${name} (${n.to_string()})`)
+});
+/// How a process with the raw wait status `status` ended: `exit code 1`, or
+/// `killed by signal SIGABRT (6)`.
+_process_end_text :: (fn(status : i32, ensures(r.len() > usize(0))) -> (r : String))({
+  { exit_status, term_signal } :: import("std/sys/process");
+  cond(
+    (term_signal(status) > i32(0)) => `killed by signal ${_signal_text(term_signal(status))}`,
+    true => `exit code ${exit_status(status).to_string()}`
+  )
+});
 /// Read back one finished worker: replay its captured stdout and stderr (when
 /// `replay`), read its verdict and remove its three files. A worker that ended
 /// without a verdict counts as one failed test, and the runner says so: it
@@ -8810,7 +8864,6 @@ _test_fork_unlink :: (fn(path : &String) -> unit)({
 _test_fork_collect :: (
   fn(base : &String, file : &String, status : i32, replay : bool, bail : bool) -> _TestForkVerdict
 )({
-  { exit_status, term_signal } :: import("std/sys/process");
   out_p := `${base}.out`;
   err_p := `${base}.err`;
   res_p := `${base}.res`;
@@ -8845,10 +8898,7 @@ _test_fork_collect :: (
     .None => ()
   );
   if(replay, {
-    why := cond(
-      (term_signal(status) > i32(0)) => `killed by signal ${term_signal(status).to_string()}`,
-      true => `exit ${exit_status(status).to_string()}`
-    );
+    why := _process_end_text(status);
     eprintln(`yo: error: test: ${file} — the forked worker ended without a verdict (${why}); counted as one failed test`);
   });
   _TestForkVerdict(passed : usize(0), failed : usize(1), bailed : bail)
@@ -10683,7 +10733,7 @@ run_test :: (
               broken.is_some() => `a proved check failed: ${broken.clone().unwrap_or(String.new())}\n${combined}`,
               timed_out => `${_test_timeout_message(&t.name, &file, test_timeout_s, outlived_exit)}\n${combined}`,
               has_leak => `Memory leak detected:\n${combined}`,
-              true => `Test failed with exit code ${t_status.to_string()}\n${combined}`
+              true => `Test failed: ${_process_end_text(t_status)}\n${combined}`
             );
             first_line := match(err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
