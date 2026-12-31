@@ -42,7 +42,7 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY, is_prelude_module } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry, take_module_level_init_exprs, restore_module_level_init_exprs } :: import("./expr-info.yo");
 { parse, parse_from_row } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
@@ -103,7 +103,7 @@ env_mod :: import("std/env");
 { purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by, judge_member_misses } :: import("./evaluator/values/impl.yo");
 { purge_gen_types_owned_by } :: import("./evaluator/builtins/gen.yo");
 { purge_type_intern_owned_by } :: import("./types/intern.yo");
-{ purge_comptime_calls_with_types_of } :: import("./evaluator/calls/comptime-fn.yo");
+{ purge_comptime_calls_of } :: import("./evaluator/calls/comptime-fn.yo");
 { purge_specialization_caches_owned_by, specialization_recording_begin, specialization_recording_take } :: import("./evaluator/calls/helper.yo");
 { purge_match_arms } :: import("./pattern.yo");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
@@ -345,14 +345,17 @@ resolve_std_path :: (fn() -> String)({
   );
   _std_canonicalize(String.from("./std"))
 });
-/// True when `dir` is a std ROOT: it directly holds a `prelude.yo`. That
-/// file is the one artifact every std tree must have (`mm_preload_prelude`
-/// reads exactly `<std>/prelude.yo`), so its presence is the test for "this
-/// directory IS somebody's std" — as opposed to a project that merely uses
-/// one.
+/// True when `dir` is a std ROOT: it directly holds a `prelude.yo` that skips
+/// the prelude. That file is the one artifact every std tree must have
+/// (`mm_preload_prelude` reads exactly `<std>/prelude.yo`), and it cannot start
+/// from itself. A program may have a module of that name, which does; its
+/// directory taken for a std lost every `import("std/…")`
+/// (issues/fixed/2026-12-31-a-file-whose-name-ends-in-prelude-is-not-checked.md).
 _dir_holds_prelude :: (fn(dir : &String) -> bool)(
-  file_exists_sync(
-    Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()
+  match(
+    read_file_sync(Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()),
+    .Ok(bytes) => String.from_bytes(bytes).contains("\npragma(Pragma.SkipPrelude);"),
+    .Err(_) => false
   )
 );
 /// The std root that contains `entry`, if any: the NEAREST ancestor of the
@@ -881,15 +884,16 @@ mm_definitions_changed :: (fn(fs_path : &String) -> Option(bool))(
     .Some(diff) => Option(bool).Some(diff.fallback || (diff.changed.len() > usize(0)))
   )
 );
-/// Drop the cached type calls that name a type of a module in `removed`. A type
+/// Drop the cached type calls that a module in `removed` made or that name a type of
+/// one. A type
 /// records its module as its tokens spell it: an entry module's without `file://`.
-_purge_calls_with_types_of :: (fn(removed : &ArrayList(String)) -> unit)({
+_purge_calls_of :: (fn(removed : &ArrayList(String)) -> unit)({
   mut(modules) := HashSet(String).new();
   for(removed, m => {
     _p := modules.insert(m.replace("file://", ""));
     _k := modules.insert(m.clone());
   });
-  purge_comptime_calls_with_types_of(&modules);
+  purge_comptime_calls_of(&modules);
 });
 /// LSP invalidation entry (Phase B1, plans/reference/INCREMENTAL_COMPILATION.md):
 /// drop the module cached for this FILESYSTEM path and every transitive
@@ -903,7 +907,7 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
     return(ArrayList(String).new());
   });
   removed := invalidate_module(&key);
-  _purge_calls_with_types_of(&removed);
+  _purge_calls_of(&removed);
   // Phase B2: each removed module's registry entries go with it — its
   // re-evaluation re-registers them (under fresh type ids). Without this,
   // every LSP edit leaked a registry generation, and stale generic-impl
@@ -2666,7 +2670,7 @@ _wake_module :: (
   )
 );
 _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
-  if(abs.ends_with(String.from("prelude.yo")), {
+  if(is_prelude_module(abs), {
     return(Option(String).None);
   });
   if(module_cache_has(abs.clone()), {
@@ -3401,7 +3405,7 @@ mm_load_file :: (
   // process-wide registries under fresh type identities — which corrupts
   // where-constrained generic-impl resolution for every file checked after it
   // (see issues/fixed/seed-built-stage1-array-fill-method-miss.md).
-  if(input_path.ends_with(String.from("prelude.yo")) && mm_has_prelude_env(), {
+  if(is_prelude_module(&input_path) && mm_has_prelude_env(), {
     if(verbose, {
       emit_chatter(`check: ${shown_path} — evaluator OK`);
     });
@@ -3459,7 +3463,7 @@ mm_load_file :: (
   if(verbose, {
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);
   });
-  if(input_path.ends_with(String.from("prelude.yo")), {
+  if(is_prelude_module(&input_path), {
     g_prelude_expr_count = exprs.len();
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);

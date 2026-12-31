@@ -1,11 +1,9 @@
-//! An enum with a discriminant no `int` holds is 8 bytes in C on the GNU
-//! ABIs, and `size_of` and `align_of` say so: a `Box` of one was allocated
+//! An enum with a discriminant no `int` holds is 8 bytes in C, and `size_of` and `align_of` say so: a `Box` of one was allocated
 //! with a 4-byte tag and the store wrote past it
 //! (issues/fixed/2026-12-25-an-enum-with-a-discriminant-above-u32-is-sized-with-a-4-byte-tag.md).
 //! The batch runs under AddressSanitizer.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ Platform, platform } :: import("std/process");
 Code :: enum(Small(x : u8) = 1, Large = 5000000000);
 Bare :: enum(Below = -1, Above = 4000000000);
 Fits :: enum(Zero = 0, Top = 4294967295);
@@ -23,10 +21,37 @@ test("a list of enums with a wide discriminant keeps its elements apart", {
   assert(sum == i32(36), "0 to 8");
 });
 test("size_of and align_of count the wide tag", {
-  // The MSVC ABI keeps every enum an int. Windows has a second one, mingw-w64's, which is as the others.
-  wide := (size_of(Bare) == usize(8));
-  assert(wide || ((platform == Platform.Windows) && (size_of(Bare) == usize(4))), "a negative value beside one above int");
-  assert(size_of(Code) == cond(wide => usize(16), true => usize(8)), "tag and payload");
-  assert(align_of(Code) == cond(wide => usize(8), true => usize(4)), "the tag's alignment");
+  assert(size_of(Code) == usize(16), "tag and payload");
+  assert(align_of(Code) == usize(8), "the tag's alignment");
+  assert(size_of(Bare) == usize(8), "a negative value beside one above int");
   assert(size_of(Fits) == usize(4), "unsigned int holds these");
+});
+// The MSVC ABI makes every C enumerator an `int`: these two were one value there
+// (issues/fixed/2026-12-25-a-discriminant-above-u32-is-truncated-on-the-msvc-abi.md).
+Twin :: enum(A = 1, B = 4294967297, C = -9223372036854775808, D = 9223372036854775807);
+Loaded :: enum(A(x : i32) = 1, B(x : i32) = 4294967297);
+_twin :: (fn(t : Twin) -> i32)(match(t, .A => i32(1), .B => i32(2), .C => i32(3), .D => i32(4)));
+_loaded :: (fn(l : &Loaded) -> i32)(match(l, .A(x) => x.*, .B(x) => (x.* + i32(100))));
+test("discriminants that agree in their low 32 bits are two values", {
+  mut(ts) := ArrayList(Twin).new();
+  ts.push(.B);
+  ts.push(.A);
+  ts.push(.D);
+  ts.push(.C);
+  (mut(seen) : i32) = i32(0);
+  for(ts, t => {
+    seen = ((seen * i32(10)) + _twin(t));
+  });
+  assert(seen == i32(2143), "each its own arm");
+  assert((_loaded(&Loaded.B(x : i32(5))) == i32(105)) && (_loaded(&Loaded.A(x : i32(5))) == i32(5)), "with a payload");
+});
+// A `match` tells variants apart by the discriminant
+// (issues/fixed/2026-12-30-two-variants-of-an-enum-may-have-one-discriminant.md).
+test("no two variants have one discriminant", {
+  comptime_expect_error(E1 :: enum(A = 1, B = 0, C), "Variants \"A\" and \"C\" have the same discriminant, 1");
+  comptime_expect_error(E2 :: enum(A(x : i32) = 1, B(x : i32) = 1), "have the same discriminant, 1");
+  comptime_expect_error(E3 :: enum(A, B(x : i32) = 0), "have the same discriminant, 0");
+  comptime_expect_error(E4 :: enum(A = 9223372036854775807, B), "does not fit in i64");
+  E5 :: enum(A = 5, B, C = 0, D);
+  assert(match(E5.D, .A => i32(1), .B => i32(2), .C => i32(3), .D => i32(4)) == i32(4), "each its own");
 });
