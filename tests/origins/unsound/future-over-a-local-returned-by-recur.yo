@@ -1,0 +1,16 @@
+// expect: E0912
+// A future over a local, returned by a `recur` after an early `return`.
+// issues/fixed/2026-12-25-a-future-over-a-local-returned-in-a-cycle-passes-check.md
+{ String } :: import("std/string");
+_walk :: (fn(text : &String, n : usize, io : Io) -> Impl(Future(usize)))({
+  if(n == usize(0), {
+    return(io.async({ text }(_e : Io) => text.len()));
+  });
+  local := text.clone();
+  recur(&local, n - usize(1), io)
+});
+main :: (fn(io : Io) -> unit)({
+  s := String.from("a");
+  _got := io.await(_walk(&s, usize(2), io));
+});
+export(main);

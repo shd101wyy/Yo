@@ -4,7 +4,7 @@
 
 - Filed: 2026-11-28, finding 3 of [`plans/backlog/GENERATORS.md`](../plans/backlog/GENERATORS.md) §10 (VERDICTS-97 probe `p02a`, found while writing the eval shim). The `Option(T)` shape was found while narrowing it. It blocks no generator PR.
 - Status: open.
-- Related, not a duplicate: `issues/2026-10-27-a-local-function-value-with-a-comptime-type-parameter-is-called-through-a-c-function-pointer.md` (a local `fn` value with a `comptime` parameter, a different call path) and `issues/2026-11-28-a-comptime-type-that-no-runtime-parameter-names-is-abstract-in-the-body.md` (the body, not the argument, sees the abstract `T`).
+- Related, not a duplicate: `issues/fixed/2026-10-27-a-local-function-value-with-a-comptime-type-parameter-is-called-through-a-c-function-pointer.md` (a local `fn` value with a `comptime` parameter, a different call path) and `issues/2026-11-28-a-comptime-type-that-no-runtime-parameter-names-is-abstract-in-the-body.md` (the body, not the argument, sees the abstract `T`).
 
 ## Reproducer
 

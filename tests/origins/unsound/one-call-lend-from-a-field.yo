@@ -1,0 +1,17 @@
+// expect: E0923
+// The closure stands in a field of a struct.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Keeps :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));
+keep :: (fn(generic(F : Type), f : F) -> Keeps(F))(Keeps(F)(f : f));
+run :: (fn(generic(R : Type), f : &mut Impl(FnMut(v : &String) -> R)) -> R)({
+  l := String.from("a local of the callee, on the heap");
+  f(&l)
+});
+main :: (fn() -> unit)({
+  (g : Impl(FnMut(v : &String) -> Option(&String))) = (v => Option(&String).Some(v));
+  mut(h) := keep(g);
+  r := run(&mut h.f);
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);

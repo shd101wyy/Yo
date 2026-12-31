@@ -237,7 +237,7 @@ impl(
   /// panics with the same message), and on allocation failure. A zero-sized
   /// element type takes the one-byte anchor buffer instead of allocating
   /// `cap` of nothing.
-  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= _CAP_MASK), assumed()) -> (r : Self))(
+  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= r._cap()), assumed()) -> (r : Self))(
     unsafe(
       match(
         alloc,
@@ -275,7 +275,7 @@ impl(
   ),
   // The placed form of `new` / `with_capacity`: an empty list with room for
   // `cap` elements, its buffer (at least the owner prefix) in `a`.
-  _placed : (fn(a : Allocator, cap : usize, ensures(r._length == usize(0), cap <= _CAP_MASK)) -> (r : Self))(
+  _placed : (fn(a : Allocator, cap : usize, ensures(r._length == usize(0), cap <= r._cap())) -> (r : Self))(
     cond(
       (size_would_overflow(T, cap) || (cap > _CAP_MASK)) =>
         __yo_panic("ArrayList.with_capacity: capacity overflow"),
@@ -289,7 +289,9 @@ impl(
             Self(
               _ptr : .Some((*T)(p)),
               _length : usize(0),
-              _capacity : (tagged_cap | _CAP_TAG)
+              // The tag is the bit above every capacity, so the sum sets it;
+              // the prover follows a sum where it does not follow `|`.
+              _capacity : (tagged_cap + _CAP_TAG)
             ),
           .None => __yo_panic("ArrayList.with_capacity: allocation failed")
         )
