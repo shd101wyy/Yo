@@ -77,8 +77,8 @@ add_one
 : fn(x : i32) -> i32
 ```
 
-在成员访问（`p.x`、`list.len`）上悬停显示的是该成员的类型。泛型实例按书写形式渲染 ——
-`ArrayList(i32)`、`Option(String)`、`?(*(T))` —— 绝不会显示内部 id。
+在成员访问（`p.x`、`list.len`）上悬停显示的是该成员的类型。泛型实例以其构造器的名字渲染 ——
+`ArrayList(i32)`、`Option(String)`，`?*T` 显示为 `Option(*(T))` —— 绝不会显示内部 id。
 
 ### 3. 自动补全
 

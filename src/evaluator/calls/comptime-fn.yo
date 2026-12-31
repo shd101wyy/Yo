@@ -27,7 +27,7 @@
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, UNKNOWN_TYPE_RESULT, register_nominal_value_args, nominal_values_same, some_binder_kind_name, type_value_tag } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_identical, TypeMark, type_heads_differ } :: import("../../types/compatibility.yo");
-{ type_decl_module, is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive } :: import("../../types/guards.yo");
+{ type_decl_module, is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, type_is_open, is_bound_closure_identity, is_type_variable, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text, value_parameter_names, note_constructor_stand_in } :: import("../../types/utils.yo");
 {
@@ -1508,6 +1508,46 @@ _restamp_instance_origins :: (fn(v : EvalValue, arg_vals : &ArrayList(EvalValue)
     _ => v
   )
 });
+/// The constructors of the prelude whose instances the compiler tells by name.
+/// Those before `ScopedJoinHandle` stamp it on their results (`Box(i32)`), which
+/// `is_boxed_type`, `unique_box_payload_type` and their like in types/guards.yo
+/// read; `Option` and `Result` are told by the name that `type_to_string` shows
+/// (`try`, and the rule that a `Result` is used). The names cannot be shadowed.
+_MARKED_CONSTRUCTORS :: ["Rc", "Arc", "Box", "Weak", "ArcWeak", "UnsafeCell", "MaybeUninit", "ScopedJoinHandle", "Option", "Result"];
+_is_marked_constructor :: (fn(name : &String, ensures(!r || (name.len() > usize(0)))) -> (r : bool))({
+  for(
+    usize(0) .. _MARKED_CONSTRUCTORS.len(),
+    i => if(name.* == _MARKED_CONSTRUCTORS(i), {
+      return(true);
+    })
+  );
+  false
+});
+/// The prelude's name of the constructor with the id `fid` when it is a marked
+/// one, else `spelled`, what the callee says. `B :: Box;` and a parameter that
+/// is given `Box` are other names of the same function: an instance that was
+/// not stamped read itself at `b.*` without end
+/// (issues/fixed/2026-12-31-another-name-of-box-gives-a-type-whose-star-never-ends.md).
+_marked_constructor_name :: (fn(spelled : &String, fid : &String, env : &Environment, ensures((name == spelled.*) || _is_marked_constructor(&name))) -> (name : String))({
+  if(_is_marked_constructor(spelled), {
+    return(spelled.clone());
+  });
+  for(usize(0) .. _MARKED_CONSTRUCTORS.len(), i => {
+    marked := String.from(_MARKED_CONSTRUCTORS(i));
+    match(
+      find_variable_in_env(env, &marked),
+      .Some(v) => match(
+        v.*.value().get(usize(0)),
+        .Some(Rc(.FuncVal(data, _))) => if(data.*.func_id.text().* == fid.*, {
+          return(marked);
+        }),
+        _ => ()
+      ),
+      .None => ()
+    );
+  });
+  spelled.clone()
+});
 evaluate_comptime_fn_call :: (
   fn(
     function_callee_expr : &Option(AstExpr),
@@ -2383,13 +2423,18 @@ evaluate_comptime_fn_call :: (
   // boxed-dyn vtable path (`dyn(Rc.new(Sq))`) needs it to recognise the box and
   // resolve trait methods on the UNDERLYING type. Rc instantiations are
   // structurally unambiguous (single `*` field) and never unify with user
-  // types, so naming ONLY them is safe. FuncVal carries no funcName, so
-  // read it from the callee expr (the `Rc` atom).
+  // types, so naming ONLY them is safe. FuncVal carries no funcName: the
+  // callee spells it, or another name of the same function does
+  // (`_marked_constructor_name`).
   // `Arc` is the ATOMIC box, stamped for the same reason: a `Dyn(..., Send)`
   // boxes its payload with `arc`, and `is_boxed_type` must recognise that box
   // (issues/fixed/a-send-dyn-shares-a-non-atomic-box-across-threads.md). It is
   // equally unambiguous: `atomic(ref(struct((*) : V)))`.
-  ctfe_fn_name := match(function_callee_expr, .Some(ce) => ast_expr_token(&ce.*).*.value.*.clone(), .None => String.from(""));
+  ctfe_fn_name := _marked_constructor_name(
+    &match(function_callee_expr, .Some(ce) => ast_expr_token(&ce.*).*.value.*.clone(), .None => String.from("")),
+    &func_id_str,
+    caller_env
+  );
   // The unique `Box` (V1 step 2) is stamped too: `unique_box_payload_type`
   // (types/guards.yo) identifies it by this name plus its newtype shape, and
   // a prelude name cannot be shadowed, so a `Box` callee is always it.
@@ -2400,7 +2445,7 @@ evaluate_comptime_fn_call :: (
   // interior-mutability primitive by this name plus its newtype shape, so its
   // instantiation must carry the stamp for the wall and the `&T` ABI rule.
   // `MaybeUninit` too (`maybe_uninit_payload_type`): it has no drop glue.
-  ctfe_box_name := if(!(is_shared_cell_type_name(&ctfe_fn_name) || (ctfe_fn_name == "Arc") || (ctfe_fn_name == "Box") || (ctfe_fn_name == "UnsafeCell") || (ctfe_fn_name == "MaybeUninit") || (ctfe_fn_name == "Weak") || (ctfe_fn_name == "ArcWeak")), String.from(""), {
+  ctfe_box_name := if((ctfe_fn_name == "ScopedJoinHandle") || (ctfe_fn_name == "Option") || (ctfe_fn_name == "Result") || !_is_marked_constructor(&ctfe_fn_name), String.from(""), {
     nm := ctfe_fn_name.clone();
     nm.push_str("(");
     (cni : usize) = usize(0);
@@ -2421,22 +2466,28 @@ evaluate_comptime_fn_call :: (
   // written name: hover, completion details, diagnostics
   // (issues/fixed/lsp-shows-internal-type-placeholders-to-users.md). The
   // constructor's name comes from the callee expression: a bare atom
-  // (identifier or operator), or the member of a `mod.Ctor(...)` access.
-  ctfe_display_head := match(
-    function_callee_expr,
-    .Some(ce) => match(
-      ce,
-      Rc(.Atom(_, ca_tok)) => ca_tok.*.*.value.*.clone(),
-      Rc(.FnCall(_, ce_fn, Rc(ce_args), ce_infix, _)) => cond(
-        (ce_infix.* && (ce_args.len() == usize(2)) && ast_expr_is_atom_of(&ce_fn.*, ".")) => match(
-          ce_args.get(usize(1)).cloned(),
-          .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
-          .None => String.from("")
-        ),
-        true => String.from("")
-      )
-    ),
-    .None => String.from("")
+  // (identifier or operator), or the member of a `mod.Ctor(...)` access. The
+  // prelude's constructors keep their own, `? :: Option` included: the first
+  // call to make a type names it for the whole program.
+  ctfe_display_head := if(
+    _is_marked_constructor(&ctfe_fn_name),
+    ctfe_fn_name.clone(),
+    match(
+      function_callee_expr,
+      .Some(ce) => match(
+        ce,
+        Rc(.Atom(_, ca_tok)) => ca_tok.*.*.value.*.clone(),
+        Rc(.FnCall(_, ce_fn, Rc(ce_args), ce_infix, _)) => cond(
+          (ce_infix.* && (ce_args.len() == usize(2)) && ast_expr_is_atom_of(&ce_fn.*, ".")) => match(
+            ce_args.get(usize(1)).cloned(),
+            .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
+            .None => String.from("")
+          ),
+          true => String.from("")
+        )
+      ),
+      .None => String.from("")
+    )
   );
   // Any written callee spells a type the user could have typed — an
   // identifier (`ArrayList`) or an operator constructor (`?` for `?(T)`, the
