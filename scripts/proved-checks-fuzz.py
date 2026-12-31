@@ -5,7 +5,8 @@ Each program has functions with random bodies (integers of five types, reference
 options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
 that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
 only the `ensures` are known; members that an impl leaves to the default of its trait;
-tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait) and random claims about them: `ensures` and `assert`. Most claims are false for some
+tasks, generators and coroutines whose locals are lent before, after or in a loop around the moment in which they wait;
+`unsafe` helpers that keep a reference, a cell or a closure behind a raw pointer and get it out again) and random claims about them: `ensures` and `assert`. Most claims are false for some
 input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
 ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
 fails is a fault of the prover, and the script names the program.
@@ -855,7 +856,164 @@ class Defaults:
         return f'    if(which == usize({self.n}), {{ _r := fn{self.n}(u32(_mix(k, usize({self.n}), usize(1)) & u64(65535)), u32(_mix(k, usize({self.n}), usize(2)) & u64(65535))); }});\n'
 
 
-def program(seed, functions, inputs, later, defaults):
+
+BEHIND = '''{ memset } :: import("std/libc/string");
+// References, cells and closures that `unsafe` helpers keep behind a raw pointer, and that come out of it again.
+Lent :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(u32, p)));
+lent :: (fn(generic(p : Origin), r : &mut(u32, p)) -> Lent(p))(Lent(p)(r : &mut r.*));
+Within :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(a : u32, i : Lent(p)));
+within :: (fn(generic(p : Origin), r : &mut(u32, p)) -> Within(p))(Within(p)(a : u32(0), i : Lent(p)(r : &mut r.*)));
+Seen :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(c : &(Cell(u32), p)));
+seen :: (fn(generic(p : Origin), c : &(Cell(u32), p)) -> Seen(p))(Seen(p)(c : c));
+Hidden :: struct(_p : *void);
+hide :: (fn(generic(T : Type), h : &mut T) -> Hidden)(unsafe(Hidden(_p : (*void)(addr_of(h.*)))));
+(mut(hidden_at) : ?*void) = .None;
+hide_away :: (fn(k : &Hidden) -> unit)({ hidden_at = .Some(k._p); });
+put :: (fn(p : &mut u32, v : u32) -> unit)({ p.* = v; });
+put_lent :: (fn(h : Lent(static), v : u32) -> unit)({ h.r.* = v; });
+put_first :: (fn(t : &mut [u32], v : u32) -> unit)({ t(usize(0)) = v; });
+// The place was lent by a `&` alone.
+Shown :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(c : &(u32, p)));
+shown :: (fn(generic(p : Origin), c : &(u32, p)) -> Shown(p))(Shown(p)(c : c));
+hide_shown :: (fn(generic(p : Origin), h : &mut Shown(p)) -> Hidden)(unsafe(Hidden(_p : (*void)(addr_of(h.c.*)))));
+'''
+
+
+class Behind:
+    """Safe code that lends a place to an `unsafe` helper, which keeps it behind a raw pointer; another helper gets it back
+    and writes. The write itself need not go through a raw pointer: what was read out of one may be a reference, a struct
+    with one, a cell, a closure. How far the prover looks into the writer is left to chance, too."""
+
+    def __init__(self, rnd, n):
+        self.rnd, self.n, self.kind = rnd, n, 'plain'
+        lit = lambda: f'u32({rnd.choice([0, 1, 2, 7, 100, 4294967295])})'
+        # What lies behind the pointer: the reference to the place, by one of the shapes, or the place itself.
+        what = rnd.choice(['lent', 'lent', 'lent', 'within', 'place', 'place', 'shown', 'shown', 'cell', 'rc', 'closure', 'boxed'])
+        at = 'at'
+        moved = lambda t: f'h := unsafe(__yo_ptr_read((*{t})({at})))'
+        ways = {
+            'lent': [f'{moved("Lent(static)")}; h.r.* = v', f'{{ r }} := unsafe(__yo_ptr_read((*Lent(static))({at}))); r.* = v', f'{moved("Lent(static)")}; put(&mut h.r.*, v)',
+                     f'{moved("Lent(static)")}; put_lent(h, v)', f'{moved("Lent(static)")}; h.r.* = h.r.*.wrapping_add(v)', f'{moved("Lent(static)")}; (mut(y) : u32) = v; swap(&mut h.r.*, &mut y)',
+                     f'{moved("Lent(static)")}; _was := replace(&mut h.r.*, v)', f'unsafe({{ (*Lent(static))({at}).*.r.* = v; }})', f'{moved("Lent(static)")}; again(&mut h.r.*, v)',
+                     f'{moved("Lent(static)")}; call_it(&mut ({{ y : &mut h.r.* }}(w) => {{ y.* = w; }}), v)'],
+            'within': [f'{moved("Within(static)")}; h.i.r.* = v', f'{moved("Within(static)")}; put(&mut h.i.r.*, v)', f'h := unsafe(__yo_ptr_read(addr_of((*Within(static))({at}).*.i))); h.r.* = v'],
+            'place': [f'unsafe({{ (*u32)({at}).* = v; }})', f'unsafe(__yo_ptr_write((*u32)({at}), v))', f'unsafe(put(&mut (*u32)({at}).*, v))',
+                      f'_r := unsafe(memset({at}, int(v & u32(127)), usize(4)))'],
+            'cell': [f'{moved("Seen(static)")}; h.c.set(v)', f'c := unsafe((*Seen(static))({at}).*.c); c.set(v)'],
+            'rc': [f'c := unsafe(Rc.clone((*Rc(Cell(u32)))({at}).*)); c.*.set(v)', f'unsafe((*Rc(Cell(u32)))({at}).*.*.set(v))'],
+            'closure': [f'unsafe(call_it(&mut (*F)({at}).*, v))'],
+            'boxed': [f'unsafe((*Box(Dyn(FnMut(w : u32) -> unit)))({at}).*.*(v))'],
+        }
+        way = rnd.choice(ways['place' if what == 'shown' else what])
+        # How far the writer is from the claim: walked into, called again and again, too long to walk into, too deep, known by its `ensures`, run by a clause.
+        far = rnd.choice(['near', 'again', 'again', 'long', 'longer', 'deep', 'said', 'loop', 'clause'])
+        world = rnd.random() < 0.25
+        arg, given = ('_k : &Hidden', '_k') if world else ('k : &Hidden', 'k')
+        of = ''
+        if what == 'closure':
+            # Its type has no name, so the helper is told it.
+            arg, given, of = 'comptime(F) : Type, ' + arg, 'F, ' + given, 'type_of(f), '
+        get = 'at := match(hidden_at, .Some(q) => q, .None => { return(()); })' if world else 'at := k._p'
+        pad = lambda m: [f'(mut(t) : u32) = v'] + [f't = (t.wrapping_mul(u32({2 * j + 3})) ^ u32({j}))' for j in range(m)] + ['consume(t)']
+        core = [get, way]
+        out = []
+        head = lambda name, extra='': f'{name} :: (fn({arg}, m : u32, v : u32{extra}) -> unit)'
+        if far == 'near':
+            out.append(f'{head(f"wr{n}")}({{ consume(m); {"; ".join(core)}; }});')
+        elif far == 'again':
+            out.append(f'{head(f"wr{n}")}({{ if(m > u32(0), {{ recur({given}, (m - u32(1)), v); return(()); }}); {"; ".join(core)}; }});')
+        elif far in ('long', 'longer'):
+            out.append(f'{head(f"wr{n}")}({{ consume(m); {"; ".join(pad(15 if far == "long" else 60) + core)}; }});')
+        elif far == 'said':
+            out.append(f'{head(f"wr{n}", ", ensures(m == old(m))")}({{ {"; ".join(pad(15) + core)}; }});')
+        elif far == 'clause':
+            out.append(f'{head(f"do{n}")}({{ if(m > u32(0), {{ recur({given}, (m - u32(1)), v); return(()); }}); {"; ".join(core)}; }});')
+            out.append(f'does{n} :: (fn({arg}, m : u32, v : u32) -> bool)({{ do{n}({given}, m, v); true }});')
+            clause = f'{rnd.choice(["requires", "ensures"])}(does{n}({given}, m, v))'
+            out.append(f'{head(f"wr{n}", ", " + clause)}(());')
+        elif far == 'loop':
+            out.append(f'{head(f"wr{n}")}({{ (mut(j) : u32) = u32(0); while(j < (m % u32(3)), j = (j + u32(1)), {{ {"; ".join(core)}; }}); }});')
+        else:
+            out.append(f'{head(f"wr{n}_0")}({{ consume(m); {"; ".join(core)}; }});')
+            for j in range(1, 8):
+                out.append(f'{head(f"wr{n}_{j}" if j < 7 else f"wr{n}")}({{ wr{n}_{j - 1}({given}, m, v); }});')
+        # The place, and the caller's code around the write.
+        cells = what in ('cell', 'rc', 'boxed')
+        spot = 'local' if cells else rnd.choice(['local', 'local', 'field', 'handed'] + ([] if what == 'closure' else ['array', 'box']) + (['global'] if what in ('place', 'shown') else []))
+        first = 'p0'
+        decl, place, lend = {
+            'local': (f'(mut(x) : u32) = {first}', 'x', 'x'),
+            'field': (f'mut(x) := Two(a : {first}, b : p1)', 'x.a', 'x.a'),
+            'handed': (f'x.* = {first}', 'x.*', 'x.*'),
+            'array': (f'mut(x) := [{first}, p1]', 'x(usize(0))', 'x(usize(0))'),
+            'box': (f'mut(x) := Box(u32).new({first})', 'x.*', 'x.*'),
+            'global': (f'total = {first}', 'total', 'total'),
+        }[spot]
+        if what == 'cell':
+            decl, place = f'x := Cell(u32).new({first})', 'x.get()'
+            keeps = ['mut(h) := seen(&x)', 'k := hide(&mut h)']
+        elif what == 'rc':
+            decl, place = f'x := Rc.new(Cell(u32).new({first}))', 'x.*.get()'
+            keeps = ['mut(h) := Rc.clone(x)', 'k := hide(&mut h)']
+        elif what == 'boxed':
+            decl, place = f'x := Rc.new(Cell(u32).new({first}))', 'x.*.get()'
+            keeps = ['(mut(h) : Box(Dyn(FnMut(w : u32) -> unit))) = dyn(Box.new({ y : Rc.clone(x) }(w : u32) => y.*.set(w)))', 'k := hide(&mut h)']
+        elif what == 'closure':
+            keeps = [f'(mut(f) : Impl(FnMut(w : u32) -> unit)) = ({{ y : &mut {lend} }}(w : u32) => {{ y.* = w; }})', 'k := hide(&mut f)']
+        elif spot == 'global':
+            keeps = ['k := unsafe(Hidden(_p : (*void)(addr_of(total))))']
+        elif what == 'shown':
+            keeps = [f'mut(h) := shown(&{lend})', 'k := hide_shown(&mut h)']
+        elif what == 'place':
+            keeps = [f'k := hide(&mut {lend})']
+        else:
+            keeps = [f'mut(h) := {what}(&mut {lend})', 'k := hide(&mut h)']
+        if world:
+            keeps.append('hide_away(&k)')
+        body = [decl, '(mut(z) : u32) = p1'] + ([f'before := {place}'] if what == 'closure' else []) + keeps
+        # The type of the closure is asked for at each call, so nothing else touches the place before the last one.
+        if what != 'closure':
+            if not cells and spot != 'array' and rnd.random() < 0.5:
+                body.append(f'{place} = {rnd.choice(["p0", "p1", lit()])}')
+            body.append(f'before := {place}')
+        times = rnd.choice(['u32(1)', 'u32(2)', '(p1 % u32(4))'])
+        call = f'wr{n}({of}&k, {times}, {rnd.choice(["p1", "p0.wrapping_add(u32(1))", lit()])})'
+        k = rnd.random() * (0.75 if what == 'closure' else 1)
+        same = rnd.choice(['==', '==', '==', '<=', '>=', '!='])
+        claim = f'assert({place} {same} before, "claimed")'
+        if what in ('lent', 'place', 'shown') and rnd.random() < 0.25:
+            # The helper gives the reference back, and safe code writes through it.
+            inner = f'h := unsafe(__yo_ptr_read((*Lent(static))(k._p))); &mut h.r.*' if what == 'lent' else 'unsafe(&mut (*u32)(k._p).*)'
+            step = 'consume(m)' if rnd.random() < 0.4 else 'if(m > u32(0), { return(recur(&mut k.*, m - u32(1))); })'
+            out = [f'back{n} :: (fn(k : &mut Hidden, m : u32) -> &mut u32)({{ {step}; {inner} }});']
+            body = [b.replace('k := ', 'mut(k) := ') if b.startswith('k := ') else b for b in body if not b.startswith(('before := ', 'hide_away('))]
+            write = rnd.choice(['t.* = {}', 'put(&mut t.*, {})', 'again(&mut t.*, {})', 't.* = t.*.wrapping_add({})']).format(rnd.choice(['p1', lit()]))
+            if rnd.random() < 0.3:
+                write = f'(mut(i) : u32) = u32(0); while(i < (p1 % u32(3)), i = (i + u32(1)), {{ {write}; }})'
+            body += [f't := back{n}(&mut k, {times})', f'before := {place}', write, claim]
+        elif k < 0.6:
+            body += [call, claim]
+        elif k < 0.75:
+            body += [f'if(p1 > {lit()}, {{ {call}; }})', claim]
+        elif k < 0.9:
+            body.append(f'(mut(i) : u32) = u32(0); while(i < u32({rnd.randint(1, 3)}), i = (i + u32(1)), {{ {claim}; {call}; }})')
+            body.append(claim)
+        else:
+            body.append(f'call_it(&mut ({{ k : &k, p1 }}(w) => {{ wr{n}({of}k, p1 % u32(3), w); }}), p0)')
+            body.append(claim)
+        body.append(f'assert(z {rnd.choice(["==", "==", "<="])} p1, "claimed")')
+        after = f', ensures(r {rnd.choice(["==", "==", ">="])} p0)' if rnd.random() < 0.4 else ''
+        extra = 'x : &mut u32, ' if spot == 'handed' else ''
+        name = f'fn{n}_in' if spot == 'handed' else f'fn{n}'
+        out.append(f'{name} :: (fn({extra}p0 : u32, p1 : u32{after}) -> (r : u32))({{\n  ' + ';\n  '.join(body) + f';\n  {place}\n}});')
+        if spot == 'handed':
+            out.append(f'fn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{ (mut(x) : u32) = u32(0); fn{n}_in(&mut x, p0, p1) }});')
+        self.text = '\n'.join(out) + '\n'
+
+    run = Later.run
+
+
+def program(seed, functions, inputs, later, defaults, behind):
     rnd = random.Random(seed)
     fns, all_ = [], []
     for n in range(functions):
@@ -867,6 +1025,8 @@ def program(seed, functions, inputs, later, defaults):
             continue
         fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
         all_.append(fns[-1])
+    # Beside the others and each from a source of its own, so that the others of a seed stay what they are.
+    all_ += [Behind(random.Random(f'behind/{seed}/{n}'), n) for n in range(functions, functions + behind)]
     main = '''main :: (fn(io : Io) -> unit)({
   which := _given("FUZZ_FUNCTION");
   (mut(k) : usize) = _given("FUZZ_INPUT");
@@ -876,7 +1036,7 @@ def program(seed, functions, inputs, later, defaults):
 });
 export(main);
 ''' % (inputs, ''.join(f.run() for f in all_))
-    return HEAD + ''.join(f.text for f in all_) + main
+    return HEAD + (BEHIND if behind else '') + ''.join(f.text for f in all_) + main
 
 
 ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
@@ -890,7 +1050,7 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults))
+        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind))
     exe = os.path.join(where, name)
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
@@ -905,7 +1065,7 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions):
+    for fn in range(opts.functions + opts.behind):
         k = 0
         while k < opts.inputs:
             r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
@@ -941,6 +1101,7 @@ def main():
     p.add_argument('--inputs', type=int, default=40)
     p.add_argument('--later', type=float, default=0.3, help='the share of functions whose locals are lent somewhere (class Later)')
     p.add_argument('--defaults', type=float, default=0.1, help='the share of functions that call members which an impl leaves to the default of its trait (class Defaults)')
+    p.add_argument('--behind', type=int, default=10, help='how many functions more, whose places an `unsafe` helper keeps behind a raw pointer (class Behind)')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
