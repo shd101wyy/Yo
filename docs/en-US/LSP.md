@@ -86,8 +86,9 @@ add_one
 ```
 
 On a member access (`p.x`, `list.len`) the hover shows the member's type.
-Instantiated generics render as written — `ArrayList(i32)`, `Option(String)`,
-`?(*(T))` — never as an internal id.
+Instantiated generics render with the name of their constructor —
+`ArrayList(i32)`, `Option(String)`, and `Option(*(T))` for `?*T` — never as an
+internal id.
 
 ### 3. Completion
 

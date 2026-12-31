@@ -45,6 +45,27 @@ test("copyfile copies file contents", {
   io.await(unsafe(dir.unlink(AT_FDCWD, dst_path, i32(0), io)));
   io.await(unsafe(dir.unlink(AT_FDCWD, src_path, i32(0), io)));
 });
+// issues/fixed/stddoc-sys-windows-copyfile-ignores-flags.md
+test("copyfile with flag bit 0 leaves an existing destination alone", {
+  tmp := temp_dir();
+  src_path_str := path_join(&tmp, `yo_io_copy_excl_src.txt`);
+  dst_path_str := path_join(&tmp, `yo_io_copy_excl_dst.txt`);
+  src_path_c := src_path_str.to_cstr();
+  dst_path_c := dst_path_str.to_cstr();
+  src_path := src_path_c.ptr().unwrap();
+  dst_path := dst_path_c.ptr().unwrap();
+  io.await(unsafe(dir.unlink(AT_FDCWD, dst_path, i32(0), io)));
+  io.await(unsafe(dir.unlink(AT_FDCWD, src_path, i32(0), io)));
+  write_flags := (O_WRONLY | O_CREAT | O_TRUNC);
+  src_fd := io.await(unsafe(file.openat(AT_FDCWD, src_path, write_flags, i32(0o644), io)));
+  assert(src_fd >= i32(0));
+  assert(io.await(file.close(src_fd, io)) == i32(0));
+  assert(unsafe(copy_io.copyfile(src_path, dst_path, i32(1))) == i32(0), "a new destination");
+  assert(unsafe(copy_io.copyfile(src_path, dst_path, i32(1))) < i32(0), "an existing one is refused");
+  assert(unsafe(copy_io.copyfile(src_path, dst_path, i32(0))) == i32(0), "without the flag it is written");
+  io.await(unsafe(dir.unlink(AT_FDCWD, dst_path, i32(0), io)));
+  io.await(unsafe(dir.unlink(AT_FDCWD, src_path, i32(0), io)));
+});
 test("sendfile transfers bytes", {
   tmp := temp_dir();
   src_path_str := path_join(&tmp, `yo_io_sendfile_src.txt`);
