@@ -42,8 +42,19 @@ first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))
 /// A field that holds a function with a compile-time type parameter.
 Typed :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
 typed :: (fn(comptime(T) : Type, x : T) -> T)(x);
+Load :: struct(size : i64);
+/// A step that is refused is written in C, and the program does not run it.
+refused :: (fn() -> unit)(
+  comptime_expect_error({
+    _c := coro((first : &Load) => {
+      yield(first.size);
+      yield(first.size);
+    });
+  }, "is live across this `yield`")
+);
 main :: (fn(io : Io) -> unit)({
   n := runtime(i32(5));
+  refused();
   println(`size ${Slots(i64).new().bytes} ${Slots(u8).new().bytes}`);
   println(`tagged ${tagged(n)}`);
   double := same(doubling);

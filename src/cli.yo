@@ -250,6 +250,7 @@
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
+{ set_debug_info } :: import("./debug-info.yo");
 { join_std_images } :: import("./std-image.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
@@ -6763,6 +6764,7 @@ run_compile :: (
     .Some(sanitizer) => set_sanitizer(sanitizer),
     .None => return(.Err(dyn(Box.new(`compile: invalid --sanitize "${sanitize}". Choices: address, leak, thread, undefined`))))
   );
+  set_debug_info(debug_symbols || _cflag_words(&cflags).iter().any(f => (f.starts_with("-g") && (f.* != "-g0"))));
   if((emcc_environment != "") && (emcc_environment != "web") && (emcc_environment != "node"), {
     return(.Err(dyn(Box.new(`compile: invalid --emcc-environment "${emcc_environment}". Choices: web, node`))));
   });
@@ -9208,6 +9210,11 @@ _run_test_windows :: (
     )
   })
 });
+/// The test binary `path` as a command. `YO_BACKEND` says how the tests are
+/// compiled; a compiler inside the test does not follow it.
+_native_test_binary :: (fn(path : &String) -> Command)(
+  if(debug_knob(`YO_BACKEND`).is_some(), Command.new(path.as_str()).env("YO_BACKEND", "c"), Command.new(path.as_str()))
+);
 /// Run one test's process under `--timeout` (`limit_s` seconds, 0 = none). A
 /// run without a limit, or on a host with neither process groups nor job
 /// objects, is `Command.output`.
@@ -10480,7 +10487,7 @@ run_test :: (
               nc = nc.arg(tmp_bin.as_str());
               nc
             },
-            true => Command.new(tmp_bin.as_str())
+            true => _native_test_binary(&tmp_bin)
           );
           test_t0 := Instant.now();
           run := try(io.await(_run_test_binary(&tcmd, test_timeout_s, io)));
@@ -10495,7 +10502,7 @@ run_test :: (
           // without leak detection.
           if(use_asan && combined.contains("detect_leaks is not supported"), {
             _sv_asan2 := proc_env.set_var("ASAN_OPTIONS", "detect_leaks=0");
-            tcmd2 := Command.new(tmp_bin.as_str());
+            tcmd2 := _native_test_binary(&tmp_bin);
             run2 := try(io.await(_run_test_binary(&tcmd2, test_timeout_s, io)));
             timed_out = run2.timed_out;
             outlived_exit = run2.exited;
