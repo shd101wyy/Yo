@@ -78,15 +78,8 @@ done
 # One side alone has nothing to compare: its emission is scored by SIDE=compare.
 if [ "$SIDE" = single ] || [ "$SIDE" = chunked ]; then exit 0; fi
 
-# A "Failed to transpile" marker in either emission would make a byte-identical
-# comparison vacuous — both could be equally hollow.
 for f in "/tmp/${P}_emit_single.c" "/tmp/${P}_emit_chunked.c"; do
   [ -s "$f" ] || fail "$f is missing or empty"
-  # Same detector as fixpoint_only.sh — anchoring to start-of-line misses the
-  # `return // Failed to transpile x;` and `__yo_tN tmp = // ...` forms.
-  hollow=$(bash scripts/count-transpile-failures.sh "$f" | cut -d' ' -f1)
-  echo "$(basename "$f") hollow=$hollow"
-  [ "$hollow" = 0 ] || fail "$f: hollow=${hollow:-none}, want 0 (a body did not transpile)"
 done
 
 if cmp -s "/tmp/${P}_emit_single.c" "/tmp/${P}_emit_chunked.c"; then

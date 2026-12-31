@@ -42,7 +42,7 @@ yo: error: compile: C compiler failed (exit 1) on p4.c
 
 ## Fix
 
-A local bound from a call to a future-typed value records that call (`await_graph_note_binding`, from `initialization-assignment.yo`). An await of the local stands for that call (`_await_local_call`, `src/evaluator/calls/function.yo`): its callee names the edge, so E0936 reports the cycle, at the call the local is bound from, with the repair there: `f := BoxFuture.new(fib(n - i32(1), io))`. Boxing the local where it is awaited instead (`io.await(BoxFuture.new(f))`) still fails in C: `issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`.
+A local bound from a call to a future-typed value records that call (`await_graph_note_binding`, from `initialization-assignment.yo`). An await of the local stands for that call (`_await_local_call`, `src/evaluator/calls/function.yo`): its callee names the edge, so E0936 reports the cycle, at the call the local is bound from, with the repair there: `f := BoxFuture.new(fib(n - i32(1), io))`. Boxing the local where it is awaited instead (`io.await(BoxFuture.new(f))`) still fails in C: `issues/fixed/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`.
 
 Tests:
 
