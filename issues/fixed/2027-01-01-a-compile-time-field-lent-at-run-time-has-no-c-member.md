@@ -37,3 +37,5 @@ The object that the field is read off still runs, once, when it is computed (`&m
 ## Test
 
 `tests/constant-lend.test.yo`, "a compile-time field" and "a compile-time field of a call's result".
+
+A call with an argument, `make(i32(1)).n`, has another fault, by value too: `issues/2027-01-01-a-constant-field-read-off-a-call-with-an-argument-has-no-c-member.md`.

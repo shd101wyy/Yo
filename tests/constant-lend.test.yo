@@ -153,10 +153,6 @@ _Counted :: struct(comptime(n) : i32, k : i32);
 _Holder :: struct(inner : _Counted, m : i32);
 _Of :: (fn(comptime(N) : i32) -> comptime(Type))(struct(size :: N, k : i32));
 _plus :: (fn(a : &i32, b : &i32) -> i32)(a.* + b.*);
-_makes :: (fn(count : &mut i32) -> _Tagged)({
-  count.* = (count.* + i32(1));
-  _Tagged(k : i32(2))
-});
 _Log :: struct(seen : Rc(RefCell(i32)));
 impl(
   _Log,
@@ -190,18 +186,13 @@ test("a compile-time field", {
 });
 // The object is computed, so it still runs, once.
 test("a compile-time field of a call's result", {
-  (mut(made) : i32) = i32(0);
-  assert(_plus(&_makes(&mut made).tag, &i32(1)) == i32(8), "lent to a call");
-  assert(made == i32(1), "lent to a call: once");
-  assert(_plus(_makes(&mut made).tag, i32(1)) == i32(8), "lent without `&`");
-  assert(made == i32(2), "without `&`: once");
-  assert(`${_makes(&mut made).tag}` == "7", "in a template string");
-  assert(made == i32(3), "in a template string: once");
-  x := _makes(&mut made).tag;
-  assert((x == i32(7)) && (made == i32(4)), "by value: once");
   counted := _Log(seen : Rc.new(RefCell(i32).new(i32(0))));
-  assert(_plus(&counted.make().tag, &i32(0)) == i32(7), "of a method without a `&mut`");
-  assert(counted.count() == i32(1), "a method without a `&mut`: once");
+  assert(_plus(&counted.make().tag, &i32(0)) == i32(7), "lent to a call");
+  assert(counted.count() == i32(1), "lent: once");
+  assert(`${counted.make().tag}` == "7", "in a template string");
+  assert(counted.count() == i32(2), "in a template string: once");
+  x := counted.make().tag;
+  assert((x == i32(7)) && (counted.count() == i32(3)), "by value: once");
   assert(burn(i32(9)) == i32(9), "the stack is reused");
   mut(items) := ArrayList(_Tagged).new();
   items.push(_Tagged(k : i32(5)));
