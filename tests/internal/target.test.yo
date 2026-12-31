@@ -21,6 +21,8 @@ import("std/fmt");
   pointer_size_for_arch,
   detect_host,
   host_target,
+  host_windows_abi,
+  named_compiler,
   parse_target,
   clang_triple,
   is_target_windows,
@@ -202,16 +204,16 @@ test("parse_target: pc-windows msvc/gnullvm/gnu (env required)", {
     assert(is_target_windows(&llvm) && is_target_mingw(&llvm), "is Windows with mingw-w64");
   });
 });
+// The C library of a Windows host's programs, from a whole command line in one text.
+_windows_abi_of :: (fn(command : &(str, static)) -> Abi)(host_windows_abi(&named_compiler(&command.split(" ").map(word => word.to_string()).collect(ArrayList(String)))));
 test("the command line alone says what a Windows host builds for", {
-  // `yo <command>`, then the options in one text.
-  abi := (options : &(str, static)) => host_windows_abi(&named_compiler(&options.split(" ").map(word => word.to_string()).collect(ArrayList(String))));
-  assert(abi("yo compile main.yo -o app") == Abi.GnuLlvm, "no compiler is named");
-  assert(abi("yo build --cc bundled") == Abi.GnuLlvm, "the toolchain by its name");
-  assert(abi("yo compile main.yo --cc clang") == Abi.Msvc, "a compiler of the system");
-  assert(abi("yo test ./tests --c-compiler clang") == Abi.Msvc, "the option's long name");
-  assert(abi("yo compile main.yo --cc=zig") == Abi.Msvc, "with an equals sign");
-  assert(abi("yo compile main.yo --cc clang --cc bundled") == Abi.GnuLlvm, "the last one counts");
-  assert(abi("yo build run -- --cc clang") == Abi.GnuLlvm, "what follows -- is the program's");
+  assert(_windows_abi_of("yo compile main.yo -o app") == Abi.GnuLlvm, "no compiler is named");
+  assert(_windows_abi_of("yo build --cc bundled") == Abi.GnuLlvm, "the toolchain by its name");
+  assert(_windows_abi_of("yo compile main.yo --cc clang") == Abi.Msvc, "a compiler of the system");
+  assert(_windows_abi_of("yo test ./tests --c-compiler clang") == Abi.Msvc, "the option's long name");
+  assert(_windows_abi_of("yo compile main.yo --cc=zig") == Abi.Msvc, "with an equals sign");
+  assert(_windows_abi_of("yo compile main.yo --cc clang --cc bundled") == Abi.GnuLlvm, "the last one counts");
+  assert(_windows_abi_of("yo build run -- --cc clang") == Abi.GnuLlvm, "what follows -- is the program's");
 });
 test("parse_target: unknown-freebsd (no env)", {
   ti := _ok("x86_64-unknown-freebsd");
