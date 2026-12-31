@@ -298,7 +298,7 @@ _raw_of :: (fn(ptr : *void, align : usize) -> *void)(
 _stamp :: (fn(raw : *void, span : usize, owner : Allocator) -> ?*void)({
   p := (*void)(unsafe((*u8)(raw).add(span)));
   // SAFETY: `raw` is a fresh block of at least `span` bytes, `span >= 16`.
-  unsafe(_prefix_of(p).* = _AllocPrefix(ctx : owner.ctx, vtable : owner.vtable));
+  unsafe(_prefix_of(p).* = _AllocPrefix(ctx : owner._ctx, vtable : owner._vtable));
   .Some(p)
 });
 impl(
@@ -306,7 +306,7 @@ impl(
   /// The global allocator as an `Allocator` value. Blocks it returns carry an
   /// owner prefix like any other; the global allocator's own static surface
   /// (`GlobalAllocator`) never does.
-  global : (fn() -> Allocator)(unsafe(Allocator(ctx : .None, vtable : addr_of(_GLOBAL_VTABLE)))),
+  global : (fn() -> Allocator)(unsafe(Allocator(_ctx : .None, _vtable : addr_of(_GLOBAL_VTABLE)))),
   /// The `Allocator` over a state that lives for the whole program: a
   /// module-level `::` or unmarked `:=` binding (`Allocator.from(&STATE)`).
   /// A local is rejected (E0923), and so is a `mut` module-level binding
@@ -318,7 +318,7 @@ impl(
     // `&(T, static)` reaches C as a pointer, so this is the state's own
     // address.
     p := unsafe(addr_of(state.*));
-    Allocator(ctx : .Some((*void)(p)), vtable : unsafe(_ops_table(p)))
+    Allocator(_ctx : .Some((*void)(p)), _vtable : unsafe(_ops_table(p)))
   }),
   /// The `Allocator` over a state reached through a raw pointer, for a state
   /// that is not static (a local, a field). Nothing is checked: the state
@@ -327,14 +327,14 @@ impl(
   /// block or the value can reach another thread
   /// (`plans/reference/ALLOCATOR_PLACEMENT.md` §11.1).
   from_raw : (fn(generic(T : Type), state : *T, where(T <: AllocOps)) -> Allocator)(
-    Allocator(ctx : .Some((*void)(state)), vtable : unsafe(_ops_table(state)))
+    Allocator(_ctx : .Some((*void)(state)), _vtable : unsafe(_ops_table(state)))
   ),
   /// The state this allocator names: the first argument of every call of
   /// `raw_vtable()`.
-  raw_ctx : (fn(self : Self, ensures(r == self.ctx)) -> (r : ?*void))(self.ctx),
+  raw_ctx : (fn(self : Self, ensures(r == self._ctx)) -> (r : ?*void))(self._ctx),
   /// The calls behind this allocator, for an allocator that forwards to
   /// another one: a block they return carries no owner record.
-  raw_vtable : (fn(self : Self, ensures(r == self.vtable)) -> (r : *AllocatorVTable))(self.vtable),
+  raw_vtable : (fn(self : Self, ensures(r == self._vtable)) -> (r : *AllocatorVTable))(self._vtable),
   /// Allocate `size` bytes owned by this allocator, aligned to `align` (and
   /// to at least 16). `.None` on failure, including an `align` that is not a
   /// power of two and a size too large to carry the prefix. Release with
@@ -345,7 +345,7 @@ impl(
       (size > (SIZE_MAX - _span(align))) => .None,
       true => unsafe(
         match(
-          self.vtable.*.alloc(self.ctx, size + _span(align), _span(align)),
+          self._vtable.*.alloc(self._ctx, size + _span(align), _span(align)),
           .Some(raw) => _stamp(raw, _span(align), self),
           .None => .None
         )
@@ -365,7 +365,7 @@ impl(
         unsafe(
           match(
             owner.vtable.*.realloc(owner.ctx, .Some(_raw_of(ptr, align)), old_size + span, new_size + span, span),
-            .Some(raw) => _stamp(raw, span, Allocator(ctx : owner.ctx, vtable : owner.vtable)),
+            .Some(raw) => _stamp(raw, span, Allocator(_ctx : owner.ctx, _vtable : owner.vtable)),
             .None => .None
           )
         )
@@ -391,11 +391,11 @@ impl(
   owner_of : (fn(ptr : *void) -> Allocator)({
     // SAFETY: `ptr` came from `Allocator.alloc`/`realloc`.
     pre := unsafe(_prefix_of(ptr).*);
-    Allocator(ctx : pre.ctx, vtable : pre.vtable)
+    Allocator(_ctx : pre.ctx, _vtable : pre.vtable)
   }),
   /// Whether two allocator values are the same allocator.
   same : (fn(self : Self, other : Allocator) -> bool)(
-    (self.ctx == other.ctx) && (self.vtable == other.vtable)
+    (self._ctx == other._ctx) && (self._vtable == other._vtable)
   )
 );
 export(

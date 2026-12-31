@@ -108,7 +108,7 @@ IoVTable :: struct(
   // net: socket, bind, listen, accept, connect, send, recv, sendto, recvfrom, shutdown, setsockopt, getsockopt, …
   // process: spawn_cwd, wait, …; watch: poll_add, fs_event, …; dns: lookup
 );
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 derive(Io, Copy, Clone);
 impl(Io, !Send());
 impl(Io, !Sync());
