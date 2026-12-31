@@ -1,0 +1,28 @@
+// expect: accept
+// A result that holds nothing of the lent value, and one that holds what the value itself borrows.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+run :: (fn(generic(R : Type), f : &mut Impl(FnMut(v : &String) -> R)) -> R)({
+  l := String.from("a local of the callee, on the heap");
+  f(&l)
+});
+over :: (fn(generic(T : Type), t : &T, f : &mut Impl(FnMut(x : &T) -> T)) -> T)(f(t));
+main :: (fn() -> unit)({
+  mut(calls) := i32(0);
+  a := run(v => v.*.clone());
+  b := run({ calls : &mut calls }(v) => {
+    calls.* = (calls.* + i32(1));
+    v.*.len()
+  });
+  (mut(f) : Impl(FnMut(v : &String) -> bool)) = (v => (v.*.len() > usize(3)));
+  c := run(&mut f);
+  kept := String.from("a value of the caller");
+  outer := Option(&String).Some(&kept);
+  d := over(&outer, x => x.*);
+  println(&a);
+  println(&b);
+  println(&c);
+  println(&calls);
+  match(d, .Some(s) => println(s), .None => ());
+});
+export(main);
