@@ -71,8 +71,8 @@ through a second generic function:
 ```yo
 { println } :: import("std/fmt");
 Name :: trait(name : (fn(self : &Self) -> i32));
-impl(i32, Name(name : ((self) -> i32(32))));
-impl(u8, Name(name : ((self) -> i32(8))));
+impl(i32, Name(name : (self -> i32(32))));
+impl(u8, Name(name : (self -> i32(8))));
 P :: struct(n : i32);
 impl(
   P,

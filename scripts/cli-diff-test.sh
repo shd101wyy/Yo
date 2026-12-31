@@ -497,6 +497,17 @@ if [[ -n "$SHARD" ]]; then
   [[ ${#CASES[@]} -eq 0 ]] && { echo "error: shard $SHARD selects no case" >&2; exit 2; }
 fi
 
+# A case has a HOME of its own and no network, and on Linux `yo` compiles with its own C toolchain: found, or fetched, once
+# for all cases, here.
+TOOLCHAIN=
+if [[ "$(uname)" == Linux ]]; then
+  TOOLCHAIN=${YO_TOOLCHAIN_DIR:-$("$YO_SELF_BIN" toolchain path 2>/dev/null)}
+  if [[ -z "$TOOLCHAIN" ]]; then
+    "$YO_SELF_BIN" toolchain install >&2 || exit 2
+    TOOLCHAIN=$("$YO_SELF_BIN" toolchain path)
+  fi
+fi
+
 # ── run the case ────────────────────────────────────────────────────────────
 # Runs every line of the case's `cmd` in a fresh sandbox.
 # Stops at the first non-zero rc (later commands would score noise).
@@ -522,6 +533,7 @@ run_case() {
   if [[ "$(opt "$cdir" network 0)" != "1" ]] && [[ "$(opt "$cdir" offline 1)" != "0" ]]; then
     envkv+=("YO_OFFLINE=1")
   fi
+  if [[ -n "$TOOLCHAIN" ]]; then envkv+=("YO_TOOLCHAIN_DIR=$TOOLCHAIN"); fi
   while IFS= read -r kv; do
     [[ -z "$kv" ]] && continue
     kv="${kv//<PROJ>/$proj}"
@@ -548,7 +560,7 @@ run_case() {
       local shcmd="${line#\!}"
       {
         echo "\$ !${shcmd}"
-        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" bash -c "$shcmd" 2>&1 < /dev/null )
+        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" env ${TOOLCHAIN:+"YO_TOOLCHAIN_DIR=$TOOLCHAIN"} bash -c "$shcmd" 2>&1 < /dev/null )
         rc=$?
         echo "rc=$rc"
       } >> "$sand/stdout.raw"
