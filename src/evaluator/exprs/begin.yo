@@ -145,7 +145,8 @@
   chain_ref_leaf_register,
   chain_ref_leaf_forget,
   deref_rule_applies,
-  consume_moved_chain_leaves
+  consume_moved_chain_leaves,
+  adopt_byte_pointer_literal
 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
@@ -2607,7 +2608,7 @@ _evaluate_begin_expression_impl :: (
             .None => Option(TypeValue).None
           );
           match(
-            ret_expected,
+            &ret_expected,
             .Some(rt) => {
               ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(rt), env : Rc.clone(env)));
             },
@@ -2619,6 +2620,7 @@ _evaluate_begin_expression_impl :: (
           evaluated_ret_arg := try(evaluate_expression_raw(&ret_arg, &env, ctx));
           deref_exempt_clear();
           ctx.expected_type = old_expected.clone();
+          match(&ret_expected, .Some(rt) => adopt_byte_pointer_literal(&evaluated_ret_arg, rt, &env, ctx), .None => ());
           // N2b's return rule over composite results (decision 43, O3): an
           // origin-carrying result may name origin parameters or reference
           // parameters' places, never a local's. Judged AFTER the argument
@@ -3103,6 +3105,11 @@ _evaluate_begin_expression_impl :: (
   // -------------------------------------------------------------------------
   // Build the expression to check: the value being returned (not the `return`
   // keyword wrapper itself).
+  // The literal that is the value of a block at a `*char` slot is a C string
+  // (a `return` adopts its own above).
+  if(return_expr.is_none(), {
+    match(&ctx.expected_type, .Some(et) => adopt_byte_pointer_literal(&last_expr, &et.ty, &env, ctx), .None => ());
+  });
   re_base := match(return_expr.clone(), .Some(re) => Rc.clone(re), .None => Rc.clone(last_expr));
   is_return_with_arg := match(
     return_expr,
