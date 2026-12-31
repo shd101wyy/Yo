@@ -95,19 +95,6 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
-## Seed-gated follow-up (2026-12-24): the words of `Io` and `Allocator` are spelled `_ctx` and `_vtable`
-
-**Generation B of VERDICTS-112 (v0.2.94):** the two words are private to std, but std still spells them `ctx` and
-`vtable`: the v0.2.93 seed builds stage 1 with the tree's std, and its codegen finds the fields by those labels
-(`io_vtable_struct_of`, "the prelude's Io is not `{ ctx : ?*void, vtable : *IoVTable }`"). So the compiler of v0.2.94
-knows the two types by name (`_is_handle_word`, `src/utils.yo`; the exemption in `_type_exposes_raw_pointer`,
-`src/types/utils.yo`), and its codegen reads both spellings (`handle_word_label`, `src/codegen/utils/index.yo`).
-
-**Once `SEED_VERSION` is v0.2.94 or later:** `std/prelude.yo` and `std/allocator.yo` rename the four fields to `_ctx`
-and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()` and `raw_vtable()`), and the
-compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
-by-name exemption and `handle_word_label`. No program changes.
-
 ## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
 
 **Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
