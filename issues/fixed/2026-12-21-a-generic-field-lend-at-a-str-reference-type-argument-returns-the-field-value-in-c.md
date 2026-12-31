@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a generic getter `get : (fn(self : &Self) -> &T)(&self.x)` instantiated at `T := &str` (or `&(str, static)`) type-checks and fails in the C compiler, so a user container over string views cannot lend its field.
 
+**Status:** FIXED in v0.2.99.
+
 - Found 2026-12-21 by lane `v91-strings-collect`; reproduced on develop `d24d007546` (`coord-logs/v91/is2land/stage1-24609835f6`) with both a static and a non-static element.
 
 ## Reproducer
@@ -37,3 +39,9 @@ Not yet isolated. The candidate is the codegen of a lend whose operand is a refe
 marked a reference read (`is_reference_read`), whose C is "the place it refers to", so `&` of it emits the
 field's value. At `T := &U` the lend means the field's own storage, as `is_reference_self_place` marks it for a
 binding.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a lend of the field is of the slot that holds the reference".
