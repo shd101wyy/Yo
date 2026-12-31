@@ -162,7 +162,6 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// `YO_DROP_TRACE`: each lowered body prints what it says of its drops
 /// (`drop_lines`), beside the emitter's trace (LOAN_FACTS_PASS §8.2).
 (g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
-(g_log_bodies : bool) = debug_knob(`YO_BODY_LOG`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
 /// Whether a reader asked for the bodies (`yir_keep_bodies`,
@@ -1732,9 +1731,6 @@ yir_expected_error :: (fn(call : ExprId, expected : ExpectedError, ctx : &EvalCo
   spec := _statement_spec(&expected.arg, ctx);
   unexpected(&expected, &_refused_with(&spec, &ctx.expr_info_table, ArrayList(ExprId).new(), &ArrayList(ExprId).new()))
 });
-_log_body :: (fn(spec : &BodySpec, what : &str, abstract : bool) -> unit)(
-  if(g_log_bodies, eprintln(`[body] ${what} abstract=${abstract} swallowed=${loan_errors_are_swallowed()} ${token_position(&site_token(&spec.root))} ${spec.name}`))
-);
 /// Lower the body `spec` describes, validate it and count it; then, unless
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. The loans pass judges each (`_judge_loans`). A trial is judged at each
@@ -1764,7 +1760,6 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
             eprintln(`[yir] open by its signature or a fault: body ${_key_text(&spec.root)}`);
           });
           _count_none(spec, String.from("skipped: abstract trial"));
-          _log_body(spec, "trial", abstract);
           if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value"), waits : true));
           return(.None);
         }
@@ -1791,14 +1786,10 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
         });
         _count(built.events(e).clone());
       });
-      if(!trial, {
-        _log_body(spec, "judged", abstract);
-        note_verdict(ast_expr_id(&spec.root));
-      });
+      if(!trial, note_verdict(ast_expr_id(&spec.root)));
       cond(
         trial => {
           _count_open(spec, &built.body, String.from("skipped: abstract trial"));
-          _log_body(spec, "trial", abstract);
         },
         !built.body.closed => {
           if(g_survey, {
@@ -1871,7 +1862,6 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
       (_ && abstract) => {
         _stopped := unlowered_at_take();
         _count_none(spec, String.from("skipped: abstract trial"));
-        _log_body(spec, "trial", abstract);
       },
       .Unlowered(head) => {
         met := unlowered_at_take();
