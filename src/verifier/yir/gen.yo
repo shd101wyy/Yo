@@ -1520,6 +1520,10 @@ _takes :: (fn(callee : &Body, slots : &ArrayList(TypeValue), ensures(!takes || (
 _body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(n, .Some(i) => (i < bodies.all.len()), .None => true))) -> (n : Option(usize)))(
   match(_function_of(bodies, body, f), .Some(id) => bodies.find(&id), .None => .None)
 );
+/// Whether `f` names `assert` of `std/assert`.
+_is_user_assert :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(!is || (body.fns(usize(f)).name == "assert"))) -> (is : bool))(
+  (body.fns(usize(f)).name == "assert") && match(_body_of(bodies, body, f), .Some(at) => token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_some(), .None => false)
+);
 /// The compiler's own function `f` writes no place the program lent. The
 /// others run code of the program, or are handed a pointer to write to.
 _runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || (f != RuntimeFn.CoroResume))) -> (quiet : bool))(
@@ -2144,11 +2148,7 @@ impl(
   /// has as an ordinary call: its first argument is what must hold. The
   /// callee's body then says that it held.
   _user_assert : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
-    if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
-      return(());
-    });
-    at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(()));
-    if(token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_none(), {
+    if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || args.is_empty() || !_is_user_assert(bodies, body, f), {
       return(());
     });
     goal := self.term_of(&args(usize(0)));
@@ -3483,10 +3483,16 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
       mut(checks) := ArrayList(CheckObligation).new();
       (mut(s) : usize) = usize(0);
       while(s < body.stmts.len(), s = (s + usize(1)), {
-        match(
+        kind := match(
           &body.stmts(s),
-          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
-          _ => ()
+          .Check(k, _, _) => Option(CheckKind).Some(k.*),
+          .Assign(_, .Call(.Direct(f), _)) => if(_is_user_assert(bodies, body, f.*), .Some(CheckKind.Assert), .None),
+          _ => .None
+        );
+        match(
+          kind,
+          .Some(k) => checks.push(CheckObligation(stmt : u32(s), kind : k, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
+          .None => ()
         );
       });
       return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks, vars : _no_variables(), work : usize(0), guesses : ArrayList(Guess).new()));
