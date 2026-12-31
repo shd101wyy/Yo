@@ -47,7 +47,6 @@ is read as "holds none", where it means "not known".
 
 ## Fix
 
-The loans pass takes every parameter where it has no verdict on the callee, so the switch (LOAN_FACTS_PASS §8.5)
-closes it for a body the builder lowers. The invalid C is a bug of its own, near
-[`2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type`](2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md).
-Not fixed in the tree checker (§12: `waits`).
+Closed 2026-12-31: the loans pass decides now (LOAN_FACTS_PASS §8.5), and it takes every parameter where it has no
+verdict on the callee. The reproducer, the `recur` form and a longer cycle are E0912. Tests:
+`tests/origins/unsound/future-over-a-local-returned-in-a-cycle.yo` and `future-over-a-local-returned-by-recur.yo`.
