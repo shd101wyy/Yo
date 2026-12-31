@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program passes `yo check` and fails in the C compiler.
 
+**Status:** FIXED in v0.2.99.
+
 **Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both fail with `--cc clang`.
 
 ## Reproducer
@@ -78,3 +80,9 @@ error: initializing 'int32_t *' (aka 'int *') with an expression of type 'const 
 ```
 
 `r := give(&h); addr_of(r.*)` fails the same way. `addr_of(x.*)` for a parameter `x : &(i32, static)` compiles, and `tests/ref-of-ref.test.yo` compares addresses that way until this is fixed.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a reborrow through a reference that another one holds".

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program passes `yo check` and fails in the C compiler; `for` instead of the closure works.
 
+**Status:** FIXED in v0.2.99.
+
 **Found:** 2026-12-27, in the prover's `join` (`src/verifier/yir/gen.yo`), by the first build that ran clang without `-w`. v0.2.93, v0.2.94 and the
 v0.2.95 candidate (1c8e61b91d) all fail.
 
@@ -34,3 +36,9 @@ Not looked for beyond the C. The closure's parameter is a pointer to `const`, so
 (`issues/fixed/2026-12-16-an-element-read-through-a-shared-reference-values-star-passes-a-const-pointer.md`,
 `issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md`); a field of a closure's
 parameter is not among the places they cover.
+
+## Fixed
+
+The tree emitter lost the reference: it printed a field, an element or a parameter that holds a reference as the place it refers to, and each consumer had to take the address again. A body that is lowered to YIR states each read as the reference, a loan of its slot or its referent, and the printer writes that. With one compiler (e298e7ce56) the reproducer fails through the tree emitter (`YO_EMIT_VIA=tree`) and runs, with the right value, through the default printer and with `--backend llvm`.
+
+Test: `tests/reference-type-arguments.test.yo`, "a closure whose parameter is a reference reads through it".
