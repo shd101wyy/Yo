@@ -1126,7 +1126,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 ## macOS async-runtime testing and prototyping
 
 - **Prototype runtime changes without a self-build.** Emit a program's C with any current `yo`
-  (`yo compile x.yo --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
+  (`yo compile x.yo --backend c --emit-c --skip-c-compiler -o out`), replace the macOS runtime regions (from
   `Async I/O Runtime (macOS - kqueue)`, the macOS timer section, and `FS Event Operations` to the end of
   `__yo_poll_and_fs_event_tick`) with your edited C, and compile with the flags `yo compile` uses. A
   `clang` wrapper first on `PATH` that performs the same splice runs whole test files through the

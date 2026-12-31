@@ -193,7 +193,7 @@ high_water.fetch_max(usize(512), MemoryOrder.AcqRel);
 
 每个操作需要**显式**内存顺序——没有默认的 `SeqCst` 以避免意外的性能成本。
 
-模块还导出 `fence(order)`，它下降为 C11 `atomic_thread_fence`。原子操作自身的
+模块还导出 `fence(order)`，它就是 C11 的 `atomic_thread_fence`。原子操作自身的
 内存顺序只约束围绕**该对象**的访问，而屏障约束调用线程之前和之后的所有内存访
 问——这正是让一个线程上的 `Relaxed` 存储与另一个线程上的 `Relaxed` 加载配对的
 机制。

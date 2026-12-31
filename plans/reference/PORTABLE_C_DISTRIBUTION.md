@@ -6,6 +6,10 @@ Opened 2026-08-15 from a user proposal; **revised the same day** after
 research corrected two of the opening premises (both corrections are recorded
 below rather than silently patched, because both were load-bearing).
 
+> **`yo.c` is the C backend's output** (`plans/backlog/LLVM_BACKEND.md` §13). LLVM IR is the default backend of
+> Linux and macOS, and IR is not portable across platforms, so whatever emits `yo.c` or C to cross-compile names
+> `--backend c`. A `yo` built from `yo.c` compiles programs with its target's default backend.
+
 ## The goal
 
 Publish a C file per release that a user can download and compile with

@@ -177,7 +177,7 @@ my_point := Point(
 );
 ```
 
-Compiles to C
+Laid out as this C
 
 ```c
 struct Point {
@@ -516,7 +516,7 @@ MyNumber :: union(
 my_number.j = 1.2;
 ```
 
-Compiles to C
+Laid out as this C
 
 ```c
 union MyNumber {

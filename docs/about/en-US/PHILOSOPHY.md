@@ -1,7 +1,7 @@
 # Philosophy and Inspiration
 
 **Yo** is a multi-paradigm, general-purpose, compiled programming language.
-Yo aims to be **Simple** and **Fast**: it compiles to C11, and the goal is
+Yo aims to be **Simple** and **Fast**: it compiles to native code through LLVM or C, and the goal is
 speed comparable to C. The measured gap is in
 `plans/backlog/CODEGEN_PERFORMANCE.md`.
 

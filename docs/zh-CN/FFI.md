@@ -34,7 +34,7 @@ n := unsafe(c_strlen((*char)("hello")));
 ```
 
 重命名就是普通的解构重命名 `{ c_name : yo_name }`。它对函数、全局量（`{ M_PI : pi }`）
-和不透明类型（`{ FILE : CFile }`）都有效：生成的 C 始终使用 C 符号名。
+和不透明类型（`{ FILE : CFile }`）都有效：编译出的程序始终使用 C 符号名。
 
 字段的类型可以引用同一声明中更早的字段（`FILE : Type, stdout : *FILE`）。
 
@@ -112,7 +112,7 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 );
 ```
 
-`stat_buf` 在 Yo 里是不透明类型，在生成的 C 里是 `struct stat`，所以 `*stat_buf` 参数就是
+`stat_buf` 在 Yo 里是不透明类型，在 C 里是 `struct stat`，所以 `*stat_buf` 参数就是
 `struct stat*`。
 
 如果你只是要把自己分配的缓冲区（例如按结构体大小开的 `ArrayList(u64)`）交给 C 函数，把参数

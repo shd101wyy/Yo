@@ -245,7 +245,7 @@ reinterpreted.
 Each operation requires an **explicit** memory order — there is no default
 `SeqCst` to avoid accidental performance cost.
 
-`fence(order)` is also exported. It lowers to C11 `atomic_thread_fence`: where
+`fence(order)` is also exported. It is C11's `atomic_thread_fence`: where
 an atomic operation's own ordering constrains accesses around *that* object, a
 fence constrains every prior and subsequent memory access of the calling
 thread, which is what lets a `Relaxed` store on one thread pair with a

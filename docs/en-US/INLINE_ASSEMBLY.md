@@ -1,6 +1,6 @@
 # Inline Assembly
 
-`asm(...)` places machine instructions inside a function; `global_asm(...)` emits assembly at the top level of the generated C file. Both become GNU C `__asm__` statements, so the C compiler allocates the registers and an `asm` block costs no call.
+`asm(...)` places machine instructions inside a function; `global_asm(...)` places assembly at the top level of the program. An `asm` block is inline assembly as GNU C's `__asm__` has it: the compiler allocates the registers, and the block costs no call.
 
 Inline assembly is not available in safe code. The compiler checks the shape of the statement (template, operands, types), not what the instructions do: a wrong clobber list or a stray store is undefined behavior. Keep each block in a small function whose signature is safe to call, and gate it by architecture.
 
@@ -18,7 +18,7 @@ add3 :: (fn(x : i32) -> i32)(
 );
 ```
 
-`arch` is a compile-time constant, so only the branch of the target architecture reaches the C output.
+`arch` is a compile-time constant, so only the branch of the target architecture reaches the output.
 
 An `asm` call has three parts, in this order:
 
@@ -51,7 +51,7 @@ Every other character is literal, `%` included. A template is an ordinary string
 | `:l`     | 8-bit low  | `al`     |
 | `:h`     | 8-bit high | `ah`     |
 
-On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). Any other modifier is handed to the C compiler unchanged.
+On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). Any other modifier is handed to the compiler unchanged.
 
 **Syntax.** x86 templates are read as AT&T syntax (`movl $7, %eax`). `asm_options(intel_syntax)` selects Intel syntax, and it does so for the whole program: if one block uses it, every x86 block in the program must be written in Intel syntax.
 
@@ -127,7 +127,7 @@ triple := asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in("n", re
 | `ymm_reg`  | `"x"`             |         | A 256-bit SIMD register      |
 | `imm`      | `"i"`             | `"i"`   | An immediate constant        |
 | `mem`      | `"m"`             | `"m"`   | A memory operand             |
-| `raw("…")` | as written        | as written | A constraint of the C compiler, for example `raw("rm")`; the operand kind adds the `=`, `+` and `&` |
+| `raw("…")` | as written        | as written | A GCC-style constraint, for example `raw("rm")`; the operand kind adds the `=`, `+` and `&` |
 
 An x86 register can be named by a string: `"rax"`, `"rbx"`, `"rcx"`, `"rdx"`, `"rsi"`, `"rdi"` and their narrower names (`"eax"`, `"ax"`, `"al"`, …). With no name argument, the register's name is also the operand's name, so a register that is both read and written by separate operands needs two names:
 
@@ -169,7 +169,7 @@ A block has at most one `asm_options(...)`, which lists all its flags: a second 
 | Option                                    | Effect                                                                                            |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `volatile`                                | The default: the block is always emitted, even if its outputs are unused                           |
-| `pure`                                    | Removes `volatile`: the C compiler may drop or merge the block                                     |
+| `pure`                                    | Removes `volatile`: the compiler may drop or merge the block                                     |
 | `intel_syntax`                            | The program's x86 blocks are in Intel syntax                                                       |
 | `noreturn`                                | Control does not leave the block: what follows is unreachable                                      |
 | `att_syntax`                              | Documents the default syntax; changes nothing                                                      |
@@ -183,7 +183,7 @@ trap :: (fn() -> i32)(asm("ud2", asm_options(noreturn)));
 
 ## 7. `global_asm`
 
-`global_asm(...)` takes one or more compile-time strings, which are joined with newlines. It has no operands, and is emitted once at the top level of the C file, in the text section. The text goes to the assembler unchanged: `{` and `%` have no special meaning in it.
+`global_asm(...)` takes one or more compile-time strings, which are joined with newlines. It has no operands, and is emitted once at the top level of the program, in the text section. The text goes to the assembler unchanged: `{` and `%` have no special meaning in it.
 
 Write it at the top level of a module. Every module that the program imports emits its own.
 
@@ -208,7 +208,7 @@ A `global_asm` inside a function is emitted if the program uses the function. On
 
 ## 8. Targets and compile-time evaluation
 
-- **C compilers.** GCC, Clang and `zig cc` accept the generated `__asm__`. A register or an instruction that the target does not have is reported by the C compiler, against the generated C file.
+- **Compilers.** Clang, `zig cc` and, with `--backend c`, GCC accept the assembly. A register or an instruction that the target does not have is reported by the compiler, against the generated file.
 - **WebAssembly** has no inline assembly. The program compiles, and a block that is reached aborts the process, so gate every block by `arch`.
 - **`sym`** takes a function that is known at compile time and works in position-independent executables. `call {f}` (x86_64) and `bl {f}` (aarch64) call it; the block follows the calling convention and lists the clobbered registers itself.
 - **`asm` runs at run time only.** A function that contains it cannot be evaluated at compile time.

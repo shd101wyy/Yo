@@ -37,7 +37,7 @@ n := unsafe(c_strlen((*char)("hello")));
 
 Renaming is the ordinary destructuring rename `{ c_name : yo_name }`. It works
 for functions, for globals (`{ M_PI : pi }`) and for opaque types
-(`{ FILE : CFile }`): the emitted C always uses the C symbol.
+(`{ FILE : CFile }`): the compiled program always uses the C symbol.
 
 A field's type may name an earlier field of the same declaration
 (`FILE : Type, stdout : *FILE`).
@@ -124,7 +124,7 @@ it explicitly with `c_type`:
 );
 ```
 
-`stat_buf` is an opaque type in Yo and `struct stat` in the emitted C, so a
+`stat_buf` is an opaque type in Yo and `struct stat` in C, so a
 `*stat_buf` parameter is `struct stat*`. Adopting a Yo struct under a
 `c_type` spelling (`Point : c_type("struct point")` where `Point` is a Yo
 `struct`) lowers the Yo type to that spelling.

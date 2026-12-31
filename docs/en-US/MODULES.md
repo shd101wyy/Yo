@@ -77,7 +77,7 @@ my_module :: impl({
 
 ### Module-level mutable variables
 
-Yo supports mutable runtime variables at the top level of a module (file scope). These become C `static` file-scope variables, initialized before `main` runs.
+Yo supports mutable runtime variables at the top level of a module (file scope). Each is a static variable private to the program, initialized before `main` runs.
 
 Two syntaxes are supported:
 
