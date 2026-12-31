@@ -140,6 +140,13 @@ BuildStep :: struct(
   dependency_names : ArrayList(String)
 );
 derive(BuildStep, Clone);
+/// `step.depend_on(dependency)` where `step` is an artifact, a test suite, a run
+/// step or a documentation step. A `build.step` holds its own list.
+BuildOrder :: struct(
+  step_name : String,
+  dependency_name : String
+);
+derive(BuildOrder, Clone);
 BuildSystemLibrary :: struct(
   name : String,
   fallback_include : String,
@@ -203,6 +210,7 @@ BuildRegistry :: struct(
   test_suites : ArrayList(BuildTestSuite),
   run_steps : ArrayList(BuildRunStep),
   steps : ArrayList(BuildStep),
+  orders : ArrayList(BuildOrder),
   /// Names passed to `build.dependency("name")`, checked against the
   /// manifest by the runner.
   referenced_dependencies : ArrayList(String),
@@ -228,6 +236,7 @@ impl(
       test_suites : ArrayList(BuildTestSuite).new(),
       run_steps : ArrayList(BuildRunStep).new(),
       steps : ArrayList(BuildStep).new(),
+      orders : ArrayList(BuildOrder).new(),
       referenced_dependencies : ArrayList(String).new(),
       system_libraries : ArrayList(BuildSystemLibrary).new(),
       dependency_artifacts : ArrayList(DependencyArtifactRef).new(),
@@ -392,26 +401,24 @@ impl(
     );
     Option(String).None
   }),
+  /// `step_name` waits for `dep_name`. A name that no `build.step` has is that
+  /// of an artifact, a test suite, a run step or a documentation step, which
+  /// may still be to come: the artifacts of a dependency are registered after
+  /// `build.yo` was evaluated.
   add_step_dependency : (fn(self : &mut Self, step_name : &String, dep_name : &String) -> unit)({
     for(&mut self.steps, step => {
       if(step.name == step_name.*, {
-        already := false;
-        j := usize(0);
-        m := step.dependency_names.len();
-        while(j < m, {
-          if(step.dependency_names(j) == dep_name.*, {
-            already = true;
-          });
-          j = (j + usize(1));
+        for(&step.dependency_names, known => {
+          if(known.* == dep_name.*, return(()));
         });
-        cond(
-          already => (),
-          true => {
-            step.dependency_names.push(dep_name.clone());
-          }
-        );
+        step.dependency_names.push(dep_name.clone());
+        return(());
       });
     });
+    for(&self.orders, order => {
+      if((order.step_name == step_name.*) && (order.dependency_name == dep_name.*), return(()));
+    });
+    self.orders.push(BuildOrder(step_name : step_name.clone(), dependency_name : dep_name.clone()));
   }),
   reference_dependency : (fn(self : &mut Self, name : &String) -> unit)({
     i := usize(0);
@@ -525,6 +532,13 @@ impl(
     });
     Option(BuildRunStep).None
   }),
+  /// Does this build file make the artifact `name`?
+  has_artifact : (fn(self : &Self, name : &String) -> (found : bool))({
+    for(&self.artifacts, a => {
+      if(a.name == name.*, return(true));
+    });
+    false
+  }),
   find_step : (fn(self : &Self, name : &String) -> Option(BuildStep))({
     for(&self.steps, s => {
       if(s.name == name.*, {
@@ -610,6 +624,7 @@ impl(
     self.test_suites = ArrayList(BuildTestSuite).new();
     self.run_steps = ArrayList(BuildRunStep).new();
     self.steps = ArrayList(BuildStep).new();
+    self.orders = ArrayList(BuildOrder).new();
     self.referenced_dependencies = ArrayList(String).new();
     self.system_libraries = ArrayList(BuildSystemLibrary).new();
     self.dependency_artifacts = ArrayList(DependencyArtifactRef).new();
@@ -892,6 +907,35 @@ _build_extract_variant :: (
     .None => Option(String).None
   )
 );
+/// The name under which the registry holds the step `name`, whose kind is the
+/// argument `kind_idx`. A run step is held as `run:<artifact>`, so that it cannot
+/// collide with the artifact of the same name.
+_step_registry_name :: (
+  fn(name : &String, args : &ArrayList(AstExpr), kind_idx : usize, ctx : &EvalContext, ensures(out.len() >= name.len())) -> (out : String)
+)(
+  match(
+    _build_extract_variant(args, kind_idx, ctx),
+    .Some(variant) => if(variant == "Run", `run:${name}`, name.clone()),
+    .None => name.clone()
+  )
+);
+/// The error of a `link` or an `add_c_flags` on a step that is no artifact of
+/// this build file: a test suite, a named step, an artifact of a dependency.
+_reject_no_artifact :: (
+  fn(name : &String, what : &(str, static), expr : &AstExpr) -> Result(unit, AnyError)
+)({
+  if(g_build_registry.with({ name }(reg) => reg.has_artifact(name)), return(.Ok(())));
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message(
+          ast_expr_token(expr),
+          `"${name}" is no artifact of this build file, so it ${what}. Write the call on what build.executable(...), build.static_library(...) or build.shared_library(...) returned.`
+        )
+      )
+    )
+  )
+});
 /// Split `s` on runs of whitespace, dropping empty pieces.
 _build_split_ws :: (fn(s : &String) -> ArrayList(String))({
   out := ArrayList(String).new();
@@ -1271,6 +1315,7 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(2), String.from("__yo_build_link expects 2 arguments (artifact_name, library_name)"), expr));
     link_artifact := try(_build_extract_string(&args, usize(0), "artifact_name", expr, ctx));
     link_library := try(_build_extract_string(&args, usize(1), "library_name", expr, ctx));
+    try(_reject_no_artifact(&link_artifact, "links no library", expr));
     g_build_registry.with_mut({ link_artifact, link_library }(reg) => {
       if(reg.find_system_library(link_library.clone()).is_some(), {
         attach_system_library(reg, &link_artifact, &link_library);
@@ -1362,14 +1407,11 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(3), String.from("__yo_build_step_depend_on expects 3 arguments (step_name, dep_name, dep_kind)"), expr));
     step_name := try(_build_extract_string(&args, usize(0), "step_name", expr, ctx));
     dep_name := try(_build_extract_string(&args, usize(1), "dep_name", expr, ctx));
-    // A Run dependency is stored under a `run:` prefix so it cannot collide
-    // with the artifact of the same name.
-    resolved_dep_name := match(
-      _build_extract_variant(&args, usize(2), ctx),
-      .Some(variant) => cond((variant == "Run") => `run:${dep_name}`, true => dep_name.clone()),
-      .None => dep_name.clone()
-    );
-    g_build_registry.with_mut({ step_name, resolved_dep_name }(reg) => reg.add_step_dependency(&step_name, &resolved_dep_name));
+    // The kind of the step itself, which std has passed since v0.2.99: a run
+    // step is registered as `run:<artifact>`, and its handle says `<artifact>`.
+    waiting_step := _step_registry_name(&step_name, &args, usize(3), ctx);
+    resolved_dep_name := _step_registry_name(&dep_name, &args, usize(2), ctx);
+    g_build_registry.with_mut({ waiting_step, resolved_dep_name }(reg) => reg.add_step_dependency(&waiting_step, &resolved_dep_name));
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_DEPENDENCY, Option(usize).None), {
@@ -1438,6 +1480,7 @@ evaluate_yo_build_functions :: (
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_ADD_CFLAGS, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_add_cflags expects 2 arguments (artifact_name, flags)"), expr));
     cf_artifact := try(_build_extract_string(&args, usize(0), "artifact_name", expr, ctx));
+    try(_reject_no_artifact(&cf_artifact, "takes no C flags", expr));
     cf_flags := _build_split_ws(try(_build_extract_string(&args, usize(1), "flags", expr, ctx)));
     g_build_registry.with_mut({ cf_artifact, cf_flags }(reg) => {
       for(&mut reg.artifacts, art => {
@@ -1472,6 +1515,7 @@ export(
   BuildTestSuite,
   BuildRunStep,
   BuildStep,
+  BuildOrder,
   BuildSystemLibrary,
   DependencyArtifactRef,
   BuildModuleEntry,

@@ -741,6 +741,18 @@ _evaluate_dependency_builds :: (
             )
           );
         });
+        // Only the artifact itself is taken over, so nothing would run the step.
+        match(
+          dep_reg.orders.iter().find(order => (order.step_name == art.name)),
+          .Some(order) => return(
+            .Err(
+              dyn(
+                Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" depends on the step "${order.dependency_name}" of ${build_file}, and a project does not run the steps of its dependencies. Link the library without the step, or make what the step makes a part of the package.`)
+              )
+            )
+          ),
+          .None => ()
+        );
         _record_package_import_lines(dir.clone(), try(_dependency_import_lines(dir.clone(), lock_text.clone())));
         link_err := registry.register_static_library(
           BuildArtifact(
@@ -1153,45 +1165,37 @@ _walk_dag :: (
       missing.push(name.clone());
       return(());
     },
-    .Some(resolved) => match(
-      resolved,
-      .Artifact(artifact) => {
-        deps := ArrayList(String).new();
-        i := usize(0);
-        n := artifact.linked_artifacts.len();
-        while(i < n, {
-          linked := artifact.linked_artifacts(i).clone();
-          deps.push(linked.clone());
-          recur(registry, nodes, visited, &linked, missing);
-          i = (i + usize(1));
+    .Some(resolved) => {
+      deps := ArrayList(String).new();
+      kind := match(
+        resolved,
+        .Artifact(artifact) => {
+          deps = artifact.linked_artifacts;
+          DAGNodeKind.Artifact
+        },
+        .Test(_) => DAGNodeKind.Test,
+        .Run(run_step) => {
+          deps.push(run_step.artifact_name);
+          DAGNodeKind.Run
+        },
+        .Doc(_) => DAGNodeKind.Doc,
+        .Step(step) => {
+          deps = step.dependency_names;
+          DAGNodeKind.Step
+        }
+      );
+      // What `depend_on` added to a node that is no `build.step`. A library
+      // may be both linked and waited for.
+      for(&registry.orders, order => {
+        if((order.step_name == name.*) && !deps.contains(&order.dependency_name), {
+          deps.push(order.dependency_name.clone());
         });
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Artifact, depends_on : deps));
-      },
-      .Test(_t) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Test, depends_on : ArrayList(String).new()));
-      },
-      .Run(run_step) => {
-        deps := ArrayList(String).new();
-        deps.push(run_step.artifact_name.clone());
-        recur(registry, nodes, visited, &run_step.artifact_name, missing);
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Run, depends_on : deps));
-      },
-      .Doc(_d) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Doc, depends_on : ArrayList(String).new()));
-      },
-      .Step(step) => {
-        deps := ArrayList(String).new();
-        i := usize(0);
-        n := step.dependency_names.len();
-        while(i < n, {
-          dep_name := step.dependency_names(i).clone();
-          deps.push(dep_name.clone());
-          recur(registry, nodes, visited, &dep_name, missing);
-          i = (i + usize(1));
-        });
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Step, depends_on : deps));
-      }
-    )
+      });
+      for(&deps, dep => {
+        recur(registry, nodes, visited, dep, missing);
+      });
+      nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : kind, depends_on : deps));
+    }
   );
 });
 /// Build a DAG by walking the step's dependency tree.
