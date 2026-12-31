@@ -6,6 +6,7 @@ import("std/string");
 { IoError } :: import("std/sys/errors");
 { Error, AnyError } :: import("std/error");
 { TempDir, TempFile } :: import("std/fs/temp");
+{ ArrayList } :: import("std/collections/array-list");
 fs_file :: import("std/fs/file");
 { File } :: import("std/fs/file");
 fs_dir :: import("std/fs/dir");
@@ -124,4 +125,17 @@ test("TempDir Drop after remove is a no-op", {
     io.await(td.remove(io)).expect("unexpected error");
   };
   unsafe(printf("  dispose-after-remove ok\n"));
+});
+// The Windows runtime picked one of 26 names and did not try again
+// (issues/fixed/stddoc-io-windows-temp-naming-is-not-atomic.md).
+test("temporaries held at once all get their own name", {
+  mut(dirs) := ArrayList(TempDir).new();
+  mut(files) := ArrayList(TempFile).new();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(100), i = (i + usize(1)), {
+    dirs.push(io.await(TempDir.new(io)).expect("a directory"));
+    files.push(io.await(TempFile.new(io)).expect("a file"));
+  });
+  assert(dirs.len() == usize(100), "directories");
+  assert(files.len() == usize(100), "files");
 });

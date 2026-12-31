@@ -516,6 +516,42 @@ get_func_param_comptime :: (fn(func_id : &FuncId) -> ArrayList(bool))(
 );
 /// How many functions have a `comptime` parameter on record (the B2 plateau test's probe).
 func_param_comptime_count :: (fn() -> usize)(g_func_param_comptime.with(m => m.len()));
+/// Forget the capture struct of the closure `func_id`, whose module is evaluated
+/// again: a struct that led to it would lead to a function without a type
+/// (issues/fixed/2026-12-31-yo-fix-ends-in-a-broken-contract-after-a-repair-beside-a-bound-on-an-iterator.md).
+_forget_captures_of :: (
+  fn(
+    func_id : &FuncId,
+    ensures(g_closure_capture_info.with({ func_id }(m) => !m.contains_key(func_id)))
+  ) -> unit
+)({
+  match(
+    g_closure_capture_info.with_mut({ func_id }(m) => m.remove(func_id)),
+    .Some(info) => match(
+      &info.capture_type,
+      Rc(.Struct({ id })) => g_closures_of_record.with_mut({ id, func_id }(m) => match(
+        m.remove(id),
+        .Some(known) => {
+          mut(left) := known;
+          left.retain({ func_id }(f) => (f.* != func_id.*));
+          if(!left.is_empty(), {
+            _old := m.insert(id.clone(), left);
+          });
+        },
+        .None => ()
+      )),
+      _ => ()
+    ),
+    .None => ()
+  );
+  match(
+    g_closure_fid_source.with_mut({ func_id }(m) => m.remove(func_id)),
+    .Some(site) => {
+      _old := g_closure_capture_by_source.with_mut({ site : &site }(m) => m.remove(site));
+    },
+    .None => ()
+  );
+});
 /// Drop the given function ids from this module's per-function registries
 /// (see `purge_function_side_tables`, plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
 /// Phase 1 step 5).
@@ -532,6 +568,7 @@ purge_function_value_tables :: (fn(ids : &ArrayList(FuncId)) -> unit)({
         _r1 := g_func_parameters_frame.with_mut({ pur_key1 }(m) => m.remove(&pur_key1));
         pur_key2 := id.clone();
         _r2 := g_func_param_comptime.with_mut({ pur_key2 }(m) => m.remove(&pur_key2));
+        _forget_captures_of(&id);
       },
       .None => ()
     );
