@@ -2,7 +2,7 @@
 
 **Severity:** S2 — A program that `yo check` accepts does not compile.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.98. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -32,3 +32,12 @@ yo: error: compile: C compiler failed (exit 1)
 access (`s.tag`, `S.tag`) the field's value through `declared_field_value` (`src/evaluator/types/field.yo`); the
 destructuring path (`src/evaluator/exprs/destructuring-assignment.yo`) does not use it and codegen emits a member
 read. `tests/struct-constant-field.test.yo` has no destructuring case.
+
+## Repair
+
+A constant of a type is no part of a value, so a destructuring that runs and a pattern refuse its name (E0406), and
+the message says how to read it: `S.tag`. This holds for the renamed and the `mut` form and for a pattern that
+compares the constant, which emitted the same invalid C. A spread, `{ ... } := s`, takes the fields the value has.
+`{ x, tag } :: s` stays: while compiling, the constant is a value like the others.
+
+Test: `tests/struct-constant-field.test.yo`.

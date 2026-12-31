@@ -121,25 +121,25 @@ impl(
   name : (fn(self : &Self, row : usize) -> String)(self.names(row).clone()),
   /// Whether the block at `p`, which a value just walked owns, is one to walk now.
   /// A counted block (`shared`) has many owners, all of the same type.
-  _claims : (fn(self : &mut Self, p : usize, row : usize, shared : bool, ensures(!r || (image_block_size(p, self.heap) > usize(0)))) -> (r : bool))({
+  _claims : (fn(self : &mut Self, p : usize, ty : usize, shared : bool, ensures(!r || (image_block_size(p, self.heap) > usize(0)))) -> (r : bool))({
     size := image_block_size(p, self.heap);
     if(size == usize(0), {
       return(false);
     });
     if(size > (self.heap - (p - IMAGE_BASE)), {
       if(self.fault.is_empty(), {
-        self.fault = `the block at heap+${p - IMAGE_BASE}, of ${self.name(row)}, ends outside of the heap`;
+        self.fault = `the block at heap+${p - IMAGE_BASE}, of ${self.name(ty)}, ends outside of the heap`;
       });
       return(false);
     });
     place := ((p - IMAGE_BASE) / usize(8));
     held := (self.owned(place) & _ROW_MARK);
     if(held == u32(0), {
-      self.owned(place) = (u32(row + usize(1)) | if(self.left_out, _LEFT_OUT, u32(0)));
+      self.owned(place) = (u32(ty + usize(1)) | if(self.left_out, _LEFT_OUT, u32(0)));
       return(true);
     });
-    if((!shared || (usize(held) != (row + usize(1)))) && self.fault.is_empty(), {
-      self.fault = `the block at heap+${p - IMAGE_BASE} has two owners: ${self.name(usize(held) - usize(1))} and ${self.name(row)}`;
+    if((!shared || (usize(held) != (ty + usize(1)))) && self.fault.is_empty(), {
+      self.fault = `the block at heap+${p - IMAGE_BASE} has two owners: ${self.name(usize(held) - usize(1))} and ${self.name(ty)}`;
     });
     false
   }),
@@ -230,10 +230,10 @@ impl(
     for(
       self.owned.indices(),
       place => if(self.owned(place) != u32(0), {
-        row := (usize(self.owned(place) & _ROW_MARK) - usize(1));
+        ty := (usize(self.owned(place) & _ROW_MARK) - usize(1));
         size := image_block_size(IMAGE_BASE + (place * usize(8)), self.heap);
-        bytes(row) = (bytes(row) + size);
-        blocks(row) = (blocks(row) + usize(1));
+        bytes(ty) = (bytes(ty) + size);
+        blocks(ty) = (blocks(ty) + usize(1));
         rest = rest.saturating_sub(size);
       })
     );
