@@ -15,6 +15,8 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 "$here/cli-diff-test.sh" --record --shard "$shard" > "$dir/record.txt" 2>&1
 grep '^RECORDED ' "$dir/record.txt" || { tail -20 "$dir/record.txt"; exit 1; }
+# Two backends that fail alike agree: how this system differs from the goldens is there to be read.
+if [ -d logs ]; then git diff --no-color -- "$here/../tests/cli-cases" > "logs/goldens-${shard%/*}.log"; fi
 # One that the harness refuses to record keeps the golden it has.
 grep -E '^  (GOLDEN-DIFF|NO-GOLDEN|FRAMING) ' "$dir/record.txt" | sed 's/^/not recorded:/'
 YO_BACKEND=$backend "$here/cli-diff-test.sh" --shard "$shard" > "$dir/ir.txt" 2>&1
