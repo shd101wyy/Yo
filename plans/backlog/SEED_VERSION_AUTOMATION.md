@@ -192,3 +192,28 @@ bundle without an image and says so in the job's summary and in the smoke tests.
 **Once `SEED_VERSION` is v0.2.98 or later** the step fails when no image is written or used, without an edit. Then
 delete its `an older one built it` branch, so that a compiler that loses a table fails too. Failure mode if forgotten:
 SILENT (a notice in a green job).
+
+## Open follow-up (2026-12-31): a structural pattern still looks through `Box(T)` implicitly
+
+`src/evaluator/exprs/pattern-compile.yo` compiles a structural pattern at a unique `Box(T)` position against `T`.
+`Box(p)` spells that (decision 31), and every seed since it carries the spelling. **The gate is open**: sweep
+`src/`, `std/` and `tests/` to `Box(p)`, then reject the implicit form (a breaking change).
+
+## Open follow-up (2026-12-31): `src/` is exempt from the rule for `mut` below module level
+
+`is_global_mut_rule_exempt` (`src/evaluator/memory-safety.yo`, decision 47 step 2) still leaves the trees that the
+seed builds out. **The gate is open** (since the v0.2.72 seed): mark every written binding of `src/` `mut` and delete
+the exemption.
+
+## Open follow-up (2026-12-31): `black_box` takes scalars only
+
+Both faults that kept `std/testing/bench`'s `black_box` from passing an aggregate by address are fixed
+(issues/fixed/address-of-a-parameter-in-a-generic-fn-emits-a-placeholder.md,
+issues/fixed/rc-value-copied-address-taken-and-returned-is-double-dropped.md). **The gate is open**: widening it is a
+change of its own, with its sanitizer tests.
+
+## Open follow-up (2026-12-31): `sm_lowering_restore_scope` copies the logs back
+
+`src/codegen/functions/context.yo` clones the three logs out of the consumed `Option(SmLoweringScope)`, written when a
+binding of it was a borrow under the seed. Move them once the file is next edited, unless the deletion of the tree
+emitter takes it first.
