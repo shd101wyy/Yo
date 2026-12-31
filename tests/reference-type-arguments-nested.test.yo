@@ -294,3 +294,113 @@ test("a by-value parameter given a reference leaves the referent alone", {
   assert(_eats(_Loud(n : i32(10))) == i32(2), "an owner is taken");
   assert(_drops == i32(11), "and dropped once");
 });
+// Every call of a generic body at `T := &U` takes `&U`'s impl, not the first
+// alone. The two impls differ, and one of them is a blanket over every reference,
+// which a check of the body with `T` abstract has in reach as well.
+_Side :: trait(side : (fn(self : &Self) -> usize), taken : (fn(self : Self) -> usize), make : (fn() -> usize), CODE : usize, Unit : Type);
+_Card :: struct(n : usize);
+derive(_Card, Copy, Clone);
+impl(_Card, _Side(side : (_self -> usize(1)), taken : (_self -> usize(1)), make : (() -> usize(1)), CODE : usize(1), Unit : u8));
+impl(generic(Q : ?Sized), &Q, _Side(side : (_self -> usize(2)), taken : (_self -> usize(2)), make : (() -> usize(2)), CODE : usize(2), Unit : u16));
+impl(_Card, Sub(_Card)(Output : usize, (-) : ((_a, _b) -> usize(1))));
+impl(&_Card, Sub(&_Card)(Output : usize, (-) : ((_a, _b) -> usize(2))));
+_digits :: (fn(a : usize, b : usize, c : usize) -> usize)((((a * usize(10)) + b) * usize(10)) + c);
+_thrice :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  y := b.side();
+  _digits(x, y, b.side())
+});
+_thrice_hidden :: (fn(b : Impl(_Side)) -> usize)({
+  x := b.side();
+  y := b.side();
+  _digits(x, y, b.side())
+});
+_two_hidden :: (fn(a : Impl(_Side), b : Impl(_Side)) -> usize)(_digits(a.side(), b.side(), a.side()));
+_two_named :: (fn(generic(T : Type, U : Type), a : T, b : U, where(T <: _Side), where(U <: _Side)) -> usize)(_digits(a.side(), b.side(), a.side()));
+_then_taken :: (fn(generic(T : Type), b : T, where(T <: (_Side, Copy))) -> usize)({
+  x := b.side();
+  y := b.taken();
+  _digits(x, y, b.taken())
+});
+_then_static :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(_digits(b.side(), T.make(), T.make()));
+_then_member :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(_digits(b.side(), T.CODE, size_of(T.Unit)));
+_then_operator :: (fn(generic(T : Type), b : T, where(T <: (_Side, Copy, Sub(T)(Output := usize)))) -> usize)(_digits(b.side(), b - b, b - b));
+_in_a_closure :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  (f : Impl(Fn() -> usize)) = ({ &b }() => (b.side() * usize(10)) + b.side());
+  (x * usize(100)) + f()
+});
+_in_a_loop :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  mut(n) := b.side();
+  mut(i) := usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    n = ((n * usize(10)) + b.side());
+  });
+  n
+});
+_in_a_branch :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  y := if(x > usize(0), b.side(), usize(9));
+  _digits(x, y, b.side())
+});
+_of_a_pattern :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)(
+  match(&Option(T).Some(b), .Some(q) => _digits(q.side(), q.side(), q.side()), .None => usize(0))
+);
+_of_a_field :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  h := H(T)(v : b, n : i32(0));
+  _digits(h.v.side(), h.v.side(), h.v.side())
+});
+_of_an_element :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  mut(l) := ArrayList(T).new();
+  l.push(b);
+  _digits(l(usize(0)).side(), l(usize(0)).side(), l(usize(0)).side())
+});
+_in_another :: (fn(generic(T : Type), b : T, where(T <: _Side)) -> usize)({
+  x := b.side();
+  (x * usize(1000)) + _thrice(b)
+});
+test("every call of a generic body at a reference calls the reference's impl", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_thrice(r), usize(222), "three calls");
+  assert_eq(_thrice(c), usize(111), "at the type itself");
+  assert_eq(_two_named(r, c), usize(212), "of two parameters");
+  assert_eq(_then_taken(r), usize(222), "a method by value");
+  assert_eq(_then_static(r), usize(222), "a function of the type");
+  assert_eq(_then_member(r), usize(222), "a constant and a type of the trait");
+  assert_eq(_then_member(c), usize(111), "at the type itself");
+  assert_eq(_then_operator(r), usize(222), "an operator");
+  (d : &Dyn(_Tagged)) = dyn(&c);
+  assert_eq(_thrice(d), usize(222), "a reference to a Dyn");
+});
+test("every call of a generic body calls the reference's impl in each construct", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_in_a_closure(r), usize(222), "a closure");
+  assert_eq(_in_a_loop(r), usize(222), "a loop");
+  assert_eq(_in_a_branch(r), usize(222), "a branch");
+  assert_eq(_of_a_pattern(r), usize(222), "a pattern's name");
+  assert_eq(_of_a_field(r), usize(222), "a field");
+  assert_eq(_of_an_element(r), usize(222), "an element");
+  assert_eq(_in_another(r), usize(2222), "another generic function");
+});
+test("every call of an Impl(Tr) body at a reference calls the reference's impl", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_thrice_hidden(r), usize(222), "three calls");
+  assert_eq(_thrice_hidden(c), usize(111), "at the type itself");
+  assert_eq(_two_hidden(r, c), usize(212), "of two parameters");
+});
+// The check of such a body, with `I` abstract, ends at its `for`: what comes after
+// it is typed by the definition.
+_after_a_loop_over :: (fn(generic(T : Type, I : Type), b : T, it : I, where(T <: _Side), where(I <: Iterator(Item := i32))) -> usize)({
+  for(it, _v => ());
+  lent := &b;
+  _digits(b.side(), lent.side(), b.side())
+});
+test("a call after the point where the check of a generic body ends", {
+  c := _Card(n : usize(0));
+  r := &c;
+  assert_eq(_after_a_loop_over(r, Range(i32)(start : i32(0), end : i32(2))), usize(222), "at a reference");
+  assert_eq(_after_a_loop_over(c, Range(i32)(start : i32(0), end : i32(2))), usize(111), "at the type itself");
+});

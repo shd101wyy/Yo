@@ -31,8 +31,10 @@ It printed `21`: the first call ran the impl of `&Bag`, every later one the impl
 
 The body is checked once with `T` abstract, and that check records which type parameter types each receiver. An instance reads the record to call `F`'s own method at `F = &U` (VERDICTS-122 rule 5).
 
-For `b.w()` with `b : T` two members were in reach: `T`'s own, which its bound supplies, and the one that the blanket `impl` gives a `&T`, one probe step later. A bound's member has no value, so the selection could not try it and took the only one that it could try, the blanket's. The call of that one failed ("Cannot unify type variable `T` with type `&T`"), the failure was dropped as a failure of a trial is, and the check of the body ended there. No later receiver had a record, and no later error of the body was reported either: `y := b.nope()` was accepted in a function that nobody calls.
+The first `b.w()` ended that check. A receiver that is itself a reference fills a `self : &Self` slot as it is, and the call asked for it by comparing the receiver's type with the slot. A type parameter's `T : W` passes for any type that implements `W`, and with an `impl` of `W` for every `&Q` the slot `&Self` does, so `b` passed for a reference. The call then judged `T` against `&T` and failed ("Cannot unify type variable `T` with type `&T`"). A failure in the check of a generic body is kept for the calls to resolve, so nothing reported it, no later receiver had a record, and no later error of the body was reported either: `y := b.nope()` was accepted in a function that nobody calls.
 
-A bound's member now answers before a member of a later probe step (`_bound_member_comes_before`), which is the rule for every other pair (VERDICTS-25 Q2 §1).
+A value of a type parameter is no longer taken for a reference value there (`try_to_call_function_with_arguments`, `p_slot_value`), so the check comes to its end.
+
+The check of a body can still end early for another reason, for example at a `for` over an `I <: Iterator(Item := i32)`. A receiver after that point is typed by the definition instead: a parameter by the type it is declared with, any other receiver by the type parameter that is bound to its type (`_unchecked_receiver_of`).
 
 Test: `tests/reference-type-arguments-nested.test.yo`, the tests "every call of a generic body …".
