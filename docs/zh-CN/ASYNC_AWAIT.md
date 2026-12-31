@@ -191,7 +191,7 @@ test("my test", {
 `Allocator` 是一个分配器那样。
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` 接收调用线程的原生 `Io`。`Thread` 或线程池任务拿到的是其工作线程的
@@ -388,7 +388,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`Io` 本身就是一个普通的 struct，两个字（`ctx` 和 `vtable`，见
+`Io` 本身就是一个普通的 struct，两个字（`_ctx` 和 `_vtable`，见
 “`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
 绑定到编译器自己的操作：
 
@@ -1025,7 +1025,7 @@ static _Thread_local size_t __yo_pending_io_count = 0;
 static _Thread_local size_t __yo_active_watch_count = 0;
 
 // 每线程 I/O 后端（以 Linux 为例）
-static _Thread_local struct __yo_uring __yo_io_ring;
+static _Thread_local __yo_kring_t __yo_io_ring;
 ```
 
 这意味着：
@@ -1063,7 +1063,7 @@ int main(int argc, char** argv) {
 
 | 平台    | 后端                                            | 文件                    |
 | ------- | ----------------------------------------------- | ----------------------- |
-| Linux   | `io_uring`（内嵌环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
+| Linux   | `io_uring`（自有环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
 | macOS   | `kqueue`（kevent 就绪通知 + 同步 pread/pwrite） | `src/codegen/async/runtime-io-macos.yo`   |
 | Windows | I/O 完成端口（IOCP）                            | `src/codegen/async/runtime-io-windows.yo` |
 | WASM    | POSIX I/O（NODERAWFS）+ 定时器队列              | `src/codegen/async/runtime-io-wasm.yo`    |

@@ -49,7 +49,7 @@
 { bump_type_walk_epoch, note_type_fact_missing, type_fact_added, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
-{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_reference_enum_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_weak_handle_type, is_prelude_allocator_struct, is_prelude_io_struct, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
+{ is_integer_type, is_float_type, is_comptime_int_type, is_comptime_string_type, is_comptime_float_type, is_some_type, is_rc_type, is_reference_struct_type, is_reference_enum_type, is_dyn_type, is_unsized_str_type, is_unit_type, is_void_type, type_decl_module, is_module_type, is_future_trait_type, can_optimize_as_nullable_pointer, is_dyn_cell_type, is_box_type, is_function_type, is_arc_type, unique_box_payload_type, is_unsafe_cell_type, maybe_uninit_payload_type, cell_handle_view, is_weak_handle_type, is_counted_handle_value_type, is_fn_trait_type, is_box_future_type, is_struct_type, is_bool_type, get_adopted_extern_c_type } :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { Abi, Arch, Os, TargetInfo, get_current_target, is_target_linux, is_target_windows } :: import("../target.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
@@ -1724,7 +1724,7 @@ type_reaches_user_drop :: (fn(ty : &TypeValue, std_path : &String) -> bool)(
 /// D1's per-nominal answer for ONE type, without the walk into its fields
 /// (`type_reaches_user_drop` does that): the value nominal `ty` declares a
 /// `Drop` whose `drop` may read the places its origins name. The
-/// by-value-parameter destructor rule (`return_check`) asks it of each prefix
+/// by-value-parameter destructor rule asks it of each prefix
 /// of a place path.
 type_nominal_drop_uses_roots :: (fn(ty : &TypeValue, std_path : &String) -> bool)(
   match(g_drop_uses_roots_fn, .Some(f) => f(ty, std_path), .None => false)
@@ -6038,9 +6038,7 @@ type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
 /// `JoinHandle(T)`) exposes nothing, and the unique `Box` exposes what its
 /// payload exposes. A component whose type is one of `opaque`, the type
 /// arguments a signature spelled as type parameters, exposes nothing:
-/// generic code exposes nothing, whatever it is instantiated with. The
-/// prelude's `Io` and `Allocator` expose nothing: their words are private,
-/// though the names carry no `_` yet (`private_field_blocked`, src/utils.yo).
+/// generic code exposes nothing, whatever it is instantiated with.
 type_exposes_raw_pointer :: (
   fn(
     ty : &TypeValue,
@@ -6070,9 +6068,6 @@ _type_exposes_raw_pointer :: (
     return(false);
   });
   if((opaque.len() > usize(0)) && opaque.contains(&type_to_string(ty)), {
-    return(false);
-  });
-  if(is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty), {
     return(false);
   });
   match(

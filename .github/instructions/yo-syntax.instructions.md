@@ -595,7 +595,7 @@ main :: (fn() -> unit)({
 
 ### `Copy` (decision 36)
 
-- `Copy :: trait(id := "Copy", where(Self <: Clone))` requires `Clone`. Integers, floats, `bool`, `char`, the
+- `Copy :: trait(where(Self <: Clone))` requires `Clone`. Integers, floats, `bool`, `char`, the
   C number types, `unit`, `&T` and `*(T)` are `Copy`; `Option(T)`/`Result(T, E)` under `where(T <: Copy)`.
 - Opt in with `derive(T, Copy, Clone)` (also for function-local types), or `impl(T, Copy())` beside a
   `Clone` impl. Generic: `derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)` plus

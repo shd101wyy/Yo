@@ -8574,7 +8574,7 @@ heavy run, the command is given in item 2.
            - `tests/net/tcp.test.yo`:
              `issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`.
            - `tests/net/unix.test.yo`:
-             `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`.
+             `issues/fixed/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`.
            - `tests/http/http_limits.test.yo`, which fails only some of the
              time:
              `issues/2026-10-23-a-fetch-cut-off-by-a-1ms-timeout-sometimes-leaks-16-bytes.md`.

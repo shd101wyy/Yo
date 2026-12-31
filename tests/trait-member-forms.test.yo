@@ -1,0 +1,69 @@
+// A `trait(...)` declares its members, `name : Type`, and each `impl` gives
+// them. A function or a constant may have a default; a member with a value, a
+// default without a type and a default of an associated type are E0646
+// (issues/fixed/2026-12-31-a-member-a-trait-writes-with-a-value-is-not-fixed-and-reading-it-emits-invalid-c.md,
+// issues/fixed/2026-12-31-a-default-of-an-associated-type-or-trait-constant-is-accepted-and-ignored.md).
+{ assert } :: import("std/assert");
+test("a member of a trait has no value", {
+  comptime_expect_error(trait(LIMIT := usize(3)), "gives none a value: \"LIMIT\" has one");
+  comptime_expect_error(trait(LIMIT = usize(3)), "gives none a value: \"LIMIT\" has one");
+  comptime_expect_error(trait(LIMIT :: usize(3)), "gives none a value: \"LIMIT\" has one");
+  comptime_expect_error(trait((LIMIT : usize) = usize(3)), "gives none a value: \"LIMIT\" has one");
+  comptime_expect_error(trait(Item := i32, get : (fn(self : &Self) -> Self.Item)), "gives none a value: \"Item\" has one");
+  comptime_expect_error(trait(id := "Mine"), "gives none a value: \"id\" has one");
+});
+test("a default is written for a typed member that is no type", {
+  comptime_expect_error(trait(Item ?= i32), "has a default and no type");
+  comptime_expect_error(trait(LIMIT ?= usize(3)), "has a default and no type");
+  comptime_expect_error(trait((Item : Type) ?= i32), "The associated type \"Item\" has a default");
+  comptime_expect_error(trait((SIZE : usize) ?= size_of(Self)), "names `Self`");
+});
+_Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (DOUBLE : usize) ?= (usize(8) * usize(2)),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+_Pool :: struct(id : i32);
+_Page :: struct(id : i32);
+_Slab :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_Wide :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(_Pool, _Limited(Item : i32));
+impl(_Page, _Limited(Item : u8, LIMIT : usize(4096)));
+impl(generic(T : Type), _Slab(T), _Limited(Item : T));
+impl(generic(T : Type), _Wide(T), _Limited(Item : T, LIMIT : usize(100)));
+_limit_of :: (fn(generic(T : Type), _x : &T, where(T <: _Limited)) -> usize)(T.LIMIT + T.DOUBLE);
+test("an impl that leaves a constant out takes the default of the trait", {
+  comptime_assert(_Pool.LIMIT == usize(8), "the default");
+  comptime_assert(_Pool.DOUBLE == usize(16), "the default");
+  comptime_assert(_Page.LIMIT == usize(4096), "the impl's own");
+  comptime_assert(_Page.DOUBLE == usize(16), "the default beside the impl's own");
+  pool := _Pool(id : i32(1));
+  page := _Page(id : i32(1));
+  assert(!pool.has_room(usize(9)), "a default function reads the default constant");
+  assert(page.has_room(usize(9)), "a default function reads the impl's constant");
+  assert(_limit_of(&pool) == usize(24), "through a bound, the default");
+  assert(_limit_of(&page) == usize(4112), "through a bound, the impl's own");
+});
+test("a generic impl takes the default of a constant", {
+  slab := _Slab(i32)(v : i32(1));
+  wide := _Wide(i32)(v : i32(1));
+  assert(_Slab(i32).LIMIT == usize(8), "the default");
+  assert(_Wide(i32).LIMIT == usize(100), "the impl's own");
+  assert(!slab.has_room(usize(9)), "a default function reads the default constant");
+  assert(wide.has_room(usize(9)), "a default function reads the impl's constant");
+  assert(_limit_of(&slab) == usize(24), "through a bound, the default");
+  assert(_limit_of(&wide) == usize(116), "through a bound, the impl's own");
+});
+_Owing :: trait(COUNT : usize, get : (fn(self : &Self) -> usize));
+// A refused `impl` stays registered, so each line has a type of its own.
+_Plain :: struct(x : i32);
+_Other :: struct(x : i32);
+_Gen :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+_Gen_other :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+test("an impl gives every member that has no default", {
+  comptime_expect_error(impl(_Plain, _Owing(get : (self -> usize(1)))), "member \"COUNT\" is not provided and has no default");
+  comptime_expect_error(impl(_Other, _Owing(COUNT : usize(1))), "member \"get\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _Gen(T), _Owing(get : (self -> usize(1)))), "member \"COUNT\" is not provided and has no default");
+  comptime_expect_error(impl(generic(T : Type), _Gen_other(T), _Owing(COUNT : usize(1))), "member \"get\" is not provided and has no default");
+});

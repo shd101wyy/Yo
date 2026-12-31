@@ -1,0 +1,82 @@
+// A `match` on a variant that is built in the scrutinee runs the calls in it,
+// also when the variant alone picks an arm whose value is a constant
+// (issues/fixed/2026-12-31-a-match-on-a-variant-built-from-a-call-never-runs-the-call.md).
+{ assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
+Pt :: struct(x : i32, y : i32);
+Sh :: enum(Dot, Line(n : i32), Box2(p : Pt, k : i32), In(o : Option(i32)));
+Calls :: struct(n : Cell(i32));
+_new :: (fn() -> Calls)(Calls(n : Cell(i32).new(i32(0))));
+/// Counts the call and answers `v`; the trace is the digits in order.
+_say :: (fn(c : &Calls, v : i32) -> i32)({
+  c.n.set((c.n.get() * i32(10)) + v);
+  v
+});
+test("a variant picks an arm with a constant value", {
+  c := _new();
+  a := match(Sh.Line(_say(&c, i32(1))), .Dot => i32(5), _ => i32(6));
+  b := match(Sh.Line(_say(&c, i32(2))), .Line(_) => i32(7), _ => i32(8));
+  _ := match(Sh.Line(_say(&c, i32(3))), _ => i32(9));
+  assert((a == i32(6)) && (b == i32(7)), "the arm of the variant");
+  assert(c.n.get() == i32(123), "each scrutinee ran once");
+});
+test("every part of the payload, nested ones too, in order", {
+  c := _new();
+  a := match(Sh.Box2(Pt(x : _say(&c, i32(1)), y : i32(0)), _say(&c, i32(2))), .Box2(_, _) => i32(4), _ => i32(5));
+  b := match(Sh.In(Option(i32).Some(_say(&c, i32(3)))), .In(.Some(_)) => i32(6), _ => i32(7));
+  assert((a == i32(4)) && (b == i32(6)), "the arms");
+  assert(c.n.get() == i32(123), "in order");
+});
+Two :: struct(s : Sh, t : i32);
+test("a call inside a tuple, a struct, a tuple's variant and a struct's", {
+  c := _new();
+  a := match((_say(&c, i32(1)), i32(2)), (_, i32(2)) => i32(4), _ => i32(5));
+  b := match(Pt(x : _say(&c, i32(2)), y : i32(2)), { x : _, y : i32(2) } => i32(4), _ => i32(5));
+  d := match((Sh.Line(_say(&c, i32(3))), i32(2)), (.Line(_), i32(2)) => i32(4), _ => i32(5));
+  e := match(Two(s : Sh.Line(_say(&c, i32(4))), t : i32(2)), { s : .Line(_), t : i32(2) } => i32(4), _ => i32(5));
+  assert((a == i32(4)) && (b == i32(4)) && (d == i32(4)) && (e == i32(4)), "the arms");
+  assert(c.n.get() == i32(1234), "in order");
+});
+test("a borrowed scrutinee, a guard, a block", {
+  c := _new();
+  a := match(&Sh.Line(_say(&c, i32(1))), .Line(_) => i32(4), _ => i32(5));
+  b := match(Sh.Line(_say(&c, i32(2))), (.Line(_) && (c.n.get() == i32(12))) => i32(6), _ => i32(7));
+  d := match({ Sh.Line(_say(&c, i32(3))) }, .Line(_) => i32(8), _ => i32(9));
+  assert((a == i32(4)) && (b == i32(6)) && (d == i32(8)), "the arms");
+  assert(c.n.get() == i32(123), "each scrutinee ran once");
+});
+test("a match in a match, in an operand and in a condition", {
+  c := _new();
+  a := match(match(Sh.Line(_say(&c, i32(1))), .Line(_) => Option(i32).Some(i32(3)), _ => Option(i32).None), .Some(v) => v, .None => i32(0));
+  b := (match(Sh.Line(_say(&c, i32(2))), .Line(_) => i32(4), _ => i32(5)) + _say(&c, i32(3)));
+  d := if(match(Sh.Line(_say(&c, i32(4))), .Dot => true, _ => false), i32(1), i32(2));
+  assert((a == i32(3)) && ((b == i32(7)) && (d == i32(2))), "the values");
+  assert(c.n.get() == i32(1234), "in order");
+});
+_leaves :: (fn(c : &Calls, v : i32) -> i32)({
+  match(Sh.Line(_say(c, v)), .Line(_) => return(i32(3)), _ => ());
+  i32(4)
+});
+test("the picked arm leaves", {
+  c := _new();
+  assert(_leaves(&c, i32(1)) == i32(3), "returned");
+  (mut(i) : i32) = i32(0);
+  while(i < i32(5), i = (i + i32(1)), {
+    match(
+      Sh.Line(_say(&c, i32(2))),
+      .Line(_) => {
+        break;
+      },
+      _ => ()
+    );
+  });
+  assert(i == i32(0), "left the loop");
+  assert(c.n.get() == i32(12), "after the scrutinee ran");
+});
+_picked :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
+  match(Option(comptime_int).Some(n), .Some(v) => (v + 1), .None => 0)
+);
+test("a compile-time match stays one", {
+  xs := Array(u8, _picked(3)).fill(u8(0));
+  assert(xs.len() == usize(4), "the length");
+});

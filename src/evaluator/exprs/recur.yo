@@ -221,7 +221,13 @@ evaluate_recur :: (
       .None => false
     )
   );
-  if(ctx.is_analyzing_ctfe_capability || (ctx.is_validating_function_definition && !runs_type_constructor), {
+  // So does a compile-time function that runs because the validated body calls
+  // it: the body needs its value.
+  runs_compile_time := (
+    (ctx.ctfe_depth > usize(0))
+    && match(&is_evaluating_function_body_of_type, Rc(.Func({ meta, result })) => (meta.*.*.result_is_comptime_only && !is_type_0(&t_slot_pointee(&result.*))), _ => false)
+  );
+  if(ctx.is_analyzing_ctfe_capability || (ctx.is_validating_function_definition && !runs_type_constructor && !runs_compile_time), {
     // Type-check arguments without executing.
     //
     // Stub: `try_to_call_function_with_arguments` is not yet implemented

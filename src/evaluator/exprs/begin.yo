@@ -2010,6 +2010,44 @@ _end_has_the_returned_type :: (fn(body : &AstExpr, env : &Environment, ctx : &mu
   });
   _one_type_behind_impl(&tail, &info.ty(), env, ctx)
 });
+/// Whether the text of `e` READS `name`: written as a value, not as the member
+/// after a `.`, as the label before a `:`, or as what a `:=`, `::` or `=`
+/// writes. A shadowing inner name counts too, so the answer can only silence a
+/// warning, never add one.
+_text_reads_name :: (fn(e : &AstExpr, name : &String, ensures(!r || !name.is_empty())) -> (r : bool))({
+  todo := ArrayList(AstExpr).new();
+  todo.push(Rc.clone(e.*));
+  while(todo.len() > usize(0), {
+    node := match(todo.pop(), .Some(n) => n, .None => return(false));
+    match(
+      node,
+      Rc(.Atom(_, tok)) => {
+        if(tok.*.value.* == name.*, {
+          return(!name.is_empty());
+        });
+      },
+      Rc(.FnCall(_, func, Rc(args), _, _)) => {
+        head := match(func, Rc(.Atom(_, t)) => t.*.value.*.clone(), _ => String.new());
+        writes := ((head == ":=") || (head == "::") || (head == "=") || (head == ":"));
+        // The first operand that is read, and the one past the last.
+        (from : usize) = usize(0);
+        (to : usize) = args.len();
+        if(writes && (args.len() == usize(2)) && ((head != "=") || ast_expr_is_atom(&args(usize(0)))), {
+          from = usize(1);
+        });
+        if((head == ".") && (args.len() > usize(0)) && ast_expr_is_atom(&args(args.len() - usize(1))), {
+          to = (args.len() - usize(1));
+        });
+        todo.push(Rc.clone(func));
+        (i : usize) = from;
+        while(i < to, i = (i + usize(1)), {
+          todo.push(Rc.clone(args(i)));
+        });
+      }
+    );
+  });
+  false
+});
 _evaluate_begin_expression_impl :: (
   fn(
     expr : &AstExpr,
@@ -3085,6 +3123,12 @@ _evaluate_begin_expression_impl :: (
                 },
                 .Some(_) => ()
               );
+              // A call that this evaluation did not enter (in the
+              // definition-time evaluation of a generic body) leaves its
+              // arguments unevaluated, so the block's text is asked too.
+              if(!skip && !wv.*.is_borrow_match_binding(), {
+                skip = _text_reads_name(expr, &wv.*.name);
+              });
               if(!skip, {
                 wspan := Span(
                   path : wv.*.token.*.module_path.*.clone(),

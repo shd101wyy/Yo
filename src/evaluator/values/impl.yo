@@ -10331,16 +10331,11 @@ _impl_entry_writes_member :: (fn(members : &ArrayList(AstExpr), label : &String,
 /// leaves out, when it has no `?=` default. A missing method used to be
 /// registered as absent, and its first call was E0610 against neither the trait
 /// nor the impl (issues/fixed/impl-is-not-checked-against-the-trait-members.md).
-/// An associated type (`Output : Type`) has no default form, so an impl always
-/// writes it.
+/// An associated type has no default form (E0646), so an impl always writes it.
 _require_trait_member :: (
-  fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, trait_id : &String, label : &String, member_ty : &TypeValue, tok : &Token, ensures(r.is_ok() || !is_function_type(member_ty) || get_trait_default(trait_id.clone(), label.clone()).is_none())) -> (r : Result(unit, AnyError))
+  fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, trait_id : &String, label : &String, tok : &Token, ensures(r.is_ok() || get_trait_default(trait_id.clone(), label.clone()).is_none())) -> (r : Result(unit, AnyError))
 )({
-  required := cond(
-    is_function_type(member_ty) => get_trait_default(trait_id.clone(), label.clone()).is_none(),
-    true => (is_type_hierarchy_type(member_ty) || is_maybe_sized_kind(member_ty))
-  );
-  if(!required, {
+  if(get_trait_default(trait_id.clone(), label.clone()).is_some(), {
     return(.Ok(()));
   });
   .Err(
@@ -10988,7 +10983,7 @@ evaluate_module_value :: (
         g_trait_entries.push(_ImplTraitEntry(trait_ty : Rc.clone(g_trait_ty), labels : ctx.current_impl_trait_field_labels.clone(), types : ctx.current_impl_trait_field_types.clone()));
         ctx.current_impl_trait_field_labels = old_wt_labels;
         ctx.current_impl_trait_field_types = old_wt_values;
-        // Fill trait `?=` DEFAULT methods the impl did not override — the
+        // Fill the trait `?=` DEFAULTS the impl did not override — the
         // GENERIC-impl counterpart of the concrete-impl fill below. Without
         // it, `a != b` on a generic-impl Eq
         // receiver (ArrayList(i32)) resolves the TRAIT's raw default FuncVal,
@@ -11017,9 +11012,7 @@ evaluate_module_value :: (
                 gpi = (gpi + usize(1));
               });
               if(!gd_provided && !_impl_entry_writes_member(&trait_inner_args2, &gd_label), {
-                try(_require_trait_member(&receiver_type_pattern, &g_trait_ty, gd_trait_id, &gd_label, &gd_ty, ast_expr_token(&mf_expr)));
-              });
-              if(!gd_provided && is_function_type(&gd_ty), {
+                try(_require_trait_member(&receiver_type_pattern, &g_trait_ty, gd_trait_id, &gd_label, ast_expr_token(&mf_expr)));
                 match(
                   get_trait_default(gd_trait_id.clone(), gd_label.clone()),
                   .Some(gd_val) => {
@@ -11735,7 +11728,7 @@ evaluate_module_value :: (
         // body eval throws `Cannot unify "String" and "str"`, halting the
         // enclosing fn's ExprInfo population (→ stage-2 "Failed to transpile"
         // cascades). Missing fields are filled from the registered
-        // `?=` defaults. Function-typed fields only; `Self` in the field type is
+        // `?=` defaults, a constant's as a method's; `Self` in the field type is
         // substituted to the concrete receiver like the provided-method path.
         match(
           current_trait_ty.clone(),
@@ -11769,8 +11762,8 @@ evaluate_module_value :: (
                   );
                   dmi = (dmi + usize(1));
                 });
-                if(!d_provided, try(_require_trait_member(&receiver_ty, &ctt2, dtf_trait_id, &d_label, &d_ty, ast_expr_token(&field_expr))));
-                if(!d_provided && is_function_type(&d_ty) && (receiver_type_id != "") && !_has_member_of_trait(&receiver_type_id, &d_label, &dtf_trait_id.*), {
+                if(!d_provided, try(_require_trait_member(&receiver_ty, &ctt2, dtf_trait_id, &d_label, ast_expr_token(&field_expr))));
+                if(!d_provided && (receiver_type_id != "") && !_has_member_of_trait(&receiver_type_id, &d_label, &dtf_trait_id.*), {
                   match(_take_trait_default(&ctt2, &d_label, &d_ty, &receiver_ty, &receiver_type_id, expr, ctx), .Some(d_filled) => dtf_filled.push(d_filled), .None => ());
                 });
                 dfi = (dfi + usize(1));
