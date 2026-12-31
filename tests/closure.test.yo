@@ -1004,3 +1004,49 @@ test("a mut receiver reached through a captured &mut borrow is written in place"
   assert(b.c.n == i32(1), "the closure's bump reached the handle's counter");
   assert(b.xs.len() == usize(1), "the closure's push reached the handle's list");
 });
+// The one type behind a function's `Impl(...)` result cannot hold a value of
+// itself, whichever way the closure keeps it
+// (issues/fixed/2026-12-12-a-recursive-impl-fn-whose-hidden-type-contains-itself-passes-check.md).
+_Step :: (Fn(x : i64) -> i64);
+_compose :: (fn(f : Impl(_Step), g : Impl(_Step)) -> Impl(_Step))({ f, g }(x : i64) => f(g(x)));
+_inc :: (fn(x : i64) -> i64)(x + i64(1));
+_repeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))(
+  cond(
+    (n == i64(0)) => dyn(Rc.new((x : i64) => x)),
+    true => {
+      rest := _repeated(n - i64(1));
+      dyn(Rc.new({ rest }(x : i64) => _inc(rest.*(x))))
+    }
+  )
+);
+// The other branch names the type, whichever stands first.
+_picked :: (fn(n : i64, k : i64) -> Impl(_Step))(
+  cond(
+    (n > i64(0)) => _picked(n - i64(1), k + i64(1)),
+    true => ({ k }(x : i64) => (x + k))
+  )
+);
+_matched :: (fn(n : Option(i64)) -> Impl(_Step))(match(n, .Some(_) => _matched(.None), .None => ((x : i64) => (x * i64(2)))));
+test("an Impl(Fn) result that would hold itself is refused", {
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))({
+      g := rep(n - i64(1));
+      { g }(x : i64) => g(x)
+    });
+    rep(i64(3))
+  }, "holds a value of the function's own result");
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))(_compose(_inc, rep(n - i64(1))));
+    rep(i64(3))
+  }, "holds a value of the function's own result");
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))(rep(n - i64(1)));
+    rep(i64(3))
+  }, "returns nothing but the function's own result");
+});
+test("a recursion that names its type runs", {
+  assert(_repeated(i64(3)).*(i64(10)) == i64(13), "boxed at every level");
+  assert(_picked(i64(3), i64(1))(i64(10)) == i64(14), "the recursive branch first");
+  assert(_matched(.Some(i64(1)))(i64(10)) == i64(20), "in a match");
+  assert(_compose(_inc, _compose(_inc, _inc))(i64(10)) == i64(13), "nested closures without recursion");
+});

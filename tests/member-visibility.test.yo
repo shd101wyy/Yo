@@ -7,9 +7,9 @@
 // through tests/member-visibility/sibling.yo is the legal sibling case.
 { String } :: import("std/string");
 { assert } :: import("std/assert");
-{ Counter, Cell } :: import("./member-visibility/counter.yo");
+{ Counter, Cell, Signal, Maybe, Word } :: import("./member-visibility/counter.yo");
 { sibling_peek, sibling_bump, sibling_static_bump, sibling_build, sibling_destructure, sibling_spread } :: import("./member-visibility/sibling.yo");
-{ sibling_cell_peek, sibling_cell_field } :: import("./member-visibility/sibling.yo");
+{ sibling_cell_peek, sibling_cell_field, sibling_statics, sibling_word } :: import("./member-visibility/sibling.yo");
 test("the public surface works from another directory", {
   c := Counter.new(String.from("clicks")).add(i32(2)).add(i32(3));
   assert(c.count() == i32(5), "public methods compose over the private state");
@@ -68,11 +68,46 @@ test("a prelude-declared private method is not callable from another directory",
   // MaybeUninit._probe is declared in std/prelude.yo — the prelude evaluates
   // outside the module loader, so its impl members used to register unowned
   // and the E0405 gate never fired for them
-  // (issues/fixed/prelude-methods-have-no-visibility-owner.md). The STATIC
-  // spelling of a generic impl's private method is a separate, pre-existing
-  // hole for every module (issues/static-form-of-a-generic-impl-private-method-is-not-e0405-gated.md).
+  // (issues/fixed/prelude-methods-have-no-visibility-owner.md).
   m := MaybeUninit(i64).new();
   comptime_expect_error(m._probe(), "is private");
+  comptime_expect_error(MaybeUninit(i64)._probe(&m), "is private");
+});
+// A member read off the type, whatever finds it: the generic impl registry, an
+// alias, `Self` of an impl written here, a function value, a constant, an
+// associated type
+// (issues/fixed/static-form-of-a-generic-impl-private-method-is-not-e0405-gated.md).
+_CellOfInt :: Cell(i32);
+_peek_any :: (fn(generic(T : Type), c : &Cell(T)) -> i32)(Cell(T).LIMIT);
+test("a private member of a generic type is not reachable off the type", {
+  c := Cell(i32).wrap(i32(7));
+  comptime_expect_error(Cell(i32)._peek(&c), "\"_peek\" of Cell(i32) is private to its declaring module");
+  comptime_expect_error(_CellOfInt._peek(&c), "\"_peek\" of Cell(i32) is private");
+  comptime_expect_error(Cell(i32)._peek, "\"_peek\" of Cell(i32) is private");
+  comptime_expect_error((Cell(i32))._peek(&c), "\"_peek\" of Cell(i32) is private");
+  comptime_expect_error(Cell(i32)._LIMIT, "\"_LIMIT\" of Cell(i32) is private");
+  comptime_expect_error(Cell(i32)._Held, "\"_Held\" of Cell(i32) is private");
+  comptime_expect_error((fn(d : &Cell(i32)) -> i32)(Cell(i32)._peek(d)));
+  comptime_expect_error(impl(generic(T : Type), Cell(T), stolen : (fn(self : &Self) -> T)(Self._peek(self))));
+  assert(Cell(i32).LIMIT == i32(10), "a public constant");
+  assert(_peek_any(&c) == i32(10), "in a generic function");
+  assert(sibling_statics(&c) == i32(30), "a sibling reads them all");
+});
+test("a private member of an enum is not reachable off the type", {
+  s := Signal.Green;
+  comptime_expect_error(Signal._code(&s), "\"_code\" of Signal is private");
+  comptime_expect_error(Signal._BASE, "\"_BASE\" of Signal is private");
+  assert(s.code() == i32(2), "through the public method");
+  m := Maybe(i32).Just(i32(1));
+  comptime_expect_error(Maybe(i32)._full(&m), "\"_full\" of Maybe(i32) is private");
+  comptime_expect_error(Maybe(i32)._BASE, "\"_BASE\" of Maybe(i32) is private");
+  assert(m.full(), "through the public method of a generic enum");
+});
+test("a union is not built with a private member outside its directory", {
+  comptime_expect_error(Word(_bits : u32(3)), "is private");
+  w := Word(n : i32(5));
+  assert(unsafe(w.n) == i32(5), "a public member");
+  assert((unsafe(Word.of_bits(u32(3)).n) == i32(3)) && (unsafe(sibling_word(u32(4)).n) == i32(4)), "its own function, and a sibling");
 });
 test("a derive of a type with a private field is E0405 outside its directory", {
   // REMOVE_MACROS D15: a derived impl reads (and `Clone` builds) every field,
