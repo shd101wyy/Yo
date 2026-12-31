@@ -51,7 +51,7 @@ by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
 2026-12-29 for Windows;
 [`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
 `yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
-so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
+so `yo.c` still builds with any C compiler. `wasm32-wasip1` stays on C until
 after v0.3.0, and nothing that needs the borrow checker to be right to make a
 program faster (`noalias`) is switched on before it.
 
@@ -62,7 +62,8 @@ with clang and lld, and the C library of every bundled target, as a separate
 download that the installer fetches. The two Linux hosts are published (32
 and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
 become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
-Windows host's default target, and Emscripten fetched on first use in v0.2.100.
+Windows host's default target. Emscripten is never fetched
+([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
@@ -98,7 +99,7 @@ opts out).
 - **Its docs pass** changes the words of PHILOSOPHY and the README slogan ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md) §5).
 - **Of memory safety** its notes make the soundness claim (S) only if no S1 is open. That does not gate the cut.
 - **Of verification** its notes say: a contract is checked at run time; the kernel is in the release; "checks Mathlib" only if K3 is done; that builds prove, or erase, only if KR or KE shipped.
-- **Not in it:** no libc by default, erase by default, written specs by default, proved by default (below).
+- **Not in it:** erase by default, written specs by default, proved by default (below).
 
 ## After v0.3.0: the 0.3.x series
 
@@ -144,18 +145,30 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
-**The LLVM backend after v0.3.0**, in any release whose gate holds: the two wasm
-targets (LLVM_BACKEND §3.10). A stage of the
+**The LLVM backend after v0.3.0**, in any release whose gate holds: `wasm32-wasip1`
+(LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
-**WebAssembly without Emscripten** (maintainer, 2027-01-01): `wasm32-wasip1` leaves it in an early v0.3.x release,
-built with the bundled toolchain and its wasi-libc ([`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md) W0).
-After the wasm targets print LLVM IR, the browser gets a target of its own, `wasm32-unknown-unknown`, with a small
-runtime in Yo and a small JavaScript loader (W4). `wasm32-unknown-emscripten` then stays only for programs that need
-a C library such as raylib, if it has to stay at all.
+**WebAssembly without Emscripten** (maintainer, 2027-01-01;
+[`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md),
+[`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md)'s third amendment): `wasm32-wasip1` is built with the bundled
+toolchain and its wasi-libc (W0, target v0.3.1), and a wasip1 library module loads in a browser through a small
+JavaScript loader that ships with Yo (W4a). `wasm32-unknown-emscripten` is deleted in the release after markdown-yo
+and tetris-yo build without it (E1, target v0.3.2). `wasm32-wasip1` prints LLVM IR after v0.3.0 (WL).
 
-**Freestanding targets** are planned with it (maintainer, 2027-01-01): programs with no OS and no C library, on one
-common floor whose first member is the browser target. The design is being written; its phases get their releases then.
+**Targets with no operating system** (maintainer, 2027-01-01; [`FREESTANDING`](backlog/FREESTANDING.md)): one floor
+for all of them. The root declares the heap, and optionally the console and the executor; std is one, and a program
+that reaches what its target lacks gets a coded diagnostic. `wasm32-unknown-unknown` is the first such target (W4b,
+target v0.3.4 or v0.3.5), `aarch64-unknown-none` the second, and two microcontroller triples follow the toolchain
+that carries their LLVM targets. Its first phases are the panic sink, the formatting and the libm of
+[`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), built once for both.
+
+**Linux without a C library** (maintainer's question, 2027-01-01;
+[`VERDICTS-141`](verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md)): a target that a program asks for,
+`x86_64-unknown-linux-none` and `aarch64-unknown-linux-none`, on the same floor (LN1, target v0.3.5). It is never
+the default: a Linux program links its C library, and the self-contained build is static musl, which gets Yo's own
+`memcpy` (M1, target v0.3.1). Files, sockets and threads there (LN2, LN3) wait for a program that needs them.
+FREESTANDING §8 is the one phase table.
 
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
@@ -165,7 +178,7 @@ releases its gate needs (SERIES_0_3 §6).
 3. **The agent loop**: a resident checker, `yo diff`, `yo rename`, an ambient report ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md)).
 4. **Executors**: `io.spawn_send`, `std/async/executor`, a simulation executor, `global_io` ([`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md)).
 5. **Fast programs**: counters, then a range pass over the overflow and index guards ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)); then what LLVM can use and C cannot say (`noalias` on `&mut`), each behind its own gate (LLVM_BACKEND §3.7).
-6. **No libc on Linux** by default ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)).
+6. **The floor**: targets with no operating system, and Linux without a C library as a target asked for ([`FREESTANDING`](backlog/FREESTANDING.md) §8, [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)). M1, F1, P3 and FP may start beside the themes above.
 7. **Packages**: a package boundary, an orphan rule, a capability allow list, tarballs and mirrors ([`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md)).
 
 Small std and tool items fill any release, and six breaking changes wait for a
@@ -187,8 +200,9 @@ the three admission questions of
 The reasons and the triggers are in SERIES_0_3 §8.
 
 - **Claims and gates:** calling a program "correct" with no reader; proofs about interleavings; validating the C of each compilation; a contract sweep of `src/`; a gate that only asks whether a spec exists.
-- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT.
+- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist.
 - **Surface with no evidence yet:** must-consume types, `defer`, error return traces, half-open ranges, `Secret(T)`, lock ranks, a static stack bound, a restricted `Io`, user-defined derives, `a ?? b` (paused).
+- **Decided against:** no libc as the default on Linux, a `--libc` flag, Windows without the CRT (VERDICTS-141).
 - **Research:** a direct WebAssembly backend, a threaded evaluator, an executor that migrates tasks, the async runtime in Yo, async coroutines, composable effects beyond the error channel, a SICP edition.
 - **The candidate catalogues** ([`README`](README.md)) are pull-only: an item enters a release when a release needs it.
 

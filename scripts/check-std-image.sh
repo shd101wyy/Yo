@@ -10,7 +10,9 @@
 #   3. a target, an option, a knob, a std or an executable that the image was not made for is
 #      refused: the output is that of a run without an image;
 #   4. a damaged file is refused, and two processes that write one image leave one that is whole;
-#   5. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
+#   5. every option that people use takes the image, or has its reason (check-std-image-flags.sh), and the C with
+#      debug information and the LLVM IR are those of a run without it;
+#   6. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 Y=$(realpath "${1:?usage: check-std-image.sh <compiler> [program...]}")
@@ -158,6 +160,13 @@ done
 emit wasm "$T/p/linux-only.yo" --target wasm32-wasip1; refused wasm
 grep -q '^rc=0$' "$T/wasm.0.log" && bad "wasm: linux-only.yo compiles for wasm, so the case shows nothing"
 emit linux "$T/p/linux-only.yo"; used linux
+bash "$R/scripts/check-std-image-flags.sh" "$Y" "$T/compile.img" "$STD" || fail=1
+emit symbols "$T/p/main.yo" -g; used symbols
+for g in "" -g; do
+  YO_IMAGE=off "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir0$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g: $(tail -n 3 "$T/ir.log")"
+  YO_IMAGE="$T/compile.img" "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir1$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g with the image: $(tail -n 3 "$T/ir.log")"
+  cmp "$T/ir0$g.ll" "$T/ir1$g.ll" || bad "the LLVM IR differs $g"
+done
 emit report "$T/p/main.yo" --report; refused report
 # What the compiler sets in its own environment before it compiles is no option of evaluation, nor is a name it does not know.
 YO_CC_CHECKED=' gcc' YO_TEST_PART=1 YO_DEBUG_ALLOC_VERDICT=1 YO_NAME_OF_ANOTHER_PROGRAM=1 emit own-variables "$T/p/main.yo"; used own-variables
