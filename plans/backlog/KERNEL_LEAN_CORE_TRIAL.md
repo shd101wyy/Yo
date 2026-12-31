@@ -182,7 +182,7 @@ list of arguments, and a value against its stated type under the binders that th
 ones only while all of the work since they were empty is at most half of each limit, so a report does not depend on the order of the
 proofs. The check of a file empties them at places that the file fixes.
 
-**And in v0.2.98:** a `casesOn` or a `match` goes straight to the branch that is taken. The same delta, beta and iota steps are
+**In v0.2.99:** a `casesOn` or a `match` goes straight to the branch that is taken. The same delta, beta and iota steps are
 made, but an argument is instantiated only where it is needed, so the motive and the other branches never are. `Checker.both` takes both
 ways and compares the results (`trial --both`): 9.4 million comparisons over the prover's proofs and 0.5 million over a prefix of `Init`,
 and none differs. This mode nests deeper: 43 of the 1,824 theorems reach the limit on depth in it, and none without it.
@@ -195,7 +195,7 @@ Not measured:
 
 - **String literals.** At most a third of `Lean`'s time and 5 to 6% of `Init`'s and `Std`'s. *Estimate:* about 6% of Mathlib's, if it
   holds all of `Lean`'s.
-- **Substitution that waits.** `casesOn` and a `match` got all their branches substituted, and one is used (since v0.2.98 only
+- **Substitution that waits.** `casesOn` and a `match` got all their branches substituted, and one is used (since v0.2.99 only
   that one is). A machine with environments would do so for every term. Its ceiling is the store, the memo tables and the substitution
   together: 57% of the instructions in `Init` and 77% in the proofs. This is the large one, and a redesign of `whnf_core`: §10.
 - **Threads.** Declarations can be judged in any order once the file is read, and reading is 8 to 11% of the time. Dealt out in turn to
