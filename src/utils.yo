@@ -409,9 +409,6 @@ in_unminted_order :: (fn(names : ArrayList(String), ensures(r.len() == old(names
 /// ordinals also carry the hash (temps) or the position (labels), so a shared
 /// counter still hands out distinct names.
 (g_emission_occurrence : RefCell(HashMap(u64, usize))) = RefCell(HashMap(u64, usize)).new(HashMap(u64, usize).new());
-emission_occurrence_key :: (fn(key : &String) -> usize)(
-  emission_occurrence_hashed(fnv1a64(key))
-);
 /// `emission_occurrence_key` for a caller that already hashed its key.
 emission_occurrence_hashed :: (fn(h : u64) -> usize)({
   next := match(
@@ -585,18 +582,6 @@ _enclosing_anchor :: (fn(module_path : &String, row : usize, column : usize, ens
 stable_site :: (fn(module_path : &String, row : usize, column : usize, ensures(site.starts_with(module_path))) -> (site : String))({
   (place, _part) := _anchored_position(module_path, row, column);
   `${module_path}:${place}`
-});
-/// A stable, unique-per-emission label for `prefix` at a source position:
-/// `<prefix>r<row>c<col>_n<k>`, where k is that position's occurrence index.
-/// The codegen label/temp mints that used to embed the global `random_id`
-/// counter (loop labels, short-circuit temps, …) go through here (Phase 2).
-stable_label_id :: (
-  fn(prefix : &String, module_path : &String, row : usize, column : usize) -> String
-)({
-  // EMISSION-name namespace (reset per compile) — labels are per-artifact.
-  (pos_key, pos_part) := _anchored_position(module_path, row, column);
-  k := emission_occurrence_key(`${module_path}:${pos_key}`);
-  `${prefix}${pos_part.substring(usize(1), pos_part.len())}_n${k.to_string()}`
 });
 /// Type-id mint registry: id → the canonical path of the module that minted
 /// it (`stable_type_id`), shared with `g_stable_type_id_owner_memo`. A
@@ -837,7 +822,6 @@ export(
   stable_position_id,
   stable_id_module_path,
   stable_occurrence_key,
-  stable_label_id,
   stable_type_id,
   stable_func_id,
   stable_site,
@@ -1332,9 +1316,8 @@ set_owner_logs_enabled :: (fn(on : bool) -> unit)({
 });
 owner_logs_enabled :: (fn() -> bool)(g_owner_logs_enabled);
 /// Whether the evaluator records the side tables only codegen reads: each
-/// match's mode and arm-entry drops (`pattern.yo`), the io.async closure
-/// await analyses (`g_closure_await_analysis`) and the await-fusion
-/// candidates. The YIR builder reads them too, and with it the loans pass, so
+/// match's mode and arm-entry drops (`pattern.yo`) and the number of a
+/// generator's `yield`s (`evaluator/shared/yield-walk.yo`). The YIR builder reads them too, and with it the loans pass, so
 /// `check`, `doc` and the LSP, which generate no code, switch it off only when
 /// no body is lowered (`YO_BORROW_FACTS=off`,
 /// plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). Only the recording is

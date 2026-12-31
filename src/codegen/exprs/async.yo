@@ -1,88 +1,51 @@
-//! async — io.async block codegen (Phase 5).
+//! The C of the futures a program makes with `io.async`: a body's cell, frame,
+//! constructor, dispose and abort walk, and the futures of bodies that never
+//! suspend. The body itself is printed from its lowered form
+//! (codegen/yir/).
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ OrderedMap } :: import("std/collections/ordered-map");
 { RefCell } :: import("std/sync/refcell");
 {
   AstExpr,
   ast_expr_id,
-  ast_expr_token,
-  ast_expr_is_atom,
-  ast_expr_is_fn_call_of,
-  ast_expr_is_address_of_call,
-  ast_expr_strip_unsafe,
-  is_function_boundary_arrow,
-  nested_body_capture_list,
-  BK_COLON,
-  BK_BEGIN,
-  BK_COND,
-  BK_MATCH,
-  BK_BORROW_MUT,
-  BF_DOT,
-  ast_call_args_unmarked,
-  io_call_args
+  ast_expr_token
 } :: import("../../expr.yo");
-{ EvalValue, is_func_val, is_unknown_val } :: import("../../value.yo");
-{ stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name, module_text, site_text } :: import("../../utils.yo");
-{ eprintln } :: import("std/fmt");
-{ TokenKind } :: import("../../token.yo");
-{ await_fusion_candidate, expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
+{ EvalValue, is_func_val } :: import("../../value.yo");
+{ stable_position_id } :: import("../../utils.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 {
-  is_unit_type,
   is_valueless_type,
   is_function_type,
   is_some_type,
   is_dyn_type,
   is_rc_type
 } :: import("../../types/guards.yo");
-{ is_closure_capture_struct, type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
-{ io_call_operands } :: import("./await.yo");
-{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, lent_operand, _apply_ref_amp, operand_hold_type, operand_hold_field, operand_address_field, computed_place_address_type } :: import("./other-fn-call.yo");
-{
-  CapturedVariable,
-  CapturedVariableKind,
-  AwaitPoint,
-  AwaitAnalysisResult
-} :: import("../../evaluator/async/await-analysis-types.yo");
-{ SuspensionCapturedVariable } :: import("../../evaluator/shared/suspension-analysis-types.yo");
-{ TypeField, get_struct_fields, is_capture_field_binding, capture_struct_has_decl_sites } :: import("../../evaluator/types/field.yo");
+{ is_closure_capture_struct, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_is_sized } :: import("../../types/utils.yo");
+{ TypeField, get_struct_fields } :: import("../../evaluator/types/field.yo");
 {
   is_io_async_call,
   is_io_await_call,
-  is_io_task_start_call,
-  get_closure_await_analysis
+  is_io_task_start_call
 } :: import("../../evaluator/async/await-analysis.yo");
 { get_func_type, mark_io_async_sm_closure, register_io_async_closure_fid, lookup_io_async_closure_fid, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ ExprInfo, lookup_method_callee_type, expr_info_index_trait_ptr_type, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_lowering, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
+{ ExprInfo, expr_info_table_set, lookup_lowering, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution } :: import("../../expr-info.yo");
 {
   extract_future_trait_from_type,
   type_implements_future
 } :: import("../../evaluator/trait-checking.yo");
-{ generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
-{ _flush_stmt_temp_drops } :: import("./begin.yo");
+{ generate_drop_code_for_value } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
-{ _generate_sm_atom } :: import("./atom.yo");
-{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
-{ is_reference_read } :: import("../../evaluator/utils.yo");
 {
-  declare_c_var_name,
-  push_declared_scope,
   type_key,
   get_type_string,
   erased_future_result_type_string,
   ImplClosureCallInfo,
-  can_optimize_as_nullable_pointer,
   get_variable_type_string,
-  pointer_c_type_string,
-  get_variable_name_for_codegen_at,
-  scope_stack_contains,
   mark_uses_parallelism,
   mark_uses_tls,
-  fresh_local_name,
   sanitize_for_c_identifier,
   FutureValueInfo,
   FrameInfo,
@@ -90,52 +53,30 @@
   ScopedSlot,
   SmStructText,
   future_value_info,
-  register_future_value,
-  unsized_place_fat_code,
-  borrow_capture_stores_pair,
-  node_number
+  register_future_value
 } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { generate_function_prototype, emitted_return_type_string } :: import("../functions/declarations.yo");
-{ Environment } :: import("../../env.yo");
 {
   FunctionGenerationContext,
-  ShadowBinding,
   ClosureParamSlot,
   DeferredAsyncBlock,
-  FusedSiteExit,
-  DeferredAsyncBlockData,
-  sm_owns_fnonce_captures,
-  sm_lowering_analysis,
-  sm_lowering_note_moved_into_slot,
-  sm_lowering_enter_scope,
-  sm_lowering_restore_scope,
-  live_block_statements
+  DeferredAsyncBlockData
 } :: import("../functions/context.yo");
 {
-  CrossBoundaryResult,
-  OverlappingSlot,
-  compute_cross_boundary_variables,
-  compute_overlapping_slots,
-  inline_await_result_fields,
-  inline_await_result_field_of,
-  inline_await_local_result_type,
-  generate_async_block_resume_function_inline,
   drop_frame_function,
   emit_task_resume_and_step_head,
   enter_lowered_step,
   leave_lowered_step,
-  generate_async_block_cancel_pending_function_inline,
-  is_io_future_type
+  generate_async_block_cancel_pending_function_inline
 } :: import("../async/state-machine.yo");
-{ get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_sm_move_flag_field, sm_move_flag_of, sm_capture_move_flag_name } :: import("../async/state-machine-naming.yo");
 { c_string_literal } :: import("../shared/c-text.yo");
 { codegen_fatal, codegen_user_error, codegen_report_error } :: import("../constants.yo");
 { STATE_FIELD, STATE_FINISHED, STATE_RUNNING, TASK_PARAM_FIELD, TASK_IO_FIELD } :: import("../shared/step.yo");
 { RuntimeStructField } :: import("../../layout/shape.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
 { replace } :: import("std/mem");
-{ trace_body_begin, trace_body_end, trace_scope_end, trace_direct_drop } :: import("../utils/drop-trace.yo");
+{ body_awaits } :: import("../../expr-traversal.yo");
 /// True if the extern name is defined in the async runtime (poll / fs_event /
 /// async / waker / join prefixes). The `__yo_waker_*` family lives in
 /// runtime_core: a program that only stores a `Waker` (its Drop calls
@@ -172,26 +113,6 @@ derive(SyncParamSlot, Clone);
 /// takes none: where `__yo_future_set_io` writes the `Io` that starts it.
 future_vt_io_offset :: (fn(struct_name : &String, io_slot : &Option(String)) -> String)(
   match(io_slot, .Some(f) => `offsetof(${struct_name}, ${f})`, .None => String.from("(size_t)-1"))
-);
-/// The full description of one async-block state machine, passed to the struct /
-/// dispose / constructor emitters. `Set<string>` → `HashSet(String)`,
-/// `Map<string,string>` → `HashMap(String, String)`.
-AsyncBlockStructInfo :: struct(
-  async_block_id : String,
-  struct_name : String,
-  result_type : TypeValue,
-  result_type_c_name : String,
-  capture_type : Option(TypeValue),
-  analysis : AwaitAnalysisResult,
-  cross_boundary_ids : Option(HashSet(String)),
-  await_future_temp_var_aliases : Option(HashMap(String, String)),
-  overlapping_slot_aliases : Option(HashMap(String, String)),
-  overlapping_slots : Option(ArrayList(OverlappingSlot)),
-  closure_param_slots : Option(ArrayList(ClosureParamSlot)),
-  operand_holds : ArrayList(OperandHold),
-  /// The block's position (`module:row:col`), named by the
-  /// `--max-frame-size` assertion.
-  site : String
 );
 /// The result type (`T` of `Future(T)`) each async block's emission resolved,
 /// keyed by `<output SomeT id>@@<async block id>`, so the block and its await
@@ -233,463 +154,6 @@ _join_names :: (fn(names : &ArrayList(String)) -> String)({
     i = (i + usize(1));
   });
   out
-});
-/// An operand a later operand's `await` separates from its use: it is copied
-/// into the task's slot `operand_hold_field(expr_id)` before the suspension
-/// (`sequence_operand`, other-fn-call.yo).
-///
-/// A place that a call names (`am(&mut y)` at a `&mut T` slot) is held by its
-/// address, in a slot of its own (`operand_address_field`): whether the
-/// operand's value or its address is taken is known where the call is emitted.
-OperandHold :: struct(expr_id : usize, ty : TypeValue, by_address : bool);
-derive(OperandHold, Clone);
-impl(OperandHold, field : (fn(self : &Self, ensures(label.len() > usize(0))) -> (label : String))(if(self.by_address, operand_address_field(self.expr_id), operand_hold_field(self.expr_id))));
-/// The operands of `holds` that are held by address, or those that are not.
-operand_hold_ids :: (fn(holds : &ArrayList(OperandHold), by_address : bool, ensures(ids.len() <= holds.len())) -> (ids : HashSet(usize)))({
-  mut(ids) := HashSet(usize).new();
-  for(holds, oh => {
-    if(oh.by_address == by_address, {
-      ids.insert(oh.expr_id);
-    });
-  });
-  ids
-});
-/// The operands of `body` that `sequence_operand` may hold across an await:
-/// every operand of a call, operator or constructor that precedes a later
-/// operand containing an `await`, in a walk that crosses the boundaries
-/// `expr_contains_await` does. A C local does not survive the suspension, so
-/// the struct gets one slot per such operand before the body is generated
-/// (issues/fixed/2026-10-25-an-operand-before-an-await-in-a-later-operand-is-read-after-the-resume.md).
-/// Over-approximates (a slot `sequence_operand` ends up not using costs a
-/// field); `sequence_operand` uses a slot only when one was laid out here.
-/// So does every temporary lent by address (`_collect_lent_holds`,
-/// `lent_operand`).
-collect_operand_holds :: (fn(body : &AstExpr, context : &FunctionGenerationContext) -> ArrayList(OperandHold))({
-  out := ArrayList(OperandHold).new();
-  seen := HashSet(usize).new();
-  _collect_operand_holds_walk(body, &mut out, &mut seen, context);
-  out
-});
-_collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext) -> unit)({
-  n := operands.len();
-  (mut(i) : usize) = usize(0);
-  while((i + usize(1)) < n, {
-    match(
-      operands.get(i).cloned(),
-      .Some(op) => {
-        (mut(later_awaits) : bool) = false;
-        (mut(j) : usize) = (i + usize(1));
-        while(j < n, {
-          match(
-            operands.get(j).cloned(),
-            .Some(l) => if(expr_contains_await(&l) || expr_contains_yield(&l), {
-              later_awaits = true;
-            }),
-            .None => ()
-          );
-          j = (j + usize(1));
-        });
-        skip := (ast_expr_is_address_of_call(&op, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&op, BK_BORROW_MUT, Option(usize).Some(usize(1))) || (ast_expr_is_atom(&op) && !is_any_identifier_atom(&op)));
-        if(later_awaits && !skip && !seen.contains(ast_expr_id(&op)), {
-          match(
-            operand_hold_type(&op, context),
-            .Some(ty) => {
-              seen.insert(ast_expr_id(&op));
-              out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty, by_address : false));
-            },
-            .None => ()
-          );
-        });
-        if(later_awaits, {
-          op_id := ast_expr_id(&op);
-          match(
-            computed_place_address_type(&op, context),
-            .Some(address_ty) => if(!out.iter().any({ op_id }(h) => (h.by_address && (h.expr_id == op_id))), {
-              out.push(OperandHold(expr_id : op_id, ty : address_ty, by_address : true));
-            }),
-            .None => ()
-          );
-        });
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-});
-/// The holds of the capture list `list` (`_(a : x, b : y)`): its entries'
-/// values are the operands, and each is walked for its own. An entry's
-/// initializer is `y` of `x : y`, or the bare `x`.
-_collect_capture_list_holds :: (
-  fn(list : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext, ensures(out.*.len() >= old(out.*.len()))) -> unit
-)({
-  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(..)) => return(()));
-  mut(operands) := ArrayList(AstExpr).new();
-  (mut(i) : usize) = usize(0);
-  while(i < entries.len(), i = (i + usize(1)), {
-    entry := entries(i).clone();
-    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(..)) => Rc.clone(entry)));
-  });
-  _collect_operand_holds_list(&operands, out, seen, context);
-  (mut(k) : usize) = usize(0);
-  while(k < operands.len(), k = (k + usize(1)), {
-    _collect_operand_holds_walk(&operands(k), out, seen, context);
-  });
-});
-is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Identifier),
-    Rc(.FnCall(..)) => false
-  )
-);
-/// The function type the call `expr` is emitted against: its callee's, or the
-/// method's a dispatch resolved. `.None` for a constructor, a builtin or an
-/// operator.
-_hold_callee_type :: (
-  fn(callee : &AstExpr, call_id : usize, context : &FunctionGenerationContext, ensures(match(&r, .Some(rt) => is_function_type(rt), .None => true))) -> (r : Option(TypeValue))
-)({
-  (found : Option(TypeValue)) = match(
-    context.base.get_expr_info(callee),
-    .Some(hc_ei) => if(is_function_type(&hc_ei.ty()), Option(TypeValue).Some(Rc.clone(hc_ei.ty())), fn_trait_call_func_type(&hc_ei.ty())),
-    .None => Option(TypeValue).None
-  );
-  if(found.is_some(), {
-    return(found);
-  });
-  match(lookup_method_callee_type(call_id), .Some(hm_t) => if(is_function_type(&hm_t), Option(TypeValue).Some(hm_t), Option(TypeValue).None), .None => Option(TypeValue).None)
-});
-/// Operand `op`, lent by address, may be a temporary: neither a runtime
-/// binding nor a place reached from one. A call read as the reference it
-/// returns is one (`&mkf(&a)` at `&(&Foo)`); a projection or subscript call
-/// read as its place is not, nor is an unsized operand (a `str`, a `[T]`),
-/// whose lend is the fat pair itself.
-_lent_operand_may_be_temporary :: (fn(op : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(op).is_some())) -> (r : bool))({
-  info := match(context.base.get_expr_info(op), .Some(lt_ei) => lt_ei, .None => return(false));
-  if(!type_is_sized(&info.ty()), {
-    return(false);
-  });
-  if(match(info.value(), .Some(lt_v) => !is_unknown_val(&lt_v), .None => false), {
-    return(true);
-  });
-  match(
-    op,
-    Rc(.Atom(..)) => !is_any_identifier_atom(op),
-    Rc(.FnCall(_, _, Rc(lt_args), _, _)) => cond(
-      ast_expr_is_fn_call_of(op, BF_DOT, Option(usize).Some(usize(2))) => match(
-        (lt_args.get(usize(0)).cloned(), lt_args.get(usize(1)).cloned()),
-        (.Some(base), .Some(field)) => (!(ast_expr_is_atom(&field) && (ast_expr_token(&field).*.value.* == "*")) && recur(&base, context)),
-        _ => false
-      ),
-      expr_info_index_trait_ptr_type(&info).is_some() => false,
-      call_projection_mode(op, context).is_some() => is_reference_read(ast_expr_id(op)),
-      true => true
-    )
-  )
-});
-/// One slot per operand of the call `expr` that is lent by address and may be
-/// a temporary with nothing to drop (`_lent_operand_may_be_temporary`): the
-/// callee, or the future it returns, can hold the address across a suspension
-/// the step's C locals do not survive. A temporary with a drop has a slot of
-/// its own (`_sm_lent_temp_slot`).
-_collect_lent_holds :: (
-  fn(
-    expr : &AstExpr,
-    callee : &AstExpr,
-    operands : &ArrayList(AstExpr),
-    out : &mut ArrayList(OperandHold),
-    seen : &mut HashSet(usize),
-    context : &FunctionGenerationContext,
-    ensures(out.*.len() >= old(out.*.len()))
-  ) -> unit
-)({
-  callee_ty := match(_hold_callee_type(callee, ast_expr_id(expr), context), .Some(ct) => ct, .None => return(()));
-  is_generic := type_contains_some_type(&callee_ty);
-  abi_ptr := fn_abi_param_is_ptr(&callee_ty);
-  slots := fn_param_slots(&callee_ty);
-  (mut(i) : usize) = usize(0);
-  while(i < operands.len(), i = (i + usize(1)), {
-    op := operands(i).clone();
-    // A generic signature's pointer flags are its specialization's to decide.
-    by_address := (match(abi_ptr.get(i).copied(), .Some(p) => p, .None => false) || (is_generic && match(slots.get(i), .Some(s) => t_slot_is_borrow(&s), .None => false)));
-    if(by_address && !seen.contains(ast_expr_id(&op)) && _lent_operand_may_be_temporary(&op, context), {
-      match(
-        operand_hold_type(&op, context),
-        .Some(ty) => if(!type_needs_drop(&ty), {
-          seen.insert(ast_expr_id(&op));
-          out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty, by_address : false));
-        }),
-        .None => ()
-      );
-    });
-  });
-});
-_collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext) -> unit)(
-  match(
-    expr,
-    Rc(.Atom(..)) => (),
-    Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
-      match(
-        lookup_lowering(ast_expr_id(expr)),
-        .Some(me) => _collect_operand_holds_walk(&me, out, seen, context),
-        .None => {
-          if(ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None), {
-            _collect_operand_holds_walk(&fn_box.*, out, seen, context);
-            (mut(ci) : usize) = usize(0);
-            while(ci < args.len(), {
-              match(
-                args.get(ci).cloned(),
-                .Some(a) => if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).None), {
-                  match(
-                    a,
-                    Rc(.Atom(..)) => (),
-                    Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
-                      (mut(bj) : usize) = usize(0);
-                      while(bj < branch_args.len(), {
-                        match(branch_args.get(bj).cloned(), .Some(ba) => _collect_operand_holds_walk(&ba, out, seen, context), .None => ());
-                        bj = (bj + usize(1));
-                      });
-                    }
-                  );
-                }, {
-                  _collect_operand_holds_walk(&a, out, seen, context);
-                }),
-                .None => ()
-              );
-              ci = (ci + usize(1));
-            });
-          }, {
-            if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
-              // The capture list's entries are operands of this body
-              // (`capture_list_entry_codes`), the closure's body is not.
-              match(nested_body_capture_list(expr), .Some(cl) => _collect_capture_list_holds(&cl, out, seen, context), .None => ());
-            }, {
-              match(
-                context.base.get_expr_info(expr),
-                .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
-                .None => ()
-              );
-              // An await or a spawn generates its receiver before its future.
-              if(is_io_await_call(expr) || is_io_task_start_call(expr), {
-                _collect_operand_holds_list(&io_call_operands(expr), out, seen, context);
-              });
-              _collect_operand_holds_list(args, out, seen, context);
-              // A constructor's operands run in the order the call writes them.
-              match(context.base.get_expr_info(expr), .Some(ct_ei) => _collect_operand_holds_list(&constructor_operands_as_written(expr, &ct_ei), out, seen, context), .None => ());
-              // The operands a call is generated from, in order (a method
-              // call's receiver leads them).
-              match(
-                context.base.get_expr_info(expr),
-                .Some(ei) => match(
-                  &ei.runtime_arg_exprs_in_order(),
-                  .Some(ra) => {
-                    _collect_operand_holds_list(ra, out, seen, context);
-                    // A callee that is a value a call produces, or a function
-                    // variable, is the call's first operand
-                    // (`_callee_value_before_args`).
-                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(..))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
-                      mut(with_callee) := ArrayList(AstExpr).new();
-                      with_callee.push(Rc.clone(fn_box.*));
-                      with_callee.extend(ra.clone());
-                      _collect_operand_holds_list(&with_callee, out, seen, context);
-                    });
-                  },
-                  .None => ()
-                ),
-                .None => ()
-              );
-              _collect_operand_holds_walk(&fn_box.*, out, seen, context);
-              (mut(ai) : usize) = usize(0);
-              while(ai < args.len(), {
-                match(args.get(ai).cloned(), .Some(a) => _collect_operand_holds_walk(&a, out, seen, context), .None => ());
-                ai = (ai + usize(1));
-              });
-            });
-          });
-        }
-      );
-    }
-  )
-);
-/// Emit the C `struct <name>_struct { ... }` definition for one async-block state
-/// machine.:
-/// RC header → state → vtable → continuation → result → capture
-/// struct → closure-param slots → cross-boundary local fields → overlapping slots
-/// → await-result temporaries → await-future fields → cond_branch fields →
-/// while_loop_X_active fields.
-emit_async_block_struct_definition :: (
-  fn(info : &AsyncBlockStructInfo, context : &mut FunctionGenerationContext) -> unit
-)({
-  mut(move_flags) := ArrayList(String).new();
-  // The frame's fields (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3):
-  // the cell is the task prefix, the result and the frame. They are emitted
-  // once every body is generated (`flush_sm_struct_definitions`): the frame
-  // embeds the frames of the children its awaits start, which a body
-  // generated later may first produce.
-  mut(fl) := ArrayList(String).new();
-  comment := `// State machine for async block ${info.async_block_id.clone()} - implements Future(${get_type_string(&info.result_type, &mut context.base)})`;
-  // Always include a result field, at the offset the erased interface reads
-  // it from. For unit, a uint8_t dummy (cannot use void).
-  result_line := if(is_valueless_type(&info.result_type), String.from("  uint8_t result;  // Dummy: the output has no value"), `  ${info.result_type_c_name.clone()} result;  // The result value of type ${get_type_string(&info.result_type, &mut context.base)}`);
-  // Capture struct field.
-  match(
-    &info.capture_type,
-    .Some(cap_ty) => {
-      capture_struct_name := _find_capture_type_c_name(&cap_ty.*, context);
-      fl.push(String.from("  // Captured variables from outer scope"));
-      fl.push(`  ${capture_struct_name} __capture;`);
-      // A capture list the state machine owns (decision 37): a move out of a
-      // capture sets its flag, and the dispose drops only unflagged captures.
-      owned_caps := _owned_capture_fields(&cap_ty.*);
-      (mut(oci) : usize) = usize(0);
-      while(oci < owned_caps.len(), oci = (oci + usize(1)), {
-        match(
-          owned_caps.get(oci).cloned(),
-          .Some(cf) => {
-            label := sanitize_for_c_identifier(cf.label.clone(), false);
-            note_sm_move_flag_field(`__capture.${label.clone()}`);
-            fl.push(`  uint8_t ${sm_capture_move_flag_name(label.clone())};  // capture ${cf.label.clone()} was moved out`);
-          },
-          .None => ()
-        );
-      });
-      saved_lent_decls := replace(&mut context.base.emitter.declarations, String.new());
-      _emit_lent_param_slots(&cap_ty.*, context);
-      lent_text := replace(&mut context.base.emitter.declarations, saved_lent_decls);
-      fl.extend(_split_nonempty_lines(&lent_text));
-    },
-    .None => ()
-  );
-  // Closure parameter slots — the `Io` supplied when the task starts, via
-  // __yo_future_set_io (the vtable's io_offset). See [[yo-anon-closure-param-name-extraction]].
-  match(
-    &info.closure_param_slots,
-    .Some(slots) => if(slots.len() > usize(0), {
-      fl.push(String.from("  // Closure parameter slots"));
-      (mut(si) : usize) = usize(0);
-      while(si < slots.len(), {
-        match(
-          slots.get(si).cloned(),
-          .Some(slot) => fl.push(`  ${slot.c_type.clone()} ${slot.field_name.clone()};  // ${slot.param_name.clone()}`),
-          .None => ()
-        );
-        si = (si + usize(1));
-      });
-    }),
-    .None => ()
-  );
-  // Local variables — only those that cross await boundaries need struct fields.
-  // Segment-local variables become C locals in their case block. Also exclude temp
-  // vars aliased to await_future_N fields (Phase 1b) and vars sharing overlapping
-  // storage slots (Phase 2).
-  // Phase 2: this emitter also serves ASYNC BLOCKS, whose captured set never
-  // passes through _build_combined_sm_variables — register the stable field
-  // names here too (idempotent: same list, same names).
-  register_sm_captured_names(&info.analysis.captured_variables);
-  mut(local_variables) := ArrayList(CapturedVariable).new();
-  cvs := &info.analysis.captured_variables;
-  (mut(ci) : usize) = usize(0);
-  while(ci < cvs.len(), {
-    match(
-      cvs.get(ci).cloned(),
-      .Some(v) => {
-        is_outer := match(v.kind, .Outer => true, _ => false);
-        if(!is_outer, {
-          keep := match(
-            &info.cross_boundary_ids,
-            .Some(cbi) => {
-              in_cb := cbi.contains(v.base.id.to_string());
-              aliased_future := match(&info.await_future_temp_var_aliases, .Some(m) => m.contains_key(v.base.id.to_string()), .None => false);
-              aliased_slot := match(&info.overlapping_slot_aliases, .Some(m) => m.contains_key(v.base.id.to_string()), .None => false);
-              in_cb && !aliased_future && !aliased_slot
-            },
-            .None => true
-          );
-          if(keep, {
-            local_variables.push(v);
-          });
-        });
-      },
-      .None => ()
-    );
-    ci = (ci + usize(1));
-  });
-  if(local_variables.len() > usize(0), {
-    fl.push(String.from("  // Local variables"));
-    (mut(li) : usize) = usize(0);
-    while(li < local_variables.len(), {
-      match(
-        local_variables.get(li).cloned(),
-        .Some(variable) => {
-          var_type_c_name := get_type_string(&variable.base.ty, &mut context.base);
-          field_name := get_state_machine_field_name(variable.base.id.to_string(), Option(HashMap(String, String)).None);
-          fl.push(`  ${var_type_c_name} ${field_name};  // ${variable.base.name.clone()}`);
-          // A local's move flag (`note_sm_move_flag_field`): set by a move
-          // out of the slot, which keeps the value readable. A temporary
-          // has one when it owns something.
-          if(!is_any_temp_variable_name(variable.base.name.clone()) || type_contains_rc_cell_or_move_only(&variable.base.ty), {
-            note_sm_move_flag_field(field_name.clone());
-            fl.push(`  uint8_t __yo_mv_${field_name};  // ${variable.base.name.clone()} was moved out`);
-            move_flags.push(`__yo_mv_${field_name}`);
-          });
-        },
-        .None => ()
-      );
-      li = (li + usize(1));
-    });
-  });
-  // Phase 2: Overlapping storage slots — variables of the same non-RC type with
-  // non-overlapping live ranges share a single struct field.
-  match(
-    &info.overlapping_slots,
-    .Some(slots) => if(slots.len() > usize(0), {
-      fl.push(String.from("  // Overlapping storage slots (Phase 2)"));
-      (mut(oi) : usize) = usize(0);
-      while(oi < slots.len(), {
-        match(
-          slots.get(oi).cloned(),
-          .Some(slot) => fl.push(`  ${slot.c_type.clone()} ${slot.field_name.clone()};  // shared: ${_join_names(&slot.variable_names)}`),
-          .None => ()
-        );
-        oi = (oi + usize(1));
-      });
-    }),
-    .None => ()
-  );
-  // ONE owned slot for the pending await (a task has at most one), and one
-  // field per await expression for its result
-  // (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 5).
-  fl.push(String.from("  void* __yo_await_slot;  // the future the task is suspended on (owned)"));
-  (mut(ohi) : usize) = usize(0);
-  while(ohi < info.operand_holds.len(), ohi = (ohi + usize(1)), {
-    match(
-      info.operand_holds.get(ohi).cloned(),
-      .Some(oh) => {
-        fl.push(`  ${get_type_string(&oh.ty, &mut context.base)} ${oh.field()};  // an operand held across a later await`);
-      },
-      .None => ()
-    );
-  });
-  irfs := inline_await_result_fields(&info.analysis, context);
-  (mut(iai) : usize) = usize(0);
-  while(iai < irfs.len(), iai = (iai + usize(1)), {
-    match(
-      irfs.get(iai).cloned(),
-      .Some(rf) => {
-        fl.push(`  ${get_type_string(&rf.ty, &mut context.base)} ${rf.name};  // an await's result`);
-      },
-      .None => ()
-    );
-  });
-  fused_sites := fused_await_sites(&info.analysis, context);
-  saved_decls := replace(&mut context.base.emitter.declarations, String.new());
-  _emit_fused_site_fields(&fused_sites, &mut move_flags, context);
-  fused_text := replace(&mut context.base.emitter.declarations, saved_decls);
-  fl.extend(_split_nonempty_lines(&fused_text));
-  context.base.sm_struct_texts.insert(
-    info.struct_name.clone(),
-    SmStructText(struct_name : info.struct_name.clone(), comment : comment, frame_lines : fl, ended_lines : ArrayList(String).new(), result_line : result_line, move_flags : move_flags, lowered : false, site : info.site.clone())
-  );
-  context.base.sm_struct_order.push(info.struct_name.clone());
 });
 /// The declarations of the closure's parameters in a frame: the `Io` that its
 /// task is started under.
@@ -816,14 +280,11 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   while(mi < children.len(), mi = (mi + usize(1)), {
     ch := children(mi).clone();
     if(!ch.child.is_sync, {
-      // The step of a child stores its result where the await wants it, for a
-      // step that is printed from its lowered body.
-      result := if(text.lowered, String.new(), `${ch.child.result_c_type} result; `);
-      members.push(`    struct { ${result}${frame_c_type(&ch.child.prefix)} f; } ${ch.member};  // the child started by the await of state ${ch.state.to_string()}`);
+      // The step of a child stores its result where the await wants it.
+      members.push(`    struct { ${frame_c_type(&ch.child.prefix)} f; } ${ch.member};  // the child started by the await of state ${ch.state.to_string()}`);
     });
   });
   if(members.len() > usize(0), {
-    if(!text.lowered, fields.push(String.from("  uint8_t __yo_child_live;  // the embedded child of the current state is running")));
     shared := !text.ended_lines.is_empty();
     if(shared, {
       fields.push(String.from("  union {"));
@@ -865,18 +326,6 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   context.base.emitter.emit_declaration_string_line(`    ${frame_t.clone()} __yo_root;  // the task's root frame (the same fields)`);
   context.base.emitter.emit_declaration_line("  };");
   context.base.emitter.emit_declaration_line("};");
-  // Every named local's slot starts empty: its move flag is set until the
-  // first store into it clears it, so an abort before the local is
-  // initialized does not drop the slot's zeroes, which are not an empty value
-  // for every type (a `Drop` struct of plain fields)
-  // (issues/fixed/2026-11-05-an-aborted-task-drops-a-local-its-scope-already-dropped.md).
-  context.base.emitter.emit_declaration_string_line(`static inline void ${name.*}_init_move_flags(${frame_t.clone()}* sm) {`);
-  if(text.move_flags.len() == usize(0), context.base.emitter.emit_declaration_line("  (void)sm;"));
-  (mut(mfi) : usize) = usize(0);
-  while(mfi < text.move_flags.len(), mfi = (mfi + usize(1)), {
-    context.base.emitter.emit_declaration_string_line(`  sm->${text.move_flags(mfi)} = 1;`);
-  });
-  context.base.emitter.emit_declaration_line("}");
   emit_max_frame_size_assert(&frame_t, &text.site, context);
   context.base.emitter.emit_declaration_line("");
 });
@@ -1002,260 +451,6 @@ _emit_sync_frame :: (
     )
   );
 });
-/// The C type string for a dependency check, or `None` to skip the edge — i.e.
-/// when the type isn't registered yet (it's from an external function, not an
-/// inline async block). Named types (Tuple/Union/Struct/Enum/Dyn) are guarded via
-/// the registry; the always-panic trait lowerings are treated as "skip".
-/// Only the top-level type is guarded (not panics nested inside e.g. Pointer
-/// recursion), which suffices for async dependency graphs (futures are embedded
-/// by value, not behind a pointer).
-_dep_named_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext) -> Option(String))(
-  match(
-    context.base.get_type_c_name(type_key(t)),
-    .Some(_) => Option(String).Some(get_type_string(t, &mut context.base)),
-    .None => Option(String).None
-  )
-);
-_dep_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext) -> Option(String))(
-  match(
-    t,
-    Rc(.FnTraitT(..)) => Option(String).None,
-    Rc(.FutureTraitT(..)) => Option(String).None,
-    Rc(.Tuple(..)) => _dep_named_type_string(t, context),
-    Rc(.Union(..)) => _dep_named_type_string(t, context),
-    Rc(.Struct(..)) => _dep_named_type_string(t, context),
-    Rc(.EnumT(..)) => match(
-      can_optimize_as_nullable_pointer(t),
-      .Some(_) => Option(String).Some(get_type_string(t, &mut context.base)),
-      .None => _dep_named_type_string(t, context)
-    ),
-    Rc(.DynT(..)) => _dep_named_type_string(t, context),
-    _ => Option(String).Some(get_type_string(t, &mut context.base))
-  )
-);
-/// Record that `dep_struct_name` must be emitted before `b_struct_name`: add the
-/// reverse edge `dep -> b` and bump b's indegree (idempotent).
-_add_deferred_dep :: (
-  fn(dependents : &mut HashMap(String, ArrayList(String)), indegree : &mut OrderedMap(String, usize), dep_struct_name : &String, b_struct_name : &String) -> unit
-)({
-  match(
-    dependents.get(dep_struct_name.clone()).cloned(),
-    .Some(ds0) => {
-      if(ds0.contains(b_struct_name), return());
-      // A local of the set, written and stored back: the binding is a copy
-      // once collections are values.
-      mut(ds) := ds0;
-      ds.push(b_struct_name.clone());
-      dependents.insert(dep_struct_name.clone(), ds);
-      cur := match(indegree.get(b_struct_name.clone()).copied(), .Some(n) => n, .None => usize(0));
-      indegree.insert(b_struct_name.clone(), cur + usize(1));
-    },
-    .None => ()
-  );
-});
-/// Build the dependency edges for one deferred block `b`: a local-variable field
-/// or an `await_future_X` field whose type C-string matches another block's
-/// struct name introduces an edge.
-_build_deferred_deps :: (
-  fn(b : &DeferredAsyncBlock, by_struct_name : &HashMap(String, DeferredAsyncBlock), dependents : &mut HashMap(String, ArrayList(String)), indegree : &mut OrderedMap(String, usize), context : &mut FunctionGenerationContext) -> unit
-)({
-  // Local variable fields.
-  cvs := &b.*.*.analysis.captured_variables;
-  (mut(i) : usize) = usize(0);
-  while(i < cvs.len(), {
-    match(
-      cvs.get(i).cloned(),
-      .Some(v) => match(
-        _dep_type_string(&v.base.ty, context),
-        .Some(t) => match(
-          by_struct_name.get(&t).cloned(),
-          .Some(target) => if(target.*.struct_name != b.*.*.struct_name, {
-            _add_deferred_dep(dependents, indegree, target.*.struct_name.clone(), b.*.*.struct_name.clone());
-          }),
-          .None => ()
-        ),
-        .None => ()
-      ),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  // await_future_X fields.
-  aps := &b.*.*.analysis.await_points;
-  (mut(j) : usize) = usize(0);
-  while(j < aps.len(), {
-    match(
-      aps.get(j).cloned(),
-      .Some(ap) => match(
-        &ap.future_variable_id,
-        .Some(_) => (),
-        .None => {
-          await_expr := Rc.clone(ap.base.expr);
-          is_fn_call := match(Rc.clone(await_expr), Rc(.FnCall(..)) => true, _ => false);
-          if(is_fn_call, {
-            args := ast_call_args_unmarked(&await_expr);
-            match(
-              args.get(usize(0)).cloned(),
-              .Some(future_expr) => match(
-                context.base.get_expr_info(&future_expr),
-                .Some(ei) => match(
-                  _dep_type_string(&ei.ty(), context),
-                  .Some(t) => match(
-                    by_struct_name.get(&t).cloned(),
-                    .Some(target) => if(target.*.struct_name != b.*.*.struct_name, {
-                      _add_deferred_dep(dependents, indegree, target.*.struct_name.clone(), b.*.*.struct_name.clone());
-                    }),
-                    .None => ()
-                  ),
-                  .None => ()
-                ),
-                .None => ()
-              ),
-              .None => ()
-            );
-          });
-        }
-      ),
-      .None => ()
-    );
-    j = (j + usize(1));
-  });
-});
-/// Emit struct definitions for all deferred async blocks in dependency order
-/// (Kahn's topological sort over by-value embedding edges; falls back to input
-/// order on cycles).
-emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGenerationContext) -> unit)({
-  blocks := match(&context.deferred_async_blocks, .Some(b) => b.clone(), .None => return());
-  if(blocks.len() == usize(0), return());
-  // byStructName.
-  by_struct_name := HashMap(String, DeferredAsyncBlock).new();
-  (mut(i) : usize) = usize(0);
-  while(i < blocks.len(), {
-    match(
-      blocks.get(i).cloned(),
-      .Some(b) => {
-        by_struct_name.insert(b.*.struct_name.clone(), b);
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  // dependents (reverse edges B -> {A...}) + indegree, both seeded per block.
-  // Walked in the order of the blocks: a block's name before it is emitted
-  // starts with the module that was evaluated first, so the order of a hash
-  // map would change with a module the program does not use.
-  dependents := HashMap(String, ArrayList(String)).new();
-  mut(indegree) := OrderedMap(String, usize).new();
-  (mut(i2) : usize) = usize(0);
-  while(i2 < blocks.len(), {
-    match(
-      blocks.get(i2).cloned(),
-      .Some(b) => {
-        dependents.insert(b.*.struct_name.clone(), ArrayList(String).new());
-        indegree.insert(b.*.struct_name.clone(), usize(0));
-      },
-      .None => ()
-    );
-    i2 = (i2 + usize(1));
-  });
-  // Build edges.
-  (mut(i3) : usize) = usize(0);
-  while(i3 < blocks.len(), {
-    match(blocks.get(i3).cloned(), .Some(b) => _build_deferred_deps(&b, &by_struct_name, &mut dependents, &mut indegree, context), .None => ());
-    i3 = (i3 + usize(1));
-  });
-  // Kahn's algorithm: seed the queue with indegree-0 nodes.
-  mut(queue) := ArrayList(String).new();
-  for(&indegree, (k, v) => {
-    if(v.* == usize(0), {
-      queue.push(k.clone());
-    });
-  });
-  mut(ordered) := ArrayList(String).new();
-  (mut(head) : usize) = usize(0);
-  while(head < queue.len(), {
-    n := match(queue.get(head).cloned(), .Some(x) => x, .None => String.from(""));
-    head = (head + usize(1));
-    ordered.push(n.clone());
-    match(
-      dependents.get(&n).cloned(),
-      .Some(ds) => {
-        // Read the dependents in place: an owning iterator over a shared set
-        // copies each move-only key out of the bucket.
-        for(&ds, m => {
-          next := (match(indegree.get(m.clone()).copied(), .Some(d) => d, .None => usize(0)) - usize(1));
-          indegree.insert(m.clone(), next);
-          if(next == usize(0), {
-            queue.push(m.clone());
-          });
-        });
-      },
-      .None => ()
-    );
-  });
-  // Resolve to the emission order (fall back to input order on cycles).
-  mut(ordered_blocks) := ArrayList(DeferredAsyncBlock).new();
-  if(ordered.len() == blocks.len(), {
-    (mut(oi) : usize) = usize(0);
-    while(oi < ordered.len(), {
-      match(
-        ordered.get(oi).cloned(),
-        .Some(name) => match(
-          by_struct_name.get(&name).cloned(),
-          .Some(b) => {
-            ordered_blocks.push(b);
-          },
-          .None => ()
-        ),
-        .None => ()
-      );
-      oi = (oi + usize(1));
-    });
-  }, {
-    (mut(bi) : usize) = usize(0);
-    while(bi < blocks.len(), {
-      match(
-        blocks.get(bi).cloned(),
-        .Some(b) => {
-          ordered_blocks.push(b);
-        },
-        .None => ()
-      );
-      bi = (bi + usize(1));
-    });
-  });
-  // Emit each block's struct definition.
-  (mut(ei) : usize) = usize(0);
-  while(ei < ordered_blocks.len(), {
-    match(
-      ordered_blocks.get(ei).cloned(),
-      .Some(b) => {
-        cbr := _block_cross_boundary(&b, context);
-        osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &b.*.analysis.captured_variables, &cbr.await_future_temp_var_aliases, context);
-        emit_async_block_struct_definition(
-          AsyncBlockStructInfo(
-            async_block_id : b.*.async_block_id.clone(),
-            struct_name : b.*.struct_name.clone(),
-            result_type : Rc.clone(b.*.result_type),
-            result_type_c_name : b.*.result_type_c_name.clone(),
-            capture_type : b.*.capture_type.clone(),
-            analysis : b.*.analysis.clone(),
-            cross_boundary_ids : Option(HashSet(String)).Some(replace(&mut cbr.cross_boundary_ids, HashSet(String).new())),
-            await_future_temp_var_aliases : Option(HashMap(String, String)).Some(cbr.await_future_temp_var_aliases.clone()),
-            overlapping_slot_aliases : Option(HashMap(String, String)).Some(osr.slot_aliases.clone()),
-            overlapping_slots : Option(ArrayList(OverlappingSlot)).Some(replace(&mut osr.slots, ArrayList(OverlappingSlot).new())),
-            closure_param_slots : b.*.closure_param_slots.clone(),
-            operand_holds : collect_operand_holds(&b.*.body_expr, context),
-            site : _block_site(&b.*.body_expr)
-          ),
-          context
-        );
-      },
-      .None => ()
-    );
-    ei = (ei + usize(1));
-  });
-});
 /// The INLINE drop line for a value with drop glue — a String, an Option, a
 /// value struct or an enum with an RC payload. The general generator may emit helper statements of its own (a
 /// tuple/array walk), so it runs against a scratch emitter and everything it
@@ -1302,20 +497,6 @@ _rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, indent 
     (is_some_type(field_type) && is_rc_type(field_type)) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc((void*)${field_ref.clone()}); }`),
     type_contains_rc_cell_or_move_only(field_type) => _inline_rc_field_drop_line(field_ref, field_type, indent, context),
     true => Option(String).None
-  )
-);
-/// The drop `line` of the task slot `field_ref`, run only while the slot
-/// holds a value of its own: a slot with a move flag (`sm_move_flag_of`)
-/// has given its value up once the flag is set, by a move out (the value
-/// stays readable for the moved-from name, and its new owner releases it) or
-/// by the drop at its scope's end. A zeroed slot is not empty for every type:
-/// a `Drop` struct of plain fields would run its `drop` on the zeroes
-/// (issues/fixed/2026-11-05-an-aborted-task-drops-a-local-its-scope-already-dropped.md).
-_unless_moved_out :: (fn(field_ref : &String, line : &String) -> String)(
-  match(
-    sm_move_flag_of(field_ref.clone()),
-    .Some(flag) => `    if (!(${flag})) {\n${line}\n    }`,
-    .None => line.clone()
   )
 );
 /// True if `capture_type` is registered in `context.types`.
@@ -1373,20 +554,13 @@ _capture_struct_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeField)
 });
 /// Inline RC-field drops for a capture struct, one field at a time.
 _emit_inline_capture_field_drops :: (fn(capture_type : &TypeValue, context : &mut FunctionGenerationContext) -> unit)({
-  struct_id := match(capture_type, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
   fields := _capture_struct_fields(capture_type);
-  owns_captures := is_fnonce_capture_struct(&struct_id);
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), {
     match(
       fields.get(i).cloned(),
       .Some(field) => if(!field.is_effect_param, {
         field_ref := `sm->__capture.${sanitize_for_c_identifier(field.label.clone(), false)}`;
-        // An owned capture list's moved-out capture belongs to its new owner.
-        // Only a counted or move-only capture has a flag
-        // (`_owned_capture_fields`).
-        move_flag := sm_move_flag_of(field_ref.clone(), owns_captures && type_contains_rc_cell_or_move_only(&field.ty));
-        match(&move_flag, .Some(flag) => context.base.emitter.emit_string_line(`  if (!${flag}) {`), .None => ());
         match(
           _rc_field_drop_line(field_ref.clone(), &field.ty, String.from("  "), context),
           .Some(line) => context.base.emitter.emit_string_line(&line),
@@ -1401,7 +575,6 @@ _emit_inline_capture_field_drops :: (fn(capture_type : &TypeValue, context : &mu
             });
           }
         );
-        match(move_flag, .Some(_) => context.base.emitter.emit_line("  }"), .None => ());
       }),
       .None => ()
     );
@@ -1512,164 +685,6 @@ _emit_lent_param_installs :: (fn(capture_type : &TypeValue, sm_ptr : &String, fr
     );
   });
 });
-/// The drops of the locals a frame holds in fields, newest first: the
-/// captured variables are in declaration order, read backwards, and a shared
-/// RC slot is dropped where its newest member is. Each runs only while its
-/// slot holds a value of its own (`_unless_moved_out`).
-frame_local_drop_lines :: (fn(analysis : &AwaitAnalysisResult, cross_boundary_ids : &HashSet(String), await_future_temp_var_aliases : &HashMap(String, String), overlapping_slot_aliases : &HashMap(String, String), overlapping_slots : &ArrayList(OverlappingSlot), context : &mut FunctionGenerationContext) -> ArrayList(String))({
-  mut(local_drop_lines) := ArrayList(String).new();
-  mut(dropped_slots) := HashSet(String).new();
-  cvs := &analysis.captured_variables;
-  (mut(i) : usize) = cvs.len();
-  while(i > usize(0), {
-    i = (i - usize(1));
-    match(
-      cvs.get(i).cloned(),
-      .Some(v) => {
-        is_local := match(v.kind, .Local => true, _ => false);
-        is_owning := v.is_owning_the_same_rc_value_as.is_some();
-        // A borrowing pattern binding's slot reads the scrutinee's payload:
-        // the scrutinee's own drop releases it. A consuming match's binding
-        // owns its part and is dropped here like a named local
-        // (`note_state_machine_binding_id`).
-        is_binding := match(&context.state_machine_binding_ids, .Some(bids) => bids.contains(v.base.id.to_string()), .None => false);
-        // A member of a shared slot is dropped through the slot, where its
-        // newest member is.
-        is_shared := overlapping_slot_aliases.contains_key(v.base.id.to_string());
-        if(is_shared, {
-          match(
-            overlapping_slot_aliases.get(v.base.id.to_string()).cloned(),
-            .Some(slot_field) => _push_shared_slot_drop(&slot_field, overlapping_slots, &mut dropped_slots, &mut local_drop_lines, context),
-            .None => ()
-          );
-        });
-        if(is_local && cross_boundary_ids.contains(v.base.id.to_string()) && !await_future_temp_var_aliases.contains_key(v.base.id.to_string()) && !is_owning && !is_binding && !is_shared, {
-          field_name := get_state_machine_field_name(v.base.id.to_string(), Option(HashMap(String, String)).None);
-          field_ref := `sm->${field_name}`;
-          drop_line := if(is_io_future_type(&v.base.ty), {
-            // A pending operation held in a local: the abort walk aborts it
-            // (VERDICTS-83 §3 part 5); its reference is released either way.
-            Option(String).Some(`    if (${field_ref} != NULL) { __yo_abort_walk_io_local((void*)${field_ref}); __yo_decr_rc((void*)${field_ref}); }`)
-          }, _rc_field_drop_line(field_ref.clone(), &v.base.ty, String.from("    "), context));
-          match(
-            drop_line,
-            .Some(line) => {
-              // A flagged slot holds no value of its own: one moved out still
-              // holds it for the moved-from name's reads (its new owner
-              // releases it), and one its scope already dropped is emptied.
-              local_drop_lines.push(_unless_moved_out(&field_ref, &line));
-            },
-            .None => ()
-          );
-        });
-      },
-      .None => ()
-    );
-  });
-  // A shared slot none of whose members is a captured variable: after them.
-  (mut(osi) : usize) = overlapping_slots.len();
-  while(osi > usize(0), {
-    osi = (osi - usize(1));
-    match(
-      overlapping_slots.get(osi).cloned(),
-      .Some(os) => _push_shared_slot_drop(&os.field_name, overlapping_slots, &mut dropped_slots, &mut local_drop_lines, context),
-      .None => ()
-    );
-  });
-  local_drop_lines
-});
-/// Generate the state-machine dispose function for an async block: drops the
-/// capture struct, the result field (on normal completion, state == -1), and
-/// cross-boundary locals (on abort, state == -2) that the abort walk has not
-/// dropped yet. Called by `__yo_decr_rc` at refcount 0 — does NOT free
-/// memory. `local_var_drops` is retained for signature fidelity (unused).
-///
-/// The locals' drops are `<id>_state_dispose_locals`, the abort walk
-/// (VERDICTS-83 §3, runtime-core.yo `__yo_sm_abort_walk`): an aborted task runs
-/// it at the abort, once its await slot has retired. It drops the locals
-/// newest first, one at a time, counting them in `sm->__yo_walk`, so it can
-/// stop right after a drop whose abort lingered (`__yo_abort_walk_lingers`,
-/// returning false) and continue from there when the task is resumed, and so
-/// the dispose's later call drops nothing twice. A pending operation held in
-/// a local is aborted by the walk before its reference is released
-/// (`__yo_abort_walk_io_local`).
-generate_async_block_state_dispose_function :: (
-  fn(async_block_id : &String, struct_name : &String, dispose_function_name : &String, result_type : &TypeValue, capture_type : &Option(TypeValue), analysis : &AwaitAnalysisResult, local_var_drops : &ArrayList(String), cross_boundary_ids : &HashSet(String), await_future_temp_var_aliases : &HashMap(String, String), overlapping_slot_aliases : &HashMap(String, String), overlapping_slots : &ArrayList(OverlappingSlot), context : &mut FunctionGenerationContext) -> unit
-)({
-  frame_t := frame_c_type(struct_name);
-  // What a finished frame still owns (plans/backlog/ALLOCATION_FREE_ASYNC.md
-  // §3, AFA-3): its captures, its fused sites' fields, and, when it was
-  // aborted, the locals the abort walk has not dropped. The cell's
-  // dispose calls it on the root frame; a parent calls it on a child frame
-  // it embeds once the child has finished.
-  context.base.emitter.emit_string_line(`// Release of a finished frame of async block ${async_block_id.clone()}`);
-  // Captures that hold a scoped task's handle (the AFA-4c ruling, §4): the
-  // abort walk drops them, as its last and oldest entry, because their drop
-  // aborts the child and the walk must wait for it; a finished frame's
-  // release drops them only when the walk has not.
-  caps_hold_handle := match(capture_type, .Some(ch_ty) => type_holds_scoped_handle(&ch_ty.*), .None => false);
-  context.base.emitter.emit_string_line(`static void ${struct_name.clone()}_frame_release(${frame_t.clone()}* sm, int aborted) {`);
-  context.base.emitter.emit_line("  (void)sm; (void)aborted;");
-  // Drop the capture struct. Every capture with drop glue was moved into it
-  // at the call site, so the state machine owns every captured value for its
-  // whole life, whatever state it dies in. Nothing else releases them: until 2026-09-12 the
-  // inline fallback below emitted nothing for Option/String-shaped fields and
-  // every io.async closure leaked its captures
-  // (issues/fixed/io-async-closure-captures-never-released.md).
-  if(!caps_hold_handle, {
-    _emit_frame_capture_drops(capture_type, context);
-  });
-  context.base.emitter.emit_line("");
-  // Drop cross-boundary locals when the SM was aborted (state == -2). Normal
-  // completion drops locals inline in the final state. Newest first: the
-  // captured variables are in declaration order, read backwards, and a shared
-  // RC slot is dropped where its newest member is.
-  local_drop_lines := frame_local_drop_lines(analysis, cross_boundary_ids, await_future_temp_var_aliases, overlapping_slot_aliases, overlapping_slots, context);
-  children := match(context.base.frame_children.get(struct_name.clone()).cloned(), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
-  if((local_drop_lines.len() > usize(0)) || (children.len() > usize(0)) || caps_hold_handle, {
-    context.base.emitter.emit_line("  // The locals the abort walk has not dropped");
-    context.base.emitter.emit_line("  if (aborted) {");
-    context.base.emitter.emit_string_line(`    __yo_sm_drop_locals((void*)sm, ${struct_name.clone()}_frame_walk);`);
-    context.base.emitter.emit_line("  }");
-  });
-  // The captures that hold a handle, unless the walk dropped them (its
-  // entry after the locals').
-  caps_walk_n := (local_drop_lines.len() + usize(1)).to_string();
-  if(caps_hold_handle, {
-    context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${caps_walk_n}) {`);
-    _emit_frame_capture_drops(capture_type, context);
-    context.base.emitter.emit_string_line(`    sm->__yo_walk = ${caps_walk_n};`);
-    context.base.emitter.emit_line("  }");
-  });
-  // A fused site's fields (await-site fusion): released only while the site
-  // is live (`_emit_fused_sites_dispose`).
-  _emit_fused_sites_dispose(&fused_await_sites(analysis, context), context);
-  _emit_slot_releases(struct_name, context);
-  context.base.emitter.emit_line("}");
-  _emit_task_dispose(async_block_id, struct_name, dispose_function_name, result_type, children.len() > usize(0), context);
-  _emit_frame_walk_head(struct_name, &children, context);
-  (mut(j) : usize) = usize(0);
-  while(j < local_drop_lines.len(), {
-    match(
-      local_drop_lines.get(j).cloned(),
-      .Some(line) => _emit_walk_entry(j + usize(1), &line, context),
-      .None => ()
-    );
-    j = (j + usize(1));
-  });
-  // The captures that hold a scoped task's handle: the walk's last entry,
-  // counted and checked like a local (the AFA-4c ruling, §4). Dropping the
-  // handle aborts the child, and the walk waits until the child retires.
-  if(caps_hold_handle, {
-    context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${caps_walk_n}) {`);
-    _emit_frame_capture_drops(capture_type, context);
-    context.base.emitter.emit_string_line(`    sm->__yo_walk = ${caps_walk_n};`);
-    context.base.emitter.emit_line("    if (__yo_abort_walk_lingers()) return false;");
-    context.base.emitter.emit_line("  }");
-  });
-  context.base.emitter.emit_line("  return true;");
-  context.base.emitter.emit_line("}");
-});
 /// The slots that a frame's children and operations were placed in, at the end
 /// of its release.
 _emit_slot_releases :: (fn(struct_name : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
@@ -1717,41 +732,6 @@ _emit_task_dispose :: (fn(async_block_id : &String, struct_name : &String, dispo
   });
   context.base.emitter.emit_line("  // Memory freed by __yo_decr_rc after this function returns");
   context.base.emitter.emit_line("}");
-});
-/// The abort walk, up to the frame's own drops: the await slot once it has
-/// retired, then the embedded child frame of the current state (its locals,
-/// then its captures).
-_emit_frame_walk_head :: (fn(struct_name : &String, children : &ArrayList(EmbeddedChild), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
-  frame_t := frame_c_type(struct_name);
-  context.base.emitter.emit_string_line(`static bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
-  context.base.emitter.emit_string_line(`  ${frame_t.clone()}* sm = (${frame_t.clone()}*)sm_ptr;`);
-  context.base.emitter.emit_line("  if (sm->__yo_await_slot != NULL) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }");
-  // A release that aborted what does not retire at once stops the walk
-  // before the next drop (the AFA-4c ruling, §4).
-  context.base.emitter.emit_line("  if (__yo_abort_walk_lingers()) return false;");
-  if(children.len() > usize(0), {
-    context.base.emitter.emit_line("  if (sm->__yo_child_live) {");
-    context.base.emitter.emit_line("    switch (sm->__yo_fs) {");
-    (mut(chi) : usize) = usize(0);
-    while(chi < children.len(), chi = (chi + usize(1)), {
-      ch := children(chi).clone();
-      cf := `&sm->__yo_child.${ch.member}.f`;
-      context.base.emitter.emit_string_line(`      case ${ch.state.to_string()}:`);
-      context.base.emitter.emit_string_line(`        if (!${ch.child.prefix}_frame_walk((void*)${cf.clone()})) return false;`);
-      context.base.emitter.emit_string_line(`        ${ch.child.prefix}_frame_release(${cf}, 0);`);
-      context.base.emitter.emit_string_line(`        __YO_FRAME_POISON(&sm->__yo_child.${ch.member}, sizeof(sm->__yo_child.${ch.member}));`);
-      context.base.emitter.emit_line("        break;");
-    });
-    context.base.emitter.emit_line("      default:");
-    context.base.emitter.emit_line("        break;");
-    context.base.emitter.emit_line("    }");
-    context.base.emitter.emit_line("    sm->__yo_child_live = 0;");
-    // The child's release dropped its captures; one that aborted what does
-    // not retire at once (a scoped child's handle) stops the walk here. The
-    // child is no longer live, so a resumed walk does not release it twice.
-    context.base.emitter.emit_line("    if (__yo_abort_walk_lingers()) return false;");
-    context.base.emitter.emit_line("  }");
-  });
 });
 /// Entry `n` of the abort walk, from 1 on: the statements `line`, which drop
 /// one value of the frame.
@@ -1847,31 +827,6 @@ _emit_frame_capture_drops :: (fn(capture_type : &Option(TypeValue), context : &m
     .None => ()
   )
 );
-/// The drop of the shared RC slot `field_name` (`compute_overlapping_slots`),
-/// once: it is non-zero only while it owns its current member's value (every
-/// drop and move of it zeroes it).
-_push_shared_slot_drop :: (fn(field_name : &String, overlapping_slots : &ArrayList(OverlappingSlot), dropped_slots : &mut HashSet(String), local_drop_lines : &mut ArrayList(String), context : &mut FunctionGenerationContext) -> unit)({
-  if(dropped_slots.contains(field_name.clone()), {
-    return(());
-  });
-  dropped_slots.insert(field_name.clone());
-  (mut(k) : usize) = usize(0);
-  while(k < overlapping_slots.len(), k = (k + usize(1)), {
-    match(
-      overlapping_slots.get(k).cloned(),
-      .Some(os) => if((os.field_name == field_name.*) && type_contains_rc_cell_or_move_only(&os.ty), {
-        match(
-          _rc_field_drop_line(`sm->${os.field_name.clone()}`, &os.ty, String.from("    "), context),
-          .Some(line) => {
-            local_drop_lines.push(line);
-          },
-          .None => ()
-        );
-      }),
-      .None => ()
-    );
-  });
-});
 /// The placed constructor of the future value `fv` whose cell is
 /// `struct_name`: `<constructor>_in(alloc, value)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
 /// §2, AFA-4), what `io.spawn(f, alloc : .Some(a))` starts the task with.
@@ -1903,10 +858,9 @@ _sm_alloc_call :: (fn(struct_name : &String, dispose_function_name : &String, co
 /// its type's vtable. Returns a cold (unstarted, RC=1) future.
 /// `async_block_id` and `future_type` are retained for signature fidelity (unused).
 ///
-/// `ready` are the lines that make a new frame out of any bytes, where its
-/// step is printed from the lowered body; without them the frame is cleared.
+/// `ready` are the lines that make a new frame out of any bytes.
 generate_async_block_constructor :: (
-  fn(ready : &Option(ArrayList(String)), async_block_id : &String, struct_name : &String, resume_function_name : &String, constructor_name : &String, dispose_function_name : &String, cancel_pending_function_name : &Option(String), vt_io_offset : &String, future_type : &TypeValue, result_type : &TypeValue, result_type_c_name : &String, capture_type : &Option(TypeValue), context : &mut FunctionGenerationContext) -> unit
+  fn(ready : &ArrayList(String), async_block_id : &String, struct_name : &String, resume_function_name : &String, constructor_name : &String, dispose_function_name : &String, cancel_pending_function_name : &Option(String), vt_io_offset : &String, future_type : &TypeValue, result_type : &TypeValue, result_type_c_name : &String, capture_type : &Option(TypeValue), context : &mut FunctionGenerationContext) -> unit
 )({
   // Constructor signature (returns a pointer for a stable Future/SM address).
   // The per-TYPE operations live in one static vtable the prefix points at
@@ -1922,14 +876,7 @@ generate_async_block_constructor :: (
     &future_value,
     .Some(fv) => {
       context.base.emitter.emit_string_line(`static void ${struct_name.clone()}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value) {`);
-      match(
-        ready,
-        .Some(lines) => for(lines, line => context.base.emitter.emit_string_line(line)),
-        .None => {
-          context.base.emitter.emit_string_line(`  memset(sm, 0, sizeof(${frame_t.clone()}));`);
-          context.base.emitter.emit_string_line(`  ${struct_name.clone()}_init_move_flags(sm);`);
-        }
-      );
+      for(ready, line => context.base.emitter.emit_string_line(line));
       match(
         capture_type,
         .Some(fi_cap_ty) => {
@@ -1968,11 +915,8 @@ generate_async_block_constructor :: (
     }
   );
   // `<struct>_frame_init` below makes the frame.
-  cleared := if(ready.is_some() && future_value.is_some(), `offsetof(${struct_name.clone()}, __yo_root)`, `sizeof(${struct_name.clone()})`);
+  cleared := if(future_value.is_some(), `offsetof(${struct_name.clone()}, __yo_root)`, `sizeof(${struct_name.clone()})`);
   context.base.emitter.emit_string_line(`  memset(sm, 0, ${cleared});`);
-  if(future_value.is_none(), {
-    context.base.emitter.emit_string_line(`  ${struct_name.clone()}_init_move_flags(&sm->__yo_root);`);
-  });
   context.base.emitter.emit_line("");
   // Reference-counting header.
   context.base.emitter.emit_line("  // Initialize reference counting header");
@@ -2045,1026 +989,16 @@ generate_async_block_constructor :: (
   );
   context.base.emitter.emit_line("");
 });
-/// The read of the enclosing state machine's slot `sm_code` that a nested
-/// future's implicit capture moves out of: the slot plus a marker, after whose
-/// line the slot's move flag is set or, with no flag, the slot is emptied, as
-/// `_sm_consuming_read` (exprs/atom.yo) does for a capture-list entry's move.
-_sm_capture_moved_out :: (fn(sm_code : &String, context : &mut FunctionGenerationContext) -> String)({
-  marker := `/*yo_mv:${fresh_local_name(String.from("m"), context.base.current_function_name.clone())}*/`;
-  stmts := match(
-    sm_move_flag_of(sm_code.clone(), sm_owns_fnonce_captures(context)),
-    .Some(flag) => `${flag} = 1;  // moved into a nested future's capture`,
-    .None => `memset(&(${sm_code}), 0, sizeof(${sm_code}));  // moved into a nested future's capture`
-  );
-  context.base.emitter.defer_move_zero(marker.clone(), &stmts);
-  `${sm_code} ${marker}`
-});
-/// An entry of the capture list and the C of its initializer.
-_CaptureListEntry :: struct(init : CaptureFieldInit, code : String);
-/// Build the capture-struct initializer literal for an io.async block:
-/// effect-param fields are zero-initialized (populated at io.await/io.spawn);
-/// a capture list's entries are their evaluated initializers; an implicit
-/// capture is read by name.
-///
-/// Every field holds its value exactly once
-/// (issues/fixed/2026-10-15-an-io-async-capture-copied-from-a-field-is-dup-ed-twice-when-the-body-awaits-a-future-borrowing-it.md):
-/// - a capture list's by-value entry is a field store the evaluator already
-///   decided (`transfer_value_into`): a move consumes its source, a copy is
-///   bitwise.
-/// - an implicit capture with drop glue was MOVED by the evaluator
-///   (`transfer_captured_variables`: the variable is consumed and never
-///   dropped).
-/// - the remaining implicit captures are implicitly copyable: a bitwise copy.
-_build_async_capture_struct_literal :: (
-  fn(
-    expr : &AstExpr,
-    capture_type : &TypeValue,
-    capture_struct_name : &String,
-    indent : &String,
-    context : &mut FunctionGenerationContext,
-    /// A capture list's evaluated entries (decision 35): a borrow entry's
-    /// field stores the address of its place (§3.13 A2), and a by-value
-    /// entry (`{ k }`, `{ m : k }`) its initializer.
-    (field_inits : &Option(ArrayList(CaptureFieldInit))) ?= Option(ArrayList(CaptureFieldInit)).None
-  ) -> String
-)({
-  in_special_context := (match(&context.current_closure_captures, .Some(_) => true, .None => false) || match(&context.in_async_state_machine, .Some(_) => true, .None => false));
-  // Each field's type from the instantiated capture type, not the registry:
-  // a closure in a generic body shares one capture struct id across its
-  // instantiations, so the registry's field types are another
-  // instantiation's, and the retain lines below declared their temps with them
-  // (issues/fixed/2026-10-14-a-capture-in-a-generic-io-async-body-is-retained-with-another-instantiations-type.md).
-  fields := _capture_struct_fields(capture_type);
-  entry_codes := capture_list_entry_codes(field_inits, indent, context);
-  mut(parts) := ArrayList(String).new();
-  (mut(i) : usize) = usize(0);
-  while(i < fields.len(), {
-    match(
-      fields.get(i).cloned(),
-      .Some(field) => {
-        label := field.label.clone();
-        label_c := sanitize_for_c_identifier(label.clone(), false);
-        // A unit field is erased from the capture struct, so it takes no
-        // initializer (issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md).
-        (mut(list_init) : Option(_CaptureListEntry)) = .None;
-        match(
-          field_inits,
-          .Some(inits) => {
-            (mut(fi) : usize) = usize(0);
-            while((fi < inits.len()) && list_init.is_none(), fi = (fi + usize(1)), {
-              match(
-                inits.get(fi).cloned(),
-                .Some(cfi) => if(cfi.label == label, {
-                  list_init = .Some(_CaptureListEntry(init : cfi, code : entry_codes(fi).clone()));
-                }),
-                .None => ()
-              );
-            });
-          },
-          .None => ()
-        );
-        if(is_unit_type(&field.ty), {
-          ();
-        }, if(field.is_effect_param, {
-          parts.push(`.${label_c} = NULL`);
-        }, match(
-          list_init,
-          .Some(entry) => {
-            if(entry.init.is_borrow, {
-              // A borrow of an unsized place (`{ s : &s.* }` or `{ s }` of a
-              // `&str` parameter) stores the fat pair the place was read
-              // through, the field's own C type, never its C address.
-              fat := match(context.base.get_expr_info(&entry.init.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
-              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&entry.code)}`, `.${label_c} = (&(${entry.code}))`));
-            }, {
-              // A by-value entry, under its own name or a new one
-              // (`{ m : k }`, which has no variable of the field's name to
-              // read: issues/fixed/a-renamed-by-value-capture-of-an-awaiting-io-async-body-reads-an-undeclared-name.md).
-              parts.push(`.${label_c} = ${entry.code.clone()}`);
-            });
-          },
-          .None => {
-            // An implicit capture of a value with drop glue is moved into the
-            // field (the evaluator moved it); any other value is copied.
-            implicit_moved := type_requires_explicit_copy(&field.ty);
-            // Capture-expression fallback: read the captured variable BY
-            // NAME in the call-site scope (capture-struct fields carry no
-            // per-field exprs). The C name of the same-named variable at the
-            // io.async call site is the faithful equivalent for the
-            // std-internal shapes (read's `.path = path, .io = io` —
-            // enclosing-fn params).
-            // Inside an ENCLOSING state machine (a nested io.async in an SM
-            // while-loop body), the captured variable is an SM field — map
-            // it through the sm-> alias/capture resolution the atom emitter
-            // uses. A bare C name
-            // here referenced identifiers that do not exist in the resume
-            // fn ("use of undeclared identifier 'total'/'val'", async
-            // subtask-in-while arms).
-            sm_mapped := _generate_sm_atom(expr, label.clone(), context);
-            match(
-              sm_mapped,
-              .Some(sm_name) => {
-                // An implicit capture the evaluator MOVED (see above)
-                // out of the ENCLOSING machine's slot: the slot no longer
-                // owns the value, so the enclosing dispose must not drop
-                // it (issues/fixed/2026-10-28-a-nested-io-async-implicitly-capturing-a-moved-capture-is-dropped-twice.md).
-                moved_out := (implicit_moved && sm_name.starts_with("sm->"));
-                parts.push(`.${label_c} = ${if(moved_out, _sm_capture_moved_out(&sm_name, context), sm_name)}`);
-              },
-              .None => {
-                // A C local of the enclosing body (phase 6: not live
-                // across a suspension, so it has no field) is read by its
-                // own name while its block is open; the name lookup
-                // through the call's env could land on an unrelated temp.
-                local_c := sanitize_for_c_identifier(label.clone(), false);
-                cname := if(context.base.declared_scopes.*.with({ &local_c }(ds_s) => scope_stack_contains(ds_s, local_c.clone())) || context.base.declared_c_var_names.*.with({ &local_c }(dn_s) => dn_s.contains(local_c.clone())), local_c, {
-                  cap_env := match(context.base.get_expr_info(expr), .Some(cei_f) => Option(Environment).Some(cei_f.env()), .None => Option(Environment).None);
-                  get_variable_name_for_codegen_at(ast_expr_id(expr), label.clone(), &cap_env)
-                });
-                parts.push(`.${label_c} = ${cname}`);
-              }
-            );
-          }
-        )));
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  capture_fields := _join_names(&parts);
-  `(${capture_struct_name.clone()}){${capture_fields}}`
-});
-// ---- Await-site fusion, F2 (plans/reference/ASYNC_AWAIT_SITE_FUSION.md) ------
-// An await whose future is a call to a fusable `io.async` wrapper runs the
-// wrapper inside its caller: the wrapper's parameters, prologue and capture
-// construction at the await, then its block in the caller's resume function,
-// in fields of its own in the caller's state machine. The wrapper's future is
-// never built, started, woken or released.
-/// Is the fused lowering on? It is the default; `YO_ASYNC_FUSION=0` turns it
-/// off (the ordinary path: each wrapper runs as its own task).
-_async_fusion_enabled :: (fn() -> bool)(
-  match(debug_knob(String.from("YO_ASYNC_FUSION")), .Some(v) => (v != "0"), .None => true)
-);
-/// One fused await. `block` is the state machine the wrapper's `io.async`
-/// lowers to, registered when the wrapper itself was emitted. `prefix` names
-/// the block's fields in the caller: one `__fz<io.async call id>_` segment per
-/// fused block on the way from the caller to this site, so a site nested in a
-/// fused block (F3) has its own fields. Two awaits of one wrapper at one depth
-/// share them, which is sound because they run one after the other in one
-/// task.
-FusedAwaitSite :: struct(
-  prefix : String,
-  call : AstExpr,
-  wrapper_fid : FuncId,
-  wrapper_body : AstExpr,
-  prologue : ArrayList(AstExpr),
-  io_async_call : AstExpr,
-  block : DeferredAsyncBlock,
-  /// The block's locals that live across one of its suspensions, by the same
-  /// analysis the wrapper's own state machine uses (`_block_cross_boundary`).
-  /// Only these get fields; the rest stay C locals of the site's C block, as
-  /// they are in the wrapper's own resume function.
-  cross_ids : HashSet(String)
-);
-/// Report why a fusable site is not lowered (`YO_DEBUG_FUSION`), and give up.
-_fusion_not_lowered :: (fn(await_expr : &AstExpr, why : &String, report : bool) -> Option(FusedAwaitSite))({
-  if(report && debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
-    tok := ast_expr_token(await_expr);
-    eprintln(`fusion: ${module_text(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()} not lowered: ${why}`);
-  });
-  Option(FusedAwaitSite).None
-});
-/// How many fused blocks deep a site may be (§3.1: `TlsStream.read` over
-/// `TcpStream.read` is two; four bounds a wrapper chain without a cycle).
-_FUSION_MAX_DEPTH :: usize(4);
-/// The fused site `await_expr` is, when F2 is on and the evaluator's verdict on
-/// its future's callee was fusable (F1), and every piece F2 needs is in hand.
-fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &FunctionGenerationContext) -> Option(FusedAwaitSite))({
-  if(!_async_fusion_enabled(), {
-    return(Option(FusedAwaitSite).None);
-  });
-  await_args := match(await_expr, Rc(.FnCall(..)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
-  // `io.await(unsafe(f(p, io)))`: the wrap is no part of the call it wraps.
-  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => ast_expr_strip_unsafe(&f), .None => return(Option(FusedAwaitSite).None));
-  cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
-  if(cand.verdict.len() > usize(0), {
-    return(Option(FusedAwaitSite).None);
-  });
-  wrapper_body := match(
-    context.base.functions.get(cand.func_id.text()).cloned(),
-    .Some(fe) => match(Rc.clone(fe.value), Rc(.FuncVal(wfvd, _)) => Rc.clone(wfvd.*.body), _ => return(_fusion_not_lowered(await_expr, String.from("the wrapper has no body"), report))),
-    .None => return(_fusion_not_lowered(await_expr, String.from("the wrapper is not emitted"), report))
-  );
-  stmts := if(ast_expr_is_fn_call_of(&wrapper_body, BK_BEGIN, Option(usize).None), emitted_block_statements(match(Rc.clone(wrapper_body), Rc(.FnCall(_, _, Rc(sa), _, _)) => sa.clone(), _ => ArrayList(AstExpr).new())), {
-    mut(one) := ArrayList(AstExpr).new();
-    one.push(Rc.clone(wrapper_body));
-    one
-  });
-  if(stmts.len() == usize(0), {
-    return(_fusion_not_lowered(await_expr, String.from("the wrapper body is empty"), report));
-  });
-  io_call := match(stmts.get(stmts.len() - usize(1)).cloned(), .Some(l) => l, .None => return(Option(FusedAwaitSite).None));
-  if(!is_io_async_call(&io_call), {
-    return(_fusion_not_lowered(await_expr, String.from("the wrapper does not end in io.async"), report));
-  });
-  mut(prologue) := ArrayList(AstExpr).new();
-  (mut(pi) : usize) = usize(0);
-  while(pi < (stmts.len() - usize(1)), pi = (pi + usize(1)), {
-    match(stmts.get(pi).cloned(), .Some(st) => prologue.push(st), .None => ());
-  });
-  // The wrapper's own state machine, registered when the wrapper was emitted.
-  (mut(found) : Option(DeferredAsyncBlock)) = Option(DeferredAsyncBlock).None;
-  match(
-    &context.deferred_async_blocks,
-    .Some(blocks) => {
-      (mut(bi) : usize) = usize(0);
-      while((bi < blocks.len()) && found.is_none(), bi = (bi + usize(1)), {
-        match(
-          blocks.get(bi).cloned(),
-          .Some(b) => if(b.*.source_call_id == ast_expr_id(&io_call), {
-            found = Option(DeferredAsyncBlock).Some(b);
-          }),
-          .None => ()
-        );
-      });
-    },
-    .None => ()
-  );
-  block := match(found, .Some(b) => Rc.clone(b), .None => return(_fusion_not_lowered(await_expr, String.from("the wrapper's state machine is not registered"), report)));
-  // Nested fusion (F3): the enclosing fused blocks are the segments of the
-  // prefix in force. A wrapper already on that chain is recursive through the
-  // fused path (§3.1 rule 5), and the chain stops at depth 4.
-  own_segment := `${node_number(ast_expr_id(&io_call))}_`;
-  chain := context.fusion_field_prefix.split("__fz").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
-  (mut(depth) : usize) = usize(0);
-  (mut(ci) : usize) = usize(0);
-  while(ci < chain.len(), ci = (ci + usize(1)), {
-    match(
-      chain.get(ci).cloned(),
-      .Some(seg) => if(seg.len() > usize(0), {
-        if(seg == own_segment, {
-          return(_fusion_not_lowered(await_expr, String.from("the wrapper is recursive through the fused path"), report));
-        });
-        depth = (depth + usize(1));
-      }),
-      .None => ()
-    );
-  });
-  if(depth >= _FUSION_MAX_DEPTH, {
-    return(_fusion_not_lowered(await_expr, `nested fusion deeper than ${_FUSION_MAX_DEPTH.to_string()}`, report));
-  });
-  // v1 limits: by-value parameters, the call's arguments in parameter order,
-  // one `io` parameter of exactly the await's `Io` type.
-  (mut(n_params) : usize) = usize(0);
-  match(
-    get_func_type(cand.func_id.clone()),
-    Rc(.Func({ param_types : wpts })) => {
-      n_params = wpts.len();
-      (mut(ri) : usize) = usize(0);
-      while(ri < wpts.len(), ri = (ri + usize(1)), {
-        if(match(wpts.get(ri), .Some(r) => t_slot_is_mut_ref(&r), .None => false), {
-          return(_fusion_not_lowered(await_expr, String.from("a wrapper parameter is mut"), report));
-        });
-      });
-    },
-    _ => return(_fusion_not_lowered(await_expr, String.from("the wrapper has no function type"), report))
-  );
-  n_args := match(
-    context.base.get_expr_info(&future_arg),
-    .Some(cei) => match(&cei.runtime_arg_exprs_in_order(), .Some(ra) => ra.len(), .None => usize(0)),
-    .None => usize(0)
-  );
-  if(n_args != n_params, {
-    return(_fusion_not_lowered(await_expr, `the call passes ${n_args.to_string()} arguments to ${n_params.to_string()} parameters`, report));
-  });
-  n_slots := match(&block.*.closure_param_slots, .Some(s) => s.len(), .None => usize(0));
-  if(n_slots != usize(1), {
-    return(_fusion_not_lowered(await_expr, String.from("the block does not take exactly one io parameter"), report));
-  });
-  param_ty := match(&block.*.closure_param_slots, .Some(s) => match(s.get(usize(0)).cloned(), .Some(sl) => Rc.clone(sl.param_type), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
-  io_ty := match(
-    await_args.get(usize(1)).cloned(),
-    .Some(ia) => match(context.base.get_expr_info(&ia), .Some(iei) => Option(TypeValue).Some(Rc.clone(iei.ty())), .None => Option(TypeValue).None),
-    .None => Option(TypeValue).None
-  );
-  if(match(io_ty, .Some(it) => (type_key(&it) != type_key(&param_ty)), .None => true), {
-    return(_fusion_not_lowered(await_expr, String.from("the await's Io is not the block's parameter type"), report));
-  });
-  Option(FusedAwaitSite).Some(
-    FusedAwaitSite(
-      prefix : `${context.fusion_field_prefix}__fz${own_segment}`,
-      call : future_arg,
-      wrapper_fid : cand.func_id.clone(),
-      wrapper_body : wrapper_body,
-      prologue : prologue,
-      io_async_call : io_call,
-      block : Rc.clone(block),
-      cross_ids : _block_cross_boundary(&block, context).cross_boundary_ids.clone()
-    )
-  )
-});
-/// The fused sites of a state machine whose await analysis is `analysis`: one
-/// per wrapper block and depth (sites that share a prefix share fields), and,
-/// through each, the sites nested in its block (F3), under its prefix.
-fused_await_sites :: (fn(analysis : &AwaitAnalysisResult, context : &mut FunctionGenerationContext) -> ArrayList(FusedAwaitSite))({
-  mut(out) := ArrayList(FusedAwaitSite).new();
-  if(!_async_fusion_enabled(), {
-    return(out);
-  });
-  _collect_fused_sites(analysis, HashSet(String).new(), &mut out, context);
-  out
-});
-/// `fused_await_sites`' walk: the sites among `analysis`'s awaits under the
-/// prefix in force, then each one's nested sites under its own prefix.
-_collect_fused_sites :: (
-  fn(analysis : &AwaitAnalysisResult, seen : &mut HashSet(String), out : &mut ArrayList(FusedAwaitSite), context : &mut FunctionGenerationContext) -> unit
-)({
-  (mut(i) : usize) = usize(0);
-  while(i < analysis.await_points.len(), i = (i + usize(1)), {
-    match(
-      analysis.await_points.get(i).cloned(),
-      .Some(ap) => {
-        exprs := match(
-          &ap.base.cond_branch_suspension_exprs,
-          .Some(be) => be.clone(),
-          .None => {
-            mut(one) := ArrayList(AstExpr).new();
-            one.push(Rc.clone(ap.base.expr));
-            one
-          }
-        );
-        (mut(j) : usize) = usize(0);
-        while(j < exprs.len(), j = (j + usize(1)), {
-          match(
-            exprs.get(j).cloned(),
-            .Some(e) => match(
-              fused_await_site(&e, false, context),
-              .Some(s) => if(!seen.contains(s.prefix.clone()), {
-                seen.insert(s.prefix.clone());
-                // The site joins `out` before the sites nested in its block
-                // (emission order); its prefix and analysis are read first.
-                s_prefix := s.prefix.clone();
-                s_analysis := s.block.*.analysis.clone();
-                out.push(s);
-                saved_prefix := replace(&mut context.fusion_field_prefix, s_prefix);
-                _collect_fused_sites(&s_analysis, seen, out, context);
-                context.fusion_field_prefix = saved_prefix;
-              }),
-              .None => ()
-            ),
-            .None => ()
-          );
-        });
-      },
-      .None => ()
-    );
-  });
-});
-/// A fused block's cross-boundary locals (`FusedAwaitSite.cross_ids`): each
-/// gets a field in the caller under the stable name the naming registry gives
-/// the binding (`var_<name>_<decl-site hash>`, unique in the program, so it
-/// cannot clash with the caller's own). Every other local is a C local, as in
-/// the wrapper's own resume function: an await's future temp, for one, goes
-/// straight into the await slot, and a field for it would only be dropped and
-/// zeroed, never written. Every emitter that reads `sm_local_field_name`
-/// then finds it. Returns (variable id, field name, type).
-FusedLocalField :: struct(id : String, name : String, field_name : String, ty : TypeValue);
-_fused_local_fields :: (fn(site : &FusedAwaitSite) -> ArrayList(FusedLocalField))({
-  mut(out) := ArrayList(FusedLocalField).new();
-  register_sm_captured_names(&site.block.*.analysis.captured_variables);
-  cvs := &site.block.*.analysis.captured_variables;
-  (mut(i) : usize) = usize(0);
-  while(i < cvs.len(), i = (i + usize(1)), {
-    match(
-      cvs.get(i).cloned(),
-      .Some(v) => if(match(v.kind, .Local => true, _ => false) && site.cross_ids.contains(v.base.id.to_string()), {
-        out.push(FusedLocalField(id : v.base.id.to_string(), name : v.base.name.clone(), field_name : sm_local_field_name(v.base.id.to_string()), ty : Rc.clone(v.base.ty)));
-      }),
-      .None => ()
-    );
-  });
-  out
-});
-/// The fields the fused sites of a state machine add to its struct: each
-/// wrapper block's capture struct, `io` parameter, locals and await results.
-/// The locals' move flags are added to `move_flags`.
-_emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : &mut ArrayList(String), context : &mut FunctionGenerationContext) -> unit)({
-  // A wrapper block reached at two depths has one set of local fields: its
-  // locals' names come from the naming registry, and its sites run one after
-  // the other.
-  local_names := HashSet(String).new();
-  for(&sites, site => {
-    context.base.emitter.emit_declaration_string_line(`  // fused wrapper block ${site.block.*.async_block_id.clone()} (await-site fusion)`);
-    if(_fused_site_has_releases(&site.*), {
-      context.base.emitter.emit_declaration_string_line(`  uint8_t ${site.prefix}live;  // the site is running: the dispose releases its fields`);
-    });
-    match(
-      &site.block.*.capture_type,
-      .Some(ct) => {
-        emit_text6 := `  ${_find_capture_type_c_name(&ct.*, context)} ${site.prefix}capture;`;
-        context.base.emitter.emit_declaration_string_line(&emit_text6);
-      },
-      .None => ()
-    );
-    match(
-      &site.block.*.closure_param_slots,
-      .Some(slots) => {
-        (mut(pi) : usize) = usize(0);
-        while(pi < slots.len(), pi = (pi + usize(1)), {
-          match(slots.get(pi).cloned(), .Some(sl) => context.base.emitter.emit_declaration_string_line(`  ${sl.c_type.clone()} ${site.prefix}param_${pi.to_string()};  // ${sl.param_name.clone()}`), .None => ());
-        });
-      },
-      .None => ()
-    );
-    lfs := _fused_local_fields(&site.*);
-    (mut(li) : usize) = usize(0);
-    while(li < lfs.len(), li = (li + usize(1)), {
-      match(
-        lfs.get(li).cloned(),
-        .Some(lf) => if(!local_names.contains(lf.field_name.clone()), {
-          local_names.insert(lf.field_name.clone());
-          emit_text7 := `  ${get_type_string(&lf.ty, &mut context.base)} ${lf.field_name.clone()};`;
-          context.base.emitter.emit_declaration_string_line(&emit_text7);
-          // A local's move flag, as in the wrapper's own struct: the fused
-          // body's moves and stores name the same field
-          // (`note_sm_move_flag_field`).
-          if(!is_any_temp_variable_name(lf.name.clone()) || type_contains_rc_cell_or_move_only(&lf.ty), {
-            note_sm_move_flag_field(lf.field_name.clone());
-            context.base.emitter.emit_declaration_string_line(`  uint8_t __yo_mv_${lf.field_name.clone()};  // ${lf.name.clone()} was moved out`);
-            move_flags.push(`__yo_mv_${lf.field_name.clone()}`);
-          });
-        }),
-        .None => ()
-      );
-    });
-    saved_prefix := replace(&mut context.fusion_field_prefix, site.prefix.clone());
-    rfs := inline_await_result_fields(&site.block.*.analysis, context);
-    context.fusion_field_prefix = saved_prefix;
-    (mut(ri) : usize) = usize(0);
-    while(ri < rfs.len(), ri = (ri + usize(1)), {
-      match(
-        rfs.get(ri).cloned(),
-        .Some(rf) => {
-          emit_text8 := `  ${get_type_string(&rf.ty, &mut context.base)} ${rf.name};  // a fused await's result`;
-          context.base.emitter.emit_declaration_string_line(&emit_text8);
-        },
-        .None => ()
-      );
-    });
-  });
-});
-/// Whether a fused site has a field the caller's dispose would release (its
-/// capture struct or a local holding an RC or move-only value). Such a site
-/// carries a `<prefix>live` flag, set when its capture is stored and cleared
-/// at its end, and the dispose releases its fields only while it is set: a
-/// finished site's fields are zeroed, and a zeroed move-only value is not an
-/// empty one (its `Drop` still runs on it), so the zeroing alone does not
-/// make the dispose's release a no-op
-/// (issues/fixed/2026-10-31-a-consuming-match-of-a-call-result-before-an-await-drops-the-moved-payload-twice.md).
-_fused_site_has_releases :: (fn(site : &FusedAwaitSite) -> bool)({
-  if(_fused_capture_has_releases(site), {
-    return(true);
-  });
-  lfs := _fused_local_fields(site);
-  (mut(li) : usize) = usize(0);
-  while(li < lfs.len(), li = (li + usize(1)), {
-    if(type_contains_rc_cell_or_move_only(&lfs(li).ty), {
-      return(true);
-    });
-  });
-  false
-});
-/// Whether a fused site's capture struct holds an RC or move-only value.
-_fused_capture_has_releases :: (fn(site : &FusedAwaitSite) -> bool)(
-  match(&site.block.*.capture_type, .Some(ct) => type_contains_rc_cell_or_move_only(&ct.*), .None => false)
-);
-/// The caller's dispose of its fused sites' fields. Each site's capture is
-/// released while that site is live; a local field is released once, while
-/// any site that has it is live (a wrapper block reached at two depths shares
-/// its local fields, and its sites run one after the other).
-_emit_fused_sites_dispose :: (fn(sites : &ArrayList(FusedAwaitSite), context : &mut FunctionGenerationContext) -> unit)({
-  locals := ArrayList(FusedLocalField).new();
-  local_names := HashSet(String).new();
-  for(&sites, site => {
-    if(_fused_site_has_releases(&site.*), {
-      if(_fused_capture_has_releases(&site.*), {
-        context.base.emitter.emit_string_line(`  if (sm->${site.prefix}live) {`);
-        _emit_fused_capture_releases(&site.*, String.from("    "), false, context);
-        context.base.emitter.emit_line("  }");
-      });
-      lfs := _fused_local_fields(&site.*);
-      for(&lfs, lf => {
-        if(type_contains_rc_cell_or_move_only(&lf.ty) && !local_names.contains(lf.field_name.clone()), {
-          local_names.insert(lf.field_name.clone());
-          locals.push(lf.clone());
-        });
-      });
-    });
-  });
-  for(&locals, lf => {
-    mut(guard) := String.from("");
-    for(&sites, site => {
-      slfs := _fused_local_fields(&site.*);
-      for(&slfs, f => {
-        if(f.field_name == lf.field_name, {
-          if(guard.len() > usize(0), guard.push_str(" || "));
-          guard.push_str(`sm->${site.prefix}live`.as_str());
-        });
-      });
-    });
-    context.base.emitter.emit_string_line(`  if (${guard}) {`);
-    _emit_fused_local_release(&lf.*, String.from("    "), false, context);
-    context.base.emitter.emit_line("  }");
-  });
-});
-/// Release what a fused site's fields hold at the site's end, zero them, and
-/// clear the site's `live` flag (`_fused_site_has_releases`).
-_emit_fused_site_end_releases :: (fn(site : &FusedAwaitSite, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  _emit_fused_capture_releases(site, indent, true, context);
-  lfs := _fused_local_fields(site);
-  for(&lfs, lf => {
-    _emit_fused_local_release(&lf.*, indent.clone(), true, context);
-  });
-  if(_fused_site_has_releases(site), {
-    context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}live = 0;`);
-  });
-});
-/// Release a fused site's capture fields (`zero`: then zero the struct).
-_emit_fused_capture_releases :: (fn(site : &FusedAwaitSite, indent : &String, zero : bool, context : &mut FunctionGenerationContext) -> unit)({
-  match(
-    &site.block.*.capture_type,
-    .Some(ct) => {
-      cap_id := match(ct, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-      fields := match(get_struct_fields(&cap_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
-      (mut(fi) : usize) = usize(0);
-      while(fi < fields.len(), fi = (fi + usize(1)), {
-        match(
-          fields.get(fi).cloned(),
-          .Some(f) => if(!f.is_effect_param, {
-            match(_rc_field_drop_line(`sm->${site.prefix}capture.${sanitize_for_c_identifier(f.label.clone(), false)}`, &f.ty, indent.clone(), context), .Some(line) => context.base.emitter.emit_string_line(&line), .None => ());
-          }),
-          .None => ()
-        );
-      });
-      // Only a field the dispose would release needs zeroing.
-      if(zero && type_contains_rc_cell_or_move_only(&ct.*), {
-        context.base.emitter.emit_string_line(`${indent}memset(&sm->${site.prefix}capture, 0, sizeof(sm->${site.prefix}capture));`);
-      });
-    },
-    .None => ()
-  );
-});
-/// One local field of a fused site, at the site's end (`zero`: the block's
-/// scope-end drops released it, so only zero it) or in the dispose.
-_emit_fused_local_release :: (fn(lf : &FusedLocalField, indent : &String, zero : bool, context : &mut FunctionGenerationContext) -> unit)({
-  if(zero, {
-    // The block's own scope-end drops released it; zero it when the dispose
-    // would release it, so the dispose finds nothing left.
-    if(type_contains_rc_cell_or_move_only(&lf.ty), {
-      context.base.emitter.emit_string_line(`${indent}memset(&sm->${lf.field_name.clone()}, 0, sizeof(sm->${lf.field_name.clone()}));`);
-    });
-  }, {
-    match(
-      _rc_field_drop_line(`sm->${lf.field_name.clone()}`, &lf.ty, indent.clone(), context),
-      .Some(line) => {
-        // A slot whose value moved out keeps it for the name's reads (its new
-        // owner releases it), and one its scope dropped is emptied.
-        context.base.emitter.emit_string_line(&_unless_moved_out(&`sm->${lf.field_name.clone()}`, &line));
-      },
-      .None => ()
-    );
-  });
-});
-/// The state-machine variables a fused block is emitted with: its locals, its
-/// `io` parameter (the `__closure_param_<i>` convention of the wrapper's own
-/// state machine) and its capture fields, all aliased into the site's fields.
-_fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVariable))({
-  vars := HashMap(String, CapturedVariable).new();
-  cvs := &site.block.*.analysis.captured_variables;
-  (mut(i) : usize) = usize(0);
-  while(i < cvs.len(), i = (i + usize(1)), {
-    match(
-      cvs.get(i).cloned(),
-      .Some(v) => if(match(v.kind, .Local => true, _ => false) && site.cross_ids.contains(v.base.id.to_string()), {
-        vars.insert(v.base.id.to_string(), v);
-      }),
-      .None => ()
-    );
-  });
-  match(
-    &site.block.*.closure_param_slots,
-    .Some(slots) => {
-      (mut(pi) : usize) = usize(0);
-      while(pi < slots.len(), pi = (pi + usize(1)), {
-        match(
-          slots.get(pi).cloned(),
-          .Some(sl) => {
-            pid := `__closure_param_${pi.to_string()}`;
-            vars.insert(pid.clone(), _make_sm_captured_variable(&pid, sl.param_name.clone(), &sl.param_type, CapturedVariableKind.Local));
-          },
-          .None => ()
-        );
-      });
-    },
-    .None => ()
-  );
-  match(
-    &site.block.*.capture_type,
-    .Some(ct) => {
-      cap_id := match(ct, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-      fields := match(get_struct_fields(&cap_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
-      (mut(fi) : usize) = usize(0);
-      while(fi < fields.len(), fi = (fi + usize(1)), {
-        match(
-          fields.get(fi).cloned(),
-          .Some(f) => {
-            vars.insert(f.label.clone(), _make_sm_captured_variable(f.label.clone(), f.label.clone(), &f.ty, CapturedVariableKind.Outer));
-          },
-          .None => ()
-        );
-      });
-    },
-    .None => ()
-  );
-  vars
-});
-/// The field aliases a fused block is emitted with: only its `io`
-/// parameter's `__closure_param_<i>` onto the site's slot. Its locals need
-/// none (their registry names are the fields), and must have none: an alias
-/// on a local shadows the closure-param preference in the atom emitter, so the
-/// block's `e` (a local AND the parameter in the wrapper's analysis) read an
-/// uninitialized local field instead of the parameter.
-_fused_sm_aliases :: (fn(site : &FusedAwaitSite) -> HashMap(String, String))({
-  aliases := HashMap(String, String).new();
-  n_slots := match(&site.block.*.closure_param_slots, .Some(s) => s.len(), .None => usize(0));
-  (mut(pi) : usize) = usize(0);
-  while(pi < n_slots, pi = (pi + usize(1)), {
-    aliases.insert(`__closure_param_${pi.to_string()}`, `${site.prefix}param_${pi.to_string()}`);
-  });
-  aliases
-});
-/// The statements of a block expression.
-_fused_statements :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
-  if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None), emitted_block_statements(match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new())), {
-    mut(one) := ArrayList(AstExpr).new();
-    one.push(Rc.clone(e.*));
-    one
-  })
-);
-derive(FusedLocalField, Clone);
-/// The temporaries of the fused statement `st` end with it. The pending list is
-/// the fused block's or the wrapper's own, so each of its drops is this
-/// block's.
-_flush_fused_statement :: (
-  fn(
-    st : &AstExpr,
-    next : &Option(AstExpr),
-    indent : &String,
-    context : &mut FunctionGenerationContext,
-    ensures(context.pending_deferred_drops.is_some() == old(context.pending_deferred_drops.is_some()))
-  ) -> unit
-)({
-  match(
-    context.base.get_expr_info(st),
-    .Some(ei) => {
-      own := context.pending_deferred_drops.clone();
-      _flush_stmt_temp_drops(st, next, &own, &ei, indent, context);
-    },
-    .None => ()
-  );
-});
-/// Emit the statements of a body at `indent`, returning the tail's value code.
-_emit_fused_statements :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  // Nothing after a statement that always exits runs (`live_block_statements`).
-  stmts := live_block_statements(all_stmts.clone(), context);
-  (mut(tail) : String) = String.from("");
-  (mut(i) : usize) = usize(0);
-  while(i < stmts.len(), i = (i + usize(1)), {
-    match(
-      stmts.get(i).cloned(),
-      .Some(st) => {
-        is_tail := (i == (stmts.len() - usize(1)));
-        code := _call_generate_expr(&st, indent.clone(), context);
-        if(is_tail, {
-          tail = code;
-        }, {
-          skip := ((code.len() == usize(0)) || match(context.base.get_expr_info(&st), .Some(sei) => is_temp_variable_name(&sei.env().module_path().*, code.clone()), .None => true));
-          if(!skip, {
-            context.base.emitter.emit_string_line(`${indent}${code};`);
-          });
-          _flush_fused_statement(&st, &stmts.get(i + usize(1)).cloned(), indent, context);
-        });
-      },
-      .None => ()
-    );
-  });
-  tail
-});
-/// The caller's scope at a fused site, set aside while the wrapper is emitted.
-_CallerScope :: struct(
-  shadowed : Option(HashSet(String)),
-  bindings : Option(HashMap(String, ArrayList(ShadowBinding))),
-  slots : Option(HashMap(String, String)),
-  places : Option(HashSet(String)),
-  pending : Option(ArrayList(AstExpr))
-);
-/// Leave the caller's scope for the wrapper's: the wrapper and its block are
-/// emitted inside the caller but are not in its scope.
-///
-/// A match arm's state is keyed by name, and a shadowed name renders as the
-/// binding whichever variable the atom names (`_generate_sm_atom`), so a name
-/// the wrapper shares with an arm binding read the caller's value
-/// (issues/fixed/2026-11-07-a-fused-await-reads-the-callers-match-binding-of-the-wrappers-name.md).
-///
-/// The caller's pending-drop list goes with it: left in force it was emitted
-/// through the wrapper's names, so a caller's temp rendered as its C local:
-/// that value was released twice, or released already at its own statement's
-/// end, or, after a suspension, a stale local
-/// (issues/fixed/2026-11-07-a-fused-block-that-throws-drops-its-by-value-capture-twice.md).
-_enter_wrapper_scope :: (fn(context : &mut FunctionGenerationContext) -> _CallerScope)(
-  _CallerScope(
-    shadowed : context.local_shadowed_variables.take(),
-    bindings : context.shadow_bindings.take(),
-    slots : context.shadow_slots.take(),
-    places : context.place_bindings.take(),
-    pending : context.pending_deferred_drops.take()
-  )
-);
-/// Back in the caller's scope, as `_enter_wrapper_scope` found it.
-_back_to_caller_scope :: (fn(scope : _CallerScope, context : &mut FunctionGenerationContext) -> unit)(
-  match(scope, { shadowed : sh, bindings : bi, slots : sl, places : pl, pending : pe } => {
-    context.local_shadowed_variables = sh;
-    context.shadow_bindings = bi;
-    context.shadow_slots = sl;
-    context.place_bindings = pl;
-    context.pending_deferred_drops = pe;
-  })
-);
-/// The capture entries of the closure literal that the call `io_async(f)` takes:
-/// those its list writes, and the references its body names.
-_operand_field_inits :: (fn(io_async : &AstExpr, context : &FunctionGenerationContext, ensures(r.is_none() || context.base.get_expr_info(io_async).is_some())) -> (r : Option(ArrayList(CaptureFieldInit))))({
-  ei := match(context.base.get_expr_info(io_async), .Some(e) => e, .None => return(.None));
-  literal := match(&ei.runtime_arg_exprs_in_order(), .Some(args) => args.get(usize(0)).cloned(), .None => .None);
-  match(
-    literal,
-    .Some(f) => match(context.base.get_expr_info(&f), .Some(info) => expr_info_capture_field_inits(&info), .None => .None),
-    .None => .None
-  )
-});
-/// Lower `await_expr` as a fused site, or return `.None` to leave it to the
-/// ordinary suspension. Returns the C code of the await's value.
-emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
-  site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
-  low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
-  if(io_code.len() == usize(0), {
-    return(Option(String).None);
-  });
-  if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
-    tok := ast_expr_token(await_expr);
-    // The callee's position, as the `fusable` line prints it: the block id is
-    // a C name derived from the module path, so it differs between checkouts.
-    callee_at := match(await_fusion_candidate(&site.call), .Some(c) => c.callee_at.clone(), .None => String.from("?"));
-    eprintln(`fusion: ${module_text(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()} fused (callee ${callee_at})`);
-  });
-  // The await's own result field, under the caller's names.
-  outer_field := inline_await_result_field_of(await_expr, inline_await_result_fields(&low_analysis, context));
-  // No future is built: the temp the evaluator minted for one holds nothing,
-  // so its scope-end drop is not emitted.
-  match(
-    context.base.get_expr_info(&site.call),
-    .Some(fei) => match(
-      &fei.variable_name(),
-      .Some(fvn) => {
-        sm_lowering_note_moved_into_slot(context, get_variable_name_for_codegen_at(ast_expr_id(&site.call), &fvn.*, Option(Environment).Some(fei.env())));
-      },
-      .None => ()
-    ),
-    .None => ()
-  );
-  context.base.emitter.emit_string_line(`${indent}// fused await (plans/reference/ASYNC_AWAIT_SITE_FUSION.md): the wrapper runs here`);
-  context.base.emitter.emit_string_line(`${indent}__YO_ASYNC_STAT(__YO_AS_FUSED_AWAITS);`);
-  // Or a C local, declared outside the site's block, when no suspension
-  // separates the await from its statement's use of the value.
-  (mut(outer_local) : String) = String.from("");
-  match(
-    &outer_field,
-    .Some(_) => (),
-    .None => match(
-      inline_await_local_result_type(await_expr, &low_analysis, context),
-      .Some(rty) => {
-        outer_local = fresh_local_name(String.from("__yo_await_value"), context.base.current_function_name.clone());
-        emit_text9 := `${indent}${get_type_string(&rty, &mut context.base)} ${outer_local};`;
-        context.base.emitter.emit_string_line(&emit_text9);
-        declare_c_var_name(&context.base, outer_local.clone());
-      },
-      .None => ()
-    )
-  );
-  // 1. The call's arguments, evaluated in the caller as the call would.
-  rargs := match(context.base.get_expr_info(&site.call), .Some(cei) => match(&cei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
-  mut(arg_codes) := ArrayList(String).new();
-  // Each argument is sequenced against the later ones (`sequence_operand`,
-  // other-fn-call.yo), as at an ordinary call: the parameters below are
-  // initialized only after every argument has been generated.
-  fused_ft := get_func_type(site.wrapper_fid.clone());
-  fused_abi_ptr := fn_abi_param_is_ptr(&fused_ft);
-  fused_slots := fn_param_slots(&fused_ft);
-  (mut(ai) : usize) = usize(0);
-  while(ai < rargs.len(), ai = (ai + usize(1)), {
-    match(
-      rargs.get(ai).cloned(),
-      .Some(a) => {
-        is_ptr := fused_abi_ptr.get(ai).copied().unwrap_or(false);
-        code := _call_generate_expr(&a, indent.clone(), context);
-        arg_codes.push(lent_operand(&a, sequence_operand(&a, code, &rargs, ai, is_ptr, indent, context), &fused_slots.get(ai), is_ptr, indent, context));
-      },
-      .None => ()
-    );
-  });
-  // A pointer parameter takes the caller's place, which the block's captures
-  // then refer to, as at an ordinary call.
-  arg_codes = _apply_ref_amp(&arg_codes, &fused_abi_ptr, &fused_slots, &rargs, indent, context);
-  // 2. The wrapper's parameters, prologue and capture construction, in a C
-  // block of their own (their names are the wrapper's), with no
-  // state-machine variables in scope: they are the wrapper function's locals,
-  // read by their C names as in the wrapper's own function. (An EMPTY map is
-  // not the same: the atom resolver then falls back to the expression's own
-  // temp name, which for the capture literal is the io.async call's.)
-  context.base.emitter.emit_string_line(`${indent}{`);
-  mut(inner) := indent.clone();
-  inner.push_str("  ");
-  wrapper_scope := _enter_wrapper_scope(context);
-  // A prologue exit leaves the wrapper, as at a call: its block's own list
-  // releases its parameters, which the block body has not taken yet.
-  match(
-    context.base.get_expr_info(&site.wrapper_body),
-    .Some(wei) => {
-      context.pending_deferred_drops = wei.deferred_drop_expressions();
-    },
-    .None => ()
-  );
-  // The fused nodes are also emitted in the wrapper's own function and state
-  // machine: the per-program sets that stop a temp from being declared, or a
-  // drop from being emitted, twice must not carry over between the two.
-  saved_temps := replace(&mut context.declared_temp_vars, Option(HashSet(String)).Some(HashSet(String).new()));
-  saved_drop_ids := replace(&mut context.emitted_deferred_drop_ids, HashSet(usize).new());
-  saved_smv := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).None);
-  saved_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).None);
-  saved_remap := replace(&mut context.variable_id_remapping, Option(HashMap(String, String)).None);
-  match(
-    get_func_type(site.wrapper_fid.clone()),
-    Rc(.Func({ param_types : wpts, meta : wmeta })) => {
-      (mut(pi) : usize) = usize(0);
-      while(pi < wpts.len(), pi = (pi + usize(1)), {
-        pt := match(slot_pointee_at(&wpts, pi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        label := match(wmeta.*.param_labels.get(pi), .Some(l) => l, .None => `param${pi.to_string()}`);
-        cname := sanitize_for_c_identifier(&label, false);
-        code := match(arg_codes.get(pi).cloned(), .Some(c) => c, .None => String.from("0"));
-        // Spelled as the wrapper's prototype spells it (`generate_function_prototype`).
-        declaration := if(
-          fused_abi_ptr.get(pi).copied().unwrap_or(false),
-          `${pointer_c_type_string(&pt, &mut context.base)} ${cname}`,
-          get_variable_type_string(&pt, &cname, &mut context.base)
-        );
-        emit_text10 := `${inner}${declaration} = ${code};`;
-        context.base.emitter.emit_string_line(&emit_text10);
-        context.base.emitter.emit_string_line(`${inner}(void)${cname.clone()};`);
-        declare_c_var_name(&context.base, &cname);
-      });
-    },
-    _ => ()
-  );
-  trace_body_begin(&site.wrapper_body, site.wrapper_fid.text(), &String.from("-"));
-  _emit_fused_statements_no_tail(&site.prologue, inner.clone(), context);
-  match(
-    &site.block.*.capture_type,
-    .Some(ct) => {
-      field_inits := _operand_field_inits(&site.io_async_call, context);
-      lit := _build_async_capture_struct_literal(&site.io_async_call, &ct.*, _find_capture_type_c_name(&ct.*, context), inner.clone(), context, &field_inits);
-      context.base.emitter.emit_string_line(`${inner}sm->${site.prefix}capture = ${lit};`);
-    },
-    .None => ()
-  );
-  // From here until the site's end the caller's dispose releases its fields.
-  if(_fused_site_has_releases(&site), {
-    context.base.emitter.emit_string_line(`${inner}sm->${site.prefix}live = 1;`);
-  });
-  // The wrapper returns here: its scope-end drops, through the ordinary
-  // emitter and its gates (a drop of a temp the fused site never declared,
-  // such as the future it does not build, is skipped there).
-  generate_deferred_drop_expressions(&site.wrapper_body, inner.clone(), context);
-  trace_scope_end(&site.wrapper_body, context);
-  trace_body_end();
-  context.state_machine_variables = saved_smv;
-  context.state_machine_field_aliases = saved_aliases.clone();
-  context.variable_id_remapping = saved_remap.clone();
-  context.declared_temp_vars = saved_temps;
-  context.emitted_deferred_drop_ids = saved_drop_ids;
-  _back_to_caller_scope(wrapper_scope, context);
-  context.base.emitter.emit_string_line(`${indent}}`);
-  // The call's own drops (its argument temps), as after the call.
-  generate_deferred_drop_expressions(&site.call, indent.clone(), context);
-  // 3. The block's `io` is the await's `Io`, as `__yo_future_set_io` would copy it.
-  context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${io_code};`);
-  // 4. The block, with the wrapper block's names over the site's fields, in a
-  // C block of its own (two sites of one wrapper would declare the same
-  // temps). Its awaits suspend the CALLER; each is keyed and moved-read per
-  // site.
-  context.base.emitter.emit_string_line(`${indent}{`);
-  block_scope := _enter_wrapper_scope(context);
-  saved_temps2 := replace(&mut context.declared_temp_vars, Option(HashSet(String)).Some(HashSet(String).new()));
-  saved_drop_ids2 := replace(&mut context.emitted_deferred_drop_ids, HashSet(usize).new());
-  saved_slot := replace(&mut context.sm_capture_slot, `${site.prefix}capture`);
-  saved_prefix := replace(&mut context.fusion_field_prefix, site.prefix.clone());
-  // The map restored above (the wrapper's) is taken out again and put back
-  // when the block is done: one map, as the shared handle was.
-  saved_smv2 := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(_fused_sm_variables(&site)));
-  context.state_machine_field_aliases = Option(HashMap(String, String)).Some(_fused_sm_aliases(&site));
-  context.variable_id_remapping = Option(HashMap(String, String)).Some(site.block.*.analysis.variable_id_remapping.clone());
-  saved_scope := sm_lowering_enter_scope(context, site.block.*.analysis.clone());
-  // The block's own drops, and no caller's: what its own state machine has.
-  mut(pdd) := ArrayList(AstExpr).new();
-  match(context.base.get_expr_info(&site.block.*.body_expr), .Some(bei) => match(&bei.deferred_drop_expressions(), .Some(d) => _append_expr_list(&mut pdd, &d.*), .None => ()), .None => ());
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(pdd);
-  // A `return` in the block (`try`'s failure arm is one) leaves the
-  // wrapper's block, not the caller: it gives the site its value and jumps to
-  // the site's exit, past the block's own scope-end drops (§3.1 rule 6).
-  exit_target := match(
-    &outer_field,
-    .Some(rf) => `sm->${rf.name}`,
-    .None => outer_local.clone()
-  );
-  exit_label := fresh_local_name(String.from("__yo_fz_exit"), context.base.current_function_name.clone());
-  saved_exit := replace(
-    &mut context.fused_site_exit,
-    Option(FusedSiteExit).Some(FusedSiteExit(label : exit_label.clone(), target : exit_target.clone(), output : Rc.clone(site.block.*.result_type), used : false))
-  );
-  trace_body_begin(&site.block.*.body_expr, &site.block.*.async_block_id, &String.from("-"));
-  tail := _emit_fused_statements(_fused_statements(&site.block.*.body_expr), inner.clone(), context);
-  if((exit_target.len() > usize(0)) && (tail.len() > usize(0)), {
-    context.base.emitter.emit_string_line(`${inner}${exit_target} = ${tail};`);
-  });
-  generate_deferred_drop_expressions(&site.block.*.body_expr, inner.clone(), context);
-  trace_scope_end(&site.block.*.body_expr, context);
-  exit_used := match(replace(&mut context.fused_site_exit, saved_exit), .Some(fx) => fx.used, .None => false);
-  if(exit_used, {
-    context.base.emitter.emit_string_line(`${exit_label}: ;`);
-  });
-  // The site's value: the tail's, or a `return`'s.
-  out := if((exit_target.len() > usize(0)) && ((tail.len() > usize(0)) || exit_used), exit_target, String.from(""));
-  if(_fused_capture_has_releases(&site), trace_direct_drop("captures", &site.block.*.body_expr, &`sm->${site.prefix}capture`));
-  _emit_fused_site_end_releases(&site, &inner, context);
-  trace_body_end();
-  context.base.emitter.emit_string_line(`${indent}}`);
-  context.declared_temp_vars = saved_temps2;
-  context.emitted_deferred_drop_ids = saved_drop_ids2;
-  context.state_machine_variables = saved_smv2;
-  context.state_machine_field_aliases = saved_aliases;
-  context.variable_id_remapping = saved_remap;
-  context.sm_capture_slot = saved_slot;
-  context.fusion_field_prefix = saved_prefix;
-  sm_lowering_restore_scope(context, saved_scope);
-  _back_to_caller_scope(block_scope, context);
-  Option(String).Some(out)
-});
-/// Emit a statement list whose values are all discarded (a wrapper prologue).
-_emit_fused_statements_no_tail :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  stmts := live_block_statements(all_stmts.clone(), context);
-  (mut(i) : usize) = usize(0);
-  while(i < stmts.len(), i = (i + usize(1)), {
-    match(
-      stmts.get(i).cloned(),
-      .Some(st) => {
-        code := _call_generate_expr(&st, indent.clone(), context);
-        skip := ((code.len() == usize(0)) || match(context.base.get_expr_info(&st), .Some(sei) => is_temp_variable_name(&sei.env().module_path().*, code.clone()), .None => true));
-        if(!skip, {
-          context.base.emitter.emit_string_line(`${indent}${code};`);
-        });
-        _flush_fused_statement(&st, &stmts.get(i + usize(1)).cloned(), indent, context);
-      },
-      .None => ()
-    );
-  });
-});
-_append_expr_list :: (fn(dst : &mut ArrayList(AstExpr), src : &ArrayList(AstExpr)) -> unit)({
-  (mut(i) : usize) = usize(0);
-  while(i < src.len(), i = (i + usize(1)), {
-    match(src.get(i).cloned(), .Some(e) => dst.push(e), .None => ());
-  });
-});
-/// The await analysis for an io.async call's closure, looked up via the closure's
-/// func_id in the `g_closure_await_analysis` side-table (the evaluator records it
-/// there because the analysis lands on an inaccessible body clone). Drives the
-/// FSM-vs-sync dispatch + the state-machine transformation. `.None` ⇒ no awaits ⇒
-/// the sync-future path.
-io_async_await_analysis :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> Option(AwaitAnalysisResult))({
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(Option(AwaitAnalysisResult).None));
+/// Whether the body of the `io.async` call `expr` awaits (`body_awaits`): it is
+/// then a task with states, and otherwise a future that runs at once.
+io_async_suspends :: (fn(expr : &AstExpr, context : &FunctionGenerationContext, ensures(!suspends || lookup_io_async_closure_fid(ast_expr_id(expr).to_string()).is_some())) -> (suspends : bool))({
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(false));
   closure_arg := match(
     &ei.runtime_arg_exprs_in_order(),
-    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(Option(AwaitAnalysisResult).None)),
-    .None => return(Option(AwaitAnalysisResult).None)
+    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(false)),
+    .None => return(false)
   );
-  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(Option(AwaitAnalysisResult).None));
+  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(false));
   fv := match(
     expr_info_closure_function_value(&cei),
     .Some(f) => Option(EvalValue).Some(f),
@@ -3076,34 +1010,34 @@ io_async_await_analysis :: (fn(expr : &AstExpr, context : &FunctionGenerationCon
       f,
       Rc(.FuncVal(__fvd1, _)) => {
         // The FuncVal reads above are DESTRUCTIVE moves — record the func_id
-        // under the CALL expr id so later readers (a re-entrant analysis
+        // under the CALL expr id so later readers (a re-entrant
         // probe, closure-param slot collection) stay idempotent after the
         // ExprInfo fields are consumed.
         register_io_async_closure_fid(ast_expr_id(expr).to_string(), __fvd1.*.func_id.clone());
-        aa := get_closure_await_analysis(&__fvd1.*.func_id);
+        awaits := body_awaits(&__fvd1.*.func_id);
         // FSM-routed closure: its body is emitted by the SM resume function —
         // mark it so the standalone closure emission is skipped (else the
         // body exists twice and the resume references temps declared only in
-        // the standalone copy). Marked whenever the closure has await analysis.
-        if(aa.is_some(), {
+        // the standalone copy). Marked whenever the body awaits.
+        if(awaits, {
           mark_io_async_sm_closure(__fvd1.*.func_id.clone());
         });
-        aa
+        awaits
       },
-      _ => Option(AwaitAnalysisResult).None
+      _ => false
     ),
     // FuncVal already consumed from the arg's ExprInfo (an earlier analysis
     // read moved it out) — resolve through the expr→func_id registry instead.
     .None => match(
       lookup_io_async_closure_fid(ast_expr_id(expr).to_string()),
       .Some(reg_fid) => {
-        aa2 := get_closure_await_analysis(reg_fid.clone());
-        if(aa2.is_some(), {
+        awaits := body_awaits(&reg_fid);
+        if(awaits, {
           mark_io_async_sm_closure(reg_fid.clone());
         });
-        aa2
+        awaits
       },
-      .None => Option(AwaitAnalysisResult).None
+      .None => false
     )
   )
 });
@@ -3151,9 +1085,7 @@ io_async_closure_body :: (fn(expr : &AstExpr, context : &FunctionGenerationConte
 /// ExprInfo — its evaluation was deferred at definition time (the anon-body
 /// trial swallowed an error inside it) and never completed. Emitting the
 /// future anyway produces one that runs nothing and silently completes —
-/// the vacuous pass this poison gate turns into a compile error. Mirrors the
-/// "a diagnostic the C compiler can skip is not a diagnostic" stance of
-/// `codegen_fatal_expr` (constants.yo).
+/// the vacuous pass this poison gate turns into a compile error.
 _hollow_async_body_message :: (fn(body : &AstExpr, via_fsm : bool) -> String)({
   kind := if(via_fsm, String.from("state-machine"), String.from("sync-future"));
 
@@ -3177,140 +1109,10 @@ _report_hollow_async_body :: (fn(body_expr : &AstExpr, via_fsm : bool) -> unit)(
     .None => codegen_user_error(&tok, _hollow_async_body_message(body_expr, via_fsm))
   );
 });
-/// The declaration site (`module:row:col`) of parameter `name` in the closure
-/// literal an `io.async(...)` call passes, or "" when it is not found.
-_closure_param_decl_site :: (fn(io_async_call : &AstExpr, name : &String) -> String)({
-  closure := match(io_async_call, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(c) => c, .None => return(String.from(""))), Rc(.Atom(..)) => return(String.from("")));
-  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get(usize(0)).cloned(), .Some(p) => p, .None => return(String.from(""))), Rc(.Atom(..)) => return(String.from("")));
-  _first_atom_site(&params, name)
-});
-/// The declaration sites of parameter `name` in a closure's parameter list:
-/// the name atom, and for a typed parameter (`name : T`) the `:` node too,
-/// which is the token the parameter's variable carries. `|`-separated, "" when
-/// not found.
-_first_atom_site :: (fn(e : &AstExpr, name : &String) -> String)(
-  match(
-    e.clone(),
-    Rc(.Atom(_, tok)) => cond(
-      (tok.*.value.* == name.*) => `${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`,
-      true => String.from("")
-    ),
-    Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      typed_here := (ast_expr_is_fn_call_of(e.clone(), ":", Option(usize).Some(usize(2))) && match(args.get(usize(0)).cloned(), .Some(a0) => (ast_expr_is_atom(a0.clone()) && (ast_expr_token(&a0).*.value.* == name.*)), .None => false));
-      if(typed_here, {
-        ctok := ast_expr_token(e.clone());
-        a0tok := match(args.get(usize(0)).cloned(), .Some(a0) => ast_expr_token(&a0), .None => ctok.clone());
-        return(`${a0tok.*.module_path.*}:${a0tok.*.row.to_string()}:${a0tok.*.column.to_string()}|${ctok.*.module_path.*}:${ctok.*.row.to_string()}:${ctok.*.column.to_string()}`);
-      });
-      (mut(i) : usize) = usize(0);
-      (mut(found) : String) = String.from("");
-      while((i < args.len()) && (found.len() == usize(0)), {
-        match(
-          args.get(i).cloned(),
-          .Some(a) => {
-            found = recur(&a, name.clone());
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    }
-  )
-);
-/// Re-kind the captured variables of `analysis` that live in the capture
-/// struct `capture_type` as OUTER: a frame reads them as
-/// `sm->__capture.<name>`, not as `var_<id>` fields (which nothing would
-/// initialize). An entry is a capture when it IS the binding a capture field
-/// holds, by declaration site: a body binding may share a capture's name (a
-/// `match` pattern binding may shadow), and matching by name re-kinded it, so
-/// it got no slot and was a C local across its await
-/// (issues/fixed/the-io-async-capture-re-kind-pass-matches-captures-by-name.md).
-kind_frame_captures :: (fn(analysis : AwaitAnalysisResult, capture_type : &Option(TypeValue)) -> AwaitAnalysisResult)({
-  (mut(analysis_kinded) : AwaitAnalysisResult) = analysis;
-  match(
-    capture_type,
-    .Some(ct) => {
-      (cap_id : String) = match(ct, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-      cap_labels := match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-      if((cap_labels.len() > usize(0)) && !capture_struct_has_decl_sites(cap_id.clone()), {
-        codegen_fatal(`the capture struct ${cap_id} of a suspendable body recorded no declaration sites, so its captures cannot be told from body bindings`);
-      });
-      is_capture := (fn(v : &CapturedVariable, cap_id : &String) -> bool)(
-        is_capture_field_binding(cap_id, v.base.name.clone(), v.base.decl_site.clone())
-      );
-      mut(remapped_cvs) := ArrayList(CapturedVariable).new();
-      src_kcvs := &analysis_kinded.captured_variables;
-      // The analysis records the OWNER of every local that shares an owner's
-      // RC value (`sb := s`) as a body local, so that the alias is read
-      // through the owner's slot (`sm_storage_id`). When the alias is a
-      // capture, it was declared outside the closure, and so was its owner:
-      // the owner is not a local of this body. Unless the body captures the
-      // owner too, it has no storage here, and a `var_<owner>` field would be
-      // a slot nothing initializes that every read of the alias went through
-      // (issues/fixed/an-awaiting-io-async-body-captures-a-local-alias-without-retaining-it.md).
-      outside_owner_ids := HashSet(String).new();
-      (mut(oi) : usize) = usize(0);
-      while(oi < src_kcvs.len(), oi = (oi + usize(1)), {
-        match(
-          src_kcvs.get(oi).cloned(),
-          .Some(v) => match(
-            v.is_owning_the_same_rc_value_as.clone(),
-            .Some(ob) => if(is_capture(&v, cap_id.clone()) && !is_capture(&ob.*, cap_id.clone()), {
-              outside_owner_ids.insert(ob.*.base.id.clone());
-            }),
-            .None => ()
-          ),
-          .None => ()
-        );
-      });
-      (mut(ki) : usize) = usize(0);
-      while(ki < src_kcvs.len(), {
-        match(
-          src_kcvs.get(ki).cloned(),
-          .Some(v) => cond(
-            is_capture(&v, cap_id.clone()) => {
-              remapped_cvs.push(CapturedVariable(base : v.base.clone(), kind : CapturedVariableKind.Outer, is_owning_the_same_rc_value_as : v.is_owning_the_same_rc_value_as.clone()));
-            },
-            outside_owner_ids.contains(v.base.id.clone()) => (),
-            true => {
-              remapped_cvs.push(v);
-            }
-          ),
-          .None => ()
-        );
-        ki = (ki + usize(1));
-      });
-      analysis_kinded = AwaitAnalysisResult(
-        await_points : _share_await_points(&analysis_kinded.await_points),
-        captured_variables : remapped_cvs,
-        has_awaits : analysis_kinded.has_awaits,
-        variable_id_remapping : analysis_kinded.variable_id_remapping.clone()
-      );
-    },
-    .None => ()
-  );
-  analysis_kinded
-});
-/// The future of an awaiting `io.async`, whose code is written: what a caller
-/// needs to make its value.
-_DefinedBlock :: struct(
-  future_type : TypeValue,
-  /// `.None` for a block whose value is its cell.
-  value : Option(FutureValueInfo),
-  capture_type : Option(TypeValue),
-  field_inits : Option(ArrayList(CaptureFieldInit)),
-  constructor : String
-);
-/// The internal error `message` in the definition of a future's code.
-_no_definition :: (fn(message : &str, ensures(none.is_none())) -> (none : Option(_DefinedBlock)))({
-  codegen_fatal(message.to_owned());
-  .None
-});
 /// Write the code of the future of `expr`, an `io.async` whose body awaits: its
 /// state machine, declared here and written after all regular functions.
-_define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), analysis_in : &Option(AwaitAnalysisResult), context : &mut FunctionGenerationContext, ensures(defined.is_none() || context.base.get_expr_info(expr).is_some())) -> (defined : Option(_DefinedBlock)))({
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(_no_definition("async block missing ExprInfo")));
+_define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), context : &mut FunctionGenerationContext, ensures(context.base.functions.len() >= old(context.base.functions.len()))) -> unit)({
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal(String.from("async block missing ExprInfo"))));
   // The io.async closure body is extracted ONCE by the dispatcher (via
   // io_async_closure_body) and passed in — reading `cei.value` is a DESTRUCTIVE
   // move (Option(EvalValue) field reads move; see the dyn.yo use-after-move
@@ -3322,7 +1124,7 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
     io_async_body.*.clone(),
     match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(x) => Option(AstExpr).Some(x), .None => Option(AstExpr).None), _ => Option(AstExpr).None)
   );
-  body_expr := match(body_expr_opt, .Some(b) => Rc.clone(b), .None => return(_no_definition("async requires exactly 1 argument")));
+  body_expr := match(body_expr_opt, .Some(b) => Rc.clone(b), .None => return(codegen_fatal(String.from("async requires exactly 1 argument"))));
   // POISON GATE (partially-hollow body, FSM path): the io.async closure's
   // body block must carry ExprInfo — a deferred trial that swallowed an
   // error leaves the block unevaluated even when earlier statements (e.g.
@@ -3337,9 +1139,9 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
   });
   future_type := Rc.clone(ei.ty());
   if(!type_implements_future(&future_type), {
-    return(_no_definition("async block must have Future type"));
+    return(codegen_fatal(String.from("async block must have Future type")));
   });
-  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(_no_definition("Could not extract Future trait type")));
+  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(codegen_fatal(String.from("Could not extract Future trait type"))));
   // State-machine struct name (this struct IS the Future implementation).
   async_block_id := match(
     &ei.variable_name(),
@@ -3380,22 +1182,12 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
       context.base.register_type(type_key(&future_type), &future_type, `${struct_name.clone()}*`, Option(String).None);
     }
   );
-  // Await analysis computed during evaluation. Passed in by the dispatcher
-  // (which already read it for its routing gate) — the closure-value reads
-  // inside io_async_await_analysis are DESTRUCTIVE moves, so a re-read here
-  // would find the value consumed and spuriously panic.
-  analysis := match(
-    analysis_in,
-    .Some(a) => a.clone(),
-    .None => match(io_async_await_analysis(expr, context), .Some(a2) => a2, .None => __yo_panic("Missing await analysis for async block. This should have been computed during evaluation."))
-  );
   // io.async: the capture struct lives on the CLOSURE ARG's ExprInfo
   // (anonymous-function.yo stamps it there), never on the call expr, so
   // resolve it here. Without this the FSM constructor
   // takes no capture and every outer variable field reads NULL (the batch
   // repro's rc=139 on `sm->var_<id>-><field>`).
   (mut(fsm_capture_type) : Option(TypeValue)) = expr_info_capture_type(&ei);
-  (mut(fsm_field_inits) : Option(ArrayList(CaptureFieldInit))) = expr_info_capture_field_inits(&ei);
   if(is_io_async, {
     match(
       &ei.runtime_arg_exprs_in_order(),
@@ -3407,9 +1199,6 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
             if(fsm_capture_type.is_none(), {
               fsm_capture_type = expr_info_capture_type(&cei);
             });
-            if(fsm_field_inits.is_none(), {
-              fsm_field_inits = expr_info_capture_field_inits(&cei);
-            });
           },
           .None => ()
         ),
@@ -3418,21 +1207,12 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
       .None => ()
     );
   });
-  block := _DefinedBlock(
-    future_type : Rc.clone(future_type),
-    value : future_value.clone(),
-    capture_type : fsm_capture_type.clone(),
-    field_inits : fsm_field_inits.clone(),
-    constructor : constructor_name.clone()
-  );
   // A program has the code of one future once, whoever makes the value: a
   // body printed from its lowered form (`define_async_future`) may have been
   // here before.
   if(match(&future_value, .Some(fv) => context.base.frame_infos.contains_key(&fv.c_name), .None => false), {
-    return(.Some(block));
+    return(());
   });
-  // Captures are read through the capture struct (`kind_frame_captures`).
-  analysis_kinded := kind_frame_captures(analysis, &fsm_capture_type);
   // Result type (T in Future(T)); resolve an unresolved SomeType output.
   (mut(result_type) : TypeValue) = match(&future_trait_type, Rc(.FutureTraitT({ output : o })) => o.clone(), _ => Rc.clone(future_type));
   // Per-closure composite key for some-resolved-concrete: append the unique
@@ -3540,7 +1320,7 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
             pt := match(slot_pointee_at(&pts, i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             ctype := get_type_string(&pt, &mut context.base);
             pname := match(pls.get(i), .Some(l) => if(l.len() > usize(0), l, `param_${i.to_string()}`), .None => `param_${i.to_string()}`);
-            closure_param_slots.push(ClosureParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype, param_name : pname.clone(), param_type : pt, decl_site : _closure_param_decl_site(expr, &pname)));
+            closure_param_slots.push(ClosureParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype, param_name : pname.clone(), param_type : pt));
             i = (i + usize(1));
           });
         },
@@ -3581,11 +1361,9 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
       constructor_name : constructor_name.clone(),
       dispose_function_name : dispose_function_name.clone(),
       future_type : Rc.clone(future_type),
-      future_trait_type : future_trait_type,
       result_type : result_type,
       result_type_c_name : result_type_c_name.clone(),
       capture_type : fsm_capture_type.clone(),
-      analysis : analysis_kinded,
       closure_param_slots : closure_param_slots_opt,
       source_call_id : if(is_io_async, ast_expr_id(expr), usize(0))
     )
@@ -3593,223 +1371,13 @@ _define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), an
   mut(blocks) := match(context.deferred_async_blocks.take(), .Some(lst) => lst, .None => ArrayList(DeferredAsyncBlock).new());
   blocks.push(dab);
   context.deferred_async_blocks = Option(ArrayList(DeferredAsyncBlock)).Some(blocks);
-  .Some(block)
-});
-generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), analysis_in : &Option(AwaitAnalysisResult), indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  block := match(_define_async_block(expr, io_async_body, analysis_in, context), .Some(defined) => defined, .None => return(String.new()));
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.new()));
-  // The future's value: its captures (AFA-2). The constructor runs when it
-  // starts (`future_start_code`), so a future dropped cold costs no cell.
-  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => String.from("async_result")), false);
-  capture_literal := match(
-    &block.capture_type,
-    .Some(cap_ty) => {
-      capture_struct_name := _find_capture_type_c_name(&cap_ty.*, context);
-      Option(String).Some(_build_async_capture_struct_literal(expr, &cap_ty.*, &capture_struct_name, indent.clone(), context, &block.field_inits))
-    },
-    .None => Option(String).None
-  );
-  var_type_and_name := get_variable_type_string(&block.future_type, result_var.clone(), &mut context.base);
-  match(
-    &block.value,
-    .Some(fv) => _emit_future_value_init(&var_type_and_name, &result_var, &fv.*, &capture_literal, indent, context),
-    .None => {
-      constructor_call := match(capture_literal, .Some(lit) => `${block.constructor}(${lit})`, .None => `${block.constructor}()`);
-      context.base.emitter.emit_string_line(`${indent.clone()}${var_type_and_name} = ${constructor_call};`);
-    }
-  );
-  result_var
-});
-/// Declare the future value `var` (`var_decl` is its declaration, `fv` its
-/// `FutureValueInfo`) and fill it: the captures `capture_literal`, then a
-/// copy of each lent parameter, read through its capture now, while the
-/// parameter's frame is live.
-_emit_future_value_init :: (fn(var_decl : &String, var : &String, fv : &FutureValueInfo, capture_literal : &Option(String), indent : &String, context : &mut FunctionGenerationContext) -> unit)(
-  match(
-    capture_literal,
-    .Some(lit) => {
-      context.base.emitter.emit_string_line(`${indent.*}${var_decl.*};`);
-      context.base.emitter.emit_string_line(`${indent.*}${var.*}.__capture = ${lit.*};`);
-      (mut(i) : usize) = usize(0);
-      while(i < fv.lent_labels.len(), i = (i + usize(1)), {
-        lbl := fv.lent_labels(i).clone();
-        context.base.emitter.emit_string_line(`${indent.*}${var.*}.__yo_lent_${lbl.clone()} = *(${var.*}.__capture.${lbl});`);
-      });
-    },
-    .None => context.base.emitter.emit_string_line(`${indent.*}${var_decl.*} = {0};`)
-  )
-);
-/// Build a CapturedVariable for a closure-param / capture-field SM slot.
-_make_sm_captured_variable :: (fn(id : &String, name : &String, ty : &TypeValue, kind : CapturedVariableKind) -> CapturedVariable)(
-  CapturedVariable(
-    base : SuspensionCapturedVariable(
-      id : id.clone(),
-      name : name.clone(),
-      ty : Rc.clone(ty),
-      is_owning_the_same_rc_value_as : Option(Rc(SuspensionCapturedVariable)).None,
-      decl_site : String.from("")
-    ),
-    kind : kind,
-    is_owning_the_same_rc_value_as : Option(Rc(CapturedVariable)).None
-  )
-);
-/// A copy of the await points: `AwaitPoint` is a value, so a rebuilt
-/// analysis holds its own copy of each point and the original stays intact
-/// for its other readers.
-_share_await_points :: (fn(src : &ArrayList(AwaitPoint)) -> ArrayList(AwaitPoint))({
-  mut(out) := ArrayList(AwaitPoint).with_capacity(src.len());
-  for(&src, ap => {
-    out.push(ap.clone());
-  });
-  out
-});
-/// Copy a HashMap(String, String) (shallow) — for building merged field aliases
-/// without mutating the source map.
-_copy_string_map :: (fn(src : &HashMap(String, String)) -> HashMap(String, String))({
-  out := HashMap(String, String).new();
-  // The read walk borrows each entry in place (an owning iterator over the
-  // shared handle would copy each move-only entry out of its bucket).
-  for(&src, (k, v) => {
-    out.insert(k.clone(), v.clone());
-  });
-  out
-});
-/// Build the filtered captured-variable list + SM-var map + merged field aliases
-/// for one deferred block, registers closure-param slots as SM variables, and emits
-/// the resume + dispose + constructor for that block.
-/// The block's cross-boundary analysis. A closure parameter lives in its
-/// `__yo_param_<i>` slot, which is what its reads render, so its own local
-/// gets no field: that would be a second, never-used copy (the `Io`
-/// stored twice, plans/archive/ASYNC_STATE_MACHINE_GENERATION.md §3.4). The struct
-/// definition and the resume function both read this one result.
-_block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGenerationContext) -> CrossBoundaryResult)(
-  frame_cross_boundary(&block.*.*.body_expr, &block.*.*.analysis, &block.*.*.closure_param_slots, &ArrayList(CapturedVariable).new(), &block.*.*.async_block_id, context)
-);
-/// The locals of the body `body_expr` (analysed as `analysis`) that live
-/// across a suspension and so take a field of its frame: an `io.async`
-/// block's (`block_id`, whose closure parameters `closure_param_slots` have
-/// slots of their own) or a `gen`/`coro` body's (a coroutine's parameter is
-/// one of `entry_locals`, in scope from the body's entry).
-frame_cross_boundary :: (fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResult, closure_param_slots : &Option(ArrayList(ClosureParamSlot)), entry_locals : &ArrayList(CapturedVariable), block_id : &String, context : &FunctionGenerationContext) -> CrossBoundaryResult)({
-  cbr := compute_cross_boundary_variables(body_expr, analysis, entry_locals, context);
-  param_sites := HashSet(String).new();
-  match(
-    closure_param_slots,
-    .Some(slots) => {
-      (mut(psi) : usize) = usize(0);
-      while(psi < slots.len(), {
-        match(
-          slots.get(psi).cloned(),
-          .Some(sl) => if(sl.decl_site.len() > usize(0), {
-            parts := sl.decl_site.split("|").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
-            (mut(ppi) : usize) = usize(0);
-            while(ppi < parts.len(), ppi = (ppi + usize(1)), {
-              match(
-                parts.get(ppi).cloned(),
-                .Some(site) => {
-                  param_sites.insert(site);
-                },
-                .None => ()
-              );
-            });
-          }),
-          .None => ()
-        );
-        psi = (psi + usize(1));
-      });
-    },
-    .None => ()
-  );
-  if(param_sites.len() > usize(0), {
-    (mut(pci) : usize) = usize(0);
-    pcvs := &analysis.captured_variables;
-    while(pci < pcvs.len(), {
-      match(
-        pcvs.get(pci).cloned(),
-        .Some(pv) => if(match(pv.kind, .Local => true, .Outer => false) && param_sites.contains(pv.base.decl_site.clone()), {
-          _removed := cbr.cross_boundary_ids.remove(pv.base.id.to_string());
-        }),
-        .None => ()
-      );
-      pci = (pci + usize(1));
-    });
-  });
-  // A local sharing the RC value of a local of this body is read and written
-  // through the owner's slot (`sm_storage_id`), so it gets no field.
-  body_locals := HashSet(String).new();
-  (mut(bli) : usize) = usize(0);
-  while(bli < analysis.captured_variables.len(), bli = (bli + usize(1)), {
-    match(
-      analysis.captured_variables.get(bli).cloned(),
-      .Some(bv) => match(
-        bv.kind,
-        .Local => {
-          body_locals.insert(bv.base.id.to_string());
-        },
-        .Outer => ()
-      ),
-      .None => ()
-    );
-  });
-  (mut(ali) : usize) = usize(0);
-  while(ali < analysis.captured_variables.len(), ali = (ali + usize(1)), {
-    match(
-      analysis.captured_variables.get(ali).cloned(),
-      .Some(av) => match(
-        av.is_owning_the_same_rc_value_as.clone(),
-        .Some(ob) => if(body_locals.contains(ob.*.base.id.to_string()), {
-          _dropped := cbr.cross_boundary_ids.remove(av.base.id.to_string());
-        }),
-        .None => ()
-      ),
-      .None => ()
-    );
-  });
-  if(debug_knob(`YO_DEBUG_ASYNC_LAYOUT`).is_some(), {
-    match(
-      closure_param_slots,
-      .Some(dslots) => {
-        (mut(dsi) : usize) = usize(0);
-        while(dsi < dslots.len(), dsi = (dsi + usize(1)), {
-          match(dslots.get(dsi).cloned(), .Some(dsl) => eprintln(`[async-layout] ${block_id.*} param ${dsl.param_name} site=${site_text(&dsl.decl_site)}`), .None => ());
-        });
-      },
-      .None => ()
-    );
-    (mut(dci) : usize) = usize(0);
-    while(dci < analysis.captured_variables.len(), dci = (dci + usize(1)), {
-      match(analysis.captured_variables.get(dci).cloned(), .Some(dcv) => eprintln(`[async-layout] ${block_id.*} local ${dcv.base.name} id=${dcv.base.id} site=${site_text(&dcv.base.decl_site)} field=${cbr.cross_boundary_ids.contains(dcv.base.id.to_string()).to_string()}`), .None => ());
-    });
-  });
-  cbr
-});
-/// The captured variables a frame keeps: every outer one, and each local
-/// that crosses a suspension or is stored in an aliased or shared slot.
-frame_variables :: (fn(src_cvs : &ArrayList(CapturedVariable), cross_boundary_ids : &HashSet(String), await_future_temp_var_aliases : &HashMap(String, String), overlapping_slot_aliases : &HashMap(String, String)) -> ArrayList(CapturedVariable))({
-  mut(filtered) := ArrayList(CapturedVariable).new();
-  (mut(ci) : usize) = usize(0);
-  while(ci < src_cvs.len(), {
-    match(
-      src_cvs.get(ci).cloned(),
-      .Some(v) => {
-        is_outer := match(v.kind, .Outer => true, _ => false);
-        keep := (is_outer || cross_boundary_ids.contains(v.base.id.to_string()) || await_future_temp_var_aliases.contains_key(v.base.id.to_string()) || overlapping_slot_aliases.contains_key(v.base.id.to_string()));
-        if(keep, {
-          filtered.push(v);
-        });
-      },
-      .None => ()
-    );
-    ci = (ci + usize(1));
-  });
-  filtered
 });
 /// The printer of tasks' steps from their lowered bodies
 /// (`codegen/yir/switch.yo`), which imports this file.
 TaskPrinter :: struct(
   /// Print the step of the body `root` of the literal `closure`, whose frame is
-  /// `frame`, and keep it; `.None` leaves the block to the tree emitter.
-  print : (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext) -> Option(LoweredTask)),
+  /// `frame`, and keep it.
+  print : (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext) -> LoweredTask),
   /// Write the statements of the step that was printed for `frame`.
   write : (fn(frame : &String, context : &mut FunctionGenerationContext) -> unit)
 );
@@ -3831,8 +1399,8 @@ LoweredTask :: struct(
   /// The body is small and suspends in one place at most.
   wraps_a_wait : bool
 );
-/// The step of `block` from its lowered body, `.None` when the tree emitter
-/// writes it. Nothing is written yet.
+/// The step of `block` from its lowered body, `.None` for a block that no
+/// literal of the program makes. Nothing is written yet.
 _lowered_task :: (fn(block : &DeferredAsyncBlock, printer : &TaskPrinter, context : &mut FunctionGenerationContext, ensures(context.sm_inline_lowering.is_some() == old(context.sm_inline_lowering.is_some()))) -> Option(LoweredTask))({
   closure := match(lookup_io_async_closure_fid(block.*.*.source_call_id.to_string()), .Some(fid) => fid, .None => return(.None));
   before := enter_lowered_step(&block.*.*.async_block_id, &block.*.*.struct_name, &block.*.*.resume_function_name, context);
@@ -3848,15 +1416,9 @@ _lowered_task :: (fn(block : &DeferredAsyncBlock, printer : &TaskPrinter, contex
     },
     .None => false
   );
-  match(
-    &mut task,
-    .Some(made) => {
-      made.has_await_slot = slot;
-    },
-    .None => ()
-  );
-  leave_lowered_step(before, task.is_some(), context);
-  task
+  task.has_await_slot = slot;
+  leave_lowered_step(before, context);
+  .Some(task)
 });
 /// The C type a step stores its result in.
 _step_result_c :: (fn(block : &DeferredAsyncBlock, ensures(c_type.len() > usize(0))) -> (c_type : String))(
@@ -3868,9 +1430,9 @@ _io_offset_of :: (fn(block : &DeferredAsyncBlock, ensures(offset.len() > usize(0
 );
 /// The abort of the frame of `block` and its cell's hook, then the
 /// constructors.
-_emit_abort_hook_and_constructor :: (fn(block : &DeferredAsyncBlock, vt_io_offset : &String, ready : &Option(ArrayList(String)), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+_emit_abort_hook_and_constructor :: (fn(block : &DeferredAsyncBlock, vt_io_offset : &String, ready : &ArrayList(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   // Abort hook — cancels the I/O operation the task is suspended in.
-  cancel_pending_function_name := generate_async_block_cancel_pending_function_inline(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), ready.is_some(), context);
+  cancel_pending_function_name := generate_async_block_cancel_pending_function_inline(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), context);
   // Constructor.
   generate_async_block_constructor(ready, block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), block.*.*.constructor_name.clone(), block.*.*.dispose_function_name.clone(), &cancel_pending_function_name, vt_io_offset, &block.*.*.future_type, &block.*.*.result_type, block.*.*.result_type_c_name.clone(), &block.*.*.capture_type, context);
   context.base.emitter.emit_string_line(String.from(""));
@@ -3899,8 +1461,7 @@ _frame_ready_lines :: (fn(struct_name : &String, task : &LoweredTask, context : 
 /// Declare again, as `always_inline`, the functions that a parent of `block`'s
 /// frame calls while it runs the frame to its end. For a small body that
 /// suspends in one place at most, a wrapper most often: its parent then has the wrapper's
-/// own code, as after the tree emitter's fusion of an await with its wrapper
-/// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md).
+/// own code, with no call (plans/reference/ASYNC_AWAIT_SITE_FUSION.md).
 _declare_inline :: (fn(block : &DeferredAsyncBlock, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   struct_name := block.*.*.struct_name.clone();
   frame_t := frame_c_type(&struct_name);
@@ -3910,26 +1471,30 @@ _declare_inline :: (fn(block : &DeferredAsyncBlock, context : &mut FunctionGener
   value := match(context.base.get_type_c_name(type_key(&block.*.*.future_type)), .Some(name) => context.base.future_values.get(&name).cloned(), .None => Option(FutureValueInfo).None);
   match(value, .Some(fv) => context.base.emitter.emit_string_line(`${linkage} void ${struct_name}_frame_init(${frame_t}* sm, ${fv.c_name.clone()} __value);`), .None => ());
 });
-/// The functions of `block`, whose step is `task`'s: the same as the tree
-/// emitter's around another step, another frame and other drops.
+/// The functions of `block`, whose step is `task`'s.
 _emit_lowered_block :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, printer : &TaskPrinter, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   struct_name := block.*.*.struct_name.clone();
   io_ends := _io_shares(block, task, &context.*);
   lines := _lowered_frame_lines(block, task, io_ends, context);
-  match(
-    context.base.sm_struct_texts.get(&struct_name).cloned(),
-    .Some(text) => {
-      context.base.sm_struct_texts.insert(
-        struct_name.clone(),
-        SmStructText(struct_name : struct_name.clone(), comment : text.comment.clone(), frame_lines : lines, ended_lines : if(io_ends, _closure_param_lines(&block.*.*.closure_param_slots), ArrayList(String).new()), result_line : text.result_line.clone(), move_flags : ArrayList(String).new(), lowered : true, site : text.site.clone())
-      );
-    },
-    .None => codegen_fatal(`the frame of the async block ${struct_name} is not declared`)
+  // The cell's result is at the offset the erased interface reads it from. A
+  // unit has a byte, since C has no field of type `void`.
+  result_type := get_type_string(&block.*.*.result_type, &mut context.base);
+  context.base.sm_struct_texts.insert(
+    struct_name.clone(),
+    SmStructText(
+      struct_name : struct_name.clone(),
+      comment : `// State machine for async block ${block.*.*.async_block_id} - implements Future(${result_type})`,
+      frame_lines : lines,
+      ended_lines : if(io_ends, _closure_param_lines(&block.*.*.closure_param_slots), ArrayList(String).new()),
+      result_line : if(is_valueless_type(&block.*.*.result_type), String.from("  uint8_t result;  // Dummy: the output has no value"), `  ${block.*.*.result_type_c_name} result;  // The result value of type ${result_type}`),
+      site : _block_site(&block.*.*.body_expr)
+    )
   );
+  context.base.sm_struct_order.push(struct_name.clone());
   context.base.emitter.clear_yo_line_position();
   result_c := _step_result_c(block);
   if(task.wraps_a_wait, _declare_inline(block, context));
-  emit_task_resume_and_step_head(&block.*.*.async_block_id, &struct_name, &block.*.*.resume_function_name, &result_c, true, io_ends, context);
+  emit_task_resume_and_step_head(&block.*.*.async_block_id, &struct_name, &block.*.*.resume_function_name, &result_c, io_ends, context);
   (printer.write)(&struct_name, context);
   context.base.emitter.clear_yo_line_position();
   context.base.emitter.emit_line("}");
@@ -3937,158 +1502,9 @@ _emit_lowered_block :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, pri
   _emit_lowered_dispose(block, task, context);
   context.base.emitter.emit_line("");
   offset := if(io_ends, future_vt_io_offset(&struct_name, &Option(String).Some(String.from(TASK_IO_FIELD))), _io_offset_of(block));
-  ready := Option(ArrayList(String)).Some(_frame_ready_lines(&struct_name, task, context));
+  ready := _frame_ready_lines(&struct_name, task, context);
   _emit_abort_hook_and_constructor(block, &offset, &ready, context);
 });
-_emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, printer : &TaskPrinter, context : &mut FunctionGenerationContext) -> unit)({
-  match(
-    _lowered_task(block, printer, context),
-    .Some(task) => {
-      _emit_lowered_block(block, &task, printer, context);
-      return(());
-    },
-    .None => ()
-  );
-  // Cross-boundary analysis (segment-locals become C locals).
-  cbr := _block_cross_boundary(block, context);
-  await_future_temp_var_aliases := cbr.await_future_temp_var_aliases.clone();
-  osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &block.*.*.analysis.captured_variables, &await_future_temp_var_aliases, context);
-  overlapping_slot_aliases := osr.slot_aliases.clone();
-  mut(filtered) := frame_variables(&block.*.*.analysis.captured_variables, &cbr.cross_boundary_ids, &await_future_temp_var_aliases, &overlapping_slot_aliases);
-  // Register closure-param slots as state-machine variables (the atom
-  // emitter emits sm->__yo_param_<i>). See [[yo-anon-closure-param-name-extraction]].
-  match(
-    &block.*.*.closure_param_slots,
-    .Some(cps) => {
-      (mut(cp) : usize) = usize(0);
-      while(cp < cps.len(), {
-        match(
-          cps.get(cp).cloned(),
-          .Some(slot) => {
-            slot_var_id := `__closure_param_${cp.to_string()}`;
-            filtered.push(_make_sm_captured_variable(&slot_var_id, slot.param_name.clone(), &slot.param_type, CapturedVariableKind.Local));
-          },
-          .None => ()
-        );
-        cp = (cp + usize(1));
-      });
-    },
-    .None => ()
-  );
-  filtered_analysis := AwaitAnalysisResult(
-    await_points : _share_await_points(&block.*.*.analysis.await_points),
-    captured_variables : filtered,
-    has_awaits : block.*.*.analysis.has_awaits,
-    variable_id_remapping : block.*.*.analysis.variable_id_remapping.clone()
-  );
-  // SM var map: filtered vars + capture-struct fields (as outer vars).
-  sm_var_map := HashMap(String, CapturedVariable).new();
-  (mut(fi) : usize) = usize(0);
-  fcvs := &filtered_analysis.captured_variables;
-  while(fi < fcvs.len(), {
-    match(
-      fcvs.get(fi).cloned(),
-      .Some(v) => {
-        sm_var_map.insert(v.base.id.to_string(), v);
-      },
-      .None => ()
-    );
-    fi = (fi + usize(1));
-  });
-  match(
-    &block.*.*.capture_type,
-    .Some(cap_ty) => {
-      cap_id := match(cap_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-      cap_fields := match(get_struct_fields(&cap_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
-      (mut(cfi) : usize) = usize(0);
-      while(cfi < cap_fields.len(), {
-        match(
-          cap_fields.get(cfi).cloned(),
-          .Some(field) => {
-            sm_var_map.insert(field.label.clone(), _make_sm_captured_variable(field.label.clone(), field.label.clone(), &field.ty, CapturedVariableKind.Outer));
-          },
-          .None => ()
-        );
-        cfi = (cfi + usize(1));
-      });
-    },
-    .None => ()
-  );
-  saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map));
-  // Merged field aliases: await_future_N + slot_N + closure-param slot fields.
-  merged_aliases := _copy_string_map(&await_future_temp_var_aliases);
-  for(&overlapping_slot_aliases, (k, v) => {
-    merged_aliases.insert(k.clone(), v.clone());
-  });
-  match(
-    &block.*.*.closure_param_slots,
-    .Some(cps) => {
-      (cp2 : usize) = usize(0);
-      while(cp2 < cps.len(), {
-        match(
-          cps.get(cp2).cloned(),
-          .Some(slot) => {
-            merged_aliases.insert(`__closure_param_${cp2.to_string()}`, slot.field_name.clone());
-          },
-          .None => ()
-        );
-        cp2 = (cp2 + usize(1));
-      });
-    },
-    .None => ()
-  );
-  saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(merged_aliases));
-  block_holds := collect_operand_holds(&block.*.*.body_expr, context);
-  saved_operand_holds := replace(&mut context.sm_operand_holds, Option(HashSet(usize)).Some(operand_hold_ids(&block_holds, false)));
-  saved_address_holds := replace(&mut context.sm_address_holds, Option(HashSet(usize)).Some(operand_hold_ids(&block_holds, true)));
-  // Resume function (returns local-var drops). It is its own C function, so
-  // it gets its own declared-name set and block-scope stack, seeded with its
-  // one parameter `sm`, exactly as generate_function does for a body. The
-  // drop gates read them (`_keep_pending_drop`, generate_deferred_drop_
-  // expressions): without its own stack, a temp the resume function declares
-  // was never on the stack the gate reads, so its scope-end drop was skipped
-  // (issues/fixed/an-awaited-match-scrutinee-is-never-released.md).
-  prev_declared := Rc.clone(context.base.declared_c_var_names);
-  prev_scopes := Rc.clone(context.base.declared_scopes);
-  prev_declared_ref := context.base.emitter.declared_ref.clone();
-  prev_scope_ref := context.base.emitter.scope_ref.clone();
-  context.base.declared_c_var_names = Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
-  declare_c_var_name(&context.base, String.from("sm"));
-  context.base.declared_scopes = Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  push_declared_scope(&context.base, String.from("sm"));
-  context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
-  context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
-  saved_binding_ids := replace(&mut context.state_machine_binding_ids, Option(HashSet(String)).Some(HashSet(String).new()));
-  // [`#line` directives] The resume function's prologue and the dispatch
-  // switch around the body are compiler-generated; the body's statements set
-  // their own `.yo` positions inside. Restore honest C numbering before and
-  // after so the setter/dispose/ctor scaffolding that follows reports real C.
-  context.base.emitter.clear_yo_line_position();
-  step_result_c := _step_result_c(block);
-  local_var_drops := generate_async_block_resume_function_inline(&block.*.*.body_expr, block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), &filtered_analysis, &block.*.*.future_type, &block.*.*.capture_type, &step_result_c, context);
-  context.base.emitter.clear_yo_line_position();
-  context.base.emitter.declared_ref = prev_declared_ref;
-  context.base.emitter.scope_ref = prev_scope_ref;
-  context.base.declared_c_var_names = prev_declared;
-  context.base.declared_scopes = prev_scopes;
-  context.base.emitter.emit_string_line(String.from(""));
-  vt_io_offset := _io_offset_of(block);
-  // Restore context.
-  context.state_machine_variables = saved_sm_vars;
-  context.state_machine_field_aliases = saved_field_aliases;
-  context.sm_operand_holds = saved_operand_holds;
-  context.sm_address_holds = saved_address_holds;
-  context.base.emitter.emit_string_line(String.from(""));
-  // Dispose function.
-  generate_async_block_state_dispose_function(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.dispose_function_name.clone(), &block.*.*.result_type, &block.*.*.capture_type, &filtered_analysis, &local_var_drops, &cbr.cross_boundary_ids, &await_future_temp_var_aliases, &overlapping_slot_aliases, &osr.slots, context);
-  context.state_machine_binding_ids = saved_binding_ids;
-  context.base.emitter.emit_string_line(String.from(""));
-  _emit_abort_hook_and_constructor(block, &vt_io_offset, &Option(ArrayList(String)).None, context);
-});
-/// Generate all deferred async-block implementations (resume / dispose
-/// / constructor), after all regular functions. Index-based loop because emitting a
-/// block's resume may discover nested async blocks (pushed during iteration); their
-/// struct definitions are emitted before they are processed.
 /// The deferred list's current length. Emitting one block can register nested
 /// ones (an `io.async` or spawn inside its body), so the emission loop re-reads
 /// the list on every step instead of iterating a snapshot taken before it.
@@ -4098,50 +1514,19 @@ _deferred_blocks_len :: (fn(context : &FunctionGenerationContext) -> usize)(
 _deferred_block_at :: (fn(context : &FunctionGenerationContext, i : usize) -> Option(DeferredAsyncBlock))(
   match(&context.deferred_async_blocks, .Some(b) => b.get(i).cloned(), .None => Option(DeferredAsyncBlock).None)
 );
-generate_deferred_async_blocks :: (fn(printer : &TaskPrinter, context : &mut FunctionGenerationContext) -> unit)({
+/// Write the code of every task that the bodies made: the step from its lowered
+/// body, and around it the frame's release and walk, the resume, the abort hook
+/// and the constructors. A step may make more of them.
+generate_deferred_async_blocks :: (fn(printer : &TaskPrinter, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   if(_deferred_blocks_len(context) == usize(0), return());
-  // Struct definitions first (dependency-safe order).
-  emit_deferred_async_block_struct_definitions(context);
   context.base.emitter.emit_string_line(String.from("// Deferred async block implementations"));
-  (i : usize) = usize(0);
-  while(i < _deferred_blocks_len(context), {
-    prev_length := _deferred_blocks_len(context);
-    match(_deferred_block_at(context, i), .Some(block) => _emit_one_deferred_async_block(&block, printer, context), .None => ());
-    // Emit struct definitions for any nested async blocks discovered during resume.
-    new_length := _deferred_blocks_len(context);
-    if(new_length > prev_length, {
-      (ni : usize) = prev_length;
-      while(ni < new_length, {
-        match(
-          _deferred_block_at(context, ni),
-          .Some(nb) => {
-            ncbr := _block_cross_boundary(&nb, context);
-            nosr := compute_overlapping_slots(&ncbr.cross_boundary_ids, &ncbr.variable_segments, &nb.*.analysis.captured_variables, &ncbr.await_future_temp_var_aliases, context);
-            emit_async_block_struct_definition(
-              AsyncBlockStructInfo(
-                async_block_id : nb.*.async_block_id.clone(),
-                struct_name : nb.*.struct_name.clone(),
-                result_type : Rc.clone(nb.*.result_type),
-                result_type_c_name : nb.*.result_type_c_name.clone(),
-                capture_type : nb.*.capture_type.clone(),
-                analysis : nb.*.analysis.clone(),
-                cross_boundary_ids : Option(HashSet(String)).Some(replace(&mut ncbr.cross_boundary_ids, HashSet(String).new())),
-                await_future_temp_var_aliases : Option(HashMap(String, String)).Some(ncbr.await_future_temp_var_aliases.clone()),
-                overlapping_slot_aliases : Option(HashMap(String, String)).Some(nosr.slot_aliases.clone()),
-                overlapping_slots : Option(ArrayList(OverlappingSlot)).Some(replace(&mut nosr.slots, ArrayList(OverlappingSlot).new())),
-                closure_param_slots : nb.*.closure_param_slots.clone(),
-                operand_holds : collect_operand_holds(&nb.*.body_expr, context),
-                site : _block_site(&nb.*.body_expr)
-              ),
-              context
-            );
-          },
-          .None => ()
-        );
-        ni = (ni + usize(1));
-      });
-    });
-    i = (i + usize(1));
+  (mut(i) : usize) = usize(0);
+  while(i < _deferred_blocks_len(context), i = (i + usize(1)), {
+    match(
+      _deferred_block_at(context, i),
+      .Some(block) => match(_lowered_task(&block, printer, context), .Some(task) => _emit_lowered_block(&block, &task, printer, context), .None => ()),
+      .None => ()
+    );
   });
   // Every body is generated: the frames' embedded children are known.
   flush_sm_struct_definitions(context);
@@ -4315,9 +1700,9 @@ preregister_async_blocks_in_expr :: (fn(expr : &AstExpr, context : &mut Function
             // (preregister says _state_t, body emits _sync_fut_t) makes every
             // declaration-time return-type lookup miss or point at a struct
             // that is never defined.
-            has_await_analysis := io_async_await_analysis(expr, context).is_some();
-            struct_name := if(has_await_analysis, `${async_block_id}_state_t`, `${async_block_id}_sync_fut_t`);
-            kind_label := if(has_await_analysis, String.from("state machine"), String.from("sync future"));
+            suspends := io_async_suspends(expr, context);
+            struct_name := if(suspends, `${async_block_id}_state_t`, `${async_block_id}_sync_fut_t`);
+            kind_label := if(suspends, String.from("state machine"), String.from("sync future"));
             _set_async_sm_struct_name(expr, struct_name.clone(), context);
             context.base.emitter.emit_declaration_string_line(`typedef struct ${struct_name.clone()}_struct ${struct_name.clone()}; // Forward declaration for io.async ${kind_label}`);
             // The future's value is its captures (AFA-2); the cell above is
@@ -4630,46 +2015,27 @@ _define_sync_future :: (
   context.base.emitter.emit_declaration_line("");
   _emit_sync_frame(struct_name, fv, site, result_type, stores_result, result_type_c_name, ccn, eff_capture_type, sync_param_slots, cfn, &call_args, &capture_inline_lines, context);
 });
-/// The future of an `io.async` whose body never awaits, whose code is written.
-_DefinedSync :: struct(
-  future_type : TypeValue,
-  value : FutureValueInfo,
-  /// What the future holds of its operand (`_operand_record`), and its C type.
-  held : Option(TypeValue),
-  held_c_type : String,
-  /// It holds a function value.
-  is_function : bool,
-  /// It holds a closure's value, not a literal's captures.
-  is_closure_value : bool,
-  /// The operand's own C, when the caller asked for it.
-  operand : String
-);
-_no_sync_definition :: (fn(message : &str, ensures(none.is_none())) -> (none : Option(_DefinedSync)))({
-  codegen_fatal(message.to_owned());
-  .None
-});
 /// Write the code of the future of `expr`, an `io.async` whose body never
-/// awaits. With `operand_indent` the operand is generated on the way, at that
-/// indentation (`_DefinedSync.operand`).
+/// awaits.
 ///
 /// The closure's C function name comes from the closure-arg's
 /// `closure_function_value` FuncVal func_id (via get_function_entry); the
 /// closure's runtime params + evidence come from the closure-arg's Func type
 /// directly.
-_define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), context : &mut FunctionGenerationContext, ensures(defined.is_none() || context.base.get_expr_info(expr).is_some())) -> (defined : Option(_DefinedSync)))({
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(_no_sync_definition("io.async missing ExprInfo")));
+_define_sync_async :: (fn(expr : &AstExpr, context : &mut FunctionGenerationContext, ensures(context.base.functions.len() >= old(context.base.functions.len()))) -> unit)({
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal(String.from("io.async missing ExprInfo"))));
   future_type := Rc.clone(ei.ty());
   if(!type_implements_future(&future_type), {
-    return(_no_sync_definition("io.async must return a Future type"));
+    return(codegen_fatal(String.from("io.async must return a Future type")));
   });
-  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(_no_sync_definition("Could not extract Future trait type")));
+  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(codegen_fatal(String.from("Could not extract Future trait type"))));
   // Closure argument expression + its info.
   closure_arg := match(
     &ei.runtime_arg_exprs_in_order(),
-    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(_no_sync_definition("Missing closure argument for io.async"))),
-    .None => return(_no_sync_definition("Missing closure argument for io.async"))
+    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(codegen_fatal(String.from("Missing closure argument for io.async")))),
+    .None => return(codegen_fatal(String.from("Missing closure argument for io.async")))
   );
-  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(_no_sync_definition("Missing closure argument for io.async")));
+  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(codegen_fatal(String.from("Missing closure argument for io.async"))));
   // The closure-typing metadata (closure_function_value / capture_type) is set by
   // closure-type.yo on the ORIGINAL closure expr (the FnCall's args[0]); the
   // runtime-arg expr may be a distinct node carrying only the plain value. Consult
@@ -4772,12 +2138,9 @@ _define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), con
     g_async_block_result_types.with_mut({ per_clone_key, result_type : Rc.clone(result_type) }(m) => m.insert(per_clone_key.clone(), result_type.clone()));
   });
   result_type_c_name := get_type_string(&result_type, &mut context.base);
-  struct_name := match(expr_info_async_state_machine_struct_name(&ei), .Some(s) => s, .None => return(_no_sync_definition("Missing sync future struct name")));
+  struct_name := match(expr_info_async_state_machine_struct_name(&ei), .Some(s) => s, .None => return(codegen_fatal(String.from("Missing sync future struct name"))));
   dispose_function_name := `${struct_name.clone()}_dispose`;
   resume_function_name := `${struct_name.clone()}_resume`;
-  // Generate the closure argument value (registers the closure fn + emits capture
-  // struct declarations as a side effect), then resolve its C function name.
-  operand := match(operand_indent, .Some(indent) => _call_generate_expr(&closure_arg, indent.clone(), context), .None => String.new());
   // The closure's FuncVal: prefer closure_function_value; the closure may
   // instead be carried as an ordinary anon-fn `value` (set by
   // anonymous-function.yo), so fall back to cei.value when
@@ -4831,8 +2194,8 @@ _define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), con
     )
   );
   capture_c_name := match(&eff_capture_type, .Some(cap_ty) => Option(String).Some(if(held_function.is_some(), get_type_string(cap_ty, &mut context.base), _find_capture_type_c_name(&cap_ty.*, context))), .None => Option(String).None);
-  cfn := match(closure_function_c_name, .Some(n) => n, .None => return(_no_sync_definition("no closure FUNCTION for io.async sync path")));
-  ccn := match(capture_c_name, .Some(n) => n, .None => return(_no_sync_definition("no CAPTURE type for io.async sync path")));
+  cfn := match(closure_function_c_name, .Some(n) => n, .None => return(codegen_fatal(String.from("no closure FUNCTION for io.async sync path"))));
+  ccn := match(capture_c_name, .Some(n) => n, .None => return(codegen_fatal(String.from("no CAPTURE type for io.async sync path"))));
   // Discover the closure's runtime parameters (non-comptime; its `io`).
   // Func.param_types already excludes comptime params.
   sync_param_slots := ArrayList(SyncParamSlot).new();
@@ -4853,11 +2216,11 @@ _define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), con
     _ => ()
   );
   // The future's value is its captures (AFA-2); the constructor below makes
-  // the cell when the future starts (`future_start_code`).
+  // the cell when the future starts (`future_start_code_of_c_type`).
   fv := match(
     context.base.get_type_c_name(type_key(&future_type)),
-    .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(_no_sync_definition("io.async sync future without a registered future value"))),
-    .None => return(_no_sync_definition("io.async sync future without a registered future value"))
+    .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(codegen_fatal(String.from("io.async sync future without a registered future value")))),
+    .None => return(codegen_fatal(String.from("io.async sync future without a registered future value")))
   );
   // The slot of the future can state an output that its body never gives
   // (`(f : Impl(Future(i32))) = io.async(_io => panic("x"))`): the body's C
@@ -4872,166 +2235,31 @@ _define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), con
   if(!context.base.frame_infos.contains_key(&fv.c_name), {
     _define_sync_future(&struct_name, &fv, &_block_site(expr), &result_type, &result_type_c_name, &ccn, &cfn, &eff_capture_type, held_function.is_some(), stores_result, &sync_param_slots, context);
   });
-  .Some(
-    _DefinedSync(
-      future_type : future_type,
-      value : fv,
-      held : eff_capture_type,
-      held_c_type : ccn,
-      is_function : held_function.is_some(),
-      is_closure_value : closure_value.is_some(),
-      operand : operand
-    )
-  )
-});
-/// Generate C for `io.async(closure)` as a LAZY synchronous future (no await
-/// points). The closure is NOT called at io.async time; its function pointer +
-/// capture live in the future struct, and io.await's resume call executes it.
-///
-/// The closure's C function name comes from the closure-arg's
-/// `closure_function_value` FuncVal func_id (via get_function_entry); the
-/// closure's runtime params + evidence come from the closure-arg's Func type
-/// directly.
-generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  made := match(_define_sync_async(expr, &Option(String).Some(indent.clone()), context), .Some(defined) => defined, .None => return(String.new()));
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.new()));
-  capture_field_count := match(&made.held, .Some(cap_ty) => match(cap_ty, Rc(.Struct({ field_labels : fl })) => fl.len(), _ => usize(0)), .None => usize(0));
-  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => fresh_local_name(String.from("__io_async_result_"), &context.base.current_function_name)), false);
-  var_type_and_name := get_variable_type_string(&made.future_type, result_var.clone(), &mut context.base);
-  // The captures. For a no-capture closure the capture struct is empty, so
-  // the closure value (an anon-fn function reference) is NOT a capture
-  // struct — initialize the empty capture directly. With captures,
-  // `made.operand` is the capture-struct value.
-  capture_value := cond(
-    made.is_function => `(${made.held_c_type})(${made.operand})`,
-    made.is_closure_value => made.operand.clone(),
-    (capture_field_count == usize(0)) => `(${made.held_c_type}){0}`,
-    true => {
-      // Build the capture-struct literal `(<cap>){ .field = field, ... }` from the
-      // capture struct's field labels — each captured field is the same-named
-      // variable in scope at the io.async call site. (The closure `value` is a
-      // function reference, not a capture struct, so it cannot be used here.)
-      cap_labels := match(&made.held, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
-      cap_types := match(&made.held, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
-      lit := String.from("(");
-      lit.push_str(made.held_c_type.as_str());
-      lit.push_str("){ ");
-      (cli : usize) = usize(0);
-      (lit_first : bool) = true;
-      while(cli < cap_labels.len(), {
-        // A unit field is erased from the capture struct: no initializer.
-        if(match(cap_types.get(cli), .Some(ft) => is_unit_type(&ft), .None => false), {
-          cli = (cli + usize(1));
-          continue;
-        });
-        if(!lit_first, {
-          lit.push_str(", ");
-        });
-        lit_first = false;
-        lbl := match(cap_labels.get_cloned(cli), .Some(l) => l, .None => String.from(""));
-        lbl_c := sanitize_for_c_identifier(lbl.clone(), false);
-        lit.push_str(".");
-        lit.push_str(lbl_c.as_str());
-        lit.push_str(" = ");
-        // A captured field is normally the same-named variable in scope at the
-        // io.async call site. When the call sits INSIDE another closure whose
-        // OWN captures hold the name, it is only reachable through the enclosing
-        // capture context (`((<cap>*)closure_context)->name`) — nested async
-        // blocks emitted `.total = total` as an undeclared identifier. PRECEDENCE
-        // (the v11 lesson, issues/retired/yo-self-async-emission-cluster.md): an
-        // IN-SCOPE C local/param wins — the captures side-table can hold names
-        // that are REAL C parameters of the current fn (the SM's `io`
-        // parameter), and rewriting those referenced a nonexistent capture field.
-        lbl_in_scope := context.base.declared_scopes.*.with({ &lbl_c }(ds_s) => scope_stack_contains(ds_s, lbl_c.clone()));
-        lbl_read := cond(
-          lbl_in_scope => lbl_c.clone(),
-          match(
-            &context.current_closure_captures,
-            .Some(caps9) => caps9.contains(lbl.clone()),
-            .None => false
-          ) => match(
-            &context.current_closure_capture_type_c_name,
-            .Some(ecap9) => `((${ecap9}*)closure_context)->${sanitize_for_c_identifier(lbl.clone(), false)}`,
-            .None => `closure_context->${sanitize_for_c_identifier(lbl.clone(), false)}`
-          ),
-          // Inside an ENCLOSING state machine (a sync io.async future built in
-          // an async while-loop body), the captured variable is an SM field —
-          // map it through the sm-> alias/capture resolution. A bare label
-          // referenced identifiers that do not exist in the resume fn ("use of
-          // undeclared identifier 'i'/'a'/'responses'", sync-future-in-SM arms).
-          true => match(
-            _generate_sm_atom(expr, lbl.clone(), context),
-            .Some(sm_lbl) => sm_lbl,
-            .None => lbl_c.clone()
-          )
-        );
-        lit.push_str(lbl_read.as_str());
-        cli = (cli + usize(1));
-      });
-      lit.push_str(" }");
-      // `made.operand` — when the closure arg has captures — is the stack temp
-      // the closure emitter built for its capture struct (`__capture_<fid>_N`,
-      // exprs/closures.yo), which owns every captured value. Install THAT: the
-      // future owns it and the dispose releases it. Re-copying the fields from
-      // their names (the label literal) left that temp orphaned — one leaked
-      // reference per captured value per io.async call
-      // (issues/fixed/io-async-closure-captures-never-released.md). The literal
-      // stays as the fallback for a closure value that is not a capture temp.
-      if(made.operand.starts_with(String.from("__capture_")), made.operand.clone(), lit)
-    }
-  );
-  _emit_future_value_init(&var_type_and_name, &result_var, &made.value, &Option(String).Some(capture_value), indent, context);
-  result_var
 });
 /// Write the code of the future of the `io.async` call `expr`, and nothing of
 /// the call: for a body printed from its lowered form, which makes the value
-/// itself (`src/codegen/yir/starts.yo`). Once a program, for both emitters.
+/// itself (`src/codegen/yir/starts.yo`). Once a program.
 define_async_future :: (fn(expr : &AstExpr, context : &mut FunctionGenerationContext, ensures(context.base.functions.len() >= old(context.base.functions.len()))) -> unit)({
   // The two kinds as `_generate_call` tells them apart.
-  analysis := io_async_await_analysis(expr, context);
-  body := if(analysis.is_some(), io_async_closure_body(expr, context), Option(AstExpr).None);
-  if(body.is_some(), {
-    _block := _define_async_block(expr, &body, &analysis, context);
-  }, {
-    _future := _define_sync_async(expr, &Option(String).None, context);
-  });
+  body := if(io_async_suspends(expr, context), io_async_closure_body(expr, context), Option(AstExpr).None);
+  if(body.is_some(), _define_async_block(expr, &body, context), _define_sync_async(expr, context));
 });
 export(
   is_async_runtime_extern_name,
   SyncParamSlot,
   future_vt_io_offset,
-  AsyncBlockStructInfo,
-  emit_async_block_struct_definition,
-  emit_deferred_async_block_struct_definitions,
-  generate_async_block_state_dispose_function,
   generate_async_block_constructor,
-  generate_async_block,
   io_async_closure_body,
   TaskPrinter,
   LoweredTask,
   generate_deferred_async_blocks,
   preregister_async_blocks_in_expr,
   preregister_async_block_types,
-  generate_io_async_sync_call,
   define_async_future,
-  io_async_await_analysis,
-  FusedAwaitSite,
-  fused_await_site,
-  fused_await_sites,
-  emit_fused_await,
-  frame_cross_boundary,
-  kind_frame_captures,
-  frame_variables,
-  frame_local_drop_lines,
-  collect_operand_holds,
-  operand_hold_ids,
-  OperandHold,
-  _build_async_capture_struct_literal,
   _find_capture_type_c_name,
   _owned_capture_fields,
   _lent_param_capture_fields,
   _emit_frame_capture_drops,
   _rc_field_drop_line,
-  _make_sm_captured_variable,
   _capture_struct_fields
 );

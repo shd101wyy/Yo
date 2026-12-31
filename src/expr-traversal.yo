@@ -20,116 +20,15 @@
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{
-  AstExpr,
-  ast_expr_id,
-  ast_expr_token,
-  ast_expr_is_atom,
-  ast_expr_is_atom_of,
-  ast_expr_is_fn_call_of,
-  ast_call_args_unmarked,
-  is_function_literal,
-  nested_body_capture_list,
-  make_err_expr,
-  BK_BREAK,
-  BK_RETURN,
-  BK_COND,
-  BK_MATCH,
-  BK_BEGIN,
-  BK_WHILE,
-  BK_FOR,
-  BK_CONTINUE,
-  BK_IMPL_UPPER,
-  ast_expr_is_fn_call,
-  BK_FN,
-  BK_GENERIC,
-  BK_COMPTIME,
-  BK_IMPL_LOWER,
-  BF_YIELD,
-  BF_GEN,
-  BF_CORO
-} :: import("./expr.yo");
+{ HashSet } :: import("std/collections/hash-set");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_call_args_unmarked, is_function_literal, nested_body_capture_list, make_err_expr, BK_BREAK, BK_RETURN, BK_COND, BK_MATCH, BK_WHILE, BK_FOR, BK_CONTINUE, BK_IMPL_UPPER, ast_expr_is_fn_call, BK_FN, BK_GENERIC, BK_COMPTIME, BK_IMPL_LOWER } :: import("./expr.yo");
 { lookup_lowering } :: import("./expr-info.yo");
-{ codegen_tables_enabled, canonical_module_path, module_text, row_in_text } :: import("./utils.yo");
+{ codegen_tables_enabled, canonical_module_path } :: import("./utils.yo");
 { is_io_await_call, is_io_async_call } :: import("./evaluator/async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("./token.yo");
 { TokenAndError, format_error_messages_with_help, with_code } :: import("./error.yo");
 { E_TYPE_BINDER_SHADOWS } :: import("./diagnostics.yo");
-/// Traverse an evaluated expression tree checking for a `return` usage.
-/// Skips new function/closure boundaries; recurses into cond/match
-/// branches.
-///
-/// The lowering case is omitted — `ExprInfo.lowered_to` lives in
-/// a side table (`ExprInfoTable`) and is not reachable from a raw `AstExpr`,
-/// so this helper is an AST-only baseline.
-expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => {
-      v := tok.*.*.value.*.clone();
-      v == BK_RETURN
-    },
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, .None), {
-        return(true);
-      });
-      is_cond := ast_expr_is_fn_call_of(e, BK_COND, .None);
-      is_match := ast_expr_is_fn_call_of(e, BK_MATCH, .None);
-      if(is_cond || is_match, {
-        if(recur(&func_box.*), {
-          return(true);
-        });
-        na := args.len();
-        (ia : usize) = usize(0);
-        (found_a : bool) = false;
-        while((ia < na) && !found_a, {
-          arg_a := match(args.get(ia).cloned(), .Some(a) => a, .None => make_err_expr());
-          is_branch_arrow := ast_expr_is_fn_call_of(&arg_a, "=>", .None);
-          if(is_branch_arrow, {
-            inner_args := match(
-              arg_a,
-              Rc(.FnCall(_, _, Rc(ia_inner), _, _)) => ia_inner.clone(),
-              Rc(.Atom(..)) => ArrayList(AstExpr).new()
-            );
-            ni := inner_args.len();
-            (ji : usize) = usize(0);
-            while((ji < ni) && !found_a, {
-              bp := match(inner_args.get(ji).cloned(), .Some(a) => a, .None => make_err_expr());
-              if(recur(&bp), {
-                found_a = true;
-              });
-              ji = (ji + usize(1));
-            });
-          }, {
-            if(recur(&arg_a), {
-              found_a = true;
-            });
-          });
-          ia = (ia + usize(1));
-        });
-        return(found_a);
-      });
-      if(is_function_literal(e), {
-        return(false);
-      });
-      if(recur(&func_box.*), {
-        return(true);
-      });
-      n := args.len();
-      (i : usize) = usize(0);
-      (found : bool) = false;
-      while((i < n) && !found, {
-        arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-        if(recur(&arg), {
-          found = true;
-        });
-        i = (i + usize(1));
-      });
-      found
-    }
-  )
-);
 /// Whether `expr`, a loop's body, holds a `continue` of that loop: a nested
 /// `while` or `for` owns the `continue`s in it, and a function or closure
 /// body is a boundary. A `continue` under a branch makes no control-flow flag
@@ -254,29 +153,6 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
     }
   )
 );
-/// Whether `expr` holds a `yield` of the body it is in: a nested `gen` or
-/// `coro` body is a body of its own (and a closure cannot yield, E0941), but
-/// its capture list is evaluated here (`nested_body_capture_list`).
-/// A lowered call is read through its lowering.
-expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
-  match(lookup_lowering(ast_expr_id(expr)), .Some(me) => return(recur(&me)), .None => ());
-  match(
-    expr,
-    Rc(.Atom(..)) => false,
-    Rc(.FnCall(_, fn_box, Rc(args), _, _)) => cond(
-      ast_expr_is_fn_call_of(expr, BF_YIELD, Option(usize).None) => true,
-      (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None)) => match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false),
-      true => {
-        (found : bool) = recur(&fn_box.*);
-        (i : usize) = usize(0);
-        while(!found && (i < args.len()), i = (i + usize(1)), {
-          found = recur(&args(i));
-        });
-        found
-      }
-    )
-  )
-});
 /// Walk `expr` looking for an `io.await(...)` call. Skips nested `io.async(...)`
 /// scopes and function/closure boundaries (`=>`), but recurses directly into
 /// `cond`/`match` branch parts (bypassing the `=>` boundary check there).
@@ -458,235 +334,22 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
     }
   )
 );
-// ---- Await-site fusion, F1 (plans/reference/ASYNC_AWAIT_SITE_FUSION.md) ----------
-// An immediately awaited call whose callee is a single-await `io.async`
-// wrapper (`TcpStream.read`, `File.write`, ...) can run in its caller's frame
-// instead of as a state machine of its own. F1 only decides and records it:
-// the evaluator sees the callee's body at the call (`_evaluate_funcval_runtime_call`),
-// and codegen reports the verdict at each await under `YO_DEBUG_FUSION`.
-/// The statements of a block (`begin(...)`), or the expression itself.
-_fusion_statements :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
-  if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None), {
-    return(match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), _ => ArrayList(AstExpr).new()));
+/// The functions whose evaluated body awaits: an `io.async` call of one makes a
+/// task that suspends (`note_awaiting_body`).
+(g_awaiting_bodies : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+/// Whether `body`, the evaluated body of the function `func_id`, awaits. The
+/// answer is kept for codegen (`body_awaits`), but by a command that never
+/// generates code.
+note_awaiting_body :: (fn(func_id : &FuncId, body : &AstExpr, ensures(!awaits || !codegen_tables_enabled() || body_awaits(func_id))) -> (awaits : bool))({
+  awaits := expr_contains_await(body);
+  if(awaits && codegen_tables_enabled(), {
+    g_awaiting_bodies.with_mut({ func_id : func_id.clone() }(s) => s.insert(func_id));
   });
-  one := ArrayList(AstExpr).new();
-  one.push(Rc.clone(e.*));
-  one
+  awaits
 });
-/// Is `aw` an await whose own arguments do not await?
-_fusion_is_flat_await :: (fn(aw : &AstExpr) -> bool)(
-  if(
-    is_io_await_call(aw),
-    match(
-      aw,
-      Rc(.FnCall(_, _, Rc(args), _, _)) => {
-        (i : usize) = usize(0);
-        while(i < args.len(), {
-          if(match(args.get(i).cloned(), .Some(a) => expr_contains_await(&a), .None => false), {
-            return(false);
-          });
-          i = (i + usize(1));
-        });
-        true
-      },
-      _ => false
-    ),
-    false
-  )
-);
-/// Is `stmt` an await in statement position: the await itself, or a binding
-/// whose whole right-hand side is the await (`r := e.io.await(...)`,
-/// `(r : T) = e.io.await(...)`), with no other await inside it?
-_fusion_is_top_level_await :: (fn(stmt : &AstExpr) -> bool)(
-  match(
-    stmt,
-    Rc(.FnCall(_, f, Rc(args), _, _)) => if(
-      (ast_expr_is_atom_of(&f.*, ":=") || ast_expr_is_atom_of(&f.*, "=")) && (args.len() == usize(2)),
-      match(args.get(usize(1)).cloned(), .Some(rhs) => _fusion_is_flat_await(&rhs), .None => false),
-      _fusion_is_flat_await(stmt)
-    ),
-    _ => false
-  )
-);
-/// Does `e` contain a function or closure literal whose body names `name`?
-/// A `cond`/`match` arm's `=>` is not a closure: its parts are walked at the
-/// current depth, as `expr_contains_await` does.
-_fusion_closure_mentions :: (fn(e : &AstExpr, name : &String, inside_closure : bool) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => (inside_closure && (tok.*.*.value.* == name.*)),
-    Rc(.FnCall(_, f, Rc(args), _, _)) => {
-      is_cond_or_match := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
-      nested := (inside_closure || (!is_cond_or_match && is_function_literal(e)));
-      if(recur(&f.*, name, nested), {
-        return(true);
-      });
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-        // An arm `pattern => body`: walk its parts, not the arrow itself.
-        found := if(
-          is_cond_or_match && ast_expr_is_fn_call_of(&arg, "=>", .None),
-          match(
-            arg,
-            Rc(.FnCall(_, _, Rc(arm_parts), _, _)) => {
-              (j : usize) = usize(0);
-              (hit : bool) = false;
-              while((j < arm_parts.len()) && !hit, {
-                hit = match(arm_parts.get(j).cloned(), .Some(ap) => recur(&ap, name, nested), .None => false);
-                j = (j + usize(1));
-              });
-              hit
-            },
-            _ => false
-          ),
-          recur(&arg, name, nested)
-        );
-        if(found, {
-          return(true);
-        });
-        i = (i + usize(1));
-      });
-      false
-    }
-  )
-);
-/// The name a closure's single parameter binds: `e` for `e => ...` and for
-/// `(e : T) => ...`; empty for any other shape.
-_fusion_param_name :: (fn(pa : &AstExpr) -> String)(
-  cond(
-    ast_expr_is_atom(pa) => ast_expr_token(pa).*.value.*.clone(),
-    ast_expr_is_fn_call_of(pa, ":", .None) => match(
-      pa,
-      Rc(.FnCall(_, _, Rc(pargs), _, _)) => match(
-        pargs.get(usize(0)).cloned(),
-        .Some(pn) => if(ast_expr_is_atom(&pn), ast_expr_token(&pn).*.value.*.clone(), String.from("")),
-        .None => String.from("")
-      ),
-      _ => String.from("")
-    ),
-    true => String.from("")
-  )
-);
-/// Why a function body is or is not a fusable single-await `io.async`
-/// wrapper (the plan's §3.1 rules that can be read off the AST). `.None`:
-/// the body does not end in `io.async` at all, so it is no wrapper and gets
-/// no record. `.Some("")`: fusable. Otherwise `.Some(the rule that rejects it)`.
-async_wrapper_fusion_verdict :: (fn(body : &AstExpr) -> Option(String))({
-  stmts := _fusion_statements(body);
-  if(stmts.len() == usize(0), {
-    return(Option(String).None);
-  });
-  last := match(stmts.get(stmts.len() - usize(1)).cloned(), .Some(l) => l, .None => return(Option(String).None));
-  if(!is_io_async_call(&last), {
-    return(Option(String).None);
-  });
-  (i : usize) = usize(0);
-  while(i < (stmts.len() - usize(1)), {
-    if(match(stmts.get(i).cloned(), .Some(st) => expr_contains_await(&st), .None => false), {
-      return(Option(String).Some(String.from("the prologue before io.async awaits")));
-    });
-    // A prologue `return` leaves the wrapper before its future exists; fused,
-    // it would leave the caller.
-    if(match(stmts.get(i).cloned(), .Some(st) => expr_tree_contains_return(&st), .None => false), {
-      return(Option(String).Some(String.from("the prologue returns")));
-    });
-    i = (i + usize(1));
-  });
-  closure := match(last, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(c) => c, .None => return(Option(String).Some(String.from("io.async has no argument")))), _ => return(Option(String).None));
-  (param_name : String) = String.from("");
-  block := match(
-    closure,
-    Rc(.FnCall(_, f, Rc(cargs), _, _)) => if(ast_expr_is_atom_of(&f, "=>") && (cargs.len() == usize(2)), {
-      match(
-        cargs.get(usize(0)).cloned(),
-        .Some(pa) => {
-          param_name = _fusion_param_name(&pa);
-        },
-        .None => ()
-      );
-      match(cargs.get(usize(1)).cloned(), .Some(b) => b, .None => return(Option(String).Some(String.from("the io.async closure has no body"))))
-    }, return(Option(String).Some(String.from("the io.async argument is not an `e => { ... }` literal")))),
-    _ => return(Option(String).Some(String.from("the io.async argument is not a closure literal")))
-  );
-  bstmts := _fusion_statements(&block);
-  (awaits : usize) = usize(0);
-  (top_level : bool) = true;
-  (j : usize) = usize(0);
-  while(j < bstmts.len(), {
-    match(
-      bstmts.get(j).cloned(),
-      .Some(st) => if(expr_contains_await(&st), {
-        awaits = (awaits + usize(1));
-        if(!_fusion_is_top_level_await(&st), {
-          top_level = false;
-        });
-      }),
-      .None => ()
-    );
-    j = (j + usize(1));
-  });
-  if(awaits == usize(0), {
-    return(Option(String).Some(String.from("the io.async block does not await")));
-  });
-  if(awaits > usize(1), {
-    return(Option(String).Some(`the io.async block has ${awaits.to_string()} awaiting statements`));
-  });
-  if(!top_level, {
-    return(Option(String).Some(String.from("the await is not a top-level statement of the block")));
-  });
-  // A `return` in the block (and the one `try` expands to) leaves the
-  // wrapper's block: fused, it jumps to the site's exit (§3.1 rule 6).
-  if(param_name.len() == usize(0), {
-    return(Option(String).Some(String.from("the io.async closure's parameter is not a plain name")));
-  });
-  if(_fusion_closure_mentions(&block, param_name.clone(), false), {
-    return(Option(String).Some(String.from("the block captures its `Io` parameter in a closure")));
-  });
-  Option(String).Some(String.from(""))
-});
-/// A recorded fusion candidate: the callee's func_id, where its body is (for
-/// reports: a func_id hashes the module path), and its verdict (empty:
-/// fusable).
-FusionCandidate :: struct(func_id : FuncId, callee_at : String, verdict : String);
-derive(FusionCandidate, Clone);
-// Call expression id -> callee func_id, and func_id -> candidate (`.None`:
-// the callee is no `io.async` wrapper), computed once per function.
-(g_fusion_callee_of_call : RefCell(HashMap(String, FuncId))) = RefCell(HashMap(String, FuncId)).new(HashMap(String, FuncId).new());
-(g_fusion_candidate_of_fn : RefCell(HashMap(FuncId, Option(FusionCandidate)))) = RefCell(HashMap(FuncId, Option(FusionCandidate))).new(HashMap(FuncId, Option(FusionCandidate)).new());
-/// Record that `call` invokes the function `func_id` with body `body`, when
-/// that body is an `io.async` wrapper. Called by the evaluator at the call.
-record_await_fusion_candidate :: (fn(call : &AstExpr, func_id : &FuncId, body : &AstExpr) -> unit)({
-  if(!codegen_tables_enabled(), {
-    return(());
-  });
-  if(!g_fusion_candidate_of_fn.with({ func_id : &func_id.* }(m) => m.contains_key(func_id.clone())), {
-    tok := ast_expr_token(body);
-    candidate := match(
-      async_wrapper_fusion_verdict(body),
-      .Some(v) => Option(FusionCandidate).Some(
-        FusionCandidate(func_id : func_id.clone(), callee_at : `${module_text(&tok.*.module_path.*)}:${row_in_text(usize(tok.*.row))}:${tok.*.column.to_string()}`, verdict : v)
-      ),
-      .None => Option(FusionCandidate).None
-    );
-    fc_key := func_id.clone();
-    g_fusion_candidate_of_fn.with_mut({ fc_key, candidate }(m) => m.insert(fc_key, candidate));
-  });
-  // Only a wrapper's calls are recorded: every other call would grow the
-  // table for nothing.
-  if(match(g_fusion_candidate_of_fn.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()), .Some(c) => c.is_some(), .None => false), {
-    fc_call_key := ast_expr_id(call).to_string();
-    fc_callee := func_id.clone();
-    g_fusion_callee_of_call.with_mut({ fc_call_key, fc_callee }(m) => m.insert(fc_call_key, fc_callee));
-  });
-});
-/// The recorded candidate for `call`, if its callee is an `io.async` wrapper.
-await_fusion_candidate :: (fn(call : &AstExpr) -> Option(FusionCandidate))(
-  match(
-    g_fusion_callee_of_call.with({ call : &call.* }(m) => m.get(ast_expr_id(call).to_string()).cloned()),
-    .Some(fid) => match(g_fusion_candidate_of_fn.with(m => m.get(&fid).cloned()), .Some(c) => c, .None => Option(FusionCandidate).None),
-    .None => Option(FusionCandidate).None
-  )
+/// Whether the body of the function `func_id` awaits (`note_awaiting_body`).
+body_awaits :: (fn(func_id : &FuncId) -> bool)(
+  g_awaiting_bodies.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
 /// The body of a function-boundary node (`is_function_boundary_arrow`):
 /// the last argument of `params -> body` / `=>`, the only one of
@@ -869,20 +532,5 @@ check_type_binder_names :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .O
   });
   .Ok(())
 });
-export(
-  is_io_async_body_literal,
-  note_io_async_body_site,
-  is_io_async_body_site,
-  expr_tree_contains_return,
-  expr_contains_loop_terminator,
-  expr_contains_own_continue,
-  expr_contains_await,
-  expr_contains_yield,
-  expr_contains_while_with_await,
-  // Await-site fusion, F1
-  FusionCandidate,
-  async_wrapper_fusion_verdict,
-  record_await_fusion_candidate,
-  await_fusion_candidate
-);
+export(is_io_async_body_literal, note_io_async_body_site, is_io_async_body_site, expr_contains_loop_terminator, expr_contains_own_continue, expr_contains_await, expr_contains_while_with_await, note_awaiting_body, body_awaits);
 export(check_type_binder_names);

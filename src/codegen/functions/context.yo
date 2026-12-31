@@ -10,13 +10,8 @@
 { HashMap } :: import("std/collections/hash-map");
 { AstExpr } :: import("../../expr.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
-{ CapturedVariable, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
-{ CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name, deferred_drop_target_variable } :: import("../utils/index.yo");
-{ Token } :: import("../../token.yo");
-{ has_any_control_flow } :: import("../../expr-info.yo");
-{ get_state_machine_field_name } :: import("../async/state-machine-naming.yo");
+{ CodeGenContext } :: import("../utils/index.yo");
 /// One closure parameter slot — the `Io` an io.async body takes, supplied when
 /// the task starts (`__yo_future_set_io(fut, &io, size)`, or a parent frame's
 /// typed store), stored in a dedicated `__yo_param_<i>` slot on the SM struct. Defined here (not in exprs/async.yo) so
@@ -25,11 +20,7 @@ ClosureParamSlot :: struct(
   field_name : String,
   c_type : String,
   param_name : String,
-  param_type : TypeValue,
-  /// Where the closure literal declares the parameter (`module:row:col`),
-  /// or "" when unknown: the parameter's own local is the slot, not a
-  /// second state-machine field.
-  decl_site : String
+  param_type : TypeValue
 );
 // Never written after construction, so a value-like record: its Clone is the
 // field-wise copy (VERDICTS-13 §12; V5 part-B target a plain struct).
@@ -45,49 +36,19 @@ DeferredAsyncBlockData :: struct(
   constructor_name : String,
   dispose_function_name : String,
   future_type : TypeValue,
-  future_trait_type : TypeValue,
   result_type : TypeValue,
   result_type_c_name : String,
   capture_type : Option(TypeValue),
-  analysis : AwaitAnalysisResult,
   closure_param_slots : Option(ArrayList(ClosureParamSlot)),
-  /// The `io.async(...)` call this block lowers (0 for a plain async
-  /// block): an await-site fusion finds a wrapper's block by it.
+  /// The `io.async(...)` call this block lowers.
   source_call_id : usize
 );
-// A deferred block is never written after construction, and the block list,
-// the by-struct-name map and the topological sort share it: a read-only `Rc`
+// A deferred block is never written after construction: a read-only `Rc`
 // (V5 part B, class R).
 DeferredAsyncBlock :: Rc(DeferredAsyncBlockData);
-InAsyncStateMachine :: struct(future_type : TypeValue);
-derive(InAsyncStateMachine, Clone);
-/// Where a `return` in a fused wrapper's block goes
-/// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md §3.1 rule 6): it leaves the
-/// WRAPPER's block, so it ends the fused site, not the caller's state machine.
-/// `target` is the C lvalue that receives the site's value (empty when the
-/// caller does not read it), `output` the wrapper block's own result type,
-/// and `label` the site's exit; `used` records that a `return` jumped to it.
-FusedSiteExit :: struct(label : String, target : String, output : TypeValue, used : bool);
-derive(FusedSiteExit, Clone);
-/// A generator local that lives across a `yield` but is a C local from its
-/// binding (the statement `bind_stmt`) to the first statement of its block
-/// that suspends (`entry_stmt`), where it moves into its frame field once
-/// (late frame entry, VERDICTS-109): the setup before a generator's first
-/// suspension runs on locals, as a hand-written iterator's constructor does.
-/// `c_name` is the C local the binding declares.
-LateFrameEntry :: struct(id : String, bind_stmt : usize, entry_stmt : usize, c_name : String);
-derive(LateFrameEntry, Clone);
-/// One suspension point the single-pass lowering emitted
+/// One suspension point a task's step has
 /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 5): what the abort hook needs
 /// to cancel the future the task is suspended on in state `state`.
-/// A single-pass lowering await's result field in the task struct.
-InlineAwaitResultField :: struct(name : String, ty : TypeValue, expr : AstExpr);
-derive(InlineAwaitResultField, Clone);
-/// One `match` pattern binding in scope (`shadow_bindings`): the C local it
-/// was declared as and the binding's declaration token (`.None` for a
-/// pattern's hidden subject).
-ShadowBinding :: struct(c_name : String, decl : Option(Token));
-derive(ShadowBinding, Clone);
 InlineSuspension :: struct(
   /// The state that resumes after this await (the `__yo_resume_<state>` label).
   state : usize,
@@ -98,9 +59,8 @@ InlineSuspension :: struct(
   is_io : bool
 );
 derive(InlineSuspension, Copy, Clone);
-/// The single-pass lowering's state while ONE async block's resume function is
-/// generated: awaits are emitted inline where the expression generator reaches
-/// them (`emit_inline_await`), each allocating the next state.
+/// The state of the lowering while the step of ONE async block is printed: what
+/// its awaits start and wait for (`emit_lowered_await`).
 InlineSmLowering :: struct(
   async_block_id : String,
   resume_function_name : String,
@@ -108,114 +68,11 @@ InlineSmLowering :: struct(
   /// children its awaits embed are recorded under it
   /// (`CodeGenContext.frame_children`).
   struct_name : String,
-  next_state : usize,
-  /// The block's await analysis (result types of the awaits it knows).
-  analysis : AwaitAnalysisResult,
-  suspensions : ArrayList(InlineSuspension),
-  /// Await nodes already emitted — each must suspend exactly once.
-  emitted : HashSet(usize),
-  /// C names of the temps whose future an await moved into
-  /// `__yo_await_slot`: the slot releases the future, so the temp's own
-  /// scope-end drop is not emitted.
-  moved_into_slot : HashSet(String),
-  /// A read that MOVES a state-machine field out (the evaluator's
-  /// `consumed_at_token` is that read), by atom id: the C temp the value
-  /// was taken into when its slot was zeroed.
-  moved_reads : HashMap(usize, String),
-  /// A pattern binding's slot (`sm->field`) → the place in another slot it
-  /// was bound from, without a dup (`sm->var_r.data.Err.error`). Moving the
-  /// binding out moves the value out of that place too, so a consuming read
-  /// zeroes both: the abort dispose and the scrutinee's scope-end drop see
-  /// an empty payload instead of releasing the moved value again.
-  binding_sources : HashMap(String, String),
-  /// Set while a drop or RC builtin renders its operand: a drop releases
-  /// the slot's value where it stands and is emitted again on every exit
-  /// path, so its operand is not a move out of the slot.
-  rc_operand : bool,
-  /// The block's capture list is owned by the state machine (an `FnOnce`
-  /// capture struct, decision 37): its dispose drops every capture the body
-  /// did not move (each has a move flag), on every path, so the body's own
-  /// capture drops are not emitted.
-  owns_fnonce_captures : bool
+  suspensions : ArrayList(InlineSuspension)
 );
 FunctionGenerationContext :: struct(
   /// The base codegen context.
   base : CodeGenContext,
-  /// Type of the current function being generated.
-  current_function_type : Option(TypeValue),
-  /// Variables captured by the current closure function.
-  current_closure_captures : Option(ArrayList(String)),
-  /// Frame level of the captured variables.
-  current_closure_capture_frame_level : Option(usize),
-  /// C name of the capture struct type (e.g. "__yo_struct_abc_capture").
-  current_closure_capture_type_c_name : Option(String),
-  /// The function being generated is a closure (`is_closure_fn`): its C
-  /// function takes `void* closure_context` first, so a `recur` in its body
-  /// passes that context on (`generate_recur`).
-  current_function_is_closure : bool,
-  /// SSA-renamed variable id → original/canonical id (loop reassignment).
-  variable_id_remapping : Option(HashMap(String, String)),
-  /// Pending deferred drops from enclosing begin blocks (run before async
-  /// completion / early return).
-  pending_deferred_drops : Option(ArrayList(AstExpr)),
-  /// The `return` whose value is being emitted, until the first contract
-  /// check in it (return.yo's `emit_drops_before_exit_check`).
-  return_at : Option(AstExpr),
-  /// The drops that check emitted, by node id: the rest of the `return` leaves
-  /// them out (`drop_is_done`).
-  dropped_before_check : HashSet(usize),
-  /// Variables locally shadowed (e.g. match destructuring) — use the local C
-  /// var, not the SM field. Keyed by the SANITIZED C name.
-  local_shadowed_variables : Option(HashSet(String)),
-  /// The pattern bindings in scope for each shadowed SANITIZED name,
-  /// innermost last. A binding whose source C name is already declared in
-  /// an open enclosing C block (an enclosing local it shadows, or an outer
-  /// arm's binding) is declared under a fresh C name, so a drop the
-  /// compiler emits for the enclosing value inside the arm (an early
-  /// return's) still names it
-  /// (issues/fixed/2026-11-05-a-match-arm-binding-that-shadows-a-local-is-never-dropped.md).
-  shadow_bindings : Option(HashMap(String, ArrayList(ShadowBinding))),
-  /// Single-pass async lowering: the state-machine slot a shadowed name
-  /// (a match-arm binding) lives in. A shadowed name renders as that slot,
-  /// or as the C local when it has none; never through the env, whose
-  /// same-named variables are not the binding.
-  shadow_slots : Option(HashMap(String, String)),
-  /// The pattern bindings whose C local is a pointer to the part — a `mut`
-  /// or `&` match's place binding (plans/reference/VALUES_AND_OWNERSHIP.md decision 26)
-  /// or a reference payload's binding — so a read or a write goes through
-  /// it. Keyed by the binding's C local (`shadow_bindings`), not its source
-  /// name: same-named bindings of nested arms are separate locals, and only
-  /// some of them may be pointers.
-  place_bindings : Option(HashSet(String)),
-  /// Temp variable names already declared in the C output (avoid duplicates).
-  declared_temp_vars : Option(HashSet(String)),
-  /// Var names whose drops were already emitted inside short-circuit branches.
-  /// CONSUME-ONCE: every reader (begin.yo, while-loop.yo, drop-dup.yo) REMOVES
-  /// the entry on hit, because it means "suppress the next scope-end flush of
-  /// this target, once". It is therefore useless as a dedup signal for a
-  /// SECOND consideration of the same drop inside the short-circuit family —
-  /// that is what `short_circuit_emitted_drop_targets` is for.
-  short_circuit_handled_drop_var_names : Option(HashSet(String)),
-  /// Targets the short-circuit family has already emitted a drop for in this
-  /// function. MONOTONE — never removed, unlike the consume-once set above.
-  /// A chain (`a || b || c` parses as nested binaries) considers the same
-  /// operand temp at two emission points: the INNER node's fall-through and
-  /// the OUTER node's fall-through, both at function scope, and each with a
-  /// DIFFERENT drop-expr identity (the channels carry distinct exprs, so the
-  /// id guard cannot see it). Without a monotone name-keyed signal the second
-  /// consideration double-drops — the failure that sank two earlier attempts
-  /// at the chain fix (issues/fixed/short-circuit-chain-inner-operand-temps-still-leak.md).
-  short_circuit_emitted_drop_targets : Option(HashSet(String)),
-  /// The OUTERMOST `||`/`&&` currently being emitted. A chain's inner node has
-  /// an EMPTY deferred-drop list — its operand temps' scope drops were
-  /// scheduled onto the outermost/body node — so the inner node's emission
-  /// points must read the ROOT's list to find them. Set by the outermost
-  /// short circuit when unset, restored on exit.
-  short_circuit_root_node : Option(AstExpr),
-  /// Baseline pendingDeferredDrops count when entering the current loop body.
-  loop_body_drops_baseline_count : Option(usize),
-  /// Override C return-type string (body-derived return types).
-  override_return_type_str : Option(String),
   /// Set when any io.async/await/spawn is encountered (emit async runtime).
   uses_async : bool,
   /// Set when a join handle's wait reads its task's own `Io`
@@ -223,539 +80,31 @@ FunctionGenerationContext :: struct(
   uses_task_io : bool,
   /// Set when any thread/worker spawn is found (emit parallelism runtime).
   uses_parallelism : bool,
-  /// Set when generating code inside an async state machine.
-  in_async_state_machine : Option(InAsyncStateMachine),
-  /// Set while an async block is lowered by the single-pass emitter.
+  /// Set while the step of an async block is printed.
   sm_inline_lowering : Option(InlineSmLowering),
-  /// The state-machine field that holds the capture struct an `Outer`
-  /// variable is read from: `__capture`, or, while a fused wrapper's block
-  /// is emitted into its caller, that site's capture slot
-  /// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md, F2).
-  sm_capture_slot : String,
-  /// Prefixes the await-result field names while a fused wrapper's block is
-  /// emitted into its caller (its awaits get the site's own fields), and
-  /// keys that block's awaits in `InlineSmLowering.emitted` per site.
-  /// Empty outside a fused block.
-  fusion_field_prefix : String,
-  /// The exit of the fused wrapper block being emitted: a `return` in it
-  /// ends the site. `.None` outside a fused block.
-  fused_site_exit : Option(FusedSiteExit),
-  /// Variables captured in the async state machine (variable id → captured
-  /// variable). Read by atom emission to access `sm->var_<id>` / `sm->__capture.<name>`.
-  state_machine_variables : Option(HashMap(String, CapturedVariable)),
-  /// The late frame entries of the generator step being emitted (empty
-  /// elsewhere), and the `state_machine_variables` entries they hold out
-  /// while their local is a C local.
-  late_frame_entries : ArrayList(LateFrameEntry),
-  late_frame_held : HashMap(String, CapturedVariable),
-  /// Phase-1b aliases: temp future variable id → its await_future_N SM field
-  /// name (atom emission redirects SM lookups to the existing await field).
-  state_machine_field_aliases : Option(HashMap(String, String)),
-  /// Expression ids of the operands this state machine holds in a task slot
-  /// across a later operand's `await` (`collect_operand_holds`).
-  sm_operand_holds : Option(HashSet(usize)),
-  /// Those whose ADDRESS it holds in a slot of its own
-  /// (`operand_address_field`).
-  sm_address_holds : Option(HashSet(usize)),
-  /// State-machine variable ids whose slot a BORROWING match pattern
-  /// binding was stored into. Such a binding reads the scrutinee's payload
-  /// (no dup, no scope-end drop), so the abort dispose must not drop its slot
-  /// as well as the scrutinee's: filled by every binding-store site while the
-  /// resume function is generated, read by the dispose generator
-  /// (issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md).
-  /// A consuming match's binding owns its part, so its slot is not recorded
-  /// and the dispose drops it like any named local's (`match_binds_own`).
-  state_machine_binding_ids : Option(HashSet(String)),
-  /// True while the arms of a consuming `match` (`MATCH_MODE_CONSUME`) are
-  /// lowered: the bindings own the parts they bind (decision 26)
-  /// (issues/fixed/2026-11-05-an-aborted-task-leaks-a-value-moved-into-a-match-binding-across-an-await.md).
-  match_binds_own : bool,
   /// Async blocks deferred to after all regular functions are generated.
-  deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)),
-  /// Raw name of the enclosing assignment's save-old-value temp while its
-  /// RHS is being generated. The temp receives ownership of the old value
-  /// only AFTER the assignment completes, so escape-path pending drops
-  /// emitted inside the RHS must skip it (the local still owns the value;
-  /// dropping both double-frees) — the END-of-scope envs list the
-  /// not-yet-defined temp, so the skip needs this explicit flag.
-  current_assignment_save_temp : Option(String),
-  /// The left sides of the bindings whose initializer is being generated,
-  /// outermost first (`drop_target_is_being_initialized`).
-  initializing_patterns : ArrayList(AstExpr),
-  /// Deferred-drop expression ids (ast_expr_id) already emitted as C — the
-  /// emitted-once guard for the node-list drop flushes (drop-dup.yo
-  /// generate_deferred_drop_expressions, begin.yo _emit_deferred_drops). A
-  /// shared single-expression begin node carries BOTH the begin's scope-end
-  /// drops and the tail call's own drops (evaluator begin.yo
-  /// preserves both), and such a node is flushed from more than one point —
-  /// the call emitter's post-call flush and the enclosing arm/body-level
-  /// flush (match.yo's arm flush). The emitters do NOT remove-on-emit:
-  /// node-list membership is the pending path's "the node's own flush
-  /// handles it" signal (return.yo generate_pending_deferred_drops's
-  /// `already` set), which removal-on-emit would break (double emission via
-  /// the pending path — the reverted idempotent-flush attempt). One set per
-  /// COMPILATION is sound because one ExprInfo table maps an expr id to
-  /// exactly one emitted C function (specializations clone bodies with
-  /// fresh ids). Keyed by expr IDENTITY, not target name: two same-named
-  /// locals in sibling C scopes are distinct drop exprs and must each emit
-  /// once.
-  emitted_deferred_drop_ids : HashSet(usize),
-  /// Carrier nodes (ast_expr_id) whose deferred drops are HELD: a node-list
-  /// flush of such a node (drop-dup.yo generate_deferred_drop_expressions —
-  /// the call emitter's post-call flush among them) emits nothing until the
-  /// owner removes it. A `match` holds a subject whose value carries an
-  /// origin while it generates it, so the temporaries the subject's view
-  /// points into outlive the arms (match.yo `_generate_match_expression_body`).
-  held_drop_carriers : HashSet(usize)
+  deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock))
 );
 impl(
   FunctionGenerationContext,
-  /// Whether the drop with node id `drop_id` has run where the emitter stands:
-  /// a flush recorded it, or the contract check of the `return` being emitted
-  /// ran it early.
-  drop_is_done : (fn(self : &Self, drop_id : usize, ensures(done || !self.emitted_deferred_drop_ids.contains(&drop_id))) -> (done : bool))(
-    self.emitted_deferred_drop_ids.contains(&drop_id) || self.dropped_before_check.contains(&drop_id)
-  ),
   /// Wrap a base CodeGenContext in a fresh per-function generation context.
   new : (fn(base : CodeGenContext) -> Self)(
     Self(
       base : base,
-      current_function_type : Option(TypeValue).None,
-      current_closure_captures : Option(ArrayList(String)).None,
-      current_closure_capture_frame_level : Option(usize).None,
-      current_closure_capture_type_c_name : Option(String).None,
-      current_function_is_closure : false,
-      variable_id_remapping : Option(HashMap(String, String)).None,
-      pending_deferred_drops : Option(ArrayList(AstExpr)).None,
-      return_at : Option(AstExpr).None,
-      dropped_before_check : HashSet(usize).new(),
-      local_shadowed_variables : Option(HashSet(String)).None,
-      shadow_bindings : Option(HashMap(String, ArrayList(ShadowBinding))).None,
-      shadow_slots : Option(HashMap(String, String)).None,
-      place_bindings : Option(HashSet(String)).None,
-      declared_temp_vars : Option(HashSet(String)).None,
-      short_circuit_handled_drop_var_names : Option(HashSet(String)).None,
-      short_circuit_emitted_drop_targets : Option(HashSet(String)).None,
-      short_circuit_root_node : Option(AstExpr).None,
-      loop_body_drops_baseline_count : Option(usize).None,
-      override_return_type_str : Option(String).None,
       uses_async : false,
       uses_task_io : false,
       uses_parallelism : false,
-      in_async_state_machine : Option(InAsyncStateMachine).None,
       sm_inline_lowering : Option(InlineSmLowering).None,
-      sm_capture_slot : String.from("__capture"),
-      fusion_field_prefix : String.from(""),
-      fused_site_exit : Option(FusedSiteExit).None,
-      state_machine_variables : Option(HashMap(String, CapturedVariable)).None,
-      late_frame_entries : ArrayList(LateFrameEntry).new(),
-      late_frame_held : HashMap(String, CapturedVariable).new(),
-      state_machine_field_aliases : Option(HashMap(String, String)).None,
-      sm_operand_holds : Option(HashSet(usize)).None,
-      sm_address_holds : Option(HashSet(usize)).None,
-      state_machine_binding_ids : Option(HashSet(String)).None,
-      match_binds_own : false,
-      deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None,
-      current_assignment_save_temp : Option(String).None,
-      initializing_patterns : ArrayList(AstExpr).new(),
-      emitted_deferred_drop_ids : HashSet(usize).new(),
-      held_drop_carriers : HashSet(usize).new()
+      deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None
     )
-  )
-);
-/// Resolve a variable name to its state-machine field reference when inside an
-/// async or effect state machine: `sm->__capture.X` for an outer capture,
-/// `sm->var_X` for a hoisted local. Returns the name unchanged outside a state
-/// machine, or when it is a real C temp rather than a hoisted local.
-///
-/// Lives here rather than in `exprs/other-fn-call.yo` because
-/// `return.yo` needs it too and `other-fn-call.yo` already imports `return.yo`
-/// — the loader rejects the destructuring import cycle. Same structural
-/// necessity as `state-machine-naming.yo`.
-resolve_var_name_in_context :: (
-  fn(var_name : &String, context : &FunctionGenerationContext) -> String
-)({
-  if(context.in_async_state_machine.is_none(), {
-    return(var_name.clone());
-  });
-  match(
-    &context.state_machine_variables,
-    .None => var_name.clone(),
-    .Some(vars) => {
-      (result : String) = var_name.clone();
-      for(&vars, (k, cv) => {
-        if(cv.base.name == var_name.*, {
-          // Outer captures are named by the variable's NAME
-          // (`__capture.<name>`),
-          // NEVER the map key: the same outer capture is registered both
-          // under its numeric variable id (the re-kinded analysis entry)
-          // and under its capture-struct label, and which one this name
-          // scan hits first is HashMap-order — platform-dependent. Keying
-          // the field off `k` emitted `sm->__capture.9087782` on the
-          // Linux runner while macOS happened to hit the label entry.
-          // See issues/fixed/fixpoint-linux-only-capture-field-numeric-name.md.
-          result = match(
-            cv.kind,
-            .Outer => `sm->${context.sm_capture_slot}.${sanitize_for_c_identifier(cv.base.name.clone(), false)}`,
-            .Local => `sm->${get_state_machine_field_name(k.clone(), &context.state_machine_field_aliases)}`
-          );
-          break;
-        });
-      });
-      result
-    }
-  )
-});
-export(resolve_var_name_in_context);
-// The context's optional name sets are written by taking the set out and
-// storing it back, never through a `match` binding: a binding is a copy of
-// the set once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-/// Record `name` in `declared_temp_vars`, creating the set on first use.
-record_declared_temp_var :: (fn(context : &mut FunctionGenerationContext, name : &String) -> unit)({
-  names := match(context.declared_temp_vars.take(), .Some(s) => s, .None => HashSet(String).new());
-  names.insert(name.clone());
-  context.declared_temp_vars = Option(HashSet(String)).Some(names);
-});
-/// Record `name` in `short_circuit_handled_drop_var_names` when that set is
-/// active (a short-circuit family is being lowered).
-note_short_circuit_handled :: (fn(context : &mut FunctionGenerationContext, name : &String) -> unit)(
-  match(
-    context.short_circuit_handled_drop_var_names.take(),
-    .Some(s) => {
-      names := s;
-      names.insert(name.clone());
-      context.short_circuit_handled_drop_var_names = Option(HashSet(String)).Some(names);
-    },
-    .None => ()
-  )
-);
-/// Consume `target` from `short_circuit_handled_drop_var_names`: true when it
-/// was there (its drop was already emitted inside a short-circuit branch).
-take_short_circuit_handled :: (fn(context : &mut FunctionGenerationContext, target : &String) -> bool)(
-  match(
-    context.short_circuit_handled_drop_var_names.take(),
-    .Some(s) => {
-      names := s;
-      hit := names.remove(target);
-      context.short_circuit_handled_drop_var_names = Option(HashSet(String)).Some(names);
-      hit
-    },
-    .None => false
-  )
-);
-/// Record `id` in `state_machine_binding_ids` when that set is active and the
-/// binding borrows (the arms being lowered are not a consuming match's).
-note_state_machine_binding_id :: (fn(context : &mut FunctionGenerationContext, id : &String) -> unit)({
-  if(context.match_binds_own, {
-    return(());
-  });
-  match(
-    context.state_machine_binding_ids.take(),
-    .Some(s) => {
-      ids := s;
-      ids.insert(id.clone());
-      context.state_machine_binding_ids = Option(HashSet(String)).Some(ids);
-    },
-    .None => ()
-  );
-});
-/// The tokens `a` and `b` are the same source position.
-_same_decl :: (fn(a : &Option(Token), b : &Option(Token)) -> bool)(
-  match(
-    a,
-    .Some(ta) => match(b, .Some(tb) => ((ta.*.*.module_path.* == tb.*.*.module_path.*) && ((ta.*.*.row == tb.*.*.row) && (ta.*.*.column == tb.*.*.column))), .None => false),
-    .None => false
-  )
-);
-/// Whether an atom of the binding pattern `pattern` is the declaration `decl`.
-_pattern_declares :: (fn(pattern : &AstExpr, decl : &Option(Token), ensures(decl.is_some() || !r)) -> (r : bool))(
-  match(
-    pattern,
-    Rc(.Atom(_, tok)) => _same_decl(&Option(Token).Some(Rc.clone(tok.*)), decl),
-    Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      (mut(i) : usize) = usize(0);
-      while(i < args.len(), i = (i + usize(1)), {
-        if(match(args.get(i), .Some(a) => recur(a, decl), .None => false), {
-          return(true);
-        });
-      });
-      recur(func, decl)
-    }
-  )
-);
-/// Whether the variable `drop_expr` releases is declared by a binding whose
-/// initializer is being generated. It holds nothing yet, so an exit inside
-/// that initializer has nothing of it to release. The block-scope stack
-/// cannot tell: it knows names, and a pattern binding of the initializer may
-/// have the same one (`x := match(o, .Some(x) => { … return(…); … }, …)`).
-/// The variable is known by its declaration, not its name
-/// (issues/fixed/2026-12-22-an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name.md).
-drop_target_is_being_initialized :: (
-  fn(drop_expr : &AstExpr, context : &FunctionGenerationContext, ensures((context.initializing_patterns.len() > usize(0)) || !r)) -> (r : bool)
-)({
-  n := context.initializing_patterns.len();
-  if(n == usize(0), {
-    return(false);
-  });
-  decl := match(deferred_drop_target_variable(drop_expr, &context.base), .Some(v) => Option(Token).Some(Rc.clone(v.*.token)), .None => return(false));
-  (mut(i) : usize) = usize(0);
-  while(i < n, i = (i + usize(1)), {
-    if(match(context.initializing_patterns.get(i), .Some(p) => _pattern_declares(p, &decl), .None => false), {
-      return(true);
-    });
-  });
-  false
-});
-/// Enter the initializer of the binding `binding` (`p := v`, `(x : T) = v`).
-/// `leave_initializer` closes it.
-enter_initializer :: (fn(context : &mut FunctionGenerationContext, binding : &AstExpr, ensures(context.initializing_patterns.len() == (old(context.initializing_patterns.len()) + usize(1)))) -> unit)({
-  pattern := match(binding, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(p) => Rc.clone(p.*), .None => Rc.clone(binding.*)), Rc(.Atom(..)) => Rc.clone(binding.*));
-  context.initializing_patterns.push(pattern);
-});
-/// Leave the innermost initializer entered.
-leave_initializer :: (fn(context : &mut FunctionGenerationContext, requires(context.initializing_patterns.len() > usize(0)), ensures((context.initializing_patterns.len() + usize(1)) == old(context.initializing_patterns.len()))) -> unit)({
-  ___ := context.initializing_patterns.pop();
-});
-/// The C name a new pattern binding of the sanitized name `name` is declared
-/// under: `name` itself, or a fresh name when a C local of that name is
-/// declared in an open enclosing block. Declared under `name` the binding
-/// would hide that local from every drop the compiler emits inside the arm
-/// (`shadow_bindings`).
-shadow_binding_decl_name :: (fn(context : &FunctionGenerationContext, name : &String) -> String)(
-  if(context.base.declared_scopes.*.with({ name : &name.* }(ds) => scope_stack_contains(ds, name)), fresh_local_name(`${name}_s`, &context.base.current_function_name), name.clone())
-);
-/// The C local of the innermost pattern binding of the sanitized name `name`,
-/// or `name` when it has none.
-shadow_binding_c_name :: (fn(context : &FunctionGenerationContext, name : &String) -> String)(
-  match(
-    &context.shadow_bindings,
-    .Some(m) => match(m.get(name.clone()).cloned(), .Some(st) => match(st.last().cloned(), .Some(b) => b.c_name.clone(), .None => name.clone()), .None => name.clone()),
-    .None => name.clone()
-  )
-);
-/// The bindings of the sanitized name `name` in scope, innermost last.
-shadow_bindings_of :: (fn(context : &FunctionGenerationContext, name : &String) -> ArrayList(ShadowBinding))(
-  match(
-    &context.shadow_bindings,
-    .Some(m) => match(m.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new()),
-    .None => ArrayList(ShadowBinding).new()
-  )
-);
-/// Bring a pattern binding of `name`, declared as `c_name` at `decl`, into
-/// scope. Registering the same binding again (a binding site that also runs
-/// the generic shadow registration) is a no-op.
-shadow_binding_push :: (fn(context : &mut FunctionGenerationContext, name : &String, c_name : &String, decl : Option(Token)) -> unit)({
-  stacks := match(context.shadow_bindings.take(), .Some(m) => m, .None => HashMap(String, ArrayList(ShadowBinding)).new());
-  stack := match(stacks.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
-  same := match(stack.last().cloned(), .Some(top) => ((top.c_name == c_name.*) && _same_decl(&top.decl, &decl)), .None => false);
-  if(!same, {
-    stack.push(ShadowBinding(c_name : c_name.clone(), decl : decl));
-  });
-  stacks.insert(name.clone(), stack);
-  context.shadow_bindings = Option(HashMap(String, ArrayList(ShadowBinding))).Some(stacks);
-});
-/// Take the innermost binding of `name` out of scope; true when an outer one
-/// remains.
-shadow_binding_pop :: (fn(context : &mut FunctionGenerationContext, name : &String) -> bool)({
-  stacks := match(context.shadow_bindings.take(), .Some(m) => m, .None => return(false));
-  stack := match(stacks.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
-  _top := stack.pop();
-  remains := (stack.len() > usize(0));
-  if(remains, {
-    stacks.insert(name.clone(), stack);
-  }, {
-    _gone := stacks.remove(name.clone());
-  });
-  context.shadow_bindings = Option(HashMap(String, ArrayList(ShadowBinding))).Some(stacks);
-  remains
-});
-/// True while lowering an `io.async` state machine that owns its capture list
-/// (`InlineSmLowering.owns_fnonce_captures`).
-sm_owns_fnonce_captures :: (fn(context : &FunctionGenerationContext) -> bool)(
-  match(&context.sm_inline_lowering, .Some(low) => low.owns_fnonce_captures, .None => false)
-);
-// The single-pass lowering's state is a field of the context (`.None`
-// outside a lowering); the emitters read and write it in place through these.
-/// Record that await `eid` was emitted; false when it already was.
-sm_lowering_note_emitted :: (fn(context : &mut FunctionGenerationContext, eid : usize) -> bool)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      fresh := !low.emitted.contains(&eid);
-      low.emitted.insert(eid);
-      fresh
-    },
-    .None => false
-  )
-);
-/// The next resume state, reserved.
-sm_lowering_next_state :: (fn(context : &mut FunctionGenerationContext) -> usize)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      k := low.next_state;
-      low.next_state = (k + usize(1));
-      k
-    },
-    .None => usize(0)
-  )
-);
-/// The C name of a value the task's await slot now owns.
-sm_lowering_note_moved_into_slot :: (fn(context : &mut FunctionGenerationContext, name : String) -> unit)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      low.moved_into_slot.insert(name);
-    },
-    .None => ()
   )
 );
 sm_lowering_push_suspension :: (fn(context : &mut FunctionGenerationContext, suspension : InlineSuspension) -> unit)(
   match(&mut context.sm_inline_lowering, .Some(low) => low.suspensions.push(suspension), .None => ())
 );
-/// Set the "generating a drop/dup operand" flag; returns the previous value.
-sm_lowering_set_rc_operand :: (fn(context : &mut FunctionGenerationContext, value : bool) -> bool)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      prev := low.rc_operand;
-      low.rc_operand = value;
-      prev
-    },
-    .None => false
-  )
-);
-sm_lowering_note_binding_source :: (fn(context : &mut FunctionGenerationContext, slot : String, source : String) -> unit)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      low.binding_sources.insert(slot, source);
-    },
-    .None => ()
-  )
-);
-sm_lowering_note_moved_read :: (fn(context : &mut FunctionGenerationContext, eid : usize, code : String) -> unit)(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => {
-      low.moved_reads.insert(eid, code);
-    },
-    .None => ()
-  )
-);
-/// What a fused site's body replaced while it lowers under its own analysis
-/// (`sm_lowering_enter_scope` / `sm_lowering_restore_scope`).
-SmLoweringScope :: struct(analysis : AwaitAnalysisResult, emitted : HashSet(usize), moved_reads : HashMap(usize, String));
-/// Lower the next statements under `analysis`, with fresh emitted-await and
-/// moved-read logs; returns what they replaced.
-sm_lowering_enter_scope :: (fn(context : &mut FunctionGenerationContext, analysis : AwaitAnalysisResult) -> Option(SmLoweringScope))(
-  match(
-    &mut context.sm_inline_lowering,
-    .Some(low) => Option(SmLoweringScope).Some(
-      SmLoweringScope(
-        analysis : replace(&mut low.analysis, analysis),
-        emitted : replace(&mut low.emitted, HashSet(usize).new()),
-        moved_reads : replace(&mut low.moved_reads, HashMap(usize, String).new())
-      )
-    ),
-    .None => Option(SmLoweringScope).None
-  )
-);
-sm_lowering_restore_scope :: (fn(context : &mut FunctionGenerationContext, saved : Option(SmLoweringScope)) -> unit)(
-  match(
-    saved,
-    // A binding of the consumed Option is still a borrow under the seed, so
-    // the logs are copied back (they are the few entries one fused site
-    // recorded).
-    .Some(scope) => match(
-      &mut context.sm_inline_lowering,
-      .Some(low) => {
-        low.analysis = scope.analysis.clone();
-        low.emitted = scope.emitted.clone();
-        low.moved_reads = scope.moved_reads.clone();
-      },
-      .None => ()
-    ),
-    .None => ()
-  )
-);
-/// The suspension analysis of the body being lowered.
-sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(AwaitAnalysisResult))(
-  match(&context.sm_inline_lowering, .Some(low) => Option(AwaitAnalysisResult).Some(low.analysis.clone()), .None => Option(AwaitAnalysisResult).None)
-);
-/// Whether evaluating `e` always leaves the block it stands in: every path
-/// through it returns, breaks or continues, so nothing reads its value. A
-/// `cond` or `match` whose arms all return still has a result temp, typed as
-/// what they return and never written
-/// (issues/fixed/2026-12-24-a-nested-match-whose-arms-all-return-as-an-arms-value-is-invalid-c.md).
-always_leaves_block :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(e).is_some())) -> (r : bool))(
-  match(context.base.get_expr_info(e), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false)
-);
-/// The statements of a block that can run: `stmts` up to and including the
-/// first one that always leaves the block (its ExprInfo carries control
-/// flow: every path through it returns, breaks, continues or unwinds). The
-/// evaluator's `begin` loop stops at that statement and leaves the ones after
-/// it unevaluated, so they have no ExprInfo; generating one emitted a
-/// "Failed to transpile" marker and hollowed the whole function
-/// (issues/fixed/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md).
-/// The C is that of the same block with the dead statements deleted.
-live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
-  (i : usize) = usize(0);
-  while(i < stmts.len(), i = (i + usize(1)), {
-    exits := match(stmts.get(i).cloned(), .Some(st) => always_leaves_block(&st, context), .None => false);
-    if(exits && ((i + usize(1)) < stmts.len()), {
-      live := ArrayList(AstExpr).new();
-      (j : usize) = usize(0);
-      while(j <= i, j = (j + usize(1)), {
-        match(stmts.get(j).cloned(), .Some(st) => live.push(st), .None => ());
-      });
-      return(live);
-    });
-  });
-  stmts
-});
-export(
-  always_leaves_block,
-  live_block_statements,
-  record_declared_temp_var,
-  note_short_circuit_handled,
-  take_short_circuit_handled,
-  note_state_machine_binding_id,
-  sm_owns_fnonce_captures,
-  drop_target_is_being_initialized,
-  enter_initializer,
-  leave_initializer,
-  shadow_binding_decl_name,
-  shadow_binding_c_name,
-  shadow_bindings_of,
-  shadow_binding_push,
-  shadow_binding_pop,
-  sm_lowering_note_emitted,
-  sm_lowering_next_state,
-  sm_lowering_note_moved_into_slot,
-  sm_lowering_push_suspension,
-  sm_lowering_set_rc_operand,
-  sm_lowering_note_binding_source,
-  sm_lowering_note_moved_read,
-  sm_lowering_analysis,
-  SmLoweringScope,
-  sm_lowering_enter_scope,
-  sm_lowering_restore_scope
-);
+export(sm_lowering_push_suspension);
 
-export(
-  FunctionGenerationContext,
-  ShadowBinding,
-  InlineSuspension,
-  InlineAwaitResultField,
-  InlineSmLowering,
-  InAsyncStateMachine,
-  FusedSiteExit,
-  LateFrameEntry,
-  ClosureParamSlot,
-  DeferredAsyncBlock,
-  DeferredAsyncBlockData
-);
+export(FunctionGenerationContext, InlineSuspension, InlineSmLowering, ClosureParamSlot, DeferredAsyncBlock, DeferredAsyncBlockData);
 /// The generators whose step is being emitted (codegen/exprs/gen.yo), by
 /// struct id, innermost last: a `yield` is lowered only inside one.
 (g_gen_steps_emitting : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());

@@ -16,7 +16,7 @@
 ///
 /// The vendor is determined by the OS (`apple` for darwin, `pc` for windows,
 /// `unknown` otherwise) and the environment is REQUIRED where it disambiguates
-/// an ABI (linux: gnu | musl, windows: msvc | gnu) and forbidden where the OS
+/// an ABI (linux: gnu | musl, windows: msvc | gnu | gnullvm) and forbidden where the OS
 /// has exactly one (darwin, freebsd, emscripten). There are no shorthands and
 /// no aliases: an unknown spelling is an error that lists the supported set.
 ///
@@ -43,7 +43,9 @@ derive(Os, Copy, Clone);
 derive(Os, Eq(Os));
 // ── Supported environments (Rust's `target_env`) ──────────────────────
 /// `P1` is WASI preview 1 — the `p1` of `wasm32-wasip1`.
-Abi :: enum(Gnu, Musl, Msvc, P1);
+/// `GnuLlvm` is Windows with mingw-w64's headers and libraries over UCRT, and LLVM's runtime and linker; `Gnu` there is
+/// the same with gcc's runtime.
+Abi :: enum(Gnu, GnuLlvm, Musl, Msvc, P1);
 derive(Abi, Copy, Clone);
 derive(Abi, Eq(Abi));
 // ── Target info ───────────────────────────────────────────────────────
@@ -64,7 +66,7 @@ HostInfo :: struct(
 );
 /// The complete list of supported targets, for error messages. Kept in the
 /// order docs/en-US/BUILD_SYSTEM.md lists them.
-SUPPORTED_TARGETS :: "x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin, x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-pc-windows-gnu, x86_64-unknown-freebsd, aarch64-unknown-freebsd, wasm32-wasip1, wasm32-unknown-emscripten";
+SUPPORTED_TARGETS :: "x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin, x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-pc-windows-gnullvm, aarch64-pc-windows-gnullvm, x86_64-pc-windows-gnu, x86_64-unknown-freebsd, aarch64-unknown-freebsd, wasm32-wasip1, wasm32-unknown-emscripten";
 // ── Enum ↔ string helpers ────────────────────────────────────────────
 /// The cfg-style architecture name — what `__yo_process_arch()` returns and
 /// what `std/process`'s `Arch` parses (`x86`, not `i686`).
@@ -132,6 +134,7 @@ abi_to_str :: (fn(a : Abi) -> &(str, static))(
   match(
     a,
     .Gnu => "gnu",
+    .GnuLlvm => "gnullvm",
     .Musl => "musl",
     .Msvc => "msvc",
     .P1 => "p1"
@@ -164,6 +167,7 @@ parse_os :: (fn(s : &String) -> Option(Os))(
 parse_abi :: (fn(s : &String) -> Option(Abi))(
   cond(
     (s.* == "gnu") => Option(Abi).Some(Abi.Gnu),
+    (s.* == "gnullvm") => Option(Abi).Some(Abi.GnuLlvm),
     (s.* == "musl") => Option(Abi).Some(Abi.Musl),
     (s.* == "msvc") => Option(Abi).Some(Abi.Msvc),
     (s.* == "p1") => Option(Abi).Some(Abi.P1),
@@ -311,7 +315,7 @@ _hint_abi :: (fn(o : Os, typed : Option(Abi)) -> Option(Abi))(
   match(
     o,
     .Linux => cond((typed == Option(Abi).Some(Abi.Musl)) => Option(Abi).Some(Abi.Musl), true => Option(Abi).Some(Abi.Gnu)),
-    .Windows => cond((typed == Option(Abi).Some(Abi.Gnu)) => Option(Abi).Some(Abi.Gnu), true => Option(Abi).Some(Abi.Msvc)),
+    .Windows => cond(((typed == Option(Abi).Some(Abi.Gnu)) || (typed == Option(Abi).Some(Abi.GnuLlvm))) => typed, true => Option(Abi).Some(Abi.Msvc)),
     .Wasi => Option(Abi).Some(Abi.P1),
     _ => Option(Abi).None
   )
@@ -325,7 +329,7 @@ _target_error :: (fn(triple : &String, why : &String) -> Result(TargetInfo, Stri
 ///
 /// Accepted forms:
 ///   - `<arch>-<vendor>-<os>`         (darwin, freebsd, emscripten — no env)
-///   - `<arch>-<vendor>-<os>-<env>`   (linux: gnu | musl; windows: msvc | gnu)
+///   - `<arch>-<vendor>-<os>-<env>`   (linux: gnu | musl; windows: msvc | gnu | gnullvm)
 ///   - `wasm32-wasip1`
 parse_target :: (fn(triple : &String) -> Result(TargetInfo, String))({
   parts := triple.split("-").map(piece => piece.to_string()).collect(ArrayList(String));
@@ -411,7 +415,7 @@ parse_target :: (fn(triple : &String) -> Result(TargetInfo, String))({
       allowed := match(
         o,
         .Linux => ((env == Abi.Gnu) || (env == Abi.Musl)),
-        .Windows => ((env == Abi.Msvc) || (env == Abi.Gnu)),
+        .Windows => ((env == Abi.Msvc) || (env == Abi.Gnu) || (env == Abi.GnuLlvm)),
         _ => false
       );
       if(!allowed, {
@@ -421,7 +425,7 @@ parse_target :: (fn(triple : &String) -> Result(TargetInfo, String))({
             match(
               o,
               .Linux => `linux takes the environment gnu or musl, not "${env_str}".`,
-              .Windows => `windows takes the environment msvc or gnu, not "${env_str}".`,
+              .Windows => `windows takes the environment msvc, gnullvm or gnu, not "${env_str}".`,
               _ => `${os_str} takes no environment.`
             )
           )
@@ -436,7 +440,7 @@ parse_target :: (fn(triple : &String) -> Result(TargetInfo, String))({
           return(_target_error(triple, String.from("linux needs an environment: -gnu or -musl.")));
         },
         .Windows => {
-          return(_target_error(triple, String.from("windows needs an environment: -msvc or -gnu.")));
+          return(_target_error(triple, String.from("windows needs an environment: -msvc, -gnullvm or -gnu.")));
         },
         _ => ()
       );
@@ -452,7 +456,7 @@ parse_target :: (fn(triple : &String) -> Result(TargetInfo, String))({
 /// wasi-sdk clang, where `wasm32-wasip1` needs LLVM ≥ 19).
 clang_triple :: (fn(target : &TargetInfo) -> String)(
   cond(
-    ((target.os == Os.Windows) && (target.abi == Option(Abi).Some(Abi.Gnu))) => {
+    is_target_mingw(target) => {
       s := String.from(arch_triple_str(target.arch));
       s.push_str("-w64-mingw32");
       s
@@ -465,6 +469,7 @@ clang_triple :: (fn(target : &TargetInfo) -> String)(
 /// and Zig's own names (`macos`, `wasi`).
 zig_triple :: (fn(target : &TargetInfo, ensures(r.starts_with(arch_triple_str(target.arch)))) -> (r : String))({
   arch_word := arch_triple_str(target.arch);
+  if(is_target_mingw(target), return(`${arch_word}-windows-gnu`));
   match(
     target.os,
     .Macos => `${arch_word}-macos`,
@@ -479,6 +484,10 @@ zig_triple :: (fn(target : &TargetInfo, ensures(r.starts_with(arch_triple_str(ta
 // ── Convenience queries ───────────────────────────────────────────────
 is_target_windows :: (fn(target : &TargetInfo) -> bool)(
   target.os == Os.Windows
+);
+/// Windows with mingw-w64's headers and libraries, over gcc's runtime or LLVM's.
+is_target_mingw :: (fn(target : &TargetInfo, ensures(!r || is_target_windows(target))) -> (r : bool))(
+  is_target_windows(target) && ((target.abi == Option(Abi).Some(Abi.Gnu)) || (target.abi == Option(Abi).Some(Abi.GnuLlvm)))
 );
 is_target_linux :: (fn(target : &TargetInfo) -> bool)(
   target.os == Os.Linux
@@ -561,6 +570,7 @@ export(
   clang_triple,
   zig_triple,
   is_target_windows,
+  is_target_mingw,
   is_target_linux,
   is_target_macos,
   is_target_wasm,
