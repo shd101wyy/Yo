@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a false fault of the lowered IR's survey (`YO_YIR=survey` or `all`); nothing changes with the knob off
 
+**Fixed (2026-12-31):** `YO_YIR=survey` reports no fault for it with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned by the CLI case `yir-survey-finds-no-fault-in-global-asm-or-a-computed-result-type`.
+
 Found 2026-12-25 with a stage 1 of `v0294/ir-asm-rows` (c46084309b): `YO_YIR=survey <stage-1> check
 tests/asm-operands.test.yo --std-path ./std` counts two refused bodies.
 
