@@ -33,6 +33,7 @@
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
 { _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, _place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local, run_unit_place } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
+{ get_struct_fields } :: import("../../evaluator/types/field.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
 { generate_thread_spawn_call, generate_worker_pool_submit_call, is_worker_pool_submit_name } :: import("./parallelism.yo");
@@ -1896,6 +1897,26 @@ _ctor_args_from_labeled :: (fn(wrapped : &TypeValue, fncall_args : &ArrayList(As
   });
   out
 });
+/// Of the operands the evaluator recorded for a construction of `struct_ty`, one
+/// for each declared field, those of the fields that a value has: a constant of
+/// the type (`tag :: "counter"`) is no part of its layout. `.None` when the
+/// record is not one for each field.
+_operands_of_runtime_fields :: (
+  fn(struct_ty : &TypeValue, recorded : &ArrayList(AstExpr), ensures(match(&kept, .Some(k) => (k.len() <= recorded.len()), .None => true))) -> (kept : Option(ArrayList(AstExpr)))
+)({
+  fields := match(struct_ty, Rc(.Struct({ id })) => match(get_struct_fields(id), .Some(list) => list, .None => return(.None)), _ => return(.None));
+  if(fields.len() != recorded.len(), {
+    return(.None);
+  });
+  mut(kept) := ArrayList(AstExpr).with_capacity(recorded.len());
+  (mut(i) : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    if(!fields(i).is_comptime, {
+      kept.push(Rc.clone(&recorded(i)));
+    });
+  });
+  .Some(kept)
+});
 /// Per-argument cast to the callee's declared parameter C types (a no-op when
 /// types match; needed for specialized generic callees).
 /// True when a by-value parameter of this type must NOT be wrapped in a C
@@ -2364,7 +2385,7 @@ _constructed_variant_name :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures(!r.sta
 /// empty list for any other call: what the frame's slots for operands held
 /// across a suspension are laid out from (`collect_operand_holds`).
 constructor_operands_as_written :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures((r.len() == usize(0)) || !ast_expr_is_atom(expr))) -> (r : ArrayList(AstExpr)))({
-  args := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
+  mut(args) := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
   if(ast_expr_is_atom(expr), {
     return(ArrayList(AstExpr).new());
   });
@@ -2383,7 +2404,16 @@ constructor_operands_as_written :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures(
       .None => ()
     ),
     Rc(.Struct({ field_labels : cw_fl })) => {
-      labels = cw_fl.*.*.items.clone();
+      match(
+        _operands_of_runtime_fields(&ei.ty(), &args),
+        .Some(kept) => {
+          args = kept;
+          for(get_runtime_struct_fields(&ei.ty()), f => labels.push(f.label.clone()));
+        },
+        .None => {
+          labels = cw_fl.*.*.items.clone();
+        }
+      );
     },
     _ => ()
   );
@@ -3249,11 +3279,13 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // §3.5) records exactly its two arguments, the payload and the
           // allocator, which is a constructor parameter and not a field.
           is_cell := is_cell_primitive_type(&wrapped);
+          ctor_kept := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => _operands_of_runtime_fields(&wrapped, ra), .None => .None);
           ctor_args := match(
             &ei.runtime_arg_exprs_in_order(),
             .Some(ra) => cond(
               is_cell => ra.clone(),
               (ra.len() == usize(0)) => ctor_labeled,
+              ctor_kept.is_some() => ctor_kept.unwrap(),
               ((ra.len() > ctor_rt_n) && (ctor_labeled.len() == ctor_rt_n)) => ctor_labeled,
               true => ra.clone()
             ),
@@ -3397,11 +3429,16 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // it has MORE entries than the runtime-field list, so the per-runtime-
           // field loop below misaligns — a comptime slot (e.g. a struct-type expr)
           // pairs with a runtime field and emits a C TYPE NAME as its value
-          // ("unexpected type name '__yo_tN'"). When the counts disagree, re-derive
-          // the runtime-field values by matching the ctor call's labeled args to the
-          // runtime fields by name (the same matcher as the empty-args fallback).
+          // ("unexpected type name '__yo_tN'"). The comptime ones are left out; for a
+          // record that is not one slot for each field, the values are re-derived by
+          // matching the ctor call's labeled args to the runtime fields by name (the
+          // same matcher as the empty-args fallback).
           vs_fncall_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
-          vs_args := if(vs_args_raw.len() == rt_fields.len(), vs_args_raw, _ctor_args_from_labeled(wrapped.clone(), &vs_fncall_args));
+          vs_args := match(
+            _operands_of_runtime_fields(&wrapped, &vs_args_raw),
+            .Some(kept) => kept,
+            .None => if(vs_args_raw.len() == rt_fields.len(), vs_args_raw, _ctor_args_from_labeled(wrapped.clone(), &vs_fncall_args))
+          );
           vs_value := cond(
             (vs_is_newtype && (rt_fields.len() == usize(1)) && (vs_args.len() == usize(1))) => {
               inner := match(
