@@ -157,7 +157,7 @@
   try_to_convert_to_numeric_type
 } :: import("./numeric-type.yo");
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
-{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, impls_excluded_by_where, inherent_impl_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
+{ place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, impls_excluded_by_where, record_member_miss, inherent_impl_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
 { settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, reject_reference_to_a_reference, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
@@ -4260,6 +4260,8 @@ _resolve_array_length_vars_from_self :: (
 /// trials are side-effect-free. Returns the error a failed trial raised.
 /// `bounds_unmet` is set when the trial recorded a generic-bounds site: in
 /// a generic body, a candidate the declared bounds do not admit.
+/// `operand` is the evaluation of the one argument when it stands for the
+/// call (`_evaluate_prefix_operand`): the trial reads a copy of it.
 _trial_call_overload_candidate :: (
   fn(
     fn_val : &EvalValue,
@@ -4267,6 +4269,7 @@ _trial_call_overload_candidate :: (
     call_expr : &AstExpr,
     func_expr : &AstExpr,
     args : &ArrayList(AstExpr),
+    operand : &Option(ExprInfo),
     callee_env : &Environment,
     ctx : &mut EvalContext,
     ok_out : &mut ArrayList(bool),
@@ -4291,6 +4294,17 @@ _trial_call_overload_candidate :: (
   });
   cloned_call := clone_expr_fresh_ids(call_expr);
   clone_hi := next_global_expr_id();
+  match(
+    operand,
+    .Some(known) => {
+      copy := ast_expr_id(&cloned_args(usize(0)));
+      copied := new_expr_info(&known.env(), &known.ty());
+      copied.set_value(known.value());
+      expr_info_table_set(&ctx.expr_info_table, copy, &copied);
+      mark_node_preevaluated(copy);
+    },
+    .None => ()
+  );
   // The trial evaluates the arguments in the caller's environment, and the
   // real call evaluates them again: a move the trial records
   // (`!match(o, …)` consumes `o`) would make that second evaluation a use of
@@ -4301,6 +4315,7 @@ _trial_call_overload_candidate :: (
   // originals again (`gbc_rollback_to`).
   gbc_trial_mark := gbc_mark();
   trial_err := _run_overload_trial(fn_val, fn_ty, &cloned_call, func_expr, &cloned_args, callee_env, ctx, ok_out);
+  if(operand.*.is_some(), unmark_node_preevaluated(ast_expr_id(&cloned_args(usize(0)))));
   bounds_unmet.* = gbc_raised_since(&gbc_trial_mark);
   gbc_rollback_to(&gbc_trial_mark);
   undo_move_log(&moves);
@@ -4589,7 +4604,7 @@ _select_matching_overload :: (
           trial_args := _build_receiver_call_args(base.is_static, cand.needs_pointer_conversion, base.receiver_expr.clone(), args);
           ok := ArrayList(bool).new();
           (unmet : bool) = false;
-          _trial_call_overload_candidate(&cv, &cand.ty, func_expr.clone(), func_expr.clone(), &trial_args, env, ctx, &mut ok, &mut unmet);
+          _trial_call_overload_candidate(&cv, &cand.ty, func_expr.clone(), func_expr.clone(), &trial_args, .None, env, ctx, &mut ok, &mut unmet);
           ctx.expected_type = smo_expected_was.clone();
           if(ok.len() > usize(0), {
             cond(unmet => matching_unmet.push(hi), true => matching.push(hi));
@@ -4877,6 +4892,7 @@ _trial_call_overload_candidates :: (
     call_expr : &AstExpr,
     func_expr : &AstExpr,
     args : &ArrayList(AstExpr),
+    operand : &Option(ExprInfo),
     env : &Environment,
     ctx : &mut EvalContext,
     errs_out : &mut ArrayList(AnyError)
@@ -4884,6 +4900,9 @@ _trial_call_overload_candidates :: (
 )({
   old_checking_ph := ctx.is_in_function_call_checking_phase;
   ctx.is_in_function_call_checking_phase = true;
+  // Each trial starts from, and leaves, the expectation the call had: one that
+  // fails inside its operand leaves its own parameter's type there.
+  expected_was := ctx.expected_type.clone();
   successes := ArrayList(usize).new();
   // In a generic body, a candidate whose trial needed a bound the body does
   // not declare (`comptime_bit_not`'s `_Self <: (Comptime, ComptimeBitNot)`
@@ -4896,10 +4915,11 @@ _trial_call_overload_candidates :: (
     ok_out := ArrayList(bool).new();
     (unmet : bool) = false;
     match(
-      _trial_call_overload_candidate(&cv2, &ct2, call_expr, func_expr, args, env, ctx, &mut ok_out, &mut unmet),
+      _trial_call_overload_candidate(&cv2, &ct2, call_expr, func_expr, args, operand, env, ctx, &mut ok_out, &mut unmet),
       .Some(trial_err) => errs_out.push(trial_err),
       .None => ()
     );
+    ctx.expected_type = expected_was.clone();
     if(ok_out.len() > usize(0), {
       cond(unmet => successes_unmet.push(cand_i), true => successes.push(cand_i));
     });
@@ -4985,6 +5005,46 @@ _reference_binding_argument_tokens :: (fn(args : &ArrayList(AstExpr), env : &Env
   });
   toks
 });
+/// Does `e` name a binding that exists at run time? A field's name and a
+/// label's name are no bindings.
+_names_a_run_time_binding :: (fn(e : &AstExpr, env : &Environment, ensures(!r || (env.frames_len() > usize(0)))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, name)) => match(get_variables_from_env(env, &name.*.*.value.*).last(), .Some(v) => !v.*.*.is_compile_time_only(), .None => false),
+    Rc(.FnCall(_, callee, Rc(parts), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, BF_DOT, .Some(usize(2))) => recur(&parts(usize(0)), env),
+      ast_expr_is_fn_call_of(e, ":", .Some(usize(2))) => recur(&parts(usize(1)), env),
+      true => (
+        recur(callee, env) || parts.iter().any({ env }(part) => _names_a_run_time_binding(part, env))
+      )
+    )
+  )
+);
+/// The evaluation of a prefix operator's operand, made before the choice of
+/// the overload. A trial computes no compile-time call and no operator on one:
+/// in `-(n + same(n))` and `!(n > cond(...))` the operand has no value there,
+/// as if it were the program's, and the compile-time overload is refused. So
+/// when none passes its trial and the operand names nothing of the run time, the
+/// operand is evaluated for the call, once
+/// (issues/fixed/2026-12-31-a-prefix-operator-over-an-operator-on-a-compile-time-call-has-no-compile-time-value.md).
+/// An outer trial needs only a candidate that fits, and its own call
+/// evaluates this operand again.
+_evaluate_prefix_operand :: (
+  fn(args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, ensures(!match(&r, .Ok(.Some(_)) => true, _ => false) || (args.len() == usize(1)))) -> (r : Result(Option(ExprInfo), AnyError))
+)({
+  if((args.len() != usize(1)) || (ctx.is_in_function_call_checking_phase || _names_a_run_time_binding(&args(usize(0)), env)), {
+    return(.Ok(.None));
+  });
+  expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  evaluated := evaluate_expression_raw(&args(usize(0)), env, ctx);
+  ctx.expected_type = expected;
+  _ := try(evaluated);
+  .Ok(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&args(usize(0)))))
+});
+/// Is the result of the function type `t` a compile-time one?
+_returns_at_compile_time :: (fn(t : &TypeValue, ensures(!r || is_function_type(t))) -> (r : bool))(
+  match(t, Rc(.Func({ meta : m })) => m.*.*.result_is_comptime_only, _ => false)
+);
 /// ModuleT/Call overload dispatch. When the callee
 /// evaluated to a source-namespace struct value (an `impl({...})` operator
 /// module like `(!)`/`(-)`/`(~)`) whose `Call` field holds the overload
@@ -4995,6 +5055,8 @@ _reference_binding_argument_tokens :: (fn(args : &ArrayList(AstExpr), env : &Env
 /// Deviation (documented): when several candidates survive the
 /// tiebreak the first survivor is taken instead of throwing "Ambiguous call"
 /// (the prelude operator modules order the runtime overload first).
+/// True when the operand's evaluation stands for the call
+/// (`_evaluate_prefix_operand`): the caller makes the call with it.
 _try_expand_call_overload :: (
   fn(
     evaluated_callee : &AstExpr,
@@ -5002,13 +5064,13 @@ _try_expand_call_overload :: (
     args : &ArrayList(AstExpr),
     env : &Environment,
     ctx : &mut EvalContext
-  ) -> Result(unit, AnyError)
+  ) -> Result(bool, AnyError)
 )({
   info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(evaluated_callee)),
     .Some(i) => i,
     .None => {
-      return(.Ok(()));
+      return(.Ok(false));
     }
   );
   // Type side: a source-namespace struct with a `Call` field.
@@ -5021,7 +5083,7 @@ _try_expand_call_overload :: (
     _ => Option(usize).None
   );
   if(sns_parts.is_none(), {
-    return(.Ok(()));
+    return(.Ok(false));
   });
   s_fls := match(&info.ty(), Rc(.Struct({ field_labels : f })) => Rc.clone(f), _ => no_labels());
   s_fts := match(&info.ty(), Rc(.Struct({ field_types : t })) => Rc.clone(t), _ => no_types());
@@ -5041,7 +5103,7 @@ _try_expand_call_overload :: (
     call_idx,
     .Some(i) => i,
     .None => {
-      return(.Ok(()));
+      return(.Ok(false));
     }
   );
   call_field_ty := match(s_fts.get(ci2), .Some(t) => t, .None => t_unit());
@@ -5082,7 +5144,7 @@ _try_expand_call_overload :: (
     call_val,
     .Some(cv) => Rc.clone(cv),
     .None => {
-      return(.Ok(()));
+      return(.Ok(false));
     }
   );
   // Candidates: a tuple of functions, or a single function
@@ -5127,12 +5189,12 @@ _try_expand_call_overload :: (
     }
   );
   if(cand_vals.len() != cand_tys.len(), {
-    return(.Ok(()));
+    return(.Ok(false));
   });
   func_expr := match(call_expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), _ => Rc.clone(evaluated_callee.*));
   // Trial each candidate; collect the indices that type-check.
   trial_errs := ArrayList(AnyError).new();
-  mut(successes) := _trial_call_overload_candidates(&cand_vals, &cand_tys, call_expr, &func_expr, args, env, ctx, &mut trial_errs);
+  mut(successes) := _trial_call_overload_candidates(&cand_vals, &cand_tys, call_expr, &func_expr, args, .None, env, ctx, &mut trial_errs);
   // A reference binding `r` passed to an operator module (`-r`, `!r`, `~r`
   // on `r : &T`) reads as the reference at the candidates' unbound binder
   // (the read rule), and no candidate takes a reference. When one takes its
@@ -5144,10 +5206,21 @@ _try_expand_call_overload :: (
     value_toks := _reference_binding_argument_tokens(args, env, ctx);
     if(value_toks.len() > usize(0), {
       for(&value_toks, vt => note_binder_value_read(vt));
-      successes = _trial_call_overload_candidates(&cand_vals, &cand_tys, call_expr, &func_expr, args, env, ctx, &mut trial_errs);
+      successes = _trial_call_overload_candidates(&cand_vals, &cand_tys, call_expr, &func_expr, args, .None, env, ctx, &mut trial_errs);
       if(successes.len() == usize(0), {
         for(&value_toks, vt => forget_binder_value_read(vt));
       });
+    });
+  });
+  (operand : Option(ExprInfo)) = if(
+    cand_tys.iter().any(t => _returns_at_compile_time(t)) && !successes.iter().any({ cand_tys : &cand_tys }(at) => _returns_at_compile_time(&cand_tys(at.*))),
+    try(_evaluate_prefix_operand(args, env, ctx)),
+    .None
+  );
+  if(operand.is_some(), {
+    with_value := _trial_call_overload_candidates(&cand_vals, &cand_tys, call_expr, &func_expr, args, &operand, env, ctx, &mut trial_errs);
+    if(with_value.len() > usize(0), {
+      successes = with_value;
     });
   });
   if(successes.len() == usize(0), {
@@ -5268,7 +5341,7 @@ ${ast_expr_to_string(call_expr)}`,
   out := new_expr_info(&info.env(), &winner_ty);
   out.set_value(Option(EvalValue).Some(winner_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(evaluated_callee), &out);
-  .Ok(())
+  .Ok(operand.is_some())
 });
 /// `c(i)` on a callee whose VALUE is a reference (`c := pp.*` with
 /// `pp : & &ArrayList(T)`, a `& &T` parameter's `pp.*`): `r(i)` reads
@@ -13309,7 +13382,7 @@ _evaluate_function_call_unanchored :: (
             while(opi < op_pnames.len(), {
               opn := match(op_pnames.get(opi).cloned(), .Some(n) => n, .None => String.from(""));
               oa := match(call_result_op.arg_values.args.get(opi).cloned(), .Some(e) => e, .None => ArgEntry(value : Option(EvalValue).None, parameter_type : t_unit(), arg_type : t_unit()));
-              _oap := add_variable_to_env(&op_env, &opn, &oa.arg_type, &oa.value, match(oa.value.clone(), .Some(_) => true, .None => false), false, false, false, synthetic_token(&opn, &op_env.module_path().*));
+              match(add_variable_to_env(&op_env, &opn, &oa.arg_type, &oa.value, match(oa.value.clone(), .Some(_) => true, .None => false), false, false, false, synthetic_token(&opn, &op_env.module_path().*)), .Some(pv) => pv.*.set_is_parameter(true), .None => ());
               opi = (opi + usize(1));
             });
           },
@@ -13460,7 +13533,19 @@ _evaluate_function_call_unanchored :: (
   // (an `impl({...})` operator module), select the winning `Call` candidate
   // and overwrite the callee's ExprInfo so the FuncVal arm below performs
   // the real call. No-op otherwise. See `_try_expand_call_overload`.
-  try(_try_expand_call_overload(&evaluated_callee, expr, &args, env, ctx));
+  if(try(_try_expand_call_overload(&evaluated_callee, expr, &args, env, ctx)), {
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_callee)),
+      .Some(chosen) => {
+        operand_id := ast_expr_id(&args(usize(0)));
+        mark_node_preevaluated(operand_id);
+        with_operand := _evaluate_function_call_unanchored(expr, env, &chosen.ty(), &chosen.value(), ctx);
+        unmark_node_preevaluated(operand_id);
+        return(with_operand);
+      },
+      .None => ()
+    );
+  });
   callee_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_callee));
   match(
     &callee_info_opt,
@@ -17271,7 +17356,7 @@ _evaluate_function_call_unanchored :: (
                 while(mpi < m_pnames.len(), {
                   mpn := match(m_pnames.get(mpi).cloned(), .Some(n) => n, .None => String.from(""));
                   ma := match(call_result_m.arg_values.args.get(mpi).cloned(), .Some(e) => e, .None => ArgEntry(value : Option(EvalValue).None, parameter_type : t_unit(), arg_type : t_unit()));
-                  _map := add_variable_to_env(&m_env, &mpn, &ma.arg_type, &ma.value, match(ma.value.clone(), .Some(_) => true, .None => false), false, false, false, synthetic_token(&mpn, &m_env.module_path().*));
+                  match(add_variable_to_env(&m_env, &mpn, &ma.arg_type, &ma.value, match(ma.value.clone(), .Some(_) => true, .None => false), false, false, false, synthetic_token(&mpn, &m_env.module_path().*)), .Some(pv) => pv.*.set_is_parameter(true), .None => ());
                   mpi = (mpi + usize(1));
                 });
               },
@@ -17512,6 +17597,23 @@ _evaluate_function_call_unanchored :: (
           //     other passes depend on. Dg-trial errors are discarded
           //     wholesale anyway, so skipping the throw is the
           //     same observable outcome.
+          // A definition-time trial raises nothing here, but it records a
+          // member of `Self` it did not find, for `judge_member_misses`.
+          if(!cvl_is_fnish && !ctx.is_in_function_call_checking_phase && in_def_time_trial() && !type_contains_some_type(&callee_ty_none) && ast_expr_is_fn_call_of(&func_expr, BF_DOT, Option(usize).None), {
+            record_member_miss(
+              &func_expr,
+              &callee_env,
+              &ctx.expr_info_table,
+              &_generated_no_method_independence(
+                &with_code(
+                  format_error_message_with_help(ast_expr_token(&func_expr), &_no_method_message(&func_expr, ctx), &_no_method_help(&func_expr, ctx)),
+                  E_NO_MATCHING_CALL
+                ),
+                &func_expr,
+                ctx
+              )
+            );
+          });
           if(!cvl_is_fnish && !ctx.is_in_function_call_checking_phase && !in_def_time_trial(), {
             if(debug_knob(`YO_DEBUG_CTFE`).is_some(), {
               eprintln(`[vcall-throw] callee=${ast_expr_to_string(&func_expr)} ty=${type_to_string(&callee_ty_none)}`);

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — c_include integer compared to a Yo int fails at the C stage (transpile comment in condition position)
 
+**2026-12-31:** with yo-b1b (e298e7ce56) the failure is reported by the evaluator, `error[E0610]: No matching call found for operator "<=" with receiver type "ssize_t"`, not by the C compiler.
+
 **Status: OPEN (workaround in place). Found 2026-08-23 while adding
 `BufWriter`'s Dispose flush (std S0 C12).**
 

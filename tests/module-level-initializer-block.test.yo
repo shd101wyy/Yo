@@ -78,3 +78,37 @@ test("a temporary in a block of a module-level initializer", {
   assert(IN_AN_ARM == usize(5), "in an arm's block");
   assert(PER_THREAD == usize(3), "in a thread-local's initializer");
 });
+
+// A value that a module-level initializer lends to a call, and the old value of
+// a binding that a module-level statement assigns again, are dropped where they
+// end
+// (issues/fixed/2026-12-24-a-call-result-lent-in-a-module-level-initializer-is-never-released.md,
+// issues/fixed/2026-12-24-an-assignment-to-a-global-at-the-top-level-leaks-its-old-value.md).
+// Each drop appends its value's id to the trace, so a drop that is missing fails
+// the test on a run without leak detection too.
+(mut(DROP_TRACE) : u64) = u64(0);
+_Noted :: struct(id : u64);
+impl(
+  _Noted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      DROP_TRACE = ((DROP_TRACE * u64(10)) + self.id);
+    })
+  )
+);
+_noted :: (fn(id : u64) -> _Noted)(_Noted(id : id));
+_noted_id :: (fn(n : &_Noted) -> u64)(n.id);
+LENT_ID := _noted_id(&_noted(u64(1)));
+AFTER_THE_LEND := DROP_TRACE;
+(mut(REPLACED) : _Noted) = _noted(u64(2));
+REPLACED = _noted(u64(3));
+AFTER_THE_ASSIGNMENT := DROP_TRACE;
+
+test("a value lent in an initializer is dropped", {
+  assert(LENT_ID == u64(1), "the lent call");
+  assert(AFTER_THE_LEND == u64(1), "the temporary");
+});
+
+test("a replaced module value is dropped", {
+  assert(AFTER_THE_ASSIGNMENT == u64(12), "the temporary, then the old value");
+});

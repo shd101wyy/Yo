@@ -281,7 +281,7 @@ MyTuple :: (
 i32_array := [i32 ; _](1, 2, 3); // i32_array: [i32; 3]
 // 对应 C 代码：int i32_array[3] = {1, 2, 3};
 i32_array.len(); // 3，编译期已知
-(i32_array2 : [i32 ; _]) = [1, 2, 3]; // i32_array2: [i32; 3]
+(i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
 Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
@@ -497,8 +497,9 @@ MyNumber :: union(
   i : i32,
   j : f32
 );
-(my_number : MyNumber) = MyNumber(i : 10);
+(mut(my_number) : MyNumber) = MyNumber(i : 10);
 my_number.j = 1.2;
+j := unsafe(my_number.j);
 ```
 
 编译为 C
