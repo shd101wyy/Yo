@@ -184,7 +184,10 @@ _LeftBody :: struct(
   refused : Option(String),
   function : FuncId,
   /// The lowering has no closed body of the function (`_never_closed`).
-  never_closed : bool
+  never_closed : bool,
+  /// The C of the function is a stub that ends the program: the evaluation of
+  /// its body failed.
+  (hollow : bool) ?= false
 );
 (g_left : RefCell(ArrayList(_LeftBody))) = RefCell(ArrayList(_LeftBody)).new(ArrayList(_LeftBody).new());
 /// Whether `g_left` holds one, as a value that a contract reads.
@@ -252,7 +255,11 @@ _report_left :: (fn(left : &_LeftBody, ensures(left.keys.len() == old(left.keys.
   });
   match(
     &left.refused,
-    .Some(message) => if(left.by_llvm, codegen_coded_error(&left.at, E_BACKEND_FUNCTION, message, BUILD_THROUGH_C), codegen_user_error(&left.at, message)),
+    .Some(message) => cond(
+      left.hollow => codegen_user_error(&left.at, &`the program calls the function ${left.function}, whose body has no code: its evaluation at its definition failed (YO_DEBUG_SWALLOW=1 yo check shows why)`),
+      left.by_llvm => codegen_coded_error(&left.at, E_BACKEND_FUNCTION, message, BUILD_THROUGH_C),
+      true => codegen_user_error(&left.at, message)
+    ),
     .None => ()
   );
 });
@@ -283,8 +290,9 @@ _note_called :: (fn(names : &HashSet(FuncId), ensures(names.len() == old(names.l
   })
 );
 /// The C of the function `by` is written. If the printers left it, count it
-/// unless it is `dead`, a function no call reaches.
-settle_left :: (fn(by : &FuncId, dead : bool, ensures(!g_left_waits)) -> unit)({
+/// unless it is `dead`, a function no call reaches. One whose C is `hollow`, a
+/// stub, counts when the program calls it.
+settle_left :: (fn(by : &FuncId, dead : bool, hollow : bool, ensures(!g_left_waits)) -> unit)({
   g_left_waits = false;
   waiting := g_left.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
   names := take_lookups(_asks_who_is_named());
@@ -293,14 +301,16 @@ settle_left :: (fn(by : &FuncId, dead : bool, ensures(!g_left_waits)) -> unit)({
   });
   if(_asks_who_is_named(), g_calls.with_mut({ by, names }(calls) => calls.push(Calls(by : by.clone(), names : names))));
   for(waiting, left => {
-    if(left.never_closed, g_never_closed.with_mut({ left }(list) => list.push(left)), _report_left(&left));
+    mut(row) := left;
+    row.hollow = hollow;
+    if(hollow || row.never_closed, g_never_closed.with_mut({ row }(list) => list.push(row)), _report_left(&row));
   });
 });
 /// `settle_left` for a step of the literal `closure`, or for an initializer:
 /// nothing names the literal itself, so what its step names counts as called.
 _settle_left_step :: (fn(closure : &FuncId, ensures(!g_left_waits)) -> unit)({
   _note_called(&take_lookups(_asks_who_is_named()));
-  settle_left(closure, false);
+  settle_left(closure, false, false);
 });
 /// How many functions of each printer the program does not call.
 _Unnamed :: struct(yir : usize, llvm : usize);
