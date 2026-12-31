@@ -155,6 +155,9 @@ After the wasm targets print LLVM IR, the browser gets a target of its own, `was
 runtime in Yo and a small JavaScript loader (W4). `wasm32-unknown-emscripten` then stays only for programs that need
 a C library such as raylib, if it has to stay at all.
 
+**Freestanding targets** are planned with it (maintainer, 2027-01-01): programs with no OS and no C library, on one
+common floor whose first member is the browser target. The design is being written; its phases get their releases then.
+
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
@@ -185,7 +188,7 @@ the three admission questions of
 The reasons and the triggers are in SERIES_0_3 §8.
 
 - **Claims and gates:** calling a program "correct" with no reader; proofs about interleavings; validating the C of each compilation; a contract sweep of `src/`; a gate that only asks whether a spec exists.
-- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT and freestanding targets.
+- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT.
 - **Surface with no evidence yet:** must-consume types, `defer`, error return traces, half-open ranges, `Secret(T)`, lock ranks, a static stack bound, a restricted `Io`, user-defined derives, `a ?? b` (paused).
 - **Research:** a direct WebAssembly backend, a threaded evaluator, an executor that migrates tasks, the async runtime in Yo, async coroutines, composable effects beyond the error channel, a SICP edition.
 - **The candidate catalogues** ([`README`](README.md)) are pull-only: an item enters a release when a release needs it.
