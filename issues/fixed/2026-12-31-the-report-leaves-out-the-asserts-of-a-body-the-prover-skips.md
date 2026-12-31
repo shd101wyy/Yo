@@ -2,6 +2,9 @@
 
 **Severity:** S3
 
+**Fixed** (v0.2.99): a skipped body lists its calls of `assert` by the rule that the walk uses
+(`_is_user_assert`). Test: `asserted_wrong` in `tests/prove-yir/not-tried.yo`.
+
 When the prover does not follow a body at all, `--report` lists the body's
 `ensures`, overflow and other checks as `runs (not tried: …)`, but not its calls of
 `assert`. The counts in the line `contracts:` are too low by as many. A check
