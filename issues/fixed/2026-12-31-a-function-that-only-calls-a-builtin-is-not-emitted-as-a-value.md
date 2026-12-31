@@ -37,7 +37,7 @@ builtin in its place, and src/codegen/functions/declarations.yo writes neither a
 declaration nor a definition of it. A function value names the function all the
 same (`(void*)yo_id_…`).
 
-`issues/a-generic-types-function-taken-as-a-value-is-not-emitted.md` ends in the
+`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md` ends in the
 same words from the C compiler and has another cause: there the function is
 never specialized.
 

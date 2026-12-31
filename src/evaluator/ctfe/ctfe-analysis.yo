@@ -56,39 +56,25 @@
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
 { AnyError } :: import("std/error");
+{ RefCell } :: import("std/sync/refcell");
 { debug_knob } :: import("../../utils.yo");
 /// The result of a successful CTFE analysis. Value and type are kept
 /// separate, so both come back together.
 CtfeComptimeFn :: struct(value : EvalValue, ty : TypeValue);
 derive(CtfeComptimeFn, Clone);
 // ---------------------------------------------------------------------------
-// _to_comptime_type
-// ---------------------------------------------------------------------------
-/// Convert a runtime TypeValue to its comptime equivalent.
-/// Returns `.Some(comptime_ty)`, or `.None` if the type cannot be promoted to
-/// comptime (e.g. structs, pointers, bools).
-_to_comptime_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
-  match(
-    ty,
-    Rc(.Int(..)) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Usize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Isize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Float(_)) => .Some(Rc.new(TypeValueNode.ComptimeFloat)),
-    Rc(.ComptimeInt) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.ComptimeFloat) => .Some(Rc.new(TypeValueNode.ComptimeFloat)),
-    Rc(.ComptimeString) => .Some(Rc.new(TypeValueNode.ComptimeString)),
-    _ => Option(TypeValue).None
-  )
-);
-// ---------------------------------------------------------------------------
 // create_comptime_function_type
 // ---------------------------------------------------------------------------
-/// Build the comptime version of a `TypeValue.Func`: same shape, but the result
-/// promoted to its comptime equivalent and `result_is_comptime_only : true`.
+/// Build the comptime version of a `TypeValue.Func`: same shape and
+/// result, with `result_is_comptime_only : true`.
 ///
+/// The result keeps its declared type, not `comptime_int`: the parameters keep
+/// theirs, so the body's own `return(x)` and `recur(...)` agree with it, and a
+/// caller holds the `i32` that the function declares
+/// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md).
 ///
-/// Returns `.None` when the return type cannot be promoted, which is one of the
-/// ways CTFE is simply not available for a function.
+/// Returns `.None` when the result is no number and no `comptime_string`, which is
+/// one of the ways CTFE is simply not available for a function.
 create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue))({
   forall_labels := match(func_type, Rc(.Func({ meta : __fm1 })) => Rc.clone(__fm1.*.*.forall_labels), _ => no_labels());
   forall_types := match(func_type, Rc(.Func({ forall_types : ft })) => Rc.clone(ft), _ => no_types());
@@ -106,17 +92,27 @@ create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue
   implicit_types := match(func_type, Rc(.Func({ implicit_types : it })) => Rc.clone(it), _ => no_types());
   where_types := match(func_type, Rc(.Func({ where_types : wt })) => Rc.clone(wt), _ => no_types());
   result_box := match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => t_unit());
-  match(
-    _to_comptime_type(&result_box),
-    .None => Option(TypeValue).None,
-    .Some(comptime_result_ty) => .Some(
+  has_version := match(
+    &result_box,
+    Rc(.Int(..)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.Float(_)) => true,
+    Rc(.ComptimeInt) => true,
+    Rc(.ComptimeFloat) => true,
+    Rc(.ComptimeString) => true,
+    _ => false
+  );
+  cond(
+    !has_version => Option(TypeValue).None,
+    true => .Some(
       Rc.new(
         TypeValueNode.Func(
           forall_types,
           shared_list(ct_slots),
           implicit_types,
           where_types,
-          comptime_result_ty,
+          result_box,
           Rc.new(
             FuncMeta(
               forall_labels : forall_labels,
@@ -380,6 +376,8 @@ _build_comptime_clone :: (
   });
   out_val
 });
+/// The functions whose CTFE capability is being analysed, innermost last.
+(g_ctfe_under_way : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 // ---------------------------------------------------------------------------
 // analyze_ctfe_capability
 // ---------------------------------------------------------------------------
@@ -393,6 +391,10 @@ _build_comptime_clone :: (
 /// out-list: a swallowed analysis simply leaves the list empty.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints each swallowed analysis error.
+///
+/// A function whose analysis is under way gets its version without a second
+/// one: functions that call each other are capable when each is, given the
+/// others.
 analyze_ctfe_capability :: (
   fn(
     func_value : &EvalValue,
@@ -460,6 +462,8 @@ analyze_ctfe_capability :: (
           cap_val_list := match(func_value, Rc(.FuncVal(__fvd4, cv4)) => fv_capture_vals(__fvd4.as_ref(), &cv4.*), _ => no_values());
           param_labels := match(func_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
           ok := ArrayList(bool).new();
+          fid := match(func_value, Rc(.FuncVal(__fvd5, _)) => __fvd5.*.*.func_id.text().clone(), _ => String.new());
+          under_way := g_ctfe_under_way.with({ fid : &fid }(fids) => fids.contains(fid));
           // SAVE/RESTORE THE CTFE CONTEXT FLAGS HERE, not only inside
           // `_eval_body_for_ctfe`. That function restores them after the body
           // evaluation, but a FAILED analysis leaves via the swallow's early
@@ -474,19 +478,23 @@ analyze_ctfe_capability :: (
           (pre_force_ct : bool) = ctx.force_compile_time_bindings;
           (pre_executing : bool) = ctx.is_executing;
           (pre_fn_ctx : Option(FuncOrAsyncBlockCtx)) = ctx.is_evaluating_function_body_or_async_block.clone();
-          _try_eval_body_swallowing(
-            func_value,
-            &param_labels.*.items,
-            &param_types.*.items,
-            &body_box,
-            &cap_names,
-            &cap_tys,
-            &cap_val_list,
-            &comptime_func_type,
-            env,
-            ctx,
-            &mut ok
-          );
+          if(under_way, ok.push(true), {
+            g_ctfe_under_way.with_mut({ fid : fid.clone() }(fids) => fids.push(fid));
+            _try_eval_body_swallowing(
+              func_value,
+              &param_labels.*.items,
+              &param_types.*.items,
+              &body_box,
+              &cap_names,
+              &cap_tys,
+              &cap_val_list,
+              &comptime_func_type,
+              env,
+              ctx,
+              &mut ok
+            );
+            _ := g_ctfe_under_way.with_mut(fids => fids.pop());
+          });
           ctx.is_analyzing_ctfe_capability = pre_analyzing;
           ctx.force_compile_time_bindings = pre_force_ct;
           ctx.is_executing = pre_executing;
