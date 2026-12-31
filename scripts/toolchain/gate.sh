@@ -115,7 +115,7 @@ YO
       else
         if yo compile hello.yo --sanitize address -o no >no.log 2>&1; then fail "--sanitize address on musl was accepted"; fi
         grep -q 'no address sanitizer for musl' no.log || { cat no.log; fail "the error for ASan on musl"; }
-        yo compile hello.yo --sanitize undefined -o hello-undefined >/dev/null
+        yo compile hello.yo --backend c --sanitize undefined -o hello-undefined >/dev/null
         is "--sanitize undefined" "$(./hello-undefined)" "hello 2 16"
       fi
       ls -l hello hello-mi hello-$gnu hello-$musl

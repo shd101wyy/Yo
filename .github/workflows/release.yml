@@ -642,7 +642,7 @@ jobs:
         shell: bash
         env:
           YO_MAIN_STACK_MB: "4096"
-        run: yo compile src/main.yo --optimize 2 --std-path ./std -o yo-candidate
+        run: yo compile src/main.yo --backend c --optimize 2 --std-path ./std -o yo-candidate
 
       # Two emits by the candidate, from two roots: the bundle C from
       # src/main.yo (whose `global_allocator` picks this target's heap), and
@@ -665,10 +665,10 @@ jobs:
           # allocator assertion.
           ./yo-candidate compile src/main.yo --optimize 2 \
             --std-path ./std --target ${{ matrix.yo_target }} \
-            --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.target }}" > /dev/null
+            --backend c --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.target }}" > /dev/null
           ./yo-candidate compile src/main-system.yo --optimize 2 \
             --std-path ./std --target ${{ matrix.yo_target }} \
-            --emit-c --skip-c-compiler -o "portable-arm/${{ matrix.target }}" > /dev/null
+            --backend c --emit-c --skip-c-compiler -o "portable-arm/${{ matrix.target }}" > /dev/null
           # Travel the allocator WITH the C rather than repeating it in the
           # seed-bundles-cross matrix. The link line must match the emit: a
           # mimalloc emit compiled without the vendored include path stops at
@@ -1076,7 +1076,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           yo compile src/main.yo --optimize 2 \
-            --std-path ./std --emit-c --skip-c-compiler -o yo-g1 > /dev/null
+            --std-path ./std --backend c --emit-c --skip-c-compiler -o yo-g1 > /dev/null
           ls -la yo-g1.c
 
       - name: "C -> static stage-1 binary, inside Alpine (musl)"
@@ -1105,7 +1105,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           ./yo-g1 compile src/main.yo --optimize 2 \
-            --std-path ./std --emit-c --skip-c-compiler -o yo-musl > /dev/null
+            --std-path ./std --backend c --emit-c --skip-c-compiler -o yo-musl > /dev/null
           ls -la yo-musl.c
 
       - name: "C -> static SHIPPED binary, inside Alpine (musl)"
@@ -1135,7 +1135,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           ./yo-musl compile src/main.yo --optimize 2 \
-            --std-path ./std --emit-c --skip-c-compiler -o gate-stage3 > /dev/null
+            --std-path ./std --backend c --emit-c --skip-c-compiler -o gate-stage3 > /dev/null
           test -s gate-stage3.c
           SIZE=$(wc -c < gate-stage3.c)
           echo "stage-3 emit: $SIZE bytes"
@@ -1164,9 +1164,9 @@ jobs:
 
       # Smoked ON Alpine, because Alpine is the entire point of this bundle —
       # a glibc smoke would prove nothing it does not already know. The
-      # container gets build-base because that is what a real Alpine user
-      # compiling Yo programs has; the BUNDLE itself is static and needs
-      # neither.
+      # container gets clang (3.22 has a new enough one for LLVM IR) and
+      # build-base because that is what a real Alpine user compiling Yo
+      # programs has; the BUNDLE itself is static and needs neither.
       #
       # No seccomp relaxation: Docker's DEFAULT profile blocks io_uring_setup,
       # and since plans/reference/DROP_LIBURING.md Phase 5 the runtime's ladder answers
@@ -1178,8 +1178,8 @@ jobs:
           mkdir -p smoke
           printf '%s\n' '{ println } :: import("std/fmt");' 'main :: (fn() -> unit)(println("hello from the yo seed"));' 'export(main);' > smoke/hello.yo
           docker run --rm \
-            -v "$PWD:/w" -w /w/smoke -e BUNDLE="$BUNDLE" alpine:3.20 sh -euc '
-              apk add --no-cache build-base
+            -v "$PWD:/w" -w /w/smoke -e BUNDLE="$BUNDLE" alpine:3.22 sh -euc '
+              apk add --no-cache clang build-base
               YO=/w/$BUNDLE/bin/yo
               YO_STD=/w/$BUNDLE/std $YO compile hello.yo --optimize 2 -o hello 2>compile.err || { cat compile.err; exit 1; }
               cat compile.err
@@ -1278,7 +1278,7 @@ jobs:
         run: |
           mkdir -p portable-arm
           ./yo-musl compile src/main-system.yo --optimize 2 \
-            --std-path ./std --emit-c --skip-c-compiler \
+            --std-path ./std --backend c --emit-c --skip-c-compiler \
             -o "portable-arm/${{ matrix.portable_target }}" > /dev/null
           ls -la "portable-arm/${{ matrix.portable_target }}.c"
 

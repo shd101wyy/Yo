@@ -115,12 +115,11 @@ _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
     )
   )
 );
-/// Whether a knob or the backend asks for a printer of lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or the backend
-/// that was asked for is not C. With neither, a command that writes code asks
-/// for it (`yir_emit_c`).
-_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || (backend_asked() != Backend.C))) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || (backend_asked() != Backend.C)
+/// Whether a knob asks for a printer of lowered bodies: `YO_EMIT_VIA` is set,
+/// and to something other than `tree`. Without it, a command that writes code
+/// asks for it (`yir_emit_c`).
+_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some())) -> (on : bool))(
+  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false)
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -221,12 +220,12 @@ yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
 /// Whether codegen prints functions from their lowered bodies.
 yir_emits :: (fn(ensures(on == g_emits)) -> (on : bool))(g_emits);
 /// The command writes code (`yo compile`). Decided here and nowhere else, in
-/// this order: `YO_EMIT_VIA`; then the backend (`--backend`, else
-/// `YO_BACKEND`), whose LLVM printer reads lowered bodies; then the default,
-/// which lowers and keeps every body for the printer. A `check` lowers what the
-/// loans pass judges and no more. A compile asks after `set_backend_option`.
+/// this order: the backend, whose LLVM printer reads lowered bodies; then
+/// `YO_EMIT_VIA`; then the default, which lowers and keeps every body for the
+/// printer. A `check` lowers what the loans pass judges and no more. A compile
+/// asks after `choose_backend`.
 yir_emit_c :: (fn(ensures(g_emits || debug_knob(`YO_EMIT_VIA`).is_some())) -> unit)({
-  g_emits = (debug_knob(`YO_EMIT_VIA`).is_none() || _emit_via_yir());
+  g_emits = (debug_knob(`YO_EMIT_VIA`).is_none() || _emit_via_yir() || (backend_asked() != Backend.C));
   g_keep = (g_emits || g_whole);
   g_level = if(g_emits, u8(2), _level_at_start());
 });

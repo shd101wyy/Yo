@@ -261,7 +261,7 @@
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
-{ Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
+{ Backend, backend_for, backend_asked, choose_backend } :: import("./backend.yo");
 { BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
 { take_ir_units, unit_text } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
@@ -7139,10 +7139,16 @@ run_compile :: (
   if(jobs == usize(0), {
     jobs = cond((chunk_auto_cap >= usize(1)) => chunk_auto_cap, true => usize(8));
   });
-  set_backend_option(backend);
+  // emcc implies wasm32-unknown-emscripten when no target was given.
+  if((cc == "emcc") && (target_triple == ""), {
+    target_triple = String.from("wasm32-unknown-emscripten");
+  });
+  // A triple that is none ends the compile below, where the target is resolved.
+  backend_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => t, .Err(_) => host_target());
+  choose_backend(backend, &backend_target);
   // IR has no UBSan, and `YO_BACKEND=auto` leaves to C what the LLVM backend
   // cannot do: here the whole program.
-  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), set_backend_option(.Some(Backend.C)));
+  if((backend_asked() == Backend.Auto) && (sanitize == "undefined"), choose_backend(.Some(Backend.C), &backend_target));
   yir_emit_c();
   // ----- C compiler resolution ---------------------
   // Auto-select emcc for wasm targets when --cc was not given; otherwise probe
@@ -7152,8 +7158,7 @@ run_compile :: (
   });
   // LLVM IR needs a compiler that reads it, with `--skip-c-compiler` too: it is
   // asked for the types of C headers (src/codegen/llvm/probe.yo).
-  ir_target := match(if(target_triple == "", Result(TargetInfo, String).Ok(host_target()), parse_target(&target_triple)), .Ok(t) => backend_for(&t), .Err(_) => Backend.C);
-  if((ir_target != Backend.C) && (cc != "emcc"), {
+  if(backend_for(&backend_target) != Backend.C, {
     cc = try(ir_compiler(&cc, io));
   });
   if((cc == "") && !skip_cc, {
@@ -7168,10 +7173,6 @@ run_compile :: (
     );
   });
   if(!skip_cc, warn_of_gcc_fault(&cc, io));
-  // emcc implies wasm32-unknown-emscripten when no target was given.
-  if((cc == "emcc") && (target_triple == ""), {
-    target_triple = String.from("wasm32-unknown-emscripten");
-  });
   // Arm the cooperative evaluator deadline before anything is evaluated. A
   // malformed value disarms rather than failing the compile: this is runner
   // infrastructure, and refusing to compile because a TIMEOUT was misspelled
@@ -10037,11 +10038,14 @@ run_test :: (
     });
   });
   // A compiler that reads the IR is found once, for all batches.
-  if(!list_only && (test_backend == .Some(Backend.Llvm)), {
-    set_backend_option(test_backend);
-    try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
-    test_cc = try(ir_compiler(&test_cc, io));
-    batch_cc = test_cc.clone();
+  if(!list_only, {
+    backend_target := match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target());
+    choose_backend(test_backend, &backend_target);
+    try(check_backend_target(&backend_target));
+    if(backend_for(&backend_target) != Backend.C, {
+      test_cc = try(ir_compiler(&test_cc, io));
+      batch_cc = test_cc.clone();
+    });
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -14129,9 +14133,9 @@ Compile a '.yo' source file to a native executable (via C11, or LLVM IR).
 
 Options:
   -o <path>                 Output binary path
-  --backend <c|llvm>        How the functions are compiled: as C (the default), or as
-                            LLVM IR, which needs clang 18 or newer, zig or bundled.
-                            Never falls back to the other one
+  --backend <c|llvm>        How the functions are compiled: as LLVM IR, which needs
+                            clang 18 or newer, zig or bundled (the default for Linux
+                            and macOS), or as C (for the other targets)
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
                             Any level above 0 also enables the LTO
@@ -14198,8 +14202,8 @@ Examples:
 
 选项：
   -o <path>                 输出二进制路径
-  --backend <c|llvm>        函数的编译方式：C（默认），或 LLVM IR（需要 clang 18 或更新
-                            版本、zig 或 bundled）。从不自行改用另一个
+  --backend <c|llvm>        函数的编译方式：LLVM IR（需要 clang 18 或更新版本、zig 或
+                            bundled；Linux 和 macOS 的默认值）或 C（其他目标）
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
@@ -14274,7 +14278,7 @@ Options:
   --report                  List every check of the package: proved, runs or cannot run
   --dry-run                 Resolve the build graph without running it
   --build-file <path>       Use an alternate build.yo
-  --backend <c|llvm>        Backend of every step, whatever build.yo says (default c)
+  --backend <c|llvm>        Backend of every step, whatever build.yo says (default: the target's)
   --cc, --c-compiler <cc>   C compiler to use
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
@@ -14307,7 +14311,7 @@ Examples:
   --report                  列出本包的每一项检查：proved、runs 或 cannot run
   --dry-run                 只解析构建图，不实际执行
   --build-file <path>       使用其他 build.yo
-  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认 c）
+  --backend <c|llvm>        每个步骤的后端，优先于 build.yo（默认由目标决定）
   --cc, --c-compiler <cc>   使用的 C 编译器
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
@@ -14361,7 +14365,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
-  --backend <c|llvm>        Backend for test binaries (default c)
+  --backend <c|llvm>        Backend for test binaries (default: the target's)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14416,7 +14420,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
-  --backend <c|llvm>        测试二进制的后端（默认 c）
+  --backend <c|llvm>        测试二进制的后端（默认由目标决定）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，

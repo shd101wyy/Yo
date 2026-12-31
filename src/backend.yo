@@ -2,8 +2,9 @@
 //! §3.9 to §3.11, LB-D9): C, or LLVM IR beside a unit of C.
 //!
 //! The option `--backend c|llvm` of `yo compile`, `yo build` and `yo test`
-//! chooses it, and without the option the default, C. `YO_BACKEND=c|auto|llvm`
-//! is the switch of the compiler's own development, which the option overrides:
+//! chooses it, and without the option the default of the target
+//! (`default_backend`). `YO_BACKEND=c|auto|llvm` is the switch of the
+//! compiler's own development, between the two:
 //!
 //! - `c`: no function is LLVM IR.
 //! - `auto`: a function that the LLVM printer has is IR, and every other one
@@ -13,20 +14,16 @@
 { String } :: import("std/string");
 { panic } :: import("std/assert");
 { debug_knob } :: import("./utils.yo");
-{ TargetInfo, Arch, is_target_wasm } :: import("./target.yo");
+{ TargetInfo, Arch, Os, is_target_wasm } :: import("./target.yo");
 /// The answers of `YO_BACKEND`.
 Backend :: enum(C, Auto, Llvm);
 derive(Backend, Copy, Clone, Eq(Backend));
-backend_of :: (fn(value : &Option(String), ensures(value.is_some() || (backend == .Some(Backend.C)))) -> (backend : Option(Backend)))(
-  match(
-    value,
-    .None => .Some(Backend.C),
-    .Some(v) => cond(
-      (v.* == "c") => .Some(Backend.C),
-      (v.* == "auto") => .Some(Backend.Auto),
-      (v.* == "llvm") => .Some(Backend.Llvm),
-      true => .None
-    )
+backend_of :: (fn(value : &String) -> (backend : Option(Backend)))(
+  cond(
+    (value.* == "c") => .Some(Backend.C),
+    (value.* == "auto") => .Some(Backend.Auto),
+    (value.* == "llvm") => .Some(Backend.Llvm),
+    true => .None
   )
 );
 /// The answers of `--backend`.
@@ -37,28 +34,51 @@ backend_option_of :: (fn(value : &String, ensures(backend != .Some(Backend.Auto)
     true => .None
   )
 );
-(g_backend : Backend) = match(backend_of(&debug_knob(`YO_BACKEND`)), .Some(b) => b, .None => panic("YO_BACKEND is c, auto or llvm"));
-/// What `--backend` said, for the compile that runs.
-(mut(g_option) : Option(Backend)) = Option(Backend).None;
-_option :: (fn() -> Option(Backend))(g_option);
-/// Take `--backend` of the compile that begins, `.None` when it has none.
-set_backend_option :: (fn(option : Option(Backend), ensures(_option() == option)) -> unit)({
-  g_option = option;
-});
-/// Whether `--backend` chose the backend, and not `YO_BACKEND` or the default.
-backend_is_an_option :: (fn(ensures(chosen == _option().is_some())) -> (chosen : bool))(_option().is_some());
-/// The backend that was asked for, whatever the target.
-backend_asked :: (fn(ensures(asked == _option().unwrap_or(g_backend))) -> (asked : Backend))(_option().unwrap_or(g_backend));
+/// What `YO_BACKEND` said.
+(g_knob : Option(Backend)) = match(
+  debug_knob(`YO_BACKEND`),
+  .Some(v) => {
+    asked := backend_of(&v);
+    if(asked.is_none(), panic("YO_BACKEND is c, auto or llvm"));
+    asked
+  },
+  .None => .None
+);
 /// Whether the LLVM backend has `target`: the C ABI of the 64-bit x86 and Arm
 /// targets is written (`src/codegen/llvm/abi.yo`), and WebAssembly stays on C.
 llvm_has_target :: (fn(target : &TargetInfo, ensures(!has || !is_target_wasm(target))) -> (has : bool))(
   !is_target_wasm(target) && ((target.arch == Arch.X86_64) || (target.arch == Arch.Aarch64))
 );
+/// The backend of a program for `target` when nobody names one: a function of
+/// the target alone, the same on every machine (LB-D9). A row here is the flip
+/// of a platform (§7.2).
+default_backend :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || llvm_has_target(target))) -> (backend : Backend))(
+  if(llvm_has_target(target) && ((target.os == Os.Linux) || (target.os == Os.Macos)), Backend.Llvm, Backend.C)
+);
+/// The backend of a compile for `target`: `option`, what `--backend` said, else
+/// `YO_BACKEND`, else the default.
+backend_of_compile :: (fn(option : Option(Backend), target : &TargetInfo, ensures(option.is_none() || (option == .Some(backend)))) -> (backend : Backend))(
+  option.or(g_knob).unwrap_or(default_backend(target))
+);
+/// The backend of the compile that runs. Before a command chose one it is
+/// `YO_BACKEND`'s, else C, as for a test that calls the code generator.
+(mut(g_backend) : Backend) = g_knob.unwrap_or(Backend.C);
+(mut(g_is_a_knob) : bool) = true;
+/// Choose the backend of the compile that begins (`backend_of_compile`).
+choose_backend :: (fn(option : Option(Backend), target : &TargetInfo, ensures(option.is_none() || (option == .Some(backend_asked())))) -> unit)({
+  g_is_a_knob = (option.is_none() && g_knob.is_some());
+  g_backend = backend_of_compile(option, target);
+});
+/// Whether `YO_BACKEND` chose the backend, or nothing did, and not `--backend`
+/// or the default.
+backend_is_a_knob :: (fn() -> bool)(g_is_a_knob);
+/// The backend that was chosen, whatever the target.
+backend_asked :: (fn(ensures(asked == g_backend)) -> (asked : Backend))(g_backend);
 /// The backend of a program for `target`.
 backend_for :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || !is_target_wasm(target))) -> (backend : Backend))(
-  if(llvm_has_target(target), backend_asked(), Backend.C)
+  if(llvm_has_target(target), g_backend, Backend.C)
 );
 /// The help of an error that the LLVM backend ends with.
 BUILD_THROUGH_C :: "build the program through C: --backend c";
 export(BUILD_THROUGH_C);
-export(Backend, backend_of, backend_option_of, set_backend_option, backend_is_an_option, backend_asked, llvm_has_target, backend_for);
+export(Backend, backend_of, backend_option_of, default_backend, backend_of_compile, choose_backend, backend_is_a_knob, backend_asked, llvm_has_target, backend_for);
