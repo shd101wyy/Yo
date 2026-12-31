@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program is rejected. `match(r, .Some(v) => v, .None => w.stop())` fails `yo check` with E0601 "never" and "i32" when `stop` is a method that returns `never`, although the arm never produces a value.
 
+**Fixed (2026-12-31):** the reproducer compiles and runs with yo-b1b; the repairing commit was not identified. Pinned in `tests/never-payload.test.yo`.
+
 Filed 2026-12-25 by lane `ll-writer` (LLVM_BACKEND), whose writer refused a misuse through a method. The seed v0.2.93 and a develop build of `29e52ed805` both reject it.
 
 ## Reproducer
@@ -38,7 +40,7 @@ A free function with the same body is accepted: `stop :: (fn(w : &W) -> never)({
 
 Not looked for. Two records have the same symptom at other call shapes: a `never` call inside `unsafe(...)`
 (`issues/2026-12-08-a-never-call-inside-unsafe-is-rejected-in-a-match-arm.md`) and a call through a function value
-(`issues/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md`). The
+(`issues/fixed/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md`). The
 coercion of `never` seems to be done only where a named function is called.
 
 ## Workaround

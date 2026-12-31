@@ -35,3 +35,28 @@ test("the handle of a task that never returns can be awaited", {
   r := h.await();
   assert(match(r, .Some(_) => false, .None => true), "an aborted task has no result");
 });
+// A call whose result is `never` joins an arm of any type, through a function
+// value and through a method
+// (issues/fixed/2026-11-27-a-call-through-a-function-value-typed-never-does-not-coerce-to-the-expected-type.md,
+// issues/fixed/2026-12-25-a-method-call-typed-never-is-rejected-in-a-match-arm.md).
+_die :: (fn(code : i32) -> never)(panic("die"));
+_via_param :: (fn(c : i32, f : (fn(code : i32) -> never)) -> i32)(
+  cond(
+    (c == i32(0)) => i32(7),
+    true => f(c)
+  )
+);
+_Stop :: struct(n : i32);
+impl(_Stop, stop : (fn(self : &Self) -> never)(panic("stop")));
+_or_stop :: (fn(w : &_Stop, r : Option(i32)) -> i32)(
+  match(
+    r,
+    .Some(v) => v,
+    .None => w.stop()
+  )
+);
+test("a never call in an arm takes the other arm's type", {
+  assert(_via_param(i32(0), _die) == i32(7), "through a function value");
+  w := _Stop(n : i32(1));
+  assert(_or_stop(&w, .Some(i32(3))) == i32(3), "a method");
+});

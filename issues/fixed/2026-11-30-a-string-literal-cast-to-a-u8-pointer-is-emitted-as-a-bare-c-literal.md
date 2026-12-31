@@ -4,6 +4,8 @@
 (`-Wstring-compare`, `-Wcompare-distinct-pointer-types`). The comparison means what the Yo says: the literal's address
 is never `p`'s.
 
+**Fixed (2026-12-31):** the C is `(uint8_t*)""` and clang gives no warning for it; the repairing commit was not identified. Pinned in `tests/str.test.yo`.
+
 Filed 2026-11-30 by S3b-`str` PR B (lane s3b-b). The warning predates that PR: `tests/str.test.yo` line 23 has it on
 develop.
 

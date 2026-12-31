@@ -3,6 +3,8 @@
 **Severity:** S3 — a function that states its result is refused in a package with a `spec-baseline.tsv`; a body that is
 one expression, or a line in the file, is a way round.
 
+**Fixed (2026-12-31):** `yo check` accepts the reproducer in a package with a spec baseline (ef3a0ea45d, v0.2.97). Pinned by `append_all` in `tests/cli-cases/written-specs-are-checked-without-a-solver`.
+
 Found 2026-12-25 by the YIR lanes: `_tail` of `src/evaluator/yir-build/calls.yo`.
 
 ## Reproducer

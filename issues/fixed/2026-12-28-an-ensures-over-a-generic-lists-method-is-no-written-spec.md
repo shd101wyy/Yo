@@ -2,6 +2,8 @@
 
 **Severity:** S3: a right program is refused, only in a package with a spec baseline; the clause itself runs.
 
+**Fixed (2026-12-31):** `yo check` accepts the reproducer in a package with a spec baseline (ef3a0ea45d, v0.2.97). Pinned by `append_all` in `tests/cli-cases/written-specs-are-checked-without-a-solver`.
+
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 count :: (fn(generic(T : Type), list : &ArrayList(T), ensures(n == list.len())) -> (n : usize))({

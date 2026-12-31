@@ -3,6 +3,8 @@
 **Severity:** S3 — a diagnostic gap with no wrong output: the program is rejected as it should be, but the help
 does not name the one-character repair.
 
+**Fixed (2026-12-31):** a call that returns a reference is now accepted as the result of a function that returns one, so the program is no longer rejected and needs no help line; the repairing commit was not identified. Pinned in `tests/ref-payload-binding.test.yo`.
+
 - Filed: 2026-12-11 by the `v88-p14` lane, while writing STD_RUST_ALIGNMENT P-4 row 14's `root_cause` walk.
 - Reproduces with the v0.2.87 seed over the tree std.
 
