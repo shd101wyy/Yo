@@ -28,7 +28,6 @@
   ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
   ast_call_args_unmarked,
-  is_function_boundary_arrow,
   is_function_literal,
   nested_body_capture_list,
   make_err_expr,
@@ -111,7 +110,7 @@ expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
         });
         return(found_a);
       });
-      if(is_function_boundary_arrow(e), {
+      if(is_function_literal(e), {
         return(false);
       });
       if(recur(&func_box.*), {
@@ -147,7 +146,7 @@ expr_contains_own_continue :: (
       if(ast_expr_is_fn_call_of(e, BK_CONTINUE, .None), {
         return(true);
       });
-      if(ast_expr_is_fn_call_of(e, BK_WHILE, .None) || ast_expr_is_fn_call_of(e, BK_FOR, .None) || is_function_boundary_arrow(e), {
+      if(ast_expr_is_fn_call_of(e, BK_WHILE, .None) || ast_expr_is_fn_call_of(e, BK_FOR, .None) || is_function_literal(e), {
         return(false);
       });
       is_branching := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
@@ -351,7 +350,7 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
       });
       // Skip nested io.async scopes and function/closure boundaries, except
       // the capture list, which is evaluated here.
-      if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
+      if(is_io_async_call(expr) || is_function_literal(expr), {
         return(match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false));
       });
       // General case: recurse into func and all args.
@@ -440,7 +439,7 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
       // Skip nested io.async scopes and function/closure boundaries — a loop
       // inside one gets its own state machine, so it is not OUR nested loop.
       // One inside its capture list is.
-      if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
+      if(is_io_async_call(expr) || is_function_literal(expr), {
         return(match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false));
       });
       if(recur(&fn_box.*), {
@@ -518,7 +517,7 @@ _fusion_closure_mentions :: (fn(e : &AstExpr, name : &String, inside_closure : b
     Rc(.Atom(_, tok)) => (inside_closure && (tok.*.*.value.* == name.*)),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       is_cond_or_match := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
-      nested := (inside_closure || (!is_cond_or_match && is_function_boundary_arrow(e)));
+      nested := (inside_closure || (!is_cond_or_match && is_function_literal(e)));
       if(recur(&f.*, name, nested), {
         return(true);
       });
