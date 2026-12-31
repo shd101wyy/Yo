@@ -42,7 +42,7 @@
 { Regex } :: import("std/regex");
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
-{ File, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ File, read, read_to_string, write_string, exists, copy } :: import("std/fs/file");
 { rewrite_file } :: import("./rewrite-file.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { metadata, symlink_metadata } :: import("std/fs/metadata");
@@ -13336,7 +13336,15 @@ run_std_image :: (fn(argv : &ArrayList(String), io : Io, ensures(!result.is_ok()
   mut(kept) := ArrayList(String).new();
   for(usize(1) ..= usize(2), n => {
     half := `${mine}.${n}`;
-    mut(cmd) := Command.new(exe.as_str());
+    // Windows puts an executable at one address until the next start of the
+    // machine, and a new copy of it at another one. The words that move show only
+    // when the two runs have two addresses. Both copies get one name, because the
+    // run that writes holds it in its memory.
+    (program : String) = cond((platform == Platform.Windows) => `${mine}.exe`, true => exe.clone());
+    if(program != exe, {
+      _n := try(io.await(copy(&Path.new(exe.as_str()), &Path.new(program.as_str()), io)));
+    });
+    mut(cmd) := Command.new(program.as_str());
     cmd = cmd.args(&argv.iter().skip(usize(3)).cloned().collect(ArrayList(String)));
     // Global flags: `argv` no longer holds them.
     match(
@@ -13348,6 +13356,9 @@ run_std_image :: (fn(argv : &ArrayList(String), io : Io, ensures(!result.is_ok()
     );
     cmd = cmd.env("YO_IMAGE_WRITE", written.as_str());
     status := try(io.await(cmd.status(io)));
+    if(program != exe, {
+      try(io.await(remove_file(Path.new(program.as_str()), io)));
+    });
     if(!status.success(), {
       return(.Err(dyn(Box.new(`the run that writes the image failed`))));
     });

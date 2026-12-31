@@ -587,7 +587,7 @@ the prelude's sleeps until the program imports it, as those of the image do (`mm
 
 ### 5.8 Step 3 as built
 
-`src/std-image.yo` writes, checks and maps the image, `src/image-heap.yo` is the compiler's heap on Linux and macOS.
+`src/std-image.yo` writes, checks and maps the image, `src/image-heap.yo` is the compiler's heap on Linux, macOS and Windows.
 `yo __std-image <out> <command...>` writes one, `YO_IMAGE=<file>` uses it, `YO_IMAGE_VERBOSE=1` says `used` or why not.
 Nothing uses one unasked: that is step 4.
 
@@ -998,7 +998,7 @@ runs it weekly and at each release.
 
 ## 10. Not checked
 
-- §5.3 is one Linux machine and one base set. No image was made on Windows, and none with a sanitizer.
+- §5.3 is one Linux machine and one base set. No image was made with a sanitizer.
 - No C was byte-identical with the image in the probe; that is step 0's work.
 - The B rows are shares of a profile on a loaded box. Shares overlap, so they do not add up.
 - How many chunks one edit makes dirty was not measured. Function names are hashes of a position now, not numbers from a
