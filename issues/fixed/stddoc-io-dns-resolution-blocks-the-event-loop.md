@@ -3,9 +3,20 @@
 **Severity:** S2 — `getaddrinfo` runs synchronously on the single-threaded loop — every DNS lookup stalls all concurrent tasks
 
 **Found:** 2026-09-11, during the `std/` `///` doc sweep (agent A4, net/http/io group).
-**Status:** open. Filed, not fixed — the sweep is documentation-only. The doc
-comments in `std/net/dns.yo` were corrected in the sweep to describe what the
-code does; the CODE defect below is untouched.
+**Status:** fixed (v0.2.99). The sections below describe the fault as it was found.
+
+## Fix
+
+A lookup of a name runs `getaddrinfo` on a helper thread (`src/codegen/async/runtime-dns.yo`), at most four at once, the rest queued, on
+every target but WASM. The request owns copies of the host, the service and the hints; the helper hands the finished request to the loop that
+asked through that loop's waker inbox, and the loop writes the caller's result. An aborted operation gives the request up and the helper frees
+it; a program that ends does not wait for one. A numeric address is answered on the loop thread.
+
+An abort at the await could not happen before, so `lookup_host` (`std/net/dns.yo`) leaked its hints and its result slot once it could: they are
+owned by a value with a `Drop` now.
+
+Test: `tests/cli-cases/async-dns-lookup-off-the-loop/` (a slow `getaddrinfo` in place of the C library's; v0.2.97 prints the timer after the
+lookup).
 
 ## Behaviour
 

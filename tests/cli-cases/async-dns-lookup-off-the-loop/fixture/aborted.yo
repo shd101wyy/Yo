@@ -1,0 +1,21 @@
+{ println } :: import("std/fmt");
+{ lookup_host } :: import("std/net/dns");
+{ yield_now } :: import("std/async/waker");
+_lookup :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
+    _r := io.await(lookup_host("slow.invalid", io));
+    println("answered");
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  // More than the helpers there are: some are aborted while still queued.
+  (mut(i) : usize) = usize(0);
+  while(i < usize(6), i = (i + usize(1)), {
+    h := io.spawn(_lookup(io));
+    io.await(yield_now(io));
+    h.abort();
+    _r := h.await();
+  });
+  println("six lookups aborted");
+});
+export(main);
