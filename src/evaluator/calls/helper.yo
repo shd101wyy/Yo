@@ -1209,6 +1209,9 @@ t9_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, actual_arg : &AstE
         // type `&U`, and the slot takes that place's reference, as for any
         // other pointee.
         reference_field_read_is_place(ast_expr_id(evaled_arg), &arg_info.ty()) => _t9_lend_over_place(t9_mut.*, evaled_arg, actual_arg, arg_info, ctx),
+        // So is the read of a binding `rr : &&U`, where the slot is `&&U`:
+        // the receiver of a method whose `Self` is `&&U`.
+        (are_types_compatible_exact(&t_slot_pointee(slot), &arg_info.ty()) && _reads_the_place_of_a_binding(evaled_arg, arg_info)) => _t9_lend_over_place(t9_mut.*, evaled_arg, actual_arg, arg_info, ctx),
         // Any other written lend of a place of reference type (a raw
         // pointer's or a reference's dereference, a subscript, a binding
         // holding a reference by value) lends that place, a `&&T` (§7 P3 for
@@ -1221,6 +1224,15 @@ t9_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, actual_arg : &AstE
       _ => _t9_lend_over_place(t9_mut.*, evaled_arg, actual_arg, arg_info, ctx)
     ),
     _ => Option(TypeValue).None
+  )
+);
+/// `e`, evaluated to `info`, names a binding that holds a reference, and was
+/// read as the place that one refers to.
+_reads_the_place_of_a_binding :: (fn(e : &AstExpr, info : &ExprInfo, ensures(!r || ast_expr_is_atom(e))) -> (r : bool))(
+  ast_expr_is_atom(e) && !is_reference_deref_site(&ast_expr_token(e)) && !is_reference_read(ast_expr_id(e)) && match(
+    find_variable_in_env(&expr_info_adopt_env(info), &ast_expr_token(e).*.value.*),
+    .Some(v) => (variable_is_reference_binding(&v) && are_types_compatible_exact(&t_slot_pointee(&variable_slot_type(&v)), &info.ty())),
+    .None => false
   )
 );
 /// `t9_lend_type` over a place whose read type is `arg_info.ty()`: the slot's
@@ -2402,7 +2414,10 @@ check_if_function_parameter_matches_argument :: (
   // N1e-1); the call judges the other positions
   // (`_check_reference_argument`). At a by-value `&T` slot (a composite's
   // reference field) the read IS the reference (the read rule, N1e-2b).
-  if(!is_ct_only && (!param_is_owning || (param_label.* == "self")), {
+  // So it is at `self` of a method named through its type or a bound, where
+  // `Self` is a reference (`(T <: D).dup(x)` at `T := &U`).
+  receiver_by_value := ((param_label.* == "self") && (node_is_preevaluated(ast_expr_id(&actual_arg)) || !t_slot_is_borrow(&solved_pt)));
+  if(!is_ct_only && (!param_is_owning || receiver_by_value), {
     deref_exempt_mark(&actual_arg);
   });
   // The read rule's binder position (decision 43 step 2 N1e-2b): a by-value
