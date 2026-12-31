@@ -171,7 +171,7 @@
 { Erasable, erasable_checks } :: import("./verifier/erasable.yo");
 { Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name, leave_out } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
-{ Environment, new_environment } :: import("./env.yo");
+{ Environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
 // ExprInfoTable and std-path resolution all live in `module-manager.yo` so that
 // every subcommand that needs to evaluate a `.yo` file (build, fetch, install,
@@ -228,12 +228,11 @@
   register_std_export,
   flush_stdout
 } :: import("./diagnostics.yo");
-{ eval_context_new, set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
+{ set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
 { set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
 { get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
 { empty_value_cell } :: import("./value.yo");
-{ register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
-{ evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
+{ set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
 { clear_module_cache, module_cache_keys, module_cache_has } :: import("./evaluator/module-loader.yo");
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
@@ -281,153 +280,6 @@
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// `ExprInfoPages` (1 use)
 _c_len_2 :: (fn(m : &ExprInfoPages) -> usize)(m.len());
-// Temporary C source path used during compilation.
-C_TMP :: "/tmp/yo_self_out.c";
-extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
-  match(
-    e,
-    Rc(.Atom(..)) => Option(String).None,
-    Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => cond(
-      is_infix.* => Option(String).None,
-      (fn_imp_args.len() != usize(1)) => Option(String).None,
-      !match(
-        func_box,
-        Rc(.Atom(_, tok)) => (tok.*.*.value.* == BK_IMPORT),
-        Rc(.FnCall(..)) => false
-      )
-      => Option(String).None,
-      true => match(
-        fn_imp_args.get(usize(0)).cloned(),
-        .None => Option(String).None,
-        .Some(path_arg) => match(
-          path_arg,
-          Rc(.FnCall(..)) => Option(String).None,
-          Rc(.Atom(_, ptok)) => {
-            raw := ptok.*.value.*.clone();
-            n := raw.len();
-            cond(
-              (n < usize(2)) => Option(String).None,
-              true => .Some(raw.substring(usize(1), n - usize(1)))
-            )
-          }
-        )
-      )
-    )
-  )
-);
-/// Extract the import path from any import form:
-///   - `{ Names } :: import("path")` (infix `::`, RHS is import call)
-///   - `import("path")` (bare import call)
-/// Returns the path without surrounding quotes, or .None if not an import expression.
-extract_import_path :: (fn(expr : &AstExpr) -> Option(String))(
-  match(
-    expr,
-    Rc(.Atom(..)) => Option(String).None,
-    Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => {
-      fval := match(
-        func_box,
-        Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(),
-        Rc(.FnCall(..)) => String.new()
-      );
-      cond(
-        // Pattern: { Names } :: import("path") (infix ::)
-        ((fval == "::") && is_infix.* && (fn_imp_args.len() >= usize(2))) =>
-          match(
-            fn_imp_args.get(usize(1)).cloned(),
-            .None => Option(String).None,
-            .Some(rhs) => extract_bare_import_path(&rhs)
-          ),
-        // Pattern: bare import("path")
-        true => extract_bare_import_path(expr)
-      )
-    }
-  )
-);
-export(extract_bare_import_path, extract_import_path);
-/// Recursively collect every `import(...)` path reachable from `expr`,
-/// including imports NESTED inside `impl({...})` / module / `begin`
-/// bodies. `extract_import_path` only inspects a single expression, so a
-/// top-level-only walk misses e.g. `env :: impl({ { getenv, setenv } ::
-/// import("./libc/stdlib"); ... })` — the import lives inside the impl
-/// body, not at module top level. The preload step (main.yo) needs these
-/// nested imports cached, otherwise `evaluate_import` fails with
-/// "module not preloaded" when the impl body is evaluated.
-///
-/// Paths may appear more than once (e.g. a `{ ... } :: import(p)` node
-/// yields `p`, and recursing into its `import(p)` child yields `p`
-/// again); callers dedup by resolved path.
-collect_import_paths_recursive :: (
-  fn(expr : &AstExpr, out : &mut ArrayList(String)) -> unit
-)({
-  match(
-    extract_import_path(expr),
-    .Some(p) => {
-      out.push(p);
-    },
-    .None => ()
-  );
-  match(
-    expr,
-    Rc(.Atom(..)) => (),
-    Rc(.FnCall(_, fb, Rc(walk_args), _, _)) => {
-      recur(&fb.*, out);
-      (i : usize) = usize(0);
-      while(i < walk_args.len(), {
-        match(
-          walk_args.get(i).cloned(),
-          .Some(a) => recur(&a, out),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    }
-  );
-});
-export(collect_import_paths_recursive);
-// Temporary binary path used for test execution.
-TEST_BIN_TMP :: "/tmp/yo_self_test_bin";
-/// Derive a simple module ID string from a file path String.
-/// Returns a fixed safe C identifier — sufficient for compilation.
-module_id_from_path :: (fn(path : &String) -> String)(
-  // path reserved for future use (filename stem extraction)
-  String.from("yo_module")
-);
-/// Stream A: try to populate the typed AST metadata table by running the
-/// proper evaluator over the parsed top-level expressions. On any failure
-/// (the evaluator's coverage of real source files is still incomplete),
-/// return `.None` so the codegen dispatcher uses its AST-only bootstrap
-/// heuristics. See `plans/archive/BOOTSTRAPPING.md` Path Forward Stream A.
-try_populate_expr_info_table :: (
-  fn(
-    exprs : &ArrayList(AstExpr),
-    module_path : &String
-  ) -> Option(ExprInfoTable)
-)({
-  // Build a fresh Environment + EvalContext for this compilation. std_path
-  // is resolved from `YO_STD` (or `./std` fallback) so the modular import
-  // handler can find `std/...` modules.
-  env := new_environment(Rc.new(module_path.clone()));
-  ctx := eval_context_new(resolve_std_path(), module_path);
-  ctx.is_executing = true;
-  // Wire the proper expression-evaluator function pointer.
-  register_evaluate_expression();
-  // Drive the module body through the proper evaluator. We discard the
-  // returned AnonModuleResult and just keep the table that
-  // `ctx.expr_info_table` accumulated as a side effect.
-  _r := match(
-    evaluate_anonymous_module_begin_exprs(
-      exprs,
-      &env,
-      &mut ctx,
-      false,
-      false,
-      true
-    ),
-    .Ok(v) => v,
-    .Err(_err) => return(Option(ExprInfoTable).None)
-  );
-  Option(ExprInfoTable).Some(ctx.expr_info_table.clone())
-});
 /// Extract the test name string from a `test("name", { body })` expression.
 /// Returns None if the expression is not a 2-arg test call.
 extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
@@ -469,153 +321,6 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
     )
   )
 );
-// ---------------------------------------------------------------------------
-// import resolution helpers
-// ---------------------------------------------------------------------------
-/// Normalize an import path: append `.yo` if not already present.
-normalize_import_path :: (fn(path_str : &String) -> String)(
-  cond(
-    (path_str.ends_with(".yo") || path_str.ends_with(".test.yo")) => path_str.clone(),
-    true => `${path_str}.yo`
-  )
-);
-/// Recursively collect all transitive module declarations for a given import.
-///
-/// - `path_str`: unquoted import path (e.g. `"../types/tags.yo"`)
-/// - `base_dir`: directory of the importing file (for relative path resolution)
-/// - `visited`: pointer to set of already-visited absolute paths (deduplication)
-/// - `all_exprs`: pointer to accumulator; declarations are appended in post-order
-///
-/// Skips `std/` imports — those are provided by the C preamble headers.
-/// Uses DFS post-order so each module's dependencies appear before it.
-collect_module_deps :: (
-  fn(
-    path_str : &String,
-    base_dir : &String,
-    std_base : &String,
-    visited : &mut ArrayList(String),
-    all_exprs : &mut ArrayList(AstExpr),
-    io : Io
-  ) -> Result(unit, AnyError)
-)({
-  // Standard library imports: when std_base is empty, skip (legacy behavior —
-  // codegen handles std symbols via the C preamble). When std_base is set,
-  // rewrite `std/foo` → `{std_base}/foo` and follow it like a regular dep so
-  // the evaluator can see prelude/std declarations.
-  (effective_path : String) = path_str.clone();
-  (effective_base : String) = base_dir.clone();
-  if(path_str.starts_with("std/"), {
-    if(std_base.len() == usize(0), {
-      return(.Ok(()));
-    });
-    rest := path_str.substring(usize(4), path_str.len());
-    effective_path = rest.clone();
-    effective_base = std_base.clone();
-  });
-  // Normalize extension: append .yo if missing
-  norm_path := normalize_import_path(effective_path.clone());
-  // Resolve absolute path by normalizing base_dir/norm_path as one string.
-  // The explicit `normalize()` folds ".." for relative imports like
-  // "../types/tags.yo": `Path` records ".." as written (folding it is wrong
-  // over symlinks), and this string has to match resolve_module_path's cache
-  // key, which folds the same way.
-  abs_path_raw := Path.new(`${effective_base}/${norm_path}`.as_str()).normalize().to_string();
-  // When std_base is empty, also skip paths that resolve into std/ (e.g.
-  // relative imports like "../string" from within std/imm/). With std_base
-  // set, std/ resolves into std_base and these paths should be followed.
-  if((std_base.len() == usize(0)) &&
-    abs_path_raw.clone().starts_with(String.from("std/")), {
-    return(.Ok(()));
-  });
-  // Handle directory modules: if path.yo doesn't exist but path/index.yo does, use the latter.
-  (abs_path : String) = abs_path_raw.clone();
-  (file_found : bool) = io.await(exists(Path.new(abs_path_raw.as_str()), io));
-  if(!file_found, {
-    // Strip the trailing .yo (3 chars) to get the base name, then try index.yo
-    base_len := abs_path_raw.len();
-    base_no_ext := abs_path_raw.substring(usize(0), base_len - usize(3));
-    index_path := `${base_no_ext}/index.yo`;
-    index_found := io.await(exists(Path.new(index_path.as_str()), io));
-    cond(
-      index_found => {
-        abs_path = index_path;
-      },
-      true => {
-        return(.Ok(()));
-      }
-    );
-  });
-  // Deduplication: skip if already visited (also handles import cycles)
-  nv := visited.len();
-  (iv : usize) = usize(0);
-  (already_visited : bool) = false;
-  while((iv < nv) && !already_visited, {
-    iv = (iv + usize(1));
-    match(
-      visited.get(iv - usize(1)).cloned(),
-      .None => (),
-      .Some(v) => {
-        if(v == abs_path, {
-          already_visited = true;
-        });
-      }
-    );
-  });
-  if(already_visited, {
-    return(.Ok(()));
-  });
-  // Mark as visited before recursing (prevents infinite loops on cycles)
-  visited.push(abs_path.clone());
-  // Compute the base directory of the imported module for recursive resolution
-  mod_base_dir := match(
-    Path.new(abs_path.as_str()).parent(),
-    .None => String.from("."),
-    .Some(p) => p.to_string()
-  );
-  // Read and parse the imported module
-  src_bytes := try(io.await(read(Path.new(abs_path.as_str()), io)));
-  src := source_text(src_bytes);
-  mod_exprs := try(parse(&src, mod_base_dir.clone()));
-  // Recursively collect dependencies of this module first (post-order DFS)
-  nm := mod_exprs.len();
-  (im : usize) = usize(0);
-  while(im < nm, {
-    im = (im + usize(1));
-    match(
-      mod_exprs.get(im - usize(1)).cloned(),
-      .None => (),
-      .Some(e) => match(
-        extract_import_path(&e),
-        .None => (),
-        .Some(child_path) => {
-          try(
-            recur(
-              child_path.clone(),
-              mod_base_dir.clone(),
-              std_base,
-              visited,
-              all_exprs,
-              io
-            )
-          );
-        }
-      )
-    );
-  });
-  // Append this module's declarations to all_exprs (after its deps)
-  im = usize(0);
-  while(im < nm, {
-    im = (im + usize(1));
-    match(
-      mod_exprs.get(im - usize(1)).cloned(),
-      .None => (),
-      .Some(e) => {
-        all_exprs.push(e);
-      }
-    );
-  });
-  .Ok(())
-});
 /// Resolve a path for exclude comparison: make it absolute against the cwd,
 /// normalize separators to `/`, and fold `.`/`..` segments.
 _resolve_for_match :: (fn(p : &String) -> String)({
@@ -5215,7 +4920,6 @@ _write_depfile :: (
 // §7 step 2: `--compile-watch-mode` failure plumbing. The flag is read by
 // `yo test` after each in-process compile.
 (mut(g_compile_watch_failed) : bool) = false;
-compile_watch_failed :: (fn() -> bool)(g_compile_watch_failed);
 // The four in-run_compile failure exits become RETURNS in watch mode (the
 // test runner goes on with the next file and keeps the warm universe); standalone compiles still exit the process with the code.
 _compile_fail :: (fn(watch_mode : bool, code : int) -> unit)({

@@ -273,7 +273,6 @@
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, judge_mut_lend_value } :: import("../exprs/assignment.yo");
-{ synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_COMPTIME_ARGUMENT, E_TYPE_MISMATCH, Diagnostic, Span, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
@@ -310,48 +309,6 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 _c_len_2 :: (fn(xs : &ArrayList(SpecializedFunctionCacheEntry)) -> usize)(xs.len());
 /// `ArrayList(EvalValue)` (3 uses)
 _c_len_3 :: (fn(xs : &ArrayList(EvalValue)) -> usize)(xs.len());
-// ---------------------------------------------------------------------------
-// generate_deferred_drop_expressions
-// ---------------------------------------------------------------------------
-/// Generate `__yo_drop(varName)` expressions for variables that need RC cleanup.
-///
-/// Returns `None` (no variables qualify with the current stub for
-/// `type_needs_drop`).
-///
-generate_deferred_drop_expressions :: (
-  fn(
-    variables_to_drop : &ArrayList(Variable),
-    env : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(Option(ArrayList(AstExpr)), AnyError)
-)({
-  n := variables_to_drop.len();
-  if(n == usize(0), {
-    return(.Ok(Option(ArrayList(AstExpr)).None));
-  });
-  deferred := ArrayList(AstExpr).new();
-  (cur_env : Environment) = Rc.clone(env);
-  (i : usize) = usize(0);
-  while(i < n, {
-    match(
-      variables_to_drop.get(i).cloned(),
-      .Some(variable) => {
-        drop_expr := try(synthesized_drop_expr(&variable.*.name));
-        evaluated := try(evaluate_expression_raw(&drop_expr, &cur_env, ctx));
-        // Phase 3: env update from ExprInfo is skipped; cur_env stays unchanged.
-        evaluated;
-        deferred.push(evaluated);
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  if(
-    deferred.len() == usize(0),
-    .Ok(Option(ArrayList(AstExpr)).None),
-    .Ok(Option(ArrayList(AstExpr)).Some(deferred))
-  )
-});
 // ---------------------------------------------------------------------------
 // validate_function_return_type
 // ---------------------------------------------------------------------------
@@ -11704,7 +11661,6 @@ export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);
 
 export(validate_function_return_type);
-export(generate_deferred_drop_expressions);
 export(value_to_signature_string);
 export(compute_compile_time_signature);
 export(create_specialized_function_inline, create_specialization_at_call);

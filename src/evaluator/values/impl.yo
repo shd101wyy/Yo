@@ -51,7 +51,7 @@
   BK_TUPLE,
   is_maybe_sized_kind_spelling
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -97,7 +97,6 @@
   trait_assoc_bounds,
   register_provisional_trait_method,
   update_type_trait_method_entry,
-  get_provisional_trait_methods_by_name,
   clear_provisional_trait_methods,
   type_id_or_empty,
   registration_owner,
@@ -150,11 +149,8 @@
   _mutate_impl_in_flight_at,
   _in_flight_env_at,
   make_impl_pending_field,
-  impl_direct_field_at,
   impl_direct_field_index_at,
-  impl_inner_field_at,
   impl_inner_field_index_at,
-  impl_forcible_field_at,
   impl_forcible_field_index_at,
   flag_pending_impl_force_error,
   push_forcing_def,
@@ -177,7 +173,7 @@
   note_reference_impl_method,
   note_reference_blanket_method,
   impl_receiver_head_name,
-  sync_in_flight_ctx_at,
+  sync_in_flight_ctx_at
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, trait_written_text, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
@@ -1209,89 +1205,6 @@ _is_open_fn_param_slot :: (fn(t : &TypeValue) -> bool)(
 /// (`_abstract_bindings_ok`); outside one, only an open `Impl(Fn(...))`
 /// parameter type (`_is_open_fn_param_slot`).
 _abstract_binding_ok :: (fn(b : &TypeValue) -> bool)(_abstract_bindings_ok() || _is_open_fn_param_slot(b));
-_resolve_one_forall_binding :: (
-  fn(expected_env : &Environment, fa_some : &TypeValue, fa_name : &String) -> Option(TypeValue)
-)({
-  // A binding unified to a DIFFERENT SomeType is a binding — "include the
-  // substitution if resolved to a concrete type, OR unified to a different
-  // SomeType; only skip when it is still its own original SomeType". A
-  // cross-impl method call at DEFINITION time is exactly this case: the
-  // Clone impl's `self.len()` matches the inherent `ArrayList(T)` impl
-  // against `ArrayList(T')`, binding T := T' (abstract). Rejecting every
-  // SomeT here made the call degrade to unit and the def-time trial
-  // swallow the whole body (root #3 of
-  // issues/fixed/def-eval-swallow-remaining-roots.md).
-  fa_some_id := match(fa_some, Rc(.SomeT({ id : __fsi })) => __fsi.clone(), _ => String.from(""));
-  bound_type := get_value_of_some_type_from_env(expected_env, fa_some);
-  if(!is_type_variable(&bound_type), {
-    if(trace_dispatch(), {
-      eprintln(`[rfb-bound] name=${fa_name} via=id-concrete ty=${type_to_string(&bound_type)} trial=${in_def_time_trial().to_string()}`);
-    });
-    return(Option(TypeValue).Some(bound_type));
-  });
-  // Accept a DIFFERENT-id SomeT binding ONLY inside a definition-time body
-  // trial (both channels): a trial's stamps are discardable/superseded, so
-  // abstract resolutions are safe there and are what resolve cross-impl
-  // dispatch (array_list's Clone -> len, root #3). OUTSIDE trials the old
-  // concrete-only rule stays — derive validation and specialization body
-  // evals produce stamps codegen consumes directly, and an abstract match
-  // there minted an abstract-keyed spec the emitter skips while the call
-  // site still emits it (tests/derive-clone-complex.test.yo 'call to
-  // undeclared function', measured; std/string module eval broke under the
-  // unscoped name channel too).
-  bt_id := match(&bound_type, Rc(.SomeT({ id : __bti })) => __bti.clone(), _ => String.from(""));
-  if(_abstract_bindings_ok() && (bt_id.len() > usize(0)) && (bt_id != fa_some_id), {
-    return(Option(TypeValue).Some(bound_type));
-  });
-  if(trace_dispatch(), {
-    eprintln(`[rfb-id-miss] name=${fa_name} own_id=${fa_some_id} bound_id=${bt_id} trial=${in_def_time_trial().to_string()}`);
-  });
-  // Name-based fallback: look up `fa_name` directly in `expected_env`.
-  name_vars := get_variables_from_env(expected_env, fa_name);
-  n_nvars := name_vars.len();
-  if(n_nvars == usize(0), {
-    return(Option(TypeValue).None);
-  });
-  last_nvar := match(name_vars.get(n_nvars - usize(1)).cloned(), .Some(v) => v, .None => return(Option(TypeValue).None));
-  match(
-    last_nvar.*.value().get(usize(0)),
-    .Some(ev) => match(
-      ev,
-      Rc(.TypeVal(b)) => cond(
-        !is_type_variable(&b) => {
-          if(trace_dispatch(), {
-            eprintln(`[rfb-bound] name=${fa_name} via=name-concrete ty=${type_to_string(&b)} trial=${in_def_time_trial().to_string()}`);
-          });
-          Option(TypeValue).Some(Rc.clone(b))
-        },
-        // Abstract (different-id SomeT) name-channel binding: accepted ONLY
-        // inside a definition-time body trial. There it is what resolves a
-        // sibling impl's method dispatch (array_list's Clone impl calling
-        // the inherent impl's `len` on ArrayList(T') — matching binds
-        // T := T'); everywhere else name lookup can hit an unrelated
-        // same-name SomeT from an outer scope, and unscoped acceptance
-        // broke std module evaluation ("Incompatible function return
-        // type" — measured 2026-08-13).
-        true => {
-          nb_id := match(b, Rc(.SomeT({ id : __nbi })) => __nbi.clone(), _ => String.from(""));
-          cond(
-            (_abstract_bindings_ok() && (nb_id.len() > usize(0)) && (nb_id != fa_some_id)) => Option(TypeValue).Some(Rc.clone(b)),
-            true => Option(TypeValue).None
-          )
-        }
-      ),
-      // VALUE-level generic (`generic(U : usize)` array lengths): the
-      // synthesizer binds the variable to an IntLit. Represent the
-      // binding by the variable's declared type (usize) — KNOWN GAP:
-      // method types that mention `U` in a LENGTH position would need a
-      // value substitution, which `substitute()` cannot express; current
-      // std impls (e.g. Array fill) don't, they only use `T`/`Self`.
-      Rc(.IntLit(_)) => Option(TypeValue).Some(variable_value_type(&last_nvar)),
-      _ => Option(TypeValue).None
-    ),
-    .None => Option(TypeValue).None
-  )
-});
 /// The frame-scoped twin of `_resolve_one_forall_binding`, reading ONLY
 /// frames >= min_frame (this match's synthesis frames — see the
 /// `unify_base` anchor in try_match_generic_impl). One top-down scan for
