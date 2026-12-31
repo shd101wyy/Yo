@@ -2765,7 +2765,7 @@ jobs:
             -v "$PWD:/w" -w /w alpine:3.20 sh -euc '
               mkdir -p /tmp/image && cd /tmp/image
               printf "main :: (fn() -> unit)(());\nexport(main);\n" > main.yo
-              if ! /w/yo-musl __std-image std.img check main.yo --std-path /w/std > write.log 2>&1; then
+              if ! /w/yo-musl __std-image std.img compile main.yo --skip-c-compiler --emit-c-to main.c --std-path /w/std > write.log 2>&1; then
                 cat write.log
                 if grep -q "an older one built it" write.log; then
                   echo "::notice::the seed emits no tables for an image of std yet: nothing was checked"
@@ -2776,6 +2776,7 @@ jobs:
               fi
               YO_IMAGE=std.img YO_IMAGE_VERBOSE=1 /w/yo-musl check main.yo --std-path /w/std > use.log 2>&1 || { cat use.log; exit 1; }
               grep -qx "image: used" use.log || { cat use.log; echo "::error::the static binary does not use its image of std"; exit 1; }
+              sh /w/scripts/check-std-image-flags.sh /w/yo-musl std.img /w/std
               ls -l std.img
             '
 

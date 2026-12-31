@@ -51,7 +51,7 @@ by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
 2026-12-29 for Windows;
 [`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
 `yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
-so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
+so `yo.c` still builds with any C compiler. `wasm32-wasip1` stays on C until
 after v0.3.0, and nothing that needs the borrow checker to be right to make a
 program faster (`noalias`) is switched on before it.
 
@@ -62,7 +62,8 @@ with clang and lld, and the C library of every bundled target, as a separate
 download that the installer fetches. The two Linux hosts are published (32
 and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
 become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
-Windows host's default target, and Emscripten fetched on first use in v0.2.100.
+Windows host's default target. Emscripten is never fetched
+([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
@@ -144,18 +145,23 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
-**The LLVM backend after v0.3.0**, in any release whose gate holds: the two wasm
-targets (LLVM_BACKEND §3.10). A stage of the
+**The LLVM backend after v0.3.0**, in any release whose gate holds: `wasm32-wasip1`
+(LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
-**WebAssembly without Emscripten** (maintainer, 2027-01-01): `wasm32-wasip1` leaves it in an early v0.3.x release,
-built with the bundled toolchain and its wasi-libc ([`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md) W0).
-After the wasm targets print LLVM IR, the browser gets a target of its own, `wasm32-unknown-unknown`, with a small
-runtime in Yo and a small JavaScript loader (W4). `wasm32-unknown-emscripten` then stays only for programs that need
-a C library such as raylib, if it has to stay at all.
+**WebAssembly without Emscripten** (maintainer, 2027-01-01;
+[`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md),
+[`DIRECT_WASM_BACKEND`](backlog/DIRECT_WASM_BACKEND.md)'s third amendment): `wasm32-wasip1` is built with the bundled
+toolchain and its wasi-libc (W0, target v0.3.1), and a wasip1 library module loads in a browser through a small
+JavaScript loader that ships with Yo (W4a). `wasm32-unknown-emscripten` is deleted in the release after markdown-yo
+and tetris-yo build without it (E1, target v0.3.2). `wasm32-wasip1` prints LLVM IR after v0.3.0 (WL).
 
-**Freestanding targets** are planned with it (maintainer, 2027-01-01): programs with no OS and no C library, on one
-common floor whose first member is the browser target. The design is being written; its phases get their releases then.
+**Targets with no operating system** (maintainer, 2027-01-01; [`FREESTANDING`](backlog/FREESTANDING.md)): one floor
+for all of them. The root declares the heap, and optionally the console and the executor; std is one, and a program
+that reaches what its target lacks gets a coded diagnostic. `wasm32-unknown-unknown` is the first such target (W4b,
+target v0.3.4 or v0.3.5), `aarch64-unknown-none` the second, and two microcontroller triples follow the toolchain
+that carries their LLVM targets. Its first phases are the panic sink, the formatting and the libm of
+[`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), built once for both.
 
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
