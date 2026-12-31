@@ -255,6 +255,14 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
     early return of the test body leaves the server task parked and the process never exits (rc=124).
 
+### Generated programs for compile-time code
+
+- `scripts/comptime-writes-fuzz.py --yo <yo> --seed 1 --seeds 4`: random functions that write scalars, elements,
+  fields and whole arrays in `if`, `match`, loops and through `&mut`, each once with compile-time variables and
+  once with run-time ones, against the answer Python computes. Run it with new seeds after a change to compile-time
+  assignments, to `match` on a known value or to how a compile-time call runs. `--only <i> --keep <dir>` leaves one
+  function's program.
+
 ### Partial application (`_`)
 
 Syntax lives in `yo-syntax.instructions.md`; tests in `tests/fn.test.yo`. `_` works only on comptime
