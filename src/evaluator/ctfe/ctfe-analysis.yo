@@ -56,6 +56,7 @@
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
 { AnyError } :: import("std/error");
+{ RefCell } :: import("std/sync/refcell");
 { debug_knob } :: import("../../utils.yo");
 /// The result of a successful CTFE analysis. Value and type are kept
 /// separate, so both come back together.
@@ -380,6 +381,8 @@ _build_comptime_clone :: (
   });
   out_val
 });
+/// The functions whose CTFE capability is being analysed, innermost last.
+(g_ctfe_under_way : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 // ---------------------------------------------------------------------------
 // analyze_ctfe_capability
 // ---------------------------------------------------------------------------
@@ -393,6 +396,10 @@ _build_comptime_clone :: (
 /// out-list: a swallowed analysis simply leaves the list empty.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints each swallowed analysis error.
+///
+/// A function whose analysis is under way gets its version without a second
+/// one: functions that call each other are capable when each is, given the
+/// others.
 analyze_ctfe_capability :: (
   fn(
     func_value : &EvalValue,
@@ -460,6 +467,8 @@ analyze_ctfe_capability :: (
           cap_val_list := match(func_value, Rc(.FuncVal(__fvd4, cv4)) => fv_capture_vals(__fvd4.as_ref(), &cv4.*), _ => no_values());
           param_labels := match(func_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
           ok := ArrayList(bool).new();
+          fid := match(func_value, Rc(.FuncVal(__fvd5, _)) => __fvd5.*.*.func_id.text().clone(), _ => String.new());
+          under_way := g_ctfe_under_way.with({ fid : &fid }(fids) => fids.contains(fid));
           // SAVE/RESTORE THE CTFE CONTEXT FLAGS HERE, not only inside
           // `_eval_body_for_ctfe`. That function restores them after the body
           // evaluation, but a FAILED analysis leaves via the swallow's early
@@ -474,19 +483,23 @@ analyze_ctfe_capability :: (
           (pre_force_ct : bool) = ctx.force_compile_time_bindings;
           (pre_executing : bool) = ctx.is_executing;
           (pre_fn_ctx : Option(FuncOrAsyncBlockCtx)) = ctx.is_evaluating_function_body_or_async_block.clone();
-          _try_eval_body_swallowing(
-            func_value,
-            &param_labels.*.items,
-            &param_types.*.items,
-            &body_box,
-            &cap_names,
-            &cap_tys,
-            &cap_val_list,
-            &comptime_func_type,
-            env,
-            ctx,
-            &mut ok
-          );
+          if(under_way, ok.push(true), {
+            g_ctfe_under_way.with_mut({ fid : fid.clone() }(fids) => fids.push(fid));
+            _try_eval_body_swallowing(
+              func_value,
+              &param_labels.*.items,
+              &param_types.*.items,
+              &body_box,
+              &cap_names,
+              &cap_tys,
+              &cap_val_list,
+              &comptime_func_type,
+              env,
+              ctx,
+              &mut ok
+            );
+            _ := g_ctfe_under_way.with_mut(fids => fids.pop());
+          });
           ctx.is_analyzing_ctfe_capability = pre_analyzing;
           ctx.force_compile_time_bindings = pre_force_ct;
           ctx.is_executing = pre_executing;

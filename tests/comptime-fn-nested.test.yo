@@ -112,3 +112,38 @@ test("comptime_assert on a nested-fn CTFE result is not vacuous", {
   r :: c(20);
   comptime_expect_error(comptime_assert(r == 999), "comptime_assert");
 });
+// ── A called function defined OUTSIDE the converted one ──
+// (issues/fixed/2026-11-07-a-comptime-fn-whose-body-calls-a-function-defined-outside-it-emits-an-undeclared-c-name.md)
+_plus_one :: (fn(y : i32) -> i32)(y + i32(1));
+_twice_plus_one :: (fn(y : i32) -> i32)(_plus_one(y * i32(2)));
+_is_even :: (fn(n : i32) -> i32)(cond((n == 0) => 1, true => _is_odd(n - 1)));
+_is_odd :: (fn(n : i32) -> i32)(cond((n == 0) => 0, true => _is_even(n - 1)));
+_fact :: (fn(n : i32) -> i32)(cond((n <= 1) => 1, true => (n * _fact(n - 1))));
+_outer_of_module :: (fn(x : i32) -> i32)(_plus_one(x));
+_module_c :: comptime_fn(_outer_of_module);
+_MODULE_R :: _module_c(20);
+test("comptime_fn: a call of a module's function", {
+  assert(_MODULE_R == i32(21), "at module level");
+  outer :: (fn(x : i32) -> i32)(_twice_plus_one(x));
+  c :: comptime_fn(outer);
+  r :: c(20);
+  assert(r == i32(41), "through two functions of the module");
+});
+test("comptime_fn: a call of a function declared beside it", {
+  helper :: (fn(y : i32) -> i32)(y - i32(1));
+  outer :: (fn(x : i32) -> i32)(helper(helper(x)));
+  c :: comptime_fn(outer);
+  r :: c(20);
+  assert(r == i32(18), "two calls of it");
+  // The run-time function is the same function still.
+  assert(outer(i32(20)) == i32(18), "at run time");
+});
+test("comptime_fn: functions that call themselves and each other by name", {
+  f :: comptime_fn(_fact);
+  a :: f(5);
+  assert(a == i32(120), "5!");
+  e :: comptime_fn(_is_even);
+  b :: e(7);
+  c :: e(8);
+  assert((b == i32(0)) && (c == i32(1)), "even and odd");
+});
