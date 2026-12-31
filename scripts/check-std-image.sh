@@ -10,7 +10,9 @@
 #   3. a target, an option, a knob, a std or an executable that the image was not made for is
 #      refused: the output is that of a run without an image;
 #   4. a damaged file is refused, and two processes that write one image leave one that is whole;
-#   5. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
+#   5. every option that people use takes the image, or has its reason (check-std-image-flags.sh), and the C with
+#      debug information and the LLVM IR are those of a run without it;
+#   6. the CLI cases that a loader without a key broke (COMPILE_TIME.md §5.3) hold with the image.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 Y=$(realpath "${1:?usage: check-std-image.sh <compiler> [program...]}")
@@ -158,6 +160,19 @@ done
 emit wasm "$T/p/linux-only.yo" --target wasm32-wasip1; refused wasm
 grep -q '^rc=0$' "$T/wasm.0.log" && bad "wasm: linux-only.yo compiles for wasm, so the case shows nothing"
 emit linux "$T/p/linux-only.yo"; used linux
+bash "$R/scripts/check-std-image-flags.sh" "$Y" "$T/compile.img" "$STD" || fail=1
+for o in "-g" "--backend llvm" "--backend llvm -g"; do
+  n=printed$(printf %s "$o" | tr -d ' ')
+  # shellcheck disable=SC2086
+  emit "$n" "$T/p/main.yo" $o; used "$n"
+  case $o in *llvm*) ;; *) continue ;; esac
+  for i in 0 1; do
+    if [ $i = 0 ]; then image=off; else image=$T/compile.img; fi
+    # shellcheck disable=SC2086
+    YO_IMAGE=$image "$Y" compile "$T/p/main.yo" $o --skip-c-compiler --emit-c-to "$T/ir.c" --emit-llvm "$T/$n.$i.ll" --std-path "$STD" > /dev/null 2>&1 || bad "$n: no LLVM IR with YO_IMAGE=$image"
+  done
+  cmp "$T/$n.0.ll" "$T/$n.1.ll" || bad "$n: the LLVM IR differs"
+done
 emit report "$T/p/main.yo" --report; refused report
 # What the compiler sets in its own environment before it compiles is no option of evaluation, nor is a name it does not know.
 YO_CC_CHECKED=' gcc' YO_TEST_PART=1 YO_DEBUG_ALLOC_VERDICT=1 YO_NAME_OF_ANOTHER_PROGRAM=1 emit own-variables "$T/p/main.yo"; used own-variables
