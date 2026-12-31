@@ -41,9 +41,9 @@ on:
         options: ["auto", "llvm"]
         default: "auto"
       parts:
-        description: "The jobs to run, of: suite internal tsan twins clangs repeat checks programs debug"
+        description: "The jobs to run, of: suite internal cli tsan twins clangs repeat checks programs debug"
         type: string
-        default: "suite internal tsan twins clangs repeat checks programs debug"
+        default: "suite internal cli tsan twins clangs repeat checks programs debug"
       platforms:
         description: "The platforms of the suite, and of twins, programs and debug on Windows, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
@@ -413,6 +413,37 @@ jobs:
           name: logs-internal-${{ matrix.shard }}
           path: logs
           retention-days: 7
+
+  # The CLI cases (test.yml's `cli-cases`). Their goldens are of the default backend, C: a case that
+  # asks for the C itself, or shows how many files it compiled, differs for that.
+  cli:
+    name: CLI cases, shard ${{ matrix.shard }}/4
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'cli') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-ubuntu-latest
+      - name: The cases of the shard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          YO_BACKEND: ${{ inputs.backend }}
+          YO_TEST_LEAK_VERDICT: "0"
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+          chmod +x yo-stage1; ./yo-stage1 install --locked
+          YO_SELF_BIN="$PWD/yo-stage1" bash scripts/cli-diff-test.sh --shard ${{ matrix.shard }}/4
 
   tsan:
     name: ThreadSanitizer
