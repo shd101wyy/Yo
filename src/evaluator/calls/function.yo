@@ -11093,6 +11093,32 @@ _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns
 /// `comptime(T) : Type` parameter, with the type this call gave it.
 /// `complete`: no `generic(...)` binder is missing.
 _FvBinders :: struct(names : ArrayList(String), types : ArrayList(TypeValue), complete : bool);
+/// The type binders of a call: `names` with their `types`, and each
+/// `comptime(T) : Type` parameter of the callee `cv` with its argument.
+_fv_binders_and_comptime_types :: (fn(func_id : &FuncId, cv : &EvalValue, names : &ArrayList(String), types : &ArrayList(TypeValue), infos : &ArrayList(ExprInfo), ensures(b.names.len() >= names.len())) -> (b : _FvBinders))({
+  mut(all) := _FvBinders(names : names.clone(), types : types.clone(), complete : false);
+  flags := get_func_param_comptime(func_id);
+  match(
+    cv,
+    Rc(.FuncVal(fvd, _)) => {
+      (i : usize) = usize(0);
+      while((i < flags.len()) && (i < infos.len()) && (i < fvd.*.*.params.len()), i = (i + usize(1)), {
+        if(flags(i), {
+          match(
+            infos(i).value(),
+            .Some(Rc(.TypeVal(t))) => {
+              all.names.push(fvd.*.*.params(i).clone());
+              all.types.push(Rc.clone(t));
+            },
+            _ => ()
+          );
+        });
+      });
+    },
+    _ => ()
+  );
+  all
+});
 _fv_binder_type :: (fn(b : &_FvBinders, name : &String, ensures(r.is_none() || b.names.contains(name))) -> (r : Option(TypeValue)))({
   (i : usize) = usize(0);
   while(i < b.names.len(), i = (i + usize(1)), {
@@ -11545,6 +11571,9 @@ _evaluate_funcval_runtime_call :: (
       gbc_di = (gbc_di + usize(1));
     });
   });
+  // The types this call gives in the carriers of a wrapper result: each
+  // `generic(...)` binder and each `comptime(T) : Type` parameter.
+  given := _fv_binders_and_comptime_types(func_id_fv, cv, fa_bound_names, fa_bound_types, evaled_arg_infos);
   // Resolve generic SomeTs in the declared return type using the
   // generic bindings just inferred from the call arguments — keyed
   // by NAME against the SomeT occurrences in the return type, each
@@ -11554,9 +11583,9 @@ _evaluate_funcval_runtime_call :: (
   // (fn(generic(_Self), self : _Self, ...) -> _Self)` called with
   // `self : u32` must return u32, not the abstract `_Self` SomeT.
   (resolved_ret : TypeValue) = Rc.clone(ret_type);
-  if(fa_bound_names.len() > usize(0), {
+  if(given.names.len() > usize(0), {
     ret_somes := get_all_some_types(ret_type);
-    if(ret_somes.len() > usize(0), {
+    if((ret_somes.len() > usize(0)) && (fa_bound_names.len() > usize(0)), {
       s_ret := subst_new();
       (s_ret_any : bool) = false;
       (rsi : usize) = usize(0);
@@ -11599,10 +11628,10 @@ _evaluate_funcval_runtime_call :: (
           cst,
           Rc(.SomeT(_, cst_name, cst_lvl, _, _, _, _)) => {
             (cbi : usize) = usize(0);
-            while(cbi < fa_bound_names.len(), cbi = (cbi + usize(1)), {
-              cbn := match(fa_bound_names.get(cbi).cloned(), .Some(x) => x, .None => String.from(""));
+            while(cbi < given.names.len(), cbi = (cbi + usize(1)), {
+              cbn := match(given.names.get(cbi).cloned(), .Some(x) => x, .None => String.from(""));
               if(cbn == cst_name, {
-                cbt := match(fa_bound_types.get(cbi).cloned(), .Some(t) => t, .None => t_unit());
+                cbt := match(given.types.get(cbi).cloned(), .Some(t) => t, .None => t_unit());
                 subst_add(&mut s_car, cst_name.clone(), cst_lvl, &cbt);
                 s_car_any = true;
               });
@@ -11703,6 +11732,7 @@ _evaluate_funcval_runtime_call :: (
   // over; it still enters via the pre-existing !all_resolve_concrete arm).
   // This callee's own forall binders, by SomeT id — see _rre_mentions_binder.
   rre_binder_ids := _rre_binder_ids(ret_type, forall_names);
+  rre_given_ids := if(given.names.len() > fa_bound_names.len(), _rre_binder_ids(ret_type, &given.names), rre_binder_ids.clone());
   rre_decl_tyarg_somes := ArrayList(TypeValue).new();
   _collect_type_arg_somes(ret_type, &mut rre_decl_tyarg_somes, ArrayList(String).new());
   rre_era_suspect := ((rre_decl_tyarg_somes.len() > usize(0)) && somes_all_opaque_values(&resolved_ret));
@@ -11776,7 +11806,7 @@ _evaluate_funcval_runtime_call :: (
       // Impl(Num)`, whose result is `H(Impl(Num))`. No closure is one
       // (`is_opaque_value_type`), so the capture hazard above does not arise
       // (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
-      .Some(hkt_ty) => if((somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
+      .Some(hkt_ty) => if((somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_given_ids))))) && !is_unit_type(&hkt_ty), {
         resolved_ret = hkt_ty;
       }),
       .None => ()

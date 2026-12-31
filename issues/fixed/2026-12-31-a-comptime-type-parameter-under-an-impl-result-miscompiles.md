@@ -47,3 +47,13 @@ See
 [`a-comptime-type-parameter-under-a-future-result-is-e0604`](2026-12-28-a-comptime-type-parameter-under-a-future-result-is-e0604.md).
 The `Fn` program compiled and printed 5 in a trial that added the `comptime` type parameters to the substitution of the
 wrapper's carriers where `src/evaluator/calls/helper.yo` mints the specialization. That change is not in the tree.
+
+## Fixed (2026-12-31, v0.2.99)
+
+An `Impl(...)` result is one type variable whose traits mention `T`, and two places filled those with the call's `generic(...)`
+binders only: the result of the instance (`create_specialized_function_inline`, `src/evaluator/calls/helper.yo`) and the type of the
+call (`_evaluate_funcval_runtime_call`, `src/evaluator/calls/function.yo`). Both take the `comptime(T) : Type` parameters with their
+arguments too. The second also computed the right type again from the signature and dropped it, since it knew no binder of the
+function to look for in it.
+
+Test: `tests/comptime-type-impl-result.test.yo`.

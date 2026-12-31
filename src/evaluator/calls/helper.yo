@@ -4461,6 +4461,18 @@ _eval_and_check_specialized_body :: (
   );
   Option(AnyError).None
 });
+/// The type that a call gives the parameter `name`, a `comptime(name) : Type`
+/// one, or `.None`: `name` is no such parameter, or its argument is a type
+/// variable.
+_comptime_type_given :: (fn(name : &String, params : &ArrayList(String), comptime_flags : &ArrayList(bool), args : &ArrayList(ArgEntry), ensures(r.is_none() || params.contains(name))) -> (r : Option(TypeValue)))({
+  (i : usize) = usize(0);
+  while((i < params.len()) && (i < args.len()), i = (i + usize(1)), {
+    if((params(i) == name.*) && match(comptime_flags.get(i).copied(), .Some(c) => c, .None => false), {
+      return(match(&args(i).value, .Some(Rc(.TypeVal(t))) => if(is_type_variable(t), .None, .Some(Rc.clone(t))), _ => .None));
+    });
+  });
+  .None
+});
 create_specialized_function_inline :: (
   fn(
     original_func_val : &EvalValue,
@@ -5064,6 +5076,26 @@ create_specialized_function_inline :: (
                   _ => ()
                 );
                 zrsi = (zrsi + usize(1));
+              });
+              // A `comptime(T) : Type` parameter stands in a wrapper's carriers
+              // as a binder does (`-> Impl(Fn() -> T)`)
+              // (issues/fixed/2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md).
+              if(zret_is_wrapper, {
+                for(
+                  &zret_somes,
+                  zc_some => match(
+                    zc_some,
+                    Rc(.SomeT({ name : zc_name, frame_level : zc_level })) => match(
+                      _comptime_type_given(zc_name, params, &spec_param_ct_flags, &arg_values.args),
+                      .Some(zc_type) => {
+                        subst_add(&mut zs_ret, zc_name, zc_level.*, &zc_type);
+                        zs_any = true;
+                      },
+                      .None => ()
+                    ),
+                    _ => ()
+                  )
+                );
               });
               if(zs_any, {
                 // A wrapper keeps its identity (the async state machine is

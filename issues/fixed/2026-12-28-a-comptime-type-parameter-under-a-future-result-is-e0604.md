@@ -3,7 +3,7 @@
 **Severity:** S2: a right program is refused. With `generic(T : Type)` it is accepted.
 
 Found 2026-12-28, as shape 4 of
-[`a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract`](fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
+[`a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract`](2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
 It needs neither a closure nor a call.
 
 ## Reproducer
@@ -42,3 +42,12 @@ So the type of the call is taken from somewhere else that was not found.
 
 The same gap shows without E0604, in programs `yo check` accepts, and with `Impl(Fn(...))` results:
 [`a-comptime-type-parameter-under-an-impl-result-miscompiles`](2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md).
+
+## Fixed (2026-12-31, v0.2.99)
+
+At the definition the output of `io.async` over a parameter `f : Impl(...)` is not known (the closure waits for `f`'s one type), so
+there is nothing to compare with `T`: the check is left to the instances when the output of the body's future is open
+(`futures_of_open_output`, `src/evaluator/trait-checking.yo`). A body whose output is known and is not `T` is E0604 still. A call has
+its type by the repair of `2026-12-31-a-comptime-type-parameter-under-an-impl-result-miscompiles.md`.
+
+Test: `tests/comptime-type-impl-result.test.yo`.
