@@ -63,39 +63,18 @@
 CtfeComptimeFn :: struct(value : EvalValue, ty : TypeValue);
 derive(CtfeComptimeFn, Clone);
 // ---------------------------------------------------------------------------
-// _comptime_result_type
-// ---------------------------------------------------------------------------
-/// The result type of the compile-time version of a function whose result is `ty`:
-/// `ty` itself, for a number or a `comptime_string`; `.None` for every other type
-/// (structs, pointers, bools), which has no such version.
-///
-/// It is the declared type, not `comptime_int`: the parameters keep theirs, so the
-/// body's own `return(x)` and `recur(...)` agree with it, and a caller holds the
-/// `i32` that the function declares
-/// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md).
-_comptime_result_type :: (fn(ty : &TypeValue) -> Option(TypeValue))({
-  holds := match(
-    ty,
-    Rc(.Int(..)) => true,
-    Rc(.Usize) => true,
-    Rc(.Isize) => true,
-    Rc(.Float(_)) => true,
-    Rc(.ComptimeInt) => true,
-    Rc(.ComptimeFloat) => true,
-    Rc(.ComptimeString) => true,
-    _ => false
-  );
-  if(holds, Option(TypeValue).Some(Rc.clone(ty.*)), Option(TypeValue).None)
-});
-// ---------------------------------------------------------------------------
 // create_comptime_function_type
 // ---------------------------------------------------------------------------
 /// Build the comptime version of a `TypeValue.Func`: same shape and
 /// result, with `result_is_comptime_only : true`.
 ///
+/// The result keeps its declared type, not `comptime_int`: the parameters keep
+/// theirs, so the body's own `return(x)` and `recur(...)` agree with it, and a
+/// caller holds the `i32` that the function declares
+/// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md).
 ///
-/// Returns `.None` when the return type cannot be promoted, which is one of the
-/// ways CTFE is simply not available for a function.
+/// Returns `.None` when the result is no number and no `comptime_string`, which is
+/// one of the ways CTFE is simply not available for a function.
 create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue))({
   forall_labels := match(func_type, Rc(.Func({ meta : __fm1 })) => Rc.clone(__fm1.*.*.forall_labels), _ => no_labels());
   forall_types := match(func_type, Rc(.Func({ forall_types : ft })) => Rc.clone(ft), _ => no_types());
@@ -113,17 +92,27 @@ create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue
   implicit_types := match(func_type, Rc(.Func({ implicit_types : it })) => Rc.clone(it), _ => no_types());
   where_types := match(func_type, Rc(.Func({ where_types : wt })) => Rc.clone(wt), _ => no_types());
   result_box := match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => t_unit());
-  match(
-    _comptime_result_type(&result_box),
-    .None => Option(TypeValue).None,
-    .Some(comptime_result_ty) => .Some(
+  has_version := match(
+    &result_box,
+    Rc(.Int(..)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.Float(_)) => true,
+    Rc(.ComptimeInt) => true,
+    Rc(.ComptimeFloat) => true,
+    Rc(.ComptimeString) => true,
+    _ => false
+  );
+  cond(
+    !has_version => Option(TypeValue).None,
+    true => .Some(
       Rc.new(
         TypeValueNode.Func(
           forall_types,
           shared_list(ct_slots),
           implicit_types,
           where_types,
-          comptime_result_ty,
+          result_box,
           Rc.new(
             FuncMeta(
               forall_labels : forall_labels,
