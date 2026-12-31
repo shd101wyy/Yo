@@ -37,6 +37,8 @@ With `YO_BORROW_FACTS=pass` the facts pass has no verdict on the body of `main`:
 
 No unsound program is accepted: what is refused is refused by a coded error.
 
+An impl over a type alone is concerned when that type holds a reference. Where `take_from : (fn(self : &mut Self, o : &Self) -> unit)({ self.v = o.v; })` belongs to `Bx(E)`, `f := Bx(&T).take_from;` is E0923 with both checkers, also in a right program. The call by name, `dst.take_from(&src)`, is E0923 with the tree checker and accepted with the facts pass. The unsound program of this shape is `tests/origins/facts/review/sr-generic-lend-function-value.yo`: it was E0911 at the call and is E0923 since the function value has a type of its own. In v0.2.96 the right program passes `yo check` and its C does not compile.
+
 ## Root cause
 
 `hold_instance_function` (`src/evaluator/calls/closure-type.yo`) makes a function that forwards to the instance's, typed as the member is at `_Slot(i32, a)`. A function's own type cannot name `a`, a local of the frame it is made in. An impl whose binders are origins alone needs no such function and is not concerned.
