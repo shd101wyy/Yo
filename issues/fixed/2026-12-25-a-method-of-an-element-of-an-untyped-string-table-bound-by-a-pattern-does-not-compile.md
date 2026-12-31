@@ -34,3 +34,11 @@ So `len` is resolved to the method of `comptime_str`, a compile-time function, w
 ## Direction
 
 The binding should have the type the table is stored with, as the direct read does. An untyped table in a generic `Array(T, n)` slot, whose elements stay `comptime_int`, may be the same defect; that was not checked.
+
+## Fix (v0.2.99)
+
+**Root cause.** `match` bound its patterns with the type of the scrutinee expression, and the expression `_NAMES` has the untyped one, `Array(comptime_str, 2)`. A direct read converts the element, a parameter converts the argument (`run_time_aggregate_type`), a pattern converted nothing. An element was then a `comptime_str` in code that runs, and its methods the compile-time ones, which have no C. A table of numbers was the same defect: `println(all.*(i))` was an internal error about `&comptime_int`, while the arithmetic happened to work.
+
+**Change.** `evaluate_match` (`src/evaluator/exprs/match.yo`) gives an array or a tuple of literals without a written type its run-time type when the code runs and the arm is not picked while compiling. The generic slot mentioned above was checked: it converts already.
+
+**Test.** `tests/array.test.yo`, "an untyped table bound by a pattern".

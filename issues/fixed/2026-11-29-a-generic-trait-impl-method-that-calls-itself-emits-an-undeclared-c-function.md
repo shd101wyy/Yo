@@ -5,7 +5,7 @@
 - Filed: 2026-11-29, found while probing the coroutine design ([`plans/backlog/COROUTINES.md`](../../plans/backlog/COROUTINES.md) §7; VERDICTS-98 probe `p03f`, narrowed by `n2a` and `n2b`). It is a general bug.
 - Status: FIXED 2026-12-26 on `v0295/recursive-generic-gen`.
 - Seen on: the v0.2.80 seed (bundled std) and a develop-built binary (`yo 0.2.80`, the tree's std), 2026-11-29.
-- No duplicate. `issues/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.md` has the same C symptom from another cause (a where clause on the trait, no recursion, no generic impl).
+- No duplicate. `issues/fixed/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.md` has the same C symptom from another cause (a where clause on the trait, no recursion, no generic impl).
 
 ## Reproducer
 

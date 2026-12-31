@@ -166,6 +166,7 @@
   create_type_value,
   create_unknown_val,
   is_runtime_only_unknown_val,
+  value_holds_run_time_part,
   is_unknown_val,
   is_type_val,
   is_func_val,
@@ -8202,7 +8203,8 @@ _try_apply_early_where_clauses :: (
 /// Is an argument of type `ty` with value `value` a RUNTIME value, as far as
 /// a `comptime(...)` parameter is concerned? The rule of Step 5 of
 /// `check_if_function_parameter_matches_argument`: no value, a RUNTIME-ONLY
-/// UnknownVal (a runtime call's result), or a `VarRef` (a runtime binding).
+/// UnknownVal (a runtime call's result, or a part of a value that is one), or a
+/// `VarRef` (a runtime binding).
 /// An ordinary UnknownVal is a compile-time placeholder — a definition-time
 /// trial's parameter, a comptime function's `comptime(x)` parameter — and the operator
 /// overload trials rely on that distinction to pick `comptime_not` or `not`.
@@ -8212,7 +8214,7 @@ runtime_value_for_comptime_param :: (fn(ty : &TypeValue, value : &Option(EvalVal
   !type_requires_comptime_modifier(ty) && (get_all_some_types(ty).len() == usize(0)) && match(
     value,
     .None => true,
-    .Some(v) => match(v, Rc(.UnknownVal(_, ro)) => ro.*, Rc(.VarRef(_)) => true, _ => false)
+    .Some(v) => match(v, Rc(.VarRef(_)) => true, _ => value_holds_run_time_part(v))
   )
 );
 /// A `comptime(...)` parameter needs a compile-time argument. A runtime one

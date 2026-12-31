@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the member-visibility rule (`plans/reference/MEMBER_VISIBILITY.md`) is bypassable for every `_`-prefixed method of a GENERIC impl: the instance call `cell._peek()` is rejected with E0405, but the same method in static spelling `Cell(i32)._peek(cell)` compiles from any directory. No wrong runtime behavior — the escape is the API-boundary hole the visibility feature exists to close (the `Mutex(T)._raw_lock`-shaped reach-in).
 
-**Found**: 2026-10-04, while fixing `issues/fixed/prelude-methods-have-no-visibility-owner.md` — its test's second assertion (`MaybeUninit(i64)._probe(m)`, static form) stayed green after the owner stamp landed, and an A/B against a NON-prelude module showed the hole is not prelude-specific. **Status**: OPEN.
+**Found**: 2026-10-04, while fixing `issues/fixed/prelude-methods-have-no-visibility-owner.md` — its test's second assertion (`MaybeUninit(i64)._probe(m)`, static form) stayed green after the owner stamp landed, and an A/B against a NON-prelude module showed the hole is not prelude-specific. **Status**: FIXED in v0.2.99 (2026-12-31).
 
 ## Symptom (measured 2026-10-04, binary built from s3/batch-2-fixes with the prelude-owner fix)
 
@@ -59,3 +59,13 @@ test next to the existing generic-impl case in
 against the `counter.yo` fixture, plus the prelude shape
 `MaybeUninit(i64)._probe(m)` once the gate works — both asserted today would
 stay green, which is why they are not in the file yet).
+
+## Fix (v0.2.99)
+
+**Root cause.** The mechanism suspected above, confirmed. `Type.name` finds its member in one of several registries, and the rule was asked of only one of them: the first entry of the concrete registry under the plain type id. A generic impl's members are in the generic registry, an enum's took an arm that asked nothing at all, and a constant took the same way as a method. So `Cell(i32)._peek`, `_LIMIT` and `_Held`, the same through an alias, a module name, a type parameter or `Self` in an impl written elsewhere, and `E._hid` and `Opt(i32)._hid` of an enum were all reachable.
+
+**Change.** `_reject_private_static_member` (`src/evaluator/exprs/property-access.yo`) takes the owner of the candidate that was chosen, and is called where each arm commits to one: primitive, generic primitive, enum, generic enum, struct, union and generic struct. Two neighbours fell with it: a union literal that names a private member (`Word(_bits : …)`) was built from anywhere, where a struct literal was not, and an instance call with candidates of several modules was judged by the first candidate rather than by the one that runs (`ReceiverMethodResult.hit`, `src/evaluator/calls/function.yo`).
+
+A member of a trait that starts with `_` is still callable through `(T <: Trait)._m`: the rule leaves what a trait declares to the trait.
+
+**Test.** `tests/member-visibility.test.yo`, "a private member of a generic type is not reachable off the type" and the two after it.

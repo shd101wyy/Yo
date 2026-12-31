@@ -998,7 +998,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     `{ GlobalAlloc } :: import("std/heap")` and `{ System, SystemAlloc } :: import("std/heap/system")`.
   - **Found on the way.** A method that shares its name with a field cannot be called as `Type.method(&v)` (the
     field's type wins:
-    `issues/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md`), so the docs'
+    `issues/fixed/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md`), so the docs'
     and tests' `LiveCount` keeps its count in a field named `blocks`.
   - **Not built here.** `std/heap/mimalloc.yo` uses `link_bundled`, so it waits for the seed (parked in
     `plans/backlog/SEED_VERSION_AUTOMATION.md`); `heap.Tlsf` (error 5) and `heap.Debug` are std work due before

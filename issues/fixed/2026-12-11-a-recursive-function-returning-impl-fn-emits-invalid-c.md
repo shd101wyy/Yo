@@ -163,7 +163,7 @@ unresolved SomeT inside the body):
   method on it: `issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md`;
 - a hidden type that contains itself (SICP's `repeated` written as
   `compose(f, repeated(f, n - 1))`):
-  `issues/2026-12-12-a-recursive-impl-fn-whose-hidden-type-contains-itself-passes-check.md`.
+  `issues/fixed/2026-12-12-a-recursive-impl-fn-whose-hidden-type-contains-itself-passes-check.md`.
 
 Those need the evaluator to type the recursive call by the hidden type
 (re-typing the body's uses once the body resolves it, as G-2 does for a `gen`

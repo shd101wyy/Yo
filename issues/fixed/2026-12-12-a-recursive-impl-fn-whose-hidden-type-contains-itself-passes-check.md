@@ -3,7 +3,7 @@
 **Severity:** S2 — a function whose `Impl(Fn(...))` result is a closure that captures the function's own recursive call passes `yo check` and fails the C compiler on an untranspiled body; such a type is infinite and should be rejected at `check` with the boxing repair.
 
 - Filed: 2026-12-12, found fixing
-  [`2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c`](fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md)
+  [`2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c`](2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md)
   (branch `v0288/sicpfix`). It is SICP exercise 1.43's `repeated` written
   the way the book writes it, through `compose`.
 
@@ -63,3 +63,13 @@ repair, a boxed result: `Rc(Dyn(Fn(x : i64) -> i64))` built with
 
 Return `Rc(Dyn(Fn(x : i64) -> i64))` from `repeated` (and from `compose`), or
 write `repeated` with a loop that applies `f` `n` times inside one closure.
+
+## Fix (v0.2.99)
+
+**Root cause.** As traced above. The result of a function is an `Impl(...)` type without a resolution while its own body is evaluated. The body's type became the resolution without a look at what it holds, so it could hold that open type.
+
+**Change.** Where a body's evaluation ends, for a definition and for each instance of a generic function, `reject_result_that_holds_itself` (`src/evaluator/utils.yo`) refuses a body whose type holds the function's own open result, E0648, and names the boxed result to write. It looks into captures, fields, payloads, elements and type arguments, so a result kept in a struct, a tuple or an `Option` is found, and so are two functions that capture each other's results. A body that returns nothing but the function's own result is refused too, since nothing names its type.
+
+One accepted shape was broken by the same open type: `cond((n > i64(0)) => rep(n - i64(1)), true => f)`. The first arm's type won the join, so the function kept an unresolved result and the C had a `void *`. The join now takes the type of the arm that has one, as it did with the arms in the other order.
+
+**Test.** `tests/closure.test.yo`, "an Impl(Fn) result that would hold itself is refused" and "a recursion that names its type runs".
