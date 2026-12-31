@@ -1046,7 +1046,8 @@ value_holds_run_time_part :: (fn(v : &EvalValue, ensures(!r || value_contains_un
     Rc(.UnknownVal(_, run_time_only)) => run_time_only.*,
     Rc(.LentVal(target, _)) => value_holds_run_time_part(&target.*),
     Rc(.EnumVal(_, fields)) => fields.*.*.items.iter().any(f => value_holds_run_time_part(f)),
-    Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
+    // A module is a set of names, not a value with parts: `m :: import("std/libc/fcntl")`.
+    Rc(.StructVal(_, _, field_values)) => (!is_module_val(v) && field_values.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f)))),
     Rc(.TupleVal(fields)) => fields.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
     Rc(.ArrayVal(elements)) => elements.*.*.with(vs => vs.iter().any(f => value_holds_run_time_part(f))),
     _ => false
