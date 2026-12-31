@@ -41,4 +41,6 @@ The binding should have the type the table is stored with, as the direct read do
 
 **Change.** `evaluate_match` (`src/evaluator/exprs/match.yo`) gives an array or a tuple of literals without a written type its run-time type when the code runs and the arm is not picked while compiling. The generic slot mentioned above was checked: it converts already.
 
-**Test.** `tests/array.test.yo`, "an untyped table bound by a pattern".
+The same `match` as the value of a `::` constant (`X :: match(&_NAMES, all => all.*(i).len())`) had another fault: an array was no known value to `match`, so `X` had none, `yo check` accepted it, and the C named an undeclared `X`. That is the cause of [the tuple that holds an enum](2026-12-31-a-compile-time-match-on-a-tuple-that-holds-an-enum-is-refused.md) and is fixed there.
+
+**Test.** `tests/array.test.yo`, "an untyped table bound by a pattern"; `tests/match-known-scrutinee.test.yo`, the last test.

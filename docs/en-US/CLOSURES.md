@@ -324,7 +324,8 @@ test_error :: (fn() -> unit)({
 
 A function's `Impl(Fn(...))` result is the type of the one closure that its body returns, captures
 included. A closure that captures what the function itself returns would have a type that contains
-itself, which is E0648. A boxed result has one type at every level:
+itself, which is E0648. The body may call that result, but it may not pass it to a generic function
+either, which is compiled for a type that is not known yet. A boxed result has one type at every level:
 
 ```yo
 repeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))({

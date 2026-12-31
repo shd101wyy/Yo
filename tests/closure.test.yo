@@ -1038,11 +1038,30 @@ test("an Impl(Fn) result that would hold itself is refused", {
   comptime_expect_error({
     rep :: (fn(n : i64) -> Impl(_Step))(_compose(_inc, rep(n - i64(1))));
     rep(i64(3))
+  }, "`_compose` is compiled for the types of its arguments");
+  comptime_expect_error({
+    rep :: (fn(generic(T : Type), n : i64, v : T, where(T <: Copy)) -> Impl(Fn() -> T))({
+      g := rep(n - i64(1), v);
+      { g }() => g()
+    });
+    rep(i64(3), u8(1))
   }, "holds a value of the function's own result");
   comptime_expect_error({
     rep :: (fn(n : i64) -> Impl(_Step))(rep(n - i64(1)));
     rep(i64(3))
   }, "returns nothing but the function's own result");
+});
+// The function's own result may be called in its body: the type of what the call
+// returns is known.
+_counted :: (fn(n : i64) -> Impl(_Step))({
+  below := if(n == i64(0), i64(0), {
+    g := _counted(n - i64(1));
+    g(i64(1))
+  });
+  { below }(x : i64) => (x + below)
+});
+test("a call of the function's own Impl(Fn) result", {
+  assert(_counted(i64(3))(i64(10)) == i64(13), "three calls below the outer one");
 });
 test("two functions that hold each other's Impl(Fn) result are refused", {
   comptime_expect_error(

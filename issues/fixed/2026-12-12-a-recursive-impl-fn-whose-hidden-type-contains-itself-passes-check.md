@@ -70,6 +70,8 @@ write `repeated` with a loop that applies `f` `n` times inside one closure.
 
 **Change.** Where a body's evaluation ends, for a definition and for each instance of a generic function, `reject_result_that_holds_itself` (`src/evaluator/utils.yo`) refuses a body whose type holds the function's own open result, E0648, and names the boxed result to write. It looks into captures, fields, payloads, elements and type arguments, so a result kept in a struct, a tuple or an `Option` is found, and so are two functions that capture each other's results. A body that returns nothing but the function's own result is refused too, since nothing names its type.
 
+The program above stops one step earlier: `compose` is compiled for the types of its arguments, and the type of `repeated(...)` is not known inside `repeated`. The instance was made at the open type and its body had no C. `reject_argument_of_open_result` refuses such a call, for any generic function and for a closure that captures the open value, with the same code. A recursive generic function had one more gap: the call at the instantiation that is being made typed its result with a new `Impl(...)` that no body resolves; it now has the type of the pending instance.
+
 One accepted shape was broken by the same open type: `cond((n > i64(0)) => rep(n - i64(1)), true => f)`. The first arm's type won the join, so the function kept an unresolved result and the C had a `void *`. The join now takes the type of the arm that has one, as it did with the arms in the other order.
 
-**Test.** `tests/closure.test.yo`, "an Impl(Fn) result that would hold itself is refused" and "a recursion that names its type runs".
+**Test.** `tests/closure.test.yo`, "an Impl(Fn) result that would hold itself is refused", "a call of the function's own Impl(Fn) result" and "a recursion that names its type runs".

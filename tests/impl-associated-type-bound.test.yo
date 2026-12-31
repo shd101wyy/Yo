@@ -100,7 +100,7 @@ _Source :: trait(Item : Type, first : (fn(self : &Self) -> Self.Item));
 _Peek :: trait(
   peek : (fn(self : &Self) -> Option(Self.Item)),
   both : (fn(self : &Self, other : Option(Self.Item)) -> Result(Self.Item, String)),
-  (again : (fn(self : &Self) -> Option(Self.Item))) ?= .Some(self.first()),
+  (again : (fn(self : &Self) -> Option(Self.Item))) ?= (self -> .Some(self.first())),
   where(Self <: _Source)
 );
 _Narrow :: struct(n : i32);
@@ -113,6 +113,10 @@ impl(_Wide, _Source(Item : i64, first : (self -> self.n)));
 impl(_Wide, _Peek(peek : (self -> .None), both : ((self, other) -> .Err(`none`))));
 impl(generic(T : Type), where(T <: Copy), _Slot(T), _Source(Item : T, first : (self -> self.n)));
 impl(generic(T : Type), where(T <: Copy), _Slot(T), _Peek(peek : (self -> .Some(self.n)), both : ((self, other) -> .Ok(other.unwrap_or(self.n)))));
+// A type variable of the impl with the name of the associated type is another type.
+_Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : T));
+impl(generic(Item : Type), where(Item <: Copy), _Tagged(Item), _Source(Item : i32, first : (self -> i32(5))));
+impl(generic(Item : Type), where(Item <: Copy), _Tagged(Item), _Peek(peek : (self -> .Some(self.first())), both : ((self, other) -> .Ok(other.unwrap_or(i32(6))))));
 _peek_or :: (fn(generic(T : Type, V : Type), x : &T, other : V, where(T <: (_Peek, _Source(Item := V)))) -> V)(x.peek().unwrap_or(other));
 test("an associated type of the trait that a trait builds on", {
   n := _Narrow(n : i32(7));
@@ -126,4 +130,7 @@ test("an associated type of the trait that a trait builds on", {
   assert((s.peek().unwrap_or(u8(0)) == u8(3)) && (s.again().unwrap_or(u8(0)) == u8(3)), "of a generic impl");
   assert(_Slot(i64)(n : i64(4)).both(.None).unwrap_or(i64(0)) == i64(4), "at another type");
   assert((_peek_or(&n, i32(0)) + _peek_or(&s, u8(0)).to_i32()) == i32(10), "through a bound");
+  t := _Tagged(bool)(n : true);
+  assert((t.peek().unwrap_or(i32(0)) == i32(5)) && (t.both(.None).unwrap_or(i32(0)) == i32(6)), "beside a type variable of its name");
+  assert(t.again().unwrap_or(i32(0)) == i32(5), "in a default beside it");
 });
