@@ -1,0 +1,27 @@
+// expect: E0911
+// A borrow taken from a guard over a module-level `OnceLock` is live where the guard has ended.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ OnceLock } :: import("std/sync/once");
+Guard :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(c : &(String, p)));
+impl(
+  generic(p : Origin),
+  Guard(p),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println("released");
+    })
+  )
+);
+impl(generic(p : Origin), Guard(p), get : (fn(self : &Self) -> &String)(&self.c.*));
+G := OnceLock(String).new();
+main :: (fn() -> unit)({
+  c := G.get_or_init(() => String.from("hello heap"));
+  (mut(r) : Option(&String)) = .None;
+  {
+    g := Guard(c)(c : c);
+    r = .Some(g.get());
+  };
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);
