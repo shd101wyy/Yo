@@ -87,6 +87,7 @@ json :: import("std/encoding/json");
   E_UNION_OF_TYPES,
   E_IMPL_IN_A_THIRD_MODULE,
   E_IMPL_INSIDE_A_TYPE,
+  E_ASSOCIATED_TYPE_FORM,
   E_TRAIT_MEMBER_FORM,
   E_TYPED_BINDING_FORM,
   E_IMPL_HOLDS_ITSELF,
@@ -2307,6 +2308,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "adder :: (fn(a : i64, b : i64) -> Option(Box(Dyn(Fn() -> i64))))(.Some(dyn(Box.new({ a, b }() => (a + b)))));\n",
       "The box has one type whatever the closure captures, and dropping it drops the captures.",
       "无论闭包捕获什么，box 都只有一种类型；丢弃它时也会丢弃捕获的值。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ASSOCIATED_TYPE_FORM,
+      "an applied trait fixes an associated type with another operator than `::`",
+      "应用 trait 时用 `::` 以外的运算符确定关联类型",
+      "An applied trait is written `Iterator(Item := i32)`, `Iterator(Item = i32)` or `Iterator(Item == i32)`, or `Iterator(Item : i32)` outside an `impl`; or it fixes with `::` a member that is no associated type.",
+      "应用 trait 时写成了 `Iterator(Item := i32)`、`Iterator(Item = i32)` 或 `Iterator(Item == i32)`，或者在 `impl` 之外写成了 `Iterator(Item : i32)`；或者用 `::` 确定了一个不是关联类型的成员。",
+      "A trait declares an associated type, `Item : Type`. An `impl` gives it, `Item : i32`. A bound, an `Impl(...)` or a `Dyn(...)` asks for one: `Iterator(Item :: i32)` is the trait whose `Item` is `i32`, and `::` binds the name while compiling, as in every other place. `:=` makes a run-time binding, and `=` stores into a place. An argument of the trait itself is written by position, before it: `Add(T)(Output :: T)`.",
+      "trait 声明一个关联类型：`Item : Type`。`impl` 给出它：`Item : i32`。约束、`Impl(...)` 或 `Dyn(...)` 则要求它：`Iterator(Item :: i32)` 是 `Item` 为 `i32` 的那个 trait；与其他任何位置一样，`::` 在编译时绑定名字。`:=` 产生运行时绑定，`=` 则写入一个位置。trait 自身的实参按位置写在前面：`Add(T)(Output :: T)`。",
+      "sum :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item := i32))) -> i32)(it.next().unwrap_or(i32(0)));\n",
+      "sum :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item :: i32))) -> i32)(it.next().unwrap_or(i32(0)));\n",
+      "`I` is an iterator whose items are `i32`.",
+      "`I` 是一个项为 `i32` 的迭代器。"
     )
   );
   out.push(
