@@ -25,18 +25,16 @@ n.c:2210:108: error: passing '__yo_t_18279560270165613322' (aka 'struct __yo_t_1
 The same at `Fn(v : Option(Tag(A)))`, and with a named function in the closure's place. The emitted file holds both a `Tag(A)`
 and a `Tag(i32)`.
 
-## Root cause (not traced to the end)
+## Root cause
 
-`A` is in no field of `Tag(A)`, only in its type arguments. The body's `Tag(A)` is evaluated with `A := i32`; the closure's
-parameter type comes from the slot, whose variables are collected from fields and signatures (`collect_somes_with_fn_sigs`,
-`get_all_some_types`), and neither looks at the type arguments of a type inside an `Fn(...)` bound. So the closure keeps
-`Tag(A)`. `_collect_type_arg_somes` (`src/evaluator/types/function.yo`) is the walk that sees such a variable, and it does not
-descend into a bound.
+The slot's variables were collected from fields and signatures. `A` of `Tag(A)` is in no field, only in the type argument, so the walk did not
+see it, and the closure kept `Tag(A)`.
 
-A function literal whose written type differs, `(v : Tag(u8)) => …` where `A` is `i32`, is not refused for the same reason: the slot
-is still `Tag(A)` when `_check_annotation_at_slot` (`src/evaluator/values/anonymous-function.yo`) looks at it, and an open slot is
-not judged. A program that calls such a function ends in the C error above; one that never calls it is accepted.
+## Fix
+
+`somes_and_type_args` (`src/evaluator/types/function.yo`) also reads the type arguments, a variable inside one included (`Tag(Option(A))`).
+`collect_somes_with_fn_sigs` and the resolution of a wrapper's variables use it.
 
 ## Test
 
-The reproducer and its `Option(Tag(A))` form, compiled and run.
+`tests/closure-parameter-binders.test.yo`.

@@ -44,23 +44,17 @@ Measured on the same binary, each a `comptime_fn(outer)` bound to `c`, then
 
 The bindings may sit at module level or inside `main`; both fail.
 
-## Where to look
+## Root cause
 
-The `comptime_fn` call yields no compile-time value, and the `::` binding it
-feeds is left without one. Codegen then emits the binding's name as a C
-identifier that nothing declares. That is the same last step as the nested-fn
-gap fixed on 2026-08-05 (`issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`).
-There, the CTFE capability analysis never reached a nested named `fn`. Here
-the callee is defined outside the converted function, so the comptime
-execution of `outer` finds no compile-time version of `helper` to call. Two
-outcomes would be correct: fold the call (`helper` is CTFE-capable), or
-reject the `comptime_fn` conversion with a diagnostic, as the
-`comptime_fn` comment in `tests/basic.test.yo` says ("Panic if fails to
-convert"). Invalid C is wrong either way.
+The compile-time version of a function was made for `comptime_fn`'s argument and for functions nested in it. A function that its body calls by
+name kept its run-time form, so the call had no value, and nothing said so.
+
+## Fix
+
+In the body of a `comptime_fn` function a run-time function called by its name runs as its compile-time version
+(`_use_compile_time_version`, `src/evaluator/calls/function.yo`). Functions that call each other are capable when each is, given the others.
+A call that still comes to no value, because its body calls what cannot run while compiling, is E1101.
 
 ## Test
 
-The test lands with the fix. A red test cannot sit in the suite while the bug
-is open, because it fails its whole batch. `tests/comptime_fn_nested.test.yo`
-should gain the module-level and sibling-local helper cases from the table
-above, each asserting `r == 21`.
+`tests/comptime-fn-nested.test.yo`: a function of the module, one beside it, one that calls itself, two that call each other.

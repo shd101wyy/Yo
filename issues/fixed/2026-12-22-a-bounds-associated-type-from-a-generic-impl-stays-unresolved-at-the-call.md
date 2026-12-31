@@ -60,7 +60,15 @@ error[E0610]: No method "unwrap_or" on Option(Item): the type has no field or me
 
 ## Root cause
 
-Not traced. The impl's `Item` is its own binder `E`; the reading that fits the four results is that the call's result
-type is resolved to that `E` (or left as `Item`) and is not substituted with `i32` from the receiver `Bx(i32)`.
-`issues/fixed/2026-11-26-a-generic-comptime-associated-type-return-is-left-unresolved.md` is the compile-time twin for a
-concrete impl.
+Two causes. The scan of the generic impls (`_find_methods_from_generic_impls_scan`, `src/evaluator/values/impl.yo`) gave an associated type as the impl
+writes it, the impl's own `E`, and wrote the matched types only into functions. An opaque argument's `Item` was read as the trait's
+declaration has it, with no regard to the bound that says it.
+
+## Fix
+
+The associated type gets the matched types. `T.Item` at an opaque type is what its bound says, or what the hidden type has
+(`src/evaluator/exprs/property-access.yo`).
+
+## Test
+
+`tests/impl-associated-type-bound.test.yo`.

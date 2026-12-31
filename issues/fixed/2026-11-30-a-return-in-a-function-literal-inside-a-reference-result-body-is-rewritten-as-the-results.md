@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid program is rejected: the body of a `-> &T` function that applies a nested function literal with a `return(...)` in it fails to transpile, and `yo compile` stops with a FATAL at run time of the compiler's output.
 
 - Filed: 2026-11-30, found by lane e0b (ERRORS_AS_VALUES E-0b) while writing the contract wrapper's own walk.
-- Status: open.
+- Status: fixed 2026-12-31.
 
 ## Reproducer
 
@@ -39,12 +39,14 @@ rc 134. The control, the same program with `i32(5);` in place of `return(y);`, p
 
 ## Root cause
 
-Inferred from the walk, not traced in the evaluator: `rewrite_projection_tails` (`src/expr.yo`) rewrites every result position of a reference-result body, `return(...)` included, into the marked `addr_of(place)`, and `_projection_returns` stops only at `is_function_boundary_arrow`. That predicate recognizes `x => e`, `x -> e` and a callee whose head is `fn(...)`, but an applied literal `(fn(y : i32) -> i32)(body)` has the infix `->` as its callee (`_lb_fn_literal_binds` in `src/evaluator/utils.yo` documents the shape), so the walk enters the nested body and rewrites the literal's own `return(y)` as the outer function's result. The other walkers that stop at `is_function_boundary_arrow` (`expr_tree_contains_return`, `evaluated_body_contains_unwind`, `all_paths_unwind` in `src/expr-traversal.yo`) share the gap. E-0b's contract walks use their own predicate, `_is_function_literal` in `src/evaluator/builtins/contracts.yo`, which adds the applied-literal shape; making `is_function_boundary_arrow` recognize it would fix every caller.
+`_projection_returns` (`src/expr.yo`) rewrites the results of a body with a reference result, and stopped only at `x => e` and `x -> e`
+(`is_function_boundary_arrow`). It went into an applied literal, `(fn(...) -> R)(body)`, and rewrote that function's own
+`return`.
 
 ## Fix
 
-None yet.
+It stops at every function literal (`is_function_literal`), and so do the five walks of `src/expr-traversal.yo` that had the same gap.
 
 ## Test
 
-None yet: the fix lands with a test that compiles and runs the reproducer.
+`tests/nested-return-in-reference-result.test.yo`.

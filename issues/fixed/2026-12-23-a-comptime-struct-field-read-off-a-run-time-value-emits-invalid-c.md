@@ -25,6 +25,13 @@ compiles.
 
 ## Root cause
 
-The C struct has no member for a `comptime` field. Where `h` has other run-time fields, `h.n` is not folded to the
-field's value and codegen emits a member access. The value belongs to one value of `H`, not to the type, so a run-time
-`h` has nowhere to keep it: either the read folds while `h`'s construction is known, or it is an error that says so.
+The field's value belongs to one value of `H`, and a value in the running program has no storage for it. The read had no value and no
+diagnostic.
+
+## Fix
+
+E1101 at the read. A value that is known while compiling (`h :: H(...)`) still gives the field.
+
+## Test
+
+`tests/comptime-slots.test.yo`.

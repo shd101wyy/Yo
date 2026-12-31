@@ -18,8 +18,14 @@ _e :: (fn(a : &W(i32), b : &W(i32)) -> bool)(Eq(W(i32)).(==)(a, b));
 
 ## Root cause
 
-Not investigated. The call takes the trait-value dispatch path (a `Dyn`-style record lookup) instead of resolving the generic impl's specialization for `W(i32)` statically, as a method call or the operator does.
+`Eq(W(i32)).(==)` names a requirement of a trait and no implementation, which is E0628. The check took the name of the trait as the sign of a bare
+trait, and an applied trait has none until a `::` gives it one.
+
+## Fix
+
+`reject_bare_trait_member` (`src/evaluator/calls/function.yo`) names an applied trait as it is written. `(W(i32) <: Eq(W(i32))).(==)(&x, &y)` is the
+call.
 
 ## Test
 
-Owed with the fix: the reproducer as a runtime row (`tests/trait_qualified_call.test.yo` or beside the existing trait-qualified call rows), asserting `true` for equal values and `false` for unequal ones.
+`tests/impl-ref.test.yo`.

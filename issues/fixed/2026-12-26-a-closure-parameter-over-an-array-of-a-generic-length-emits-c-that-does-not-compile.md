@@ -30,17 +30,16 @@ static inline size_t closure_yo_id_…(void* closure_context, // Unknown type: A
 It is the same with the type written, `(x : Array(u8, usize(3))) => …`, and when `ap` never calls `f`. With
 `first :: (fn(x : Array(u8, usize(3))) -> usize)(…)` passed for the closure, the program compiles and runs.
 
-## Root cause (not traced to the end)
+## Root cause
 
-The closure takes its parameter type from the slot, `Array(u8, N)`, and keeps it: `N := 3` is known only from the other argument,
-and nothing writes it into the closure's own parameter. A length is a name in the array type and no type variable, so the walks
-that collect a slot's variables do not see it either. `2026-12-25-a-closure-parameter-over-a-phantom-type-variable-emits-c-that-does-not-compile`
-is the same shape with a type variable that no field mentions.
+A length is a name in the array type and no type variable. The walks that collect the open names of a slot did not see it, so `N` stayed in the
+closure's parameter type.
 
-Beside it, codegen prints `// Unknown type: …` for a type that it cannot name, where it should report an internal compiler
-error with the closure's position.
+## Fix
+
+`_open_lengths_into` (`src/evaluator/types/function.yo`) also reads the signature of a function bound. An argument at such a slot is matched after
+the others, and the length that they gave is written into its slot (`_fv_refine_closure_expected`, `src/evaluator/calls/function.yo`).
 
 ## Test
 
-The reproducer, compiled and run. The same slot belongs in `tests/opaque-hidden-type-slot.test.yo` ("a function literal's
-parameter type at a slot that is not known yet") once this is fixed.
+`tests/closure-parameter-binders.test.yo`: one length, two lengths, a length with a type variable, lent.

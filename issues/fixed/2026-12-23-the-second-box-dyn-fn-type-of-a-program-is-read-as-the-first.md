@@ -27,10 +27,13 @@ Without `_u`, whose parameter only names the other type, the program is accepted
 
 ## Root cause
 
-The memo of type constructors compares arguments with origins erased, so `Box(…)` over the second closure type is a hit. `_restamp_instance_origins` (`src/evaluator/calls/comptime-fn.yo`) then writes the call's own type arguments into the memo's instance, but only when an argument carries an origin, and `type_carries_origin` says that a function type carries none (its origins are bound per call). `static` is not bound per call. The second type is therefore returned as the first one, and the closure is checked against `Fn(x : &str)`.
-
-Every type of that shape is read as the first, so the closures and their callers agree; no unsound program was found.
+The memo of type constructors erases origins, except `static`, which `static_origin_marks_text` (`src/types/utils.yo`) says. That walk did not read
+the signature of a function type or of a `Dyn(Fn(...))`.
 
 ## Fix
 
-Restamp when the arguments spell `static` at other positions than the memo's call does. The fields of the instance keep the first call's types as well; `v0293/instance-field-origins` changes how they are read.
+It reads both.
+
+## Test
+
+`tests/dyn-generic-slots.test.yo`.

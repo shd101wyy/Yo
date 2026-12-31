@@ -31,4 +31,15 @@ A Dyn that has its type before the call works: `(d : &Dyn(Fn(x : &i32) -> i32)) 
 
 ## Root cause
 
-Not investigated. The first form takes the slot's type as the Dyn it builds, before `T` is replaced by what `t` bound it to. The second compares the parameters of the two `Fn` types without the binding.
+Two walks did not read the signature inside a `Dyn(Fn(...))`: the one that collects a type's variables (`_collect_some_types_into`,
+`src/types/utils.yo`), so the slot looked closed over `T`, and the one that decides which arguments wait for the others. `dyn(&g)` took the
+open slot as its type and built a vtable over it.
+
+## Fix
+
+The first walk reads the signature. A `dyn(v)` argument at such a slot is matched after the others, as a function literal is
+(`fn_literal_arg_is_deferred`, `src/evaluator/calls/helper.yo`).
+
+## Test
+
+`tests/dyn-generic-slots.test.yo`: before and after the argument that binds `T`, `T` in the result, a box with its type and one that is built there.

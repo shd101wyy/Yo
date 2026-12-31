@@ -1,6 +1,6 @@
 # Two recursive origin-parameterized structs of the same shape share a method instance, and the C does not compile
 
-**Severity:** S2
+**Severity:** S1 through `--backend llvm` (a wrong value), S2 through C
 
 Two structs that differ only in their name, each with a link to itself under an origin, are both used with
 `Option.unwrap`. `yo check` accepts the program; the C compiler refuses the C. The same happens when each struct
@@ -38,15 +38,23 @@ error: incompatible pointer types passing '__yo_t_166690986952717570 *' to param
 
 With a different field in the second struct (`w : u8` for `v : i32`) it compiles.
 
-## Root cause
-
-Not traced. The C has one instance of `unwrap`, for `Option(&(NodeA(…), …))`, and calls it with the `Option` of `NodeB`,
-which is another C type. So the key of the method instance does not tell the two recursive types apart, while the
-key of the C type does.
-[`an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types`](2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md)
-is a mismatch of the same two keys for one enum at two origins.
-
 ## Found by
 
 `scripts/origins-unsound.sh`, which builds many positive controls as one program: `k1-cycle-pos` and
 `k1-cycle-reset-pos` both define `Node`.
+
+## Root cause
+
+Inside its own fields a recursive struct is a copy that was made while the constructor's body ran, and that copy does not carry the constructor's
+id. `are_types_compatible` told two instances of different constructors apart only when both ids were written, so `La(i32)` and `Lb(i32)` were one type
+there, and the specialization cache served the code of the first for the second. C refuses the program. `--backend llvm` compiled it
+and printed a wrong value, `101 101` for `101 102` (v0.2.98).
+
+## Fix
+
+`_constructors_differ` (`src/types/compatibility.yo`) reads the constructor that is recorded for the struct's id where the copy does not
+say it. Both the exact and the flow rule use it.
+
+## Test
+
+`tests/generic-instantiation-compat.test.yo`: two constructors by `Self`, one by its own call, two under an origin.

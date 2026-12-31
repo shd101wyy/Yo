@@ -389,3 +389,23 @@ test("a constant in a typed comptime slot has the slot's type", {
     (comptime(b) : u8) = 256;
   }, "does not fit in u8");
 });
+// A `comptime` field has its value from each construction, and a value in the
+// running program does not hold it
+// (issues/fixed/2026-12-23-a-comptime-struct-field-read-off-a-run-time-value-emits-invalid-c.md).
+_Sized :: struct(x : u64, comptime(n) : usize);
+_x_of :: (fn(h : &_Sized) -> u64)(h.x);
+test("a comptime field is read off a value that is known while compiling", {
+  h := _Sized(x : u64(1), n : usize(3));
+  comptime_expect_error({
+    k := h.n;
+  }, "`n` is a `comptime` field of `_Sized`, and `h` is a run-time value");
+  comptime_expect_error({
+    f :: (fn(s : &_Sized) -> usize)(s.n);
+    f(&h);
+  }, "`n` is a `comptime` field of `_Sized`");
+  assert((h.x == u64(1)) && (_x_of(&h) == u64(1)), "its other field");
+  c :: _Sized(x : u64(2), n : usize(4));
+  assert(c.n == usize(4), "off a constant");
+  (xs : Array(u8, c.n)) = Array(u8, usize(4)).fill(u8(1));
+  assert(xs.len() == usize(4), "in a type");
+});

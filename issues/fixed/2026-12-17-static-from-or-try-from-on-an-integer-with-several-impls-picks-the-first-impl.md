@@ -3,7 +3,7 @@
 **Severity:** S2 â€” the spelling a Rust programmer writes for a conversion (`i32.from(x)`) is rejected with a type mismatch against an impl the call did not pick; the working spelling (`(i32 <: From(i16)).from(x)`, or `x.into(i32)`) is not the one an agent reaches for.
 
 - Filed: 2026-12-17 by lane `v91-std-filler`, found while adding the integer `TryFrom` impls (audit gap G4, filed on `v0291/feature-audit`). Those now avoid it: `u8.try_from(n)` is a generic inherent method on the integers (`std/prelude.yo`), not a per-pair impl.
-- Status: open. Reproduces on v0.2.89 (the seed) and on the tree std at `2849db18a`.
+- Status: fixed 2026-12-31.
 - No duplicate: `issues/2026-12-10-an-integer-into-t-is-e0610-with-the-preludes-overload-text.md` is the `.into(T)` diagnostic, a different path.
 
 ## Reproducers
@@ -46,12 +46,15 @@ The same two impls on a user struct (`W :: struct(v : u8); impl(W, TryFrom(i8)(â
 
 ## Root cause
 
-Not traced to a line. `Type.member` over a builtin type with more than one impl of the member defers to `_select_matching_overload` (`src/evaluator/exprs/property-access.yo`, "OVERLOAD DEFER": `registry_methods.len() > 1` returns `false` so function.yo disambiguates by argument), which works for a struct; for a builtin receiver the call is unified against the first registered impl's parameter. The `.into(T)` form is unaffected because it dispatches on the type argument.
+`Type.member` with several impls of the member is left to the call, which picks one by the argument's type. The struct and the enum arm
+of `_evaluate_property_access_node` (`src/evaluator/exprs/property-access.yo`) did that. The arm for primitives took the first
+entry of the registry, whatever the argument. Where the argument was a literal that fits (`bool.foo(3)`) the first impl ran without a
+word: a wrong value.
 
-## Fix shape
+## Fix
 
-Make the multi-impl static call on a builtin receiver select by argument type as it does for a struct.
+One test for the three arms, `_has_function_overloads`.
 
 ## Test
 
-Lands with the fix, in `tests/prelude.test.yo`: `i32.from(i16(3))` is `i32(3)` and `i32.from(i8(3))` is `i32(3)` (two `From` impls on `i32`), and a user trait with two impls on `bool` called as `bool.foo(i32(300))`.
+`tests/static-overloads.test.yo`.

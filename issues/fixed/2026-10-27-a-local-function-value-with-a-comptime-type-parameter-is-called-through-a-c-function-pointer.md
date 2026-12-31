@@ -22,16 +22,6 @@ The call site is lowered as an indirect call through the local:
 size_t … = (((size_t (*)(// Unknown type: Type, size_t))__yo_v_helper)((// Unknown type: Type)(bool), (size_t)(1ULL)));
 ```
 
-## Root cause (not yet confirmed)
-
-The local `helper := (fn(comptime(V) : Type, …) -> …)(…)` is a function value bound with `:=`
-inside a generic body. Its call does not go through the specialization that a module-level
-`::` helper gets (`inner :: (fn(comptime(U) : Type, …) …)` in the same position compiles).
-Instead it reaches `other_fn_call`'s function-pointer arm, which spells every parameter of the
-callee's type, the comptime `Type` one included. A comptime-parameter function value should
-either be specialized at the call, like the `::` form, or be rejected in the evaluator with a
-diagnostic. It must not be lowered to a C pointer call.
-
 ## The same with an `Impl(Fn(...))` parameter (added 2026-12-23)
 
 A parameter typed `Impl(Fn(...))` makes a local function value generic in the same way, and its call fails the same way:
@@ -53,3 +43,17 @@ error: operand of type '__yo_t_10626792031528009816' (aka 'struct __yo_t_1062679
 ```
 
 Written as a module-level `f :: …` the program compiles and prints `3`.
+
+## Root cause
+
+A call makes an instance of a function with a `comptime(...)` parameter. A run-time binding holds a C function pointer, and there is none for such a
+function. A generic function at such a binding was E0613 already; the check asked only for type parameters.
+
+## Fix
+
+E0613 for a function with a `comptime(...)` parameter too (`fn_item_comptime_parameter`, `src/evaluator/utils.yo`). `f :: ...` keeps it. The form with an
+`Impl(Fn(...))` parameter has been E0613 since v0.2.98.
+
+## Test
+
+`tests/type-soundness.test.yo`.
