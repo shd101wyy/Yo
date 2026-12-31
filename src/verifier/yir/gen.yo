@@ -2265,6 +2265,9 @@ impl(
   /// `whole`: they are the body, which may return and may take an address. A
   /// call of such a body changes no place, whoever gets the pointer: only a
   /// write through it does, and each is forgotten where it stands.
+  /// What a call is handed may hold a raw pointer: no body that the call can
+  /// enter writes through one (`_may_write_raw`). It may hold no `&mut` and no
+  /// cell, which safe code writes.
   _only_reads : (fn(self : &mut Self, bodies : &Bodies, body : &Body, from : usize, end : usize, whole : bool, requires((from <= end) && (end <= body.stmts.len())), ensures(only || (from < end))) -> (only : bool))({
     mut(only) := true;
     for(from .. end, s => {
@@ -2290,7 +2293,7 @@ impl(
                   call_operands(body, callee, args.*, &mut operands);
                   mut(quiet) := (!_gives_memory(body, &operands, &mut self.owners) && !self._may_write_raw(bodies, body, callee));
                   for(&operands, o => {
-                    quiet = (quiet && match(operand_type(body, o.*), .Ok(t) => !_reaches(reach_of(&t)), .Err(_) => false));
+                    quiet = (quiet && match(operand_type(body, o.*), .Ok(t) => !reach_of(&t).lends, .Err(_) => false));
                   });
                   quiet
                 },

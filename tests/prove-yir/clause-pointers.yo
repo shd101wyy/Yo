@@ -1,0 +1,105 @@
+// A clause that calls something on a raw pointer. The caller of a function
+// that is taken by its contract may read such a clause when no body behind the
+// call writes through a raw pointer. `main` runs one wrong program, by its
+// number, and each stops at the check that is marked. The marks are those of
+// straight.yo.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ memset } :: import("std/libc/string");
+Buffer :: struct(p : ?*usize, n : usize);
+// It takes the address of a local, so that it is not walked.
+buffer_at :: (fn(q : *usize, n : usize, ensures(r.n == n, r.p.is_some())) -> (r : Buffer))({
+  mut(x) := n;
+  far := unsafe(addr_of(x));
+  consume(far);
+  Buffer(p : .Some(q), n : x)
+});
+// The clause beside the one with the pointer.
+other_clause :: (fn(q : *usize) -> usize)({
+  b := unsafe(buffer_at(q, usize(5)));
+  usize(7) - b.n
+});
+is_there :: (fn(q : *usize) -> *usize)({
+  b := unsafe(buffer_at(q, usize(5)));
+  b.p.unwrap()
+});
+// The clause says it of nothing else.
+is_not_there_wrong :: (fn(q : *usize) -> usize)({
+  b := unsafe(buffer_at(q, usize(5)));
+  if(b.p.is_some(), usize(0), usize(1)) - usize(1) // wrong
+});
+// The call in the clause writes through the pointer it is handed.
+sets_nine :: (fn(q : *usize) -> bool)({
+  unsafe(consume(q.* = usize(9)));
+  true
+});
+says_and_writes :: (fn(q : *usize, n : usize, ensures(r == n, unsafe(sets_nine(q)))) -> (r : usize))({
+  mut(x) := n;
+  far := unsafe(addr_of(x));
+  consume(far);
+  x
+});
+written_wrong :: (fn(n : usize) -> usize)({
+  mut(x) := usize(1);
+  q := unsafe(addr_of(x));
+  m := unsafe(says_and_writes(q, n));
+  assert(x == usize(1), "x is one"); // wrong
+  m
+});
+// Two calls deep, and through a `&mut` made of the pointer.
+set_to :: (fn(r : &mut usize, v : usize) -> unit)({
+  r.* = v;
+});
+sets_by_reference :: (fn(q : *usize) -> bool)({
+  unsafe(set_to(&mut q.*, usize(9)));
+  true
+});
+says_and_lends :: (fn(q : *usize, n : usize, ensures(r == n, unsafe(sets_by_reference(q)))) -> (r : usize))({
+  mut(x) := n;
+  far := unsafe(addr_of(x));
+  consume(far);
+  x
+});
+written_by_reference_wrong :: (fn(n : usize) -> usize)({
+  mut(x) := usize(1);
+  q := unsafe(addr_of(x));
+  m := unsafe(says_and_lends(q, n));
+  assert(x == usize(1), "x is one"); // wrong
+  m
+});
+// By a function whose body is not at hand.
+clears :: (fn(q : *usize) -> bool)({
+  unsafe(consume(memset((*void)(q), int(0), size_of(usize))));
+  true
+});
+says_and_clears :: (fn(q : *usize, n : usize, ensures(r == n, unsafe(clears(q)))) -> (r : usize))({
+  mut(x) := n;
+  far := unsafe(addr_of(x));
+  consume(far);
+  x
+});
+cleared_wrong :: (fn(n : usize) -> usize)({
+  mut(x) := usize(1);
+  q := unsafe(addr_of(x));
+  m := unsafe(says_and_clears(q, n));
+  assert(x == usize(1), "x is one"); // wrong
+  m
+});
+main :: (fn() -> unit)({
+  mut(x) := usize(3);
+  q := unsafe(addr_of(x));
+  println(unsafe(other_clause(q)));
+  consume(unsafe(is_there(q)));
+  given := args();
+  which := if(given.len() > usize(1), given(usize(1)).clone(), `0`);
+  cond(
+    (which == "1") => println(unsafe(is_not_there_wrong(q))),
+    (which == "2") => println(written_wrong(usize(4))),
+    (which == "3") => println(written_by_reference_wrong(usize(4))),
+    (which == "4") => println(cleared_wrong(usize(4))),
+    true => ()
+  );
+});
+export(main);
