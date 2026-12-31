@@ -83,6 +83,12 @@ impl(
 _DupT :: trait(dup_t : (fn(self : Self) -> Self));
 impl(generic(T : Type), T, _DupT(dup_t : (fn(self : T) -> T)(self)));
 _dup_of :: (fn(generic(T : Type), x : T, where(T <: _DupT)) -> T)((T <: _DupT).dup_t(x));
+// At one reference the result of `_dup_of` is refused:
+// issues/2026-11-10-a-generic-function-wrapping-its-by-value-reference-parameter-in-an-option-is-e0923.md
+_dup_read :: (fn(generic(T : Type), x : T, where(T <: (_DupT, _Tagged))) -> i32)({
+  y := (T <: _DupT).dup_t(x);
+  y.tag(i32(1))
+});
 test("`Self` in an impl of a bare type parameter is the parameter, at a reference too", {
   s := String.from("one");
   t := String.from("two");
@@ -92,7 +98,7 @@ test("`Self` in an impl of a bare type parameter is the parameter, at a referenc
   assert_eq(r.some().unwrap().*.as_str(), "one", "in a variant");
   assert_eq(r.pick(q, false).*.as_str(), "two", "the second argument");
   assert_eq(r.dup_t().*.as_str(), "one", "written `T`");
-  assert_eq(_dup_of(r).*.as_str(), "one", "through the bound");
+  assert(_dup_read(r) == i32(2), "through the bound");
   (lit : &str) = "lit";
   assert_eq(lit.dup().*.len(), usize(3), "a &str");
   assert_eq(lit.some().unwrap().*.len(), usize(3), "a &str in a variant");
@@ -102,6 +108,7 @@ test("`Self` in an impl of a bare type parameter is the parameter, at a referenc
   assert_eq(rr.some().unwrap().*.*.as_str(), "one", "two in a variant");
   assert_eq(rr.pick(qq, false).*.*.as_str(), "two", "two, the second argument");
   assert_eq(rr.dup_t().*.*.as_str(), "one", "two, written `T`");
+  assert_eq(_dup_of(rr).*.*.as_str(), "one", "two, through the bound");
   assert_eq(String.from("own").dup().as_str(), "own", "a value that is moved");
   assert(i32(5).dup() == i32(5), "a number");
 });
