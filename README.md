@@ -117,4 +117,4 @@ loop and the test suites. LLM-assisted contributions are welcome.
 
 ## License
 
-[Apache License 2.0 with LLVM Exceptions](./LICENSE.md)
+[Apache License 2.0 with LLVM Exceptions](./LICENSE.md). [THIRD-PARTY-NOTICES.txt](./THIRD-PARTY-NOTICES.txt) has the notices of the work by others in it.
