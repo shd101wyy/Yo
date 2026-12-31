@@ -99,7 +99,7 @@ opts out).
 - **Its docs pass** changes the words of PHILOSOPHY and the README slogan ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md) §5).
 - **Of memory safety** its notes make the soundness claim (S) only if no S1 is open. That does not gate the cut.
 - **Of verification** its notes say: a contract is checked at run time; the kernel is in the release; "checks Mathlib" only if K3 is done; that builds prove, or erase, only if KR or KE shipped.
-- **Not in it:** no libc by default, erase by default, written specs by default, proved by default (below).
+- **Not in it:** erase by default, written specs by default, proved by default (below).
 
 ## After v0.3.0: the 0.3.x series
 
@@ -163,6 +163,13 @@ target v0.3.4 or v0.3.5), `aarch64-unknown-none` the second, and two microcontro
 that carries their LLVM targets. Its first phases are the panic sink, the formatting and the libm of
 [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), built once for both.
 
+**Linux without a C library** (maintainer's question, 2027-01-01;
+[`VERDICTS-141`](verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md)): a target that a program asks for,
+`x86_64-unknown-linux-none` and `aarch64-unknown-linux-none`, on the same floor (LN1, target v0.3.5). It is never
+the default: a Linux program links its C library, and the self-contained build is static musl, which gets Yo's own
+`memcpy` (M1, target v0.3.1). Files, sockets and threads there (LN2, LN3) wait for a program that needs them.
+FREESTANDING §8 is the one phase table.
+
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
@@ -171,7 +178,7 @@ releases its gate needs (SERIES_0_3 §6).
 3. **The agent loop**: a resident checker, `yo diff`, `yo rename`, an ambient report ([`AGENT_ONLY_POSITION`](backlog/AGENT_ONLY_POSITION.md)).
 4. **Executors**: `io.spawn_send`, `std/async/executor`, a simulation executor, `global_io` ([`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md)).
 5. **Fast programs**: counters, then a range pass over the overflow and index guards ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)); then what LLVM can use and C cannot say (`noalias` on `&mut`), each behind its own gate (LLVM_BACKEND §3.7).
-6. **No libc on Linux** by default ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)).
+6. **The floor**: targets with no operating system, and Linux without a C library as a target asked for ([`FREESTANDING`](backlog/FREESTANDING.md) §8, [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md)). M1, F1, P3 and FP may start beside the themes above.
 7. **Packages**: a package boundary, an orphan rule, a capability allow list, tarballs and mirrors ([`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md)).
 
 Small std and tool items fill any release, and six breaking changes wait for a
@@ -193,8 +200,9 @@ the three admission questions of
 The reasons and the triggers are in SERIES_0_3 §8.
 
 - **Claims and gates:** calling a program "correct" with no reader; proofs about interleavings; validating the C of each compilation; a contract sweep of `src/`; a gate that only asks whether a spec exists.
-- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist; Windows without the CRT.
+- **Reach, each on a trigger:** a public mirror, an index and `yo publish`; Homebrew, Scoop, deb, rpm and nix channels; a stable C ABI; GitHub Linguist.
 - **Surface with no evidence yet:** must-consume types, `defer`, error return traces, half-open ranges, `Secret(T)`, lock ranks, a static stack bound, a restricted `Io`, user-defined derives, `a ?? b` (paused).
+- **Decided against:** no libc as the default on Linux, a `--libc` flag, Windows without the CRT (VERDICTS-141).
 - **Research:** a direct WebAssembly backend, a threaded evaluator, an executor that migrates tasks, the async runtime in Yo, async coroutines, composable effects beyond the error channel, a SICP edition.
 - **The candidate catalogues** ([`README`](README.md)) are pull-only: an item enters a release when a release needs it.
 

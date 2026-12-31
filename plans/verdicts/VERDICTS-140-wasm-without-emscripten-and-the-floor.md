@@ -1,5 +1,10 @@
 # VERDICTS-140: WebAssembly without Emscripten, and one floor for every target with no operating system
 
+**Changed on 2027-01-01 by [`VERDICTS-141`](VERDICTS-141-no-libc-is-a-target-not-the-default.md): the vendored libm
+subset is linked only on a target with no C library, and a hosted target keeps its platform's libm (FS-D5; parts C
+and H.1 below say "every target"). Number parsing is written in Yo and not vendored. The two Linux triples without
+libc join the floor targets (FS-D3). The text below is the record as adopted.**
+
 **Status: adopted as written on 2027-01-01.** The maintainer asked for the ruling that day ("it will be great if we
 can remove emscripten but if we cannot then it's also fine", and "please also mention about freestanding … I think
 that will happen anyway in the future so lets plan early"), and adopted it the same day. It was written by the
