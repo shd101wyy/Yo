@@ -3,6 +3,8 @@
 **Severity:** S2. A valid program is rejected in safe code. The workarounds are to use the binding directly or to
 copy it with a type (`(t : &i32) = s`).
 
+**Fixed (2026-12-31):** the program compiles and runs with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/ref-payload-binding.test.yo`.
+
 Found 2026-11-16 by the d49-str lane, while fixing the `str` case of the same shape
 (`issues/fixed/2026-11-16-a-str-payload-binding-is-a-reference-to-an-unsized-place.md`).
 

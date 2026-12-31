@@ -48,7 +48,7 @@ For `&(str, static)` that is wrong in two ways:
   Once the arm's frame has ended, `origin_of` no longer resolves `s`, so G-E reports the name as lost.
 
 Develop's flip binary rejects `t := s` the same way over a sized reference payload, in safe code too
-(`o : Option(&i32)`). That case is filed as `issues/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`.
+(`o : Option(&i32)`). That case is filed as `issues/fixed/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`.
 
 ## Fix
 

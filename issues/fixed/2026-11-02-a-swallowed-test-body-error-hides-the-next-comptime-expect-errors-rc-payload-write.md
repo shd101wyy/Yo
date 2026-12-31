@@ -5,7 +5,9 @@
 correct `comptime_expect_error` ("the expression was evaluated
 successfully"), and never mentions the test body.
 
-**Status:** open. **Found:** 2026-11-02 while migrating
+**Fixed (2026-12-31):** `check` passes the file and `yo test` names the error with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned by the CLI case `a-swallowed-test-body-error-names-itself`.
+
+**Status:** open when filed. **Found:** 2026-11-02 while migrating
 `tests/borrow_spelling.test.yo` for decision 43 step 2 N1e-1. An
 intermediate compiler left a test body failing, and the N1d case
 `bs_handle_mut_borrow` (`&mut h.*.x` through an `Rc`, E0919) further down

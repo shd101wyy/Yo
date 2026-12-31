@@ -2,6 +2,8 @@
 
 **Severity:** S3: the diagnostic names the wrong cause. Nothing unsound happens: each function is reported `subset` (not verified) and `verify` fails the build.
 
+**Fixed (2026-12-31):** `yo check --report` proves both functions with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned by the CLI case `check-report-proves-through-a-bound-projection`.
+
 Found by the Fable probes `p10` and `p11` of the Aeneas and Verus audit (`plans/backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md` §4.2). It is the same class as `issues/fixed/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`: a catch-all reason printed for a construct it does not describe.
 
 ## Reproducer

@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program is rejected. `match(r, .Ok(v) => v, .Err(_) => unsafe(exit(int(1))))` fails `yo check` with E0601 "never" and "i32", although the arm never produces a value.
 
+**Fixed (2026-12-31):** the arm is accepted with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/never-payload.test.yo`.
+
 Filed 2026-12-08 by lane v86-e5 (ERRORS_AS_VALUES E-5). E-5a's conversion of `tests/internal/compile.test.yo` wrote this arm, where a `ctl` handler had called `exit` before. The seed v0.2.85 rejects it the same way.
 
 ## Reproducer
