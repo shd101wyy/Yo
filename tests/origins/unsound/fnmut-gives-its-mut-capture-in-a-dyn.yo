@@ -1,0 +1,28 @@
+// expect: E0912
+// Two live results of one `FnMut` would be made from one `&mut` capture: refused at the literal. The result is a `&mut Dyn` of what the capture leads to.
+Bump :: trait(bump : (fn(self : &mut Self) -> unit));
+C :: struct(n : i32);
+impl(
+  C,
+  Bump(
+    bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(x) := C(n : i32(1));
+  (mut(g) : Impl(FnMut() -> Option(&mut Dyn(Bump)))) = ({ r : &mut x }() => .Some(dyn(&mut r.*)));
+  a := g();
+  b := g();
+  match(
+    (a, b),
+    (.Some(c), .Some(d)) => {
+      c.bump();
+      d.bump();
+      c.bump();
+    },
+    _ => ()
+  );
+});
+export(main);

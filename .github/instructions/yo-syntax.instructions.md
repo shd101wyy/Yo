@@ -666,7 +666,7 @@ main :: (fn() -> unit)({
   `DerefMut`): `&list.*` is a `&[T]`, and `list.*.m()` calls a `[T]` method on the elements. `String` does
   not implement `Deref`.
 - A generic impl's `where` is not consulted when its method is resolved
-  (`issues/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
+  (`issues/fixed/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
 
 ## `match`
 

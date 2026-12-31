@@ -116,7 +116,7 @@ O2's union of the reference parameters) or because the result holds an opaque `I
 outside the subset: "a call whose result may keep the borrow of the `&mut` parameter 'buf' (a write through it after
 the call returns reaches the argument, which the walk does not follow)". `_bound_member_call_term` applies the same
 rule to a bound's member over its `member_ty` (no program reaches it through a projection today: such a
-generic body is not walked at all, `issues/2026-12-15-a-generic-body-that-calls-a-bound-members-projection-carries-no-type-information.md`). A result that keeps only another parameter's borrow (`-> &(i32, s)`)
+generic body is not walked at all, `issues/fixed/2026-12-15-a-generic-body-that-calls-a-bound-members-projection-carries-no-type-information.md`). A result that keeps only another parameter's borrow (`-> &(i32, s)`)
 is not affected. The generator gate stays first, with its own message.
 
 Test: `tests/internal/verifier-negative.test.yo` ("a call whose result may keep a `&mut` parameter's borrow is outside

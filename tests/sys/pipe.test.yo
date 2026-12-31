@@ -473,6 +473,24 @@ test("an aborted task's locals are dropped at the abort (epoll fallback)", {
     _locals_dropped_at_the_abort(io);
   });
 });
+// A captured value is dropped at the abort too, not when the last handle goes
+// (issues/fixed/2026-12-04-an-aborted-tasks-captures-are-dropped-when-its-last-handle-is-released.md).
+_holds_captured :: (fn(c : _Counted, io : Io) -> Impl(Future(i32)))(
+  io.async({ c }(e : Io) => {
+    e.await(sleep(u64(10000), e));
+    c.hits.*.with(h => h.*)
+  })
+);
+test("an aborted task's captures are dropped at the abort", {
+  hits := Rc.new(RefCell(i32).new(i32(0)));
+  h := io.spawn(_holds_captured(_Counted(hits : Rc.clone(hits)), io));
+  io.await(yield_now(io));
+  h.abort();
+  assert(hits.*.with(x => x.*) == i32(1), "the capture was dropped at the abort");
+  io.await(yield_now(io));
+  _r := h.await();
+  assert(hits.*.with(x => x.*) == i32(1), "and only once");
+});
 _ticker :: (fn(ticks : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32)))(
   io.async({ ticks }(e : Io) => {
     (mut(i) : i32) = i32(0);

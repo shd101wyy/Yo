@@ -118,7 +118,7 @@ _place_capture_drop :: (
 /// closure's owner's, as the emitter has it, and is counted apart
 /// (`left out: a scheduled drop of a captured variable`). A
 /// local whose value an operand list moved into a settling temporary is
-/// dropped there (`Lower.settled`).
+/// dropped there (`Lower.settled`), beside the value it has been given since.
 place_drop :: (
   fn(lx : &mut Lower, drop_expr : &AstExpr, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
 )({
@@ -136,25 +136,39 @@ place_drop :: (
     return(.Ok(false));
   });
   named := try(lx.local_of(&v));
-  // The value an operand list moved into a settling temporary is dropped
-  // there, while the statement that takes it has not run.
-  l := if(lx.is_init(named), named, match(lx.settled.get(&named).copied(), .Some(t) => t, .None => named));
+  // The values operand lists moved into settling temporaries are dropped
+  // there, the last one first, while the statements that take them have not
+  // run. An exit leaves those statements and the value the local has since.
+  temps := if(lx.is_init(named) && (why != DropWhy.Exit), ArrayList(LocalId).new(), lx.settled.get(&named).cloned().unwrap_or(ArrayList(LocalId).new()));
+  (mut(placed) : bool) = _drop_local(lx, named, why, reason, at);
+  (mut(k) : usize) = temps.len();
+  while(k > usize(0), {
+    k = (k - usize(1));
+    placed = (_drop_local(lx, temps(k), why, reason, at) || placed);
+  });
+  .Ok(placed)
+});
+/// Drop the local `l` where it holds a value on every path here and its type
+/// has drop glue; whether a statement was emitted.
+_drop_local :: (
+  fn(lx : &mut Lower, l : LocalId, why : DropWhy, reason : Reason, at : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(l) < lx.b.body.locals.len())), ensures(!placed || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len())))) -> (placed : bool)
+)({
   if(!lx.is_init(l) || !lx.reachable, {
-    return(.Ok(false));
+    return(false);
   });
   ty := Rc.clone(lx.b.body.locals(usize(l)).ty);
   // The evaluator schedules a drop for every value that is not `Copy`; the
   // statement is for one with drop glue (`has_drop_glue`, what the emitter
   // asks before it writes anything).
   if(!has_drop_glue(&ty), {
-    return(.Ok(false));
+    return(false);
   });
   uses := type_reaches_user_drop(&ty, &lx.spec.std_path);
   whole := lx.b.place_of(l);
   of_arm := ((why == DropWhy.Scope) && (lx.b.body.regions(usize(lx.b.body.locals(usize(l)).storage)).kind == RegionKind.Arm));
   why_here := lx.synth_prov(at, if(of_arm, Reason.DropArm, reason));
   _s := lx.emit(Stmt.Drop(place : whole, why : if(of_arm, DropWhy.ArmEnd, why), uses_origins : uses), why_here);
-  .Ok(true)
+  true
 });
 /// The drops a node owes where it ends: its `deferred_drop_expressions`, in
 /// the evaluator's order, each placed once (`place_drop`). For a block the

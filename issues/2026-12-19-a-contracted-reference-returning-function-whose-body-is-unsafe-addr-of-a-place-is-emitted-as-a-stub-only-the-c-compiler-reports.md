@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a function that returns a reference and carries an `ensures`, whose body takes the address of a place (`unsafe(addr_of(s.ptr().*))`), compiles and runs without the `ensures`; with it `yo check` passes and `yo compile --skip-c-compiler` exits 0, and the only report is the C compiler's, on an opaque generated symbol: `call to 'yo_id_…' declared with 'error' attribute: yo: the body of yo_id_… failed to transpile — its definition-time evaluation failed and was swallowed`. No Yo diagnostic names the function's line, and the message names a cause this failure does not have. The workaround is one spelling: write the body as the projection `&s.ptr().*`.
 
+**2026-12-31:** changed. with yo-b1c (961fe83f18) there is no C stub: with the `ensures`, `yo check` refuses the body with E0601 ("Expected: &u8, Given: *(u8)"). Without the `ensures` the same body is accepted and prints `104`.
+
 **Status:** OPEN.
 **Found:** 2026-12-19 by the `v91-cells-u0` lane, when it gave `std/sync/once.yo`'s `_once_lock_value_ref` its `ensures` (at `46627aa820` of `origin/v0291/cells-u0`; the cli case `once-reentrant-call-panics` then scored NO-GOLDEN). Reduced to the standalone program below on `origin/develop` `82994ab254`, so it is not new in that branch: the v0.2.90 seed, the stage-1 `yo-m5` of `origin/v0291/s6a` and U0's stage-1 binary all behave the same.
 
