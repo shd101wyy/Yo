@@ -20,10 +20,11 @@ add :: (fn(x : i32, y : i32) -> i32)(
 );
 // calling a function type with function body creates a function value
 // Or define type first, then implementation
-comptime(add) : (fn(x : i32, y : i32) -> i32);
-add = _(x + y); // `_` here infers the function type from `add`
+comptime(add2) : (fn(x : i32, y : i32) -> i32);
+add2 = _(x + y); // `_` here infers the function type from `add2`
 // or define the function body with anonymous function
-add = ((a, b) -> (a + b)); // Type inferred from usage. Can have different parameter names
+comptime(add3) : (fn(x : i32, y : i32) -> i32);
+add3 = ((a, b) -> (a + b)); // Type inferred from usage. Can have different parameter names
 // With explicit return type
 multiply :: (fn(x : i32, y : i32) -> i32)({
   return(x * y); // Explicit return

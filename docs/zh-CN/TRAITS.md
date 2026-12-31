@@ -379,6 +379,8 @@ result := use_id(42); // 打印 "i32: 42"，返回 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` 是静态分发：每条路径必须返回同一个具体类型，由编译器推断。
 // 一个分支返回 `bool`、另一个返回 `i32` 无法通过编译。
@@ -466,7 +468,7 @@ perform :: (
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### Index 特征定义

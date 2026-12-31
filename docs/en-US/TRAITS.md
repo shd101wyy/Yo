@@ -422,6 +422,8 @@ result := use_id(42); // Prints "i32: 42", returns 42
 RetI32 :: trait(
   return_i32 : (fn(self : &mut Self) -> i32)
 );
+impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
+impl(i32, RetI32(return_i32 : (self -> self.*)));
 
 // `Impl(Trait)` is STATIC dispatch: every path must return the SAME concrete
 // type, which the compiler infers. Returning `bool` from one arm and `i32` from
@@ -513,7 +515,7 @@ The `Index` trait provides a unified interface for accessing elements of a colle
 v := arr(usize(1)); // 20
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
-v := list(usize(0)); // 42
+first := list(usize(0)); // 42
 ```
 
 ### The Index Trait
