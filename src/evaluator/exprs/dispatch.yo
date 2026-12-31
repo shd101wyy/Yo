@@ -227,7 +227,7 @@ import("std/fmt");
 { ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable } :: import("../../env.yo");
-{ EvalContext, is_dot_callee, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
+{ EvalContext, in_untaken_compile_time_arm, is_dot_callee, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
@@ -246,8 +246,8 @@ import("std/fmt");
 { evaluate_assignment } :: import("./assignment.yo");
 { evaluate_recur } :: import("./recur.yo");
 { evaluate_runtime } :: import("./runtime.yo");
-{ is_array_type } :: import("../../types/guards.yo");
-{ is_type_value } :: import("../../value.yo");
+{ is_array_type, is_unit_type, is_never_type, is_function_type, is_module_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
+{ is_type_value, create_unknown_val, stands_for_compile_time_value } :: import("../../value.yo");
 _deleted_word :: (fn(e : &AstExpr) -> String)(match(ast_expr_is_old_mode_spelling(e), .Some(w) => w, .None => String.new()));
 /// `e` is a one-argument `mut(…)` / `inout(…)` (and, with `with_imm`,
 /// `imm(…)`): a deleted borrow mode word (decision 42 Generation B).
@@ -1384,6 +1384,32 @@ _bridge_expr_info :: (fn(orig : &AstExpr, result : &AstExpr, ctx : &EvalContext)
     );
   });
 });
+/// In an arm that compile-time code does not take, nothing is computed. What an
+/// expression there gives is a compile-time value all the same: one that has no
+/// value has an unknown one, which a `comptime` parameter and a `::` take
+/// (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
+_keep_untaken_value_compile_time :: (fn(expr : &AstExpr, result : &AstExpr, ctx : &EvalContext) -> unit)(
+  if(in_untaken_compile_time_arm(ctx), {
+    _give_unknown_value(ast_expr_id(result), ctx);
+    // `a || b` is evaluated as another node, and a call reads its argument's own.
+    if(ast_expr_id(expr) != ast_expr_id(result), {
+      _give_unknown_value(ast_expr_id(expr), ctx);
+    });
+  })
+);
+_give_unknown_value :: (fn(id : usize, ctx : &EvalContext) -> unit)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, id),
+    .Some(info) => {
+      ty := info.ty();
+      has_no_value := (is_unit_type(&ty) || is_never_type(&ty) || is_function_type(&ty) || is_module_type(&ty) || is_type_hierarchy_type(&ty));
+      if(!has_no_value && !stands_for_compile_time_value(&info.value()), {
+        info.set_value(Option(EvalValue).Some(create_unknown_val(&ty)));
+      });
+    },
+    .None => ()
+  )
+);
 _evaluate_expression_wrapper :: (
   fn(
     expr : &AstExpr,
@@ -1429,6 +1455,7 @@ _evaluate_expression_wrapper :: (
       )
     );
   });
+  _keep_untaken_value_compile_time(expr, &result, ctx);
   result
 });
 /// Concrete-signature wrapper for set_evaluate_expression_raw_fn.
@@ -1548,6 +1575,7 @@ _evaluate_expression_raw_wrapper :: (
     .Some(slot_et) => try(adopt_comptime_slot_type(&result, &slot_et.ty, ctx)),
     .None => ()
   );
+  _keep_untaken_value_compile_time(expr, &result, ctx);
   .Ok(result)
 });
 /// Register the expression evaluator. Call once during evaluator initialization.
