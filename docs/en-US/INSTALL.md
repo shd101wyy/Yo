@@ -62,7 +62,7 @@ these versions (the points-to analysis) can make wrong code of a correct program
 ([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
 switches it off in its first lines, so your program is right and may run slower.
 The worst case that we measured is a loop that pushes to an `ArrayList`: three
-times the cycles. C sources of your own (`add_c_source`) are compiled as your
+times the cycles. C sources of your own (`--extern`) are compiled as your
 flags say.
 Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
 only on a machine without it: install `clang`, or use

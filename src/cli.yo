@@ -4712,6 +4712,24 @@ _include_and_define_flags :: (fn(include_paths : &ArrayList(String), defines : &
 _cflag_words :: (fn(cflags : &String, ensures(r.len() <= (cflags.len() + usize(1)))) -> (r : ArrayList(String)))(
   cflags.split(" ").map(piece => piece.to_string()).filter(piece => !piece.is_empty()).collect(ArrayList(String))
 );
+/// Whether a word of `--cflags` names an input of the C compiler, a source, an
+/// object or a library. An input is linked once and is not a flag of each C
+/// unit: a `cc -c <unit> -o <object>` takes one input.
+_is_input_word :: (fn(word : &String) -> bool)(
+  !word.starts_with("-")
+    && (word.ends_with(".c") || (word.ends_with(".o") || (word.ends_with(".obj") || (word.ends_with(".a") || (word.ends_with(".lib") || (word.ends_with(".so") || word.ends_with(".dylib")))))))
+);
+/// The inputs among the words of `--cflags`. The word after `-Xlinker` belongs
+/// to it.
+_cflag_inputs :: (fn(words : &ArrayList(String), ensures(r.len() <= words.len())) -> (r : ArrayList(String)))({
+  mut(inputs) := ArrayList(String).new();
+  mut(after_xlinker) := false;
+  for(words, word => {
+    if(!after_xlinker && _is_input_word(word), inputs.push(word.clone()));
+    after_xlinker = (word.* == "-Xlinker");
+  });
+  inputs
+});
 /// Cross-compile target / sysroot pass-through. None for emcc, which handles
 /// its own target internally — it rejects
 /// `--target=wasm32-unknown-emscripten`.
@@ -7609,7 +7627,9 @@ run_compile :: (
       match(cc_subcommand(&program), .Some(tool) => flags.push(tool), .None => ());
       flags.push(String.from("-std=c11"));
       flags.extend(_include_and_define_flags(&include_paths, &defines));
-      flags.extend(_cflag_words(&cflags));
+      words := _cflag_words(&cflags);
+      inputs := _cflag_inputs(&words);
+      for(&words, word => if(!inputs.contains(word.clone()), flags.push(word.clone())));
       if(is_bundle_linked(&String.from("mimalloc")), flags.push(`-I${_bundled_mimalloc_dir(&resolve_std_path())}/include`));
       flags.extend(_target_flags(&cc, &bundled, &target_triple, &target, &sysroot));
       flags.extend(_openssl_include_flags(&target, &bundled, io));
@@ -7990,9 +8010,13 @@ run_compile :: (
     li = (li + usize(1));
   });
   // Arbitrary custom flags (--cflags "a b c").
-  for(&_cflag_words(&cflags), flag => cmd.arg(flag.as_str()));
+  cflag_words := _cflag_words(&cflags);
+  for(&cflag_words, flag => cmd.arg(flag.as_str()));
+  link_only_sources.extend(_cflag_inputs(&cflag_words));
   // Which heap the program has, for the reader and for the shared build.
   (said : String) = String.new();
+  // The C source of the bundled mimalloc, when the program links it.
+  (mut(mimalloc_static) : String) = String.new();
   // A module's `link_bundled("mimalloc")`: add static.c + its include path.
   // Its presence was required after evaluation (`_require_bundled_mimalloc`).
   if(is_bundle_linked(&String.from("mimalloc")), {
@@ -8009,6 +8033,7 @@ run_compile :: (
     cmd.arg("-DMI_BUILD_RELEASE");
     cmd.arg(mim_static.as_str());
     link_only_sources.push(mim_static.clone());
+    mimalloc_static = mim_static.clone();
     said =
       cond(
         global_allocator_decl().is_some() => String.from("Using the root module's global_allocator (bundled mimalloc linked)"),
@@ -8115,11 +8140,11 @@ run_compile :: (
   });
   // The flags of the bundled mimalloc's own object: everything recorded so
   // far but the source itself and what only the linker reads.
-  mimalloc_source := match(link_only_sources.get(usize(0)).cloned(), .Some(src) => src, .None => String.new());
+  mimalloc_source := mimalloc_static.clone();
   mimalloc_flags := ArrayList(String).new();
   if(mimalloc_source.len() > usize(0), {
     for(&cmd.recorded, a => {
-      if((a.* != mimalloc_source) && !is_link_only_flag(a), {
+      if((a.* != mimalloc_source) && !link_only_sources.contains(a.clone()) && !is_link_only_flag(a), {
         mimalloc_flags.push(a.clone());
       });
     });
