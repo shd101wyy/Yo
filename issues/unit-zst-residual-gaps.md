@@ -32,10 +32,10 @@ than changed blind.
 | shape | site | fix direction |
 | --- | --- | --- |
 | `[unit; N]` array element | `src/codegen/types/generation.yo` (array wrapper) | **DONE 2026-09-06** — the wrapper emits no `data` member, only the one-byte `_zst_dummy` (`sizeof(Array(unit, N)) == 1`); the comptime and runtime array literals emit the empty struct and an index read emits nothing (`fill`/`len`/index pinned in tests/unit_as_value_type.test.yo) |
-| a `unit` member of a `union` | `src/codegen/types/generation.yo` (union declaration) | storage → **erase** the member |
+| a `unit` member of a `union` | `src/layout/shape.yo` (`_union_shape`) | **DONE 2026-12-31**, erased; a union of nothing else is one byte; test: `tests/unit-as-value-type.test.yo` "a union has a unit member" |
 | `dyn` interface vtable fn-pointer parameters | `src/codegen/types/generation.yo`, `src/codegen/functions/dyn.yo` | parameter → placeholder (`get_storage_type_string`) |
 | `dyn` interface non-function members | same | storage → **erase** |
-| a module-level `unit` global | module-variable emission | storage → **erase** (no global) |
+| a module-level `unit` global | `src/codegen/functions/generation.yo` | **DONE 2026-12-31**: the variable is the one-byte placeholder, its initializer runs for its effect; test: `tests/unit-as-value-type.test.yo` "a module variable of type unit" |
 | a `unit` local that crosses an `io.await` (async state-machine slot) | `src/codegen/async/` | **DONE 2026-09-29** — the single-pass lowering gives no slot to a unit local (`compute_cross_boundary_variables` skips `is_unit_type`); test: `tests/async_await.test.yo` "a unit local read across awaits" |
 | a `unit` PARAMETER captured by an `io.async` body | `src/codegen/exprs/async.yo` | **DONE 2026-10-01** — both capture-literal builders skip the erased unit field (`issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md`); test: `tests/async_await.test.yo` "a unit parameter captured by an io.async body". Re-verified 2026-10-01 on develop: a `Future(unit)` result read after another await, an `Option(unit)` binding across an await, a unit local reassigned across awaits and a struct with a unit field across an await all run |
 | a `unit` parameter of `main` | `src/codegen/functions/generation.yo` (`_main_call_args` emits `(void){0}`) | parameter → placeholder, fed `0` |
