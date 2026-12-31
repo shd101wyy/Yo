@@ -87,6 +87,17 @@ cleared_wrong :: (fn(n : usize) -> usize)({
   assert(x == usize(1), "x is one"); // wrong
   m
 });
+// The caller believes the first clause, and the second one changes what it speaks of.
+sets_and_undoes :: (fn(r : &mut usize, q : *usize, n : usize, ensures(r.* == n), ensures(unsafe(sets_nine(q)))) -> unit)({
+  mut(x) := n;
+  far := unsafe(addr_of(x));
+  consume(far);
+  r.* = x;
+});
+undone_wrong :: (fn(r : &mut usize, q : *usize) -> unit)({
+  unsafe(sets_and_undoes(&mut r.*, q, usize(5)));
+  assert(r.* == usize(5), "r is five"); // wrong
+});
 main :: (fn() -> unit)({
   mut(x) := usize(3);
   q := unsafe(addr_of(x));
@@ -99,6 +110,7 @@ main :: (fn() -> unit)({
     (which == "2") => println(written_wrong(usize(4))),
     (which == "3") => println(written_by_reference_wrong(usize(4))),
     (which == "4") => println(cleared_wrong(usize(4))),
+    (which == "5") => unsafe(undone_wrong(&mut x, q)),
     true => ()
   );
 });
