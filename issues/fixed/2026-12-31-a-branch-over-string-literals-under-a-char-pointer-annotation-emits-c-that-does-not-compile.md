@@ -45,6 +45,9 @@ a `cond`/`match` join, a `return` and a function body.
 A literal written straight into a `*char` struct field (`S(p : "x")`) is E0601, and so is a `cond` nested in an arm
 beside a literal (`cond(a => "x", true => cond(...))` at `*char`): rejections, not bad C.
 
+A one-literal block beside a one-literal arm block still emits bad C
+(`issues/2026-12-31-a-one-literal-block-beside-a-one-literal-arm-block-at-char-emits-c-that-does-not-compile.md`).
+
 ## Effect on std
 
 The report lines of `std/heap/debug.yo` and `std/heap/tlsf.yo` write their label into a local buffer until
