@@ -21,7 +21,7 @@
   BF_DOT,
   BK_TUPLE
 } :: import("../../expr.yo");
-{ expr_info_table_get, expr_info_set_closure_function_value } :: import("../../expr-info.yo");
+{ ExprInfo, expr_info_table_get, expr_info_set_closure_function_value } :: import("../../expr-info.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { get_func_param_comptime } :: import("../../function-value.yo");
 { Token } :: import("../../token.yo");
@@ -101,11 +101,13 @@ hold_instance_function :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Ev
   info := match(expr_info_table_get(&ctx.expr_info_table, id), .Some(i) => i, .None => return(.Ok(())));
   ty := info.ty();
   slots := match(&ty, Rc(.Func({ forall_types, implicit_types, variadic_types, param_types })) => if((forall_types.len() + (implicit_types.len() + variadic_types.len())) == usize(0), Rc.clone(param_types), return(.Ok(()))), _ => return(.Ok(())));
-  fid := match(info.value(), .Some(Rc(.FuncVal(f))) => f.*.func_id.clone(), _ => return(.Ok(())));
-  if(type_contains_some_type(&ty) || get_func_param_comptime(&fid).iter().any(c => c.*), {
+  fid := match(info.value(), .Some(Rc(.FuncVal(f, _))) => f.*.func_id.clone(), _ => return(.Ok(())));
+  comptime_flags := get_func_param_comptime(&fid);
+  if(type_contains_some_type(&ty) || comptime_flags.iter().any(c => c.*), {
     return(.Ok(()));
   });
-  holder := match(object.and_then(o => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o))), .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  held_by := match(object, .Some(o) => expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .None => Option(ExprInfo).None);
+  holder := match(held_by, .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
   name := match(member, .Some(m) => ast_expr_token(&m).*.value.*.clone(), .None => return(.Ok(())));
   if(find_methods_from_generic_impls(&holder, &name, env).is_empty(), {
     return(.Ok(()));
