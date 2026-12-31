@@ -5423,15 +5423,17 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
   .Ok(())
 });
 /// The binding whose own storage the place `place` names: `x`, a field of a
-/// value struct or tuple under it (`x.f.g`), an element of an `Array` (`x(i)`)
-/// or the pointee of a `Box`-like value (`x.*`). `.None` when a step goes
-/// through a `ref` handle, a collection handle or a raw pointer (the write
-/// lands in storage the binding only points to), or the place is rooted in a
-/// call result.
+/// value struct or tuple under it (`x.f.g`), an element (`x(i)`) of an `Array`
+/// or of a type whose `index_mut` takes `self : &mut Self` (`ArrayList`), or
+/// the pointee of a `Box`-like value (`x.*`). `.None` when a step goes through
+/// a `ref` handle, a cell handle, a reference or a raw pointer (the write lands
+/// in storage the binding only points to), or the place is rooted in a call
+/// result.
 place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(Variable))({
   // A step an evaluator rewrite replaced reads as rewritten (`r.*` on a
   // reference binding is the name `r`, decision 43 step 2 N1e-1).
   (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
+  (crossed_index_mut : bool) = false;
   while(!ast_expr_is_atom(&cur), {
     // A reference field's read (N1e-2) is the place it refers to, which the
     // binding only points to.
@@ -5450,20 +5452,28 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
     );
     if(!ast_expr_is_fn_call_of(&cur, BK_COLON, Option(usize).Some(usize(2))), {
       obj_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&next)), .Some(oi) => Rc.clone(oi.ty()), .None => return(Option(Variable).None));
+      // An element a type's own `index_mut(self : &mut Self, i)` yields is
+      // written through its receiver, as `xs.index_mut(i)` writes it.
+      by_index_mut := (_is_subscript_place(&cur, ctx) && !is_pointer_type(&obj_ty) && !t_slot_is_borrow(&obj_ty) && !_lb_is_cell_type(&obj_ty));
       // A cell handle's `h.*` is behind the handle, as a `ref` object's
       // fields are (`is_cell_handle_deref_step`).
       in_storage := if(
         ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))),
         (is_struct_type(&obj_ty) && !is_reference_struct_type(&obj_ty) && !is_cell_handle_deref_step(&cur, &obj_ty)) || is_tuple_type(&obj_ty),
-        is_array_type(&obj_ty)
+        is_array_type(&obj_ty) || by_index_mut
       );
+      if(by_index_mut, {
+        crossed_index_mut = true;
+      });
       if(!in_storage, {
         return(Option(Variable).None);
       });
     });
     cur = ast_rewritten_node(&next);
   });
-  find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone())
+  root := find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone());
+  // `s(i)` with `s := xs.as_mut()`: the element of what the reference refers to.
+  if(crossed_index_mut && match(&root, .Some(v) => variable_holds_reference_value(v), .None => false), Option(Variable).None, root)
 });
 /// E0908: a write of `place` that goes through a `&` reference field
 /// (`v.at.* = x`, `v.at.f = x` or `&mut v.at` with `at : &(T, p)`, decision
@@ -5549,8 +5559,8 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// Decision 47 step 2: the place `place` (`x`, `x.f`, `x(i)`) is written at
 /// `tok`, by a field or element store, an exclusive lend or a `&mut self`
 /// call. The binding at its root is written unless the place reaches its
-/// storage through a `ref` handle (a `ref` object, today's collections, a
-/// dereference), or is such a handle itself and `handle_ok` (a `&mut self`
+/// storage through a `ref` handle (a `ref` object, a cell handle, a
+/// reference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
 /// binding). A module-level run-time root is judged by the globals step at its
 /// own sites. A `::` constant or a `comptime` parameter is an immutable
