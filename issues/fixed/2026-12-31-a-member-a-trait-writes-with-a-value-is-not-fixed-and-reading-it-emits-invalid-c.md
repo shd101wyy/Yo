@@ -2,7 +2,7 @@
 
 **Severity:** S2 — The text says a member is fixed; an impl overrides it; one read fails in C.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.99. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -37,3 +37,11 @@ type-checks the assigned value and returns it in `assigned_value_opt`, which is 
 an ordinary one whose type is the value's.
 
 **Planned repair (v0.2.99):** a trait body declares members and fixes none, so `name := v`, `name = v` and `name :: v` in `trait(...)` become an error. The test is that the three programs above are refused.
+
+## Repair
+
+A trait body declares members and gives none a value: `name := v`, `name = v` and `name :: v` are E0646. A constant that
+every impl shares is a `::` definition beside the trait. The members `id := "…"` of the prelude, which nothing read, are
+deleted, and the error's repair deletes one.
+
+Test: `tests/trait-member-forms.test.yo`.
