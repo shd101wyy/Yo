@@ -3,7 +3,7 @@
 **Severity:** S2 — the compiler aborts with an internal message instead of a diagnostic; no wrong code is emitted.
 
 - Filed: 2026-12-23 (lane `v93-comptime-slots`, a probe of the slots a compile-time integer can reach). Seen on develop's stage 1 `typed-literal-refs` of 2026-12-23.
-- Status: open.
+- Status: fixed, 2026-12-31 (v0.2.99).
 
 ## Symptom
 
@@ -25,3 +25,13 @@ An array constant has the rule since 2026-12-23 (`adopt_comptime_slot_type`, `sr
 ## Test
 
 The reproducer and the `Option(u8)` slot, `O` holding 3 and 300.
+
+## Fixed (2026-12-31, v0.2.99)
+
+The program is valid: the scrutinee is known, so its arm is chosen while compiling and the payload is a compile-time value.
+`lower_match` (`src/evaluator/yir-build/match.yo`) builds no scrutinee for an enum that holds only compile-time parts, as it
+already did for a `comptime_int`. A typed slot retypes the constant, `(y : Option(u8)) = O`, and a number that does not fit is E1102
+(`_adopt_enum_slot_type`, `src/evaluator/values/integer.yo`).
+
+Test: `tests/comptime-slots.test.yo`, "an Option(comptime_int) constant". Left: an enum whose payloads are partly compile-time and
+partly run-time types (`enum(A(n : comptime_int, m : i32))`) and that is matched when the program runs.

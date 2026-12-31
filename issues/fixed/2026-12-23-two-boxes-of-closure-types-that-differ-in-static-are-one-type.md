@@ -33,3 +33,10 @@ Read in the code, not traced: instances of a generic type are keyed with origins
 ## Test
 
 The reproducer in both orders, as `// expect: accept` rows.
+
+## Fixed (2026-12-31, v0.2.99)
+
+By the repair of `2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md`: the memo of type constructors marks the
+`static` places inside a function type too (`_static_origin_marks`). Both orders are accepted, and `h = d(…)` is E0912.
+
+Test: `tests/dyn-generic-slots.test.yo`, "a result over static beside one that lends the argument".

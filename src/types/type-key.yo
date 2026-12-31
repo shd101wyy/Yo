@@ -741,12 +741,18 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                     // depth-expanded names → "field has incomplete type").
                     // Value-enum fields still expand, distinguishing generic
                     // instantiations (Option(Token) vs Option(u8)).
-                    rft := resolve_enum_shell(&ft);
+                    // A type variable with a resolution keys as its
+                    // resolution, as a struct's type argument does
+                    // (`_tk_resolve_arg_slot`): the result `Option(F)` of an
+                    // instance and the slot its caller made hold `F` under
+                    // two ids and one closure
+                    // (issues/fixed/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md).
+                    rft := resolve_enum_shell(&_tk_resolve_arg_slot(&ft));
                     fk := match(
                       rft,
                       Rc(.EnumT({ id : rid, is_reference_semantics : rrs })) =>
-                        if(rrs && (rid.len() > usize(0)), rid.clone(), recur(&ft, depth + usize(1))),
-                      _ => recur(&ft, depth + usize(1))
+                        if(rrs && (rid.len() > usize(0)), rid.clone(), recur(&rft, depth + usize(1))),
+                      _ => recur(&rft, depth + usize(1))
                     );
                     field_part.push_str(fk.as_str());
                   },

@@ -1,8 +1,10 @@
 //! `Dyn(Fn(...))` types that a generic call builds or that differ in `static`
 //! only
 //! (issues/fixed/2026-12-23-a-dyn-fn-built-at-a-generic-parameters-slot-keeps-the-type-variable.md,
-//! issues/fixed/2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md).
+//! issues/fixed/2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md,
+//! issues/fixed/2026-12-23-two-boxes-of-closure-types-that-differ-in-static-are-one-type.md).
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
 add1 :: (fn(x : &i32) -> i32)(x.* + i32(1));
 narrow :: (fn(x : &i64) -> i32)(i32(x.*));
 _ap :: (fn(generic(T : Type), t : &T, f : &Dyn(Fn(x : &T) -> i32)) -> i32)(f(t));
@@ -32,4 +34,15 @@ _names_the_other :: (fn(d : &Box(Dyn(Fn(x : &str) -> Option(&(str, static))))) -
 test("two Box(Dyn(Fn)) types that differ in static", {
   (d : Box(Dyn(Fn(x : &(str, static)) -> Option(&(str, static))))) = dyn(Box.new((x : &(str, static)) => Option(&(str, static)).Some(x)));
   assert(d("q").is_some(), "the second type is its own");
+});
+test("a result over static beside one that lends the argument", {
+  (d : Box(Dyn(Fn(x : &str) -> Option(&str)))) = dyn(Box.new((x : &str) => Option(&str).Some(x)));
+  (a : Box(Dyn(Fn(x : &str) -> Option(&(str, static))))) = dyn(Box.new((x : &str) => Option(&(str, static)).Some("lit")));
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abc");
+    assert(d(s.as_str()).is_some(), "lends its argument");
+    h = a(s.as_str());
+  };
+  assert(h.unwrap() == "lit", "outlives the argument");
 });

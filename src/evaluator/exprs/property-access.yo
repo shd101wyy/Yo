@@ -49,6 +49,7 @@
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
+{ reject_impl_inside_a_written_type } :: import("../types/function.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -1288,6 +1289,12 @@ _evaluate_property_access_node :: (
       env_adopt(&env, &oi.env());
     },
     .None => ()
+  );
+  // `Option(Impl(...)).Some(v)`, `ArrayList(Impl(...)).new()` (E0644).
+  match(
+    match(&obj_info_opt, .Some(oi) => oi.value(), .None => Option(EvalValue).None),
+    .Some(Rc(.TypeVal(written_ty))) => try(reject_impl_inside_a_written_type(&written_ty, &object_expr, &env, ctx)),
+    _ => ()
   );
   if(ast_expr_is_atom(&property_expr) && ast_expr_is_atom_of(&property_expr, "*") && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     pa_deref_obj_ty := match(

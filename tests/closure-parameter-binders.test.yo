@@ -32,3 +32,21 @@ test("an array of the call's length", {
   assert(_each(Array(i32, usize(4)).fill(i32(9)), x => (usize(x.*(usize(3))) + x.*.len())) == usize(13), "lent, of any element");
   assert(_two(Array(u8, usize(1)).fill(u8(1)), Array(u8, usize(2)).fill(u8(1)), (x, y) => ((x.len() * usize(10)) + y.len())) == usize(12), "two lengths");
 });
+// A closure is one function: its type has no type parameter
+// (issues/fixed/2026-12-28-a-generic-closure-literal-lent-to-an-impl-fn-parameter-is-invalid-c.md).
+Same :: trait(same : (fn(generic(T : Type), self : &Self, x : T) -> T));
+Plain :: struct(n : i32);
+impl(Plain, Same(same : ((self, x) -> x)));
+_at_two :: (fn(f : &Impl(Same)) -> i32)(if(f.same(true), f.same(i32(3)), i32(0)));
+_at_one :: (fn(f : Impl(Fn(x : i32) -> i32)) -> i32)(f(i32(3)));
+test("a type parameter on a closure's type", {
+  comptime_expect_error({
+    f :: (fn(g : &Impl(Fn(generic(T : Type), x : T) -> T)) -> i32)(g.*(i32(3)));
+  }, "A closure's type has no type parameter");
+  comptime_expect_error({
+    k := i32(4);
+    (g : Impl(FnMut(generic(T : Type), x : T) -> i32)) = ({ k }(x) => k);
+  }, "A closure's type has no type parameter");
+  assert(_at_two(&Plain(n : i32(1))) == i32(3), "a trait's method has one");
+  assert(_at_one((generic(T : Type), x : T) => x) == i32(3), "a literal at one type");
+});

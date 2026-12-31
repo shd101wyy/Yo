@@ -95,3 +95,14 @@ error: initializing '__yo_t_..._struct' with an expression of incompatible type 
 ```
 
 With a `struct` of `F` as the result (`W(F)`), with a `String` for `F`, and with an `ArrayList(F)` the call is right.
+
+## Fixed (2026-12-31, v0.2.99)
+
+- A local's annotation and a value's type that hold an `Impl(...)` inside another type are E0644 as well, as a result and a
+  parameter are (`reject_impl_inside_a_written_type`, `src/evaluator/types/function.yo`): `(o : Option(Impl(Fn() -> i64))) = .Some(f)`,
+  `(f, i32(1))` at `Tuple(Impl(...), i32)`, `ArrayList(Impl(...)).new()`. `type_of(f)` names the type: `ArrayList(type_of(f)).new()`.
+- The result `Option(F)` of a generic function and the caller's slot for it had two C types: an enum's payload was keyed by the
+  variable's id, and a struct's type argument by what the variable stands for. The payload is keyed as the argument is
+  (`_type_key_at`, `src/types/type-key.yo`).
+
+Test: `tests/impl-inside-a-type.test.yo`, "a local and a value" and "a closure in the result of a generic function".

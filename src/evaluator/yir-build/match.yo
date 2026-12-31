@@ -1080,6 +1080,30 @@ _scrutinee :: (
     true => lower_place(lx, subject)
   )
 });
+/// Whether the enum type `ty` holds nothing but compile-time numbers, types and
+/// the like (`Option(comptime_int)`): it has no C type, and a binding of a
+/// payload is a compile-time value.
+_enum_of_compile_time_parts :: (fn(ty : &TypeValue, ensures(!r || match(ty, Rc(.EnumT(..)) => true, _ => false))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_fields })) => {
+      (any : bool) = false;
+      (i : usize) = usize(0);
+      while(i < variant_fields.len(), i = (i + usize(1)), {
+        match(
+          variant_fields.get(i),
+          .Some(fields) => for(&fields.*.*.items, field => {
+            if(!type_requires_comptime_modifier(field), return(false));
+            any = true;
+          }),
+          .None => ()
+        );
+      });
+      any
+    },
+    _ => false
+  )
+);
 /// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
 /// `Reach.Head(YirKind.Stmt(StmtForm.Match))`.
 ///
@@ -1103,7 +1127,7 @@ lower_match :: (
   subject := ast_expr_strip_borrow_marker(&args(usize(0)));
   arms := try(_arms_of(&lx.*, node));
   subject_ty := try(lx.type_of(&ast_rewritten_view(&subject)));
-  compile_time := type_requires_comptime_modifier(&subject_ty);
+  compile_time := (type_requires_comptime_modifier(&subject_ty) || _enum_of_compile_time_parts(&subject_ty));
   if(compile_time && lookup_match_pick(ast_expr_id(node)).is_none(), {
     return(.Err(Stop.Unlowered(head : String.from("match on a compile-time value that is not known"))));
   });

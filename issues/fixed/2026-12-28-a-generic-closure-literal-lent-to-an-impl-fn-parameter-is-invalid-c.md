@@ -30,3 +30,12 @@ at its unresolved `T`, instead of at the `T` of the call.
 ## Fix
 
 Emit the closure at the types of each call, as a generic function is, or refuse the literal in such a parameter.
+
+## Fixed (2026-12-31, v0.2.99)
+
+`Fn(...)`, `FnMut(...)` and `FnOnce(...)` keep the types of their parameters and no type parameter, so `generic(T : Type)` in one
+was dropped and `T` stayed open: every program with one was invalid C or E0601, a named generic function included. It is an error
+at the closure's type now (`evaluate_fn_trait_type`, `src/evaluator/types/fn-trait.yo`). A trait with a generic method takes the
+place of such a parameter, and a literal `(generic(T : Type), x : T) => x` still fills a slot of one type.
+
+Test: `tests/closure-parameter-binders.test.yo`.

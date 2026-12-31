@@ -34,7 +34,7 @@ import("std/fmt");
 { t_fn_trait } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { note_move_only_possible, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
 { Token } :: import("../../token.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -112,6 +112,25 @@ evaluate_fn_trait_type :: (
   ctx.is_evaluating_function_type = true;
   (env_mut : Environment) = Rc.clone(env);
   params_result := try(evaluate_function_parameters(&param_exprs, Option(Token).Some(ast_expr_token(&fn_call_expr)), &env_mut, ctx));
+  // A closure is one function, made once: no call gives it a type of its own
+  // (issues/fixed/2026-12-28-a-generic-closure-literal-lent-to-an-impl-fn-parameter-is-invalid-c.md).
+  match(
+    params_result.forall_params.get(usize(0)),
+    .Some(binder) => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(&fn_call_expr),
+              `A closure's type has no type parameter: \`${ast_expr_to_string(&fn_call_expr)}\` declares \`${binder.label}\`, and a closure is one function with one type for each parameter`,
+              .Some(`declare \`${binder.label}\` on the function that takes the closure, \`fn(generic(${binder.label} : Type), f : Impl(Fn(x : ${binder.label}) -> R))\`; to call at several types, take a value of a trait with a generic method`)
+            )
+          )
+        )
+      )
+    ),
+    .None => ()
+  );
   // A borrowed result, `Fn(...) -> &T` / `Fn(...) -> &mut T` (decision 43
   // step 2, N1c): the result slot is a `Reference`, as a function type's is
   // (N1b). Its origin is O2's per-call default, the union of the call's
