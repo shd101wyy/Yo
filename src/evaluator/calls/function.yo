@@ -62,7 +62,7 @@
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, private_field_blocked, debug_knob, parse_raw_int, is_temp_variable_name, module_text, line_of_row, row_in_text } :: import("../../utils.yo");
-{ trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
+{ trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since, expects_a_reference } :: import("../utils.yo");
 { type_key, trait_instance_key, no_value_bindings, integer_argument_text, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
 { note_open_operand_operator } :: import("../../expr-info.yo");
@@ -13281,9 +13281,13 @@ _evaluate_function_call_unanchored :: (
   // `zs.to_bytes()` in `f(zs.to_bytes()(0))` otherwise synthesizes its
   // declared return against the OUTER expected, e.g.
   // unify(ArrayList(u8), u8).
+  // A reference expected of the call says nothing of a field `a.b` either: in
+  // `.Some(&self.xs(k))` the field `self.xs` is indexed and not itself the
+  // `&T` that the payload takes
+  // (issues/fixed/2026-11-29-a-reference-to-an-element-indexed-through-a-reference-field-is-e0610-as-a-variant-payload.md).
   callee_is_dot := ast_expr_is_fn_call_of(&func_expr, ".", Option(usize).None);
   callee_saved_expected := ctx.expected_type.clone();
-  if(!callee_is_dot, {
+  if(!callee_is_dot || (ast_expr_is_fn_call_of(&func_expr, ".", .Some(usize(2))) && expects_a_reference(ctx)), {
     ctx.expected_type = Option(ExpectedTypeCtx).None;
   });
   // When the caller supplies the function value directly (`given_value`,
