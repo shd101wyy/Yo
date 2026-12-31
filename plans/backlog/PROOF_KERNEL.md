@@ -768,10 +768,29 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **`trivial`**: an `ensures` is proved with every fact of the body left out, as `nothing to prove` is for a `requires`.
 > - Found is certain, not found says nothing. Both are rows of the report from v0.3.1, and errors from K6 on. K6 also needs the
 >   third probe of DEFAULT_ON_VERIFICATION S2, `infeasible`: from then on a clause that nothing runs may be a premise.
-> - **False for some values.** A pass may propose values and evaluate the obligation at them. That refutes the obligation and
->   not yet the contract, because the generator assumes less than the program does (§11.5). So the report prints the
->   values as a hint and never says "refuted". A run refutes: `yo test --props` tries the values first, and a check that
->   fails is printed as a Yo test. This is K6's counter-example, and it is built after `--props`, in v0.3.3.
+> - **Values that break a check** (`PROOF_KERNEL.breaking-values`, 2026-12-31). When the search finds no proof, the prover tries a few values and
+>   evaluates the obligation at them. That breaks the obligation and not yet the contract, because the generator assumes less than the
+>   program does (§11.5). So the values are a hint, and what the report says depends on the row:
+>
+>   | The row | What is printed | Where |
+>   | --- | --- | --- |
+>   | names nothing unknown | `can fail for: a = 4294967295, b = 1` | the report |
+>   | names something unknown | `what is known allows: a = 4294967295, b = 1` | `--explain` alone: the program may never reach these values |
+>   | no values were found | what it says today | |
+>
+>   The report never says "refuted". A run does that: `yo test --props` tries the values first, and a check that fails is printed as a Yo
+>   test. This is K6's counter-example. The hint is in v0.3.1, before `--props`.
+>   - *The values:* 0, 1, the ends of the type, the constants of the obligation and their neighbours; then a value that breaks a premise is changed.
+>     They follow from the obligation, and the limit is a fixed count of evaluations, no clock (K-D11).
+>   - *Nothing trusts it.* It accepts nothing and changes no status. A fault in it can only print a wrong hint.
+>   - *Two tests are part of the piece:* Z3 confirms the values over `tests/spec` in CI, and an obligation that is proved never gets values.
+>   - *The first step is the names.* A hint has to name the variables as the source does. Whether those names reach the obligation is not
+>     checked yet. If they do not, that is repaired first, or the hint does not ship.
+>   - *Measured with a sketch in Python* over the 624 different obligations of std that stay open (§11.8), against `bv_decide`: it broke 393 of
+>     the 598 that are false as stated (66%), and none of the 22 that are provable nor of the 4 without an answer. Half took 14
+>     evaluations or fewer, 95% at most 509. The time inside the compiler is not measured.
+> - **Which obligation a row belongs to.** `--format json` gives each row the sha256 of its obligation in `obligation` (several are joined with
+>   `+`, `null` where there is none), so a tool can go from a row to what the prover was asked. The text report does not print it.
 >
 > **An author's way out of a true clause that the search does not prove** (`PROOF_KERNEL.way-out`). From K6 on such a clause can
 > fail a build, so these are there before it:
@@ -1105,11 +1124,74 @@ them:
 2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
    slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
+> **The first one, measured 2026-12-31: of the checks that stay open, 97% do not follow from what the prover is told.** They lack
+> facts, not search. Std and the prover are those of `6e28e883f0` (v0.2.99): 4,643 checks, 3,142 proved, 8 with nothing to prove. Of the 1,493 others, 144
+> have no obligation (117 are checked at a function's entry, 24 were not tried, 3 have no path). Lean's `bv_decide`, which decides goals over machine
+> integers, judged the obligations of the other 1,349, with 20 s for its SAT solver:
+>
+> | Answer | Checks | |
+> | --- | --- | --- |
+> | false as stated | 1,307 | 97%. Some values satisfy all that the prover was told and break the check |
+> | provable | 37 | 3%, at 20 places |
+> | no answer in 20 s | 5 | |
+>
+> - **"False as stated" is no fault of the program.** A value of which the walk knows nothing may be anything. It says that no better
+>   search closes the check.
+> - **980 of the 1,307 name what is unknown.** One check can name several: what a loop does 610, memory that was written to 503, a raw pointer 469, a body too long to follow
+>   292, the body of a callee that is not at hand 279, a call through a function value 161, a form that is not followed 145, a global 44.
+> - **327 name nothing**, at 247 places. If the report names all that it does not know, these can fail for an argument that the contract allows: the `+` of the prelude is one. A
+>   `requires` closes such a check, or it stays a check.
+> - **A stronger search is worth at most 42 checks of std today**, and pass 4 is one. So it comes after the facts (rows 3a to 3c of the table below). Pass 5 cannot be judged by this
+>   count: it hands over quantified facts, and no obligation has one yet. It stays last for its small share, 1.5% of std's `ensures`.
+> - **How it was counted.** Per check of the report. The prover also asks about loop invariants that it guessed, and about each obligation first with little work; those
+>   questions are left out. The first count had them in and was wrong. `scripts/kernel-trial/ceiling/run.sh` repeats it, and `hand.yo` beside it has ten checks whose answers
+>   were written down first; all ten came out so.
+> - **The other tactics add nothing.** Over 208 open questions of an earlier std, `bv_omega`, `simp_all` and `grind` closed none. One goal took `simp_all` 55 minutes. As a
+>   control, `bv_decide` proved 247 of 248 obligations that Yo's prover had proved.
+
+> **The second one, measured 2026-12-30: fast enough, with a checker of our own.** Every figure is of `scripts/kernel-trial/lrat/run.sh`
+> on Linux, Lean 4.38.0-rc1, the kernel of v0.2.98 with its kept tables and straight matches.
+>
+> - **Lean's own LRAT checker cannot be evaluated by a kernel, whatever its speed.** It keeps the assignment in a `Std.HashMap`,
+>   whose index goes through `USize`, and the width of a `USize` is an opaque constant of Lean. A certificate with 72
+>   learned clauses is refused by Lean's kernel and by ours. `bv_decide` runs the checker as compiled code and adds an axiom for it. Its
+>   bit-blaster uses the same maps (read from its source, not run).
+> - **A checker for a kernel is 250 lines of Lean with its proof** (`scripts/kernel-trial/lrat/Rup.lean`; axioms `propext`,
+>   `Classical.choice`, `Quot.sound`). A clause is one natural number with a bit for each literal, so a step of unit propagation is
+>   a few operations that the kernel computes on big naturals. All clauses are in one tree, and nothing is inserted during the check.
+> - **The cost follows the hints**, 0.13 to 0.17 M instructions each, and 0.28 M where a clause has 2,200 bits (`x + y + z`, 32 bits). It is
+>   no more for the largest certificate than for a small one. Our kernel needs 6 to 21% less than Lean's, except on that goal, where the two are equal.
+>
+> | Goal | Clauses given | Clauses learned | Hints | Yo's kernel | Lean's kernel | Yo: CPU, memory |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | `(x + y) + z = x + (y + z)`, 8 bits | 522 | 806 | 9,038 | 1.6 G | 2.0 G | 2 s, 81 MB |
+> | the same, 32 bits | 2,322 | 5,842 | 44,047 | 12.5 G | 12.6 G | 8 s, 343 MB |
+> | `x * y = y * x`, 5 bits | 420 | 1,079 | 32,719 | 4.3 G | 5.0 G | 4 s, 180 MB |
+> | the same, 6 bits | 645 | 2,837 | 141,991 | 18.7 G | 20.0 G | 15 s, 551 MB |
+> | the same, 7 bits | 920 | 10,583 | 458,485 | 67.6 G | not run | 50 s, 1.7 GB |
+> | `x * (y + z) = x * y + x * z`, 4 bits | 457 | 2,686 | 96,699 | 12.2 G | 14.2 G | 10 s, 332 MB |
+> | the same, 5 bits | 750 | 12,933 | 475,444 | 69.2 G | not run | 56 s, 1.9 GB |
+>
+>   Instructions are those of the certificate alone; CPU and memory are of the whole command, which first checks the soundness proof (2.2 G), on
+>   a loaded machine. Ten certificates with one numeral altered were all refused.
+> - **What is trusted: nothing new.** `check` is a definition and `check_sound` a theorem: if `check` gives `true`, no values satisfy the
+>   given clauses. The kernel checks the proof of the theorem and evaluates `check` itself. The SAT solver and the code that writes the
+>   certificate are not trusted: a wrong certificate evaluates to `false`, and the theorem says nothing then. In the slice that std ships
+>   the theorem would be taken as a statement, by K-D15, as the 32 of `Yo/Lia.lean` are: its definitions are checked in every process and its proof in CI.
+> - **What it does not measure:** that the given clauses say what the obligation says. That is a second function in Lean with its own proof, over
+>   the nodes of `Yo/Lia.lean`. *Estimate:* its evaluation costs less than the hints, because it looks at each given clause once.
+> - **What it means for §8's question 2:** the first answer holds. No trusted checker in Yo is needed, and the limit is the SAT solver and the
+>   memory for a proof, not the kernel's speed: a product of two unknown values of 7 bits is near the edge, and one of 64 bits is out of reach for any
+>   of this.
+
 | # | Pass | What it closes | Share it addresses |
 | --- | --- | --- | --- |
 | 1 | Evaluate and split: KY's own substitution and simplification, then a case split on booleans and on constructors (`is_ok` is a test of the discriminant) | a clause that is true by what the path returned; the `!r || …` and `r.is_err() || …` forms; a `match` on the result | classes 2 and 3: 22.2% of `src/`'s `ensures`, 7.5% of std's; needed inside every other class |
 | 2 | Linear arithmetic over bounded integers (KS's pass). "This operation did not overflow" is already a fact after its `check`, so a wrap is read as a remainder only for the operators that wrap by name | comparisons over places, lengths, casts and `old`; the guards for bounds, overflow and division | class 1: 33.6% of `src/`'s `ensures`, 64.2% of std's, 75.9% of std's `requires`; the guards are 44 of 63 checks in the dump goldens |
 | 3 | The call rule's two helpers: a small pure callee read as a definition, and congruence for calls of one function on equal arguments | a clause that calls an observer | class 5: 44.0% of `src/`'s `ensures` |
+| 3a | **What a loop does** (KY). Rows 3a to 3c are no passes but facts that the walk hands over; they come before passes 4 and 5 (`PROOF_KERNEL.facts-before-passes`) | a check behind or in a loop | 610 of std's 1,307 open checks that do not follow from what is known |
+| 3b | **What memory holds after a write, and what a raw pointer reaches** (KY) | an element, a length or a field read after a call or a write | written memory 503 and raw pointers 469 of them |
+| 3c | **Bodies**: one too long to follow, and one of a callee that is not at hand (KY, or an `ensures` that says what is needed) | what a call gives back | 292 and 279 of them |
 | 4 | Bit-vectors by SAT with a certificate (§8, question 2) | products, shifts and masks | class 4: 4.0% of the fixtures' `ensures`, none in `src/` or std |
 | 5 | Instantiation of quantified facts and the lemma library | quantified clauses, as premises until K6: such a clause has no check to erase | class 6: 1.5% of std's `ensures`, 3.2% of the fixtures' |
 
