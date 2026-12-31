@@ -1,8 +1,8 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
+**Status: DECIDED 2026-12-25; stages S0 and S1 are done: on a Linux host the bundled toolchain is the default.** The archives of the two
 Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
-those of 22.1.8-1, which have the same `yo-cc`. What is left of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
+1d4a7e535a with them on 2026-12-31 (run 52981205157: 28 jobs, Debian and Alpine, x86_64 and aarch64). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
