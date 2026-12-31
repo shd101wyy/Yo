@@ -135,8 +135,10 @@
   parse_record_line,
   named_path,
   header_files,
+  rule_files,
   linked_files,
   beside_the_list,
+  shared_build_begins,
   find_shared_build,
   use_shared_build,
   share_build,
@@ -152,7 +154,7 @@
 { file_exists_sync } :: import("./manifest.yo");
 { unpack } :: import("./yir/pack.yo");
 { Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies_to_prove, yir_give_back, yir_emits_all, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
-{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
+{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, program_names_c, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
@@ -265,7 +267,7 @@
 { take_ir_units, unit_text } :: import("./codegen/llvm/driver.yo");
 { compiles_again } :: import("./codegen/yir/switch.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
-{ get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
+{ get_needs_intel_asm_syntax, get_uses_parallelism, get_uses_tls, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
 { closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
@@ -5840,6 +5842,14 @@ _print_warnings_of :: (fn(share : &mut BuildShare, ensures(share.inputs.len() >=
     _record_said(share, if(data, String.from("say"), String.from("err")).as_str(), &text);
   });
 });
+/// Where the compile itself writes the headers it reads (`-MD`), when they are
+/// asked for and it reads one C file. For others the preprocessor is run once
+/// more.
+_headers_file_of :: (fn(plan : &CcPlan, ensures(match(&r, .Some(path) => path.starts_with(&plan.output), .None => true))) -> (r : Option(String)))({
+  c_files := plan.argv.iter().filter(a => a.ends_with(".c")).count();
+  asked := (!plan.deps_to.is_empty() || !plan.share.key.is_empty());
+  if(asked && (plan.mode == _CC_PLAN_EXE) && (c_files == usize(1)) && plan.c_path.ends_with(".c"), .Some(`${plan.output}.headers.d`), .None)
+});
 /// After the C compiler made `artifact`: name the C headers in the file of
 /// `--emit-deps`, so that `yo build` compiles again when one is edited, and
 /// share the build. `made` is what the last command printed.
@@ -5849,8 +5859,15 @@ _record_c_inputs :: (fn(plan : &CcPlan, made : &Output, artifact : &String, io :
   });
   mut(found) := ArrayList(String).new();
   c_text := if(plan.chunk_probe.is_empty(), plan.c_path.clone(), plan.chunk_probe.clone());
+  written := match(_headers_file_of(plan), .Some(path) => read_file_sync(&path).ok(), .None => .None);
+  match(&written, .Some(_) => _remove_batch_artifact(_headers_file_of(plan).unwrap(), io), .None => ());
+  (headers : Option(ArrayList(String))) = match(
+    written,
+    .Some(rule) => .Some(rule_files(&String.from_bytes(rule), &c_text)),
+    .None => header_files(&plan.cc, &plan.unit_flags, &c_text, io)
+  );
   match(
-    header_files(&plan.cc, &plan.unit_flags, &c_text, io),
+    headers,
     .Some(fs) => for(fs, f => {
       // The header the units share is a part of the program's own C.
       if(!plan.units.contains(&f), found.push(f));
@@ -5987,6 +6004,15 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   // The linker names every file it reads, for the record of a shared build.
   shared := !plan.share.key.is_empty();
   if(shared, argv.push(String.from("-Wl,-t")));
+  match(
+    _headers_file_of(plan),
+    .Some(path) => {
+      argv.push(String.from("-MD"));
+      argv.push(String.from("-MF"));
+      argv.push(path);
+    },
+    .None => ()
+  );
   linked := try(_run_c_compiler_for_output(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, shared, io));
   link_st := linked.status.clone();
   if(shared, {
@@ -6076,11 +6102,27 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
   try(_print_compile_profile(profile_json.clone(), io));
   .Ok(())
 });
+/// A program whose C is smaller than this, in bytes, is compiled sooner than a
+/// finished build of it is found again, compared and copied, once std comes
+/// from its image. Measured with `println` in one line (135 KB of C): 1.1 G
+/// instructions, and 3.5 G when the build is shared too.
+_TOO_SMALL_TO_SHARE :: usize(524288);
+/// Whether the C in `units` is that small.
+_is_small :: (fn(units : &ArrayList(String), io : Io, ensures(r || !units.is_empty())) -> (r : bool))({
+  mut(bytes) := usize(0);
+  for(units, u => {
+    bytes = (bytes + match(io.await(metadata(Path.new(u.as_str()), io)), .Ok(md) => usize(md.len()), .Err(_) => _TOO_SMALL_TO_SHARE));
+  });
+  bytes < _TOO_SMALL_TO_SHARE
+});
 /// The key of the build `argv` asks for: everything that is known before the
 /// evaluation and that the artifact depends on. `.None` when it cannot be
-/// shared.
+/// shared. Its first 16 digits are of what this process knows by itself. When
+/// no build under them was shared, `first_half_alone` gives those: the C
+/// compiler and `pkg-config` are asked for the rest once there is a build to
+/// share.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), first_half_alone : bool, io : Io, ensures(match(&r, .Some(key) => ((key.len() == usize(64)) || (first_half_alone && (key.len() == usize(16)))), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6094,38 +6136,12 @@ _share_key :: (
   options := match(shareable_options(argv, input, in_place), .Some(o) => o, .None => return(.None));
   compiler := match(compiler_content_id(io), .Some(id) => id, .None => return(.None));
   cwd := match(current_dir(), .Ok(d) => d.to_string(), .Err(_) => return(.None));
-  mut(dirs) := library_paths.clone();
-  mut(names) := libraries.clone();
-  names.push(String.from("m"));
-  names.push(String.from("pthread"));
-  if(_probe_openssl(io), {
-    dirs.extend(g_openssl_libdirs.with(xs => xs.clone()));
-    names.push(String.from("ssl"));
-    names.push(String.from("crypto"));
-  });
-  for(&flags, f => {
-    match(f.strip_prefix("-L"), .Some(d) => dirs.push(d.to_string()), .None => ());
-    match(f.strip_prefix("-l"), .Some(n) => names.push(n.to_string()), .None => ());
-  });
   mut(text) := ArrayList(String).new();
-  text.push(String.from("yo-build 1"));
+  text.push(String.from("yo-build 2"));
   text.push(compiler);
   text.push(yo_environment());
   text.push(c_environment());
-  text.push(_cc_identity(cc, io));
-  linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
-  text.push(tool_identity(&linker, io));
-  text.push(
-    match(
-      thin_linker,
-      .Lld => tool_identity(&ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld.lld", io), io),
-      .Own => String.new(),
-      .Missing(why) => why.clone()
-    )
-  );
-  text.push(tool_identity(&String.from("ar"), io));
-  text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
-  text.push(g_openssl_includes.with(xs => xs.join("\n")));
+  text.push(cc.clone());
   text.push(chunk_cap.to_string());
   // What is said again is said in the same form.
   text.push(`${error_format()} ${color_enabled()}`);
@@ -6145,7 +6161,38 @@ _share_key :: (
   );
   text.extend(module_names_beside());
   text.extend(options);
-  .Some(sha256_hex(text.join("\n").to_bytes()))
+  first_half := sha256_hex(text.join("\n").to_bytes()).substring(usize(0), usize(16));
+  if(first_half_alone && !shared_build_begins(&first_half, io), {
+    return(.Some(first_half));
+  });
+  mut(dirs) := library_paths.clone();
+  mut(names) := libraries.clone();
+  names.push(String.from("m"));
+  names.push(String.from("pthread"));
+  if(_probe_openssl(io), {
+    dirs.extend(g_openssl_libdirs.with(xs => xs.clone()));
+    names.push(String.from("ssl"));
+    names.push(String.from("crypto"));
+  });
+  for(&flags, f => {
+    match(f.strip_prefix("-L"), .Some(d) => dirs.push(d.to_string()), .None => ());
+    match(f.strip_prefix("-l"), .Some(n) => names.push(n.to_string()), .None => ());
+  });
+  text.push(_cc_identity(cc, io));
+  linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
+  text.push(tool_identity(&linker, io));
+  text.push(
+    match(
+      thin_linker,
+      .Lld => tool_identity(&ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld.lld", io), io),
+      .Own => String.new(),
+      .Missing(why) => why.clone()
+    )
+  );
+  text.push(tool_identity(&String.from("ar"), io));
+  text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
+  text.push(g_openssl_includes.with(xs => xs.join("\n")));
+  .Some(`${first_half}${sha256_hex(text.join("\n").to_bytes()).substring(usize(0), usize(48))}`)
 });
 /// What the evaluation read, and what would change what it reads: the other
 /// spelling of each module, and the manifest and the lock file of each
@@ -7039,9 +7086,9 @@ run_compile :: (
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, io),
+      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, true, io),
       .Some(key) => {
-        found := find_shared_build(&key, &program, io);
+        found := if(key.len() == usize(64), find_shared_build(&key, &program, io), Option(SharedBuild).None);
         match(
           &found,
           .Some(build) => if(use_shared_build(build, &artifact, io), {
@@ -7058,6 +7105,11 @@ run_compile :: (
     );
   });
   mut(share) := BuildShare(key : share_key, inputs : ArrayList(BuildInput).new());
+  (mut(std_from_image) : bool) = false;
+  // The build is not worth keeping, whole or in parts.
+  (mut(small) : bool) = false;
+  // A unit of its own that is compiled and linked by one command.
+  (mut(in_one_command) : bool) = false;
   // Create the shared ExprInfoTable BEFORE loading the prelude, and publish it
   // via g_shared_expr_info_table now (not after the prelude load). The prelude
   // is def-eval'd inside check_single_file; routing its per-expression metadata
@@ -7205,7 +7257,8 @@ run_compile :: (
     // The prelude load is a phase of its own: every child compile, every test
     // batch and every artifact re-pays it (Phase 0's first question).
     prof_prelude_t0 := Instant.now();
-    if(mm_take_std_image(&std_path, false), {
+    std_from_image = mm_take_std_image(&std_path, false);
+    if(std_from_image, {
       // It brings the table that std's modules were recorded in.
       match(
         mm_shared_expr_info_table(),
@@ -7588,6 +7641,15 @@ run_compile :: (
     if(c_spill_exists, {
       try(io.await(remove_file(Path.new(code_spill_path.as_str()), io)));
     });
+    small = (std_from_image && _is_small(&c_units, io));
+    // One small unit is compiled and linked by one command: keeping its object
+    // takes a run of the preprocessor and a command for the link.
+    if(small && emit_chunks_auto && (chunk_c_files.len() == usize(1)), {
+      in_one_command = true;
+      emit_chunks = usize(0);
+      chunk_c_files = ArrayList(String).new();
+      chunk_probe = String.new();
+    });
     profile_record_phase(String.from("write C"), prof_write_t0.elapsed().as_nanos());
   };
   // The scope above has dropped the AST, the evaluated module, the env, the
@@ -7888,7 +7950,16 @@ run_compile :: (
       );
   });
   println(&said);
-  if(!share.key.is_empty(), share.inputs.push(build_input("say", &String.from("-"), &said)));
+  if(in_one_command, println(`chunks: 1 unit(s), 0 cached, 1 to compile (jobs=${jobs.to_string()})`));
+  if(!share.key.is_empty(), {
+    share.inputs.push(build_input("say", &String.from("-"), &said));
+    if(small, {
+      share.key = String.new();
+    });
+    if(share.key.len() == usize(16), {
+      share.key = _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, false, io).unwrap_or(String.new());
+    });
+  });
   for(&_target_flags(&cc, &bundled, &target_triple, &target, &sysroot), flag => cmd.arg(flag.as_str()));
   // Emscripten-specific link flags.
   if(cc == "emcc", {
@@ -8011,8 +8082,13 @@ run_compile :: (
   // program using std/crypto
   // (issues/fixed/chunked-emission-drops-probed-include-flags-and-an-extern-runtime-declaration.md).
   // The `-L`/`-l` half stays with the link flags below.
-  openssl_ok := _openssl_is_there(&target, &bundled, io);
-  for(&_openssl_include_flags(&target, &bundled, io), flag => cmd.arg(flag.as_str()));
+  // For a program that calls std's TLS runtime, and for one with C of its own:
+  // a header, an object, an archive or a library that it names may need OpenSSL
+  // and never had to say so.
+  names_a_library := _cflag_words(&cflags).iter().any(f => (f.starts_with("-l") || !f.starts_with("-")));
+  may_need_openssl := (get_uses_tls() || program_names_c() || !externs.is_empty() || !libraries.is_empty() || names_a_library);
+  openssl_ok := (may_need_openssl && _openssl_is_there(&target, &bundled, io));
+  if(openssl_ok, for(&_openssl_include_flags(&target, &bundled, io), flag => cmd.arg(flag.as_str())));
   unit_flags := _program_flags(&cmd.recorded, &link_only_sources);
   // Executable: source + externs, output, then link libraries. Chunked
   // emission passes every chunk `.c` — cc compiles each TU and links them in
