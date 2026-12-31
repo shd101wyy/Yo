@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a right program passes `yo check` and `yo compile` stops with E1301.
 
-- Filed: 2026-12-25 by the lane of E0958. Status: open. Reproduced with a stage 1 of develop `29e52ed805` and three branches since merged (Linux), and on the head of that lane (macOS).
+- Filed: 2026-12-25 by the lane of E0958. Status: fixed (v0.2.99), test in `tests/comptime.test.yo`. Reproduced with a stage 1 of develop `29e52ed805` and three branches since merged (Linux), and on the head of that lane (macOS).
 
 ## Reproducer
 
@@ -26,10 +26,8 @@ Both of these print `120`: the same function with `fact(n - i32(1))` for the `re
 
 `evaluate_recur` (`src/evaluator/exprs/recur.yo`) answers `recur(...)` with an unknown value while a function body is validated (`is_validating_function_definition`), and a compile-time function that the body calls runs under that flag. The call by name has no such short cut. That the unknown value is what codegen cannot print was not traced.
 
-## Fix direction
+## Fix
 
-Let a compile-time function that runs with known arguments take the path of its own name, as a type constructor does for a call of its own type. A recursion with no end then hangs as it does by name (`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`).
-
-## Test
-
-A run of the reproducer in `tests/comptime.test.yo`.
+A compile-time function that runs (`ctfe_depth`) takes the path of its own name, as a type constructor does for a call of its own
+type. A recursion with no end behaves as it does by name
+(`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`).
