@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a misleading missing diagnostic: the impl registers without a word, then every use of the type as a future (`io.await`, a `Impl(Future(...))` parameter) is E0602, whose help text ("add the `impl(T, SomeTrait(...))` near the type") sends the user back to the line that is already there.
 
+**Fixed (2026-12-31):** the `impl` is rejected with E0640, "`Future(i32)` is not a trait" (df41513d36, #2779, added that rejection). Pinned in `tests/async-future-parameter.test.yo`.
+
 **Found:** 2026-11-25, probe `p9` of VERDICTS-81 (allocation-free async), while checking whether a user type can implement `Future` by hand. It cannot: `Future` has no methods, and a future is a compiler-generated state machine or sync future.
 
 ## Reproducer

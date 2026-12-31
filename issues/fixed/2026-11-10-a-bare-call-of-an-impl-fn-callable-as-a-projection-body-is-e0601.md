@@ -4,6 +4,8 @@
 rejected with the internal result form, `Cannot unify incompatible types: "i32" and "*(i32)"`, instead of the
 decision-24 message the same mistake gets elsewhere.
 
+**Fixed (2026-12-31):** a call that returns a reference is now accepted as the result of a function that returns one, `Impl(Fn)` callees included; the repairing commit was not identified. Pinned in `tests/ref-payload-binding.test.yo`.
+
 Found 2026-11-10 by the bugs2 lane while triaging
 `issues/fixed/2026-11-08-a-projection-yielding-a-reference-returning-callables-call-is-rejected.md`.
 

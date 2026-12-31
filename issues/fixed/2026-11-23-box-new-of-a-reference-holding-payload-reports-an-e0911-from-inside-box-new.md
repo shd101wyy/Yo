@@ -2,6 +2,8 @@
 
 **Severity:** S3 — the program is rejected, as it should be, but with an E0911 naming `Box.new`'s internals (`cell`, `unsafe.cast`) instead of the E0909 container wall that `Box(&String).new(&s)` gets.
 
+**Fixed (2026-12-31):** the program is accepted: a unique `Box(T)` carries `T`'s origins (c46141f62f, #2587), so there is nothing to reject. Pinned in `tests/ref-payload-binding.test.yo`.
+
 Filed 2026-11-23 by the test 7 lane while respelling the audit corpus's drifted negatives
 (`scripts/test7/respell-manifest.tsv`, plan `plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md` §3.6). Probe: `probes/cells/dy02_dyn_box_of_ref_holder.yo`
 in `scripts/test7/audit-corpus.tar.gz`. Reproduced with a stage 1 of develop `f06ff5889`.
