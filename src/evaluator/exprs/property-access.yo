@@ -67,7 +67,7 @@
 { private_member_blocked, is_private_member_name, debug_knob, module_text, trace_ctfe, line_of_row } :: import("../../utils.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types } :: import("../../types/utils.yo");
+{ unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types, is_opaque_value_type, resolution_chain_end } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, E_COMPTIME_ARGUMENT, Span } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
@@ -76,7 +76,7 @@
 { unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
-{ deref_target_type, deref_owner_target, is_deref_handle, implements_deref_mut_without_deref } :: import("../trait-checking.yo");
+{ deref_target_type, deref_owner_target, is_deref_handle, implements_deref_mut_without_deref, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { gadt_branch_reachable } :: import("../../pattern.yo");
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
@@ -2456,6 +2456,27 @@ _evaluate_property_access_node :: (
       if(is_valid_variable_name(&property_expr), {
         st_prop_name := ast_expr_text(&property_expr).*.clone();
         st_prop_tok := ast_expr_token(&property_expr);
+        // An opaque value type's associated type is known: its own bound says
+        // it (`Impl(Iterator(Item := i64))`), or the type it hides has it.
+        if(is_opaque_value_type(&type_val_inner), {
+          known := match(
+            resolve_assoc_type_for_target(&type_val_inner, &st_prop_name, &env),
+            .Some(said) => Option(TypeValue).Some(said),
+            .None => resolve_assoc_type_for_target(&resolution_chain_end(&type_val_inner), &st_prop_name, &env)
+          );
+          match(
+            known,
+            .Some(assoc_ty) => {
+              out_as := new_expr_info(&env, t_type());
+              out_as.set_value(Option(EvalValue).Some(create_type_value(&assoc_ty)));
+              out_as.set_is_accessing_property(Option(bool).Some(true));
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_as);
+              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_as);
+              return(.Ok(Rc.clone(expr.*)));
+            },
+            .None => ()
+          );
+        });
         // A borrow: the generic-bounds census below reads `type_val_inner`
         // after the walk.
         st_rtt := match(

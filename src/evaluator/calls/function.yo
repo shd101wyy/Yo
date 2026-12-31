@@ -1506,14 +1506,21 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
             return(.Ok(()));
           }
         );
-        (trait_name : String) = match(
+        // An applied trait (`Get(i32).get`) has no name of its own until a `::`
+        // gives it one: it is named as it is written.
+        trait_name := match(
           oi.value(),
-          .Some(Rc(.TypeVal(Rc(.TraitT(bt_tn, bt_body, _, .None, _, _))))) => if(_labels_contain(&bt_body.field_labels(), &member), bt_tn.clone(), String.new()),
-          _ => String.new()
+          .Some(Rc(.TypeVal(Rc(.TraitT(bt_tn, bt_body, _, .None, _, _))))) => cond(
+            !_labels_contain(&bt_body.field_labels(), &member) => {
+              return(.Ok(()));
+            },
+            bt_tn.is_empty() => ast_expr_to_string(&obj),
+            true => bt_tn.clone()
+          ),
+          _ => {
+            return(.Ok(()));
+          }
         );
-        if(trait_name.is_empty(), {
-          return(.Ok(()));
-        });
         // A requirement taking `self`: the first argument's type is the
         // implementing type; otherwise nothing names it.
         takes_self := match(
