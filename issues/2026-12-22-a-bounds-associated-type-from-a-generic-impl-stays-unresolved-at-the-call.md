@@ -30,6 +30,34 @@ Given: "unit"
 - `(k : i32) = _cur(&src);` passes `yo check`.
 - `impl(P, Cur(Item : i32, …))` on a non-generic `P` passes `yo check`, `Option(G.Item)` included.
 
+## The same with an opaque iterator (2026-12-30, v0.2.96)
+
+The argument is an `Impl(Iterator(Item := i64))` that a function returns, and no impl is generic:
+
+```yo
+{ println } :: import("std/fmt");
+first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+numbers :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+main :: (fn() -> unit)({
+  println(`first ${first(numbers(i64(3))).unwrap_or(i64(0))}`);
+});
+export(main);
+```
+
+```text
+error[E0610]: No method "unwrap_or" on Option(Item): the type has no field or method with that name.
+```
+
+- `match(first(numbers(i64(3))), .Some(v) => println(`first ${v + i64(1)}`), .None => ())` ends in E1301.
+- With the `gen(...)` itself as the argument the program compiles and is right.
+
 ## Root cause
 
 Not traced. The impl's `Item` is its own binder `E`; the reading that fits the four results is that the call's result

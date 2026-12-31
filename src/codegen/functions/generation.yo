@@ -541,10 +541,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       check_opaque_result_record(&func_id, &function_type, &decl_body, &async_override, &mut context.base);
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       // A function the LLVM module has is a prototype here and no definition.
-      if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), {
-        settle_left(false, &Option(FuncId).Some(func_id.clone()));
-        return(());
-      });
+      if(print_function_via_llvm(&body_box, &func_id, &function_type, c_function_name, context), return(()));
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
       // Non-exported functions are `static inline` and exported ones carry no
       // linkage prefix. There is no third arm for RC helpers: one keyed on a
@@ -808,7 +805,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         );
       });
       stub_is_superseded := fid_fully_specialized(func_id.clone());
-      settle_left(stub_found_ftt || stub_is_superseded, &Option(FuncId).Some(func_id.clone()));
+      settle_left(&func_id, stub_found_ftt || stub_is_superseded);
       stub_ret_unit := match(
         &function_type,
         Rc(.Func({ result : stub_r })) => (!fn_result_is_ref(&function_type) && is_unit_type(resolve_some_type_to_concrete(t_slot_pointee(&stub_r.*)))),
