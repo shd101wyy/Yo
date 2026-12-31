@@ -37,8 +37,12 @@ if [ "${DEBUGGER:-gdb}" = gdb ] && command -v gdb > /dev/null; then
     "shown.yo:16" "= 8" "= 16" "in twice (base=8)" "in main (" "shown.yo:25" "= 0" "shown.yo:38" "= 41"
 elif [ "${DEBUGGER:-}" = cdb ]; then
   command -v cdb > /dev/null || { echo "no cdb: it is in the Windows SDK's Debugging Tools"; ls "/c/Program Files (x86)/Windows Kits/10/Debuggers"; exit 1; }
+  # cdb takes no line that has code in several places: it names them, and the first is where the line begins.
+  printf '%s\n' 'bu `shown.yo:25`' 'bu `shown.yo:38`' q > places.txt
+  cdb -lines -y . -cf places.txt ./shown.exe > places.log 2>&1
+  place() { sed -n "/shown.yo:$1/,/Ambiguous/s/^Matched: \\([^ ]*\\) .*/\\1/p" places.log | head -1 | grep . || echo "\`shown.yo:$1\`"; }
   # A stop prints no line, so each one asks for the callers; `dx` reads through the address that a frame has of a local.
-  printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' 'bu `shown.yo:25`' 'bu `shown.yo:38`' g kn dv 'dx *at' g kn dv g kn dv 'dx i' 'bc 2' g kn dv 'dx before' q > cdb.txt
+  printf '%s\n' 'bu `shown.yo:9`' 'bu `shown.yo:16`' "bu $(place 25)" "bu $(place 38)" g kn dv 'dx *at' g kn dv g kn dv 'dx i' 'bc 2' g kn dv 'dx before' q > cdb.txt
   cdb -lines -y . -cf cdb.txt ./shown.exe > d.log 2>&1
   tr -s ' ' < d.log > cdb.log
   want cdb cdb.log "shown.yo @ 9" "by = 0n5" "sum = 0n7" "shown.yo @ 32" "shown.yo @ 16" "more = 0n8" "inside = 0n16" "shown.yo @ 25" "i : 0 [" \
