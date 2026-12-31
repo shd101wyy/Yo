@@ -16,7 +16,13 @@ them). So on Windows:
 
 `symlink_metadata` of a link whose target is gone is an error there, because it asks for the target first.
 
-## Fix shape
+## Repair
 
-`DT_LNK` for an entry whose reparse tag is a name surrogate; the removal of a link to a directory with `RemoveDirectory`, since
-`DeleteFile` refuses one; `symlink_metadata` that does not ask for the target. The branch `v0299/windows-links` has it.
+- An entry whose reparse tag is a name surrogate (a symbolic link or a junction) is `DT_LNK`. Other reparse points, such as a file
+  that a cloud drive has not fetched, stay what they look like.
+- The removal of a link to a directory is `RemoveDirectory`: `DeleteFile` refuses one, and what the link names stays.
+- `symlink_metadata` answers for the link itself, so a link that names nothing has an answer.
+
+`yo build` also looks for its own links in `yo-out/deps` with `read_dir`, and never found one on Windows.
+
+Tests: `tests/fs/fs-convenience.test.yo`, with junctions, and with symbolic links where Windows lets the user make them.
