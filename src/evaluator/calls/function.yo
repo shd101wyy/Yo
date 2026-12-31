@@ -2167,8 +2167,15 @@ _try_structural_copy_clone :: (
   // it refers to: a field's (`x.v.clone()` with `x.v : F` at `F = &U`), whose
   // read codegen folds back to the pointer, and a binding's, which reads as
   // the reference where one is expected.
-  held := if(ref_view && !t_slot_is_borrow(&recv_ty), _stored_reference_of(&recv, env), Option(TypeValue).None);
-  if(held.is_some() && ast_expr_is_atom(&recv), {
+  // Where a type parameter types the receiver, what it is here says which of
+  // the two was read: at `F = & &U` both are references.
+  own_ty := _receiver_type_above_parameter(ast_expr_id(callee), &recv, &recv_ty, env);
+  held := match(
+    _type_parameter_self(&_type_parameter_site(&ast_expr_token(&name_expr), &recv), &own_ty, env),
+    .Is(tps) => if(ref_view && (type_key(&tps) != type_key(&resolve_cell_chain(&recv_ty))), _stored_reference_of(&recv, env), Option(TypeValue).None),
+    _ => Option(TypeValue).None
+  );
+  if(held.is_some(), {
     saved_et := replace(&mut ctx.expected_type, match(&held, .Some(h) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(h), env : Rc.clone(env.*))), .None => Option(ExpectedTypeCtx).None));
     reread := evaluate_expression_raw(&recv, env, ctx);
     ctx.expected_type = saved_et;
@@ -3032,7 +3039,9 @@ _find_receiver_method_of :: (
     // miss leaves to `_try_structural_copy_clone`. The deref step would
     // answer it with `i32`'s `clone`
     // (issues/fixed/2026-12-17-a-shared-reference-receivers-clone-reads-through-to-its-referents-clone.md).
-    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _clone_copies_the_reference(callee_id, &method_tok, &receiver_expr_r, &receiver_type, env));
+    // So is that of a field typed by `F` at `F = &U`, which was read as the
+    // place it refers to.
+    recv_clones_itself := ((method_name == "clone") && _clone_copies_the_reference(callee_id, &method_tok, &receiver_expr_r, &receiver_type, env));
     if(!is_static && !is_pointer_type(&receiver_type) && !recv_clones_itself, {
       match(
         cond(recv_is_reference_value => Option(TypeValue).Some(t_slot_pointee(&receiver_type)), true => deref_target_type(resolve_struct_shell(&receiver_type), env)),
