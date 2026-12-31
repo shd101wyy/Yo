@@ -22,7 +22,7 @@
 { type_key } :: import("../types/type-key.yo");
 { TypeMark } :: import("../types/compatibility.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
-{ Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
+{ Environment, make_environment, Variable, next_variable_id, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
   AstExpr,
   ExprId,
@@ -221,7 +221,11 @@ FuncOrAsyncBlockCtx :: struct(
   /// calls/function-type.yo) is evaluated under a throwaway value, and its
   /// callers name the published one. The YIR builder keys the body by it
   /// (`yir_body_evaluated`).
-  (published_fn_id : Option(FuncId)) ?= Option(FuncId).None
+  (published_fn_id : Option(FuncId)) ?= Option(FuncId).None,
+  /// True while an arm of this body is evaluated for its types alone, because
+  /// its `match` is on a known value and takes another one
+  /// (`in_untaken_match_arm`).
+  (in_untaken_match_arm : bool) ?= false
 );
 derive(FuncOrAsyncBlockCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -229,6 +233,10 @@ derive(FuncOrAsyncBlockCtx, Clone);
 // ---------------------------------------------------------------------------
 LoopKind :: enum(While, For);
 derive(LoopKind, Copy, Clone);
+/// The value a compile-time variable has at one place. `text` is what it reads
+/// as there: a later write of a field changes the value in place.
+CompileTimeValueAt :: struct(value : Option(EvalValue), text : String);
+derive(CompileTimeValueAt, Clone);
 /// At one `break` or `continue` in a loop body: the variables declared outside
 /// the loop that the body has touched so far, and whether each is moved-from
 /// there. A variable not listed is still in its state from before the loop.
@@ -237,7 +245,9 @@ derive(LoopKind, Copy, Clone);
 LoopFlowSnapshot :: struct(
   site : Token,
   var_ids : ArrayList(usize),
-  consumed : ArrayList(Option(Token))
+  consumed : ArrayList(Option(Token)),
+  /// The value here of each of the loop's `LoopBodyCtx.compile_time_variables`.
+  values : ArrayList(CompileTimeValueAt)
 );
 derive(LoopFlowSnapshot, Clone);
 LoopBodyCtx :: struct(
@@ -268,9 +278,19 @@ LoopBodyCtx :: struct(
   /// time: `#2`, and `#2#1` in a loop inside it. Empty for the first copy and
   /// for a run-time loop. A `::` constant of the body is one object for each
   /// copy (`note_constant_instance`).
-  copy : String
+  copy : String,
+  /// The compile-time variables of the body around a loop that is unrolled at
+  /// compile time and that a `break` or a `continue` may leave: the value of
+  /// one can differ where its ways meet (`split_compile_time_values`).
+  compile_time_variables : ArrayList(Variable)
 );
 derive(LoopBodyCtx, Clone);
+/// Code that a run-time value decides about: an arm of a `cond` or a `match`,
+/// what follows a run-time operand of `&&` or `||`, a loop that is not
+/// unrolled. The variables declared in it have an id from `first_id` on; `at`
+/// is where the value is asked.
+RunTimeRegion :: struct(first_id : usize, at : Token);
+derive(RunTimeRegion, Clone);
 // ---------------------------------------------------------------------------
 // Expected type hint
 // ---------------------------------------------------------------------------
@@ -542,6 +562,8 @@ EvalContext :: (
     /// body is judged by liveness at the body's end — read again is a copy,
     /// the last use a move (`YO_AUDIT_COPY_TRAIT`'s copy tables).
     (captures_owned_by_body : bool) ?= false,
+    /// The innermost code being evaluated that a run-time value decides about.
+    (run_time_region : Option(RunTimeRegion)) ?= Option(RunTimeRegion).None,
     /// The innermost loop body being evaluated.
     is_evaluating_loop_body : Option(LoopBodyCtx),
     /// `Self` type for the innermost struct / enum / union definition.
@@ -2269,6 +2291,39 @@ call_closure_capture_marker :: (fn(capture_ty : &TypeValue, marker : &String) ->
     .None => Option(bool).None
   )
 );
+/// Does the code being evaluated stand in an arm of a `match` on a known value
+/// that takes another one? Nothing there runs, so an assertion in it does not
+/// fail. A function that the arm calls is not such code: its evaluation is
+/// kept, for calls that do run. At module level, where there is no body, the
+/// code that does not execute is such an arm's.
+in_untaken_match_arm :: (fn(ctx : &EvalContext, ensures(!r || (ctx.is_evaluating_function_body_or_async_block.is_some() || !ctx.is_executing))) -> (r : bool))(
+  match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => fc.in_untaken_match_arm, .None => !ctx.is_executing)
+);
+/// Is that arm one of code that runs while compiling? A call in it does not
+/// run either: its value is unknown and still a compile-time one, which a
+/// `comptime` parameter takes. At module level the arm can be a run-time
+/// variable's: the C holds it, with the values of its calls.
+in_untaken_compile_time_arm :: (fn(ctx : &EvalContext, ensures(!r || in_untaken_match_arm(ctx))) -> (r : bool))(
+  in_untaken_match_arm(ctx) && (ctx.force_compile_time_bindings || ((ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx)))
+);
+set_in_untaken_match_arm :: (fn(ctx : &mut EvalContext, inside : bool, ensures(match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => (fc.in_untaken_match_arm == inside), .None => true))) -> unit)(
+  match(
+    &mut ctx.is_evaluating_function_body_or_async_block,
+    .Some(fc) => {
+      fc.in_untaken_match_arm = inside;
+    },
+    .None => ()
+  )
+);
+/// The code that begins here runs or not, or how many times, as a run-time
+/// value says: `at` is where that value is asked. A variable declared before it
+/// is not written at compile time inside it (E0918).
+///
+/// Never taken back here: the evaluator of the expression that entered it does
+/// that (`dispatch.yo`), whether the evaluation ends in a value or in an error.
+enter_run_time_region :: (fn(ctx : &mut EvalContext, at : &Token, ensures(ctx.run_time_region.is_some())) -> unit)({
+  ctx.run_time_region = Option(RunTimeRegion).Some(RunTimeRegion(first_id : next_variable_id(), at : Rc.clone(at.*)));
+});
 /// Is the innermost function body one whose declared return is
 /// `comptime(...)` — a body that only ever runs by CTFE?
 fn_ctx_returns_comptime :: (fn(ctx : &EvalContext) -> bool)(
@@ -2325,6 +2380,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     captured_variables : _clone_captured_variables(&ctx.captured_variables),
     own_consumed_captures : ctx.own_consumed_captures.clone(),
     captures_owned_by_body : ctx.captures_owned_by_body,
+    run_time_region : ctx.run_time_region.clone(),
     is_evaluating_loop_body : ctx.is_evaluating_loop_body.clone(),
     self_type : ctx.self_type.clone(),
     self_trait_type : ctx.self_trait_type.clone(),
@@ -5251,6 +5307,12 @@ export(
   set_closure_capture_marker_fn,
   call_closure_capture_marker,
   copy_eval_context,
+  in_untaken_match_arm,
+  in_untaken_compile_time_arm,
+  set_in_untaken_match_arm,
+  enter_run_time_region,
+  RunTimeRegion,
+  CompileTimeValueAt,
   enclosing_instance,
   enter_default_copy,
   begin_module_walk,

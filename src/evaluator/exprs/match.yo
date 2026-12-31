@@ -56,14 +56,15 @@
   ExprInfo
 } :: import("../../expr-info.yo");
 { expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
-{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type } :: import("../../env.yo");
+{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type, CompileTimeWritesMark, compile_time_writes_mark, compile_time_writes_begin, compile_time_writes_undo } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_desugar_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enter_run_time_region, in_untaken_match_arm, set_in_untaken_match_arm, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   create_unknown_val,
+  value_waits_for_compile_time,
   is_runtime_only_unknown_val,
   is_enum_val,
   is_unknown_val,
@@ -1240,9 +1241,27 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
   });
   .Ok(())
 });
+/// Whether the code being evaluated runs while compiling: a module-level value,
+/// the body of a function that returns a compile-time value, a compile-time
+/// execution.
+_is_compile_time_code :: (fn(ctx : &EvalContext, ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : bool))(
+  ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx)))))
+);
+/// Whether every value has the pattern `p`.
+_matches_anything :: (fn(p : &Pattern, ensures(!r || match(p, .Const(..) => false, .Range(..) => false, .Variant(..) => false, _ => true))) -> (r : bool))(
+  match(
+    p,
+    .Wildcard => true,
+    .Bind(..) => true,
+    .At(_, _, _, Box(sub)) => _matches_anything(sub),
+    .ThroughBox(_, _, Box(sub)) => _matches_anything(sub),
+    .Tuple(subs, _) => subs.iter().all(s => _matches_anything(s)),
+    .Struct(_, _, subs, _) => subs.iter().all(s => _matches_anything(s)),
+    _ => false
+  )
+);
 /// A payload of type `ty` with a known value stays a compile-time binding:
-/// the `match` is itself compile-time code (a module-level value, the body of
-/// a function that returns a compile-time value, a compile-time execution), or
+/// the `match` is itself compile-time code (`_is_compile_time_code`), or
 /// the type has no run-time form. An immutable binding (`is_mut` is false) of
 /// a function value stays one too: a call of it resolves through the value.
 _payload_stays_compile_time :: (
@@ -1255,7 +1274,29 @@ _payload_stays_compile_time :: (
     ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())
   ) -> (r : bool)
 )(
-  ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || (in_compile_time_fn_body(ctx) || ((!is_mut && is_function_type(ty)) || (type_requires_comptime_modifier(ty) || type_is_comptime_only_full(ty, env))))))))
+  _is_compile_time_code(ctx) || ((!is_mut && is_function_type(ty)) || (type_requires_comptime_modifier(ty) || type_is_comptime_only_full(ty, env)))
+);
+/// How many `break`s and `continue`s of the innermost loop's body are recorded.
+_LoopWays :: struct(breaks : usize, continues : usize);
+derive(_LoopWays, Copy, Clone);
+_loop_ways :: (fn(ctx : &EvalContext, ensures(ctx.is_evaluating_loop_body.is_some() || ((r.breaks + r.continues) == usize(0)))) -> (r : _LoopWays))(
+  match(
+    &ctx.is_evaluating_loop_body,
+    .Some(lc) => _LoopWays(breaks : lc.break_states.len(), continues : lc.continue_states.len()),
+    .None => _LoopWays(breaks : usize(0), continues : usize(0))
+  )
+);
+/// Forget the `break`s and `continue`s recorded since `before`: they stand in an
+/// arm that is not taken, so the loop has no such way out.
+_forget_loop_ways_after :: (fn(ctx : &mut EvalContext, before : _LoopWays, ensures(_loop_ways(ctx).breaks <= before.breaks)) -> unit)(
+  match(
+    &mut ctx.is_evaluating_loop_body,
+    .Some(lc) => {
+      lc.break_states.truncate(before.breaks);
+      lc.continue_states.truncate(before.continues);
+    },
+    .None => ()
+  )
 );
 /// Evaluate a `match(...)` expression.
 evaluate_match :: (
@@ -1268,7 +1309,14 @@ evaluate_match :: (
   // An arm is on the scope stack while it evaluates (`local_borrow_arm_begin`)
   // and leaves it on every path out, an error included.
   scopes := local_borrows_mark();
+  // So does an arm that is not taken: an error in it ends the marks of it here.
+  writes := compile_time_writes_mark();
+  untaken := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => fc.in_untaken_match_arm, .None => false);
   result := _evaluate_match_impl(expr, env_in, ctx);
+  if(result.is_err(), {
+    compile_time_writes_undo(writes);
+    set_in_untaken_match_arm(ctx, untaken);
+  });
   local_borrow_block_end(scopes);
   // What the arms lend goes off the list at the end of the block around the `match`
   // (`evaluate_begin_expression`). A clause stands in no block: left there, its lends
@@ -1512,6 +1560,10 @@ _evaluate_match_impl :: (
     ),
     .None => false
   );
+  // The program picks the arm when it runs. (A compile-time value that is not
+  // known yet, a `comptime` parameter while the function is defined, picks it
+  // at the call.)
+  picked_at_run_time := (!ct_known && match(&scrutinee_val_opt, .Some(sv) => (!is_unknown_val(sv) || is_runtime_only_unknown_val(sv)), .None => true));
   // How the match takes its scrutinee (plans/reference/VALUES_AND_OWNERSHIP.md decision
   // 26): a consuming match moves it here, before any arm reads it.
   match_mode := try(_decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx));
@@ -2051,7 +2103,24 @@ _evaluate_match_impl :: (
       .None => true
     );
     // Compile-time arm selection.
+    if(picked_at_run_time && !((arm_i == usize(2)) && _matches_anything(&arm.pattern)), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
     mv := cond(ct_known => match_value(&arm.pattern, &scrutinee_val_opt, ctx), true => Option(bool).None);
+    // An arm the known scrutinee does not take, because its pattern misses or
+    // an earlier arm is the one, is evaluated for its types alone: what it
+    // writes at compile time is undone at its end
+    // (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
+    types_only := (ct_known && (matched_body_idx.is_some() || match(mv, .Some(b) => !b, .None => false)));
+    // A test of a known value that the compiler has no answer to: the program
+    // picks from this arm on.
+    if(ct_known && !types_only && mv.is_none() && match(&scrutinee_val_opt, .Some(sv) => !value_waits_for_compile_time(sv), .None => false), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
+    untaken_writes := if(types_only, Option(CompileTimeWritesMark).Some(compile_time_writes_begin()), Option(CompileTimeWritesMark).None);
+    loop_ways_before := _loop_ways(ctx);
+    untaken_before := in_untaken_match_arm(ctx);
+    if(types_only, set_in_untaken_match_arm(ctx, true));
     // A guarded `mut` arm's places are live in its guard: the guard runs
     // after the pattern binds them and before the body, so their loans are
     // registered before it is evaluated, and a write of the scrutinee in the
@@ -2141,6 +2210,11 @@ _evaluate_match_impl :: (
       },
       .None => ()
     );
+    // Behind a guard that the program answers, this arm's body and the later
+    // arms run or not.
+    if(guard_is_runtime && !types_only, {
+      match(&guard_ast, .Some(g) => enter_run_time_region(ctx, &ast_expr_token(g)), .None => ());
+    });
     // An arm that can never run is not evaluated: a GADT-unreachable variant,
     // a variant arm a KNOWN enum scrutinee does not carry (the pre-IR
     // evaluator skipped exactly these — platform-specific bodies rely on it),
@@ -2151,6 +2225,15 @@ _evaluate_match_impl :: (
     guard_false := match(guard_val, .Some(b) => !b, .None => false);
     should_process := (gadt_reachable && !ct_variant_miss && !guard_false);
     if(!should_process, {
+      match(
+        untaken_writes,
+        .Some(m) => {
+          compile_time_writes_undo(m);
+          _forget_loop_ways_after(ctx, loop_ways_before);
+          set_in_untaken_match_arm(ctx, untaken_before);
+        },
+        .None => ()
+      );
       _judge_arm_copies(&env, base_frame_count, Option(AstExpr).None, ctx);
       while(env.frames_len() > base_frame_count, {
         env.pop_frame_nonmutating();
@@ -2214,7 +2297,7 @@ _evaluate_match_impl :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&pattern_ast), &mae_info);
       // Evaluate arm body
       is_arm_executing := (
-        ct_known && match(mv, .Some(b) => b, .None => false) && match(
+        ct_known && !types_only && !ct_undecidable && match(mv, .Some(b) => b, .None => false) && match(
           guard_ast.clone(),
           .Some(_) => match(guard_val, .Some(b) => b, .None => false),
           .None => true
@@ -2326,6 +2409,15 @@ _evaluate_match_impl :: (
       });
       ctx.expected_type = old_expected;
       ctx.is_executing = old_executing;
+      match(
+        untaken_writes,
+        .Some(m) => {
+          compile_time_writes_undo(m);
+          _forget_loop_ways_after(ctx, loop_ways_before);
+          set_in_untaken_match_arm(ctx, untaken_before);
+        },
+        .None => ()
+      );
       _judge_arm_copies(&env, base_frame_count, Option(AstExpr).Some(Rc.clone(body_ast)), ctx);
       while(env.frames_len() > base_frame_count, {
         env.pop_frame_nonmutating();
@@ -2417,6 +2509,13 @@ _evaluate_match_impl :: (
       // Track the compile-time selected arm: the first arm whose pattern
       // matches the known value and whose guard does not fail.
       if(matched_body_idx.is_none() && !ct_undecidable, {
+        // No later arm is picked over one whose pattern test has no value yet:
+        // the arm is picked when the program runs
+        // (issues/fixed/2026-12-31-a-match-on-a-known-string-takes-a-later-arm.md).
+        if(ct_known && mv.is_none() && match(guard_val, .Some(gb) => gb, .None => true), {
+          ct_undecidable = true;
+          undecidable_at_runtime = !ctx.is_analyzing_ctfe_capability;
+        });
         if(ct_known && match(mv, .Some(b) => b, .None => false), {
           match(
             guard_ast,
@@ -2745,6 +2844,29 @@ _evaluate_match_impl :: (
   // Post-loop: final result
   // ---------------------------------------------------------------------------
   is_primitive_switch := (scrutinee_is_primitive && all_classic);
+  // The arm that a known scrutinee takes leaves (`break`, or a `return` of
+  // compile-time code): so does the `match`, whatever the other arms do. In code
+  // that runs, a `return` stays the arm's: the C holds the other arms too, and
+  // what follows the `match` is what they reach.
+  match(
+    match(matched_body_idx, .Some(taken) => bodies.get(taken).cloned(), .None => Option(AstExpr).None),
+    .Some(taken_body) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&taken_body)),
+      .Some(ti) => if(has_any_control_flow(ti.control_flow()) && (!has_control_flow(ti.control_flow(), .Return) || _is_compile_time_code(ctx)), {
+        out_taken := new_expr_info(&ti.env(), _arm_result_type(ctx, &ti.ty()));
+        out_taken.set_value(ti.value());
+        out_taken.set_path_collection(ti.path_collection());
+        out_taken.set_control_flow(ti.control_flow());
+        if(is_primitive_switch, {
+          expr_info_set_is_primitive_match(&out_taken, Option(bool).Some(true));
+        });
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_taken);
+        return(.Ok(Rc.clone(expr.*)));
+      }),
+      .None => ()
+    ),
+    .None => ()
+  );
   final_cf_em := cond(
     (control_flows_em.len() > usize(0)) => Option(ControlFlowFlags).Some(merge_control_flows(&control_flows_em)),
     true => Option(ControlFlowFlags).None

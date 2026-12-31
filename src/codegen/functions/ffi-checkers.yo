@@ -10,7 +10,7 @@
 { EvalValue } :: import("../../value.yo");
 { line_directive, line_restore_marker } :: import("../../emitter.yo");
 { coded_error_diagnostic_of_token } :: import("../../error.yo");
-{ Diagnostic, E_C_HEADER_MISMATCH } :: import("../../diagnostics.yo");
+{ Diagnostic, E_C_HEADER_MISMATCH, E_REFERENCE_TO_BIT_FIELD } :: import("../../diagnostics.yo");
 { generate_function_prototype } :: import("./declarations.yo");
 { generate_comptime_value } :: import("../exprs/comptime-value.yo");
 { CodeGenContext, FfiCheck, ffi_check_key, FfiCheckForm, get_type_string, pointer_c_type_string, get_storage_type_string, set_ffi_check_errors } :: import("../utils/index.yo");
@@ -138,28 +138,33 @@ header_calls :: (fn(context : &mut CodeGenContext, ensures(calls.is_empty() || !
   });
   calls
 });
-/// The E0638 the driver reports when the C compiler refuses `check`.
+/// The error the driver reports when the C compiler refuses `check`: E0968
+/// for an address, E0638 for the rest.
 _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (refusal : Diagnostic))({
+  is_address := match(&check.form, .Address(_) => true, _ => false);
   headline := match(
     &check.form,
     .Field({ owner }) => `the field \`${check.token.*.value.*}\` of \`${type_to_string(owner)}\` does not match the C struct in ${check.header}`,
+    .Address({ owner }) => `a reference to the field \`${check.c_name}\` of \`${type_to_string(owner)}\`, which is a bit-field in ${check.header}`,
     .Global => `\`${check.c_name}\` is not declared as ${check.header} declares it`,
     _ => `the function \`${check.c_name}\` is not declared as ${check.header} declares it`
   );
   help := match(
     &check.form,
     .Field(_) => String.from("give the field the header's type: a value must keep its value when it is read and when it is written"),
+    .Address(_) => String.from("a bit-field has no address: read it into a variable, lend the variable, and write the result back with `x.f = v`"),
     .Global => String.from("give it the header's type, or one that holds every value of it"),
     _ => String.from("each argument must keep its value in the header's parameter type, and the result in the declared one; a parameter the header needs as a constant is written `comptime(name) : T`")
   );
-  coded_error_diagnostic_of_token(&check.token, E_C_HEADER_MISMATCH, &headline, &Option(String).Some(help))
+  coded_error_diagnostic_of_token(&check.token, if(is_address, E_REFERENCE_TO_BIT_FIELD, E_C_HEADER_MISMATCH), &headline, &Option(String).Some(help))
 });
 /// Emit the checkers, after all other C: on Windows the runtimes include some
 /// of the headers and define names the headers lack. One never-called `static inline` function per
 /// declaration, `__yo_ffi_chk_<i>_<name>`, has the Yo-declared types: it
 /// calls the header's function and binds the result, reads the global
-/// (`T r = NAME;`), or reads and writes the field of an adopted struct
-/// (`T r = p->f; p->f = a;`). The pragma block raises the conversions that
+/// (`T r = NAME;`), reads and writes the field of an adopted struct
+/// (`T r = p->f; p->f = a;`), or takes the address of one the program lends
+/// (E0968: C has no address of a bit-field). The pragma block raises the conversions that
 /// can change a value to errors and ignores pointee qualifiers, so the C
 /// compiler refuses exactly a declaration whose value C would change
 /// (arguments into C, results and globals out, fields both ways) or whose
@@ -186,6 +191,7 @@ emit_ffi_header_checkers :: (
     rest := match(
       &check.form,
       .Field({ owner }) => _ffi_field_checker(&check, owner, context),
+      .Address({ owner }) => `(${get_type_string(owner, context)}* p) { (void)&p->${check.c_name}; }`,
       .Global => `(void) { ${get_type_string(&check.ty, context)} r = ${check.c_name}; (void)r; }`,
       _ => _ffi_function_checker(&check, context)
     );

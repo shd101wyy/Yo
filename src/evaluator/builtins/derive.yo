@@ -77,6 +77,7 @@
 { debug_knob, stable_type_id_owner, canonical_module_path, canonical_module_dir, private_member_blocked } :: import("../../utils.yo");
 { type_decl_module, is_some_type } :: import("../../types/guards.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
+{ declared_field_value } :: import("../types/field.yo");
 { Token, TokenKind } :: import("../../token.yo");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
@@ -282,8 +283,9 @@ _check_derive_trait_constructor_applied :: (
 /// The seven traits `derive` generates (REMOVE_MACROS D7).
 _DeriveTrait :: enum(Copy, Clone, Eq, Hash, Ord, Default, Debug);
 derive(_DeriveTrait, Copy, Clone);
-/// One field of a derived struct or of one variant's payload.
-_DeriveField :: struct(name : String, ty : TypeValue);
+/// One field of a derived struct or of one variant's payload; `at` is its place
+/// in the type's own field list.
+_DeriveField :: struct(name : String, ty : TypeValue, at : usize);
 /// One enum variant: its name and its payload's fields.
 _DeriveVariant :: struct(name : String, fields : ArrayList(_DeriveField));
 /// A derived type's shape: the one field-and-variant walker every generator
@@ -296,7 +298,8 @@ _derive_fields_of :: (fn(labels : &SharedList(String), types : &SharedList(TypeV
     out.push(
       _DeriveField(
         name : match(labels.get_cloned(i), .Some(l) => l, .None => String.new()),
-        ty : match(types.get(i), .Some(t) => t, .None => t_unit())
+        ty : match(types.get(i), .Some(t) => t, .None => t_unit()),
+        at : i
       )
     );
     i = (i + usize(1));
@@ -304,7 +307,9 @@ _derive_fields_of :: (fn(labels : &SharedList(String), types : &SharedList(TypeV
   out
 });
 /// The shape of `ty`, a struct or an enum (`_evaluate_derive_executing` has
-/// rejected every other type).
+/// rejected every other type). A field whose declaration gives its value
+/// (`tag :: "counter"`) is a constant of the type and no part of a value, so
+/// the shape leaves it out.
 _derive_shape_of :: (fn(ty : &TypeValue) -> _DeriveShape)(
   match(
     ty,
@@ -325,7 +330,16 @@ _derive_shape_of :: (fn(ty : &TypeValue) -> _DeriveShape)(
       });
       _DeriveShape.Enum(variants)
     },
-    Rc(.Struct({ field_labels : labels, field_types : types })) => _DeriveShape.Struct(_derive_fields_of(labels, types)),
+    Rc(.Struct({ field_labels : labels, field_types : types })) => {
+      mut(fields) := ArrayList(_DeriveField).new();
+      for(
+        _derive_fields_of(labels, types).into_iter(),
+        f => if(declared_field_value(ty, f.at).is_none(), {
+          fields.push(f);
+        })
+      );
+      _DeriveShape.Struct(fields)
+    },
     _ => _DeriveShape.Struct(ArrayList(_DeriveField).new())
   )
 );
@@ -596,7 +610,7 @@ _derive_default_members :: (fn(fields : &ArrayList(_DeriveField)) -> String)({
   mut(parts) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), {
-    parts.push(`${fields(i).name} : (Type.get_struct_fields(Self).get(${i.to_string()}).field_type <: __yo_derive_Default).default()`);
+    parts.push(`${fields(i).name} : (Type.get_struct_fields(Self).get(${fields(i).at.to_string()}).field_type <: __yo_derive_Default).default()`);
     i = (i + usize(1));
   });
   `default : (() -> Self(${parts.join(", ")}))`
@@ -1825,7 +1839,7 @@ _shape_form_code :: (fn(c : &_ShapeCode, shape : &_DeriveShape, subjects : &mut 
           // Each call's `F` is the field's type, passed explicitly and named
           // by indexing the struct's own field list (a rendered type is not
           // source for an instantiated generic).
-          _ => parts.push(_shape_helper_call(c, `generic(Type.get_struct_fields(${ty}).get(${i.to_string()}).field_type), ${cv}, "${name}"`, subject, subjects))
+          _ => parts.push(_shape_helper_call(c, `generic(Type.get_struct_fields(${ty}).get(${fields(i).at.to_string()}).field_type), ${cv}, "${name}"`, subject, subjects))
         );
         i = (i + usize(1));
       });

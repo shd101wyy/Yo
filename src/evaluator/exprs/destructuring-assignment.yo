@@ -46,7 +46,8 @@
 { generate_new_temp_variable_name } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ reject_private_destructure } :: import("./pattern-compile.yo");
+{ reject_private_destructure, reject_constant_field } :: import("./pattern-compile.yo");
+{ declared_field_value } :: import("../types/field.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE, E_PAYLOAD_BY_FIELD } :: import("../../diagnostics.yo");
@@ -426,12 +427,13 @@ ${rhs_type_str}`
           )
         );
       });
-      // Spread: destructure all rhs fields not yet seen.
+      // Spread: destructure all rhs fields not yet seen. A constant of the type
+      // is no part of a value that is taken apart when the program runs.
       (mut(j) : usize) = usize(0);
       while(j < rhs_field_labels.len(), {
         flab := match(rhs_field_labels.get(j).cloned(), .Some(l) => l, .None => String.from(""));
         fty := match(rhs_field_types.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        if(!_label_already_seen(&seen_labels, flab.clone()), {
+        if(!_label_already_seen(&seen_labels, flab.clone()) && (is_compile_time_only || declared_field_value(rhs_type, j).is_none()), {
           {
             seen_labels.push(flab.clone());
           };
@@ -560,6 +562,9 @@ ${rhs_type_str}`
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
         try(reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
+        if(!is_compile_time_only, {
+          try(reject_constant_field(rhs_type, field_index, &rhs_field_label, &ast_expr_token(&lhs_field)));
+        });
         if(ast_expr_is_atom(&right_side) && is_valid_variable_name(&right_side), {
           rename_expr_opt = Option(AstExpr).Some(Rc.clone(right_side));
           variable_name_opt = Option(String).Some(ast_expr_token(&right_side).*.value.*.clone());
@@ -676,6 +681,9 @@ ${rhs_type_str}`
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
         try(reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
+        if(!is_compile_time_only, {
+          try(reject_constant_field(rhs_type, field_index, &rhs_field_label, &ast_expr_token(&lhs_field)));
+        });
         variable_name_opt = Option(String).Some(pos_var_name);
         variable_token_opt = Option(AstExpr).Some(Rc.clone(lhs_field));
       });
