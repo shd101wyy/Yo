@@ -25,6 +25,7 @@
 { String } :: import("../string");
 { Path, ToPath } :: import("../path");
 { IoError } :: import("../sys/errors");
+{ OwnedFd } :: import("../sys/file");
 IO_unix :: import("../sys/unix");
 SockInfo :: import("../sys/sockinfo");
 IoTraits :: import("../io");
@@ -112,6 +113,7 @@ impl(
     io.async(e => {
       raw_fd := e.await(IO_unix.socket_stream(e));
       fd := try(IoError.check(raw_fd));
+      mut(held) := OwnedFd.new(fd);
       path_s := path_owned.to_string();
       cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
       addr := _OwnedUnixAddr(_addr : unsafe(IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap())));
@@ -119,14 +121,14 @@ impl(
         addr._addr.buf,
         .Some(p) => p,
         .None => {
-          e.await(IO_unix.close(fd, e));
+          e.await(IO_unix.close(held.take(), e));
           return(.Err(IoError.NotSupported));
         }
       );
       bind_result := e.await(unsafe(IO_unix.bind(fd, addr_buf, addr._addr.len, e)));
       cond(
         (bind_result < i32(0)) => {
-          e.await(IO_unix.close(fd, e));
+          e.await(IO_unix.close(held.take(), e));
           try(_throw_io(i32(0) - bind_result));
         },
         true => ()
@@ -134,12 +136,12 @@ impl(
       listen_result := e.await(IO_unix.listen(fd, i32(128), e));
       cond(
         (listen_result < i32(0)) => {
-          e.await(IO_unix.close(fd, e));
+          e.await(IO_unix.close(held.take(), e));
           try(_throw_io(i32(0) - listen_result));
         },
         true => ()
       );
-      return(.Ok(UnixListener(_cell : Box.new(_UnixListenerState(_sock : _UnixSocketState(_fd : fd, _is_closed : false), _path : path_s)))));
+      return(.Ok(UnixListener(_cell : Box.new(_UnixListenerState(_sock : _UnixSocketState(_fd : held.take(), _is_closed : false), _path : path_s)))));
     })
   }),
   /// Accept an incoming connection, returning a new `UnixStream`.
