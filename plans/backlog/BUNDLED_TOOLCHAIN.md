@@ -538,8 +538,11 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 
 **Stage S2** (LLVM 22.1.8; a Mac mini M4 with macOS 26.6.2):
 
-- `yo-cc` for arm64 (`scripts/toolchain/build-yo-cc-macos.sh`): 17 min to compile with six jobs, 84.8 MB raw.
-- The arm64 archive of 22.1.8-3: 38.1 MB, 9,060 files. `assemble.py --check` finds an origin and a licence for each, and none of Apple's.
+- `yo-cc` (`scripts/toolchain/build-yo-cc-macos.sh`), six jobs: arm64 16 min and 84.8 MB raw, x86_64 20 min and 93.0 MB raw, built on
+  the same arm64 Mac.
+- The archives of 22.1.8-3: 38.1 MB (arm64) and 42.9 MB (x86_64), 9,060 files each. `assemble.py --check` finds an origin and a
+  licence for each file, none of Apple's, and no path of a home directory.
+- Nothing of x86_64 has run yet: that Mac has no Rosetta.
 - `gate-macos.sh` with Apple's compiler and linker hidden from its process: `bare`, `cc` and `smoke` pass with that archive. The
   language suite and std's tests pass with the archive of 22.1.8-2 (8,595 tests), which has the same macOS files.
 - `yo install` needs a `git` for a dependency from git. A Mac without the Command Line Tools has none, and the bundled toolchain
