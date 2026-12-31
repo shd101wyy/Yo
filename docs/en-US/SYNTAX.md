@@ -90,10 +90,9 @@ func(x, y); // a function call with two arguments x and y.
 //   two-char: != && -> :: := <: << <= == => >= >> ?= ||
 //   one-char: ! % & * + - / : < = > ? ^ | ~
 //   dot family: . .. ..= ...
-// Infix operators are translated to a dot method call:
-// But they will be translated as dot method call:
-(3 + 4) * 5; // is the same as
-3.(+)(4).(*)(5);
+// An infix operator is a method call:
+a + b; // is the same as
+a.(+)(b);
 
 {
   // Content within {...} with separator `;` is a begin block
@@ -262,7 +261,7 @@ _(name, age) := p; // name : String, age : i32
 ```yo
 x : i32; // x : i32, uninitialized
 // Compiler prevents using uninitialized variable.
-println(x); // Compiler Error: x is uninitialized.
+println(&x); // Compiler Error: x is uninitialized.
 x = 1; // x : i32, initialized
 ```
 
@@ -337,8 +336,9 @@ A conversion that reports a value that does not fit is `try_into(T)` (or `TryFro
 
 ## Arithmetic and Failure Semantics
 
-A safe Yo program never executes undefined behavior. Every way a runtime
-operation can fail falls into one of three tiers:
+Code outside `unsafe(...)` is designed never to execute undefined behavior
+([what that does not cover](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
+Every way a runtime operation can fail falls into one of three tiers:
 
 | Tier | Mechanism | Examples |
 | --- | --- | --- |

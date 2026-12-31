@@ -352,7 +352,7 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 
 ```yo
 member :: logic(
-  (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
+  (fn(xs : &ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
       true => (member(xs, n - usize(1), v) || (xs(n - usize(1)) == v))
@@ -363,8 +363,8 @@ member :: logic(
 member_frame :: lemma(
   (
     fn(
-      a : ArrayList(i32),
-      b : ArrayList(i32),
+      a : &ArrayList(i32),
+      b : &ArrayList(i32),
       n : usize,
       v : i32,
       requires(n <= a.len()),
@@ -1003,7 +1003,7 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 `yo` 内含一个 Lean 4 类型论的证明内核：一个小程序，它检查已经完成的证明，
 而不信任产生该证明的任何东西。它读取
 [`lean4export`](https://github.com/leanprover/lean4export) 写出的文件（格式 3.2，
-Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它证明。
+Lean v4.38 起）。这个命令不读取 Yo 源码。`--report` 找到的证明由同一个内核接受（[证明了什么](#证明了什么)）。
 
 ```bash
 yo kernel check Nat.ndjson

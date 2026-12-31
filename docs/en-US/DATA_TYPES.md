@@ -288,7 +288,7 @@ A tuple of 2, 3 or 4 elements implements `Eq`, `Ord` (lexicographic), `Hash`, `D
 i32_array := [i32 ; _](1, 2, 3); // i32_array: [i32; 3]
 // In C: int i32_array[3] = {1, 2, 3};
 i32_array.len(); // 3, compile-time known
-(i32_array2 : [i32 ; _]) = [1, 2, 3]; // i32_array2: [i32; 3]
+(i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
 There is no heap-backed slice type in Yo. Views that could dangle when
@@ -512,8 +512,9 @@ MyNumber :: union(
   i : i32,
   j : f32
 );
-(my_number : MyNumber) = MyNumber(i : 10);
+(mut(my_number) : MyNumber) = MyNumber(i : 10);
 my_number.j = 1.2;
+j := unsafe(my_number.j);
 ```
 
 Compiles to C

@@ -439,7 +439,7 @@ pool.join_all();
 
 // 通信
 ch := Channel(i32).new(usize(10));
-ch.send(i32(42));
+_ := ch.send(i32(42)); // 一个 `Result`：通道可能已关闭
 val := ch.recv();
 ```
 
