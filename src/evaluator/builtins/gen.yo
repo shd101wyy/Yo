@@ -11,7 +11,8 @@
 //!
 //! The checker keeps a stack of the bodies a `yield` may belong to: each
 //! anonymous function literal pushes an entry, a `gen` body's closure a `gen`
-//! entry and every other literal a barrier (`enter_anonymous_body`). A `yield`
+//! entry and every other literal a barrier (`enter_anonymous_body`), as is the
+//! body of a function that a call evaluates (`enter_callee_body`). A `yield`
 //! belongs to the innermost entry, which must be a `gen` body (G4, G5); an
 //! `io.await` whose innermost entry is a `gen` body is G13; a `try` there
 //! yields its failure (G14). The `gen` body is also an entry of the checker's one stack of
@@ -113,7 +114,7 @@
 { fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text, stable_site, line_of_row } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit, find_variable_in_env } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, callee_bodies, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
 { rejection_goes_on, pass_decides, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
@@ -181,6 +182,9 @@ GenBodyFrame :: struct(
   resume : TypeValue,
   /// The literal is a `fn` literal (`->`), not a closure (`=>`).
   is_fn_literal : bool,
+  /// How many callee bodies were being evaluated at the literal
+  /// (`callee_bodies`).
+  callees : usize,
   /// The literal's position (`_site_key`).
   site : String,
   module_path : String,
@@ -247,6 +251,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     is_coro : match(&site, .Some(s) => s.is_coro, .None => false),
     resume : match(&site, .Some(s) => Rc.clone(s.resume), .None => t_unit()),
     is_fn_literal : is_fn_literal,
+    callees : callee_bodies(),
     site : key,
     module_path : mp.clone(),
     first_tok : Rc.clone(first),
@@ -282,8 +287,12 @@ leave_anonymous_body :: (fn(depth : usize) -> unit)({
   }));
   set_in_suspendable_body(match(_innermost(), .Some(f) => f.suspends, .None => false));
 });
-/// The innermost entry, `.None` outside every anonymous function literal.
-_innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
+/// The innermost entry, `.None` outside every anonymous function literal of the
+/// function body that is evaluated: the body of a function that a call evaluates
+/// sees no entry of the caller's (`enter_callee_body`).
+_innermost :: (fn() -> Option(GenBodyFrame))(
+  match(g_gen_frames.with(fs => fs.last().cloned()), .Some(f) => if(f.callees == callee_bodies(), Option(GenBodyFrame).Some(f), .None), .None => .None)
+);
 /// The innermost `gen` or `coro` entry below the top one.
 _gen_below_top :: (fn() -> Option(GenBodyFrame))(
   g_gen_frames.with(fs => {
