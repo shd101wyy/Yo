@@ -63,29 +63,35 @@
 CtfeComptimeFn :: struct(value : EvalValue, ty : TypeValue);
 derive(CtfeComptimeFn, Clone);
 // ---------------------------------------------------------------------------
-// _to_comptime_type
+// _comptime_result_type
 // ---------------------------------------------------------------------------
-/// Convert a runtime TypeValue to its comptime equivalent.
-/// Returns `.Some(comptime_ty)`, or `.None` if the type cannot be promoted to
-/// comptime (e.g. structs, pointers, bools).
-_to_comptime_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
-  match(
+/// The result type of the compile-time version of a function whose result is `ty`:
+/// `ty` itself, for a number or a `comptime_string`; `.None` for every other type
+/// (structs, pointers, bools), which has no such version.
+///
+/// It is the declared type, not `comptime_int`: the parameters keep theirs, so the
+/// body's own `return(x)` and `recur(...)` agree with it, and a caller holds the
+/// `i32` that the function declares
+/// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md).
+_comptime_result_type :: (fn(ty : &TypeValue) -> Option(TypeValue))({
+  holds := match(
     ty,
-    Rc(.Int(..)) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Usize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Isize) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.Float(_)) => .Some(Rc.new(TypeValueNode.ComptimeFloat)),
-    Rc(.ComptimeInt) => .Some(Rc.new(TypeValueNode.ComptimeInt)),
-    Rc(.ComptimeFloat) => .Some(Rc.new(TypeValueNode.ComptimeFloat)),
-    Rc(.ComptimeString) => .Some(Rc.new(TypeValueNode.ComptimeString)),
-    _ => Option(TypeValue).None
-  )
-);
+    Rc(.Int(..)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.Float(_)) => true,
+    Rc(.ComptimeInt) => true,
+    Rc(.ComptimeFloat) => true,
+    Rc(.ComptimeString) => true,
+    _ => false
+  );
+  if(holds, Option(TypeValue).Some(Rc.clone(ty.*)), Option(TypeValue).None)
+});
 // ---------------------------------------------------------------------------
 // create_comptime_function_type
 // ---------------------------------------------------------------------------
-/// Build the comptime version of a `TypeValue.Func`: same shape, but the result
-/// promoted to its comptime equivalent and `result_is_comptime_only : true`.
+/// Build the comptime version of a `TypeValue.Func`: same shape and
+/// result, with `result_is_comptime_only : true`.
 ///
 ///
 /// Returns `.None` when the return type cannot be promoted, which is one of the
@@ -108,7 +114,7 @@ create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue
   where_types := match(func_type, Rc(.Func({ where_types : wt })) => Rc.clone(wt), _ => no_types());
   result_box := match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => t_unit());
   match(
-    _to_comptime_type(&result_box),
+    _comptime_result_type(&result_box),
     .None => Option(TypeValue).None,
     .Some(comptime_result_ty) => .Some(
       Rc.new(

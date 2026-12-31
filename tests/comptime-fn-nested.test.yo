@@ -147,6 +147,50 @@ test("comptime_fn: functions that call themselves and each other by name", {
   c :: e(8);
   assert((b == i32(0)) && (c == i32(1)), "even and odd");
 });
+// ── The compile-time version has the declared result type ──
+// (issues/fixed/comptime-fn-result-loses-its-declared-return-type.md)
+_acc :: (fn(n : i32, a : i32) -> i32)(cond((n < 1) => a, true => recur(n - 1, a * n)));
+_fact_by_acc :: (fn(n : i32) -> i32)(_acc(n, 1));
+_fact_by_return :: (fn(n : i32) -> i32)({
+  return(cond((n < 1) => 1, true => (n * recur(n - 1))));
+});
+_len_of :: (fn(n : usize) -> usize)(n * usize(2));
+_half_of :: (fn(x : f64) -> f64)(x / f64(2));
+test("comptime_fn: a tail call of `recur` in a function declared inside or outside", {
+  inside :: (fn(x : i32) -> i32)({
+    acc :: (fn(n : i32, a : i32) -> i32)({
+      return(cond((n < 1) => a, true => recur(n - 1, a * n)));
+    });
+    return(acc(x, 1));
+  });
+  a :: comptime_fn(inside);
+  r :: a(12);
+  assert(r == i32(479001600), "inside");
+  comptime_expect_error(comptime_assert(a(12) == 5), "Assertion failed");
+  b :: comptime_fn(_fact_by_acc);
+  s :: b(5);
+  assert(s == i32(120), "outside");
+  c :: comptime_fn(_fact_by_return);
+  t :: c(6);
+  assert(t == i32(720), "under a return");
+});
+test("comptime_fn: the result has the function's result type", {
+  f :: comptime_fn(_fact);
+  r :: f(5);
+  comptime_assert(type_of(r) == i32);
+  (x : i32) = r;
+  assert(x == i32(120), "an `i32` takes it");
+  comptime_expect_error({
+    (y : u8) = r;
+  }, "Incompatible");
+  n :: comptime_fn(_len_of)(usize(3));
+  comptime_assert(type_of(n) == usize);
+  xs := Array(i32, n).fill(i32(7));
+  assert(xs.len() == usize(6), "a length");
+  h :: comptime_fn(_half_of)(f64(5));
+  comptime_assert(type_of(h) == f64);
+  assert(h == f64(2.5), "a float");
+});
 // A function literal in a compile-time function's body names its type parameter:
 // each call's table has functions of its own, and the literal in the body itself
 // is not emitted
