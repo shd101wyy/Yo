@@ -37,6 +37,7 @@
 import("../string");
 import("../fmt");
 { IoError } :: import("../sys/errors");
+{ OwnedFd } :: import("../sys/file");
 { SocketAddr } :: import("./addr");
 IO_udp :: import("../sys/udp");
 IO_tcp :: import("../sys/tcp");
@@ -122,11 +123,12 @@ impl(
       );
       raw_fd := e.await(IO_udp.socket(domain, i32(0), e));
       fd := try(IoError.check(raw_fd));
+      mut(held) := OwnedFd.new(fd);
       saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
       bind_r := e.await(unsafe(IO_udp.bind(fd, saddr._addr.buf, saddr._addr.len, e)));
       cond(
         (bind_r < i32(0)) => {
-          e.await(IO_udp.close(fd, e));
+          e.await(IO_udp.close(held.take(), e));
           try(_throw_net_io(i32(0) - bind_r));
         },
         true => ()
@@ -145,7 +147,7 @@ impl(
       );
       unsafe(free(.Some((*void)(la_buf))));
       unsafe(free(.Some((*void)(la_len))));
-      return(.Ok(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : fd, _local_addr : local, _is_closed : false)))));
+      return(.Ok(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : held.take(), _local_addr : local, _is_closed : false)))));
     })
   ),
   /// Set the default destination for `send` and filter `recv` to datagrams

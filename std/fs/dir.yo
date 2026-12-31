@@ -409,6 +409,7 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
     try(IoError.check(fd_result));
     ();
     fd := fd_result;
+    mut(dir_fd) := IO_file.OwnedFd.new(fd);
     // Pass 1 — drain the kernel's dirent buffers, keeping `d_type` RAW.
     // Resolving `DT_UNKNOWN` needs a stat, and an await down here (inside the
     // scan of one getdents buffer, a while nested in a while nested in a cond
@@ -423,7 +424,7 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
       n := e.await(unsafe(IO_dir.getdents(fd, buf, buf_size, e)));
       cond(
         (n < i32(0)) => {
-          e.await(IO_file.close(fd, e));
+          e.await(IO_file.close(dir_fd.take(), e));
           return(.Err(IoError.from_errno(i32(0) - n)));
         },
         (n == i32(0)) => {
@@ -451,7 +452,7 @@ _read_dir :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(ArrayList(Dir
         }
       );
     });
-    e.await(IO_file.close(fd, e));
+    e.await(IO_file.close(dir_fd.take(), e));
     // Pass 2 — `d_type` to `FileType`.
     mut(entries) := ArrayList(DirEntry).new();
     (mut(i) : usize) = usize(0);
