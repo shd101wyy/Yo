@@ -1996,18 +1996,23 @@ _is_impl :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque
 /// Whether one of the type arguments `args` is a trait object or a function type,
 /// or holds one: `kept_mentions_some_type` does not see the variables such a type
 /// spells (`Box(Dyn(Fn(x : &T) -> i32))`).
-_holds_a_callable :: (fn(args : &SharedList(TypeValue), ensures(!r || !args.is_empty())) -> (r : bool))(
-  args.*.*.items.iter().any(
-    t => match(
-      t,
-      Rc(.DynT({ required_trait_types : _ })) => true,
-      Rc(.Func({ result : _ })) => true,
-      Rc(.Struct({ type_arguments : inner })) => _holds_a_callable(inner),
-      Rc(.EnumT({ type_arguments : inner })) => _holds_a_callable(inner),
+_holds_a_callable :: (fn(args : &SharedList(TypeValue), ensures(!r || !args.is_empty())) -> (r : bool))({
+  (mut(k) : usize) = usize(0);
+  while(k < args.len(), k = (k + usize(1)), {
+    holds := match(
+      args.get(k),
+      .Some(Rc(.DynT({ required_trait_types : _ }))) => true,
+      .Some(Rc(.Func({ result : _ }))) => true,
+      .Some(Rc(.Struct({ type_arguments : inner }))) => recur(inner),
+      .Some(Rc(.EnumT({ type_arguments : inner }))) => recur(inner),
       _ => false
-    )
-  )
-);
+    );
+    if(holds, {
+      return(true);
+    });
+  });
+  false
+});
 /// Whether `inst` can be the slot type `def` of a definition's signature
 /// with the binders of `found` bound to its type arguments. The two types
 /// are walked together, so an `&` or a constructor too many is seen
