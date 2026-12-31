@@ -24,7 +24,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
-  `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected
+  `Test failed: killed by signal SIGABRT (6)` remains). CI passes `--verbose`, so a missing expected
   diagnostic line in a CI log is evidence that the code printing it never ran.
 - **The fast language suite needs both excludes**:
   `yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail` (~30 min).
@@ -842,7 +842,7 @@ bash scripts/check-std-image.sh <stage 2>
 ```
 
 - The compiler must be a **stage 2**: codegen writes the two tables that the image is made from (the module variables, the padding of their types), so a compiler that an older one built has none and says so.
-- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable.
+- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable. It fails too for a `key` or a `mode` whose type needs more than a word and that `_SAID_BY_THE_KEY` (`src/std-image.yo`) does not name, and for a `key` that comes from a variable evaluation does not read.
 - A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
 - `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
 - `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.

@@ -2,6 +2,8 @@
 
 **Severity:** S3 — no wrong value and no memory unsafety: each function already panics (or would divide by zero) on an input the caller can name, and the input is excluded only by prose or by a private caller's guard. The contract an agent reads, and the one the verifier uses at a call, says nothing, so a caller's proof of the call passes with an argument that panics. A missing `requires`, not a code defect.
 
+**2026-12-31:** half repaired. The two `JsonValue` index methods have a `requires`; `h1_hash` and `ThreadPool.new` have none.
+
 - Filed: 2026-12-10 (lane v87-census-docs, from the opaque-sorts census spike, `plans/backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md` "Census spike results (2026-12-10)").
 - Status: open. D11a (`plans/backlog/DEFAULT_ON_VERIFICATION.md`) makes a written spec mandatory for every function with a body; these four have a body, a panic and no `requires`.
 

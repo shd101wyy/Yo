@@ -65,7 +65,7 @@ Related, distinct defects (all in the same shadowed-name family, none on the arg
   an effect-escape DROP names a later local through a same-named pattern binding (C compile error). Here the
   value passed to a call is wrong, and no drop path is involved. The repro above also shows that drop-path
   shape: the escape branch after `eat(…)` drops `__yo_v_x`.
-- `issues/seed-early-return-drops-later-local-through-shadowing-pattern-name.md`: an early `return`'s scope-end
+- `issues/retired/seed-early-return-drops-later-local-through-shadowing-pattern-name.md`: an early `return`'s scope-end
   drop names a later local (C compile error). Same split: a drop list, not an argument.
 - `issues/fixed/2026-11-05-a-match-arm-binding-that-shadows-a-local-is-never-dropped.md`: the arm binding was
   never dropped (leak); fixed by the `shadow_bindings` stack this defect bypasses.
