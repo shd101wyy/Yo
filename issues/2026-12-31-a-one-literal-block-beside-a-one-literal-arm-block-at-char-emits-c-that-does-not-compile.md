@@ -13,7 +13,10 @@ Before that fix an arm `{ "yes" }` at `*char` failed by itself, so no program th
 main :: (fn() -> unit)({
   (flag : bool) = runtime(true);
   (a : *char) = { "block" };
-  (b : *char) = cond(flag => { "yes" }, true => "no");
+  (b : *char) = cond(
+    flag => { "yes" },
+    true => "no"
+  );
   _ := unsafe(puts(a));
 });
 export(main);
