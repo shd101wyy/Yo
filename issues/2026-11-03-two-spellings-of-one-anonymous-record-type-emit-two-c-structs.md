@@ -2,6 +2,8 @@
 
 **Severity:** S3. This is C-compile breakage, not wrong code at runtime. It only appears when the same anonymous `struct(...)` type is written at two sites and a value crosses between them through a generic function.
 
+**2026-12-31:** still there, with another message. with yo-b1b (e298e7ce56), `yo compile` of the reproducer stops in the compiler with E1301 ("`clone` in a generic body: the receiver has type ...") before any C is emitted.
+
 Found while classifying the B8 flip's Tier 1 failures (2026-11-03). It is **pre-existing on develop**: it reproduces with the v0.2.73 seed over develop's std at dc24349c5 and with the B8/B9 tree binaries alike.
 
 ## Reproducer

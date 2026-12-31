@@ -1,0 +1,31 @@
+//! Choosing an operator's overload evaluates the operand. When that fails, the
+//! scopes it had opened are closed
+//! (issues/fixed/2026-12-31-an-overload-trial-that-fails-leaves-its-scopes-open.md).
+_taken :: (fn(comptime(x) : bool) -> comptime(bool))(x);
+_in_two_loops :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(b) :: i32(0);
+  mut(i) :: i32(0);
+  while(comptime(i < i32(2)), i = (i + i32(1)), {
+    mut(j) :: i32(0);
+    while(comptime(j < i32(1)), j = (j + i32(1)), {
+      b = (b + -cond(_taken(cond(_taken(n > i32(0)) => i32(1), true => i32(2)) == n) => i32(5), true => i32(6)));
+    });
+  });
+  b
+});
+_twice :: (fn(comptime(n) : i32) -> comptime(i32))({
+  a :: - {
+    k :: cond(_taken(cond(_taken(n > i32(0)) => i32(1), true => i32(2)) == n) => i32(5), true => i32(6));
+    k
+  };
+  k :: i32(100);
+  a + k
+});
+test("an operand in an unrolled loop", {
+  comptime_assert(_in_two_loops(i32(1)) == i32(-10));
+  comptime_assert(_in_two_loops(i32(5)) == i32(-12));
+});
+test("a name of the operand is free after it", {
+  comptime_assert(_twice(i32(1)) == i32(95));
+  comptime_assert(_twice(i32(5)) == i32(94));
+});
