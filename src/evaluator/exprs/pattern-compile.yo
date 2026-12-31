@@ -55,6 +55,7 @@
 { is_enum_type, is_pointer_type, is_tuple_type, is_unique_box_type, is_struct_type, is_float_type, cell_handle_view, is_module_type, type_decl_module } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
+{ declared_field_value } :: import("../types/field.yo");
 { debug_knob, private_field_blocked } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -1501,6 +1502,32 @@ reject_private_destructure :: (
   });
   .Ok(())
 });
+/// A destructuring that runs, or a pattern, names the field `i` of `ty`. One
+/// whose declaration gives its value (`tag :: "counter"`) is a constant of the
+/// type: no value holds it, so there is nothing to take out of one
+/// (issues/fixed/2026-12-31-destructuring-a-struct-by-its-constant-field-emits-invalid-c.md).
+reject_constant_field :: (
+  fn(ty : &TypeValue, i : usize, label : &String, tok : &Token, ensures(r.is_ok() || declared_field_value(ty, i).is_some())) -> (r : Result(unit, AnyError))
+)({
+  if(declared_field_value(ty, i).is_none(), {
+    return(.Ok(()));
+  });
+  name := type_to_string(ty);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `"${label.*}" is a constant of ${name} (a \`::\` field), not a part of a value: every value of the type has the same one.`,
+            Option(String).Some(`leave it out here, and read it where it is used: \`${name}.${label.*}\``)
+          ),
+          E_FIELD_NOT_FOUND
+        )
+      )
+    )
+  )
+});
 /// Compile a struct pattern — named `Point(x : 0, y)` (callee names the
 /// struct) or anonymous `{x : p, y}` (the `_(…)` record form) — against a
 /// struct position. Partial: unlisted fields match anything. `ty_named` is
@@ -1672,6 +1699,7 @@ _compile_struct :: (
         )
       });
     });
+    try(reject_constant_field(struct_ty, fidx, &match(labels.get_cloned(fidx), .Some(l) => l, .None => String.new()), &ast_expr_token(&param)));
     fty := match(field_tys.get(fidx), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     fval := match(
       &field_vals,
@@ -2403,4 +2431,4 @@ pattern_const_values :: (fn(p : &Pattern) -> ArrayList(Option(EvalValue)))({
 /// Whether a pattern's bare identifier `name` names a constant in `env`
 /// (and so binds nothing).
 pattern_name_is_constant :: (fn(name : &String, env : &Environment) -> bool)(_constant_in_scope(name, env));
-export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure);
+export(PatternCtx, BindInfo, new_pattern_ctx, compile_pattern, match_value, arm_is_classic, pattern_const_values, pattern_name_is_constant, reject_private_destructure, reject_constant_field);
