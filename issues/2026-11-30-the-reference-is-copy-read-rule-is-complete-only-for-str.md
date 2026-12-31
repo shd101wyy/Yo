@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a shared reference read in a value position (a tuple element, a field read, a nested block's tail) is E0926 for every `&T` except `&str`, so code that copies a `&i32` or a `&Point` must spell around a rule the language already has
 
+**2026-12-31, yo-b1d, C backend and `--backend llvm`:** narrowed. `field-read.yo`, `nested-block-tail.yo` and `nested-block-tail-str.yo` compile and run; `tuple-destructure.yo` is still E0926.
+
 Filed 2026-11-30 by S3b-`str` PR B (lane s3b-b), per V0282-VERDICTS Q-A2.
 
 ## The rule and where it is implemented
