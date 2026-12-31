@@ -1,0 +1,103 @@
+// A task that reaches its own `JoinHandle` can abort itself between two awaits.
+// Its body goes on to the next await that has to wait, or to its end, and every local it holds
+// stays readable until then
+// (issues/fixed/2026-12-28-a-task-that-aborts-itself-loses-its-locals-while-it-runs.md).
+pragma(Pragma.SkipWasm32Emscripten);
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+_Slot :: Rc(RefCell(Option(JoinHandle(unit))));
+_Seen :: Rc(RefCell(ArrayList(String)));
+_abort_self :: (fn(slot : &_Slot) -> unit)(
+  slot.*.*.with(h => match(h, .Some(handle) => handle.abort(), .None => ()))
+);
+_note :: (fn(seen : &_Seen, text : String) -> unit)({
+  seen.*.*.with_mut({ text }(list) => {
+    list.*.push(text.clone());
+  });
+});
+// Waits, aborts its own task and reads what it holds.
+_in_its_own_body :: (fn(slot : _Slot, seen : _Seen, io : Io) -> Impl(Future(unit)))(
+  io.async({ slot, seen }(e : Io) => {
+    held := `a text on the heap ${i32(1)}`;
+    e.await(yield_now(e));
+    _abort_self(&slot);
+    _note(&seen, held.clone());
+  })
+);
+// The abort comes from a child, which holds a local its parent lends it.
+_child :: (fn(slot : _Slot, seen : _Seen, lent : &String, io : Io) -> Impl(Future(unit)))(
+  io.async({ slot, seen, lent : &lent.* }(e : Io) => {
+    mine := `the child's text ${i32(2)}`;
+    e.await(yield_now(e));
+    _abort_self(&slot);
+    _note(&seen, mine.clone());
+    _note(&seen, lent.*.clone());
+  })
+);
+_in_a_child :: (fn(slot : _Slot, seen : _Seen, io : Io) -> Impl(Future(unit)))(
+  io.async({ slot, seen }(e : Io) => {
+    held := `the parent's text ${i32(3)}`;
+    e.await(_child(slot.clone(), seen.clone(), &held, e));
+    _note(&seen, held.clone());
+  })
+);
+// The body goes on past the abort to an await that waits, where the task ends: nothing
+// after it runs.
+_then_waits :: (fn(slot : _Slot, seen : _Seen, io : Io) -> Impl(Future(unit)))(
+  io.async({ slot, seen }(e : Io) => {
+    held := `held across a later await ${i32(4)}`;
+    e.await(yield_now(e));
+    _abort_self(&slot);
+    _note(&seen, held.clone());
+    e.await(yield_now(e));
+    _note(&seen, `not reached`);
+  })
+);
+_run :: (fn(which : i32, io : Io) -> Impl(Future(ArrayList(String))))(
+  io.async((e : Io) => {
+    slot := _Slot.new(RefCell(Option(JoinHandle(unit))).new(.None));
+    seen := _Seen.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+    mut(task) := Option(JoinHandle(unit)).None;
+    cond(
+      (which == i32(0)) => {
+        task = .Some(e.spawn(_in_its_own_body(slot.clone(), seen.clone(), e)));
+      },
+      (which == i32(1)) => {
+        task = .Some(e.spawn(_in_a_child(slot.clone(), seen.clone(), e)));
+      },
+      true => {
+        task = .Some(e.spawn(_then_waits(slot.clone(), seen.clone(), e)));
+      }
+    );
+    h := task.unwrap();
+    slot.*.with_mut({ h }(at) => {
+      at.* = .Some(h);
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < usize(4), i = (i + usize(1)), {
+      e.await(yield_now(e));
+    });
+    slot.*.with_mut(at => {
+      at.* = .None;
+    });
+    seen.*.with(list => list.*.clone())
+  })
+);
+test("a task that aborts itself still holds its locals", {
+  seen := io.await(_run(i32(0), io));
+  assert((seen.len() == usize(1)) && (seen(usize(0)) == `a text on the heap 1`), "the local is read after the abort");
+});
+test("an abort of its own task from a child leaves the lent local alive", {
+  seen := io.await(_run(i32(1), io));
+  assert(seen.len() == usize(3), "the child and the parent run to their ends");
+  assert(seen(usize(0)) == `the child's text 2`, "the child's local");
+  assert(seen(usize(1)) == `the parent's text 3`, "the lent local, in the child");
+  assert(seen(usize(2)) == `the parent's text 3`, "the lent local, in the parent");
+});
+test("a task that aborted itself ends at its next await", {
+  seen := io.await(_run(i32(2), io));
+  assert((seen.len() == usize(1)) && (seen(usize(0)) == `held across a later await 4`), "nothing after the await runs");
+});

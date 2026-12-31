@@ -1,0 +1,50 @@
+//! `--backend` and `YO_BACKEND` (src/backend.yo), and what a C compiler says of
+//! itself (src/backend-options.yo).
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Backend, backend_of, backend_option_of, backend_asked, backend_for, backend_is_an_option, llvm_has_target, set_backend_option } :: import("../../src/backend.yo");
+{ compiler_says } :: import("../../src/backend-options.yo");
+{ abi_family } :: import("../../src/codegen/llvm/abi.yo");
+{ SUPPORTED_TARGETS, is_target_wasm, parse_target } :: import("../../src/target.yo");
+test("the option has no `auto`, the variable has", {
+  assert(backend_of(&Option(String).None) == .Some(Backend.C), "the default is C");
+  assert(backend_of(&Option(String).Some(`auto`)) == .Some(Backend.Auto), "YO_BACKEND=auto");
+  assert(backend_option_of(&`auto`).is_none(), "--backend auto");
+  assert(backend_option_of(&`llvm`) == .Some(Backend.Llvm), "--backend llvm");
+  assert(backend_option_of(&`LLVM`).is_none(), "--backend LLVM");
+});
+test("the option is asked for one compile, and wasm stays on C", {
+  set_backend_option(.Some(Backend.Llvm));
+  assert(backend_is_an_option() && (backend_asked() == Backend.Llvm), "chosen");
+  assert(backend_for(&parse_target(&`x86_64-unknown-linux-gnu`).unwrap()) == Backend.Llvm, "a target it has");
+  assert(backend_for(&parse_target(&`wasm32-wasip1`).unwrap()) == Backend.C, "wasm");
+  set_backend_option(.None);
+  assert(!backend_is_an_option(), "the next compile has none");
+});
+test("the targets of the LLVM backend are those whose C ABI is written, without wasm", {
+  for(SUPPORTED_TARGETS.split(", ").map(t => t.to_string()).collect(ArrayList(String)), triple => {
+    target := parse_target(&triple).unwrap();
+    assert(llvm_has_target(&target) == (abi_family(&target).is_some() && !is_target_wasm(&target)), &triple);
+  });
+});
+_reads :: (fn(output : &(str, static), name : &(str, static), reads_ir : bool) -> unit)(
+  match(
+    compiler_says(&String.from(output)),
+    .Some(says) => {
+      assert(says.name == name, &says.name);
+      assert(says.reads_ir == reads_ir, name);
+    },
+    .None => assert(false, name)
+  )
+);
+test("which C compilers read the IR", {
+  _reads("Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\n", "clang 18.1.3", true);
+  _reads("clang version 17.0.6\n", "clang 17.0.6", false);
+  _reads("clang version 23.0.0git (https://example.com/llvm 0123)\n", "clang 23.0.0", true);
+  _reads("Apple clang version 17.0.0 (clang-1700.0.13.5)\n", "Apple clang 17.0.0", true);
+  _reads("Apple clang version 16.0.0 (clang-1600.0.26.6)\n", "Apple clang 16.0.0", false);
+  _reads("gcc (GCC) 14.3.0\nCopyright (C) 2024 Free Software Foundation, Inc.\n", "gcc 14.3.0", false);
+  assert(compiler_says(&`tcc version 0.9.27 (x86_64 Linux)`).is_none(), "another compiler");
+  assert(compiler_says(&`clang version unknown`).is_none(), "no number");
+});

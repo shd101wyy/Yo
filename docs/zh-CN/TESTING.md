@@ -80,6 +80,8 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
 `--optimize 0|1|2|3|s` 设置测试程序的 C 代码的优化级别，默认为 `0`。级别越高，耗时长的测试运行得越快，编译则越慢。
 地址检查器始终开启；高于 `0` 时，如果读取已释放内存得到的值没有被使用，可能不会报告。
 
+`--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试，同样带有地址清理器。
+
 ## 时间限制
 
 `yo test` 会停止运行超过 60 秒的测试，把它记为失败，然后继续运行后面的测试：
@@ -168,6 +170,20 @@ test("Expected compile errors", {
   }, "Cannot reassign variable");
 });
 ```
+
+借用规则是对整个函数体检查的。违反借用规则的参数会与其所在的函数体一起判断，就像它写在那里一样：
+
+```yo
+test("A write under a live borrow", {
+  mut(x) := i32(1);
+  r := &x;
+  comptime_expect_error(x = i32(2), "Cannot write `x` here");
+  _y := r.*; // `r` 在调用之后仍被使用，所以这次写入被拒绝
+});
+```
+
+没有被调用的泛型函数没有这样的函数体。其中的参数如果求值时没有报错，就没有任何检查判断过它，这本身就是一个错误：请调用该函数，
+或者把 `comptime_expect_error` 移到函数外面。
 
 ## 测试组织
 

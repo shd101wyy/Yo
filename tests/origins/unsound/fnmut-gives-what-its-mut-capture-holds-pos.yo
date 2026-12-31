@@ -1,0 +1,20 @@
+// expect: accept
+// What a list behind a `&mut` capture holds is not in the list: the closure may hand it out at every call.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+two :: (fn(generic(U : Type), f : &mut Impl(FnMut() -> U)) -> Tuple(U, U))((f(), f()));
+main :: (fn() -> unit)({
+  x := String.from("a string long enough for the heap, quite long");
+  mut(k) := ArrayList(&str).new();
+  k.push(x.as_str());
+  (mut(f) : Impl(FnMut() -> Option(&str))) = ({ &mut k }() => {
+    v := k.*(usize(0));
+    k.push(v);
+    Option(&str).Some(v)
+  });
+  (p, q) := two(&mut f);
+  match(p, .Some(a) => println(a), .None => ());
+  match(q, .Some(a) => println(a), .None => ());
+});
+export(main);
