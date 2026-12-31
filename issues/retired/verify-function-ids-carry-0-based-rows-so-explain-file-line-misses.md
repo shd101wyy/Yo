@@ -2,7 +2,9 @@
 
 **Severity:** S3: misleading diagnostics. A function's report id names the line before the one it sits on, and `--explain <file>:<line>` with the real line matches nothing.
 
-**Status: OPEN.** Found 2026-10-03 while writing FORMAL_VERIFICATION §Loop invariants (agent-knowledge consolidation K1). **Measured on:** yo 0.2.49, `--std-path ./std`.
+**Retired (2026-12-31):** `yo verify` no longer exists; the ids of `yo check --report` are 1-based `file:line:col`.
+
+**Status:** open when filed. Found 2026-10-03 while writing FORMAL_VERIFICATION §Loop invariants (agent-knowledge consolidation K1). **Measured on:** yo 0.2.49, `--std-path ./std`.
 
 ## Symptom
 

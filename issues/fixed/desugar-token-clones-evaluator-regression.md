@@ -2,6 +2,8 @@
 
 **Severity:** S3 — the if→cond desugar deep-cloned the file into every rebuilt node — 4× wall time, 2.8× RSS in the released v0.2.15 (perf)
 
+**Fixed (2026-12-31):** repaired by 261aafc869 (#207). A performance report; no separate test.
+
 **Found:** 2026-08-22, when the manual v0.2.15 site deploy OOM-killed three
 GitHub runners in a row ("The runner has received a shutdown signal", ~40-70s
 into `yo compile scripts/build_site.yo` — severe memory pressure kills the
