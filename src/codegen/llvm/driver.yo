@@ -136,18 +136,23 @@ ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
   g_module.with(m => match(m, .Some(p) => Option(ArrayList(String)).Some(p.w.symbols.keys().cloned().collect(ArrayList(String))), .None => .None))
 );
 /// The symbols of the module that a library has for itself: those it defines,
-/// and those of Yo's own that the C unit does. The others are of a C library.
+/// and those of Yo's own that the C unit does, which has the two that end the
+/// program also when the module names neither. The others are of a C library.
 ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())) -> (names : ArrayList(String)))(
   g_module.with(m => {
     mut(own) := ArrayList(String).new();
     match(
       m,
-      .Some(p) => for(&p.w.symbols, (name, symbol) => {
-        defined := match(symbol, .Fn(f) => p.w.fns(usize(f.id)).body.is_some(), _ => false);
-        if(name.starts_with("__yo_") || defined, {
-          own.push(name.clone());
+      .Some(p) => {
+        own.push(String.from(CHECK_FAILED));
+        own.push(String.from(PANICKED));
+        for(&p.w.symbols, (name, symbol) => {
+          defined := match(symbol, .Fn(f) => p.w.fns(usize(f.id)).body.is_some(), _ => false);
+          if(name.starts_with("__yo_") || defined, {
+            own.push(name.clone());
+          });
         });
-      }),
+      },
       .None => ()
     );
     own

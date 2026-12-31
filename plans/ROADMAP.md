@@ -67,6 +67,10 @@ Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
+**Intel Macs stay supported until GitHub drops its Intel runners** (maintainer,
+2026-12-31): the download, the tests and `x86_64-apple-darwin`. Their bundled
+toolchain ships only if its gate is green; without it they use Apple's clang.
+
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
 program: std is evaluated once per toolchain and stored (v0.2.98, on Linux,
