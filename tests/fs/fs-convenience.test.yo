@@ -207,21 +207,21 @@ _make_target :: (fn(base : &String, io : Io) -> unit)({
 _target_is_whole :: (fn(base : &String, io : Io) -> bool)(
   _is_there(_under(base, `target/keep.txt`), io) && _is_there(_under(base, `target/deeper/keep.txt`), io)
 );
+/// `remove_dir_all` of `base/link`, with the path as it is `spelled`.
+_removes_the_link_alone :: (fn(base : &String, spelled : String, io : Io) -> unit)({
+  _link_to(_under(base, `link`), _under(base, `target`), io);
+  io.await(fs_walker.remove_dir_all(`${base}/${spelled}`.as_str(), io)).expect("a link to a directory");
+  assert(!_is_there(_under(base, `link`), io), "the link is gone");
+  assert(_target_is_whole(base, io), "what it names is whole");
+});
 // issues/fixed/2027-01-01-remove-dir-all-deletes-the-files-behind-a-link.md
 test("remove_dir_all of a link takes the link away and leaves what it names", {
   base := path_join(temp_dir(), `yo_rda_link`);
   _make_target(&base, io);
-  _link_to(_under(&base, `link`), _under(&base, `target`), io);
-  io.await(fs_walker.remove_dir_all(_under(&base, `link`), io)).expect("a link to a directory");
-  assert(!_is_there(_under(&base, `link`), io), "the link is gone");
-  assert(_target_is_whole(&base, io), "what it names is whole");
+  _removes_the_link_alone(&base, `link`, io);
   // `lstat` follows a link before a trailing separator: `Path` has dropped it, and a last `.`.
-  for(["link/", "link/."], spelled => {
-    _link_to(_under(&base, `link`), _under(&base, `target`), io);
-    io.await(fs_walker.remove_dir_all(`${base}/${spelled}`.as_str(), io)).expect(spelled);
-    assert(!_is_there(_under(&base, `link`), io), "the link is gone");
-    assert(_target_is_whole(&base, io), "what it names is whole");
-  });
+  _removes_the_link_alone(&base, `link/`, io);
+  _removes_the_link_alone(&base, `link/.`, io);
   // A link that names nothing, and one that names itself.
   _link_to(_under(&base, `broken`), _under(&base, `nothing`), io);
   io.await(fs_walker.remove_dir_all(_under(&base, `broken`), io)).expect("a broken link");
