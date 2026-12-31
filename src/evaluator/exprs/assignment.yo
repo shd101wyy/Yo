@@ -2775,9 +2775,9 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   if(!is_typed_binding_lhs && type_holds_scoped_handle(&rhs_info.ty()), {
     try(reject_scoped_handle_escape(&String.from("assigned to an existing place (a scoped task is bound once, with `:=`)"), ast_expr_token(&rhs), ctx));
   });
-  // A write of the whole variable through a `&` local borrow is E0908
-  // (decision 18).
-  if(!is_typed_binding_lhs, {
+  // `r.* = v` through a `&` local borrow is E0908 (decision 18). `r = v` gives
+  // the binding another reference and writes nothing through it.
+  if(is_deref_write, {
     lb_target := local_borrow_place_of_variable(&variable);
     try(local_borrow_require_writable(&lb_target, local_borrow_root_is_shared_reference(&lb_target, &env), `assign to \`${variable_name}\``, ast_expr_token(&lhs_resolved), ctx));
   });
