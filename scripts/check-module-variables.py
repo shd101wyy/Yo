@@ -56,8 +56,8 @@ OUTSIDE_EVALUATION = {
     "YO_STD YO_EXE YO_CACHE_DIR YO_CACHE_MAX YO_TOOLCHAIN_DIR YO_MAIN_STACK_MB YO_ASSUME_MEMORY_MB YO_JOBS YO_ORIGINAL_CWD YO_VERSION_DISPATCHED YO_NO_UPDATE_CHECK YO_OFFLINE YO_REPO YO_GIT_TOKEN_ YO_GIT_TOKEN_CODEBERG_ORG",
     # how a message is printed
     "YO_COLOR YO_ERROR_FORMAT YO_LANG",
-    # what the LLVM printer writes
-    "YO_BACKEND_C YO_IR_CHECK",
+    # what the printers write, and the check of the types before them
+    "YO_BACKEND_C YO_IR_CHECK YO_BODY_TYPES",
     # the C compiler and the shared builds
     "YO_BUILD_NO_CACHE YO_CC_IN_PROCESS YO_CC_CHECKED",
     # the rounds of a watch
