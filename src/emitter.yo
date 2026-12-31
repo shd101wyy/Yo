@@ -351,31 +351,6 @@ impl(
       self.code.clear();
     })
   ),
-  /// Replace the spilled code with `bytes` (the FTT-stub attribute insert,
-  /// `_insert_attr_before_first_decl`, when the first declaration was
-  /// already spilled). Rare; it rewrites the whole file.
-  rewrite_code_spill : (fn(self : &mut Self, bytes : ArrayList(u8)) -> unit)({
-    close_sync(self.code_spill_fd);
-    cpath := self.code_spill_path.to_cstr();
-    fd := unsafe(open_sync(cpath.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE)));
-    if(fd < i32(0), {
-      panic(`yo: reopening the C code spill file failed (${fd.to_string()})`);
-    });
-    self.code_spill_fd = fd;
-    n := bytes.len();
-    (done : usize) = usize(0);
-    if(n > usize(0), {
-      base_ptr := bytes.ptr().unwrap();
-      while(done < n, {
-        w := unsafe(write_sync(fd, base_ptr.add(done), u32(n - done), u64(done)));
-        if(w <= i32(0), {
-          panic(`yo: rewriting the C code spill file failed (${w.to_string()})`);
-        });
-        done = (done + usize(w));
-      });
-    });
-    self.code_spilled_bytes = n;
-  }),
   /// Close the spill file (its contents stay for the caller to splice).
   close_code_spill : (fn(self : &mut Self) -> unit)(
     if(self.code_spill_fd >= i32(0), {

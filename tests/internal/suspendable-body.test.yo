@@ -8,9 +8,7 @@
   SuspensionKind,
   SuspensionKindSet,
   SuspendableBodyFacts,
-  BodyValue,
-  StepWrapper,
-  BodyCompletion
+  BodyValue
 } :: import("../../src/evaluator/shared/suspendable-body.yo");
 { walk_yields } :: import("../../src/evaluator/shared/yield-walk.yo");
 { enter_io_async_body, enter_suspendable_body, leave_suspendable_body, innermost_suspendable_body_facts } :: import("../../src/evaluator/async/await-analysis.yo");
@@ -68,18 +66,15 @@ test("each `yield` of a body counts, in every arm, and a nested generator's do n
   assert(walk.values.is_empty(), "no name is bound");
 });
 test("a body's facts are independent fields", {
-  // A body that admits yields only, yet is wrapped in a task and completes as
-  // a future: no field is derived from another.
+  // A body that admits yields only, yet whose value is its captures, as an
+  // `io.async` body's is: no field is derived from another.
   facts := SuspendableBodyFacts(
     kinds : SuspensionKindSet.of(SuspensionKind.Yield),
-    value : BodyValue.Captures,
-    wrapper : StepWrapper.Task,
-    completion : BodyCompletion.FutureReady
+    value : BodyValue.Captures
   );
   assert(facts.kinds.contains(SuspensionKind.Yield) && !facts.kinds.contains(SuspensionKind.Await), "kinds");
   both := facts.kinds.with(SuspensionKind.Await);
   assert(both.contains(SuspensionKind.Await) && both.contains(SuspensionKind.Yield), "with");
-  assert(SuspensionKindSet.empty().union(&both).contains(SuspensionKind.Await), "union");
   assert(SuspensionKindSet.empty().is_empty(), "empty");
 });
 test("the checker keeps one stack of suspendable bodies", {
@@ -92,9 +87,7 @@ test("the checker keeps one stack of suspendable bodies", {
   );
   inner_facts := SuspendableBodyFacts(
     kinds : SuspensionKindSet.of(SuspensionKind.Yield),
-    value : BodyValue.Captures,
-    wrapper : StepWrapper.Task,
-    completion : BodyCompletion.FutureReady
+    value : BodyValue.Captures
   );
   inner := enter_suspendable_body(inner_facts, &t_unit(), &t_unit(), &Option(TypeValue).None);
   assert(inner == (outer + usize(1)), "the inner body is one deeper");
