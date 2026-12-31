@@ -203,6 +203,8 @@ def main():
     if sys.argv[1] == "--check":
         tree = Path(sys.argv[2])
         count = sum(1 for _ in entries(tree, host_of(tree.resolve().name)))
+        if not count:
+            sys.exit(f"{tree}: no files. --check reads an unpacked toolchain, not an archive")
         print(f"{tree}: {count} files, each with an origin and a licence, and none of Apple's SDK")
         return
     triple, yo_cc, sysroots, sources, out = sys.argv[1], *(Path(a) for a in sys.argv[2:6])
