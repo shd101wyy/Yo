@@ -1095,8 +1095,9 @@ Decided with the cut:
   the wrapper's step, its frame's making and its release in the parent's step. Without it `yield_now` awaited in a
   loop cost 11 % more instructions than the fused form with clang and 20 % more with gcc. `static` alone is in the
   tree emitter's C too, where it saves up to 20 % (gcc) on `scripts/bench/async-chain.yo` and 5 % of its code.
-- **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
-  the failing path alone kept clang from inlining a small function with four checks.
+- **A check that fails passes one string and its position** (F7, v0.2.99) when its report is known at build time. With
+  eleven arguments the failing path alone kept clang from inlining a small function with four checks. A static record
+  for each check, the first repair, made the compiler's binary 4.2 MB larger than the tree emitter's by its relocations.
 - **A task's `Io` ends with the first suspension where no later code reads it** (F7, `Frame.param_ends`). Its field
   then has the memory of the children that the frame embeds, and a wrapper of a wait has little else. The cell of a
   task holds the `Io` too, since a join asks a running task for it. With this no frame of the async tests is larger

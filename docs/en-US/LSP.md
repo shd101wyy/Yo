@@ -198,7 +198,7 @@ names and primitives answer nothing.
 
 `workspace/symbol` searches the top-level symbols of every OPEN document
 (case-insensitive substring; an empty query lists them all). Closed files are
-not indexed — cross-module search wants an index-shape decision first.
+not indexed.
 
 ### 14. Document Links
 

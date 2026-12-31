@@ -64,7 +64,7 @@ from their declared slots, for every environment a clause is evaluated in: the f
 contract's, a law's, `impl-variance` and a call.
 
 A `&(str, static)` **result** read in an `ensures` is still refused, by the run-time check's binding of it:
-`issues/2026-12-22-an-ensures-that-reads-a-static-str-result-is-refused.md`.
+`issues/fixed/2026-12-22-an-ensures-that-reads-a-static-str-result-is-refused.md`.
 
 ## Verification
 

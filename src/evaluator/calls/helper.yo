@@ -283,6 +283,8 @@
   register_func_type,
   get_func_type,
   mark_fn_specialized,
+  note_instance_in_recursion,
+  note_instance_made,
   is_closure_fn,
   register_closure_capture_info,
   get_closure_capture_info,
@@ -3846,78 +3848,6 @@ _impl_type_captures_sig :: (fn(fv : &EvalValue) -> String)({
   );
   out
 });
-/// Find the in-progress specialization for `fid` on the FULL specializing stack,
-/// used for the MUTUAL-recursion forward-reference. Returns None when `fid` is the
-/// innermost (top-slot) specialization — that DIRECT case is handled by the
-/// `recur` machinery, so it must NOT be forward-ref'd (only mutual recursion, where
-/// the single slot has been overwritten by an inner sibling, needs it). The
-/// returned info carries only the id/type
-/// fields (EvalValue has no clone; `original_func_value` is unused here).
-/// `bindings_sig` (see `_impl_type_captures_sig`) must ALSO match: a stack hit
-/// for the same func_id at a DIFFERENT impl instantiation is not recursion.
-_find_mutual_specializing_info :: (
-  fn(ctx : &EvalContext, fid : &FuncId, bindings_sig : &String) -> Option(SpecializingFunctionInfo)
-)({
-  top_is_fid := match(
-    &ctx.currently_specializing_function,
-    .Some(si) => ((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*)),
-    .None => false
-  );
-  if(
-    top_is_fid,
-    Option(SpecializingFunctionInfo).None,
-    match(
-      &ctx.currently_specializing_function_stack,
-      .Some(stk) => {
-        (i : usize) = usize(0);
-        (found : Option(SpecializingFunctionInfo)) = Option(SpecializingFunctionInfo).None;
-        while(i < stk.len(), {
-          match(
-            stk.get(i).cloned(),
-            .Some(si) => if((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*) && found.is_none(), {
-              found = Option(SpecializingFunctionInfo).Some(
-                SpecializingFunctionInfo(
-                  original_func_id : si.original_func_id.clone(),
-                  specialized_func_id : si.specialized_func_id.clone(),
-                  specialized_return_type : si.specialized_return_type.clone(),
-                  original_func_value : Rc.new(EvalValueNode.UnitVal),
-                  impl_bindings_sig : Rc.clone(si.impl_bindings_sig)
-                )
-              );
-            }),
-            .None => ()
-          );
-          i = (i + usize(1));
-        });
-        found
-      },
-      .None => Option(SpecializingFunctionInfo).None
-    )
-  )
-});
-/// Whether the function `fid` is being specialized anywhere: the innermost
-/// specialization or any entry of the specializing stack has it as its
-/// original. When it is not, no recursion guard can match a call to it,
-/// whatever the callee's impl-binding signature (`_impl_type_captures_sig`)
-/// says, so that signature is not built.
-_spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &FuncId) -> bool)({
-  if(match(&ctx.currently_specializing_function, .Some(si) => (si.original_func_id == fid.*), .None => false), {
-    return(true);
-  });
-  match(
-    &ctx.currently_specializing_function_stack,
-    .Some(stk) => {
-      mut(named) := false;
-      for(stk, si => {
-        if(!named && (si.original_func_id == fid.*), {
-          named = true;
-        });
-      });
-      named
-    },
-    .None => false
-  )
-});
 /// The specialization `specialized_func_id` (of the callee `callee_fv`) is
 /// being minted right now: its body is under evaluation somewhere up the
 /// specializing stack, at the callee's impl-binding signature
@@ -4897,27 +4827,25 @@ create_specialized_function_inline :: (
           });
           // Recursion at this very instantiation (the cache is stored only
           // once the body is evaluated): refer to the in-progress
-          // specialization, as the direct and mutual recursion guards of
-          // `try_to_call_function_with_arguments` do, on every call route.
-          if(sig.len() > usize(0), {
-            match(
-              _specialization_in_progress(ctx, &specialized_func_id, original_func_val),
-              .Some(ip_ret) => {
-                // The final signature is registered once the body is
-                // evaluated; until then the reference is typed by the
-                // in-progress one, or the call site types its callee `unit`.
-                if(!is_function_type(&get_func_type(&specialized_func_id)), {
-                  match(
-                    _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
-                    .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
-                    .None => ()
-                  );
-                });
-                return(.Ok(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id)));
-              },
-              .None => ()
-            );
-          });
+          // specialization, on every call route.
+          match(
+            _specialization_in_progress(ctx, &specialized_func_id, original_func_val),
+            .Some(ip_ret) => {
+              // The final signature is registered once the body is
+              // evaluated; until then the reference is typed by the
+              // in-progress one, or the call site types its callee `unit`.
+              if(!is_function_type(&get_func_type(&specialized_func_id)), {
+                match(
+                  _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
+                  .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
+                  .None => ()
+                );
+              });
+              note_instance_in_recursion(&specialized_func_id);
+              return(.Ok(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id)));
+            },
+            .None => ()
+          );
           // Register recursive self-reference in context so recursive calls
           // inside the body can find the specialized func_id.
           // Bind the inferred generic values (arg_values.forall_args, in
@@ -7176,6 +7104,7 @@ create_specialized_function_inline :: (
             &runtime_param_tys,
             &specialized_func_val
           );
+          note_instance_made(&specialized_func_id, &specialized_func_val);
           specialized_func_val
         }
       )
@@ -11555,64 +11484,22 @@ try_to_call_function_with_arguments :: (
       );
       (spec_func_val : Option(EvalValue)) = Option(EvalValue).None;
       if(!skip_specialization && is_func_generic, {
-        callee_fid_g := match(
-          func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(__fvd14, _)) => __fvd14.*.*.func_id.clone(), _ => FuncId.empty()),
-          .None => FuncId.empty()
-        );
-        // The callee's impl-instantiation identity: one func_id is shared
-        // across generic-impl method instantiations and the bindings are
-        // injected as TypeVal captures,
-        // so both recursion guards below compare this signature TOO. Without it,
-        // `Eq(ArrayList(ArrayList(i32))).==` specializing and calling
-        // `Eq(ArrayList(i32)).==` on its elements was misread as self-recursion:
-        // the inner call skipped specialization and emitted the BARE generic fid
-        // ("call to undeclared function" — the collections batch residual).
-        // Built only when the callee is on the specializing stack: both
-        // guards first compare the func_id (`_spec_stack_names_fid`).
-        callee_bindings_sig := if(
-          _spec_stack_names_fid(ctx, &callee_fid_g),
-          match(
-            func_val,
-            .Some(fv_bs) => _impl_type_captures_sig(&fv_bs.*),
-            .None => String.new()
-          ),
-          String.new()
-        );
-        // Direct recursion (the callee is the innermost specialization) is the
-        // mint's to answer, below: it refers to the specialization being minted
-        // when the arguments ask for that one (`_specialization_in_progress`),
-        // and mints another when they do not
-        // (issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
+        // Recursion, direct or through other functions, is the mint's to answer:
+        // it refers to the specialization being minted when the arguments ask
+        // for that one (`_specialization_in_progress`), and mints another when
+        // they do not. A guard here once compared the function and its impl's
+        // bindings only, and gave `show(u8(1))` the unfinished `show(i32)`
+        // (issues/fixed/2026-11-27-a-generic-method-called-inside-a-generic-impl-reuses-one-instantiations-specialization.md,
+        // issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
         // `recur` does not come here (`skip_specialization`).
-        // MUTUAL recursion (callee is being specialized higher up, not innermost):
-        // forward-reference the in-progress specialization instead of re-specializing
-        // it (which never terminates and overflows the stack in the unified stage-2
-        // self-compile).
-        mutual_info := _find_mutual_specializing_info(ctx, &callee_fid_g, callee_bindings_sig.clone());
-        mutual_is_some := mutual_info.is_some();
-        is_concrete_fv := match(
-          func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(..)) => true, _ => false),
-          .None => false
-        );
         match(
-          mutual_info,
-          .Some(minfo) => if(is_concrete_fv, {
-            spec_func_val = Option(EvalValue).Some(
-              _build_forward_ref_funcval(func_val, minfo.specialized_func_id.clone())
-            );
-          }),
-          .None => ()
-        );
-        if(!mutual_is_some && is_concrete_fv, {
-          fv2 := match(func_val, .Some(v) => Rc.clone(v.*), .None => Rc.new(EvalValueNode.UnitVal));
-          if(spec_func_val.is_none(), {
-            try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
+          func_val,
+          .Some(fv2) => if(match(fv2, Rc(.FuncVal(..)) => true, _ => false), {
+            try(reject_runtime_comptime_arguments(fv2, &call_av.args, &tok, ctx));
             spec_func_val = Option(EvalValue).Some(
               try(
                 create_specialization_at_call(
-                  &fv2,
+                  fv2,
                   &spec_template_type,
                   &call_av,
                   &callee_env_m,
@@ -11624,8 +11511,9 @@ try_to_call_function_with_arguments :: (
                 )
               )
             );
-          });
-        });
+          }),
+          .None => ()
+        );
       });
       // D3: now that the (specialized) callee is known, an `inout` argument
       // rooted in an atomic object is rejected iff the callee may write
