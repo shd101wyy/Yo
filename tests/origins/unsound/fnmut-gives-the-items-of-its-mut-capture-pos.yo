@@ -1,0 +1,24 @@
+// expect: accept
+// Two live results of one `FnMut`, each another item of the iterator that it was lent
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+use2 :: (fn(a : &mut i32, b : &mut i32) -> unit)({
+  a.* = i32(5);
+  b.* = i32(6);
+  println(&a.*);
+});
+twice_b :: (fn(generic(R : Type, F : Type), f : F, where(F <: (FnMut() -> R))) -> Tuple(R, R))({
+  mut(g) := f;
+  a := g();
+  b := g();
+  (a, b)
+});
+main :: (fn() -> unit)({
+  mut(l) := ArrayList(i32).new();
+  l.push(i32(1));
+  l.push(i32(2));
+  mut(it) := (&mut l).into_iter();
+  (a, b) := twice_b({ it : &mut it }() => it.next());
+  match((a, b), (.Some(c), .Some(d)) => use2(c, d), _ => ());
+});
+export(main);
