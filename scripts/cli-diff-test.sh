@@ -116,11 +116,11 @@
 #   scripts/cli-diff-test.sh [case ...]            # score against goldens
 #   scripts/cli-diff-test.sh --record [case ...]   # (re)record the goldens
 #
-# ── Another backend ─────────────────────────────────────────────────────────
-#   YO_BACKEND=llvm scripts/cli-diff-test.sh       # the same goldens
-#
-# runs every case without `backend=c` through LLVM. What only says that it did
-# is left out of the comparison: the files a build leaves beside its output
+# ── The backend ─────────────────────────────────────────────────────────────
+# A case without `backend=c` runs through the default backend of this machine,
+# and `YO_BACKEND=c|llvm scripts/cli-diff-test.sh` through the other one, with
+# the same goldens. What only says that LLVM had the functions is left out of
+# the comparison: the files a build leaves beside its output
 # (`<output>_ir.ll`, `<output>_chunk000.c`, …), and the lines that count
 # functions and files.
 #
@@ -642,7 +642,7 @@ for cdir in "${CASES[@]}"; do
     continue
   fi
   normalize_stream "$work/run/proj" "$work/run/home" < "$work/run/stdout.raw" > "$work/run.out"
-  if [[ -n "${YO_BACKEND:-}" && "$(opt "$cdir" backend "")" != c ]]; then
+  if [[ "${YO_BACKEND:-}" != c && "$(opt "$cdir" backend "")" != c ]]; then
     extra_ignores+=$'\n*_ir.ll\n*_ir[0-9][0-9][0-9].ll\n*_chunk[0-9][0-9][0-9].c\n*_chunk_headers.c'
     said='^\[emit\] llvm: printed [0-9]+ of '
     grep -q '^chunks: ' "$cdir/expected_stdout" 2>/dev/null || said+='|^chunks: [0-9]+ unit'
