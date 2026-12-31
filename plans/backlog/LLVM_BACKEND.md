@@ -342,7 +342,11 @@ frame is laid out after optimization and is smaller, and the two backends would 
   keyed by content, a ThinLTO link. IR splits as C does (M: the compiler's bitcode cut in 8 by `llvm-split` compiles at
   `-O2` in 863 billion instructions in all against 1,564 whole, because no inlining crosses the pieces; the longest
   piece is 205, 27 s of CPU). The chunked C was not measured beside it.
-  [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed.
+  [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) is not changed. **Written** for v0.2.98 (`units.yo`): the module is
+  split as text, by the name or the Yo module of each function, as the C is. Nothing in a unit counts across the units,
+  so an edit changes the units it is in: a constant is named by what it holds and is private to each unit, a static is
+  one hidden object, the debug information is numbered from the unit's own first use, and a function of the C unit is
+  named by its text. *Not repeated yet: the attribute `static` that a C unit keeps for a function that only it calls.*
 - **What moves from C to IR after the first printer**, in the order measurement gives: the counts of a cell and the
   panic entry (hot, and calls without LTO), constant data, the `dyn` wrappers, atomics, the drop glue. Each is a
   printer of its own, with the C twin kept for the C backend.
@@ -592,6 +596,8 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
     that of C printed from YIR. Both printers keep the lowered bodies, whose memory is the YIR's to cut, so this is the
     route that shows what LLVM adds. M (2026-12-31, Linux x64, one IR module): 7,752 MB, where C from the tree, which
     keeps no body, had 6,858; clang and the linker at most 2,387 against 2,612.
+11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
+    units it changes and no other.
 
 The flip is one commit per platform (a row of the default table), so it is reverted as one.
 

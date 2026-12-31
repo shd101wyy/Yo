@@ -11,17 +11,16 @@
 //! of the clang that will read the file.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 { panic } :: import("std/assert");
-{ Sanitizer } :: import("../../sanitizer.yo");
+{ replace } :: import("std/mem");
 {
   IrType,
   I1,
   IrValue,
   IrBlock,
   AbiAttr,
-  FnAttr,
   DataPart,
-  DataRow,
   BinaryOp,
   IntCompare,
   FloatCompare,
@@ -31,7 +30,6 @@
   Encoding,
   MetaId,
   MetaRow,
-  Inst,
   InstRow,
   FnRow,
   BodyRow,
@@ -128,7 +126,33 @@ spelling :: (fn(what : Construct, clang : u32, requires(clang >= CLANG_FLOOR), e
 // ---------------------------------------------------------------------------
 /// The text so far, the clang it is for, and a declaration for each intrinsic
 /// it calls, in the order of the first calls.
-_Out :: struct(text : String, clang : u32, intrinsics : ArrayList(String));
+/// `metas` are the rows of the debug information that the text names, in the
+/// order of the first uses, which gives each its number; `.None` when the text is
+/// the whole module, where each has the number of its row.
+Out :: struct(text : String, clang : u32, intrinsics : ArrayList(String), metas : Option(ArrayList(MetaId)), meta_numbers : HashMap(MetaId, usize));
+new_out :: (fn(clang : u32, whole : bool, ensures(o.metas.is_none() == whole)) -> (o : Out))({
+  if(clang < CLANG_FLOOR, {
+    panic(`LLVM text: clang ${clang} is older than ${CLANG_FLOOR}, the oldest this text is written for`);
+  });
+  Out(text : String.new(), clang : clang, intrinsics : ArrayList(String).new(), metas : if(whole, .None, .Some(ArrayList(MetaId).new())), meta_numbers : HashMap(MetaId, usize).new())
+});
+/// The number of the row `m` in the text of `o`.
+_meta :: (fn(o : &mut Out, m : MetaId, ensures(o.metas.is_some() || (number == usize(m.id)))) -> (number : usize))(
+  match(
+    &mut o.metas,
+    .None => usize(m.id),
+    .Some(met) => match(
+      o.meta_numbers.get(&m).copied(),
+      .Some(number) => number,
+      .None => {
+        number := met.len();
+        met.push(m);
+        o.meta_numbers.insert(m, number);
+        number
+      }
+    )
+  )
+);
 _hex_digit :: (fn(n : u8, requires(n < u8(16)), ensures(b > u8(47))) -> (b : u8))(if(n < u8(10), u8(48) + n, u8(55) + n));
 /// `bits` as sixteen hexadecimal digits.
 _hex64 :: (fn(bits : u64, ensures(text.len() == usize(16))) -> (text : String))({
@@ -177,8 +201,7 @@ _data_symbol :: (fn(w : &Writer, id : u32, ensures(text.len() > usize(0))) -> (t
     &w.data(usize(id)),
     .Extern(name) => _symbol(name),
     // `Writer` refuses a name that starts with a dot, so this is nobody's.
-    .Bytes(..) => `@.d${id}`,
-    .Object(..) => `@.d${id}`
+    _ => match(w.data_names.get(usize(id)), .Some(name) => _symbol(name), .None => `@.d${id}`)
   )
 );
 /// `v` without its type.
@@ -254,7 +277,7 @@ _abi :: (fn(abi : AbiAttr, clang : u32, ensures(abi == AbiAttr.None == text.is_e
   )
 );
 /// The text calls an intrinsic whose declaration is `declaration`.
-_use_intrinsic :: (fn(o : &mut _Out, declaration : String, ensures(o.intrinsics.len() > usize(0))) -> unit)(
+_use_intrinsic :: (fn(o : &mut Out, declaration : String, ensures(o.intrinsics.len() > usize(0))) -> unit)(
   if(!o.intrinsics.contains(&declaration), {
     o.intrinsics.push(declaration);
   })
@@ -305,7 +328,7 @@ _overflow_construct :: (fn(op : OverflowOp, signed : bool, ensures(what != Const
   )
 );
 /// The conversion `op` of `a` to `to`.
-_cast_text :: (fn(w : &Writer, o : &mut _Out, op : CastOp, a : IrValue, to : IrType, ensures(text.len() > usize(0))) -> (text : String))({
+_cast_text :: (fn(w : &Writer, o : &mut Out, op : CastOp, a : IrValue, to : IrType, ensures(text.len() > usize(0))) -> (text : String))({
   (plain : &(str, static)) = match(
     op,
     .Trunc => "trunc",
@@ -373,7 +396,7 @@ _result_type :: (fn(w : &Writer, row : InstRow, ensures((ty == IrType.Void) || r
   match(row.result, .Some(v) => _type_of(w, v), .None => IrType.Void)
 );
 /// The instruction of `row`, from its operator on.
-_inst_text :: (fn(w : &Writer, o : &mut _Out, row : InstRow, ensures(text.len() > usize(0))) -> (text : String))(
+_inst_text :: (fn(w : &Writer, o : &mut Out, row : InstRow, ensures(text.len() > usize(0))) -> (text : String))(
   match(
     row.inst,
     .Load(address, align) => `load ${w.type_text(_result_type(w, row))}, ${_typed(w, address)}, align ${align}`,
@@ -445,23 +468,23 @@ _string :: (fn(text : &String, ensures(quoted.len() >= (text.len() + usize(2))))
 /// The node of `row`. A size is in bits there. DWARF has no name for Yo among
 /// its languages: what a debugger reads of the unit, how it shows a value and
 /// parses an expression, is C's.
-_meta_text :: (fn(row : &MetaRow, ensures(!text.is_empty())) -> (text : String))(
+_meta_text :: (fn(o : &mut Out, row : &MetaRow, ensures(!text.is_empty())) -> (text : String))(
   match(
     row,
     .File(path) => `!DIFile(filename: ${_string(path)}, directory: "")`,
-    .Unit(file) => `distinct !DICompileUnit(language: DW_LANG_C11, file: !${file.id}, producer: "yo", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false, nameTableKind: None)`,
+    .Unit(file) => `distinct !DICompileUnit(language: DW_LANG_C11, file: !${_meta(o, file.*)}, producer: "yo", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false, nameTableKind: None)`,
     // No `linkageName`: gdb would show the symbol in place of the name.
-    .Function(_, name, file, line, cu) => `distinct !DISubprogram(name: ${_string(name)}, scope: !${file.id}, file: !${file.id}, line: ${line}, type: !DISubroutineType(types: !{null}), scopeLine: ${line}, spFlags: DISPFlagDefinition, unit: !${cu.id})`,
-    .Block(parent, file, line, column) => `distinct !DILexicalBlock(scope: !${parent.id}, file: !${file.id}, line: ${line}, column: ${column})`,
-    .Elsewhere(parent, file) => `!DILexicalBlockFile(scope: !${parent.id}, file: !${file.id}, discriminator: 0)`,
-    .Location(line, column, scope) => `!DILocation(line: ${line}, column: ${column}, scope: !${scope.id})`,
+    .Function(_, name, file, line, cu) => `distinct !DISubprogram(name: ${_string(name)}, scope: !${_meta(o, file.*)}, file: !${_meta(o, file.*)}, line: ${line}, type: !DISubroutineType(types: !{null}), scopeLine: ${line}, spFlags: DISPFlagDefinition, unit: !${_meta(o, cu.*)})`,
+    .Block(parent, file, line, column) => `distinct !DILexicalBlock(scope: !${_meta(o, parent.*)}, file: !${_meta(o, file.*)}, line: ${line}, column: ${column})`,
+    .Elsewhere(parent, file) => `!DILexicalBlockFile(scope: !${_meta(o, parent.*)}, file: !${_meta(o, file.*)}, discriminator: 0)`,
+    .Location(line, column, scope) => `!DILocation(line: ${line}, column: ${column}, scope: !${_meta(o, scope.*)})`,
     .Variable(name, argument, scope, file, line, ty) => {
       number := if(argument.* == u32(0), String.new(), ` arg: ${argument},`);
-      `!DILocalVariable(name: ${_string(name)},${number} scope: !${scope.id}, file: !${file.id}, line: ${line}, type: !${ty.id})`
+      `!DILocalVariable(name: ${_string(name)},${number} scope: !${_meta(o, scope.*)}, file: !${_meta(o, file.*)}, line: ${line}, type: !${_meta(o, ty.*)})`
     },
     .Basic(name, size, encoding) => `!DIBasicType(name: ${_string(name)}, size: ${size.* * usize(8)}, encoding: ${_encoding_name(encoding.*)})`,
     .Pointer(to, size) => {
-      base := match(to, .Some(m) => `!${m.id}`, .None => String.from("null"));
+      base := match(to, .Some(m) => `!${_meta(o, m.*)}`, .None => String.from("null"));
       `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${base}, size: ${size.* * usize(8)})`
     },
     .Record(name, size, align, members, overlaid) => {
@@ -469,31 +492,34 @@ _meta_text :: (fn(row : &MetaRow, ensures(!text.is_empty())) -> (text : String))
       for(members.indices(), i => {
         m := members.index(i);
         parts.push_str(if(i == usize(0), "", ", "));
-        parts.push_str(`!DIDerivedType(tag: DW_TAG_member, name: ${_string(&m.name)}, baseType: !${m.ty.id}, size: ${m.size * usize(8)}, offset: ${m.offset * usize(8)})`.as_str());
+        parts.push_str(`!DIDerivedType(tag: DW_TAG_member, name: ${_string(&m.name)}, baseType: !${_meta(o, m.ty)}, size: ${m.size * usize(8)}, offset: ${m.offset * usize(8)})`.as_str());
       });
       tag := if(overlaid.*, "DW_TAG_union_type", "DW_TAG_structure_type");
       `!DICompositeType(tag: ${tag}, name: ${_string(name)}, size: ${size.* * usize(8)}, align: ${align.* * usize(8)}, elements: !{${parts}})`
     },
-    .Elements(of, count, size) => `!DICompositeType(tag: DW_TAG_array_type, baseType: !${of.id}, size: ${size.* * usize(8)}, elements: !{!DISubrange(count: ${count})})`
+    .Elements(of, count, size) => `!DICompositeType(tag: DW_TAG_array_type, baseType: !${_meta(o, of.*)}, size: ${size.* * usize(8)}, elements: !{!DISubrange(count: ${count})})`
   )
 );
-/// The debug information of the module, and what form it takes in the object.
-_write_metas :: (fn(w : &Writer, text : &mut String, ensures(text.len() >= old(text.len()))) -> unit)({
-  if(w.metas.is_empty(), {
+/// The debug information the text names, and what form it takes in the object.
+write_metas :: (fn(w : &Writer, o : &mut Out, ensures(o.text.len() >= old(o.text.len()))) -> unit)({
+  count := (fn(w : &Writer, o : &Out) -> usize)(match(&o.metas, .Some(met) => met.len(), .None => w.metas.len()));
+  if(count(w, o) == usize(0), {
     return(());
   });
-  for(w.metas.indices(), i => {
-    row := w.metas.index(i);
+  // A row may name rows that are new to the text.
+  (mut(i) : usize) = usize(0);
+  while(i < count(w, o), i = (i + usize(1)), {
+    row := w.metas.index(match(&o.metas, .Some(met) => usize(met.index(i).id), .None => i));
     match(
       row,
-      .Unit(_) => text.push_str(`!llvm.dbg.cu = !{!${i}}\n`.as_str()),
+      .Unit(_) => o.text.push_str(`!llvm.dbg.cu = !{!${i}}\n`.as_str()),
       _ => ()
     );
-    text.push_str(`!${i} = ${_meta_text(row)}\n`.as_str());
+    line := `!${i} = ${_meta_text(o, row)}\n`;
+    o.text.push_str(line.as_str());
   });
-  n := w.metas.len();
   form := if(w.codeview, "!{i32 2, !\"CodeView\", i32 1}", "!{i32 7, !\"Dwarf Version\", i32 4}");
-  text.push_str(`!llvm.module.flags = !{!${n}, !${n + usize(1)}}\n!${n} = !{i32 2, !"Debug Info Version", i32 3}\n!${n + usize(1)} = ${form}\n`.as_str());
+  o.text.push_str(`!llvm.module.flags = !{!${i}, !${i + usize(1)}}\n!${i} = !{i32 2, !"Debug Info Version", i32 3}\n!${i + usize(1)} = ${form}\n`.as_str());
 });
 // ---------------------------------------------------------------------------
 // The module
@@ -539,7 +565,7 @@ _fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize
   });
   text
 });
-_write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.len() >= old(o.text.len()))) -> unit)({
+_write_body :: (fn(w : &Writer, o : &mut Out, body : BodyRow, ensures(o.text.len() >= old(o.text.len()))) -> unit)({
   (mut(i) : u32) = u32(0);
   while(i < body.blocks.count, i = (i + u32(1)), {
     block := w.order(usize(body.blocks.first + i));
@@ -557,7 +583,8 @@ _write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.le
         name := `@${spelling(Construct.DebugDeclare, o.clang)}`;
         _use_intrinsic(o, `declare void ${name}(metadata, metadata, metadata)`);
         way := if(row.through, "DW_OP_deref", "");
-        o.text.push_str(`  call void ${name}(metadata ptr ${_operand(w, row.slot)}, metadata !${row.variable.id}, metadata !DIExpression(${way})), !dbg !${row.location.id}\n`.as_str());
+        shown := `  call void ${name}(metadata ptr ${_operand(w, row.slot)}, metadata !${_meta(o, row.variable)}, metadata !DIExpression(${way})), !dbg !${_meta(o, row.location)}\n`;
+        o.text.push_str(shown.as_str());
       });
     });
     (mut(at) : usize) = usize(w.blocks(usize(block.id)).first);
@@ -567,55 +594,85 @@ _write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.le
       o.text.push_str("  ");
       match(row.result, .Some(v) => o.text.push_str(`${_operand(w, v)} = `.as_str()), .None => ());
       o.text.push_str(line.as_str());
-      match(row.location, .Some(m) => o.text.push_str(`, !dbg !${m.id}`.as_str()), .None => ());
+      match(
+        row.location,
+        .Some(m) => {
+          number := _meta(o, m);
+          o.text.push_str(`, !dbg !${number}`.as_str());
+        },
+        .None => ()
+      );
       o.text.push_str("\n");
     });
   });
 });
+/// The object `id` of `w`, as this file's own: `linkage` is `private`, or
+/// `hidden` when another file of the program names it.
+write_object :: (fn(w : &Writer, o : &mut Out, id : u32, linkage : &str, ensures(o.text.len() > old(o.text.len()))) -> unit)({
+  name := _data_symbol(w, id);
+  line := match(
+    &w.data(usize(id)),
+    .Extern(_) => `${name} = external global i8\n`,
+    .Bytes(bytes, align) => `${name} = ${linkage} constant ${_bytes_text(&bytes.*.*)}, align ${align}\n`,
+    .Object(parts, align, writable) => `${name} = ${linkage} ${if(writable.*, "global", "constant")} ${_object_text(w, parts)}, align ${align}\n`
+  );
+  o.text.push_str(line.as_str());
+});
+/// The object `id` of `w`, which another file of the program defines.
+write_object_elsewhere :: (fn(w : &Writer, o : &mut Out, id : u32, ensures(o.text.len() > old(o.text.len()))) -> unit)(
+  o.text.push_str(`${_data_symbol(w, id)} = external hidden global i8\n`.as_str())
+);
+/// The function `f` of `w`: its definition when it has a body.
+write_fn :: (fn(w : &Writer, o : &mut Out, f : &FnRow, ensures(o.text.len() > old(o.text.len()))) -> unit)(
+  match(
+    &f.body,
+    .Some(body) => {
+      described := match(f.described, .Some(m) => ` !dbg !${_meta(o, m)}`, .None => String.new());
+      head := _fn_head(w, f, o.clang);
+      o.text.push_str(`define${head}${described} {\n`.as_str());
+      _write_body(w, o, body.*);
+      o.text.push_str("}\n");
+    },
+    .None => write_declaration(w, o, f)
+  )
+);
+/// The function `f` of `w`, which another file of the program defines.
+write_declaration :: (fn(w : &Writer, o : &mut Out, f : &FnRow, ensures(o.text.len() > old(o.text.len()))) -> unit)({
+  mut(alone) := f.clone();
+  alone.body = .None;
+  head := _fn_head(w, &alone, o.clang);
+  o.text.push_str(`declare${head}\n`.as_str());
+});
+write_intrinsics :: (fn(o : &mut Out, ensures(o.text.len() >= old(o.text.len()))) -> unit)(
+  for(&o.intrinsics, line => {
+    o.text.push_str(line.as_str());
+    o.text.push_str("\n");
+  })
+);
+/// What `w` says of the object `id`, without a name: two that say the same start
+/// alike.
+object_says :: (fn(w : &Writer, id : u32, ensures(!text.is_empty())) -> (text : String))(
+  match(
+    &w.data(usize(id)),
+    .Extern(name) => name.clone(),
+    .Bytes(bytes, align) => `${align} ${_bytes_text(&bytes.*.*)}`,
+    .Object(parts, align, _) => `${align} ${_object_text(w, parts)}`
+  )
+);
 /// The module of `w` as text for clang `clang`: LLVM's major version (Apple
 /// numbers its clang in its own way, and the driver translates). Every
 /// function that was begun is ended.
 write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is_empty() && w.data.is_empty()))) -> (text : String))({
-  if(clang < CLANG_FLOOR, {
-    panic(`LLVM text: clang ${clang} is older than ${CLANG_FLOOR}, the oldest this text is written for`);
-  });
+  mut(o) := new_out(clang, true);
   if(w.current != NO_FN, {
     panic(`LLVM text: the function @${w.fns(usize(w.current)).name} is not ended`);
   });
-  mut(o) := _Out(text : String.new(), clang : clang, intrinsics : ArrayList(String).new());
-  for(w.data.indices(), i => {
-    name := _data_symbol(w, u32(i));
-    match(
-      &w.data(i),
-      .Extern(_) => o.text.push_str(`${name} = external global i8\n`.as_str()),
-      .Bytes(bytes, align) => o.text.push_str(`${name} = private constant ${_bytes_text(&bytes.*.*)}, align ${align}\n`.as_str()),
-      .Object(parts, align, writable) => {
-        kind := if(writable.*, "global", "constant");
-        o.text.push_str(`${name} = private ${kind} ${_object_text(w, parts)}, align ${align}\n`.as_str());
-      }
-    );
-  });
-  for(
-    &w.fns,
-    f => match(
-      &f.body,
-      .Some(body) => {
-        described := match(f.described, .Some(m) => ` !dbg !${m.id}`, .None => String.new());
-        o.text.push_str(`define${_fn_head(w, f, clang)}${described} {\n`.as_str());
-        _write_body(w, &mut o, body.*);
-        o.text.push_str("}\n");
-      },
-      .None => o.text.push_str(`declare${_fn_head(w, f, clang)}\n`.as_str())
-    )
-  );
-  match(o, { text : body, clang : _, intrinsics } => {
-    mut(all) := body;
-    for(&intrinsics, line => {
-      all.push_str(line.as_str());
-      all.push_str("\n");
-    });
-    _write_metas(w, &mut all);
-    all
-  })
+  for(w.data.indices(), i => write_object(w, &mut o, u32(i), "private"));
+  for(&w.fns, f => write_fn(w, &mut o, f));
+  write_intrinsics(&mut o);
+  write_metas(w, &mut o);
+  replace(&mut o.text, String.new())
 });
 export(CLANG_FLOOR, Construct, Spelling, SPELLINGS, spelling, write_text);
+// For `units.yo`, which writes one module as several files.
+export(Out, new_out, object_says, write_object, write_object_elsewhere, write_fn, write_declaration, write_intrinsics, write_metas);

@@ -226,10 +226,11 @@ derive(SwitchCase, Copy, Clone);
 /// One instruction. `Offset` is `getelementptr i8`: `base` plus a signed count
 /// of bytes. `Trap` stops the process. `Br` to `Unreachable` end a block;
 /// `Unreachable` follows a `Trap` or a call that does not return, and nothing
-/// else.
+/// else. The compiler's own module has seven million, all in memory until the
+/// text is written, so an alignment is 32 bits.
 Inst :: enum(
-  Load(address : IrValue, align : usize),
-  Store(value : IrValue, address : IrValue, align : usize),
+  Load(address : IrValue, align : u32),
+  Store(value : IrValue, address : IrValue, align : u32),
   Offset(base : IrValue, bytes : IrValue),
   Binary(op : BinaryOp, a : IrValue, b : IrValue),
   FNeg(a : IrValue),
@@ -240,8 +241,8 @@ Inst :: enum(
   Extract(a : IrValue, index : u32),
   Call(target : CallTarget, sig : IrSig, args : Rows),
   Asm(row : u32, args : Rows),
-  MemCpy(dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue),
-  MemSet(dest : IrValue, align : usize, byte : IrValue, len : IrValue),
+  MemCpy(dest : IrValue, dest_align : u32, src : IrValue, src_align : u32, len : IrValue),
+  MemSet(dest : IrValue, align : u32, byte : IrValue, len : IrValue),
   Trap,
   Br(target : IrBlock),
   CondBr(cond_ : IrValue, then : IrBlock, otherwise : IrBlock),
@@ -270,8 +271,8 @@ derive(BlockRow, Copy, Clone);
 BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : Rows);
 derive(BodyRow, Copy, Clone);
 /// A function: a declaration until `end_fn` gives it a body. `described` is its
-/// `MetaRow.Function`.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId));
+/// `MetaRow.Function`. The source of the body is in the Yo module `module`.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId), module : String);
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -325,6 +326,9 @@ Writer :: struct(
   sigs : ArrayList(Signature),
   fns : ArrayList(FnRow),
   data : ArrayList(DataRow),
+  /// The symbol of each object of `data` in a program of several files
+  /// (`units.yo`), made of what it holds. Empty in one file, where a number does.
+  data_names : ArrayList(String),
   symbols : HashMap(String, Symbol),
   values : ArrayList(ValueRow),
   blocks : ArrayList(BlockRow),
@@ -339,6 +343,8 @@ Writer :: struct(
   order : ArrayList(IrBlock),
   /// The function being written, `NO_FN` between two.
   current : u32,
+  /// The Yo module of the bodies that `begin_fn` starts.
+  module : String,
   /// Each definition gets an unwind table (`uwtable`). Windows finds the caller
   /// of a frame through it: a function with none is taken for one that has no
   /// frame, and a debugger or a crash report stops there.
@@ -355,6 +361,8 @@ Writer :: struct(
   codeview : bool,
   _aggregate_ids : HashMap(AggregateType, u32),
   _sig_ids : HashMap(Signature, IrSig),
+  /// The integer constants by their type and digits, each a value once.
+  _decimals : HashMap(Tuple(IrType, String), IrValue),
   _open : Option(IrBlock),
   _location : Option(MetaId),
   /// Where a call stands that has no location: LLVM refuses one in a described
@@ -382,6 +390,7 @@ impl(
       sigs : ArrayList(Signature).new(),
       fns : ArrayList(FnRow).new(),
       data : ArrayList(DataRow).new(),
+      data_names : ArrayList(String).new(),
       symbols : HashMap(String, Symbol).new(),
       values : ArrayList(ValueRow).new(),
       blocks : ArrayList(BlockRow).new(),
@@ -394,12 +403,14 @@ impl(
       variables : ArrayList(VariableRow).new(),
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
+      module : String.new(),
       unwind_tables : false,
       sanitizer : Sanitizer.None,
       self_check : false,
       codeview : false,
       _aggregate_ids : HashMap(AggregateType, u32).new(),
       _sig_ids : HashMap(Signature, IrSig).new(),
+      _decimals : HashMap(Tuple(IrType, String), IrValue).new(),
       _open : .None,
       _location : .None,
       _call_location : .None,
@@ -637,7 +648,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None, module : String.new()));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -755,6 +766,8 @@ impl(
   /// that fits neither range is refused here.
   const_decimal : (fn(self : &mut Self, ty : IrType, digits : &str, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))({
     op := "const_decimal";
+    key := (ty, String.from(digits));
+    match(self._decimals.get(&key).copied(), .Some(known) => return(known), .None => ());
     bits := match(
       ty,
       .Int(n) => n,
@@ -777,7 +790,9 @@ impl(
       (magnitude >= half) => `-${full.sub(&magnitude)}`,
       true => `${magnitude}`
     );
-    self._value(ty, NO_FN, ValueDef.Int(normal))
+    v := self._value(ty, NO_FN, ValueDef.Int(normal));
+    self._decimals.insert(key, v);
+    v
   }),
   /// The integer `value` of type `ty`, as `const_decimal` reads it.
   const_int : (fn(self : &mut Self, ty : IrType, value : i64, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))(self.const_decimal(ty, `${value}`.as_str())),
@@ -820,6 +835,7 @@ impl(
       _refuse(self, op, `@${self.fns(usize(f.id)).name} is variadic; its body stays C`);
     });
     self.current = f.id;
+    self.fns(usize(f.id)).module = self.module.clone();
     self._location = .None;
     self._call_location = .None;
     self._value_count = u32(0);
@@ -1042,7 +1058,7 @@ impl(
     self._expect_align(op, align);
     self._expect_memory(op, ty);
     self._check_address(address, align);
-    self._define(Inst.Load(address, align), ty)
+    self._define(Inst.Load(address, u32(align)), ty)
   }),
   /// Write `value` at `address`, which is a multiple of `align`. An `I1` is
   /// not stored: widen it to an `I8`.
@@ -1053,7 +1069,7 @@ impl(
     self._expect(op, address, IrType.Ptr);
     self._expect_align(op, align);
     self._check_address(address, align);
-    self._effect(Inst.Store(value, address, align));
+    self._effect(Inst.Store(value, address, u32(align)));
   }),
   /// `base` plus `bytes` bytes, known now: a field, by the offset the layout
   /// module gives. 0 gives `base` itself.
@@ -1097,7 +1113,7 @@ impl(
       self._check_address(dest, dest_align);
       self._check_address(src, src_align);
     });
-    self._effect(Inst.MemCpy(dest, dest_align, src, src_align, len));
+    self._effect(Inst.MemCpy(dest, u32(dest_align), src, u32(src_align), len));
   }),
   /// Set `len` bytes at `dest` to `byte`, an `I8`.
   emit_memset : (fn(self : &mut Self, dest : IrValue, align : usize, byte : IrValue, len : IrValue, ensures(self.insts.len() > old(self.insts.len()))) -> unit)({
@@ -1108,7 +1124,7 @@ impl(
     self._expect(op, byte, I8);
     self._expect_length(op, len);
     if(self._copies_bytes(len), self._check_address(dest, align));
-    self._effect(Inst.MemSet(dest, align, byte, len));
+    self._effect(Inst.MemSet(dest, u32(align), byte, len));
   }),
   // -------------------------------------------------------------------------
   // Arithmetic, comparisons, conversions
