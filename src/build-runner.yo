@@ -646,7 +646,7 @@ _evaluate_dependency_build_file :: (
   })
 });
 /// A `-D<dep>.<opt>` that the dependency's build file does not declare is a typo.
-_reject_undeclared_dependency_options :: (fn(dep_name : &String, dep_registry : &BuildRegistry, build_file : &String) -> Result(unit, AnyError))({
+_reject_undeclared_dependency_options :: (fn(dep_name : &String, dep_registry : &BuildRegistry, build_file : &String, ensures(r.is_ok() == undeclared_options(dep_registry).is_empty())) -> (r : Result(unit, AnyError)))({
   unknown := undeclared_options(dep_registry);
   if(unknown.is_empty(), return(.Ok(())));
   .Err(dyn(Box.new(`Error: -D${dep_name}."${unknown.join("\", \"")}" is not an option of dependency "${dep_name}" (${build_file}).`)))
@@ -787,13 +787,13 @@ derive(_ModuleLibrary, Clone);
 _ImportedPackage :: struct(name : String, manifest : Manifest, build_file : String);
 derive(_ImportedPackage, Clone);
 /// `path` as the walk over a program's imports names a file.
-_module_file :: (fn(path : &String) -> String)(module_fs_path(&module_key_of_path(path)));
+_module_file :: (fn(path : &String, ensures(!file.is_empty() || path.is_empty())) -> (file : String))(module_fs_path(&module_key_of_path(path)));
 /// The name and the root file of a `name=/abs/root.yo` line.
-_import_line_parts :: (fn(line : &String) -> Option(ImportRoot))(
+_import_line_parts :: (fn(line : &String, ensures(named.is_some() == line.contains("="))) -> (named : Option(ImportRoot)))(
   line.find("=").map(k => ImportRoot(name : line.substring(usize(0), k), root : line.substring(k + usize(1), line.len())))
 );
 /// The root file of the module `module_name` of the package of `manifest`.
-_module_root_file :: (fn(manifest : &Manifest, module_name : &String) -> Option(String))(
+_module_root_file :: (fn(manifest : &Manifest, module_name : &String, ensures(root.is_some() || manifest.find_module(module_name).is_none())) -> (root : Option(String)))(
   match(
     manifest.find_module(module_name),
     .Some(m) => .Some(_module_file(&abs_under(&manifest.dir, &m.root))),
@@ -802,7 +802,7 @@ _module_root_file :: (fn(manifest : &Manifest, module_name : &String) -> Option(
 );
 /// What the build file that filled `registry` attached to the modules of its
 /// own package and of its dependencies.
-_module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, import_lines : &ArrayList(String)) -> ArrayList(_ModuleLibrary))({
+_module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, import_lines : &ArrayList(String), ensures(found.is_empty() || ((registry.modules.len() + registry.dependency_module_links.len()) > usize(0)))) -> (found : ArrayList(_ModuleLibrary)))({
   found := ArrayList(_ModuleLibrary).new();
   for(
     &registry.modules,
@@ -827,19 +827,19 @@ _module_libraries_of :: (fn(registry : &BuildRegistry, manifest : &Manifest, imp
 });
 /// The packages behind the names in `import_lines`, without the project itself,
 /// that have a `yo.toml` and a `build.yo`.
-_imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String)) -> Result(ArrayList(_ImportedPackage), AnyError))({
+_imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String), ensures(match(&r, .Ok(found) => (found.len() <= import_lines.len()), .Err(_) => true))) -> (r : Result(ArrayList(_ImportedPackage), AnyError)))({
   packages := ArrayList(_ImportedPackage).new();
   for(
     import_lines,
     line => match(
       _import_line_parts(line),
-      .Some((name, root)) => match(
-        Path.new(root.as_str()).parent().and_then(dir => find_manifest(&dir.to_string())),
+      .Some(named) => match(
+        Path.new(named.root.as_str()).parent().and_then(dir => find_manifest(&dir.to_string())),
         .Some(path) => if((_module_file(&path) != _module_file(&project.path)) && !packages.iter().any(p => (p.manifest.path == path)), {
           manifest := match(load_manifest(&path), .Ok(m) => m, .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`)))));
           build_file := abs_under(&manifest.dir, &String.from("build.yo"));
           if(file_exists_sync(&build_file), {
-            package_name := named.name.split("/").next().map(head => head.to_string()).unwrap_or(named.name);
+            package_name := named.name.split("/").next().map(head => head.to_string()).unwrap_or(named.name.clone());
             packages.push(_ImportedPackage(name : package_name, manifest : manifest, build_file : build_file));
           });
         }),
@@ -852,12 +852,12 @@ _imported_packages :: (fn(project : &Manifest, import_lines : &ArrayList(String)
 });
 /// Whether the build file `build_file`, or a file it imports, spells `module`,
 /// as every build file that attaches a library to a module does.
-_names_a_module :: (fn(build_file : &String, std_path : &String) -> bool)(
+_names_a_module :: (fn(build_file : &String, std_path : &String, ensures(!named || file_exists_sync(build_file))) -> (named : bool))(
   mm_files_imported_from(build_file, &ArrayList(String).new(), std_path).iter().any(file => match(read_file_sync(file), .Ok(bytes) => String.from_bytes(bytes).contains("module"), .Err(_) => false))
 );
 /// The indices in `registry.artifacts` of the artifact `name` and of the static
 /// libraries that it links, directly or through one of them.
-_with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String) -> ArrayList(usize))({
+_with_linked_static_libraries :: (fn(registry : &BuildRegistry, name : &String, ensures(reached.len() <= registry.artifacts.len())) -> (reached : ArrayList(usize)))({
   reached := ArrayList(usize).new();
   pending := ArrayList(String).new();
   pending.push(name.clone());
