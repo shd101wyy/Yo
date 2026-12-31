@@ -454,7 +454,7 @@ after each.
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
-asks for the C with `--emit-c-to`. A program with less than 512 KB of C is neither looked up nor kept when std comes from an
+asks for the C with `--emit-c-to`. A program with less than 1 MB of C, or 512 KB with `--optimize`, is neither looked up nor kept when std comes from an
 image: a test of the cache sets `YO_IMAGE=off`.
 
 **A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
