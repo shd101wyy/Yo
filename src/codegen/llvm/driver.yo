@@ -138,13 +138,20 @@ ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
 /// The symbols of the module that a library has for itself: those it defines,
 /// and those of Yo's own that the C unit does. The others are of a C library.
 ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())) -> (names : ArrayList(String)))(
-  g_module.with(
-    m => match(
+  g_module.with(m => {
+    mut(own) := ArrayList(String).new();
+    match(
       m,
-      .Some(p) => p.w.symbols.keys().filter(name => (name.starts_with("__yo_") || match(p.w.symbols.get(name), .Some(.Fn(f)) => p.w.fns(usize(f.id)).body.is_some(), _ => false))).cloned().collect(ArrayList(String)),
-      .None => ArrayList(String).new()
-    )
-  )
+      .Some(p) => for(&p.w.symbols, (name, symbol) => {
+        defined := match(symbol, .Fn(f) => p.w.fns(usize(f.id)).body.is_some(), _ => false);
+        if(name.starts_with("__yo_") || defined, {
+          own.push(name.clone());
+        });
+      }),
+      .None => ()
+    );
+    own
+  })
 );
 /// Give each symbol of the module the name that `names` has for it.
 rename_ir_symbols :: (fn(names : &HashMap(String, String), ensures(ir_module_symbols().is_some() == old(ir_module_symbols().is_some()))) -> unit)(
