@@ -27,11 +27,14 @@ name: LLVM backend
 #     (scripts/backend-programs.py);
 #   - debug: what gdb, lldb and AddressSanitizer say of a program built with -g
 #     (scripts/check-debug-info.sh); on Windows it is lldb or cdb and CodeView;
+#   - examples: the example projects of README.md, built and tested through both
+#     backends (scripts/example-projects.sh);
 #   - ledger: what was left to C on each platform, with its reason. A function
 #     that was left makes the run red.
 # `platforms` chooses where: Linux runs a part when a Linux is among them, and
 # each Windows of them runs all of `parts` but `tsan` (LLVM has none for it), as
-# jobs of its own with a compiler made there. macOS runs `suite` and `debug`.
+# jobs of its own with a compiler made there. macOS runs `suite`, and with it
+# `debug` and `examples`.
 # With `auto` a function that the backend cannot print is made through C and
 # counted, so one run lists all of them. With `llvm` it is an error of its file.
 
@@ -44,9 +47,9 @@ on:
         options: ["auto", "llvm"]
         default: "auto"
       parts:
-        description: "The jobs to run, of: suite internal cli tsan twins memory clangs repeat checks programs debug"
+        description: "The jobs to run, of: suite internal cli tsan twins memory clangs repeat checks programs debug examples"
         type: string
-        default: "suite internal cli tsan twins memory clangs repeat checks programs debug"
+        default: "suite internal cli tsan twins memory clangs repeat checks programs debug examples"
       platforms:
         description: "Where they run, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
@@ -383,6 +386,11 @@ jobs:
         run: |
           YO=./yo-suite; [ -f yo-suite.exe ] && YO=./yo-suite.exe
           bash scripts/check-yo-libraries.sh "$YO"
+      - name: The example projects
+        if: ${{ !cancelled() && !matrix.none && runner.os == 'macOS' && matrix.shard == 1 && contains(inputs.parts, 'examples') }}
+        run: |
+          brew install raylib pkg-config
+          bash scripts/example-projects.sh ./yo-suite "$RUNNER_TEMP/examples"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && !matrix.none }}
         with:
@@ -466,6 +474,38 @@ jobs:
           sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
           chmod +x yo-stage1; ./yo-stage1 install --locked
           YO_SELF_BIN="$PWD/yo-stage1" bash scripts/cli-diff-test.sh --shard ${{ matrix.shard }}/4
+
+  # raylib is built from its release: no Ubuntu package has it.
+  examples:
+    name: example projects (${{ matrix.os }})
+    needs: [plan, stage1]
+    if: ${{ !cancelled() && contains(inputs.parts, 'examples') && contains(inputs.platforms, 'linux') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-${{ matrix.os }}
+      - name: raylib, OpenSSL headers
+        run: |
+          for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config cmake libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          git clone -q --depth 1 --branch 5.5 https://github.com/raysan5/raylib "$RUNNER_TEMP/raylib"
+          cmake -S "$RUNNER_TEMP/raylib" -B "$RUNNER_TEMP/raylib/out" -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF
+          cmake --build "$RUNNER_TEMP/raylib/out" -j4
+          sudo cmake --install "$RUNNER_TEMP/raylib/out"; sudo ldconfig
+          echo "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Each project through both backends
+        run: |
+          chmod +x yo-stage1
+          bash scripts/example-projects.sh ./yo-stage1 "$RUNNER_TEMP/examples"
 
   tsan:
     name: ThreadSanitizer
