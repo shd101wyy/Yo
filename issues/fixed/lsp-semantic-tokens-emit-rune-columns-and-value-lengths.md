@@ -6,6 +6,8 @@ escape-bearing strings and overflow the line for multi-line tokens. Found
 2026-09-30 by the closeout review of the 2026-09-29 audit's §3 item 5
 (`plans/archive/LSP_AUDIT_2026-09-29.md`), which landed in #1020.
 
+**Fixed (2026-12-31):** the client-visible behaviour this asks for is in the tree; repaired by 75dea80d52 (#1064), the commit that also filed this document. Tests: `tests/internal/lsp-protocol.test.yo` and the `lsp-*` CLI cases.
+
 ## Reproduction
 
 Open a document containing an astral-plane character before an identifier and
