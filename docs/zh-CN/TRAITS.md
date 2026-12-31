@@ -798,7 +798,7 @@ c := s.get_byte(usize(9)); // .None — 带检查的形式
 
 ### 错误处理
 
-`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
+`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(&T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

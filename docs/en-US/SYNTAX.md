@@ -337,8 +337,9 @@ A conversion that reports a value that does not fit is `try_into(T)` (or `TryFro
 
 ## Arithmetic and Failure Semantics
 
-A safe Yo program never executes undefined behavior. Every way a runtime
-operation can fail falls into one of three tiers:
+Code outside `unsafe(...)` is designed never to execute undefined behavior
+([what that does not cover](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
+Every way a runtime operation can fail falls into one of three tiers:
 
 | Tier | Mechanism | Examples |
 | --- | --- | --- |

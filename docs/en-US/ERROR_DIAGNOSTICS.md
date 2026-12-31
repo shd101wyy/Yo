@@ -14,10 +14,10 @@ the primary error, later entries are notes:
 ```bash
 $ yo check ./src
 error[E0401]: Variable "undefined_fn_xyz" not found.
- --> src/main.yo:12:5
-  |
-1 |   undefined_fn_xyz();
-  |   ^^^^^^^^^^^^^^^^^^
+  --> src/main.yo:12:3
+   |
+12 |   undefined_fn_xyz();
+   |   ^^^^^^^^^^^^^^^^
 help: run `yo explain E0401` for more information
 ```
 
@@ -41,7 +41,7 @@ YO_ERROR_FORMAT=json yo build           # same, via the environment
   "severity": "error",
   "code": "E0401",
   "message": "Variable \"undefined_fn_xyz\" not found.",
-  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 19 },
+  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 18 },
   "rendered": "error[E0401]: ..."
 }
 ```
