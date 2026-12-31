@@ -116,8 +116,8 @@ if command -v clang > /dev/null || command -v gcc > /dev/null; then
   b --target "$HOST"
   b -Dloud=true
   if command -v clang > /dev/null; then
-    uses 1 compile src/main.yo --skip-c-compiler --backend llvm --emit-llvm out.ll
-    uses 1 compile src/main.yo --skip-c-compiler --backend llvm -g --emit-llvm out.ll
+    uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm --emit-llvm out.ll
+    uses 1 compile src/main.yo --skip-c-compiler --cc clang --backend llvm -g --emit-llvm out.ll
     b --cc clang
     uses 3 build programs --backend llvm --cc clang
     t --backend llvm --cc clang

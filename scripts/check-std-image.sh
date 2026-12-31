@@ -163,8 +163,8 @@ emit linux "$T/p/linux-only.yo"; used linux
 bash "$R/scripts/check-std-image-flags.sh" "$Y" "$T/compile.img" "$STD" || fail=1
 emit symbols "$T/p/main.yo" -g; used symbols
 for g in "" -g; do
-  YO_IMAGE=off "$Y" compile "$T/p/main.yo" $g --backend llvm --skip-c-compiler --emit-llvm "$T/ir0$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g: $(tail -n 3 "$T/ir.log")"
-  YO_IMAGE="$T/compile.img" "$Y" compile "$T/p/main.yo" $g --backend llvm --skip-c-compiler --emit-llvm "$T/ir1$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g with the image: $(tail -n 3 "$T/ir.log")"
+  YO_IMAGE=off "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir0$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g: $(tail -n 3 "$T/ir.log")"
+  YO_IMAGE="$T/compile.img" "$Y" compile "$T/p/main.yo" $g --cc clang --backend llvm --skip-c-compiler --emit-llvm "$T/ir1$g.ll" --std-path "$STD" > "$T/ir.log" 2>&1 || bad "no LLVM IR $g with the image: $(tail -n 3 "$T/ir.log")"
   cmp "$T/ir0$g.ll" "$T/ir1$g.ll" || bad "the LLVM IR differs $g"
 done
 emit report "$T/p/main.yo" --report; refused report
