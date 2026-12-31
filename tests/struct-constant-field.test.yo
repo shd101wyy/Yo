@@ -2,7 +2,7 @@
 //! a value of the struct does not hold it, and a run-time read of it is the
 //! constant, off a value and off the type.
 { assert } :: import("std/assert");
-{ println } :: import("std/fmt");
+{ println, Debug } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 Tagged :: struct(a : i32, tag :: "counter", n :: i32(3), bare :: 7, b : i32);
@@ -112,4 +112,41 @@ test("a value is taken apart without the constants of its type", {
     "\"tag\" is a constant of _Parts"
   );
   comptime_expect_error(match(_parts(), _Parts(tag : i64(7)) => i32(1), _ => i32(0)), "\"tag\" is a constant of _Parts");
+});
+
+/// A constant between the others, so a field's place in the type and its place
+/// in a value differ.
+_Derived :: struct(tag :: i64(7), x : i32, name :: "derived", y : String);
+derive(_Derived, Clone, Eq(_Derived), Hash, Ord(_Derived), Default, Debug);
+_Small :: struct(tag :: i64(7), x : i32, y : u8);
+derive(_Small, Copy, Clone);
+_Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(size :: usize(2), a : T, b : T));
+derive(generic(T : Type), where(T <: Clone), _Pair(T), Clone);
+derive(generic(T : Type), where(T <: Default), _Pair(T), Default);
+test("a derived impl is over the fields a value has", {
+  a := _Derived(x : runtime(i32(1)), y : `one`);
+  b := a.clone();
+  assert((a == b) && (b.y == `one`), "Clone and Eq");
+  assert(b.cmp(&_Derived(i32(1), `two`)) == Ordering.Less, "Ord");
+  d := _Derived.default();
+  assert((d.x == i32(0)) && d.y.is_empty(), "Default");
+  assert(`${a:?}` == "_Derived(1, one)", "Debug");
+  s := _Small(runtime(i32(3)), u8(4));
+  t := s;
+  assert((s.x == t.x) && (t.y == u8(4)), "Copy");
+  p := _Pair(String)(a : `l`, b : `r`).clone();
+  assert((p.a == `l`) && (p.b == `r`), "a type constructor's");
+  q := _Pair(i32).default();
+  assert((q.a == i32(0)) && (q.b == i32(0)), "its default");
+});
+_count_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F) -> i32)(acc + i32(1));
+_clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, f : &F, where(F <: Clone)) -> F)(f.clone());
+_default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
+test("a shape form walks the fields a value has", {
+  a := _Derived(x : runtime(i32(1)), y : `one`);
+  assert(Type.fold_fields(&a, i32(0), _count_field) == i32(2), "fold_fields");
+  b := Type.map_fields(&a, (), _clone_field);
+  assert(a == b, "map_fields");
+  c := Type.build(_Derived, (), _default_field);
+  assert((c.x == i32(0)) && c.y.is_empty(), "build");
 });
