@@ -2,7 +2,7 @@
 
 **Severity:** S2 — the flags word is discarded — a fail-if-exists request silently succeeds while the destination is overwritten
 
-**Status:** open. Found by reading, during the `std/` `///` documentation
+**Status:** fixed 2026-12-30 (v0.2.99): bit 0 is `bFailIfExists`; the clone bits stay macOS hints. Test: `tests/sys/copy.test.yo`. Found by reading, during the `std/` `///` documentation
 sweep. Not fixed here — this is a behaviour change and the sweep is
 documentation-only.
 
