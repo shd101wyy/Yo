@@ -118,14 +118,17 @@ jobs:
           ON_WINDOWS = {
               'internal': numbered(12),
               'cli': numbered(6),
-              'twins': [{'label': 'compilers'}],
+              'twins': [{'label': 'compilers'}, {'label': 'bundled', 'cc': 'bundled'}],
               'memory': [{'label': 'peak'}],
-              'clangs': [{'label': cc, 'cc': cc} for cc in ('17.0.6', '22.1.8', '23.1.5', 'zig')],
+              # With `bundled` a program is for -gnullvm, what a Windows build is without `--cc`: all of the suite runs with it.
+              'clangs': [{'label': cc, 'cc': cc, 'shard': 1} for cc in ('18.1.8', '22.1.8', '23.1.5', 'zig')]
+                      + [{'label': f'bundled-{i}', 'cc': 'bundled', 'shard': i} for i in range(4)],
               'repeat': [{'label': f'{name}-O{o}', 'files': files, 'optimize': o} for name, files in (('threads', THREADS), ('tasks', TASKS), ('io', IO)) for o in (0, 2)],
               'checks': numbered(4),
-              'programs': [{'label': seed} for seed in ('1000', '2000', '3000')],
+              'programs': [{'label': seed} for seed in ('1000', '2000', '3000')] + [{'label': '4000', 'cc': 'bundled'}],
               'debug': [{'label': 'information'}],
-              'examples': [{'label': 'projects'}],
+              # LLVM's own release: on arm64 Chocolatey's clang is an x64 program, and builds raylib for x64.
+              'examples': [{'label': f'with {build}', 'cc': '22.1.8', 'build': build} for build in ('clang', 'bundled')],
           }
           windows = [p for p in platforms if p.startswith('windows') and p in NATIVE and set(ON_WINDOWS) & set(parts)]
           unknown = [p for p in platforms if p not in {**TARGETS, **LINUX}]
@@ -832,7 +835,7 @@ jobs:
         if: ${{ matrix.part == 'programs' }}
         run: |
           python -I scripts/backend-programs.py ./yo-suite.exe --seed ${{ matrix.label }} --count 60 --jobs 3 --keep logs \
-            ${{ matrix.platform == 'windows-arm64' && '--no-sanitize' || '' }}
+            --cc ${{ matrix.cc || 'clang' }} ${{ (matrix.cc || matrix.platform == 'windows-arm64') && '--no-sanitize' || '' }}
       # LLVM's arm64 build for Windows has no lldb, and the x64 one takes a breakpoint of an arm64 program for a signal.
       - name: A debugger and AddressSanitizer
         if: ${{ matrix.part == 'debug' }}
@@ -845,7 +848,7 @@ jobs:
         if: ${{ matrix.part == 'twins' }}
         run: |
           ./yo-suite.exe install --locked
-          bash scripts/backend-twins.sh ./yo-suite.exe logs
+          CC=${{ matrix.cc || 'clang' }} bash scripts/backend-twins.sh ./yo-suite.exe logs
       # Item 10: C printed from the lowered bodies, and LLVM, each with its clangs, twice.
       - name: The most memory of the compiler's own build
         if: ${{ matrix.part == 'memory' }}
@@ -908,7 +911,7 @@ jobs:
           YO_BACKEND: ${{ inputs.backend }}
           YO_EMIT_REPORT: "1"
         run: |
-          CC=clang; [ "${{ matrix.cc }}" = zig ] && { CC=zig; SAN=--disable-sanitize; }
+          CC=clang; case "${{ matrix.cc }}" in zig | bundled) CC=${{ matrix.cc }} SAN=--disable-sanitize ;; esac
           r=0
           # On arm64 the script of one job ended without a word, and zig stood still for two hours in another (2026-12-31): a
           # part has a time limit, and one that is red says its code, the machine's room and what still runs.
@@ -922,8 +925,8 @@ jobs:
             ps -W | grep -iE 'zig|clang|lld|yo-' || true
             for p in zig clang yo-suite; do taskkill //F //IM $p.exe > /dev/null 2>&1 || true; done
           }
-          part std ./std
-          part suite ./tests --exclude tests/internal --exclude tests/cli-cases --shard 1/4
+          [ ${{ matrix.shard }} != 1 ] || part std ./std
+          part suite ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4
           exit $r
       # raylib is built from its release, for a program that finds it with pkg-config.
       - name: The example projects
@@ -937,7 +940,8 @@ jobs:
           cmake --install "$raylib-out" > /dev/null
           export PKG_CONFIG_PATH="$raylib/lib/pkgconfig" PATH="$(cygpath -u "$raylib")/bin:$PATH"
           pkg-config --cflags --libs raylib
-          TEST_OPTIONS="$SAN" bash scripts/example-projects.sh ./yo-suite.exe "$RUNNER_TEMP/examples"
+          [ ${{ matrix.build }} = clang ] || { SAN=--disable-sanitize; ./yo-suite.exe toolchain install; }
+          PROJECT_CC=${{ matrix.build }} TEST_OPTIONS="$SAN" bash scripts/example-projects.sh ./yo-suite.exe "$RUNNER_TEMP/examples"
       - name: Repeat
         if: ${{ matrix.part == 'repeat' }}
         env:

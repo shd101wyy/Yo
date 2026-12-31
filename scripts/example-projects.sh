@@ -4,7 +4,7 @@
 # Exit 1 when one does not build or a test of it fails.
 #
 # raylib-yo and tetris-yo need raylib where pkg-config finds it. EXAMPLES="a b" takes some of them. TEST_OPTIONS are more
-# options of `yo test`: --disable-sanitize on Windows arm64, where LLVM has no sanitizer runtime.
+# options of `yo test`: --disable-sanitize on Windows arm64, where LLVM has no sanitizer runtime. PROJECT_CC is a --cc.
 set -u
 [ $# -ge 2 ] || { echo "usage: example-projects.sh <yo> <directory> [backend ...]"; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd); std=$root/std
@@ -21,6 +21,7 @@ run() { # <name of the log> <command ...>
   [ $rc = 0 ] || { failed=1; tail -40 "$log"; }
   return $rc
 }
+cc=(${PROJECT_CC:+--cc "$PROJECT_CC"})
 for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo tetris-yo}; do
   [ -d "$dir/$p" ] || git clone -q --depth 1 "https://github.com/shd101wyy/$p" "$dir/$p" || { failed=1; continue; }
   cd "$dir/$p" || exit 2
@@ -29,8 +30,8 @@ for p in ${EXAMPLES:-http-server-demo-yo markdown-it-yo markdown-yo raylib-yo te
   step=; [ "$p" = tetris-yo ] && step=install_native
   for b in "$@"; do
     rm -rf yo-out
-    run "$p-build-$b" "$yo" build $step --std-path "$std" --backend "$b" || continue
-    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" --parallel 1 ${TEST_OPTIONS:-}
+    run "$p-build-$b" "$yo" build $step --std-path "$std" --backend "$b" "${cc[@]}" || continue
+    [ ! -d tests ] || run "$p-test-$b" "$yo" test ./tests --std-path "$std" --backend "$b" "${cc[@]}" --parallel 1 ${TEST_OPTIONS:-}
   done
 done
 exit $failed

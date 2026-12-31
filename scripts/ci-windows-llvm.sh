@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# ci-windows-llvm.sh [<version of LLVM> | zig]
+# ci-windows-llvm.sh [<version of LLVM> | zig | bundled]
 #
 # For the Windows jobs of backend-llvm.yml: put a clang on the PATH of the job's later steps. Without an argument it is
 # the LLVM of the runner's image, or Chocolatey's; with a version, that release of the LLVM project; with `zig`, zig's
-# wheel and the image's LLVM. It says which Python that LLVM's lldb loads (the output `python`).
+# wheel and the image's LLVM; with `bundled`, Yo's own toolchain and the image's LLVM. It says which Python that LLVM's lldb loads (the output `python`).
 set -euo pipefail
 asked=${1:-}
 llvm="/c/Program Files/LLVM"
@@ -14,7 +14,7 @@ again() { for _ in 1 2 3; do "$@" && return 0; sleep 60; done; return 1; }
 choco_llvm() { choco install llvm -y --no-progress > choco.txt || { tail -15 choco.txt; return 1; }; }
 
 case $asked in
-  "" | zig) again choco_llvm ;;
+  "" | zig | bundled) again choco_llvm ;;
   *)
     file=LLVM-$asked-$([ $arch = arm64 ] && echo woa64 || echo win64)
     ext=exe
@@ -35,6 +35,7 @@ export PATH="$llvm/bin:$PATH"
 clang --version | head -3
 # AddressSanitizer's DLL, for a program that `yo test` does not start.
 cygpath -w "$(clang --print-resource-dir)/lib/windows" >> "$GITHUB_PATH"
+if [ "$asked" = bundled ]; then ./yo-suite.exe toolchain install; ./yo-suite.exe toolchain path; fi
 if [ "$asked" = zig ]; then
   zig=$PWD/zig-wheel/ziglang/zig.exe
   python -m pip install --quiet --target zig-wheel ziglang==0.16.0
