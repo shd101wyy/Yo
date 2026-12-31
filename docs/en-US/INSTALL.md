@@ -125,7 +125,7 @@ $ yo compile main.yo --emit-llvm out/app.ll -o app   # also names the IR
 $ yo compile main.yo --backend c -o app
 ```
 
-- `llvm` needs a compiler that reads LLVM IR: clang 18 or newer (Apple clang 17),
+- `llvm` needs a compiler that reads LLVM IR: clang 17 or newer (Apple clang 16),
   `zig`, or the bundled toolchain. Without `--cc`, `yo` takes the first of `clang`,
   `cc` and `zig` on `PATH` that does. With gcc alone the build is an error (E1507):
   install clang, or build with `--backend c`.
@@ -144,7 +144,7 @@ $ yo compile main.yo --backend c -o app
 
 ### macOS
 
-Clang is included with Xcode Command Line Tools. `yo` needs Apple clang 17 or
+Clang is included with Xcode Command Line Tools. `yo` needs Apple clang 16 or
 newer:
 
 ```bash

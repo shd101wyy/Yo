@@ -6,9 +6,9 @@ case $1 in
   gcc) set -- "$@" -- gcc "$gcc" cc "${gcc/gcc (/cc (}" ;;
   old) set -- "$@" -- clang 'Ubuntu clang version 14.0.0-1ubuntu1.1' gcc "$gcc" ;;
   apple) set -- "$@" -- gcc 'Apple clang version 17.0.0 (clang-1700.0.13.5)' ;;
-  apple-old) set -- "$@" -- clang 'Apple clang version 16.0.0 (clang-1600.0.26.6)' ;;
+  apple-old) set -- "$@" -- clang 'Apple clang version 15.0.0 (clang-1500.3.9.4)' ;;
   none) set -- "$@" -- ;;
-  old-and-zig) set -- "$@" -- clang 'clang version 17.0.6' zig 'clang version 21.1.0' ;;
+  old-and-zig) set -- "$@" -- clang 'clang version 16.0.6' zig 'clang version 21.1.0' ;;
   gcc-and-new) set -- "$@" -- gcc "$gcc" cc 'Debian clang version 19.1.7 (3+b1)' ;;
 esac
 shift

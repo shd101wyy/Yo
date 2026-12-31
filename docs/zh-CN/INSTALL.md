@@ -45,7 +45,7 @@ clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己
 
 ### Linux
 
-安装 **Clang**（18 或更新版本）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
+安装 **Clang**（17 或更新版本）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
 
 ```bash
 # Ubuntu/Debian
@@ -109,7 +109,7 @@ $ yo compile main.yo --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
 $ yo compile main.yo --backend c -o app
 ```
 
-- `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
+- `llvm` 需要能读取 LLVM IR 的编译器：clang 17 或更新版本（Apple clang 16）、`zig` 或自带的工具链。没有
   `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）：
   请安装 clang，或使用 `--backend c`。
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
@@ -122,7 +122,7 @@ $ yo compile main.yo --backend c -o app
 
 ### macOS
 
-Clang 包含在 Xcode 命令行工具中。`yo` 需要 Apple clang 17 或更新版本：
+Clang 包含在 Xcode 命令行工具中。`yo` 需要 Apple clang 16 或更新版本：
 
 ```bash
 $ xcode-select --install

@@ -358,7 +358,7 @@ MISSING_OPENSSL=""
 reads_llvm_ir() {
   has_cmd "$1" || return 1
   major="$("$1" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)"
-  [ -n "$major" ] && [ "$major" -ge 18 ]
+  [ -n "$major" ] && [ "$major" -ge 17 ]
 }
 
 # Yo's LLVM backend is the default on Linux and macOS, and a machine with gcc
@@ -489,7 +489,7 @@ check_c_compiler() {
     return 0
   fi
   warn ""
-  warn "WARNING: no clang 18 or newer, and no zig, found on PATH."
+  warn "WARNING: no clang 17 or newer, and no zig, found on PATH."
   warn "Yo compiles to LLVM IR and C, so 'yo compile' will fail until you install one."
   warn "With another C compiler, 'yo compile --backend c' works."
   if [ "$OSNAME" = "macos" ]; then
@@ -711,7 +711,7 @@ install_toolchain() {
   fi
   make_temp_dir
   yo_exe="$PREFIX/lib/yo/$VERSION/bin/yo"
-  info "No clang 18 or newer found; asking for Yo's own C toolchain.."
+  info "No clang 17 or newer found; asking for Yo's own C toolchain.."
   if writable_parent "$PREFIX/lib/yo"; then
     "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
   else
