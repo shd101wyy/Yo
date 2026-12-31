@@ -306,7 +306,7 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 
 | Method                          | Description                                                            |
 | ------------------------------- | ---------------------------------------------------------------------- |
-| `step.depend_on(other)`         | Add a dependency — `other` is built before `step`                      |
+| `step.depend_on(other)`         | Add a dependency — `other` is built (or run) before `step`, of any kind |
 | `step.link(library)`            | Link a library to an artifact (static, shared, or system lib)          |
 | `step.add_c_flags(flags)`       | Add custom C compiler/linker flags (space-separated string)            |
 
