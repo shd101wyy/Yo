@@ -2,7 +2,9 @@
 
 **Severity:** S3 — a std tree copied to a directory not named `…std` cannot compile anything; the error blames std's `unsafe :: impl(…)` instead of the path
 
-**Status:** OPEN
+**Fixed (2026-12-31):** a std directory named `libcopy` compiles with yo-b1d; the repairing commit was not identified. Pinned by the CLI case `a-std-path-not-named-std-loads-the-prelude`.
+
+**Status:** open when filed
 **Found:** 2026-10-25, gating `vbd/alloc-v2-gen-a` with a copy of the Generation B std at `tmp/v2lib`.
 
 ## Symptom
