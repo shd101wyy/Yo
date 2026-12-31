@@ -12716,16 +12716,21 @@ _type_named :: (fn(env : &Environment, name : &String) -> Option(TypeValue))(
   )
 );
 /// The name a receiver chain starts from: `self` of `self.f().g`.
-_receiver_root :: (fn(e : &AstExpr) -> AstExpr)(
-  match(
-    e,
-    Rc(.FnCall(_, f, Rc(a), _, _)) => cond(
-      ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).None) => match(a.get(usize(0)), .Some(r) => _receiver_root(r), .None => e.clone()),
-      true => _receiver_root(f)
-    ),
-    Rc(.Atom(..)) => e.clone()
-  )
-);
+_receiver_root :: (fn(e : &AstExpr, ensures(ast_expr_is_atom(&r))) -> (r : AstExpr))({
+  (cur : AstExpr) = e.clone();
+  while(!ast_expr_is_atom(&cur), {
+    next := match(
+      &cur,
+      Rc(.FnCall(_, f, Rc(a), _, _)) => cond(
+        ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).None) => match(a.get(usize(0)), .Some(x) => x.clone(), .None => f.clone()),
+        true => f.clone()
+      ),
+      Rc(.Atom(..)) => cur.clone()
+    );
+    cur = next;
+  });
+  cur
+});
 /// Records the miss of the member access `access` (`.`(receiver, name)) met
 /// by a definition-time trial, when the receiver is `Self`, a value of `Self`'s
 /// type constructor, or a concrete type reached from one.
@@ -12765,7 +12770,7 @@ record_member_miss :: (fn(access : &AstExpr, env : &Environment, expr_info : &Ex
 /// Whether any impl of the program gives the type constructor `ctor_fid` a
 /// member `name`, for whatever arguments and under whatever `where`. A blanket
 /// impl (`impl(generic(T), T, ...)`) counts.
-_ctor_has_member :: (fn(ctor_fid : &String, name : &String) -> bool)({
+_ctor_has_member :: (fn(ctor_fid : &String, name : &String, ensures(!r || (name.len() > usize(0)))) -> (r : bool))({
   if(g_ctor_concrete_members.with({ key : `${ctor_fid}.${name}` }(m) => m.contains(&key)), return(true));
   n_keys := g_impl_registry_entry_lists.with(_c_len_3);
   (ki : usize) = usize(0);

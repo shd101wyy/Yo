@@ -247,6 +247,17 @@ can name. A binder whose uses only an instantiation can judge goes in a
 `duck(...)` clause of the signature, and its uses are then checked at each
 instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
 
+## Members of `Self` in a generic `impl`
+
+A method or field of `Self` that no `impl` of the type constructor gives, for
+any arguments, is an error at the definition, whether or not anything
+instantiates the type: `self.no_such()` and `Self.no_such()` are E0610 and a
+field that is not there is E0406, as in a function that is not generic. A
+member that some `impl` gives under a `where` or for other arguments is
+accepted at the definition and judged at each instance. The question is asked
+once every `impl` of the program is registered, so a later `impl` or one in
+another module counts.
+
 ## Warnings
 
 `check`, `compile` and `build` also carry warning-severity diagnostics for
