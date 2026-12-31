@@ -14,7 +14,7 @@ W=$(mktemp -d) && trap 'rm -rf "$W"' EXIT && cd "$W" || exit 1
 printf 'main :: (fn() -> unit)(());\nexport(main);\n' > image.yo
 case $1 in
   write)
-    "$B/bin/yo" __std-image "$B/std.img" compile image.yo --std-path "$B/std" --skip-c-compiler --emit-c-to image.c || {
+    "$B/bin/yo" __std-image "$B/std.img" compile image.yo --std-path "$B/std" --skip-c-compiler --backend c --emit-c-to image.c || {
       rm -f "$B/std.img"
       echo "::warning::no image of std in $NAME: std is evaluated in every run"
       echo "**$NAME has no image of std** (std.img): it works, and evaluates std in every run. The step \"Assemble the bundle\" says why." >> "$SUMMARY"

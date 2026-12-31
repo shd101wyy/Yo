@@ -45,7 +45,7 @@ compile() {
 emitting() {
   mkdir -p "$1"
   for p in $EMITTED; do
-    echo "compile tests/codegen-bootstrap/$p.yo --std-path ./std --optimize 2 --skip-c-compiler --emit-c-to $1/$p.c"
+    echo "compile tests/codegen-bootstrap/$p.yo --std-path ./std --optimize 2 --skip-c-compiler --backend c --emit-c-to $1/$p.c"
   done
 }
 

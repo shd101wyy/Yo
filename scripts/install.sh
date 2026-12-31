@@ -353,9 +353,21 @@ MISSING_GIT=""
 MISSING_PKGCONFIG=""
 MISSING_OPENSSL=""
 
-# The bundled toolchain counts: `yo compile` takes it when PATH has none.
+# Whether the C compiler $1 is a clang that reads the LLVM IR Yo writes: the
+# floor of `yo` itself (src/backend-options.yo). gcc reads none.
+reads_llvm_ir() {
+  has_cmd "$1" || return 1
+  major="$("$1" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)"
+  [ -n "$major" ] && [ "$major" -ge 18 ]
+}
+
+# Yo's LLVM backend is the default on Linux and macOS, and a machine with gcc
+# alone, or with an old clang, cannot use it. The bundled toolchain counts:
+# `yo compile` takes it when PATH has no such compiler. On macOS the compiler is
+# the one of the Command Line Tools, which there is nothing to put in place of.
 has_c_compiler() {
-  [ -n "$HAVE_TOOLCHAIN" ] || has_cmd clang || has_cmd gcc || has_cmd cc
+  if [ "$OSNAME" = "macos" ]; then has_cmd clang; return; fi
+  [ -n "$HAVE_TOOLCHAIN" ] || reads_llvm_ir clang || reads_llvm_ir cc || has_cmd zig
 }
 
 compute_missing_deps() {
@@ -477,8 +489,9 @@ check_c_compiler() {
     return 0
   fi
   warn ""
-  warn "WARNING: no C compiler (clang, gcc or cc) found on PATH."
-  warn "Yo compiles to C, so 'yo compile' will fail until you install one."
+  warn "WARNING: no clang 18 or newer, and no zig, found on PATH."
+  warn "Yo compiles to LLVM IR and C, so 'yo compile' will fail until you install one."
+  warn "With another C compiler, 'yo compile --backend c' works."
   if [ "$OSNAME" = "macos" ]; then
     warn "    xcode-select --install"
   else
@@ -685,7 +698,8 @@ install_dist() {
 #---------------------------------------------------------
 # The bundled C toolchain
 #
-# On a Linux machine with no C compiler, the installed `yo` fetches its own:
+# On a Linux machine with no C compiler that reads LLVM IR, the installed `yo`
+# fetches its own:
 # clang and lld with the C libraries of its targets, checked against the hash
 # that is in `yo` itself. A release that has none says so, and the C compiler
 # then comes from the system's package manager, as before.
@@ -697,7 +711,7 @@ install_toolchain() {
   fi
   make_temp_dir
   yo_exe="$PREFIX/lib/yo/$VERSION/bin/yo"
-  info "No C compiler found; asking for Yo's own C toolchain.."
+  info "No clang 18 or newer found; asking for Yo's own C toolchain.."
   if writable_parent "$PREFIX/lib/yo"; then
     "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
   else

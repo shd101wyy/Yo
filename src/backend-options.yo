@@ -1,4 +1,4 @@
-//! What `--backend llvm` needs, and the errors of a command that does not give
+//! What the LLVM backend needs, and the errors of a command that does not give
 //! it (plans/backlog/LLVM_BACKEND.md §3.9 to §3.11): a C compiler that reads
 //! Yo's LLVM IR, a target the backend has, and options that have a meaning for
 //! it. No case falls back to C: what is installed never changes which backend
@@ -7,7 +7,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AnyError } :: import("std/error");
 { Command } :: import("std/process/command");
-{ Backend, BUILD_THROUGH_C, backend_option_of, backend_asked, backend_for, backend_is_an_option, llvm_has_target } :: import("./backend.yo");
+{ Backend, BUILD_THROUGH_C, backend_option_of, default_backend, backend_asked, backend_for, backend_is_a_knob, llvm_has_target } :: import("./backend.yo");
 { CLANG_FLOOR } :: import("./codegen/llvm/text.yo");
 { E_BACKEND_COMPILER, E_BACKEND_TARGET, E_BACKEND_OPTION } :: import("./diagnostics.yo");
 { format_coded_error_with_help } :: import("./error.yo");
@@ -116,7 +116,7 @@ ir_compiler :: (fn(given : &String, io : Io, ensures(match(&r, .Ok(cc) => (!cc.i
 /// Refuse a target that `--backend llvm` does not build.
 check_backend_target :: (fn(target : &TargetInfo) -> Result(unit, AnyError))(
   if(
-    backend_is_an_option() && (backend_asked() == Backend.Llvm) && !llvm_has_target(target),
+    !backend_is_a_knob() && (backend_asked() == Backend.Llvm) && !llvm_has_target(target),
     _refuse(E_BACKEND_TARGET, &`the LLVM backend does not build ${target.triple}`, &String.from(BUILD_THROUGH_C)),
     .Ok(())
   )
@@ -129,7 +129,6 @@ BackendOptions :: struct(
   /// `--emit-c-to <path>`, empty when absent.
   emit_c_to : String,
   line_directives : bool,
-  static_library : bool,
   /// `--sanitize <kind>`, empty when absent.
   sanitize : String
 );
@@ -142,19 +141,16 @@ check_backend_options :: (fn(o : &BackendOptions, target : &TargetInfo) -> Resul
     return(_refuse(E_BACKEND_TARGET, &`the LLVM backend does not build ${target.triple}, so there is no IR to write`, &String.from("leave --emit-llvm out")));
   });
   if(backend_for(target) == Backend.C, {
-    return(if(o.emit_llvm_to.is_empty(), .Ok(()), _refuse(E_BACKEND_OPTION, &String.from("`--emit-llvm` writes the LLVM IR of a program, and this build goes through C"), &String.from("add --backend llvm"))));
+    return(if(o.emit_llvm_to.is_empty(), .Ok(()), _refuse(E_BACKEND_OPTION, &String.from("`--emit-llvm` writes the LLVM IR of a program, and this build goes through C"), &String.from(if(default_backend(target) == Backend.Llvm, "leave --backend c out", "add --backend llvm")))));
   });
-  if(!o.emit_c_to.is_empty() || (o.emit_c && backend_is_an_option()), {
+  if(!o.emit_c_to.is_empty() || (o.emit_c && !backend_is_a_knob()), {
     return(_refuse(E_BACKEND_OPTION, &`\`${if(o.emit_c, "--emit-c", "--emit-c-to")}\` writes the C of a program, and this build makes LLVM IR of its functions`, &`write the IR with --emit-llvm <path>, or ${through_c}`));
   });
-  if(o.static_library, {
-    return(_refuse(E_BACKEND_OPTION, &String.from("a static library is not built through the LLVM backend yet"), &through_c));
-  });
-  if(o.line_directives && backend_is_an_option(), {
+  if(o.line_directives && !backend_is_a_knob(), {
     return(_refuse(E_BACKEND_OPTION, &String.from("`--line-directives` maps C back to Yo, and this build makes LLVM IR of its functions"), &through_c));
   });
   // LLVM has no pass for it: the C half alone would be checked, and pass.
-  if((o.sanitize == "undefined") && backend_is_an_option(), {
+  if((o.sanitize == "undefined") && !backend_is_a_knob(), {
     return(_refuse(E_BACKEND_OPTION, &String.from("`--sanitize undefined` checks C, and this build makes LLVM IR of its functions"), &through_c));
   });
   .Ok(())

@@ -154,7 +154,7 @@ if [ "${1:-}" = --inside-yo-c ]; then
   for yo in /release/bin/yo /o/yo; do
     mkdir "/o/by-$(echo $yo | tr / -)"
     cd "/o/by-$(echo $yo | tr / -)"
-    $yo compile /p/hello.yo --std-path /release/std --emit-c --skip-c-compiler -o hello >/dev/null
+    $yo compile /p/hello.yo --std-path /release/std --backend c --emit-c --skip-c-compiler -o hello >/dev/null
   done
   cmp /o/by--release-bin-yo/hello.c /o/by--o-yo/hello.c
   echo "ok: yo, built from yo.c by yo-cc, emits the C that the released yo emits"

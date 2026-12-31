@@ -739,6 +739,8 @@ writes goldens. Always read each GOLDEN-DIFF before `--record`, and record with 
 SAME tree (one built before a merge silently drops the other side's changes).
 `--shard I/N` scores every N-th case of the sorted list (CI's `cli-cases` job runs three stripes;
 `gates_fast.sh` GATE 7 runs them all locally unless `T1_SKIP_CLI=1`).
+`YO_BACKEND=llvm scripts/cli-diff-test.sh` scores the same goldens through LLVM (`backend-llvm.yml`, part `cli`). A case
+that reads the C of a program, counts its C files or uses gcc has `backend=c` in its `opts` and runs through C always.
 
 - **`yo fmt` a fixture BEFORE recording.** CI's fmt check scans every fixture `.yo`, and the fixture's
   hash is part of `expected_tree`. Order: `yo fmt` the fixture, `--record <case>`, re-score without
@@ -849,7 +851,9 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   every platform, the internal tests, TSan, the twin compilers, each clang, and the tests with threads and tasks some
   hundred times. `-f parts=…` and `-f platforms=…` cut it down. Its last job lists what stayed in C. Here:
   `scripts/count-llvm-left.sh`, `scripts/backend-twins.sh <yo> <dir>`, `scripts/repeat-tests.py <yo> <file> …`.
-- A release needs both workflows green on the exact tip (release.yml checks both).
+- **`backend-c.yml`** (every develop push; `backend-c-gate`) runs the language suite and std through C on Linux, since LLVM is
+  the default there (`plans/backlog/LLVM_BACKEND.md` §7.3), and a program that gcc compiles.
+- A release needs the three workflows green on the exact tip (release.yml checks them).
 - **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
   (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
   instruction count of `check src/main.yo` is gated only on a box with a PMU

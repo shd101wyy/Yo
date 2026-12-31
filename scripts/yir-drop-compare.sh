@@ -128,7 +128,7 @@ compile_one() { # <program> <log>
   esac
   # shellcheck disable=SC2086
   env $KNOBS timeout "${COMPILE_TIMEOUT:-900}" "$YO" compile "$prog" "${extra[@]}" --std-path "$ROOT/std" \
-    --skip-c-compiler --emit-c-to "$c" >"$log" 2>&1
+    --skip-c-compiler --backend c --emit-c-to "$c" >"$log" 2>&1
   echo "rc=$?" >>"$log"
   rm -f "$c"
 }

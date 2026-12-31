@@ -106,7 +106,7 @@ test_step.depend_on(tests);
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
-| `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
+| `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c`。这样的构建需要 `--backend c` |
 | `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件。优化构建时，如果 C 编译器不能用 ThinLTO 链接这些单元，也使用单个文件 |
 
 ### `StaticLibrary`
@@ -687,7 +687,7 @@ Options:
   --build-file <path>    构建文件路径（默认：./build.yo）
   --target <triple>      为所有产物覆盖目标
   --sysroot <path>       交叉编译的 sysroot 目录
-  --backend <c|llvm>     每个步骤的后端（默认 c；见 INSTALL.md 的“C 还是 LLVM IR”）
+  --backend <c|llvm>     每个步骤的后端（默认由目标决定；见 INSTALL.md 的“C 还是 LLVM IR”）
   --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          详细构建输出
   --dry-run              解析构建图并打印，不执行任何构建
@@ -772,7 +772,7 @@ Copied the same build from the shared cache
 
 ### 分块 C 输出
 
-`yo compile` 默认只输出一个 C 文件。`--emit-chunks <n|auto>` 把输出的 C 切成 `n` 个
+使用 `--backend c` 时，`yo compile` 默认只输出一个 C 文件。`--emit-chunks <n|auto>` 把输出的 C 切成 `n` 个
 翻译单元并行编译（`--jobs <n>`；`auto` 根据输出大小和核心数选择数量，`YO_JOBS`
 可以覆盖）。没有显式给出 `--jobs` 时，任务数还会被限制，使同时运行的 C 编译器
 占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准），在 Linux 上也不超过当前空闲的内存；
@@ -789,6 +789,8 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 完全一致。在 `-O2` 下，ThinLTO 链接占了大部分工作：clang 能找到 `lld` 时就使用它，在内存允许的所有核心上运行，
 并把结果保存在 `<cache>/objects/`；如果改动的单元有许多其他单元从中取用函数，链接就要重新做一遍。所以分块适合
 在多核机器上构建大程序，对小程序收益很小。`--no-cache` 同样会禁用这些缓存。
+
+通过 LLVM 的构建不带该选项也会分成单元：LLVM IR 的和 C 的，按模块分组，数量与 `auto` 相同。选项和缓存都一样。
 
 `--chunk-fallback` 让分块变成一种意愿：使用 gcc，或者 clang 没有能读取 LLVM bitcode 的链接器时，程序是一个 C
 文件，并有一行说明原因。`yo build` 对设置了 `emit_chunks` 的产物会传递它。

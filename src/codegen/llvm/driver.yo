@@ -135,6 +135,28 @@ c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.s
 ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
   g_module.with(m => match(m, .Some(p) => Option(ArrayList(String)).Some(p.w.symbols.keys().cloned().collect(ArrayList(String))), .None => .None))
 );
+/// The symbols of the module that a library has for itself: those it defines,
+/// and those of Yo's own that the C unit does. The others are of a C library.
+ir_own_symbols :: (fn(ensures(names.is_empty() || ir_module_symbols().is_some())) -> (names : ArrayList(String)))(
+  g_module.with(m => {
+    mut(own) := ArrayList(String).new();
+    match(
+      m,
+      .Some(p) => for(&p.w.symbols, (name, symbol) => {
+        defined := match(symbol, .Fn(f) => p.w.fns(usize(f.id)).body.is_some(), _ => false);
+        if(name.starts_with("__yo_") || defined, {
+          own.push(name.clone());
+        });
+      }),
+      .None => ()
+    );
+    own
+  })
+);
+/// Give each symbol of the module the name that `names` has for it.
+rename_ir_symbols :: (fn(names : &HashMap(String, String), ensures(ir_module_symbols().is_some() == old(ir_module_symbols().is_some()))) -> unit)(
+  g_module.with_mut({ names }(m) => match(m, .None => (), .Some(p) => p.w.rename_symbols(names)))
+);
 /// Give the module's symbols the names that `emitter`, which has written all
 /// the C, gave them: a temporary's name in one is not the one it was made with.
 name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() == old(emitter.code.len()))) -> unit)({
@@ -164,4 +186,4 @@ take_ir_units :: (fn(asked : usize, most : usize, by_module : bool, ensures(matc
   .Some(split_module(replace(&mut p.w, Writer.new()), &ids, n, by_module))
 });
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
-export(print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_units, unit_text);
+export(print_as_ir, c_half, ir_module_symbols, ir_own_symbols, rename_ir_symbols, name_symbols_as_written, take_ir_units, unit_text);

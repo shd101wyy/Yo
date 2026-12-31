@@ -90,7 +90,7 @@ for program in "$@"; do
   n=$((n + 1))
   name=program$n
   echo "$name is $program"
-  if ! YO_ABI_CHECK=dump "$yo" compile "$program" --std-path "$here/std" --cc clang --skip-c-compiler --emit-c-to "$out/$name.c" 2> "$out/$name.txt"; then
+  if ! YO_ABI_CHECK=dump "$yo" compile "$program" --std-path "$here/std" --cc clang --skip-c-compiler --backend c --emit-c-to "$out/$name.c" 2> "$out/$name.txt"; then
     grep -v '^typedef\|^declare\|^_Static_assert' "$out/$name.txt" | tail -40
     echo "abi-oracle: $program does not compile" >&2
     exit 1

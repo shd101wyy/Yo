@@ -49,7 +49,7 @@ echo "compiler: $("${YO}" --version 2>&1 | head -1) at ${YO}; std: ${YO_STD:-bun
 
 for cc in ${CCS}; do
   command -v "${cc}" >/dev/null 2>&1 || { echo "skipping ${cc}: not found"; continue; }
-  "${YO}" compile "${HERE}/bench/coroutines.yo" "${std_args[@]}" --optimize 2 --cc "${cc}" --emit-c -o "${OUT}/bench-${cc}" > "${OUT}/build-${cc}.log" 2>&1 ||
+  "${YO}" compile "${HERE}/bench/coroutines.yo" "${std_args[@]}" --optimize 2 --cc "${cc}" --backend c --emit-c -o "${OUT}/bench-${cc}" > "${OUT}/build-${cc}.log" 2>&1 ||
     { echo "build with ${cc} failed: ${OUT}/build-${cc}.log" >&2; tail -30 "${OUT}/build-${cc}.log" >&2; exit 1; }
 done
 

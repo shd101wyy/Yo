@@ -1,7 +1,8 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它所交付输出的 C 工具链。Yo 编译为 C11，或 LLVM IR 加 C
-（[`--backend`](#c-还是-llvm-ir--backend)），因此每次安装都需要一个可用的 C 编译器。
+本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux 或 macOS 目标时，Yo 生成 LLVM IR 加 C；
+面向 Windows 和 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
+每次安装都需要一套可用的 C 工具链。
 
 ## 安装脚本
 
@@ -44,7 +45,7 @@ clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己
 
 ### Linux
 
-安装 **Clang**（推荐）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
+安装 **Clang**（18 或更新版本）和 **pkg-config**（用于系统库发现）。异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）：
 
 ```bash
 # Ubuntu/Debian
@@ -58,14 +59,14 @@ $ sudo dnf install clang pkgconf-pkg-config
 $ sudo pacman -S clang pkgconf
 ```
 
-你也可以通过传递 `--cc gcc` 或 `--cc zig` 使用 `gcc` 或 `zig` 代替 `clang`。
+也可以用 `zig` 代替（`--cc zig`）。`gcc` 只能通过 C 编译程序：请传入 `--backend c --cc gcc`
+（[C 还是 LLVM IR](#c-还是-llvm-ir--backend)）。如果系统软件包中的 clang 较旧，请使用
+[Yo 自己的工具链](#yo-自己的-c-工具链linux)。
 
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
 关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
 循环：耗费三倍的周期。你自己的 C 源文件（`--extern`）按你给的标志编译。
-不带 `--cc` 时，只要安装了 `clang`，`yo` 就会使用它，所以只有在没有 `clang` 的机器上才会看到这条警告：
-请安装 `clang`，或使用 [Yo 自己的工具链](#yo-自己的-c-工具链linux)。
 
 #### Yo 自己的 C 工具链（Linux）
 
@@ -80,8 +81,8 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- 不带 `--cc` 时，`yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个；都没有时
-  使用自带的工具链。
+- 不带 `--cc` 时，`yo` 使用 `PATH` 上 `clang`、`cc`、`zig` 中第一个能读取 LLVM IR 的；都没有
+  而自带的工具链已安装时使用它。
 - 机器上没有工具链时，`--cc bundled` 会下载它，`YO_OFFLINE=1` 时除外。
 - 它为 Linux x86_64 和 aarch64 构建，各有 `-gnu` 和 `-musl`，两种机器都可以互相构建。
   `-gnu` 程序运行时需要 glibc 2.31 或更新；`-musl` 程序是静态的，包含 musl 的代码
@@ -90,7 +91,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 - 只有为本机自己的目标构建时，才会查找本机的库，包括 `std/crypto/tls` 使用的 OpenSSL。
   在 musl 机器上需要它们的静态形式（Alpine：`openssl-libs-static`）。
 - `--sanitize address|leak|thread|undefined` 可用于本机自己的 `-gnu` 目标；`-musl` 只支持
-  `undefined`。要得到可读的堆栈，请设置
+  `undefined`。`undefined` 需要 `--backend c`。要得到可读的堆栈，请设置
   `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
   `yo test` 会自动设置。
 - `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
@@ -98,26 +99,30 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 #### C 还是 LLVM IR：`--backend`
 
 `yo compile`、`yo build` 和 `yo test` 接受 `--backend c` 或 `--backend llvm`，它决定程序的函数如何编译。
-`c` 是默认值，把整个程序写成 C。`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，
-并由同一个 C 编译器编译两者。
+`llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，并由同一个 C 编译器编译两者。
+`c` 把整个程序写成 C。
+
+不带该选项时，Linux 和 macOS 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
 
 ```bash
-$ yo compile main.yo --backend llvm -o app
-$ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+$ yo compile main.yo --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
+$ yo compile main.yo --backend c -o app
 ```
 
 - `llvm` 需要能读取 LLVM IR 的编译器：clang 18 或更新版本（Apple clang 17）、`zig` 或自带的工具链。没有
-  `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）。
+  `--cc` 时，`yo` 使用 `PATH` 中 `clang`、`cc`、`zig` 里第一个能读取的。只有 gcc 时构建会报错（E1507）：
+  请安装 clang，或使用 `--backend c`。
 - 它支持 Linux、macOS 和 Windows 的 64 位 x86 与 Arm 目标。WebAssembly 经由 C 构建。
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
+- 有一件事只有 C 能做：按值传递、返回或读取 C 头文件中带位域的结构体。构建会以 E1510 停止并指出该结构体；
+  请使用 `--backend c` 和 clang。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
   `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
-- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 
-Clang 包含在 Xcode 命令行工具中：
+Clang 包含在 Xcode 命令行工具中。`yo` 需要 Apple clang 17 或更新版本：
 
 ```bash
 $ xcode-select --install
@@ -176,7 +181,8 @@ $ scoop install vcpkg
 
 ## 从可移植的 C 源码构建
 
-每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它。
+每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它，gcc 也可以（由它构建出的 `yo` 编译你的程序时，
+仍使用 [C 工具链](#c-工具链)中列出的工具）。
 `install.sh --from-source` 下载它，用你的工具链编译，并按预编译发行包的布局安装结果。
 在预编译包无法运行的系统上（NixOS；脚本检测到这类系统时会提示）使用它。
 `--c-compiler <cc>` 或 `--c-flags '<flags>'` 选择工具链，并隐含 `--from-source`：

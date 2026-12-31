@@ -9,7 +9,7 @@ Per tracked type: live count; for ArrayList-shaped types a length histogram
 count plus, for SomeT / Func / DynT, how many of their lists are empty.
 
 Usage:
-  yo compile src/main.yo --emit-c-to /tmp/re/fresh.c --skip-c-compiler --std-path ./std --optimize 2
+  yo compile src/main.yo --backend c --emit-c-to /tmp/re/fresh.c --skip-c-compiler --std-path ./std --optimize 2
   python3 scripts/bootstrap/live_census_t.py /tmp/re/fresh.c /tmp/re/c1.c /tmp/re/census_dump.txt
   python3 scripts/bootstrap/heap_walk_census_t.py /tmp/re/c1.c /tmp/re/c2.c /tmp/re/heap_dump.txt
   clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O1 -I$(brew --prefix openssl@3)/include \
