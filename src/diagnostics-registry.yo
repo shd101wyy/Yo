@@ -88,6 +88,7 @@ json :: import("std/encoding/json");
   E_IMPL_IN_A_THIRD_MODULE,
   E_IMPL_INSIDE_A_TYPE,
   E_TRAIT_MEMBER_FORM,
+  E_TYPED_BINDING_FORM,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -346,8 +347,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "已删除的写法",
       "This spelling was deleted: a borrow is written with the sigil of the call site, a by-value parameter as `x : T`.",
       "这种写法已被删除：借用使用与调用处相同的符号书写，按值参数写作 `x : T`。",
-      "A borrow is spelled `x : &T` (read-only) or `x : &mut T` (exclusive) in every slot that holds one: a parameter, a receiver (`self : &Self`), a closure parameter, an `Fn(...)` slot, a local borrow (`y := &place`, `y := &mut place`), a capture list (`{ &y, z : &mut p }`) and the borrowed loop (`for(&mut xs, x => ...)`). The mode words `imm(x)`, `mut(x)` and the older `inout(x)` were deleted, as were the consuming words `own(x)` and `sink(x)`: a by-value parameter `x : T` takes ownership (a `Copy` argument is copied, any other is moved), and `yo fix <path> --sink` rewrites every `sink(x) : T` to it. The `ref(...)` and `atomic(...)` declaration forms went with the v0.2.79 parser drop: shared ownership is `Rc(S)` (an `Rc(RefCell(S))` when handles mutate the payload), atomic shared ownership `Arc(S)`, and a single-owner record a plain `struct(...)` with `self : &mut Self` mutators.",
-      "借用在每个容纳它的位置都写作 `x : &T`（只读）或 `x : &mut T`（独占）：参数、接收者（`self : &Self`）、闭包参数、`Fn(...)` 位置、局部借用（`y := &place`、`y := &mut place`）、捕获列表（`{ &y, z : &mut p }`）以及借用循环（`for(&mut xs, x => ...)`）。模式关键字 `imm(x)`、`mut(x)` 以及更早的 `inout(x)` 已被删除，表示消耗的 `own(x)` 与 `sink(x)` 也已删除：按值参数 `x : T` 取得所有权（`Copy` 实参被复制，其余实参被移动），`yo fix <path> --sink` 会把每个 `sink(x) : T` 改写为这种写法。`ref(...)` 与 `atomic(...)` 声明形式随 v0.2.79 的解析器删除而移除：共享所有权写作 `Rc(S)`（句柄需要修改载荷时用 `Rc(RefCell(S))`），原子共享所有权写作 `Arc(S)`，单一所有者的记录用普通 `struct(...)` 加 `self : &mut Self` 的修改方法。",
+      "A borrow is spelled `x : &T` (read-only) or `x : &mut T` (exclusive) in every slot that holds one: a parameter, a receiver (`self : &Self`), a closure parameter, an `Fn(...)` slot, a local borrow (`y := &place`, `y := &mut place`), a capture list (`{ &y, z : &mut p }`) and the borrowed loop (`for(&mut xs, x => ...)`). The mode words `imm(x)`, `mut(x)` and the older `inout(x)` were deleted, as were the consuming words `own(x)` and `sink(x)`: a by-value parameter `x : T` takes ownership (a `Copy` argument is copied, any other is moved), and `yo fix <path> --sink` rewrites every `sink(x) : T` to it. The `ref(...)` and `atomic(...)` declaration forms went with the v0.2.79 parser drop: shared ownership is `Rc(S)` (an `Rc(RefCell(S))` when handles mutate the payload), atomic shared ownership `Arc(S)`, and a single-owner record a plain `struct(...)` with `self : &mut Self` mutators. `comptime(x) :: v` says twice that `x` is compile time: it is spelled `x :: v`.",
+      "借用在每个容纳它的位置都写作 `x : &T`（只读）或 `x : &mut T`（独占）：参数、接收者（`self : &Self`）、闭包参数、`Fn(...)` 位置、局部借用（`y := &place`、`y := &mut place`）、捕获列表（`{ &y, z : &mut p }`）以及借用循环（`for(&mut xs, x => ...)`）。模式关键字 `imm(x)`、`mut(x)` 以及更早的 `inout(x)` 已被删除，表示消耗的 `own(x)` 与 `sink(x)` 也已删除：按值参数 `x : T` 取得所有权（`Copy` 实参被复制，其余实参被移动），`yo fix <path> --sink` 会把每个 `sink(x) : T` 改写为这种写法。`ref(...)` 与 `atomic(...)` 声明形式随 v0.2.79 的解析器删除而移除：共享所有权写作 `Rc(S)`（句柄需要修改载荷时用 `Rc(RefCell(S))`），原子共享所有权写作 `Arc(S)`，单一所有者的记录用普通 `struct(...)` 加 `self : &mut Self` 的修改方法。`comptime(x) :: v` 两次说明 `x` 属于编译期：它写作 `x :: v`。",
       "{ String } :: import(\"std/string\");\nlen_of :: (fn(imm(s) : String) -> usize)(s.len());\nexport(len_of);\n",
       "{ String } :: import(\"std/string\");\nlen_of :: (fn(s : &String) -> usize)(s.len());\nexport(len_of);\n",
       "`imm(s) : String` is the deleted mode-word spelling of the read-only borrow `s : &String`.",
@@ -2302,6 +2303,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "LIMIT :: usize(3);\nLimited :: trait(\n  (SPARE : usize) ?= usize(1),\n  used : (fn(self : &Self) -> usize)\n);\nPool :: struct(n : usize);\nimpl(Pool, Limited(used : (self -> (self.n + LIMIT))));\n",
       "`LIMIT` is one constant for every type; `SPARE` is a member with a default, and `Pool.SPARE` is 1.",
       "`LIMIT` 是所有类型共用的一个常量；`SPARE` 是带默认值的成员，`Pool.SPARE` 为 1。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TYPED_BINDING_FORM,
+      "a type is written beside `:=` or `::`, or a struct's field has a value and no type",
+      "在 `:=` 或 `::` 旁边写了类型，或者结构体的字段只有值而没有类型",
+      "A statement or a field of a struct is `(x : T) := v` or `(x : T) :: v`; or a field of a struct is `x := v`.",
+      "某条语句或结构体的某个字段写成了 `(x : T) := v` 或 `(x : T) :: v`；或者结构体的某个字段写成了 `x := v`。",
+      "`x := v` and `x :: v` take the type from the value. When the type is written, the operator is `=`, and the left side says whether the name is compile time: `(x : T) = v` for a run-time binding, `(comptime(x) : T) = v` for a constant. `x :: T(v)` says the same as the second, for a type that converts the value. In a `struct(...)`, a field that each value holds is `x : T`, with a default `(x : T) ?= v`, and a constant of the type is `x :: v`, read as `S.x`. `:=` makes a value when the program runs, and a type has no such field.",
+      "`x := v` 和 `x :: v` 从值得到类型。写出类型时，运算符是 `=`，由左侧说明这个名字是否属于编译期：运行时绑定写作 `(x : T) = v`，常量写作 `(comptime(x) : T) = v`。对于能够转换该值的类型，`x :: T(v)` 与后者相同。在 `struct(...)` 中，每个值都持有的字段写作 `x : T`，带默认值时写作 `(x : T) ?= v`；类型的常量写作 `x :: v`，以 `S.x` 读取。`:=` 在程序运行时产生值，而类型没有这样的字段。",
+      "(LIMIT : usize) :: 64;\nRing :: struct((size : usize) :: 8, head : usize);\n",
+      "(comptime(LIMIT) : usize) = 64;\nRing :: struct((comptime(size) : usize) = 8, head : usize);\nSPARE :: usize(LIMIT - Ring.size);\n",
+      "`LIMIT` and `Ring.size` are constants of the type `usize`.",
+      "`LIMIT` 和 `Ring.size` 是类型为 `usize` 的常量。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────

@@ -179,6 +179,30 @@ struct Point {
 };
 ```
 
+### 结构体的常量
+
+字段 `name :: value` 是类型的常量。值不持有它，构造调用不给出它，模式也不写它的名字。它以 `S.name` 读取。写出类型时，它是 `(comptime(name) : T) = value`。
+
+```yo
+{ assert } :: import("std/assert");
+
+Ring :: struct(
+  capacity :: usize(8),
+  (align : usize) ?= usize(4),
+  (comptime(tag) : i64) = 7,
+  head : usize
+);
+
+main :: (fn() -> unit)({
+  r := Ring(head : usize(2));
+  assert(r.head < Ring.capacity, "从类型读取，或从值读取：`r.capacity`");
+  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` 和 `head`");
+});
+export(main);
+```
+
+模块就是这样的类型：`import(...)` 给出一个值，它的各个定义就是它的常量。常量也可以在 `impl` 中给出：`impl(S, NAME : value)`，读取方式相同。在结构体中写 `name := value` 是错误 E0647。
+
 ### 修改部分字段
 
 要修改结构体值的部分字段，把值移动到一个 `mut` 绑定中，再给要改的字段赋值。移动取走整个值，之后 `base` 不再可用（要保留原值，从 `base.clone()` 开始）；被覆盖字段的旧值在赋值处被释放。带默认值的字段 `(port : i32) ?= i32(8080)` 在构造调用中可以省略。

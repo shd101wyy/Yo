@@ -186,6 +186,30 @@ struct Point {
 };
 ```
 
+### Constants of a struct
+
+A field `name :: value` is a constant of the type. A value does not hold it, a constructor call does not give it, and a pattern does not name it. It is read as `S.name`. When its type is written it is `(comptime(name) : T) = value`.
+
+```yo
+{ assert } :: import("std/assert");
+
+Ring :: struct(
+  capacity :: usize(8),
+  (align : usize) ?= usize(4),
+  (comptime(tag) : i64) = 7,
+  head : usize
+);
+
+main :: (fn() -> unit)({
+  r := Ring(head : usize(2));
+  assert(r.head < Ring.capacity, "read from the type, or from a value: `r.capacity`");
+  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` and `head`");
+});
+export(main);
+```
+
+A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. `name := value` in a struct is error E0647.
+
 ### Changing some fields
 
 To change some fields of a struct value, move the value into a `mut` binding and assign the fields that change. The move takes the whole value, so `base` is gone afterwards (start from `base.clone()` to keep it), and each overwritten field's old value is dropped at its assignment. A field with a default, `(port : i32) ?= i32(8080)`, may be left out of a constructor call.
