@@ -13,7 +13,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
-{ cell_handle_view, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ can_optimize_as_nullable_pointer, cell_handle_view, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { type_carries_origin, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Body, Step, OwnKind } :: import("../../yir/body.yo");
@@ -138,7 +138,8 @@ same_val :: (fn(a : &Val, b : &Val, ensures(same || !match(a, Rc(.Sym(x)) => mat
 /// symbols there were when its value was there first: a part is as old as the
 /// value it is a part of, and what a reference points at as old as the moment
 /// the state speaks of.
-Symbol :: struct(ty : TypeValue, entry : bool, why : String, born : usize);
+/// `address`: it is the address of a place, so no null pointer.
+Symbol :: struct(ty : TypeValue, entry : bool, why : String, born : usize, address : bool);
 Symbols :: struct(
   all : ArrayList(Symbol),
   /// `<symbol>/<part>` to the symbol of that part.
@@ -152,7 +153,7 @@ impl(
   fresh : (fn(self : &mut Self, ty : &TypeValue, entry : bool, why : &str, ensures((id == old(self.all.len())) && (self.all.len() == (id + usize(1))))) -> (id : usize))({
     // What a refined type promises is no fact yet.
     refined := match(ty, Rc(.RefineT(..)) => true, _ => false);
-    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry, why : if(refined && why.is_empty(), String.from("refinement"), why.to_string()), born : self.all.len()));
+    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry, why : if(refined && why.is_empty(), String.from("refinement"), why.to_string()), born : self.all.len(), address : false));
     self.all.len() - usize(1)
   }),
   /// The part `key` of symbol `of`, of type `ty`: one symbol for one part.
@@ -220,6 +221,27 @@ variant_payloads :: (fn(ty : &TypeValue, ensures(vs.is_none() || match(ty, Rc(.B
     step_base(ty),
     Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => if(is_ref, Option(SharedList(SharedList(TypeValue))).None, Option(SharedList(SharedList(TypeValue))).Some(Rc.clone(vfs))),
     _ => .None
+  )
+);
+/// An enum by value whose tag is its payload: C has the payload alone, a
+/// pointer, and a null one is the variant without a payload
+/// (`can_optimize_as_nullable_pointer`, which the layout asks as well). The
+/// variant with the payload, when a value made as that variant may turn out to
+/// be the other. A reference, a `Box` and a counted handle are never null
+/// (the second promise of `unsafe` code); any other payload may be.
+nullable_variant :: (fn(ty : &TypeValue, ensures(match(&w, .Some(i) => (i.* < usize(2)), .None => true))) -> (w : Option(usize)))(
+  match(
+    can_optimize_as_nullable_pointer(&step_base(ty)),
+    .Some(payload) => if(
+      match(step_base(&payload), Rc((.Reference(..) | .Struct(..) | .EnumT(..))) => true, _ => false),
+      Option(usize).None,
+      match(
+        variant_payloads(ty),
+        .Some(vs) => if(vs.len() == usize(2), match(vs.get(usize(0)), .Some(first) => .Some(if(first.len() == usize(0), usize(1), usize(0))), .None => .None), .None),
+        .None => .None
+      )
+    ),
+    .None => .None
   )
 );
 // ---------------------------------------------------------------------------
@@ -404,5 +426,5 @@ goes_through_owned :: (fn(loc : &Loc, ensures(!owned || (loc.path.len() > usize(
 export(owns_memory);
 export(Root, PathStep, Loc, path_step, same_loc, goes_through_counted, goes_through_owned);
 export(ValNode, Val, same_term, same_val, Symbol, Symbols);
-export(path_step_type, Referent, referent_of, record_fields, variant_payloads);
+export(path_step_type, Referent, referent_of, record_fields, variant_payloads, nullable_variant);
 export(Reach, either_reach, reach_of);
