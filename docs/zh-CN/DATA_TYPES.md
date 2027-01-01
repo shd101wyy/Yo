@@ -6,82 +6,53 @@ Yo 程序用来构造数据的类型：原始类型、结构体、元组、数�
 
 ## 类型
 
-类型可以具有以下**Kind**：
-
-- Type
-  - i32
-  - bool
-  - ...
-
-### Type
+每个类型都是 `Type` 类型的值，在编译期已知。
 
 #### 原始类型
 
-- `unit`（unit 类型）
-- `bool`（true 或 false）
-- `u8`（8 位无符号整数）
-- `u16`（16 位无符号整数）
-- `u32`（32 位无符号整数）
-- `u64`（64 位无符号整数）
-- `i8`（8 位有符号整数）
-- `i16`（16 位有符号整数）
-- `i32`（32 位有符号整数）
-- `i64`（64 位有符号整数）
-- `f32`（32 位浮点数）
-- `f64`（64 位浮点数）
-- `usize`（指针大小。在 32 位系统上为 `u32`，在 64 位系统上为 `u64`）
-- `isize`（有符号指针大小。在 32 位系统上为 `i32`，在 64 位系统上为 `i64`）
+| 类型 | 持有什么 |
+| --- | --- |
+| `unit` | 唯一的值 `()` |
+| `bool` | `true` 或 `false` |
+| `i8`、`i16`、`i32`、`i64` | 8、16、32、64 位有符号整数 |
+| `u8`、`u16`、`u32`、`u64` | 8、16、32、64 位无符号整数 |
+| `isize`、`usize` | 与指针同宽的有符号、无符号整数：64 位目标上是 64 位，wasm32 上是 32 位 |
+| `f32`、`f64` | 32、64 位浮点数 |
+| `never` | 没有值：不返回的调用的类型（[FUNCTIONS.md](./FUNCTIONS.md#never-类型)） |
 
-#### 编译期已知类型：
+#### 复合类型
 
-- `comptime_int`（编译期已知的整数类型）
-- `comptime_float`（编译期已知的浮点类型）
-- `comptime_str`（编译期已知的字符串类型）
-- `ComptimeList`（编译期已知的列表类型）
+| 类型 | 是什么 |
+| --- | --- |
+| `struct(...)`、`newtype(...)` | 具名字段；恰好一个字段 |
+| `enum(...)` | 若干变体之一 |
+| `union(...)` | 共用存储的字段，与 C 相同 |
+| `Tuple(T1, T2)` 或 `(T1; T2)` | 按位置排列的字段 |
+| `Array(T, N)` 或 `[T; N]` | `N` 个元素，个数在编译期已知 |
+| `String`、`str` | 文本：`String` 拥有自己的字节，`str` 是 `&str` 后面那段非定长的字节。字符串字面量是 `&(str, static)`（[STRINGS.md](./STRINGS.md)） |
+| `Box(T)` | 堆上的一个值，只有一个所有者 |
+| `Rc(T)`、`Arc(T)` | 堆上的一个值，由多个句柄共享；`Arc` 的计数是原子的 |
+| `&T`、`&mut T` | 引用（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)） |
+| `*T` | 裸指针，用于不安全代码（[FFI.md](./FFI.md)） |
+| `Impl(Trait)`、`Dyn(Trait)` | 由 trait 说明的类型，分别在编译期和运行时确定（[TRAITS.md](./TRAITS.md#impl-类型)、[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)） |
 
-#### C 兼容类型：
+#### 编译期类型
 
-- `char`（C char 类型）
-- `short`（C short 类型）
-- `ushort`（C unsigned short 类型）
-- `int`（C int 类型）
-- `uint`（C unsigned int 类型）
-- `long`（C long 类型）
-- `ulong`（C unsigned long 类型）
-- `longlong`（C long long 类型）
-- `ulonglong`（C unsigned long long 类型）
-- `longdouble`（C long double 类型）。精度由目标平台决定：x86-64 Linux 与 macOS 为 64 位，arm64 Linux 与 wasm32 为 113 位，arm64 macOS 与微软的 C 编译器为 53 位，即 `double`
-- `void`（C void 类型，主要用于指针，如 `*(void)`）
+`comptime_int`、`comptime_float`、`comptime_str` 和 `ComptimeList` 只在编译程序时存在。无类型字面量的类型是前两种，见
+[SYNTAX.md](./SYNTAX.md#整数字面量与编译期整数)。
 
-#### 类型全域：
+#### C 类型
 
-- `Type`（所有类型的类型）
-
-#### 复合类型：
-
-- 用 `struct(...)` 定义的结构体
-- 用 `enum(...)` 定义的枚举 / ADT
-- 用 `union(...)` 定义的联合体
-- 共享单元：`Rc(T)`（非原子引用计数）与 `Arc(T)`（原子引用计数），以及唯一所有的单元 `Box(T)`
-- 固定大小数组：`Array(T, N)` 或 `[T; N]`
-- 字符串：无大小的 `str`、`&str`（胖引用），以及拥有缓冲区的 `String`；字符串字面量是 `&(str, static)`
-- 用 `newtype(...)` 定义的新类型
-- 元组：`Tuple(T1, T2, ...)` 或 `(T1; T2; ...)`
-
-#### 指针类型：
-
-- `*(T)`（指向 T 的指针）
-
-#### 静态/动态分派类型：
-
-- `Impl(Trait)`（实现了 Trait 的静态分派类型）
-- `Dyn(Trait)`（动态分派：非定长的 trait 对象，放在 `Box(Dyn(Trait))`、`Rc(Dyn(Trait))` 或 `&Dyn(Trait)` 这样的指针后面使用；见 [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）
+`char`、`short`、`int`、`long`、`longlong`，以及无符号的 `ushort`、`uint`、`ulong`、`ulonglong`，就是 C 的类型，宽度由目标平台的
+C 编译器决定。`longdouble` 是 C 的 `long double`：精度在 x86-64 Linux 与 macOS 上为 64 位，在 arm64 Linux 与 wasm32 上为
+113 位，在 arm64 macOS 与微软的 C 编译器上为 53 位，即 `double`。`void` 只写在指针后面：`*void`。
 
 #### 非定长类型
 
-没有自身大小的类型只能放在指针后面：`&T`、`&mut T`、`*T`，或者 `Box(T)` 这样的拥有型句柄。共有三种：
+没有自身大小的类型只能放在指针后面：`&T`、`&mut T`、`*T`，或者 `Box(T)` 这样的拥有型句柄。共有四种：
 
 - `[T]`（`Slice(T)`），一段 `T`，其长度由指针携带。`unsize(&a)` 把 `&Array(T, N)` 变成 `&[T]`（`&mut a` 和 `*Array(T, N)` 同理），而 `&xs(a..b)` 是对容器一部分的视图，不做复制，该容器的 `Index(Range(usize))` impl 的 `Output : [T]`。`size_of_val(s)` 和 `align_of_val(s)` 通过指针测量。
+- `str`，一段 UTF-8 字节（[STRINGS.md](./STRINGS.md#str-与-str)）。
 - `Dyn(Trait, ...)`，trait 对象，其指针携带虚表（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）。
 - 最后一个字段是非定长的结构体。
 
@@ -168,7 +139,13 @@ my_point := Point(
   x : i32(10),
   y : i32(20)
 );
+same := Point(i32(10), i32(20)); // 按字段顺序给出时可以省略标签
+{ x, y : height } := my_point; // 按名字取出字段：x = 10，height = 20
+_(a, b) := same; // 按位置取出字段
 ```
+
+方法写在 `impl` 中（[FUNCTIONS.md](./FUNCTIONS.md#类型方法)）。带有 `derive(T, Copy, Clone)` 的结构体在赋值时被复制，
+否则被移动。
 
 内存布局与下面的 C 代码相同
 
@@ -265,9 +242,8 @@ my_i32_tuple := (12,); // my_i32_tuple: (i32;)
 
 mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; &(str, static))
 (a, b, c) := mixed_tuple; // a: i32, b: bool, c: &(str, static)
-a := mixed_tuple.0;
-b := mixed_tuple.1;
-c := mixed_tuple.2;
+first := mixed_tuple.0; // i32
+second := mixed_tuple.1; // bool
 
 // 注意：只有 1 个元素的元组类型仍需要分隔符：`(i32)` 就是 `i32`。
 MyTuple :: (
@@ -348,7 +324,7 @@ ones :: Array(i32, 5).comptime_fill(1); // 编译期数组
 
 ```yo
 arr :: [1, 2, 3, 4, 5];
-len := arr.len(); // 5（运行时读取；长度也在类型里）
+len := arr.len(); // 5
 // 适用于泛型数组
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // 返回 n
 ```
@@ -364,7 +340,7 @@ Yo 可以使用 `_` 来推断数组长度：
 arr1 :: Array(i32, _)(1, 2, 3); // Array(i32, 3)
 arr2 :: [i32 ; _](10, 20, 30, 40); // Array(i32, 4)
 // 字面量语法推断长度
-arr3 :: [1, 2, 3]; // Array(i32, 3)
+arr3 :: [i32(1), 2, 3]; // Array(i32, 3)
 // 空数组
 empty :: Array(i32, _)(); // Array(i32, 0)
 // 嵌套数组推断
@@ -373,6 +349,9 @@ nested :: Array(Array(i32, _), _)(
   Array(i32, _)(4, 5, 6)
 ); // Array(Array(i32, 3), 2)
 ```
+
+无类型字面量 `[1, 2, 3]` 的元素是 `comptime_int`，直到某个槽位给出它们的类型
+（[SYNTAX.md](./SYNTAX.md#整数字面量与编译期整数)）。
 
 **限制**：不能在没有初始化的变量绑定中使用 `_`：
 
@@ -404,7 +383,7 @@ assert(arr2(usize(0)) == i32(10), "arr2 已修改");
 
 ## 代数数据类型 (ADT)
 
-ADT 本质上是另一种记录类型，带有一个隐藏的 `tag` 字段来指示变体类型。
+枚举是有若干变体的类型，每个变体有自己的字段。一个值持有其中一个变体，由隐藏的 `tag` 指明是哪一个。
 
 一个值持有哪个变体，要到程序运行时才知道，所以载荷通过 [`match`](./PATTERN_MATCHING.md) 取得，它的其他分支说明值持有别的变体时怎么办。在有多个变体的枚举上写 `e.field` 是错误 E0411，错误的帮助信息会写出相应的 `match`。判断依据是声明的类型，而不是对该值已知的信息：`e := E.V(...)` 之后写 `e.field` 同样是此错误。
 
@@ -437,9 +416,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-ADT 还有一些优化。例如，如果 ADT 只有一个变体，`tag` 字段将被省略。
-
-此外，如果只有一个变体且只有一个字段，将直接使用字段类型而不是将其包装在记录中。这类似于 Haskell 中的 [newtype](https://wiki.haskell.org/Newtype)。
+在内存中，枚举是一个标签加上所持变体的载荷，大小按最大的载荷计算。只有一个变体的枚举也带标签，所以只包一个值的类型应写成
+`newtype`，它没有开销。指针或句柄（`Rc`、`Arc`、`Box`）的 `Option` 没有标签：`.None` 就是空指针
+（[FFI.md](./FFI.md#句柄的-option-就是一个指针)）。
 
 ```yo
 Option :: (fn(comptime(T) : Type) -> comptime(Type))(
@@ -519,24 +498,9 @@ union MyNumber {
 
 ## Newtype
 
-`newtype` 关键字定义一个只有单个字段的结构体，同时可以在一个声明中定义方法、常量和 trait 实现。它提供零开销抽象 —— 在运行时与被包装的类型完全相同，但在编译期是一个独立的类型。这类似于 Haskell 的 `newtype`。
-
-**核心特性：**
-
-- 零运行时开销（无包装分配）
-- 通过独立类型实现类型安全
-- 内联定义方法和常量
-- 定义中包含 trait 实现
-- 通过字段名访问被包装的值
-
-**语法：**
-
-```yo
-newtype(
-  // 只有一个字段
-  field_name : FieldType
-);
-```
+`newtype(field : T)` 是恰好有一个字段、没有开销的结构体：运行时它就是被包装的值，编译期它是一个独立的类型，
+相当于 Haskell 的 `newtype`。需要 newtype 的地方不接受 `T`，反之亦然：用 `UserId(value : 3)` 包装，用 `id.value` 读取。
+方法、常量和 trait 实现与结构体一样写在 `impl` 中；派生了 `Copy` 的 newtype 才是 `Copy`。
 
 **示例：**（见 `std/string/rune.yo`）：
 
@@ -643,9 +607,20 @@ export(Level);
 
 ## 集合
 
-完整的集合类型及其 API 请参阅 `std/collections`。
+每种集合是 `std/collections` 的一个模块，是只有一个所有者的值：
 
-Yo 在标准库中提供了高效的、唯一所有的集合类型。
+| 类型 | 模块 | 是什么 |
+| --- | --- | --- |
+| `ArrayList(T)` | `array-list` | 在末尾增长的列表 |
+| `Deque(T)` | `deque` | 环形缓冲区，两端操作都是 O(1) |
+| `HashMap(K, V)` | `hash-map` | 哈希映射，没有顺序 |
+| `OrderedMap(K, V)` | `ordered-map` | 保持键插入顺序的哈希映射 |
+| `BTreeMap(K, V)` | `btree-map` | 按键排序的映射，支持区间 |
+| `HashSet(T)` | `hash-set` | 哈希集合 |
+| `BTreeSet(T)` | `btree-set` | 有序集合 |
+| `PriorityQueue(T)` | `priority-queue` | 二叉堆：`pop` 给出最大的元素 |
+
+`yo context std/collections/hash-map` 会列出这样一个模块提供的内容。
 
 ### 修改集合：修改方法接收 `&mut self`
 

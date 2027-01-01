@@ -19,3 +19,6 @@ error: Failed to evaluate the match scrutinee expression: true
 
 `match(i32(3), i32(3) => …, _ => …)` works, and so does a `match` on a variable
 or a constant that is `true`. The cause is not traced.
+
+2027-01-01: the same for an untyped number and for a string written out, `match(1, 1 => …, _ => …)`
+and `match("a", "a" => …, _ => …)`.

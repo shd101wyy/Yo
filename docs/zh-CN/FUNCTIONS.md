@@ -9,7 +9,7 @@
 
 函数使用 `::` 运算符进行编译期定义，或使用 `:=` 作为运行时值。
 
-模块级的 `::` 定义、`impl(...)` 注册与 `derive(T, ...)` 语句与顺序无关：函数可以调用文件中稍后定义的函数、以自己的名字递归、或使用 `impl` 或 `derive` 位于其下方的方法。import、`open`、pragma 与运行期全局变量仍保持源码顺序。参见[定义顺序](./MODULES.md#定义顺序)。
+模块级的 `::` 定义、`impl(...)` 注册与 `derive(T, ...)` 语句与顺序无关：函数可以调用文件中稍后定义的函数、以自己的名字递归、或使用 `impl` 或 `derive` 位于其下方的方法。import、pragma 与运行期全局变量仍保持源码顺序。参见[定义顺序](./MODULES.md#定义顺序)。
 
 ```yo
 // 带显式类型的函数声明
@@ -17,8 +17,8 @@
 add :: (fn(x : i32, y : i32) -> i32)(
   x + y // 函数体
 );
-// 用函数体调用函数类型可以创建一个函数值
-// 或者先定义类型，再实现
+// 一个定义就是把函数类型应用到函数体上
+// 也可以先写类型，再写函数体
 comptime(add2) : (fn(x : i32, y : i32) -> i32);
 add2 = _(x + y); // 这里的 `_` 从 `add2` 推断函数类型
 // 或者用匿名函数定义函数体
@@ -48,31 +48,56 @@ p1 := I32Point(x : 3, y : 4);
 p2 := BoolPoint(x : true, y : false);
 ```
 
-## 参数模式是函数类型的一部分
+## 参数模式
 
-`fn(x : &mut i32) -> unit`、`fn(x : &String) -> usize` 和 `fn(x : String) -> usize` 是三个不同的类型：`&mut T` 参数是对调用方位置的独占借用，`&T` 参数是只读（共享）借用，普通参数是**按值**传递。`Copy` 类型的按值参数得到一份副本；显式复制类型（只能移动的值、没有 `Copy` 的纯数据，或 `Rc`/`Arc` 句柄）的按值参数会消耗其实参，调用方的绑定在调用处结束。闭包或函数实参总是移动。无论参数类型是否为 `Copy`，模式都是类型的一部分，所以 `fn(x : &i32)` 与 `fn(x : i32)` 也不同。函数值只能放进参数模式相同的位置，无论它经由哪条路径到达：绑定到带类型的名字、作为实参传给 `fn(...)` 或 `Impl(Fn(...))` 参数、存入字段、作为返回值，或由 `dyn(...)` 包装成 `Dyn(Fn(...))`。闭包字面量采用它所在位置的参数模式：
+| 参数 | 函数得到 | 调用 |
+| --- | --- | --- |
+| `x : T` | 自己的值：`T` 是 `Copy` 时是副本，否则是调用方移过来的值 | `f(x)` |
+| `x : &T` | 可以读取的引用 | `f(&x)` |
+| `x : &mut T` | 可以读写的引用，期间没有别人使用这个位置 | `f(&mut x)` |
+
+通过引用读写值要写 `.*`；字段、方法和元素则不需要：
+
+```yo
+Counter :: struct(n : i32);
+bump :: (fn(x : &mut i32) -> unit)({
+  x.* = (x.* + i32(1)); // 不带 `.*` 的 `x = …` 是错误 E0926
+});
+total :: (fn(c : &Counter, more : &i32) -> i32)(c.n + more.*);
+```
+
+引用、引用会冻结什么以及存活多久，见
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#函数与参数)。
+
+**模式是函数类型的一部分。** `fn(x : &mut i32) -> unit`、`fn(x : &i32) -> unit` 和 `fn(x : i32) -> unit` 是三种类型，
+函数值只能放进模式相同的位置：带类型的名字、实参、字段、结果或 `dyn(...)`。闭包字面量采用它所在位置的模式。
+函数类型中的每个参数都有标签：写 `Fn(v : &T) -> R`，不写 `Fn(&T)`。
 
 ```yo
 bump :: (fn(x : &mut i32) -> unit)({
   x.* = (x.* + i32(1));
 });
-(f : (fn(x : &mut i32) -> unit)) = bump; // 可以
-(g : (fn(x : i32) -> unit)) = bump; // 错误：Incompatible types
+(f : (fn(x : &mut i32) -> unit)) = bump; // OK
+(g : (fn(x : i32) -> unit)) = bump; // error[E0601]: Incompatible types
 ```
 
-唯一的例外是 `impl` 成员的接收者：trait 中声明为 `self : &mut Self` 的方法在该类型是 `Copy` 时可以用 `self : Self` 实现。对其他类型这是错误 E0602：经由 trait 的调用传入的是借用，成员无法从中取走值。
+有一种成员可以与它的 trait 不同：声明为 `self : &mut Self` 的方法，在类型是 `Copy` 时可以用 `self : Self` 实现。
+对其他类型这是错误 E0602，因为经由 trait 的调用传入的是借用，成员无法把值从中取出。
 
-`&T` 与 `&mut T` 是位置所写的借用**模式**：它们加在参数、接收者（`self : &Self`、`self : &mut Self`）、闭包参数（`(v : &T) => ...`）或带标签的 `Fn` 位置（`Fn(v : &T) -> R`；不接受无标签的 `Fn(&T)`）的类型之前。在类型单独出现的任何地方（`T :: &i32`、`ArrayList(&T)`、`Option(&T)`、结构体字段 `f : &T`），借用符号构成**引用类型**（见下文“引用类型”）；`&&T` 是指向引用的引用：对引用绑定 `r` 写 `&r` 借出的是 `r` 本身（`&&T`；对 `mut(r)` 绑定写 `&mut r` 得到 `&mut &T`），对引用字段写 `&h.r`、对任何类型为引用的位置写 `&p` 同样如此，因此参数 `a : &mut &(T, p)` 可以让调用者的引用改指向别处。没有任何转换会把 `&&T` 变成 `&T`：对所指值的再借用写作 `&r.*`，方法调用经由 `(&r).m()` 与 `rr.*.m()`（方法探测的解引用步骤）找到所指值的方法；对 `&&T` 绑定直接写 `rr.m()` 不会被解析，`rr.clone()` 除外：每个 `&T` 都是 `Clone`，它的克隆就是复制，因此 `rr.clone()` 是 `rr` 所指向的那个 `&T`，与 Rust 的 `<&T as Clone>::clone` 相同（`rr.*.clone()` 克隆的是被指向的值）。借用结果（`-> &T` / `-> &mut T`）是投影：函数体产出用结果符号书写、以借用参数为根的位置，并通过下标（`x(i)`）到达（[TRAITS.md](./TRAITS.md#投影)）。
+参数名不能被赋值，也不能以 `&mut` 借出：先绑定它，`mut(y) := x;`。
 
-**Origin**。参数的引用可以写出它的 **origin**，即它可能指向的位置集合：`x : &(T, p)` 与 `x : &mut(T, p)`，其中 `p` 在签名的 `generic(...)` 子句中以种类 `Origin` 声明，就像类型参数以 `Type` 声明一样。多个已声明 origin 的并集写成元组：`&(T, (p, q))`。空 origin 写作 `static`：任何文件都可以写出它，并且它会被检查（E0923）：只有不借用任何位置的值（字面量、对 `static` 类型位置的读取、不可变模块级绑定的 `&G`）才能流入它。第二个参数按其种类解读，必须是 origin：那里出现类型是未编码的错误（Yo 把元组类型写作 `Tuple(A, B)`，所以指向元组的引用是 `&Tuple(A, B)`），未被任何 `generic(p : Origin)` 声明的名字或另一个参数的名字也是如此。origin 参数不是类型参数，所以只对 origin 抽象的函数不是泛型函数，只编译一次。投影的结果类型也可以写出 origin：`-> &(T, p)` 借自 origin 参数，`-> &(T, xs)` 借自引用参数 `xs`，`-> &(T, (p, xs))` 借自两者之一。方法的结果可以写出它所在 impl 的 origin 参数，就像 Rust 的 `Entry<'a, K, V>::or_insert(self) -> &'a mut V`：对 `impl(generic(p : Origin), H(p), get : (fn(self : &Self) -> &(i32, p))(…))`，调用通过匹配接收者的类型绑定 `p`，所以对 `h : H(x)` 调用 `h.get()` 借自 `x`，可以比 `h` 活得更久，并在存活期间冻结 `x`；没有任何参数的类型写出的名字（调用无法绑定它）是未编码的错误。按值参数的位置属于被调函数自己的栈帧，所以对 `v : T` 写 `-> &(T, v)` 是错误 E0912。结果的 origin 会被检查。一次调用只冻结结果 origin 指名的那些实参：`pick` 返回 `-> &(T, a)` 时，`r := pick(&a, &b)` 之后只要 `r` 还活着，`b` 仍然可写；省略的结果 origin 指名每个引用参数，所以省略 origin 的调用发生冲突时，诊断会附带一条说明，指出是哪个参数以及能释放它的写法。函数体产出的位置必须从 origin 指名的参数出发到达：从另一个参数出发是错误 E0923，从局部绑定或按值参数出发是 E0912。impl 的结果 origin 必须包含在它的 trait 方法的结果 origin 之内，引用结果如此，携带 origin 的按值结果（如 `-> Option(&(T, self))`）也如此（更窄可以接受；更宽，或在 trait 写出 origin 时省略，是 E0923），`Dyn` 调用按 trait 的签名映射结果 origin。origin 不属于类型的身份，唯一的例外是它是否为空 `static` 这一位：`Option(&(X, static))` 与 `Option(&X)` 是两个实例，具名 origin 仍然擦除。因此 `fn(generic(p : Origin), v : &(i32, p)) -> i32` 与 `fn(v : &i32) -> i32` 是同一个函数类型，生成的 C 也相同；`-> &(T, xs)` 与 `-> &T` 亦然。闭包 trait 可以返回引用，`Fn(s : &T) -> &U`（它的 origin 按调用计算，即该次调用的引用实参，从不写出）：具名投影，或函数体产出从自身参数出发到达的 `&place` 的闭包字面量，可以填入这个槽位；产出它所捕获位置的闭包是错误 E0923。投影可以通过任何投影类型的值调用：`fn(...) -> &T` 类型的参数或字段、`Impl(Fn(...) -> &T)` 与 `Dyn(Fn(...) -> &T)`。引用的被指类型（`&mut &(T, p)`）、局部绑定的标注和闭包 trait 的结果不写 origin。`Origin` 与 `Type` 一样是保留的类型名。
+### 签名中的来源
 
-**引用类型**。在槽位之外，`&T`、`&mut T`、`&(T, o)` 与 `&mut(T, o)` 表示引用类型：结构体或枚举的字段（`struct(at : &(i32, p), lo : usize)`）、类型实参（`Option(&i32)`、`ArrayList(&(i32, (x, y)))`）或别名（`R :: &i32`）。类型构造器用 `comptime(p) : Origin` 声明 origin 参数，并应用于一个按名字解读的 origin，`View(x)`：绑定的位置（局部绑定、参数、模块级绑定）、作用域中的 origin 参数，或并集 `(x, y)`。不写 origin 的字段 `&T` 得到它自己的新 origin。类型不能把自己的字段当作 origin（`next : &(i32, self.value)` 是错误 E0924）：值内部的每个引用都指向外部，因此移动值不会使引用悬空。origin 不属于类型的身份：`View(x)` 与 `View(y)`、`Option(&(i32, x))` 与 `Option(&(i32, y))` 是同一个类型、同一个 C 结构体。不接受 origin 的位置以错误 E0909 拒绝带 origin 的类型：`extern` 签名（FFI 使用裸指针）和模块级绑定。引用类型之上的**内联复合类型**——值语义的结构体或枚举（包括无字段变体 `Option(&mut i32).None`）、元组、数组——可以构造并按值传递。构造调用借用每个引用字段的位置（`at : &x`、`at : &mut x`），绑定冻结被借用的根（E0911）；返回 origin 指向本函数局部量的值是 E0912。`&T` 字段是 `Copy`（拷贝共享其指针），`&mut T` 字段使持有者只能移动，除非其类型声明 `derive(..., Copy, Clone)`；在 C 中引用字段是 `const T*` / `T*`。绑定引用载荷的 `match` 分支（在 `Option(&T)` 或 `Option(&Dyn(Trait))` 上的 `.Some(r)`）把 `r` 绑定为引用，与 `r := &x` 相同。`r.f`、`r.m()` 与 `r.*` 经由它读取，`f(r)` 把它直接借给 `&T` 参数，而通过 `&` 载荷写入是 E0908。经由 `&` 被匹配值（`match(&x, …)`，或直接匹配的 `&T` 引用）时，`&mut` 载荷绑定为其引用物的 `&` 再借用，与经由 `&` 路径读取 `&mut` 字段相同：通过它写入，或把它存入 `&mut` 槽位，都是 E0908。`r` 存活期间，被匹配值中的引用所指向的位置被冻结（E0911）。结果类型携带 origin 的函数，其 `&T` 参数按指针传递，与投影相同，因此由该参数构造的 `.Some(r)` 指向调用者的位置。`match(&x, …)` 的绑定同样是指向 `x` 所在位置的引用，因此作为 `Option(&T)` 返回的 `match(&h.v, .Some(s) => .Some(s), .None => .None)` 指向 `h` 内部。引用类型的字段用 `.*` 读取（`h.f.*`），用一次存储让它重新指向：`h.f = &y` 存入一次借出，`h.f = r` 存入引用 `r`，这次存储按整个持有者的存储 `h = H(f : &y, …)` 检查（持有者需要 `mut(h)` 或一条 `&mut` 路径；`h` 以及经由 `h.f` 到达的位置都不能有存活的借用；持有者保留原先持有的，并且现在也持有 `y`，`y` 必须比它活得久，E0911；字段声明的 origin 必须包含 `y` 的，E0923）。`v` 是值时 `h.f = v` 是 E0926：字段所指向的位置经由 `&mut` 字段用 `h.f.* = v` 写入。对 `&` 字段写 `&mut h.f` 借出字段本身，即 `&mut &(T, p)`，于是被调用方可以让它重新指向。`ArrayList(&T)` 与 `Box(&T)` 可以持有引用；其他集合或计数句柄中的引用（`Deque(&T)`、`HashMap(K, &T)`、`Rc(&T)`）是 E0909。单元（`Cell`、`RefCell`、你自己的 `UnsafeCell`）之下的引用是不变的：经 `&` 的存储必须留在单元携带的来源之内。
+返回引用的函数，或返回值中含有引用的函数，用**来源**（origin）说明结果借自哪里：`&(T, p)` 是指向 `p` 的 `&T`。
 
-**`Escapable` 与经由句柄的借用**。prelude 的标记 trait `Escapable` 对不携带 origin 的类型成立：引用、任何持有引用的类型、带借用捕获的闭包以及借用的 future 都不是 `Escapable`；其他所有类型都是。它像 `Send` 一样由类型的结构推导，从不手写实现（`impl(T, Escapable())` 是错误）。泛型函数用 `where(T <: Escapable)` 声明它，把 `T` 绑定为带 origin 的类型的调用在该调用处报错误 E0909。`Rc(V)` 与 `Arc(V)` 只接受 `Escapable` 的载荷，因此对持有引用的 `v` 调用 `Rc.new(v)` 以同样的消息报 E0909：计数单元的载荷在最后一个句柄消失时才释放，那个时刻无法与任何借用对照检查。共享借用可以穿过句柄的解引用：`r := &h.*.x` 与捕获 `{ x : &h.*.x }` 借用载荷，以句柄的位置为 origin，因此借用存活期间 `h` 被冻结（丢弃、移动或重新赋值它是 E0911；另一个句柄的丢弃没有问题，因为被冻结的 `h` 仍持有载荷）。经由句柄的载荷是只读的，所以 `&mut h.*.x` 仍是错误 E0919。
-
-**`TrivialDrop`**。prelude 标记 `TrivialDrop` 对值不拥有任何 arena 重置时必须释放之物的类型成立：没有 `Drop` 实现、没有 `Rc`/`Arc`/`Box` 或拥有缓冲区的字段、没有 `Dyn`、没有 `&mut` 捕获（`!type_contains_rc_cell_or_move_only(T)`）。它像 `Escapable` 一样由类型的结构推导，从不手写实现（`impl(T, TrivialDrop())` 与 `impl(T, !TrivialDrop)` 都是错误；`derive` 不生成它）。普通值、裸指针和引用满足 `TrivialDrop`；`Box`、`Rc`、`Arc`、`String`、`ArrayList`、带这类载荷的 enum，或任何带 `Drop` 实现的类型都不满足。泛型函数用 `where(T <: TrivialDrop)` 声明它——也就是 arena 的 `alloc` 所要求的——把 `T` 绑定为拥有堆的类型的调用在该调用处报错误 E0950。
-
-**用 `.*` 读引用**。引用绑定（`&T` 或 `&mut T` 参数、局部借用 `y := &place`、捕获列表中的借用、`for(&xs, x => …)` 的元素、`match(&x, …)` 或 `match(&mut x, …)` 的绑定）用 `.*` 读写它所引用的值：`n : &i32` 时写 `n.* + 1`，`r : &mut T` 时写 `r.* = v`，`x := r.*`（复制，与 `t := s` 的复制相同）。把裸名字当作整个值使用是错误 E0926：运算数（`n + 1`；运算符从不自动解引用）、按值传递的实参、初始化式、返回值、写入 `r = v`，以及借用 `&r`（应写作 `&r.*`，即被引用的值）。裸名字的四种用法不是整值读取，保持原样：接收者经由引用读取（`r.field`、`r.method()`、`r(i)`）；把名字传给引用参数（`f(r)` 传递 `r` 所借用的）；重新指向 `r = &place`；以及 `match(r, …)` 的被匹配值，它经由引用匹配，因此其绑定借用被引用值的载荷（经由 `&mut` 引用时还能写入）。对引用写 `match(&r, …)` 是 E0926，因为这个标记是多余的；`match(r.*, …)` 匹配被引用值的一份副本。对指向 `Box`、`Rc` 或指针的引用，`r.*` 是引用自身的解引用，`r.*.*` 才是载荷。该规则适用于所有文件，包括标准库和获取的依赖。
+- **参数的名字** 就是一个来源：`-> &(i32, s)` 借自 `s`，结果存活期间调用方仍可写入其他实参。不写来源的 `-> &i32`
+  可能借自每一个引用参数。
+- **来源参数** 用种类 `Origin` 声明：`generic(p : Origin)`。只对来源泛型的函数只编译一次。
+- **并集** 写成元组：`&(T, (p, q))`。
+- **`static`** 是在整个程序期间都存在之物的来源：字面量、`::` 常量、不可变的模块级绑定。`-> &(str, static)` 不借用任何东西。
+- 函数体按它声明的结果检查：指向另一个参数的引用是 E0923，指向局部变量或按值参数的引用是 E0912。
+- 除 `static` 外，来源不会让类型变得不同：`fn(v : &(i32, p)) -> i32` 就是类型 `fn(v : &i32) -> i32`。
+- 闭包类型的结果 `Fn(s : &T) -> &U` 借自这次调用的实参。在那里交回自己所捕获位置的闭包是 E0923。
 
 ```yo
 first :: (fn(generic(p : Origin), v : &(i32, p)) -> i32)(v.*);
@@ -82,9 +107,14 @@ first_of :: (fn(generic(p : Origin), s : &(Pair, p)) -> &(i32, p))(&s.a);
 second_of :: (fn(s : &mut Pair) -> &mut(i32, s))(&mut s.b);
 ```
 
-**引用上的 impl**。impl 的接收者可以是引用：`impl(&C, Tr(...))`、`impl(&mut C, Tr(...))`、`impl(generic(p : Origin), &(C, p), Tr(...))`，或通用实现 `impl(generic(T), where(T <: Tr), &T, Tr(...))`。其中 `Self` 就是该引用，所以 `self : Self` 以 `&C` 接收接收者。`impl(C, Tr)`、`impl(&C, Tr)` 与 `impl(&mut C, Tr)` 是三个不同的接收者；origin 不属于接收者，因此 `impl(&(C, p), Tr)` 与 `impl(&C, Tr)` 并存是错误 E0612，裸类型变量的通用实现 `impl(generic(T), T, Tr)` 与二者之一并存也是（它同样覆盖 `&C`）。方法调用按**接收者槽位类型**解析：方法的槽位是其第一个参数代入 `Self` 后的类型（`impl(&C, …)` 上的 `self : Self` 与 `impl(C, …)` 上的 `self : &Self` 槽位都是 `&C`）。对类型为 `R` 的接收者，探测依次尝试 `R`，然后 `&R` 与 `&mut R`，再对 `R` 解引用一次并尝试其借用，第一个有方法适用的步骤胜出；同一步骤中固有方法优先于 trait 方法，同一步骤中两个 trait 方法是错误 E0616，其消息列出每个 impl 以及它们共享的槽位。在泛型函数体中，类型为类型参数 `T`（或其引用）的接收者只看到 `T` 的约束提供的方法：有 `where(T <: Tr)` 时，即使调用把 `T` 绑定到的类型有同名固有方法 `m`，`x.m()` 也是 `Tr` 的 `m`。因此拥有所有权的 `c` 优先采用 `C` 上按值的 `self`（`xs.into_iter()` 消耗它），只有没有按值方法时才借用；`(&c).m()` 与 `(&mut c).m()` 是显式借用，探测从 `&C` 开始（`(&xs).into_iter()` 借用）。显式借用绝不会把值从 `c` 中移出（对非 `Copy` 类型按值的 `self` 是 E0901），`(&c)` 也到达不了 `&mut Self` 方法（E0908）。引用接收者上找不到方法时，消息列出探测过的槽位类型。接收者槽位 `&&C`（`impl(&C, …)` 上的 `self : &Self`，接收 `&Self` 的 trait 会强制出现）被接受：持有 `&C` 的接收者按写出的形式借出：引用绑定 `r : &C` 借出自身的存储，与 `(&r).m()` 相同，字段 `h.r`、元组元素与元素 `xs(i)` 也是如此，调用结果则借出该语句的一个临时值；自有的 `c` 或显式的 `(&c)` 不持有可借出的引用，调用报错并提示先绑定一个引用（E0610）。类型为引用 `&U` 的接收者（绑定、字段、调用结果、`rr.*`）首先探测槽位 `&U`：`impl(U, …)` 中 `self : &Self` 的方法与 `impl(&U, …)` 中 `self : Self` 的方法占据这个槽位，引用本身就是实参。只有没有任何方法占据该槽位时，探测才会到达 `&&U`：接收者借出存放该引用的存储来填充它。引用上的 impl（包括 `&T` 上的通用实现）绝不会遮蔽被指类型自身的方法。中缀运算符按同一规则选择：作为引用绑定的操作数以其引用类型参与选择，所以 `ra, rb : &C` 上的 `ra == rb` 是 `&C` 上的 impl（Rust 的 `impl PartialEq<&B> for &A`），其 `lhs : &Self` 与 `rhs : &Rhs` 槽位由两个绑定自身的存储填充；它绝不是解引用。没有 `&C` 上的 impl 接受这些操作数时（`c : C` 时的 `ra == c`、`ra + 1`，或 `C` 没有这样的 impl），该操作数是整值读取，E0926 要求写 `ra.*`。prelude 为每个具有 `Eq(T)` / `Ord(T)` 的定长 `T` 提供 `Eq(&T)` 与 `Ord(&T)`（Rust 的 `impl PartialEq<&B> for &A`）：两个引用按其所指的值比较与排序，因此 `ra == rb`、`ra < rb` 以及 `T := &U` 处的泛型代码（`max`、约束 `where(T <: Ord(T))`）都可用；与之并存的用户 `impl(&C, Eq(&C))` 是 E0612。prelude 还为每个具有 `Hash(T)` 的定长 `T` 提供 `Hash(&T)`，`std/fmt` 为每个具有 `Display(T)` / `Debug(T)` 的定长 `T` 提供 `Display(&T)` 与 `Debug(&T)`：引用的哈希与渲染就是其引用物的哈希与渲染；与之并存的用户 `impl(&C, Hash(&C))` 是 E0612。
+持有引用的类型，以及被返回或存储的借用的规则，见
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#返回与存储引用来源)。
 
-运算符 trait 也以同样方式写出操作数的模式，每个 impl 都必须完全照写这些模式。比较 trait `Eq` 与 `Ord` 借用操作数，即 `(==) : (fn(lhs : &Self, rhs : &Rhs) -> bool)`，因此 `a == b` 之后两个操作数都仍可使用。算术、位运算与一元 trait（`Add` 到 `Shr`、`Neg`、`LogicalNot`、`BitNot` 及其 `Comptime*` 对应版本）与 Rust 一样按值接收操作数：`(+) : (fn(lhs : Self, rhs : Rhs) -> Self.Output)`。按值操作数遵循上面的参数规则：`Copy` 操作数被复制，其他操作数移入运算符，所以 `s + t` 会结束两个字符串（模板 `${s}${t}` 则只读取它们）。trait 按值接收而 impl 借用的操作数（反之亦然）会以 "as written" 被拒绝。`Dyn` 没有可交给按值操作数的值，所以方法按值接收 `self` 的 trait（`LogicalNot`、`Neg`、`Add` 等）无论载荷是什么都不能放到 `Dyn` 后面（E0614）。
+### 运算符的操作数
+
+运算符是方法，由它的 trait 说明如何接收操作数。`==`、`<` 等比较（`Eq`、`Ord`）借用两个操作数，所以 `a == b` 之后它们仍可使用。
+算术、位运算和一元运算符（`Add` 到 `Shr`、`Neg`、`LogicalNot`、`BitNot`）与 Rust 一样按值接收：`Copy` 操作数被复制，
+其他操作数被移动，所以 `s + t` 会用掉两个字符串，而模板 `${s}${t}` 只读取它们。impl 照写其 trait 的模式：
 
 ```yo
 Money :: struct(cents : i64);
@@ -92,6 +122,8 @@ derive(Money, Copy, Clone);
 impl(Money, Add(Money)(Output : Money, (+) : (fn(lhs : Self, rhs : Self) -> Self.Output)(Money(cents : (lhs.cents + rhs.cents)))));
 impl(Money, Eq(Money)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.cents == rhs.cents)));
 ```
+
+方法按值接收 `self` 的 trait（`Add`、`Neg` 等）没有 `Dyn` 形式（E0614）。
 
 ## 调用处的借用标记
 
@@ -103,7 +135,11 @@ show(&s); // s 仍可使用
 take(s); // 被移动
 ```
 
-`&x` 只有这一种含义。类型由类型绑定变量给出的按值参数也接受它，并且该绑定变量就是这个引用：对于 `id :: (fn(generic(T : Type), v : T) -> T)(v)`，`id(&x)` 使 `T` 为 `&X`，借出 `x`，并返回一个借用 `x` 的引用，与 `r := &x; id(r)` 完全相同。传给其他按值参数，或者传给已被另一个实参确定为值类型的绑定变量时，`&x` 会报错并给出 `x` 和 `x.clone()`；传给裸指针参数，或写在其他任何位置（不持有引用的字段、C 可变参数），会报错并给出 `addr_of(x)`，即不安全代码中的裸指针取址。借用符号可以出现的其他位置是接收者（`(&x).m()`，即 `x.m()` 所作借用的显式形式）、局部借用绑定（`y := &place`、`y := &mut place`，见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#局部借用)）、捕获列表条目，以及借用式 `for` 的来源（`for(&mut xs, x => ...)`）。裸的具名位置传给 `&T` 或 `&mut T` 参数是 E0914，并给出 `&x` 或 `&mut x`，对所有代码生效，包括 std；临时值、字面量、闭包和运算符操作数不需要标记。
+- 裸的位置传给 `&T` 或 `&mut T` 参数是 E0914，其帮助信息给出 `&x` 或 `&mut x`；在按值参数处写标记同样是 E0914。
+- 临时值、字面量、闭包和运算符的操作数不写标记。
+- 类型是类型参数的按值参数也接受 `&x`，此时类型参数就是引用：对于
+  `id :: (fn(generic(T : Type), v : T) -> T)(v)`，`id(&x)` 借出 `x` 并返回指向它的引用。
+- `&x` 得到引用，从不得到裸指针。不安全代码所需的地址是 `addr_of(x)`。
 
 ## 命名参数
 
@@ -115,15 +151,17 @@ add :: (fn(x : i32, y : i32) -> i32)(x + y);
 add(3, 4); // OK：位置参数
 add(x : 3, y : 4); // OK：正确顺序的命名参数
 add(3, y : 4); // OK：混合使用（先位置后命名）
-add(y : 4, x : 3); // 错误：命名参数必须按顺序（x 在 y 之前）
+add(y : 4, x : 3); // error[E0615]：标签的顺序与参数不同
 ```
 
 ## `never` 类型
 
-`never` 是不会正常结束的表达式的类型：`__yo_panic(...)`，或调用一个声明为 `-> never` 的函数。它可以流入任何类型，因此一个发散的分支适配其他分支产生的任何类型；除 `never` 本身外，没有类型能流入 `never`：
+`never` 是不会正常结束的表达式的类型：调用一个声明为 `-> never` 的函数。它可以流入任何类型，因此一个发散的分支适配其他分支产生的任何类型；除 `never` 本身外，没有类型能流入 `never`：
 
 ```yo
-die :: (fn(msg : &str) -> never)(__yo_panic(msg));
+{ panic } :: import("std/assert");
+
+die :: (fn(msg : &str) -> never)(panic(`fatal: ${msg}`.as_str()));
 
 pick :: (fn(flag : bool) -> i64)({
   x := cond(flag => i32(3), true => die("unreachable")); // x : i32
@@ -131,7 +169,7 @@ pick :: (fn(flag : bool) -> i64)({
 });
 ```
 
-函数体可能正常结束的 `-> never` 函数会被拒绝（`Function body has type unit, but the declared result type is never`）。
+函数体可能正常结束的 `-> never` 函数会被拒绝（E0604）。
 
 标准库的终止函数都是 `-> never`：`std/assert` 的 `panic`、`std/process` 的 `exit`，以及 libc 的 `exit`、`_Exit`、`quick_exit` 和 `abort`。因此 `.None => panic("no value")` 可以放在必须产生值的分支里。
 
@@ -423,6 +461,16 @@ total := sum(list.into_iter(), i32(0)); // A = i32
 关联类型不匹配时，错误会指出是哪一个：`Type ArrayListIntoIter(String) does not implement required trait
 Iterator: its associated type Item is String, not i32.`
 
+### 由类型结构回答的约束
+
+有几个约束由编译器根据类型的结构回答，不需要 `impl`：
+
+- `Send` 与 `Sync`：值可以移动到另一个线程，或与另一个线程共享（[PARALLELISM.md](./PARALLELISM.md)）。
+  含有裸指针的类型两者都没有，除非作者用 `unsafe(impl(T, Send()))` 作出担保。
+- `Escapable`：值不持有引用，所以可以比任何借用活得更久。引用、持有引用的类型、以 `&` 捕获的闭包和带借用的 future
+  都不是 `Escapable`。`Rc.new` 与 `Arc.new` 要求它，不满足的调用是 E0909。
+- `TrivialDrop`：值被丢弃时什么也不运行（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#trivialdrop)）。
+
 ## 使用 `_` 进行偏应用（Partial Application）
 
 多参数类型构造器可以使用 `_` 作为占位符进行偏应用。这会创建一个参数更少的新类型构造器：
@@ -457,29 +505,18 @@ IntResult :: Result(_, i32);
 
 ## 类型方法
 
-Yo 支持**类型方法** —— 在类型 trait 中定义的方法。
-
-**方法调用仅适用于：**
-
-1. 在类型自身 trait 中定义的方法
-2. 来自已实现 trait 的方法
+`impl(T, name : (fn(...) -> R)(body))` 为类型定义方法。第一个参数是 `self` 的方法在值上调用：`p.area()`；
+没有 `self` 的方法在类型上调用：`Point.new(...)`。`Self` 就是该类型本身。
 
 ```yo
-// 定义一个带方法的类型
-Point :: struct(
-  x : i32,
-  y : i32
-);
+import("std/math"); // 为 f64 提供 `sqrt`
+
+Point :: struct(x : i32, y : i32);
 impl(
   Point,
-  // 类型方法在结构体 trait 中定义
-  distance_from_origin : (fn(self : Self) -> f64)(
-    f64(
-      sqrt(
-        (self.x * self.x) +
-          (self.y * self.y)
-      )
-    )
+  origin : (fn() -> Self)(Self(x : 0, y : 0)),
+  distance_from_origin : (fn(self : &Self) -> f64)(
+    f64((self.x * self.x) + (self.y * self.y)).sqrt()
   ),
   move_by : (fn(self : &mut Self, dx : i32, dy : i32) -> unit)({
     self.x = (self.x + dx);
@@ -487,30 +524,25 @@ impl(
   })
 );
 
-p := Point(x : 3, y : 4);
-d := p.distance_from_origin(); // 类型方法调用 - OK
-mut(p2) := Point(x : 0, y : 0);
-p2.move_by(5, 10); // `self : &mut Self` 在 C 中降为 `Self*` — 编译器自动取接收者的地址
-// p2 现在是 Point(5, 10)
+mut(p) := Point.origin();
+p.move_by(3, 4); // 接收者直接书写，按方法的要求借出
+d := p.distance_from_origin(); // 5.0
 ```
 
-**`&mut` 的自动指针转换：**
+类型实现某个 trait 之后，trait 的方法也这样调用（[TRAITS.md](./TRAITS.md)）。
 
-`name : &mut T` 参数在 C 中降为 `T*`。编译器自己传递被借出位置的地址，
-所以接收者直接书写，实参用 `&mut x` 借出：
+### 调用会找到哪个方法
 
-```yo
-Point :: struct(x : i32, y : i32);
-impl(
-  Point,
-  set_x : (fn(self : &mut Self, new_x : i32) -> unit)({
-    self.x = new_x;
-  })
-);
+`x.m()` 查看名为 `m` 的方法，取接收者能由 `x` 填充的第一个，顺序是：`x` 本身（`self : Self`）、借出的 `x`
+（`self : &Self`、`self : &mut Self`），以及 `x` 是引用时它所指的值。所以在拥有的列表上，`xs.into_iter()`
+找到按值接收列表的方法并消耗它，而 `(&xs).into_iter()` 从引用开始，借出它。
 
-mut(p) := Point(x : 3, y : 4);
-p.set_x(10); // 无需写 `addr_of(p)` — 编译器自动插入
-```
+- 同一步中，固有方法优先于 trait 的方法。同一步中有两个 trait 方法是 E0616：请写明 trait，`(C <: Tr).m(c)`。
+- 在泛型函数体中，类型为 `T` 的值只有 `T` 的约束所提供的方法，不管调用时的类型还有什么。
+- **impl 的类型可以是引用。** `impl(C, Tr(...))`、`impl(&C, Tr(...))` 与 `impl(&mut C, Tr(...))` 是三个 impl，
+  第二个中的 `Self` 是 `&C`。`&C` 上的 impl 与覆盖它的通用 impl 并存是 E0612。
+- **两个引用按所指的值比较。** `T` 有 `Eq`、`Ord`、`Hash` 时，prelude 也把它们给 `&T`，`std/fmt` 对 `Display` 与 `Debug`
+  同样处理。所以 `ra == rb` 与 `ra < rb` 可以用在两个引用上；引用与值不能直接比较（`ra == c` 是 E0926），应写作 `ra.* == c`。
 
 ### 通过类型调用方法
 

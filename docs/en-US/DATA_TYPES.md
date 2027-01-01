@@ -8,82 +8,55 @@ ownership of these values is in
 
 ## Types
 
-A type can have the following **Kind**:
+Every type is a value of the type `Type`, known at compile time.
 
-- Type
-  - i32
-  - bool
-  - ...
+#### Primitive types
 
-### Type
+| Type | What it holds |
+| --- | --- |
+| `unit` | one value, `()` |
+| `bool` | `true` or `false` |
+| `i8`, `i16`, `i32`, `i64` | a signed integer of 8, 16, 32 or 64 bits |
+| `u8`, `u16`, `u32`, `u64` | an unsigned integer of 8, 16, 32 or 64 bits |
+| `isize`, `usize` | a signed and an unsigned integer as wide as a pointer: 64 bits on a 64-bit target, 32 bits on wasm32 |
+| `f32`, `f64` | a floating-point number of 32 or 64 bits |
+| `never` | no value: the type of a call that does not return ([FUNCTIONS.md](./FUNCTIONS.md#the-never-type)) |
 
-#### Primitive Types
+#### Composite types
 
-- `unit` (unit type)
-- `bool` (true or false)
-- `u8` (8-bit unsigned integer)
-- `u16` (16-bit unsigned integer)
-- `u32` (32-bit unsigned integer)
-- `u64` (64-bit unsigned integer)
-- `i8` (8-bit signed integer)
-- `i16` (16-bit signed integer)
-- `i32` (32-bit signed integer)
-- `i64` (64-bit signed integer)
-- `f32` (32-bit floating point)
-- `f64` (64-bit floating point)
-- `usize` (pointer size. It's `u32` on 32-bit system, `u64` on 64-bit system)
-- `isize` (signed pointer size. It's `i32` on 32-bit system, `i64` on 64-bit system)
+| Type | What it is |
+| --- | --- |
+| `struct(...)`, `newtype(...)` | named fields; exactly one field |
+| `enum(...)` | one of several variants |
+| `union(...)` | fields that share their storage, as in C |
+| `Tuple(T1, T2)` or `(T1; T2)` | fields by position |
+| `Array(T, N)` or `[T; N]` | `N` elements, the number known at compile time |
+| `String`, `str` | text: `String` owns its bytes, `str` is the unsized run of bytes behind a `&str`. A string literal is a `&(str, static)` ([STRINGS.md](./STRINGS.md)) |
+| `Box(T)` | one value on the heap with one owner |
+| `Rc(T)`, `Arc(T)` | one value on the heap that several handles share; the count of `Arc` is atomic |
+| `&T`, `&mut T` | a reference ([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md)) |
+| `*T` | a raw pointer, for unsafe code ([FFI.md](./FFI.md)) |
+| `Impl(Trait)`, `Dyn(Trait)` | a type known by its trait, chosen at compile time or at run time ([TRAITS.md](./TRAITS.md#impl-types), [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)) |
 
-#### Compile-time known types:
+#### Compile-time types
 
-- `comptime_int` (compile-time known integer type)
-- `comptime_float` (compile-time known float type)
-- `comptime_str` (compile-time known string type)
-- `ComptimeList` (compile-time known list type)
+A `comptime_int`, a `comptime_float`, a `comptime_str` and a `ComptimeList` exist only while the program is
+compiled. Untyped literals have the first two; see
+[SYNTAX.md](./SYNTAX.md#integer-literals-and-compile-time-integers).
 
-#### C compatible types:
+#### C types
 
-- `char` (C char type)
-- `short` (C short type)
-- `ushort` (C unsigned short type)
-- `int` (C int type)
-- `uint` (C unsigned int type)
-- `long` (C long type)
-- `ulong` (C unsigned long type)
-- `longlong` (C long long type)
-- `ulonglong` (C unsigned long long type)
-- `longdouble` (C long double type). Its precision is the target's: 64 bits on x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C compiler
-- `void` (C void type, mainly used for pointers like `*(void)`)
-
-#### Type universes:
-
-- `Type` (the type of all types)
-
-#### Composite types:
-
-- Structs defined with `struct(...)`
-- Enums/ADTs defined with `enum(...)`
-- Unions defined with `union(...)`
-- Shared cells: `Rc(T)` (non-atomic reference counting) and `Arc(T)` (atomic reference counting), and `Box(T)`, the uniquely owned cell
-- Fixed-size arrays: `Array(T, N)` or `[T; N]`
-- Strings: the unsized `str`, `&str` (a fat reference), and `String`, the owned buffer; a string literal is a `&(str, static)`
-- Newtypes defined with `newtype(...)`
-- Tuples: `Tuple(T1, T2, ...)` or `(T1; T2; ...)`
-
-#### Pointer types:
-
-- `*(T)` (pointer to T)
-
-#### Static/Dynamic dispatch types:
-
-- `Impl(Trait)` (static dispatch type that implements Trait)
-- `Dyn(Trait)` (dynamic dispatch: an unsized trait object, used behind a pointer such as `Box(Dyn(Trait))`, `Rc(Dyn(Trait))` or `&Dyn(Trait)`; see [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md))
+`char`, `short`, `int`, `long` and `longlong`, and the unsigned `ushort`, `uint`, `ulong` and `ulonglong`, are the
+C types, as wide as the target's C compiler makes them. `longdouble` is C's `long double`: 64 bits of precision on
+x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C
+compiler. `void` stands behind a pointer, `*void`.
 
 #### Unsized types
 
-A type with no size of its own lives only behind a pointer: `&T`, `&mut T`, `*T`, or an owning handle such as `Box(T)`. There are three:
+A type with no size of its own lives only behind a pointer: `&T`, `&mut T`, `*T`, or an owning handle such as `Box(T)`. There are four:
 
 - `[T]` (`Slice(T)`), a run of `T`s whose length is carried by the pointer. `unsize(&a)` turns a `&Array(T, N)` into a `&[T]` (`&mut a` and `*Array(T, N)` likewise), and `&xs(a..b)` is a view of part of a container whose `Index(Range(usize))` impl has `Output : [T]`, with no copy. `size_of_val(s)` and `align_of_val(s)` measure through the pointer.
+- `str`, a run of UTF-8 bytes ([STRINGS.md](./STRINGS.md#str-and-str)).
 - `Dyn(Trait, ...)`, a trait object, whose pointer carries the vtable ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)).
 - A struct whose last field is unsized.
 
@@ -175,7 +148,13 @@ my_point := Point(
   x : i32(10),
   y : i32(20)
 );
+same := Point(i32(10), i32(20)); // the labels may be left out, in the order of the fields
+{ x, y : height } := my_point; // takes the fields by name: x = 10, height = 20
+_(a, b) := same; // takes them by position
 ```
+
+Methods are given in an `impl` ([FUNCTIONS.md](./FUNCTIONS.md#type-methods)). A struct is copied on assignment when
+it has `derive(T, Copy, Clone)`, and moved otherwise.
 
 Laid out as this C
 
@@ -272,9 +251,8 @@ my_i32_tuple := (12,); // my_i32_tuple: (i32;)
 
 mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; &(str, static))
 (a, b, c) := mixed_tuple; // a: i32, b: bool, c: &(str, static)
-a := mixed_tuple.0;
-b := mixed_tuple.1;
-c := mixed_tuple.2;
+first := mixed_tuple.0; // i32
+second := mixed_tuple.1; // bool
 
 // NOTE: a 1-element tuple TYPE still needs the separator: `(i32)` is just `i32`.
 MyTuple :: (
@@ -360,8 +338,7 @@ Get the length of an array:
 
 ```yo
 arr :: [1, 2, 3, 4, 5];
-len := arr.len(); // 5 (a runtime value; the length is in the TYPE, reachable
-//    at compile time via Type.get_info([i32; 5]) -> .Array(_, n))
+len := arr.len(); // 5
 // Works with generic arrays
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // Returns n
 ```
@@ -378,7 +355,7 @@ Yo can infer array lengths using `_`:
 arr1 :: Array(i32, _)(1, 2, 3); // Array(i32, 3)
 arr2 :: [i32 ; _](10, 20, 30, 40); // Array(i32, 4)
 // Literal syntax with inferred length
-arr3 :: [1, 2, 3]; // Array(i32, 3)
+arr3 :: [i32(1), 2, 3]; // Array(i32, 3)
 // Empty array
 empty :: Array(i32, _)(); // Array(i32, 0)
 // Nested arrays with inference
@@ -387,6 +364,9 @@ nested :: Array(Array(i32, _), _)(
   Array(i32, _)(4, 5, 6)
 ); // Array(Array(i32, 3), 2)
 ```
+
+The elements of an untyped literal `[1, 2, 3]` are `comptime_int` until a slot gives them a type
+([SYNTAX.md](./SYNTAX.md#integer-literals-and-compile-time-integers)).
 
 **Restriction**: Cannot use `_` in variable bindings without initialization:
 
@@ -419,7 +399,8 @@ For more array examples, see `tests/array.test.yo`.
 
 ## Algebraic Data Types (ADT)
 
-ADT is basically another type of Record with a hidden field `tag` that indicates the variant type.
+An enum is a type with several variants, each with fields of its own. A value holds one of them, and a hidden
+`tag` says which.
 
 Which variant a value holds is known only when the program runs, so a payload is reached by [`match`](./PATTERN_MATCHING.md), whose other arms say what happens when the value holds something else. `e.field` on an enum with more than one variant is error E0411, and the error's help writes the `match`. The declared type decides, not what is known of the value: `e := E.V(...)` followed by `e.field` is this error too.
 
@@ -453,9 +434,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-There is also some optimization on the ADT. For example, if the ADT has only one variant, the `tag` field will be omitted.
-
-In addition, if there is only one variant with one field, the field type will be used directly instead of wrapping it in a record. This is like the [newtype](https://wiki.haskell.org/Newtype) in Haskell.
+In memory an enum is a tag and the payload of the variant it holds, in the size of the largest one. An enum
+with one variant has the tag too, so a type around one value is a `newtype`, which costs nothing. An `Option` of a
+pointer or of a handle (`Rc`, `Arc`, `Box`) has no tag: `.None` is the null pointer
+([FFI.md](./FFI.md#option-of-a-handle-is-one-pointer)).
 
 ```yo
 Option :: (fn(comptime(T) : Type) -> comptime(Type))(
@@ -535,24 +517,10 @@ union MyNumber {
 
 ## Newtype
 
-The `newtype` keyword defines a struct with a single field along with methods, constants, and trait implementations in one declaration. It provides zero-cost abstraction - at runtime, it's identical to the wrapped type, but at compile time it's a distinct type. This is similar to Haskell's `newtype`.
-
-**Key properties:**
-
-- Zero runtime overhead (no wrapper allocation)
-- Type safety through distinct types
-- Methods and constants defined inline
-- Trait implementations included in definition
-- Access wrapped value via the field name
-
-**Syntax:**
-
-```yo
-newtype(
-  // Only one field
-  field_name : FieldType
-);
-```
+`newtype(field : T)` is a struct with exactly one field that costs nothing: at run time it is the value it wraps,
+and at compile time it is a type of its own. It is Haskell's `newtype`. A `T` is not accepted where the newtype is
+expected, nor the reverse: wrap with `UserId(value : 3)` and read `id.value`. Methods, constants and trait impls
+are written in an `impl`, as for a struct, and a newtype is `Copy` when it is derived.
 
 **Example:** (see `std/string/rune.yo`):
 
@@ -659,9 +627,20 @@ Run `yo explain E0405` and `yo explain E0409` for the diagnostics.
 
 ## Collections
 
-Please check `std/collections` for the full list of collection types and their APIs.
+Each collection is a module of `std/collections`, a value with one owner:
 
-Yo provides efficient, uniquely owned collection types in the standard library.
+| Type | Module | What it is |
+| --- | --- | --- |
+| `ArrayList(T)` | `array-list` | a list that grows at its end |
+| `Deque(T)` | `deque` | a ring buffer, O(1) at both ends |
+| `HashMap(K, V)` | `hash-map` | a hash map, in no order |
+| `OrderedMap(K, V)` | `ordered-map` | a hash map that keeps the order in which the keys were inserted |
+| `BTreeMap(K, V)` | `btree-map` | a map sorted by key, with ranges |
+| `HashSet(T)` | `hash-set` | a hash set |
+| `BTreeSet(T)` | `btree-set` | a sorted set |
+| `PriorityQueue(T)` | `priority-queue` | a binary heap: `pop` gives the largest element |
+
+`yo context std/collections/hash-map` prints what such a module offers.
 
 ### Mutating a collection: mutators take `&mut self`
 
