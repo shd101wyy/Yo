@@ -204,7 +204,8 @@ _Context :: struct(
   /// Inside a function type's slots, whose own origin names are `binders`.
   in_function : bool,
   binders : ArrayList(String),
-  bindings : ArrayList(TypeBinding),
+  /// Shared: each node holds the context it was read in.
+  bindings : Rc(ArrayList(TypeBinding)),
   /// The variables whose resolution is being walked.
   resolving : ArrayList(String),
   /// The origins read are another instance's: the arguments recorded for a type
@@ -267,6 +268,7 @@ _Node :: struct(
   /// (`_rigidify_nominal_args`, `src/evaluator/utils.yo`).
   spelled : Option(TypeValue)
 );
+derive(_Node, Clone);
 /// The positions of a struct or an enum that a position of one of its fields
 /// is: of its arguments and of what it holds unnamed, by index, and its `static`.
 _Link :: struct(args : ArrayList(usize), held : ArrayList(usize), fixed : bool);
@@ -407,7 +409,7 @@ type_walk_give :: (fn(w : TypeWalk) -> unit)(
   })
 );
 _top :: (fn(bindings : &ArrayList(TypeBinding), ensures(!cx.invariant && !cx.stale)) -> (cx : _Context))(
-  _Context(invariant : false, lent : false, shared : false, in_function : false, binders : ArrayList(String).new(), bindings : bindings.clone(), resolving : ArrayList(String).new(), stale : false)
+  _Context(invariant : false, lent : false, shared : false, in_function : false, binders : ArrayList(String).new(), bindings : Rc.new(bindings.clone()), resolving : ArrayList(String).new(), stale : false)
 );
 /// `cx` below a part that is invariant when `here`.
 _below :: (fn(cx : &_Context, here : bool, ensures(inner.invariant == (cx.invariant || here))) -> (inner : _Context))({
@@ -477,24 +479,14 @@ _leaf :: (fn(head : _Head, tag : String, ty : &TypeValue, cx : &_Context, ensure
   _inner(head, tag, ty, ArrayList(_Own).new(), ArrayList(Rc(_Node)).new(), cx)
 );
 _plain :: (fn(t : &TypeValue, cx : &_Context, ensures(n.*.head == _Head.Plain)) -> (n : Rc(_Node)))(_leaf(_Head.Plain, type_to_string(t), t, cx));
-/// `n` as an occurrence of the type variable `is_`.
-_standing_for :: (fn(n : &Rc(_Node), is_ : &_Variable, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))(
-  Rc.new(
-    _Node(
-      head : n.*.*.head,
-      tag : n.*.*.tag.clone(),
-      key : n.*.*.key.clone(),
-      said : `${is_.id}=${is_.name}${if(is_.whole, "!", ":")}${n.*.*.said}`,
-      ty : Rc.clone(n.*.*.ty),
-      own : n.*.*.own.clone(),
-      children : n.*.*.children.clone(),
-      variable : Option(_Variable).Some(is_.clone()),
-      argument : n.*.*.argument,
-      within : n.*.*.within.clone(),
-      spelled : n.*.*.spelled.clone()
-    )
-  )
-);
+/// `n` as an occurrence of the type variable `is_`. A node that nobody else has, as one
+/// made for this, is not copied.
+_standing_for :: (fn(n : Rc(_Node), is_ : _Variable, ensures(v.*.variable.is_some())) -> (v : Rc(_Node)))({
+  mut(node) := match(Rc.try_unwrap(n), .Ok(own) => own, .Err(shared) => shared.*.clone());
+  node.said = `${is_.id}=${is_.name}${if(is_.whole, "!", ":")}${node.said}`;
+  node.variable = Option(_Variable).Some(is_);
+  Rc.new(node)
+});
 /// `n` where the constructor of the instance around it writes its parameter `at`.
 _as_argument :: (fn(n : &Rc(_Node), at : usize, ensures(v.*.argument.is_some())) -> (v : Rc(_Node)))(
   Rc.new(
@@ -683,22 +675,22 @@ _binding_of :: (fn(id : &String, bindings : &ArrayList(TypeBinding), ensures(mat
   });
   Option(usize).None
 });
-_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.is_empty())) -> (r : Option(TypeValue)))(
-  match(_binding_of(id, &cx.bindings), .Some(at) => cx.bindings(at).ty.clone(), .None => Option(TypeValue).None)
+_bound_to :: (fn(id : &String, cx : &_Context, ensures(r.is_none() || !cx.bindings.*.is_empty())) -> (r : Option(TypeValue)))(
+  match(_binding_of(id, &cx.bindings.*), .Some(at) => cx.bindings.*(at).ty.clone(), .None => Option(TypeValue).None)
 );
 /// What the origin parameter `t` stands for: its binding, its resolution, or
 /// itself.
-_origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(!is_static_origin(&o) || resolution.is_some() || !cx.bindings.is_empty())) -> (o : TypeValue))(
+_origin_variable :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(!is_static_origin(&o) || resolution.is_some() || !cx.bindings.*.is_empty())) -> (o : TypeValue))(
   match(_bound_to(id, cx), .Some(b) => b, .None => match(resolution, .Some(r) => Rc.clone(r), .None => Rc.clone(t)))
 );
 /// A type variable: what it is bound to, what it is resolved to, or one
 /// position of its own. Every occurrence stands for the same ones.
 _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeValue), cx : &_Context, ensures(match(&r, .Ok(n) => n.*.*.variable.is_some(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
-  entry := _binding_of(id, &cx.bindings);
+  entry := _binding_of(id, &cx.bindings.*);
   is_ := _Variable(
-    id : match(entry, .Some(at) => cx.bindings(at).as_.clone(), .None => id.clone()),
+    id : match(entry, .Some(at) => cx.bindings.*(at).as_.clone(), .None => id.clone()),
     name : match(t, Rc(.SomeT({ name })) => name.clone(), _ => String.new()),
-    whole : match(entry, .Some(at) => cx.bindings(at).whole, .None => false)
+    whole : match(entry, .Some(at) => cx.bindings.*(at).whole, .None => false)
   );
   match(
     _bound_to(id, cx),
@@ -706,11 +698,11 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       // The binding is written in the caller's scope: neither these bindings
       // nor an enclosing function type's calls bind anything in it.
       mut(outside) := cx.clone();
-      outside.bindings = ArrayList(TypeBinding).new();
+      outside.bindings = Rc.new(ArrayList(TypeBinding).new());
       outside.in_function = false;
       outside.stale = false;
       bound := try(_node(&b, &outside));
-      return(.Ok(_standing_for(&bound, &is_)));
+      return(.Ok(_standing_for(bound, is_)));
     },
     .None => ()
   );
@@ -720,13 +712,13 @@ _variable_node :: (fn(t : &TypeValue, id : &String, resolution : &Option(TypeVal
       mut(through) := cx.clone();
       through.resolving.push(id.clone());
       resolved := try(_node(known, &through));
-      return(.Ok(_standing_for(&resolved, &is_)));
+      return(.Ok(_standing_for(resolved, is_)));
     }),
     .None => ()
   );
   own := ArrayList(_Own).new();
   own.push(_Own(kind : PositionKind.Variable, origin : t_origin_elided(), invariant : cx.invariant, lent : cx.lent, shared : true, per_call : false));
-  .Ok(_standing_for(&_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), &is_))
+  .Ok(_standing_for(_inner(_Head.Variable, `variable:${id}`, t, own, ArrayList(Rc(_Node)).new(), cx), is_))
 });
 /// Whether a borrow is recorded for the capture `label`, and an exclusive one.
 _LabelBorrow :: struct(recorded : bool, exclusive : bool);
@@ -972,9 +964,7 @@ _enum_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n
 /// What the fields of `n` are read with: a field is read as its definition has
 /// it, wherever the instance stands.
 _field_context :: (fn(n : &Rc(_Node), ensures(!cx.invariant && !cx.stale)) -> (cx : _Context))({
-  mut(cx) := _top(&n.*.*.within.bindings);
-  cx.resolving = n.*.*.within.resolving.clone();
-  cx
+  _Context(invariant : false, lent : false, shared : false, in_function : false, binders : ArrayList(String).new(), bindings : Rc.clone(n.*.*.within.bindings), resolving : n.*.*.within.resolving.clone(), stale : false)
 });
 /// The types of an instance's parts, by variant and field.
 _parts_of :: (fn(n : &Rc(_Node), ensures(match(&r, .Ok(vs) => !vs.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(ArrayList(Rc(_Node))), ShapeError)))({
@@ -1040,7 +1030,7 @@ _as_written :: (fn(n : &Rc(_Node), written : &Rc(_Node), parameters : &ArrayList
         of := parameters(i).*.variable.clone();
         if(match(&of, .Some(p) => (p.id == parameter.id), .None => false), {
           is_ := arguments(i).*.variable.clone();
-          return(if(arguments(i).*.key == n.*.*.key, _as_argument(&match(&is_, .Some(variable) => _standing_for(n, variable), .None => Rc.clone(n.*)), i), Rc.clone(n.*)));
+          return(if(arguments(i).*.key == n.*.*.key, _as_argument(&match(&is_, .Some(variable) => _standing_for(Rc.clone(n.*), variable.clone()), .None => Rc.clone(n.*)), i), Rc.clone(n.*)));
         });
       });
       return(Rc.clone(n.*));
@@ -1084,7 +1074,7 @@ _as_written :: (fn(n : &Rc(_Node), written : &Rc(_Node), parameters : &ArrayList
 /// decides what is computed here.
 _instance_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(at) => (at.* < w.instances.len()), .Err(_) => true))) -> (r : Result(usize, ShapeError)))({
   // A type read with bindings is another instance at each.
-  by_identity := n.*.*.within.bindings.is_empty();
+  by_identity := n.*.*.within.bindings.*.is_empty();
   slot := type_identity_slot(&w.met, &n.*.*.ty);
   // A self shell resolves to the very type its instance has, and may have been
   // read with other arguments.
@@ -2999,16 +2989,16 @@ _has_trait :: (fn(traits : &ArrayList(TypeValue), t : &TypeValue, ensures(!has |
 one_with :: (fn(v : &TypeValue, met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(as_.is_none() || !bindings.is_empty())) -> (as_ : Option(String)))({
   (id, name) := match(_id_and_name(v), .Some(x) => x, .None => return(.None));
   match(_binding_of(&id, bindings), .Some(at) => return(.Some(bindings(at).as_.clone())), .None => ());
-  (i : usize) = usize(0);
-  while(i < met.len(), i = (i + usize(1)), {
-    match(
-      _id_and_name(&met(i)),
-      .Some((other, called)) => if(called == name, {
-        match(_binding_of(&other, bindings), .Some(at) => return(.Some(bindings(at).as_.clone())), .None => ());
+  for(
+    met,
+    m => match(
+      m,
+      Rc(.SomeT({ id : other, name : called })) => if(called.* == name, {
+        match(_binding_of(other, bindings), .Some(at) => return(.Some(bindings(at).as_.clone())), .None => ());
       }),
-      .None => ()
-    );
-  });
+      _ => ()
+    )
+  );
   .None
 });
 /// What the bound `bound` says the associated types are that a member of its trait
@@ -4032,7 +4022,7 @@ _field_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), variant : usize, at : usiz
 _field_node :: (
   fn(made : &Rc(_Node), field : &Rc(_Node), n : &Rc(_Node), variant : usize, at : usize, ensures(match(&r, .Ok(node) => !node.*.*.key.is_empty(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError))
 )({
-  alone := (made.*.*.within.bindings.is_empty() && n.*.*.within.bindings.is_empty());
+  alone := (made.*.*.within.bindings.*.is_empty() && n.*.*.within.bindings.*.is_empty());
   if(alone && Rc.ptr_eq(&made.*.*.ty, &n.*.*.ty), {
     return(.Ok(Rc.clone(field.*)));
   });
@@ -4056,7 +4046,7 @@ _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, en
     any_held.push(h);
   });
   frame := try(_frame_of(w, n));
-  held := try(_node(payload, &_top(&n.*.*.within.bindings)));
+  held := try(_node(payload, &_top(&n.*.*.within.bindings.*)));
   slots := try(_slots(w, &held, &frame));
   indices := ArrayList(ArrayList(usize)).new();
   (k : usize) = usize(0);
