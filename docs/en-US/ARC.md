@@ -11,7 +11,7 @@ from `Rc`. `Arc` is in the prelude, so it needs no import.
 
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
-  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => limits.*(0) + limits.*(2));
+  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
   assert(limits.*(1) == i32(20), "this thread reads the same array");
   assert(t.join() == i32(40), "and so did the other one");
 });

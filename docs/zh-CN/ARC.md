@@ -10,7 +10,7 @@
 
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
-  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => limits.*(0) + limits.*(2));
+  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
   assert(limits.*(1) == i32(20), "本线程读取同一个数组");
   assert(t.join() == i32(40), "另一个线程也读到了");
 });
