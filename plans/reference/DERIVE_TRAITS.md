@@ -1,5 +1,9 @@
 # Derive Traits
 
+**Status: LANDED, and narrowed since.** `derive(T, …)` is a compiler builtin over seven traits: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` and
+`Debug`; any other trait is a written `impl` (E0635). The manual is `docs/en-US/DERIVE_TRAITS.md`. Phase 2 below, `derive_rule` and
+its macros, is deleted by [`REMOVE_MACROS`](REMOVE_MACROS.md), and so are `ToString` and `TypeTag` (`Display`, `TypeInfo`).
+
 ## Problem
 
 Yo currently requires users to manually write `impl` blocks for common traits like `Eq`, `Hash`, `Clone`, `Ord`, and `ToString` for every struct and enum type. This is tedious and error-prone, especially for structs with many fields. Rust solves this with `#[derive(Eq, Hash, Clone, ...)]`; Yo needs an equivalent — and unlike Rust, Yo should let users define their own derive rules using comptime functions without a proc-macro system.

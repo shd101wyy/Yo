@@ -1,5 +1,9 @@
 # Index Trait
 
+**Status: LANDED, and changed since.** `index` and `index_mut` return a reference to the element, not a pointer, and state their bound as a
+`requires` over `has_index` (`PROOF_KERNEL.K-D14`). The trait is in `std/prelude.yo` and the manual is `docs/en-US/TRAITS.md`. The text
+below is the plan as it was written.
+
 ## Problem
 
 Yo currently uses two different mechanisms for element access:

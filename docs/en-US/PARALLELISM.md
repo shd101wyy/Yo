@@ -1,503 +1,277 @@
-# Parallelism - Multi-Threaded Execution for Yo
+# Parallelism
 
-## Philosophy
+This page is about running code on several CPU cores at once: a `Thread`, a
+`ThreadPool`, and the `Channel` that carries values between threads. All of them
+are in `std/thread` and `std/sync`.
 
-Yo provides two mechanisms for parallel execution:
+Work that mostly waits (sockets, files, timers) needs no second thread: one
+thread runs thousands of waiting tasks ([ASYNC_AWAIT.md](./ASYNC_AWAIT.md)). Use threads
+for work that computes, and for calls that block. What the compiler checks when a value
+crosses from one thread to another is in [THREAD_SAFETY.md](./THREAD_SAFETY.md).
 
-1. **Thread** - A dedicated OS thread (wrapper around pthread)
-2. **ThreadPool** - A pool that owns its worker threads; tasks wait in one shared queue, and `spawn_on` pins a task to one worker
+## `Thread`
 
-Communication between threads is done via **Channel** (`std/sync/channel.yo`) — a bounded, multi-producer multi-consumer queue with blocking send/recv.
-
-This is similar to:
-
-- **Go**: goroutines (ThreadPool) + channels
-- **Rust**: std::thread (Thread) + mpsc channels
-- **Java**: Thread + ExecutorService (ThreadPool) + BlockingQueue
-
-**Key Insight**: By separating execution (Thread/ThreadPool) from communication (Channel), we get a simpler and more flexible design.
-
-## Concurrency vs Parallelism
-
-| Concept         | Mechanism         | Description                                |
-| --------------- | ----------------- | ------------------------------------------ |
-| **Concurrency** | `async/await`     | Multiple tasks interleaved on ONE thread   |
-| **Parallelism** | `Thread`/`ThreadPool` | Multiple tasks running on SEPARATE threads |
-
-See `ASYNC_AWAIT.md` for single-threaded concurrency.
-
-## Per-Thread Event Loop
-
-Each OS thread (both Thread and ThreadPool workers) gets its own async event loop:
-
-- **Linux**: per-thread `io_uring` instance
-- **macOS**: per-thread `kqueue` descriptor
-- **Windows**: per-thread IOCP handle
-- **WebAssembly**: with `wasm32-unknown-emscripten` a thread is one of Emscripten's pthreads, a Web Worker with shared memory. A browser allows that only on a page that is cross-origin isolated. Under `wasm32-wasip1` there are no threads: `Thread(T).spawn` runs the closure at once, on the caller's thread, and `join` returns its value.
-
-This means spawned threads and worker tasks can perform async I/O via `io.async`/`io.await` without contention — each thread's event loop is fully independent.
-
-The runtime automatically initializes the event loop when the thread starts (`__yo_async_scheduler_init()`) and drains pending tasks when the closure completes (`__yo_async_wait_all()`). I/O backend state is `_Thread_local`, so no synchronization is needed.
-
-## Thread - Dedicated OS Thread
-
-`Thread` is a simple wrapper around OS threads (pthread on Unix, Windows threads on Windows).
-
-### API
+`Thread(T).spawn(body)` starts an OS thread, and `join()` waits for it and returns what
+the body returned:
 
 ```yo
-// `T` is what the thread's body produces. `Thread(unit)` is the value-less
-// thread; any `Send` type may be carried out.
-Thread :: (
-  fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type)
-)(struct(_cell : Box(_ThreadState(T))));
-impl(
-  generic(T : Type),
-  Thread(T),
-  where(T <: Send),
-  // Spawn a new OS thread running the given closure.
-  // The closure receives its own per-thread Io event loop.
-  spawn : (fn(cb : Impl(FnOnce(io : Io) -> T, Send)) -> Self),
-  // Wait for the thread to complete (blocking) and take its result.
-  // Panics on a second call.
-  join : (fn(self : &Self) -> T),
-  is_joined : (fn(self : &Self) -> bool)
-);
-```
-
-The body runs exactly once, so `spawn` takes it as `FnOnce` and owns it
-(`cb : Impl(FnOnce(...))`, by value). A closure with a capture list (`{ t }(io : Io) => ...`) may
-move a captured value out instead of cloning it, for example by handing it
-to a by-value parameter or sending it over a channel (the value must be
-`Send`). Any capture it did not move is dropped when the body returns. An
-ordinary closure is accepted too, because `Fn` implies `FnOnce`.
-
-```yo
-Job :: struct(id : i32);
-run :: (fn(j : Job) -> i32)(j.id);
-job := Job(id : i32(7));
-t := Thread(i32).spawn({ job }(io : Io) => run(job)); // job moves into the thread, no clone
-n := t.join(); // 7
-```
-
-A `Thread` is a move-only value: its OS handle, joined flag and result
-channel live in a `Box`, so there is exactly one handle per thread and
-dropping it unjoined detaches the thread once. `t2 := t` moves the handle,
-and a copy that would leave two owners is E0901. Lend it with `&t`, or move
-it to wherever it is joined. Because `join` marks the handle inside the box
-through `&Self`, a `Thread` is `Send` but never `Sync`. A panic in the thread's
-body ends the process; `join` returns only what a body returned.
-
-### Carrying a value out
-
-`join()` returns what the body returned, over a capacity-1 `Channel(T)` the
-handle owns:
-
-```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
 { Thread } :: import("std/thread");
 
-t := Thread(i32).spawn((io : Io) => i32(42));
-answer := t.join(); // 42
+sum :: (fn(xs : ArrayList(i64)) -> i64)({
+  (mut(s) : i64) = i64(0);
+  for(xs.iter(), x => {
+    s = (s + x.*);
+  });
+  s
+});
+
+main :: (fn() -> unit)({
+  left := ArrayList(i64).from([i64(1), i64(2), i64(3)]);
+  right := ArrayList(i64).from([i64(4), i64(5), i64(6)]);
+  t := Thread(i64).spawn({ left }(io : Io) => sum(left)); // `left` moves into the thread
+  r := sum(right); // at the same time, on this thread
+  println(`${t.join() + r}`); // 21
+});
+export(main);
 ```
 
-`Thread(unit)` is the value-less thread the examples below use, and its
-`join()` returns `()`. `ThreadPool` tasks still carry nothing — hand a pool
-task's value back over a `Channel`.
+`Thread(unit)` is a thread that returns nothing.
 
-### Usage
+- The body receives the `Io` of the new thread's own event loop, so it can use
+  `io.async` and `io.await`. The tasks it starts stay on that thread. The thread ends
+  when the last of them has finished, and `join` waits for that.
+- The body owns what it captures. Name a value that is not `Copy` in the capture list
+  (`{ left }`) to move it in. Everything that crosses, the result included, has to be
+  `Send` ([below](#what-may-cross)).
+- A `Thread` is a move-only value, so a thread has one handle. `join()` blocks the
+  calling thread. A second `join()` panics, and `is_joined()` tells.
+- A handle that is dropped without a `join` detaches its thread: the thread runs on,
+  but the program does not wait for it when `main` returns.
+- A panic in any thread ends the whole process, so `join` never reports one
+  ([ERROR_HANDLING.md](./ERROR_HANDLING.md#a-panic-ends-the-process)).
+
+`available_parallelism()` is the number of hardware threads, `thread_id()` the OS's
+number for the calling thread, and `cpu_id()` the core it runs on right now (`-1` where
+the system does not say, as on macOS).
+
+To wait for a thread from a task, without blocking the other tasks, use
+`io.await(spawn_blocking(f, io))` ([Blocking work](./ASYNC_AWAIT.md#blocking-work)).
+
+## `ThreadPool`
+
+Starting a thread costs time and memory. For many short pieces of work, a
+`ThreadPool` keeps a fixed number of worker threads and hands the pieces to them:
 
 ```yo
-{ Thread } :: import("std/thread");
-{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+{ ThreadPool, spawn } :: import("std/thread");
+{ Channel } :: import("std/sync/channel");
 
-// Spawn a dedicated thread (no async)
-thread := Thread(unit).spawn(io => {
-  println("Hello from thread");
-});
-thread.join();
-
-// Spawn a thread with async I/O
-async_thread := Thread(unit).spawn((io : Io) => {
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
-    return(i32(42));
+is_prime :: (fn(n : i32) -> bool)({
+  (mut(d) : i32) = i32(2);
+  while((d * d) <= n, d = (d + i32(1)), {
+    if((n % d) == i32(0), {
+      return(false);
+    });
   });
-  result := io.await(task);
-  assert(result == i32(42), "async result");
+  n > i32(1)
 });
-async_thread.join();
+
+main :: (fn() -> unit)({
+  pool := ThreadPool.with_hardware_threads();
+  found := Channel(i32).new(usize(100)); // room for one answer per task
+  for(i32(0) .. i32(100), block => {
+    tx := found.clone();
+    spawn(&pool, { tx, block }(io : Io) => {
+      (mut(n) : i32) = i32(0);
+      for((block * i32(1000)) .. ((block + i32(1)) * i32(1000)), k => {
+        if(is_prime(k), {
+          n = (n + i32(1));
+        });
+      });
+      _ := tx.send(n);
+    });
+  });
+  (mut(total) : i32) = i32(0);
+  for(i32(0) .. i32(100), _i => {
+    total = (total + found.recv().unwrap());
+  });
+  println(`${total} primes below 100000`); // 9592 primes below 100000
+});
+export(main);
 ```
 
-### When to Use Thread
+| Call | What it does |
+| --- | --- |
+| `ThreadPool.new(n)` | a pool of `n` worker threads, `n > 0` |
+| `ThreadPool.with_hardware_threads()` | one worker per hardware thread |
+| `spawn(&pool, body)` | hands a task to the pool; the first idle worker takes it |
+| `spawn_on(&pool, i, body)` | hands a task to worker `i`, and to no other |
+| `worker_id()` | inside a task, the worker that runs it: `.Some(i)`; elsewhere `.None` |
+| `pool.worker_count()` | the number of workers |
+| `pool.join_all()` | waits until the body of every task given so far has returned; the pool stays open |
+| `pool.shutdown()` | refuses new tasks, finishes the given ones and ends the workers |
+| `pool.is_shutdown()` | tells whether `shutdown` was called |
 
-- Long-running background tasks
-- Tasks that need a dedicated OS thread (e.g., blocking I/O)
-- UI applications (main thread + worker threads)
-- When you need explicit control over thread lifecycle
+- `spawn`, `spawn_on` and `worker_id` are functions of the module, not methods.
+- Dropping the pool is a `shutdown`. `spawn` after a `shutdown` panics.
+- A task returns nothing. Send its result through a `Channel`, as above, or add it
+  to an `Arc(Mutex(T))`.
+- A worker runs one task at a time, to its end. It has an event loop of its own, whose
+  `Io` the task receives. A started task never moves to another worker.
+- `join_all` does not wait for the async tasks that a body spawned and left behind;
+  `shutdown` does. A body whose result counts awaits its own tasks.
+- `spawn_on` is for state that belongs to one worker, such as a cache: give each
+  worker its own part of the data, and find it by `worker_id()`. A worker takes the
+  tasks that are pinned to it first.
+- Do not call `join_all` in a task of the same pool: it would wait for itself.
 
-## ThreadPool - Thread Pool Tasks
-
-A `ThreadPool` owns `n` worker threads, created by `new(n)` and joined when the
-pool is dropped or `shutdown`.
-
-Every worker has its own async event loop, so a task may use
-`io.async`/`io.await` on the `io` it is handed. A started task never moves to
-another thread: `Io` and `JoinHandle` are `!Send`, and reference counts are
-per-thread and non-atomic.
-
-Unstarted tasks wait in one queue shared by the workers. `spawn(&pool, cb)` is
-taken by the first idle worker, so a slow task delays nothing queued behind
-it, and CPU-bound work balances itself.
-
-A task that must run on a particular worker, because of shard-local state or a
-per-worker cache, is placed explicitly with `spawn_on(&pool, i, cb)`. Only that
-worker takes it (`pool.worker_count()`, `worker_id()`).
-
-Each worker runs one task at a time to completion, including the async work
-that task spawned. `join_all` is a completion counter over the tasks this pool
-submitted.
-
-There is no work stealing and no CPU affinity: the runtime never pins a thread
-to a core, and a started task never migrates.
-
-### API
+A pool is a move-only value. Lend it as `&pool`, or share it as `Arc(ThreadPool)`, for
+example to let a task hand more work to its own pool:
 
 ```yo
-{ ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
+{ println } :: import("std/fmt");
+{ ThreadPool, spawn } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
 
-// Create a pool that owns exactly `num_threads` worker threads
-ThreadPool.new : (fn(num_threads : usize) -> ThreadPool);
-
-// Create a pool with one worker per hardware thread
-ThreadPool.with_hardware_threads : (fn() -> ThreadPool);
-
-// The number of workers the pool owns
-ThreadPool.worker_count : (fn(self : &ThreadPool) -> usize);
-
-// Hand a task to the pool's shared queue: the first idle worker takes it.
-// A module-level function, not a method.
-spawn : (fn(pool : &ThreadPool, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
-
-// Hand a task to worker `worker` only (0 <= worker < pool.worker_count())
-spawn_on : (fn(pool : &ThreadPool, worker : usize, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
-
-// The running pool task's worker; .None on any other thread
-worker_id : (fn() -> Option(usize));
-
-// Block until every task submitted so far has finished; the pool stays open
-ThreadPool.join_all : (fn(self : &ThreadPool) -> unit);
-
-// Refuse new work, run what was submitted, join the workers. Idempotent.
-ThreadPool.shutdown : (fn(self : &ThreadPool) -> unit);
-ThreadPool.is_shutdown : (fn(self : &ThreadPool) -> bool);
-
-// impl(ThreadPool, Drop(...)): dropping the pool is `shutdown`
-```
-
-### Usage
-
-```yo
-{ ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
-{ yield_now } :: import("std/async/waker");
-
-pool := ThreadPool.new(usize(4));
-
-// Simple tasks on the pool
-spawn(&pool, (io : Io) => {
-  do_work();
-});
-
-// Async tasks on the pool — each worker thread has its own event loop
-spawn(&pool, (io : Io) => {
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
+main :: (fn() -> unit)({
+  done := Arc.new(AtomicI32.new(i32(0)));
+  pool := Arc.new(ThreadPool.new(usize(4)));
+  spawn(&pool.*, { pool : Arc.clone(pool), done : Arc.clone(done) }(io : Io) => {
+    for(i32(0) .. i32(3), _i => {
+      spawn(&pool.*, { done : Arc.clone(done) }(io : Io) => {
+        done.*.fetch_add(i32(1), MemoryOrder.Relaxed);
+      });
+    });
   });
-  io.await(task);
+  pool.*.join_all(); // the task and the three it submitted
+  println(`${done.*.load(MemoryOrder.Relaxed)}`); // 3
 });
-
-// One task per worker, each on its own shard
-(mut(i) : usize) = usize(0);
-while(i < pool.worker_count(), {
-  spawn_on(&pool, i, (io : Io) => {
-    shard := worker_id().unwrap();
-    work_on_shard(shard);
-  });
-  i = (i + usize(1));
-});
-
-// Wait for everything submitted so far
-pool.join_all();
-
-// Dropping `pool` at the end of its scope refuses new work, runs what was
-// submitted and joins the workers.
+export(main);
 ```
 
-`join_all` is a **completion counter**: `spawn` counts a task in, and the
-task's wrapper counts it out after it returns, so `join_all` returns once every
-task submitted through this pool so far (and every task those tasks submitted
-into it) has finished. Do not call `join_all` from inside a task of the same
-pool — the task would be waiting for itself.
-
-A panic in a pool task ends the process, as in any thread, so `join_all` never
-reports one ([ERROR_HANDLING.md](./ERROR_HANDLING.md#a-panic-ends-the-process)).
-
-### Sharing a pool
-
-A `ThreadPool` is a move-only value. Lend it as `&pool`, or share it between
-threads and tasks as `Arc(ThreadPool)`:
-
-```yo
-pool := Arc.new(ThreadPool.new(usize(4)));
-spawn(&pool.*, { pool : Arc.clone(pool) }(io : Io) => {
-  // a task that submits more work into its own pool
-  spawn(&pool.*, (io : Io) => {
-    do_work();
-  });
-});
-```
-
-The pool is shut down when the last owner drops it. When that owner is one of
-the pool's own tasks, the drop cannot wait for the task it runs in: it closes
-the pool and returns, and the workers run what was submitted, then exit.
-
-A pool held in a module global is never dropped: its workers live until the
-process exits, and exit does not wait for them, as for a detached `Thread`.
-
-### Thread Pool Design
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                           ThreadPool                              │
-│                                                                   │
-│  Shared queue: [D, E, F, ...]   (taken by the first idle worker)  │
-│                                                                   │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐             │
-│  │ Worker 0     │  │ Worker 1     │  │ Worker 2     │  ...        │
-│  ├──────────────┤  ├──────────────┤  ├──────────────┤             │
-│  │ Event Loop   │  │ Event Loop   │  │ Event Loop   │             │
-│  │ Pinned queue │  │ Pinned queue │  │ Pinned queue │             │
-│  │ (spawn_on)   │  │ (spawn_on)   │  │ (spawn_on)   │             │
-│  └──────────────┘  └──────────────┘  └──────────────┘             │
-│                                                                   │
-│  - Exactly n workers, owned by the pool, joined when it drops     │
-│  - A worker takes its pinned queue first, then the shared queue   │
-│  - One task at a time per worker, run to completion               │
-│  - No work stealing, no CPU affinity; a started task never moves  │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### When to Use ThreadPool
-
-- Many short-lived tasks
-- CPU-bound parallel work
-- When you wait for a whole batch rather than for individual tasks
-- Task parallelism (map-reduce style)
+When the last owner of such a pool is one of its own tasks, the drop does not wait:
+the workers finish the work that was given and then end. A pool in a module-level
+binding is never dropped, and the program does not wait for its tasks at the end.
 
 ## Channel - Inter-Thread Communication
 
-Channel (`std/sync/channel.yo`) provides bounded, multi-producer multi-consumer communication between threads.
+`std/sync/channel`'s `Channel(T)` is a queue with a fixed capacity. `send` blocks the
+thread while the queue is full, and `recv` while it is empty. Any number of threads may
+send, and any number may receive.
 
 ```yo
+{ println } :: import("std/fmt");
 { Channel } :: import("std/sync/channel");
+{ Thread } :: import("std/thread");
 
-// Create a bounded channel (capacity 10)
-ch := Channel(i32).new(usize(10));
-
-// Producer thread: its own handle on the queue
-tx := ch.clone();
-producer := Thread(unit).spawn({ tx }(io : Io) => {
-  _ := tx.send(i32(42));
+main :: (fn() -> unit)({
+  ch := Channel(i32).new(usize(10));
+  tx := ch.clone(); // a second handle on the same queue
+  producer := Thread(unit).spawn({ tx }(io : Io) => {
+    for(i32(1) ..= i32(3), i => {
+      _ := tx.send(i);
+    });
+    tx.close();
+  });
+  while(true, {
+    match(
+      ch.recv(),
+      .Ok(v) => println(`got ${v}`), // got 1, got 2, got 3
+      .Err(_) => break // closed, and nothing left in the queue
+    );
+  });
+  producer.join();
 });
-
-// Consumer thread
-rx := ch.clone();
-consumer := Thread(unit).spawn({ rx }(io : Io) => {
-  val := rx.recv();
-  match(
-    val,
-    .Ok(v) => println(`Got ${v}`),
-    .Err(_) => ()
-  );
-});
-producer.join();
-consumer.join();
+export(main);
 ```
 
-A `Channel(T)` is a value holding an `Arc` of its queue, and it is `Send` and `Sync` when `T`
-is `Send`. `ch.clone()` is another handle on the same queue (no `Arc.new()` wrapper is needed),
-and the queue is freed with the last handle. An implicit copy (`ch2 := ch` with `ch` used
-again) is E0901: clone it once per thread that needs it and capture the clone by value.
+| Method | What it does |
+| --- | --- |
+| `Channel(T).new(capacity)` | a new queue |
+| `ch.clone()` | another handle on the same queue; the last one frees it |
+| `ch.send(v)` | `.Ok(())`, or `.Err(v)` with the value back when the channel is closed |
+| `ch.recv()` | `.Ok(v)`, or `.Err(RecvError())` when it is closed and empty |
+| `ch.try_send(v)`, `ch.try_recv()` | the same without blocking; `try_recv` gives `.Err(.Empty)` or `.Err(.Disconnected)` |
+| `ch.close()` | no more values; those in the queue can still be received |
+| `ch.len()`, `ch.is_empty()`, `ch.is_closed()` | look at the queue |
 
-Channel uses a `Mutex` + `Condvar` internally for synchronization. Send blocks when the channel is full; recv blocks when the channel is empty.
+Each thread gets a handle of its own by `clone()`. Using a handle that was moved into a
+thread is E0901. `T` has to be `Send`, and the channel needs no `Arc` around it.
 
-### Sender / Receiver - end of stream without a manual `close()`
+`recv` blocks the whole thread and every async task on it. Between tasks of one thread,
+use `std/async/channel` ([ASYNC_AWAIT.md](./ASYNC_AWAIT.md#channels-and-locks-between-tasks)).
 
-A `Channel` is one fused handle that both ends share, and it stays open until somebody
-calls `close()`. When a consumer needs to know that the producers are *finished*, use the
-`Sender`/`Receiver` split instead: the queue counts its live senders, and dropping the last
-one closes the channel by itself.
+### A channel that closes by itself
+
+With several producers, it is hard to say who calls `close()`. `Channel(T).receiver(n)`
+returns the one `Receiver` of a new queue, and `rx.sender()` and `tx.clone()` make
+`Sender`s, which the queue counts. Dropping the last one closes the channel:
 
 ```yo
+{ println } :: import("std/fmt");
 { Channel } :: import("std/sync/channel");
+{ Thread } :: import("std/thread");
 
-rx := Channel(i32).receiver(usize(4)); // the queue and its one consumer
-{
-  tx := rx.sender(); // a counted producer
-  _ := tx.send(i32(1));
-  _ := tx.send(i32(2));
-}; // last sender dropped -> channel closed
-_ := rx.recv(); // .Ok(1)  - buffered values come out first
-_ := rx.recv(); // .Ok(2)
-_ := rx.recv(); // .Err(RecvError())
-```
-
-- `Sender` is cloneable (`tx.clone()`); every clone is another counted producer, and only
-  the LAST one to be dropped closes the queue.
-- Dropping the `Receiver` makes every further `send` fail with the unsent value, instead of
-  blocking on a queue nobody will drain.
-- `recv()` on a `Channel` and on a `Receiver` returns `Result(T, RecvError)`; the error
-  is reported only once the buffer is drained, so no accepted value is lost.
-- `Channel(T).pair(capacity)` returns both halves as a tuple for a Rust-like one-liner, but
-  the tuple keeps both handles alive for its whole scope - so dropping the sender early does
-  *not* close the channel. Prefer `receiver()` + `sender()` whenever the end of the stream
-  matters.
-
-A `Sender` is a value holding its own `Channel` handle: `tx.clone()` attaches a counted
-producer, dropping one detaches it, and an implicit copy is E0901 (it would bypass the count).
-The `Receiver` has no `Clone`, and copying it is E0901, so the one consumer stays one. For
-producers on other threads, move a `Sender` of its own into each thread's closure:
-
-```yo
-rx := Channel(i32).receiver(usize(16));
-{
-  tx := rx.sender();
-  tx2 := tx.clone(); // a second counted producer
-  w1 := Thread(unit).spawn({ tx }(io : Io) => {
-    _ := tx.send(i32(7));
+main :: (fn() -> unit)({
+  rx := Channel(i32).receiver(usize(16));
+  for(i32(1) ..= i32(3), i => {
+    tx := rx.sender();
+    _t := Thread(unit).spawn({ tx, i }(io : Io) => {
+      _ := tx.send(i * i);
+    }); // the thread drops its `tx` at its end
   });
-  w2 := Thread(unit).spawn({ tx2 }(io : Io) => {
-    _ := tx2.send(i32(8));
+  (mut(sum) : i32) = i32(0);
+  while(true, {
+    match(
+      rx.recv(),
+      .Ok(v) => {
+        sum = (sum + v);
+      },
+      .Err(_) => break // every sender is gone
+    );
   });
-  w1.join();
-  w2.join();
-}; // both senders dropped with their threads -> channel closed
+  println(`${sum}`); // 14
+});
+export(main);
 ```
 
-A `Sender` *moved into* a `Thread(T).spawn` closure closes the channel when it is the last one:
-the spawn wrapper releases the thread's captures when the body returns, so that sender's
-drop runs. Async tasks (`std/async/channel`, which has the same
-`receiver()`/`sender()`/`pair()` API for one event loop) release their captures the same way.
+When the `Receiver` is dropped, every later `send` returns `.Err` with its value. There
+is one `Receiver` for a queue, and it has no `clone`. `Channel(T).pair(n)` returns
+`(tx, rx)`.
 
-## Sendable Types
+## What May Cross
 
-Only types that implement `Send` can be moved across thread boundaries, and only types that
-implement `Sync` can be shared between threads (an `Arc` payload, a module-level global); see
-"The Send and Sync Traits" in `THREAD_SAFETY.md`:
+The closure of a thread or a pool task, and the values that go through a channel, have to
+be `Send`. The compiler checks it (E0602):
 
-- **Sendable**: primitives (`i32`, `bool`, etc.), value structs/enums/tuples composed of Send
-  fields, `String`, `ArrayList(T)` and `HashSet(T)` when `T` is Send, `HashMap(K, V)` when `K` and `V` are (each owns its buffers uniquely), `Arc(T)` (its payload is `Send` and `Sync`), the `std/sync` types
-  (`Mutex(T)` and `Channel(T)` when `T` is Send, the `Atomic*` wrappers and the other locks), `Box(Dyn(Trait, Send))` (the concrete type is checked at `dyn(...)`), and function values (a named function or a closure) whose captures are
-  all Send and whose code reaches no non-Send module global — judged from the value where the
-  compiler can see it: a spawn body, an `Impl(Fn(...), Send)` or `Impl(FnOnce(...), Send)` argument, a generic
-  `where(T <: Send)` argument, a captured variable
-- **Not Sendable**: `Rc(T)` (non-atomic RC) and values holding one, raw pointers and types holding one
-  unless they opt in, `Box(Dyn(Trait))` without `Send` in its bound, `Io`, `JoinHandle`, closures
-  that borrow their captures,
-  function values capturing any of those or reaching a non-Send global, and a bare
-  `fn(...)` type whose value is not known there (a struct field, a `Channel(fn() -> unit)`
-  payload) — see "Functions and Closures Across Threads" in `THREAD_SAFETY.md`
+- **`Send`**: numbers, `bool`, `String`; structs, enums, tuples and arrays of `Send` fields;
+  the collections of `std/collections` when their elements are `Send`; `Arc(T)` when `T` is
+  `Send` and `Sync`; the types of `std/sync`.
+- **Not `Send`**: `Rc(T)`, whose count is not atomic, and everything that holds one;
+  references; raw pointers; `Io` and `JoinHandle`; a `Dyn(Trait)` without `Send` in its
+  bounds.
 
-An `Rc` graph stays on its thread (Rust's rule). A `String` or a collection of `Send`
-elements is `Send`: it moves to another thread by value, and data that several threads
-read goes through an `Arc`.
+```yo expect=E0602
+{ Thread } :: import("std/thread");
 
-```yo
-// ✅ Sendable
-Point :: struct(x : i32, y : i32);
-Thread(unit).spawn(io => {
-  p := Point(1, 2); // OK: created inside thread
+main :: (fn() -> unit)({
+  node := Rc.new(i32(42));
+  t := Thread(i32).spawn({ node }(io : Io) => node.*); // an `Rc` stays on its thread
+  _n := t.join();
 });
-
-// ❌ Not Sendable
-node := Rc.new(i32(42));
-Thread(unit).spawn(io => {
-  // ERROR: Cannot capture `node` (an `Rc` is not Send)
-  // node.*;
-});
+export(main);
 ```
 
-## Memory Model
+To let several threads read the same data, put it into an `Arc`; to let them change it,
+into an `Arc(Mutex(T))` or an atomic. The full rules are in
+[THREAD_SAFETY.md](./THREAD_SAFETY.md).
 
-### Thread-Local Reference Counting
+## WebAssembly
 
-Each OS thread has:
-
-- **Thread-local values**: an `Rc` never leaves its thread
-- **Non-atomic RC**: `Rc` counts its handles with non-atomic operations
-- **Thread-local event loop**: I/O state is `_Thread_local`
-
-This means:
-
-- No data races on an `Rc` (it cannot be sent to another thread)
-- No atomic overhead for `Rc`'s count
-- No garbage-collection pauses: there is no collector
-- No contention on async I/O
-
-## Comparison: Thread vs ThreadPool
-
-| Aspect          | Thread                   | ThreadPool                 |
-| --------------- | ------------------------ | -------------------------- |
-| OS Thread       | Dedicated (1:1)          | The pool's own `n` workers |
-| Lifecycle       | Explicit (`join`)        | Batch (`join_all`); drop = `shutdown` |
-| Overhead        | Higher (thread creation) | Lower (reuses threads)     |
-| Use Case        | Long-running tasks       | Short-lived tasks          |
-| Pinning         | N/A                      | Explicit (`spawn_on`)      |
-| Async I/O       | Own event loop           | Each worker's own loop     |
-
-`Thread(T).join()` returns the thread's `T`. `ThreadPool.join_all` carries
-no value: to return a result from a pool task, hand it back over a
-`Channel`.
-
-## Summary
-
-| Component   | Purpose                | API                   |
-| ----------- | ---------------------- | --------------------- |
-| **Thread**  | Dedicated OS thread    | `spawn`, `join`       |
-| **ThreadPool** | Thread pool         | `new`, `spawn`, `spawn_on`, `join_all`, `shutdown` |
-| **Channel** | Blocking communication | `new`, `send`, `recv` |
-
-### Quick Reference
-
-```yo
-{ Thread, ThreadPool, spawn } :: import("std/thread");
-{ Channel } :: import("std/sync/channel");
-
-// Dedicated thread with async I/O
-thread := Thread(unit).spawn((io : Io) => {
-  // This thread has its own event loop
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
-  });
-  io.await(task);
-});
-thread.join();
-
-// Thread pool task
-pool := ThreadPool.new(usize(4));
-spawn(&pool, (io : Io) => { /* work */ });
-pool.join_all();
-
-// Communication
-ch := Channel(i32).new(usize(10));
-_ := ch.send(i32(42)); // a `Result`: the channel may be closed
-val := ch.recv();
-```
-
-### Key Principles
-
-1. **Separation of concerns** - Thread/ThreadPool = execution, Channel = communication
-2. **Send trait** - only Send types can cross thread boundaries
-3. **Thread-local RC** - no cross-thread coordination of non-atomic counts
-4. **Non-atomic RC** - no atomic overhead for an `Rc`
-5. **Shared queue, explicit pinning** - an idle pool worker takes the next task; `spawn_on` pins one; a started task never moves
-6. **Per-thread event loop** - each thread gets independent async I/O
+Under `wasm32-unknown-emscripten`, a thread is a Web Worker that shares the memory of the
+program. A browser allows that only on a page that is cross-origin isolated.
+`wasm32-wasip1` has no threads: `Thread(T).spawn` and `spawn` of a pool run the closure at
+once, on the calling thread ([WASM.md](./WASM.md)).

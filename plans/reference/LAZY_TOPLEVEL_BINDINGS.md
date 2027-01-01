@@ -5,7 +5,7 @@
 `feat/retire-impl-forward-shells`, §10 "P3 as landed"; P5, lifting the `std/`/`src/`
 seed gate: PR `feat/lazy-bindings-p5-lift-seed-gate`, merged once `SEED_VERSION`
 carried the feature, §10 "P5 as landed"). Landed design record — authoritative
-for how forcing works; the user-facing contract is `docs/en-US/DEFINITION_ORDER.md`.
+for how forcing works; the user-facing contract is `docs/en-US/MODULES.md`.
 Written 2026-09-02 after the D5/§5 closeout hit the rule the hard way:
 `std/fs/file.yo`'s free `read_to_string` called the `Reader` default on a `File`
 while `impl(File, IoTraits.Reader(...))` sat 250 lines LATER — the call failed
@@ -21,9 +21,9 @@ same order and emit byte-identical C; function definitions publish a phase-A
 FuncVal before their body trial, which makes bare-name self-recursion and mutual
 recursion work; cycles between constants/types error with the chain; a forced
 definition's own error is reported with a note saying why it ran early.
-User docs: `docs/en-US/DEFINITION_ORDER.md` (+ zh-CN).
+User docs: `docs/en-US/MODULES.md` (+ zh-CN).
 
-Supersedes the scope note in `docs/en-US/IMPL_FORWARD_REFERENCES.md` ("Top-level
+Supersedes the scope note in the former `IMPL_FORWARD_REFERENCES.md` ("Top-level
 `name :: value` definitions — no forward references yet"; "cross-impl-block
 forward references — merge them into one block"). Companion records:
 `issues/fixed/def-eval-swallow-remaining-roots.md` (the shell attempt that

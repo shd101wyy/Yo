@@ -1,5 +1,10 @@
 # Circular Module Dependencies
 
+**Status: LANDED in part.** Modules may import each other (`tests/circular-import.test.yo`): a module that is reached while its importer
+is still being evaluated sees the names exported there so far, and another name is E0403. So what a cycle needs is defined and exported above
+the import that closes it. Within one module the order of definitions is free ([`LAZY_TOPLEVEL_BINDINGS`](LAZY_TOPLEVEL_BINDINGS.md)).
+The text below is the plan as it was written.
+
 ## Problem
 
 Yo currently does **not** support circular imports between modules. When module A imports B and B imports A, the compiler enters infinite recursion and crashes with a stack overflow — no error message is shown.

@@ -1,8 +1,9 @@
 # Compile time and disk: faster than Rust, smaller than Rust
 
 **Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
-the coordinator. B1 (#2794) and B2a (#2798) landed in v0.2.95. A1 was tried on Linux with a throwaway probe and is
-decided: build it (§5.3). Nothing else is built.**
+the coordinator. Built: B1 and B2a (v0.2.95, §7.1), the image of std (A1, §5.3 to §5.8), one cost and one build for every checkout
+(§5.5), C units that only an edit to them compiles again (§5.6), `yo build --watch` over an evaluated std (§5.7), and a profile
+for the released compilers (§7.4). Not built: bodies of std on demand (A2), the image of a project (A5, §5.9), the rest of B4, and B5. The targets are in §8.**
 
 **The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
 as Blood, Silk and Zig if possible.*
