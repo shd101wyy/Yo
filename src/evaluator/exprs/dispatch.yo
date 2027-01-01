@@ -1595,14 +1595,12 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
 /// E0901 where the value of a block, an arm or `the(T, e)` is a bare `h.r` whose
 /// field holds a `&mut` reference and the position takes a reference: the value
 /// would be a second copy of it (issues/fixed/2027-01-01-a-mut-reference-is-copied-out-of-a-field-through-a-block.md).
-_reject_mut_reference_field_at_a_tail :: (fn(expr : &AstExpr, ctx : &EvalContext, ensures(raised.is_ok() || ctx.expected_type.is_some())) -> (raised : Result(unit, AnyError)))({
-  if(!expects_a_reference(ctx), {
-    return(.Ok(()));
-  });
+_reject_mut_reference_field_at_a_tail :: (fn(expr : &AstExpr, ctx : &EvalContext, ensures(raised.is_ok() || !ast_expr_is_atom(expr))) -> (raised : Result(unit, AnyError)))({
   (chain : AstExpr) = match(
     expr,
     Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
-      is_result_chain_node(expr) => expr.clone(),
+      (expects_a_reference(ctx) && is_result_chain_node(expr)) => expr.clone(),
+      // Its type stands in it, whatever the position takes.
       ast_expr_is_fn_call_of(expr, BF_THE, Option(usize).Some(usize(2))) => match(parts.get(usize(1)), .Some(value) => value.clone(), .None => return(.Ok(()))),
       true => return(.Ok(()))
     ),
