@@ -94,7 +94,7 @@ flag1 :: true;
 flag2 :: false;
 and_result :: (flag1 && flag2); // false
 or_result :: (flag1 || flag2); // true
-not_result :: not(flag1); // false
+not_result :: !flag1; // false
 ```
 
 An integer with a type keeps its range: a result that does not fit is E1102, and a division by zero E1103.
@@ -413,7 +413,7 @@ comptime_assert(PORT == 8080); // a wrong parse fails to COMPILE
 `Table` — so it can be matched directly, and it carries helpers for the common
 reads:
 
-| | |
+| Helper | Result |
 | --- | --- |
 | `get(key)` | the value under `key` of a table; `.Null` if absent or not a table |
 | `at(i)` | the element at `i` of a list; `.Null` if out of range or not a list |

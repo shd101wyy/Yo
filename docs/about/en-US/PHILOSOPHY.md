@@ -11,7 +11,7 @@ A model that has read `yo context` writes Yo.
 **Written by models, checked by the machine, auditable by people.** Yo is
 designed for a loop with no person in it: a model writes, the compiler, the
 verifier and the tests check, and a model reads what they report. The design
-lever is still explicitness. Every parameter and capture is visible
+rests on explicitness. Every parameter and capture is visible
 where it is used, and so is every effect outside a short, closed list: printing
 and logging, clocks, the environment, the thread's random numbers, starting a
 thread, allocating on the global allocator and a few others

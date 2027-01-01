@@ -424,7 +424,7 @@ main :: (fn() -> unit)({
   shared := Rc.new(RefCell(i32).new(i32(0)));
   other := Rc.clone(&shared); // a second handle to the same cell
   other.*.with_mut(v => {
-    v.* = (v.* + i32(1)); // written through the RefCell door
+    v.* = (v.* + i32(1)); // written through the RefCell
   });
   seen := shared.*.with(v => v.*);
 

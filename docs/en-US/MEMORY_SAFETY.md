@@ -19,10 +19,10 @@ with a message that names the line:
 | Using a value after it was moved, or freeing it twice | compile error: E0901. A value has one owner, and its drop runs once |
 | Growing a list while an element of it is borrowed | compile error: E0911 |
 | A null pointer | a reference is never null; a value that may be absent is an `Option` |
-| Reading a variable before it has a value | cannot be written: every binding has a value |
+| Reading a variable before it has a value | compile error: E0404 |
 | An index out of bounds | the program stops; `xs.get(i)` returns an `Option` instead |
 | Integer overflow, division by zero, a shift by too many bits | the program stops ([below](#checks-that-stop-the-program)) |
-| Two conflicting accesses to a shared value | compile error through an `Rc` or `Arc` (E0919); a panic in a `RefCell`; a wait in a `Mutex` |
+| Two conflicting accesses to a shared value | compile error through an `Rc` (E0919) or an `Arc`; a panic in a `RefCell`; a wait in a `Mutex` |
 | A data race between threads | compile error: E0602, from `Send` and `Sync` ([THREAD_SAFETY.md](./THREAD_SAFETY.md)) |
 | Reading or writing through a raw pointer, calling C | compile error outside `unsafe(...)`: E1001 |
 
@@ -119,7 +119,7 @@ Each of these is E1001 outside `unsafe(...)`:
 
 | Operation | Example | In safe code, use |
 | --- | --- | --- |
-| Reading or writing through a pointer | `unsafe(p.*)`, `unsafe(p.* = v)`, `unsafe(consume(p.* = v))` | an index, `for(&xs, x => …)`, a `&mut T` parameter |
+| Reading or writing through a pointer | `unsafe(p.*)`, `unsafe(p.* = v)`, `unsafe(consume(p.* = v))` ([fresh memory](./FFI.md#writing-to-fresh-memory-consume)) | an index, `for(&xs, x => …)`, a `&mut T` parameter |
 | A reference made from a pointer | `r := unsafe(&p.*)` | `&x`, `&mut x` |
 | Taking an address | `unsafe(addr_of(x))` | `&x`, `&mut x` |
 | Pointer arithmetic | `unsafe(p.add(n))`, `unsafe(p.sub(n))`, `unsafe(p.offset_from(q))` | an index, a range |
@@ -207,7 +207,7 @@ impl(
     p := self._n.get();
     // SAFETY: a `Counter` is not `Sync` (its `UnsafeCell` is not), and no
     // reference to the count is handed out.
-    unsafe(consume(p.* = (p.* + i32(1))));
+    unsafe(p.* = (p.* + i32(1)));
   }),
   count : (fn(self : &Self) -> i32)(unsafe(self._n.get().*))
 );

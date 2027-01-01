@@ -1,4 +1,4 @@
-# `Arc(T)`: sharing between threads
+# `Arc(T)`: Sharing Between Threads
 
 `Arc(T)` is a handle to a value on the heap that several threads keep alive together. It is
 the [`Rc(T)`](./SHARED_OWNERSHIP.md) of threads: the same calls, with a count that is atomic.
@@ -11,7 +11,7 @@ from `Rc`. `Arc` is in the prelude, so it needs no import.
 
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
-  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
+  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io : Io) => (limits.*(0) + limits.*(2)));
   assert(limits.*(1) == i32(20), "this thread reads the same array");
   assert(t.join() == i32(40), "and so did the other one");
 });
@@ -54,7 +54,7 @@ lock or in an atomic ([PARALLELISM.md](./PARALLELISM.md)), and share that:
 
 main :: (fn() -> unit)({
   log := Arc.new(Mutex(ArrayList(i32)).new(ArrayList(i32).new()));
-  t := Thread(unit).spawn({ log : Arc.clone(&log) }(io) => {
+  t := Thread(unit).spawn({ log : Arc.clone(&log) }(io : Io) => {
     log.*.with_lock(xs => {
       xs.push(i32(1)); // xs : &mut ArrayList(i32), while the lock is held
     });

@@ -275,7 +275,7 @@ impl(
 ```yo
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ ToJson, FromJson, JsonValue, JsonError, encode, decode } :: import("std/encoding/json");
+{ ToJson, FromJson, JsonValue, encode, decode } :: import("std/encoding/json");
 
 User :: struct(name : String, age : i32);
 impl(
@@ -304,7 +304,7 @@ impl(
 main :: (fn() -> unit)({
   s := encode(&User(name : String.from("Ada"), age : i32(36)));
   println(&s); // {"name":"Ada","age":36}
-  match(decode(User, &s.as_str()), .Ok(u) => println(&u.name), .Err(e) => println(&e));
+  match(decode(User, s.as_str()), .Ok(u) => println(&u.name), .Err(e) => println(&e));
 });
 export(main);
 ```

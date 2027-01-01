@@ -262,7 +262,7 @@ can be borrowed (`&b.*`, and `&mut b.*` through a `Box`), and methods are called
 owns its object, so `&mut b.*` and a `&mut Self` method need `mut(b)` (E0917). The place
 is never bound, moved, assigned or matched by value: `x := b.*` is E0619, since the place has no
 size of its own. Through an `Rc` or `Arc` the payload is read-only, so `&mut h.*` and a
-`&mut Self` method are E0919.
+`&mut Self` method are errors (E0919 for an `Rc`).
 
 `size_of_val(d)` and `align_of_val(d)` read the payload's size and alignment from the vtable;
 `size_of(Box(Dyn(T)))` is two pointers.
@@ -339,7 +339,7 @@ A `Dyn` has no ownership of its own; its pointer's applies:
 
 - **`Box(Dyn(T))`** owns its payload alone. It is move-only unless the trait list has `Clone`, in
   which case `b.clone()` makes an independent payload in the allocator that placed the source.
-- **`Rc(Dyn(T))` and `Arc(Dyn(T, Send, Sync))`** share one payload; `Rc.clone(h)` bumps the count,
+- **`Rc(Dyn(T))` and `Arc(Dyn(T, Send, Sync))`** share one payload; `Rc.clone(&h)` bumps the count,
   and the payload is read-only through the handle.
 - **`&Dyn(T)` and `&mut Dyn(T)`** borrow, under the reference rules ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)).
 

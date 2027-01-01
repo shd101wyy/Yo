@@ -199,7 +199,7 @@ export(main);
 
 ## 位置：`b.*` 与 `size_of_val`
 
-对 `b : Box(Dyn(T))` 的 `b.*`，以及对 `Rc`/`Arc` 句柄的 `h.*`，是类型为 `Dyn(T)` 的位置。它可以被借用（`&b.*`，通过 `Box` 还可以 `&mut b.*`），也可以通过它调用方法，但绝不能按值绑定、移动、赋值或匹配：`x := b.*` 是 E0619，因为该位置没有自己的大小。通过 `Rc` 或 `Arc`，载荷是只读的，所以 `&mut h.*` 和 `&mut Self` 方法是 E0919。box 拥有它的对象，因此 `&mut b.*` 和 `&mut Self` 方法需要 `mut(b)`（E0917）。
+对 `b : Box(Dyn(T))` 的 `b.*`，以及对 `Rc`/`Arc` 句柄的 `h.*`，是类型为 `Dyn(T)` 的位置。它可以被借用（`&b.*`，通过 `Box` 还可以 `&mut b.*`），也可以通过它调用方法，但绝不能按值绑定、移动、赋值或匹配：`x := b.*` 是 E0619，因为该位置没有自己的大小。通过 `Rc` 或 `Arc`，载荷是只读的，所以 `&mut h.*` 和 `&mut Self` 方法是错误（`Rc` 为 E0919）。box 拥有它的对象，因此 `&mut b.*` 和 `&mut Self` 方法需要 `mut(b)`（E0917）。
 
 `size_of_val(d)` 和 `align_of_val(d)` 从虚表读取载荷的大小和对齐；`size_of(Box(Dyn(T)))` 是两个指针。
 
@@ -257,7 +257,7 @@ Rust 也是这样实现 `dyn Sub -> dyn Super` 的，对结果做 `downcast` 仍
 `Dyn` 自身没有所有权，适用的是它的指针的所有权：
 
 - **`Box(Dyn(T))`** 独占其载荷。除非 trait 列表含有 `Clone`，否则它只能移动；含 `Clone` 时，`b.clone()` 会在放置源值的分配器中生成一份独立的载荷。
-- **`Rc(Dyn(T))` 和 `Arc(Dyn(T, Send, Sync))`** 共享同一份载荷；`Rc.clone(h)` 递增计数，通过句柄载荷是只读的。
+- **`Rc(Dyn(T))` 和 `Arc(Dyn(T, Send, Sync))`** 共享同一份载荷；`Rc.clone(&h)` 递增计数，通过句柄载荷是只读的。
 - **`&Dyn(T)` 和 `&mut Dyn(T)`** 借用，遵循引用规则（[MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 ```yo

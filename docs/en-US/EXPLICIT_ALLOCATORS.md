@@ -131,7 +131,7 @@ Everything a program creates without such an argument is global:
 - the runtime's own bookkeeping (event-loop structures, thread pools).
 
 `Box.new`, `Rc.new` and `Arc.new` call `a`'s `alloc` directly. The cell
-remembers `a`: `Box.allocator(b)`, `Rc.allocator(h)` and `Arc.allocator(h)`
+remembers `a`: `Box.allocator(&b)`, `Rc.allocator(&h)` and `Arc.allocator(&h)`
 return it, or `.None` for a cell on the global allocator. `Rc.make_mut` and
 `Arc.make_mut` keep it: when they move the handle to a fresh cell, that cell is
 placed in the allocator of the old one.
@@ -488,7 +488,7 @@ main :: (fn() -> unit)({
   logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
   {
     b := Box.new(i32(7), alloc : .Some(logging.allocator()));
-    consume(b.*);
+    drop(b);
   };
 });
 export(main);
@@ -526,7 +526,7 @@ The C library's own heap (`malloc`, `realloc`, `free`) as an `Allocator` value:
 main :: (fn() -> unit)({
   a := CAllocator.allocator();
   b := Box.new(i32(7), alloc : .Some(a)); // a cell on the C library's heap
-  consume(b.*);
+  drop(b); // b ends here, and its block goes back to `a`
 });
 export(main);
 ```
@@ -553,7 +553,7 @@ allocation and release:
 main :: (fn() -> unit)({
   a := PageAllocator.allocator();
   b := Box.new(i32(7), alloc : .Some(a)); // a page of its own
-  consume(b.*);
+  drop(b); // b ends here, and its block goes back to `a`
 });
 export(main);
 ```
@@ -694,7 +694,7 @@ main :: (fn() -> unit)({
   before := unsafe(LiveCount.live(addr_of(global_allocator)));
   {
     s := `${i32(6) * i32(7)}`;
-    consume(s);
+    drop(s);
   };
   after := unsafe(LiveCount.live(addr_of(global_allocator)));
   println(`balanced: ${before == after}`);
@@ -786,8 +786,8 @@ export(main);
   header, so once a later allocation has reused that memory, a second free of
   the old pointer cannot be told from a live block and is not detected.
 - **A large region costs compile time.** The compiler builds the array as a
-  constant and writes it into its output: with `--backend c`, each MiB adds about
-  0.2 s and 34 MB to the compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
+  constant and writes it into its output: with `--backend c`, the time and the memory of
+  both the compile and the C compile grow with the region. Regions of a few MiB
   are cheap; for a large heap prefer `System` or `Mimalloc`.
 
 ### `Debug` (`std/heap/debug`)
@@ -866,7 +866,7 @@ anywhere else.
 From here on the page is for code that implements allocators, with raw pointers
 and `unsafe(...)`. An `Allocator` is two words: a context pointer and a table of three
 functions. You write neither by hand. You implement `AllocOps` (from
-`std/allocator`) on your allocator's state, and a door builds the value:
+`std/allocator`) on your allocator's state, and a function of `Allocator` builds the value:
 
 ```yo ignore
 AllocOps :: trait(
@@ -895,14 +895,14 @@ contract:
   Get memory for the blocks you hand out from `GlobalAllocator` or from a
   buffer you own, as the example below does.
 
-There are two doors:
+Two functions build it:
 
 | Call | Takes | Checked |
 | --- | --- | --- |
 | `Allocator.from(&STATE)` | a module-level binding (`::`, or `:=` without `mut`) whose type is `Sync` | The compiler rejects a local (E0912), a `mut` module-level binding (E0916) and a type that is not `Sync` (E0602). Such a state lives as long as the program, so the value and its blocks can go anywhere. |
 | `Allocator.from_raw(p)` | a raw pointer to any state: a local, a field | Nothing. The state must outlive every block it hands out and every copy of the value, and must not move while either exists. |
 
-Each implementor gets one table, which both doors share, so two values over
+Each implementor gets one table, which both functions share, so two values over
 one state are `same`.
 
 Your functions never see the owner prefix: `std/allocator` asks your `alloc`
@@ -1044,7 +1044,7 @@ export(main);
 
 ## The origin arena: `Arena`
 
-`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker.
+`std/heap/bump`'s `Arena` is a bump arena, like Rust's `bumpalo`.
 `alloc(v)` copies `v` into the
 arena's current chunk and returns a `&mut(T, arena)`: a reference that borrows
 the arena. A `reset` while one is live is a compile error, not a panic, and so
@@ -1146,7 +1146,7 @@ impl(
   Bump,
   alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
     s := self._s.get();
-    unsafe(consume(s.*.a = v));
+    unsafe(s.*.a = v);
     &mut s.*.a
   })
 );

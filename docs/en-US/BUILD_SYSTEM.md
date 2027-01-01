@@ -585,7 +585,7 @@ ci :: build.env_is_set("CI");
 pkgpath :: build.env("PKG_CONFIG_PATH", "");
 ```
 
-| | |
+| Call | Result |
 | --- | --- |
 | `build.env(name, fallback)` | the variable's value, or `fallback` when unset |
 | `build.env_is_set(name)` | whether it is set at all — a variable set to the same text as the fallback is otherwise indistinguishable from an unset one |
@@ -798,8 +798,8 @@ debugger's information names it. A small program (less than 1 MB of C, or 512 KB
 [INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
 
 The cache is kept under 1 GB: at most once an hour, a build removes what was
-used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit. `yo cache
-clean` empties it, and `--no-cache` neither reads nor writes it.
+used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit.
+`yo cache clean` empties it, and `--no-cache` neither reads nor writes it.
 
 ### Watch mode
 
@@ -847,8 +847,8 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 Units are grouped by C name by default; `--chunk-by module` groups a module's
 functions into one unit, so a body edit in one module dirties one unit.
 `--emit-chunks` pairs the units with LTO at any `--optimize` level above
-0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` chunked parallel compilation is about three times faster than a
-single file with identical runtime behaviour. At `-O2` the ThinLTO link is most of
+0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` a chunked compile runs on several
+cores, and the program behaves as one compiled from a single file. At `-O2` the ThinLTO link is most of
 the work. It uses `lld` where clang finds one, runs on every core that memory
 allows, and keeps what it made in `<cache>/objects/`; an edit of a unit that many
 others take functions from makes it work again. So units pay for a large program on
@@ -931,7 +931,7 @@ members = ["packages/*", "examples/demo"]
 Each member is an ordinary package with its own `yo.toml` and `build.yo`;
 members refer to each other as path dependencies (`core = { path = "../core" }`).
 
-| | |
+| Command | What it does |
 | --- | --- |
 | `yo build -p <name>` | build one member, exactly as if you had `cd`'d into it |
 | `yo test --workspace` | run every member's tests in one run, with one summary |
@@ -1277,7 +1277,7 @@ size = 88120
 
 1. **At fetch time** — `yo install` fetches the one commit it needs into the remote's bare repository (`git fetch --depth 1 <url> <commit>`; a server that will not send a commit by its id gets a full fetch of its branches and tags instead), checks the tree out under a temporary name beside the store, hashes it (below), then renames it to `store/sha256/<hash>`, makes it read-only (files and directories, like Go's module cache) and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
 
-2. **At every use** — a package whose lock entry is reused is looked up by its hash, and the stored tree is re-hashed each time, by `yo install` and by every `yo build` (the `.verified` marker records only that the tree hashed right when it landed). A tree that no longer hashes to its name was written into after it landed: `yo install` removes it and fetches it again; `yo build` stops with E1504 and the repair command (`yo install`) instead of compiling the modified source. The re-hash costs about 60 ms of CPU for a 3.7 MB dependency (markdown-yo, 134 files). `yo cache clean` and `yo cache gc` restore write permission before they delete a tree; to delete one by hand, `chmod -R u+w` it first.
+2. **At every use** — a package whose lock entry is reused is looked up by its hash, and the stored tree is re-hashed each time, by `yo install` and by every `yo build` (the `.verified` marker records only that the tree hashed right when it landed). A tree that no longer hashes to its name was written into after it landed: `yo install` removes it and fetches it again; `yo build` stops with E1504 and the repair command (`yo install`) instead of compiling the modified source. The re-hash reads every file of the dependency. `yo cache clean` and `yo cache gc` restore write permission before they delete a tree; to delete one by hand, `chmod -R u+w` it first.
 
 **The hash** (`yo1-sha256-…`) is built the way Go's `h1:` module hash is: one line `<SHA-256 of the file's bytes>  <path>\n` per file, the lines sorted by path (byte order), and the SHA-256 of those lines. Every file counts, dot-directories included, with its bytes exactly as they are; a symbolic link in the repository is checked out as a plain file holding its target. Mode bits do not count, and a store tree carries none: every file lands `0444` and every directory `0555`, so a tree is a function of its hash on every host. A dependency's script therefore runs through its interpreter (`sh scripts/x.sh`), never as `./scripts/x.sh`. The same dependency hashes identically on every host because the tree is checked out with `core.autocrlf=false` and `core.eol=lf`, not because the hash folds line endings. This follows Zig's model of hashing the extracted content rather than archive bytes.
 

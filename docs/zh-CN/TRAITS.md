@@ -13,11 +13,11 @@ trait 是一组可以由类型实现的函数、常量和类型，与 Rust 的 t
 ```yo
 // 定义一个 trait
 Summary :: trait(
-  summarize : (fn(self : &mut Self) -> String)
+  summarize : (fn(self : &Self) -> String)
 );
 
-Display :: trait(
-  display : (fn(self : &mut Self) -> String),
+Titled :: trait(
+  title : (fn(self : &Self) -> String),
   where(Self <: Summary) // 约束
 );
 
@@ -39,11 +39,11 @@ impl(
   )
 );
 
-// 为 NewsArticle 实现 Display trait
+// 为 NewsArticle 实现 Titled trait
 impl(
   NewsArticle,
-  Display(
-    display : (
+  Titled(
+    title : (
       self ->
         `Headline: ${self.headline}\n`
     )
@@ -51,14 +51,14 @@ impl(
 );
 
 // 传入函数
-notify :: (fn(item : &mut NewsArticle) -> unit)({
+notify :: (fn(item : &NewsArticle) -> unit)({
   println(`Breaking news! ${item.summarize()}`);
 });
 
 // 带 trait 约束的泛型函数
-notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
+notify2 :: (fn(generic(T : Type), item : &T, where(T <: Titled)) -> unit)({
   println(`Breaking news! ${item.summarize()}`);
-  println(`Breaking news! ${item.display()}`);
+  println(`Breaking news! ${item.title()}`);
 });
 ```
 
@@ -365,7 +365,7 @@ show_named(&true); // bool: true
 
 ```yo
 RetI32 :: trait(
-  return_i32 : (fn(self : &mut Self) -> i32)
+  return_i32 : (fn(self : &Self) -> i32)
 );
 impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
 impl(i32, RetI32(return_i32 : (self -> self.*)));
@@ -856,7 +856,7 @@ assert(b.*.norm1() == 9);
   ``No field "z" on Rc(Point). `p` is a Rc(Point); its payload Point has no
   field "z" either.``（E0406；方法则为 E0610）。
 - **`w.clone()` 是句柄自身的 `clone`**，在泛型函数体内外都一样：对 `Rc` 和
-  `Arc` 得到第二个句柄，对 `Box` 得到一个新单元。`Rc.clone(w)` 是同一个调用，
+  `Arc` 得到第二个句柄，对 `Box` 得到一个新单元。`Rc.clone(&w)` 是同一个调用，
   `w.*.clone()` 调用载荷的 `clone`。
 - **句柄本身就是一个值。** `.` 从不穿透句柄读取（E0623）；对于 `Box(T)`、`Rc(T)`
   和 `Arc(T)`，std 在 `T : ?Sized` 之上实现了含义取决于载荷值的那些 trait：
@@ -905,7 +905,7 @@ assert(b.*.norm1() == 9);
 - **把整个载荷当作引用：`as_ref`。** `Rc`、`Box` 和 `Arc` 都有
   `as_ref : (fn(self : &Self) -> &T)`（沿用 Rust 的名字）：在需要 `&T` 的地方
   （例如传给 `&T` 参数，`takes_point(p.as_ref())`），`h.as_ref()` 把载荷借出；
-  `Rc.as_ref(h)` 是通过类型写出的同一个调用。结果可以直接传给调用，或先绑定
+  `Rc.as_ref(&h)` 是通过类型写出的同一个调用。结果可以直接传给调用，或先绑定
   再使用（`q := p.as_ref(); q.clone()` 调用的是载荷的 `clone`）。
 
 **所有者。** 其他所有 `Deref` 类型都是非定长内容的所有者，它们的 `.*` 是其

@@ -118,7 +118,7 @@ comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
 main :: (fn() -> unit)({
   a := Arc.new(i32(7));
   w := Arc.downgrade(&a);
-  t := Thread(i32).spawn({ w }(io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
+  t := Thread(i32).spawn({ w }(io : Io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
   assert(t.join() == i32(7), "a is alive while the thread runs");
 });
 export(main);

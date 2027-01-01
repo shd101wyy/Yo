@@ -34,6 +34,18 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 `x = i32(-2147483648)`. Without the precondition a call there fails the
 `ensures` assert at the return.
 
+A clause has a few words that other code does not have:
+
+| Word | Meaning |
+| --- | --- |
+| `old(e)` | the value of `e` when the function was entered |
+| `P ==> Q` | `Q` holds whenever `P` does |
+| `forall(x : T, P)`, `exists(x : T, P)` | `P` holds for every `x` of the type, or for at least one |
+| `logic(...)`, `lemma(...)`, `ghost(...)` | a function, a proof and a statement for clauses and proofs alone ([Lemmas](#lemmas-proofs-by-induction)). None of them is in the compiled program, and this page calls such code **ghost** code |
+
+A clause with `old` runs. One that uses any of the others does not
+([What runs and what is counted](#what-runs-and-what-is-counted)).
+
 As a specification a contract is **modular** (the Dafny model):
 
 | Site | `requires(P)` | `ensures(E)` |
@@ -237,7 +249,7 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   any other clause, whether the call is direct or through a generic bound.
 - **Through a type variable or a trait object an observer is a function of
   the receiver**, and nothing else is known of it: equal receiver terms give
-  equal values. A generic performer's contract follows from the members'
+  equal values. The contract of a generic function that calls members follows from the members'
   contracts alone, for every implementation:
 
   ```yo
@@ -250,7 +262,7 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   });
   ```
 
-  A performer that claims more (`+ 3` for two calls) fails its `ensures`. A
+  A function that claims more (`+ 3` for two calls) fails its `ensures`. A
   contract-free member that no clause of its trait reads is not an observer.
 
 ### Generic functions
@@ -405,7 +417,7 @@ A `while` loop's `decreases(M)` takes one measure.
 ### Mutual recursion
 
 Mutually recursive functions terminate when every member carries
-`decreases(M)` and every call **between clique members** proves the
+`decreases(M)` and every call **from one of them to another** proves the
 callee's measure at the actuals strictly below the caller's current
 measure — one shared well-founded domain (lexicographic measures included, when every member's measure has the same components). An edge without a
 decrease (passing `n` unchanged) breaks the claim:
@@ -465,9 +477,9 @@ To use a lemma, call it as a ghost statement, `ghost(member_frame(xs, out,
 xs.len(), v));`: its `ensures`, at those arguments, holds from then on.
 
 A lemma is a proof step. Executable code calls it only as that statement. A
-lemma body and a law's proof block (§Laws) are proofs already, so they call it
+lemma body and a law's proof block ([Laws](#laws-claims-stated-outside-the-code)) are proofs already, so they call it
 bare, as the recursive call above does. A specification cannot call a lemma:
-cite it in a proof before the fact is needed (§What erased code may call).
+cite it in a proof before the fact is needed ([What erased code may call](#what-erased-code-may-call)).
 
 A function used in specifications is a **logic function**, `logic(...)`, and it
 is total. Its body is its meaning: one expression with a value on every path,
@@ -541,7 +553,7 @@ of its own:
 
 copy :: (fn(xs : &ArrayList(i32), ensures(seq_of(r) == seq_of(xs.*))) -> (r : ArrayList(i32)))({
   mut(out) := ArrayList(i32).new();
-  for(&xs.*, invariant(out == produced(xs.*)), x => {
+  for(xs, invariant(out == produced(xs.*)), x => {
     out.push(x.*);
   });
   out
@@ -549,7 +561,7 @@ copy :: (fn(xs : &ArrayList(i32), ensures(seq_of(r) == seq_of(xs.*))) -> (r : Ar
 ```
 
 std's `push` states the element it appends and that the old ones stay
-(§Sequences over lists), which is exactly what the invariant needs.
+([Sequences over lists](#sequences-over-lists-seq_of)), which is exactly what the invariant needs.
 
 `produced(xs).len() <= xs.len()` is an implicit invariant. `break` exits
 with the state at the break. `continue` still consumes the element, so the
@@ -563,7 +575,7 @@ bind is E0949, and the fix is to rename one of them. An invariant that can run
 is checked before each element is taken, the last time included, when there is
 none left. One that names what the binder binds is checked at the start of each
 turn, about that turn's element, and not at the end, where there is no element.
-Lend the list, `for(&xs, x => …)`, and read the element as `x.*`: `for(xs, …)` moves
+Lend a list that you own, `for(&xs, x => …)`, and read the element as `x.*`: there `for(xs, …)` moves
 the list into the loop, so `produced(xs)` in its clause is E0901.
 
 ### Two lists: `distinct`
@@ -1207,7 +1219,7 @@ Rules, each of which is a compile error rather than a silent pass:
 | a named alias instead of a written-out `fn(...)` type | its clauses cannot be scanned, so a hidden `assumed()` would be ignored |
 
 A law's clauses are the one specification that may call a function with a
-contract (§What erased code may call). A specification cannot call a lemma, so a
+contract ([What erased code may call](#what-erased-code-may-call)). A specification cannot call a lemma, so a
 law that needs one takes a **proof block**, an optional second argument over the
 law's parameters:
 
@@ -1258,7 +1270,7 @@ The same kernel accepts the proofs that `--report` finds ([What is proved](#what
 
 The kernel accepts all of [Mathlib](https://github.com/leanprover-community/mathlib4) at commit
 `59eeb892`: 573,487 theorems and 235,623 definitions, over the three axioms `propext`,
-`Classical.choice` and `Quot.sound`, in 72 minutes of CPU time and 5.5 GB. That shows that valid proofs
+`Classical.choice` and `Quot.sound`, in 72 minutes of CPU time on one core and 5.5 GB (x86_64 Linux, 2027-01-01). That shows that valid proofs
 pass. Whether an invalid one is refused is another question, and Yo's tests ask it with
 altered proofs and with files made to fool a kernel.
 

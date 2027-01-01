@@ -1,4 +1,4 @@
-# The `yo context` command
+# The `yo context` Command
 
 `yo context` tells an AI coding agent what it has to know to write Yo, in the
 version that is installed. With no arguments it prints the **context pack**, a short
@@ -153,7 +153,7 @@ otherwise), `name`, `kind`, `signature` and `doc`.
 ## The index
 
 The first query builds an index of the corpus: one evaluation of the tree,
-the same work `yo doc` does (about a minute for the bundled std). Later queries
+the same work `yo doc` does, so it takes a while. Later queries
 read it from the cache and answer at once. It lives under the global yo cache
 (`yo cache path`), or `$YO_CONTEXT_CACHE`, as `context/<key>/`. The key is a
 digest of the corpus name, the index format, the toolchain version, and

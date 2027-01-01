@@ -433,7 +433,7 @@ Separator ::= ',' | ';'
    - Valid: `func(arg1, arg2)`
    - Invalid: `func (arg1, arg2)` or `func arg1, arg2`
    - Control-flow keywords are calls: write `return(value)` or `return()`
-   - Prefix operators (`-` `!` `~` `&` `*` `?`) bind exactly ONE postfix expression: `-1`, `!ready`, `&x`, `?*T`, and `3 - -3` are valid; an INFIX operand still needs parens (`-(1 + 2)`), and the parenthesized call form (`-(x)`) is unchanged
+   - Prefix operators (`-` `!` `~` `&` `&mut` `*` `?`) bind exactly ONE postfix expression: `-1`, `!ready`, `&x`, `?*T`, and `3 - -3` are valid; an INFIX operand still needs parens (`-(1 + 2)`), and the parenthesized call form (`-(x)`) is unchanged
 
 3. **Infix operators**: no precedence
    - A chain of the same operator is left-associative at ANY operand count: `a + b + c` ⇒ `(a + b) + c`, `20 - 5 - 4 - 3` ⇒ `(((20 - 5) - 4) - 3)`

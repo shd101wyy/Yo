@@ -99,14 +99,14 @@ Because one thread runs all tasks, they may share data through an
 main :: (fn(io : Io) -> unit)({
   log := Rc.new(RefCell(String).new(String.new()));
   a := io.spawn(
-    io.async({ log : Rc.clone(log) }(io : Io) => {
+    io.async({ log : Rc.clone(&log) }(io : Io) => {
       log.*.with_mut(s => s.push_str("a1 "));
       io.await(yield_now(io)); // the other task runs here
       log.*.with_mut(s => s.push_str("a2 "));
     })
   );
   b := io.spawn(
-    io.async({ log : Rc.clone(log) }(io : Io) => {
+    io.async({ log : Rc.clone(&log) }(io : Io) => {
       log.*.with_mut(s => s.push_str("b1 "));
       io.await(yield_now(io));
       log.*.with_mut(s => s.push_str("b2 "));
@@ -499,7 +499,7 @@ add_slowly :: (fn(m : Arc(Mutex(i64)), n : i64, io : Io) -> Impl(Future(unit)))(
   io.async({ m, n }(io : Io) =>
     io.await(
       m.*.with_lock_async(
-        io.async({ m : Arc.clone(m), n }(io : Io) => {
+        io.async({ m : Arc.clone(&m), n }(io : Io) => {
           before := m.*.get();
           io.await(yield_now(io));
           m.*.set(before + n);
@@ -511,8 +511,8 @@ add_slowly :: (fn(m : Arc(Mutex(i64)), n : i64, io : Io) -> Impl(Future(unit)))(
 
 main :: (fn(io : Io) -> unit)({
   m := Arc.new(Mutex(i64).new(i64(0)));
-  a := io.spawn(add_slowly(Arc.clone(m), i64(1), io));
-  b := io.spawn(add_slowly(Arc.clone(m), i64(10), io));
+  a := io.spawn(add_slowly(Arc.clone(&m), i64(1), io));
+  b := io.spawn(add_slowly(Arc.clone(&m), i64(10), io));
   a.await();
   b.await();
   n := io.await(m.*.with_lock(v => v.*, io));
@@ -952,13 +952,15 @@ has no stack.
 - **Memory.** A future is its captures. `io.spawn` puts the state machine into one
   heap block; a future that is awaited lives inside the task that awaits it, and so
   does the I/O operation it waits for, so neither allocates. 100,000 tasks that
-  each wait in a `sleep` take about 35 MB together (measured on x86_64 Linux).
+  each wait in a `sleep` take about 35 MB together.
   `io.spawn(f, alloc : .Some(a))` takes the block from the allocator `a`
   ([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)).
 - **Frame size.** `yo compile --max-frame-size N` fails when a task or an awaited
   future is larger than `N` bytes, and names its source line.
-- **Time.** Awaiting a future that does not have to wait takes about 20 ns, and
-  spawning and awaiting such a task about 35 ns (`--optimize 2`, the same machine).
+- **Time.** Awaiting a future that does not have to wait takes 10 to 20 ns, and
+  spawning and awaiting such a task 15 to 35 ns.
+- **These figures** were measured on 2027-01-01 with `--optimize 2` on x86_64 Linux
+  (AMD Ryzen AI MAX+ 395).
 - **Counts.** A task never leaves its thread, so reference counts and the loop's own
   queues are plain memory, without atomic operations.
 - **Order.** Ready tasks run in the order they became ready, and the loop looks for

@@ -575,7 +575,7 @@ ci :: build.env_is_set("CI");
 pkgpath :: build.env("PKG_CONFIG_PATH", "");
 ```
 
-| | |
+| 调用 | 结果 |
 | --- | --- |
 | `build.env(name, fallback)` | 变量的值；未设置时为 `fallback` |
 | `build.env_is_set(name)` | 变量是否存在。不用它，就无法区分“值恰好等于 `fallback`”与“未设置” |
@@ -804,8 +804,8 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 
 单元默认按 C 名称分组；`--chunk-by module` 把一个模块的函数放进同一个单元，这样
 一处函数体改动只弄脏一个单元。`--emit-chunks` 在任何高于 0 的 `--optimize` 级别下与 LTO 配对
-（clang 用 `-flto=thin`，gcc 用 `-flto`）；`--no-chunk-lto` 可以退出。在 `-O0` 下分块并行编译比单文件快约三倍，运行时行为
-完全一致。在 `-O2` 下，ThinLTO 链接占了大部分工作：clang 能找到 `lld` 时就使用它，在内存允许的所有核心上运行，
+（clang 用 `-flto=thin`，gcc 用 `-flto`）；`--no-chunk-lto` 可以退出。在 `-O0` 下，分块编译在多个核心上运行，程序的行为
+与单文件编译的完全一致。在 `-O2` 下，ThinLTO 链接占了大部分工作：clang 能找到 `lld` 时就使用它，在内存允许的所有核心上运行，
 并把结果保存在 `<cache>/objects/`；如果改动的单元有许多其他单元从中取用函数，链接就要重新做一遍。所以分块适合
 在多核机器上构建大程序，对小程序收益很小。`--no-cache` 同样会禁用这些缓存。
 
@@ -882,7 +882,7 @@ members = ["packages/*", "examples/demo"]
 每个成员都是普通的包，拥有自己的 `yo.toml` 与 `build.yo`；成员之间通过路径依赖
 互相引用（`core = { path = "../core" }`）。
 
-| | |
+| 命令 | 作用 |
 | --- | --- |
 | `yo build -p <name>` | 构建某一个成员，效果等同于先 `cd` 进去再构建 |
 | `yo test --workspace` | 一次运行所有成员的测试，只输出一份汇总 |
@@ -1218,7 +1218,7 @@ size = 88120
 
 1. **抓取时** — `yo install` 只把需要的那一个提交抓进远端的裸仓库（`git fetch --depth 1 <url> <commit>`；不肯按 id 发送提交的服务器则改为完整抓取其分支与标签），在存储旁以临时名字检出源码树，对它做哈希（见下文），再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
 
-2. **每次使用时** — 复用锁条目的包按哈希查找，存储树每次都会重新哈希，`yo install` 如此，每次 `yo build` 也如此（`.verified` 标记只说明该树落地时哈希正确）。不再对应其名字的树在落地后被写入过：`yo install` 会删除并重新抓取它；`yo build` 则以 E1504 和修复命令（`yo install`）停止，而不是编译被改动的源码。重新哈希一个 3.7 MB 的依赖（markdown-yo，134 个文件）约耗 60 ms CPU。`yo cache clean` 与 `yo cache gc` 删除树之前会恢复写权限；手工删除时请先 `chmod -R u+w`。
+2. **每次使用时** — 复用锁条目的包按哈希查找，存储树每次都会重新哈希，`yo install` 如此，每次 `yo build` 也如此（`.verified` 标记只说明该树落地时哈希正确）。不再对应其名字的树在落地后被写入过：`yo install` 会删除并重新抓取它；`yo build` 则以 E1504 和修复命令（`yo install`）停止，而不是编译被改动的源码。重新哈希会读取该依赖的每个文件。`yo cache clean` 与 `yo cache gc` 删除树之前会恢复写权限；手工删除时请先 `chmod -R u+w`。
 
 **哈希**（`yo1-sha256-…`）的构造方式与 Go 的 `h1:` 模块哈希相同：每个文件一行 `<文件字节的 SHA-256>  <路径>\n`，各行按路径（字节序）排序，再对这些行求 SHA-256。每个文件都计入，包括点目录下的文件，字节原样计入；仓库中的符号链接检出为一个内容是其目标的普通文件。权限位不计入，存储树也不保留任何权限位：每个文件都以 `0444`、每个目录都以 `0555` 落地，因此在任何主机上，一棵树都只由它的哈希决定。所以依赖中的脚本要通过解释器运行（`sh scripts/x.sh`），而不能写成 `./scripts/x.sh`。同一依赖在任何主机上哈希都相同，是因为源码树以 `core.autocrlf=false` 和 `core.eol=lf` 检出，而不是因为哈希统一了换行符。这遵循 Zig 对提取内容而非归档字节做哈希的模型。
 

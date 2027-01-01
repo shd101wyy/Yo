@@ -1,4 +1,4 @@
-# `Weak(T)`: a handle that does not own
+# `Weak(T)`: A Handle That Does Not Own
 
 A `Weak(T)` names the cell of an [`Rc(T)`](./SHARED_OWNERSHIP.md) without keeping its value
 alive. It is how a structure points back at what owns it: a parent holds its children
@@ -131,7 +131,7 @@ dropping. It is `Send` and `Sync`, so it can move into a thread:
 main :: (fn() -> unit)({
   a := Arc.new(i32(7));
   w := Arc.downgrade(&a);
-  t := Thread(i32).spawn({ w }(io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
+  t := Thread(i32).spawn({ w }(io : Io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
   assert(t.join() == i32(7), "a is alive while the thread runs");
 });
 export(main);

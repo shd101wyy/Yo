@@ -92,7 +92,7 @@ flag1 :: true;
 flag2 :: false;
 and_result :: (flag1 && flag2); // false
 or_result :: (flag1 || flag2); // true
-not_result :: not(flag1); // false
+not_result :: !flag1; // false
 ```
 
 带类型的整数保持它的取值范围：放不下的结果是 E1102，除以零是 E1103。
@@ -397,7 +397,7 @@ comptime_assert(PORT == 8080); // 解析错误会导致**编译失败**
 `ComptimeValue` 是一个枚举——`Null`、`Bool`、`Int`、`Float`、`Str`、`List`、
 `Table`——可以直接 match，也提供了常用读取的辅助方法：
 
-| | |
+| 辅助方法 | 结果 |
 | --- | --- |
 | `get(key)` | 表中 `key` 对应的值；不存在或自身不是表时为 `.Null` |
 | `at(i)` | 列表中下标 `i` 的元素；越界或自身不是列表时为 `.Null` |

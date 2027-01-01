@@ -46,8 +46,8 @@ them. They are `-Version <tag>`, `-Prefix <dir>`, `-Force`, `-Uninstall`, `-NoDe
 
 The largest file of a release is `std.img`, about 230 MB (32 MB of the download):
 the standard library as the compiler holds it after evaluating it. A run that finds
-it beside `std/` starts from there, so a small program is checked in a fraction of
-a second instead of about ten. It is used only for the compiler, the target and
+it beside `std/` starts from there, so a small program is checked without the
+seconds that evaluating the library takes. It is used only for the compiler, the target and
 the `std/` it was made from; in every other case, and when it is missing, the
 compiler evaluates the standard library itself, with the same result.
 `YO_IMAGE_VERBOSE=1` prints whether it was used, and `YO_IMAGE=off` leaves it out.
@@ -84,12 +84,11 @@ alone: `--backend c --cc gcc` ([C or LLVM IR](#c-or-llvm-ir---backend)). On Wind
 arm64, use `clang` or the bundled toolchain: zig 0.16 crashes there, and it cannot
 build an unoptimized program for that platform.
 
-With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
+With a `gcc` older than 14.4, and with every 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program
 ([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
 switches it off in its first lines, so your program is right and may run slower.
-The worst case that we measured is a loop that pushes to an `ArrayList`: three
-times the cycles. C sources of your own (`--extern`) are compiled as your
+A loop that pushes to an `ArrayList` loses the most. C sources of your own (`--extern`) are compiled as your
 flags say.
 The warning appears only with `--cc gcc` or `--cc cc`.
 

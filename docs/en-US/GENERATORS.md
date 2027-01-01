@@ -1,4 +1,4 @@
-# Generators and coroutines
+# Generators and Coroutines
 
 A function that suspends in the middle of its body and continues later is a
 **suspendable body**. Yo has two heads for it, and both build one frame, a
@@ -11,8 +11,8 @@ value the compiler lays out where the body is written:
 
 A generator is a sequence a consumer **pulls** with `next` or `for`. A
 coroutine is a conversation: the body asks with `yield(request)` and
-continues with the answer its holder passes to `resume`. Neither adds a
-colour to functions: only the body that is written as one suspends, a
+continues with the answer its holder passes to `resume`. Neither changes
+any other function: only the body that is written as one suspends, a
 function it calls runs to its end inside one step, and a step returns to the
 statement after the call that made it.
 

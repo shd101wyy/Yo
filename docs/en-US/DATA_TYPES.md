@@ -124,7 +124,7 @@ chunk_lens :: (fn(s : &[i32]) -> ArrayList(usize))({
 
 **Shared cells** (heap-allocated, reference-counted):
 
-- `Rc(T)` and `Arc(T)`: a handle is a new owner, spelled `Rc.clone(h)`; the payload is read-only through the handle
+- `Rc(T)` and `Arc(T)`: a handle is a new owner, spelled `Rc.clone(&h)`; the payload is read-only through the handle
 - Freed at the last handle; a reference cycle leaks unless a `Weak` breaks it
 - `Rc` stays on the thread that created it; `Arc` is the atomic form that threads share
 
@@ -136,7 +136,7 @@ p := Point(x : 3, y : 4);
 q := p;
 // Shared cell - heap-allocated, reference-counted
 s1 := Rc.new(String.from("Hello"));
-s2 := Rc.clone(s1); // s2 and s1 point to the same cell (reference counted)
+s2 := Rc.clone(&s1); // s2 and s1 point to the same cell (reference counted)
 ```
 
 ## Struct
@@ -271,8 +271,9 @@ i32_array.len(); // 3, compile-time known
 (i32_array2 : [i32 ; 3]) = [1, 2, 3]; // i32_array2: [i32; 3]
 ```
 
-There is no heap-backed slice type in Yo. Views that could dangle when
-the underlying buffer is freed are excluded by construction:
+A slice never owns its elements. A `&[T]` borrows them from an array or a list,
+and the collection that owns elements on the heap is `ArrayList(T)`. So a view
+cannot outlive what it looks at:
 
 - **A range is a borrowed window.** On an `Array(T, N)`, an `ArrayList(T)`
   or a `[T]`, `&xs(a..b)` and `&xs(a..=b)` are a `&[T]` over the same
@@ -601,7 +602,7 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 
 The rules that follow from this:
 
-- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. The `{ ... }` spread is rejected too, and so is a `match` pattern that names a private field, so one never leaks through either.
+- A type with any private field needs a constructor function (`Counter.new`) for outside callers, and outside code reads such a type only through its methods. `{ ... } := c`, which takes every field, is rejected too, and so is a `match` pattern that names a private field, so one never leaks through either.
 - To test private members, put the test file **next to the module** (`counter.test.yo` beside `counter.yo`): a sibling may reach them, exactly like Rust's in-file `#[cfg(test)] mod tests`, while tests in another directory exercise the public surface. `yo test <dir>` runs sibling tests; a normal build treats `test(...)` as a no-op.
 - The sibling rule makes a directory a unit: `std/sync/condvar.yo` may call the `_raw_handle_ptr` method that `std/sync/mutex.yo` declares, while `std/thread.yo` may not.
 - The static form `Counter._bump(c, i32(1))` is checked exactly like the instance call, and methods provided by a generic `impl(generic(T), ...)` count as declared where that impl is written.

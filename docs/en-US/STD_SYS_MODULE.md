@@ -138,7 +138,7 @@ other value.
 ### macOS: kqueue
 
 `kqueue` reports when a descriptor is ready. Reads and writes of regular files complete at
-once. The system groups timer wakeups, so a sleep of 1 ms takes about 1.25 ms.
+once. The system groups timer wakeups, so a short sleep can take a little longer than asked.
 
 ### Windows: completion ports
 

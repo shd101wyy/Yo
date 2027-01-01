@@ -1,4 +1,4 @@
-# Error diagnostics — codes, `yo explain`, and machine-readable output
+# Error Diagnostics: Codes, `yo explain` and Machine-Readable Output
 
 What the compiler prints when something is wrong: the formats it prints in, the
 repairs it offers, its warnings and its error codes. Every error is a structured

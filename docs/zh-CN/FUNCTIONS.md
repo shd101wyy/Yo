@@ -500,7 +500,8 @@ result :: add1(i32(2)); // 3
 
 ```yo
 IntResult :: Result(_, i32);
-// IntResult 的 kind 是 Type -> Type，所以可以传递给 F : (Type -> Type)
+// IntResult 的 kind 是 Type -> Type，所以可以传给参数
+// `F : (fn(comptime(T) : Type) -> comptime(Type))`（见 ADVANCED_TYPES.md）
 ```
 
 ## 类型方法
@@ -546,7 +547,7 @@ d := p.distance_from_origin(); // 5.0
 
 ### 通过类型调用方法
 
-方法也可以在它的类型上调用，此时接收者作为第一个实参：`Point.distance_from_origin(p)` 就是 `p.distance_from_origin()`。泛型类型也可以这样调用，既可以写出类型实参（`Rc(i32).clone(b)`），也可以省略（`Rc.clone(b)`）。省略时，类型实参从第一个实参推断，而它本身必须是该类型构造器的一个实例，就像 Rust 推断 `Rc::clone(&w)` 的 `T` 一样。这对任何泛型结构体或枚举都适用，不限于 prelude 的包装类型。
+方法也可以在它的类型上调用，此时接收者作为第一个实参：`Point.distance_from_origin(&p)` 就是 `p.distance_from_origin()`。泛型类型也可以这样调用，既可以写出类型实参（`Rc(i32).clone(&b)`），也可以省略（`Rc.clone(&b)`）。省略时，类型实参从第一个实参推断，而它本身必须是该类型构造器的一个实例，就像 Rust 推断 `Rc::clone(&w)` 的 `T` 一样。这对任何泛型结构体或枚举都适用，不限于 prelude 的包装类型。
 
 静态方法（第一个参数不是 `Self` 的方法）则从它的实参推断：凡是参数的声明类型提到了 impl 的类型参数的实参，都会绑定它们，所以 `Pair.make(i32(1), true)` 就是 `Pair(i32, bool).make(i32(1), true)`，`Rc.new(x)` 就是 `Rc(X).new(x)`。嵌套也可以（参数 `xs : ArrayList(T)` 收到 `ArrayList(String)` 时绑定 `T := String`），字面量绑定它的默认类型（`Rc.new(42)` 是 `Rc(i32)`）。闭包字面量、枚举简写 `.X`、`dyn(...)` 值和取默认值的实参不绑定任何东西，调用结果被期望的类型也从不提供它们：`Rc.new(.None)`、没有实参的调用（`ArrayList.new()`）以及没有实参提到的类型参数都会报 E0613，其帮助信息是写出类型实参（`Rc(Option(i32)).new(.None)`）。两个实参把同一个参数绑定到不同类型会报 E0601，实参同时适配两个 impl 会报有歧义的 E0613。对于第一个参数是 `Self` 的方法（`self : &Self`、`lhs : &Self`），第一个实参不是该构造器的实例会报 E0613，错误信息会给出该实参的类型。
 
@@ -566,7 +567,7 @@ impl(
 p := Pair.make(i32(1), true); // 静态方法：从实参推断 A := i32、B := bool
 a := Pair.first(p); // 从接收者 `p` 推断 A := i32、B := bool
 w := Rc.new(i32(5));
-c := Rc.clone(w); // 即 Rc(i32).clone(w)
+c := Rc.clone(&w); // 即 Rc(i32).clone(&w)
 ```
 
 ### 关联常量
@@ -681,8 +682,8 @@ Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递�
 | 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB；Windows 上是 1 MiB |
 | WebAssembly | 1 MiB；`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变它 |
 
-小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节：不优化时，
-在 `main` 中大约可以嵌套 85,000 层，在 `Thread` 中大约 20,000 层。格式化文本或返回大值的
+在 x86_64 上，小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节。
+不优化时，8 MiB 的栈大约可以嵌套 85,000 层，2 MiB 的栈大约 20,000 层。格式化文本或返回大值的
 函数占几千字节。丢弃一个很长的 box 链表也是递归，每个节点一次调用；它的 `clone`、`==` 和
 `Debug` 也一样。
 

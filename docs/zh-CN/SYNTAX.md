@@ -17,6 +17,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+`println` 打印一个值并换行。这个值可以是上面那样的文本，也可以是任何有文本形式的值：字面量，或者用 `&` 借出的
+变量，`println(&x)`。在反引号之间，`${…}` 把一个值放进文本：`` println(`x is ${x}`) ``（[模板字符串](./STRINGS.md#模板字符串)）。
+
 `main` 必须返回 `unit`，编译器会拒绝其他返回类型。进程的退出状态用 `std/process` 的
 `exit(code)` 设置：
 
@@ -33,7 +36,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`main` 可以带一个 `io : Io` 参数（`main :: (fn(io : Io) -> unit)`）；返回类型必须是 `unit`，而 `Io` 是运行时唯一能提供的参数。其他能力（分配器、处理器值）请在 `main` 内部构造并传下去。
+`main` 可以带一个 `io : Io` 参数（`main :: (fn(io : Io) -> unit)`）；返回类型必须是 `unit`，而 `Io` 是运行时唯一能提供的参数。其他能力（分配器、处理器值）请在 `main` 内部构造并传下去（[CAPABILITIES.md](./CAPABILITIES.md)）。
 
 ## 调用、运算符与块
 
@@ -209,6 +212,8 @@ _ := unsafe(unistd.close(fd));
 ```
 
 `_ := expr` 会声明一个在作用域结束时丢弃的一次性绑定（`_` 可以在同一作用域内重复；`___` 不行）。只有在绑定本身有意义的少数情况下才使用它，例如测试事后要用 `Rc.strong_count(&h)` 读取句柄数，或者某个编译错误用例依赖“对值求值”的那条路径。
+
+`Result` 和 future 不能作为语句丢弃（E0617），否则失败不会被看到。请处理它；确实要忽略时写 `_ := f();`。
 
 ## 类型推断
 
@@ -487,6 +492,7 @@ IntoIterator :: trait(
 - **区间** 就是迭代器：`for(i32(0) .. i32(3), i => …)` 给出 0、1、2。
 - **要在遍历列表时读取或扩充它**，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。
 - **在 `Rc` 之后** 的来源是其载荷：`for(&xs.*, …)`。
+- **引用按原样遍历。** 参数为 `xs : &ArrayList(T)` 时，`for(xs, x => …)` 是只读遍历；为 `xs : &mut ArrayList(T)` 时是 `&mut` 遍历。
 
 每种遍历借出什么、冻结什么，见
 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)。

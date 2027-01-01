@@ -115,7 +115,7 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
 - 运行时自身的簿记（事件循环结构、线程池）。
 
 `Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。单元会记住 `a`：
-`Box.allocator(b)`、`Rc.allocator(h)` 和 `Arc.allocator(h)` 返回它；对全局分配器上的
+`Box.allocator(&b)`、`Rc.allocator(&h)` 和 `Arc.allocator(&h)` 返回它；对全局分配器上的
 单元返回 `.None`。`Rc.make_mut` 和 `Arc.make_mut` 保持分配器不变：它们把句柄移到新单元
 时，新单元放在旧单元所在的分配器中。
 
@@ -439,7 +439,7 @@ main :: (fn() -> unit)({
   logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
   {
     b := Box.new(i32(7), alloc : .Some(logging.allocator()));
-    consume(b.*);
+    drop(b);
   };
 });
 export(main);
@@ -473,7 +473,7 @@ C 库自己的堆（`malloc`、`realloc`、`free`），作为一个 `Allocator` 
 main :: (fn() -> unit)({
   a := CAllocator.allocator();
   b := Box.new(i32(7), alloc : .Some(a)); // C 库堆上的一个单元
-  consume(b.*);
+  drop(b); // b 在此结束，它的块还给 `a`
 });
 export(main);
 ```
@@ -497,7 +497,7 @@ export(main);
 main :: (fn() -> unit)({
   a := PageAllocator.allocator();
   b := Box.new(i32(7), alloc : .Some(a)); // 独占一页
-  consume(b.*);
+  drop(b); // b 在此结束，它的块还给 `a`
 });
 export(main);
 ```
@@ -621,7 +621,7 @@ main :: (fn() -> unit)({
   before := unsafe(LiveCount.live(addr_of(global_allocator)));
   {
     s := `${i32(6) * i32(7)}`;
-    consume(s);
+    drop(s);
   };
   after := unsafe(LiveCount.live(addr_of(global_allocator)));
   println(`balanced: ${before == after}`);
@@ -704,8 +704,8 @@ export(main);
 - **线程安全**：每次调用都持有堆的锁。释放区域之外的指针会带着消息中止，重复释放也会，
   包括已与空闲邻块合并的分配块。检查读取的是分配块的块头，所以一旦后来的分配重用了那块
   内存，对旧指针的第二次释放就无法与存活分配块区分，不会被检测到。
-- **大区域会增加编译时间。** 编译器把数组作为常量构建并写入输出：使用 `--backend c` 时，每 MiB 让编译多花约
-  0.2 秒和 34 MB，让未优化的 C 编译多花 1.7 秒和 92 MB。几 MiB 的区域代价很小；需要大堆
+- **大区域会增加编译时间。** 编译器把数组作为常量构建并写入输出：使用 `--backend c` 时，编译和
+  C 编译的时间与内存都随区域增长。几 MiB 的区域代价很小；需要大堆
   时请使用 `System` 或 `Mimalloc`。
 
 ### `Debug`（`std/heap/debug`）
@@ -928,7 +928,7 @@ export(main);
 
 ## 来源 arena：`Arena`
 
-`std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`。
+`std/heap/bump` 的 `Arena` 是一个 bump arena，类似 Rust 的 `bumpalo`。
 `alloc(v)` 把 `v` 复制到 arena 当前的块中，
 返回一个 `&mut(T, arena)`：借用 arena 的引用。在它存活时调用 `reset` 是编译错误，而不是
 panic；移动或丢弃 arena、把引用返回到拥有 arena 的栈帧之外也一样。分配只接收 `&self`，
@@ -1016,7 +1016,7 @@ impl(
   Bump,
   alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
     s := self._s.get();
-    unsafe(consume(s.*.a = v));
+    unsafe(s.*.a = v);
     &mut s.*.a
   })
 );

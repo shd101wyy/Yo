@@ -4,7 +4,7 @@
 
 Inline assembly is an unsafe operation: write each `asm(...)` inside `unsafe(...)` (E1001 without it). `global_asm(...)` needs none, and a call of the function it defines does. The compiler checks the shape of the statement (template, operands, types), not what the instructions do: a wrong clobber list or a stray store is undefined behavior. Keep each block in a small function whose signature is safe to call, and gate it by architecture.
 
-## 1. A first example
+## A first example
 
 ```yo
 { arch, Arch } :: import("std/process");
@@ -28,7 +28,7 @@ An `asm` call has three parts, in this order:
 
 Every argument before the first operand or option is part of the template, a computed string (`"mov {0}, " + SOURCE`) included.
 
-## 2. The template
+## The template
 
 | Syntax       | Meaning                                       |
 | ------------ | --------------------------------------------- |
@@ -55,7 +55,7 @@ On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). 
 
 **Syntax.** x86 templates are read as AT&T syntax (`movl $7, %eax`). `asm_options(intel_syntax)` selects Intel syntax, and it does so for the whole program: if one block uses it, every x86 block in the program must be written in Intel syntax.
 
-## 3. Operands
+## Operands
 
 | Operand                         | Direction | The last argument is                     |
 | ------------------------------- | --------- | ---------------------------------------- |
@@ -124,7 +124,7 @@ triple := unsafe(asm("imull $3, {n}, {triple}", lateout("triple", reg, i32), in(
 
 `inout` and `inlateout` differ in the same way: an `inlateout` may share its register with an input that has the same value. The names and their meaning are Rust's; the generated constraints are `=&` for `out`, `=` for `lateout`, `+&` for `inout` and `+` for `inlateout`. A `mem` output has no register, so it takes no `&`. When in doubt, write `out` and `inout`.
 
-## 4. Where an operand lives
+## Where an operand lives
 
 | Place      | x86_64            | aarch64 | Meaning                      |
 | ---------- | ----------------- | ------- | ---------------------------- |
@@ -158,7 +158,7 @@ Two operands cannot hold one register at the same time: an `in` and a `lateout` 
 
 Other registers (`r8` to `r15`, `xmm0`, and every aarch64 register) cannot be named as a place; that is a compile error. Use a register class, and move the value in the template if the instruction needs a fixed register. Any register may appear in `clobber`.
 
-## 5. Clobbers
+## Clobbers
 
 `clobber(...)` lists what the block changes besides its outputs:
 
@@ -172,7 +172,7 @@ Several `clobber(...)` parts add up.
 
 `asm("", clobber("memory"))` is a compiler barrier.
 
-## 6. Options
+## Options
 
 A block has at most one `asm_options(...)`, which lists all its flags: a second one is a compile error, and so are `pure` with `volatile` and `att_syntax` with `intel_syntax` (E0967).
 
@@ -191,7 +191,7 @@ A block with `noreturn` has the result type of the enclosing function, so it can
 trap :: (fn() -> i32)(unsafe(asm("ud2", asm_options(noreturn))));
 ```
 
-## 7. `global_asm`
+## `global_asm`
 
 `global_asm(...)` takes one or more compile-time strings, which are joined with newlines. It has no operands, and is emitted once at the top level of the program, in the text section. The text goes to the assembler unchanged: `{` and `%` have no special meaning in it.
 
@@ -216,7 +216,7 @@ answer :: (fn() -> i32)(unsafe(my_answer()));
 
 A `global_asm` inside a function is emitted if the program uses the function. On macOS the assembler's name of a C symbol starts with an underscore (`_my_answer`).
 
-## 8. Targets and compile-time evaluation
+## Targets and compile-time evaluation
 
 - **Compilers.** Clang, `zig cc` and, with `--backend c`, GCC accept the assembly. A register or an instruction that the target does not have is reported by the compiler, against the generated file.
 - **WebAssembly** has no inline assembly. The program compiles, and a block that is reached aborts the process, so gate every block by `arch`.

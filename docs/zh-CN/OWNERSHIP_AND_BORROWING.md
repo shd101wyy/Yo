@@ -906,7 +906,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-借用式 future 不能传给 `io.spawn`，也不能存储（E0909）。完整规则见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)。
+借用式 future 不能传给 `io.spawn`，也不能存储（E0909）；`io.spawn_scoped` 接受它。完整规则见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)。
 
 ### 线程：`Send` 与 `Sync`
 
@@ -1178,7 +1178,7 @@ main :: (fn() -> unit)({
 | E0916 | 把 `mut(G)` 模块级绑定或它下面的位置借给调用 |
 | E0917 | 写入未声明 `mut` 的绑定 |
 | E0918 | 在运行时写入 `::` 常量 |
-| E0919 | 通过 `Rc` 或 `Arc` 句柄写入 |
+| E0919 | 通过 `Rc` 句柄写入；通过 `Arc` 写入是没有错误码的错误 |
 | E0623 | 从句柄上读取载荷的成员：把 `h.*.n` 写成了 `h.n` |
 | E0923 | 引用超出其声明的来源 |
 | E0924 | 类型或绑定把自身作为来源 |

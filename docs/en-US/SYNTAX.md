@@ -18,6 +18,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+`println` prints one value and a line break. The value is a text, as above, or any value that has
+a text form: a literal, or a variable lent with `&`, `println(&x)`. Between backticks, `${…}` puts a value
+into a text: `` println(`x is ${x}`) `` ([template strings](./STRINGS.md#template-strings)).
+
 `main` must return `unit`, and the compiler rejects any other result type. Set
 the process exit status with `exit(code)` from `std/process`:
 
@@ -37,7 +41,7 @@ export(main);
 `main` may take an `io : Io` parameter (`main :: (fn(io : Io) -> unit)`);
 the result type must be `unit`, and `Io` is the ONLY parameter the runtime
 provides. Build any other capability (an allocator, a handler value) inside
-`main` and pass it on.
+`main` and pass it on ([CAPABILITIES.md](./CAPABILITIES.md)).
 
 ## Calls, operators and blocks
 
@@ -162,8 +166,8 @@ r := match(
 - a `&mut` lend (`f(&mut x)`, `y := &mut x.f`, `match(&mut x, …)`, a `&mut x` capture);
 - a `&mut self` method call (`s.push_str("!")` on a `String`).
 
-Each is error E0917 on a binding declared without the marker. A door behind a
-shared handle writes through its own method: `RefCell.with_mut` takes `&self`
+Each is error E0917 on a binding declared without the marker. A type that shares
+its content writes through a method of its own: `RefCell.with_mut` takes `&self`
 and writes the payload, so a `RefCell` binding changes what it holds with no
 marker; reassigning the binding still needs one. A borrow
 (`x : &mut T`, `y := &mut place`) is written through, not written. The first
@@ -223,6 +227,9 @@ _ := unsafe(unistd.close(fd));
 ```
 
 `_ := expr` declares a throwaway binding that is dropped at scope end (`_` may repeat within a scope; `___` may not). Reserve it for the rare cases where the binding itself matters — e.g. a test that reads a cell's handle count afterwards via `Rc.strong_count(&h)`, or forcing the value-evaluation path that a compile-error fixture depends on.
+
+A `Result` or a future cannot be dropped as a statement (E0617), since a failure would go unseen. Handle it, or
+write `_ := f();` when you mean to ignore it.
 
 ## Type inference
 
@@ -536,6 +543,8 @@ decides how the elements are held:
 - **To grow or read a list while walking it**, walk its positions:
   `for(xs.indices(), i => …)` with `xs(i)`.
 - **Behind an `Rc`** the source is the payload: `for(&xs.*, …)`.
+- **A reference is walked as it is.** With a parameter `xs : &ArrayList(T)`, `for(xs, x => …)` is the read walk,
+  and with `xs : &mut ArrayList(T)` the `&mut` walk.
 
 What each walk lends and freezes is in
 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#iteration).

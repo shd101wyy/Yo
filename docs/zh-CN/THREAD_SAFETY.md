@@ -4,7 +4,7 @@
 [PARALLELISM.md](./PARALLELISM.md)。
 
 这些规则的设计目标是这样一个保证：没有 `unsafe(...)` 的程序**没有数据竞争**。两个线程只能通过 `std/sync`
-的类型接触同一份可变数据，其他任何途径都是编译错误。这些规则建立在借用检查器之上，而它有已知的漏洞
+的类型接触同一份可变数据，其他任何途径都是编译错误。这些规则建立在借用检查器之上，它经过测试，但没有被证明
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。
 
 ## 共享数据
@@ -21,7 +21,7 @@ main :: (fn() -> unit)({
   total := Arc.new(Mutex(i32).new(i32(0)));
   mut(threads) := ArrayList(Thread(unit)).new();
   for(i32(1) ..= i32(4), i => {
-    mine := Arc.clone(total); // 每个线程得到自己的句柄
+    mine := Arc.clone(&total); // 每个线程得到自己的句柄
     threads.push(
       Thread(unit).spawn({ mine, i }(io : Io) => {
         mine.*.with_lock(v => {
@@ -49,7 +49,7 @@ export(main);
 
 ```yo ignore
 a := Arc.new(Counter(n : i32(0)));
-a.*.n = i32(5); // 错误：不能写原子对象的字段
+a.*.n = i32(5); // 错误：`Arc` 的载荷是只读的
 a.*.bump(); // 错误：`bump` 接受 `self : &mut Self` 并通过它写入
 println(`${a.*.n}`); // 读没有问题
 ```
@@ -198,14 +198,14 @@ Shared :: struct(ready : Mutex(bool), changed : Condvar);
 
 main :: (fn() -> unit)({
   s := Arc.new(Shared(ready : Mutex(bool).new(false), changed : Condvar.new()));
-  mine := Arc.clone(s);
+  mine := Arc.clone(&s);
   t := Thread(unit).spawn({ mine }(io : Io) => {
     mine.*.ready.with_lock(r => {
       r.* = true;
     });
     mine.*.changed.notify_one();
   });
-  s.*.ready.with_lock({ s : Arc.clone(s) }(r) => {
+  s.*.ready.with_lock({ s : Arc.clone(&s) }(r) => {
     while(!r.*, {
       s.*.changed.wait_with(&s.*.ready); // 睡眠期间释放锁
     });
@@ -230,7 +230,7 @@ main :: (fn() -> unit)({
   hits := Arc.new(AtomicI32.new(i32(0)));
   pool := ThreadPool.new(usize(4));
   for(i32(0) .. i32(1000), _i => {
-    mine := Arc.clone(hits);
+    mine := Arc.clone(&hits);
     spawn(&pool, { mine }(io : Io) => {
       mine.*.fetch_add(i32(1), MemoryOrder.Relaxed);
     });

@@ -87,14 +87,14 @@ E0617。`io.spawn(f);` 则没有问题：句柄被丢弃后，任务继续运行
 main :: (fn(io : Io) -> unit)({
   log := Rc.new(RefCell(String).new(String.new()));
   a := io.spawn(
-    io.async({ log : Rc.clone(log) }(io : Io) => {
+    io.async({ log : Rc.clone(&log) }(io : Io) => {
       log.*.with_mut(s => s.push_str("a1 "));
       io.await(yield_now(io)); // 另一个任务在这里运行
       log.*.with_mut(s => s.push_str("a2 "));
     })
   );
   b := io.spawn(
-    io.async({ log : Rc.clone(log) }(io : Io) => {
+    io.async({ log : Rc.clone(&log) }(io : Io) => {
       log.*.with_mut(s => s.push_str("b1 "));
       io.await(yield_now(io));
       log.*.with_mut(s => s.push_str("b2 "));
@@ -463,7 +463,7 @@ add_slowly :: (fn(m : Arc(Mutex(i64)), n : i64, io : Io) -> Impl(Future(unit)))(
   io.async({ m, n }(io : Io) =>
     io.await(
       m.*.with_lock_async(
-        io.async({ m : Arc.clone(m), n }(io : Io) => {
+        io.async({ m : Arc.clone(&m), n }(io : Io) => {
           before := m.*.get();
           io.await(yield_now(io));
           m.*.set(before + n);
@@ -475,8 +475,8 @@ add_slowly :: (fn(m : Arc(Mutex(i64)), n : i64, io : Io) -> Impl(Future(unit)))(
 
 main :: (fn(io : Io) -> unit)({
   m := Arc.new(Mutex(i64).new(i64(0)));
-  a := io.spawn(add_slowly(Arc.clone(m), i64(1), io));
-  b := io.spawn(add_slowly(Arc.clone(m), i64(10), io));
+  a := io.spawn(add_slowly(Arc.clone(&m), i64(1), io));
+  b := io.spawn(add_slowly(Arc.clone(&m), i64(10), io));
   a.await();
   b.await();
   n := io.await(m.*.with_lock(v => v.*, io));
@@ -862,11 +862,11 @@ export(main);
 await 处继续运行。等待中的任务就只是这个结构体，它没有栈。
 
 - **内存。** future 就是它的捕获。`io.spawn` 把状态机放进一块堆内存；被 await 的 future 存放在 await
-  它的任务里，它所等待的 I/O 操作也是，所以两者都不分配内存。100,000 个各自在 `sleep` 中等待的任务总共约占 35 MB（在
-  x86_64 Linux 上测得）。`io.spawn(f, alloc : .Some(a))` 从分配器 `a`
+  它的任务里，它所等待的 I/O 操作也是，所以两者都不分配内存。100,000 个各自在 `sleep` 中等待的任务总共约占 35 MB。`io.spawn(f, alloc : .Some(a))` 从分配器 `a`
   取这块内存（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
 - **帧大小。** 当某个任务或被 await 的 future 大于 `N` 字节时，`yo compile --max-frame-size N` 会失败，并指出源码行。
-- **时间。** await 一个不需要等待的 future 约 20 ns，启动并 await 这样一个任务约 35 ns（`--optimize 2`，同一台机器）。
+- **时间。** await 一个不需要等待的 future 需要 10 到 20 ns，启动并 await 这样一个任务需要 15 到 35 ns。
+- **这些数字**于 2027-01-01 用 `--optimize 2` 在 x86_64 Linux（AMD Ryzen AI MAX+ 395）上测得。
 - **计数。** 任务从不离开它的线程，所以引用计数和事件循环自己的队列都是普通内存，不用原子操作。
 - **顺序。** 就绪的任务按就绪的先后运行，事件循环在两轮之间查看已完成的 I/O。所以一个只会调用 `yield_now`
   的任务不会饿死套接字或定时器。

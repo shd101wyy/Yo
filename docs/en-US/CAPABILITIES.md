@@ -9,7 +9,7 @@ placement in an allocator and failure all show in its signature:
 | ------------ | ----------------------------------------------- | --------------------------- |
 | I/O, async   | an `Io` parameter                               | `io : Io`                   |
 | Allocation   | an `Allocator` argument                         | `alloc : Allocator`         |
-| Failure      | a `Result` result                               | `-> Result(i32, String)`    |
+| Failure      | a `Result` result                               | `-> Result(i32, ParseError)` |
 | Anything else | a value of a trait type, passed as a parameter  | `out : &mut H`, `where(H <: Emit)` |
 
 So **the signature is the capability list**, apart from the operations

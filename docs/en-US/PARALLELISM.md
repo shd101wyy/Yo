@@ -142,9 +142,9 @@ example to let a task hand more work to its own pool:
 main :: (fn() -> unit)({
   done := Arc.new(AtomicI32.new(i32(0)));
   pool := Arc.new(ThreadPool.new(usize(4)));
-  spawn(&pool.*, { pool : Arc.clone(pool), done : Arc.clone(done) }(io : Io) => {
+  spawn(&pool.*, { pool : Arc.clone(&pool), done : Arc.clone(&done) }(io : Io) => {
     for(i32(0) .. i32(3), _i => {
-      spawn(&pool.*, { done : Arc.clone(done) }(io : Io) => {
+      spawn(&pool.*, { done : Arc.clone(&done) }(io : Io) => {
         done.*.fetch_add(i32(1), MemoryOrder.Relaxed);
       });
     });

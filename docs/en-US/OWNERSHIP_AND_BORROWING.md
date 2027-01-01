@@ -1072,7 +1072,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-A borrowing future cannot be spawned or stored (E0909). The full rules are in
+A borrowing future cannot be stored, nor spawned with `io.spawn` (E0909);
+`io.spawn_scoped` takes one. The full rules are in
 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md).
 
 ### Threads: `Send` and `Sync`
@@ -1422,7 +1423,7 @@ it. `yo test` runs the tests under AddressSanitizer where the platform has it.
 | E0916 | a `mut(G)` module-level binding, or a place under it, lent to a call |
 | E0917 | a write to a binding declared without `mut` |
 | E0918 | a run-time write to a `::` constant |
-| E0919 | a write through an `Rc` or `Arc` handle |
+| E0919 | a write through an `Rc` handle; through an `Arc` it is an error without a code |
 | E0623 | a member of the payload read from the handle: `h.n` for `h.*.n` |
 | E0923 | a reference outside its declared origin |
 | E0924 | a type or binding that names itself as an origin |

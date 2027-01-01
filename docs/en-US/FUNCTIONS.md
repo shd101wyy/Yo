@@ -564,7 +564,8 @@ Partially applied type constructors can be used as HKT generic arguments:
 
 ```yo
 IntResult :: Result(_, i32);
-// IntResult has kind: Type -> Type, so it can be passed where F : (Type -> Type)
+// IntResult has kind: Type -> Type, so it goes where a parameter
+// `F : (fn(comptime(T) : Type) -> comptime(Type))` is expected (ADVANCED_TYPES.md)
 ```
 
 ## Type Methods
@@ -614,7 +615,7 @@ is (`self : Self`), `x` lent (`self : &Self`, `self : &mut Self`), and, when `x`
 
 ### Calling a method through its type
 
-A method can also be called on its type, with the receiver as the first argument: `Point.distance_from_origin(p)` is `p.distance_from_origin()`. A generic type is called the same way, either with its type arguments written (`Rc(i32).clone(b)`) or without them (`Rc.clone(b)`). Without them, the type arguments are inferred from the first argument, which must itself be an instance of that type constructor, as Rust infers `Rc::clone(&w)`'s `T`. This works for any generic struct or enum, not only the prelude's wrappers.
+A method can also be called on its type, with the receiver as the first argument: `Point.distance_from_origin(&p)` is `p.distance_from_origin()`. A generic type is called the same way, either with its type arguments written (`Rc(i32).clone(&b)`) or without them (`Rc.clone(&b)`). Without them, the type arguments are inferred from the first argument, which must itself be an instance of that type constructor, as Rust infers `Rc::clone(&w)`'s `T`. This works for any generic struct or enum, not only the prelude's wrappers.
 
 A static method (one whose first parameter is not `Self`) infers them from its arguments instead: every argument whose parameter's declared type mentions the impl's type parameters binds them, so `Pair.make(i32(1), true)` is `Pair(i32, bool).make(i32(1), true)` and `Rc.new(x)` is `Rc(X).new(x)`. Nesting works (a parameter `xs : ArrayList(T)` given an `ArrayList(String)` binds `T := String`), and a literal binds its default type (`Rc.new(42)` is an `Rc(i32)`). A closure literal, an enum shorthand `.X`, a `dyn(...)` value and a defaulted argument bind nothing, and the type the call's result is expected to have never supplies them: `Rc.new(.None)`, a call with no arguments (`ArrayList.new()`) and a type parameter no argument mentions are E0613, whose help is to write the arguments (`Rc(Option(i32)).new(.None)`). Two arguments that bind one parameter to different types are E0601, and two impls the arguments both fit are an ambiguous E0613. For a method whose first parameter is `Self` (`self : &Self`, `lhs : &Self`), a first argument that is not an instance of the constructor is E0613, and the message names the argument's type.
 
@@ -634,7 +635,7 @@ impl(
 p := Pair.make(i32(1), true); // static: A := i32, B := bool, from the arguments
 a := Pair.first(p); // A := i32, B := bool, from the receiver `p`
 w := Rc.new(i32(5));
-c := Rc.clone(w); // Rc(i32).clone(w)
+c := Rc.clone(&w); // Rc(i32).clone(&w)
 ```
 
 ### Associated constants
@@ -760,9 +761,9 @@ a stack does not grow past its size:
 | One the program starts: a `Thread`, a `ThreadPool` worker, `spawn_blocking` | 2 MiB; 1 MiB on Windows |
 | WebAssembly | 1 MiB; `--cflags "-sSTACK_SIZE=<bytes>"` changes it |
 
-A small function takes about 100 bytes a call without optimization and 16 to 50
-bytes with `--optimize 2`: about 85,000 calls deep in `main`, or 20,000 in a
-`Thread`, without optimization. A function that formats text or returns a large
+On x86_64 a small function takes about 100 bytes a call without optimization
+and 16 to 50 bytes with `--optimize 2`. Without optimization that is about
+85,000 calls deep in a stack of 8 MiB, and 20,000 in one of 2 MiB. A function that formats text or returns a large
 value takes a few kilobytes. Dropping a long linked list of boxes is a recursion
 too, one call for each node, and so are its `clone`, its `==` and its `Debug`.
 

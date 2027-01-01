@@ -17,10 +17,10 @@
 | 值被移动之后再使用，或释放两次 | 编译错误：E0901。一个值只有一个所有者，只被丢弃一次 |
 | 列表的元素正被借用时让列表增长 | 编译错误：E0911 |
 | 空指针 | 引用永远不为空；可能没有的值是 `Option` |
-| 变量还没有值就读取它 | 写不出来：每个绑定都有值 |
+| 变量还没有值就读取它 | 编译错误：E0404 |
 | 下标越界 | 程序停止；`xs.get(i)` 则返回 `Option` |
 | 整数溢出、除以零、移位位数过大 | 程序停止（[见下文](#会让程序停止的检查)） |
-| 对共享的值进行两个冲突的访问 | 经由 `Rc` 或 `Arc` 是编译错误（E0919）；在 `RefCell` 中是 panic；在 `Mutex` 中是等待 |
+| 对共享的值进行两个冲突的访问 | 经由 `Rc`（E0919）或 `Arc` 是编译错误；在 `RefCell` 中是 panic；在 `Mutex` 中是等待 |
 | 线程之间的数据竞争 | 编译错误：E0602，由 `Send` 和 `Sync` 判断（[THREAD_SAFETY.md](./THREAD_SAFETY.md)） |
 | 通过裸指针读写、调用 C | 在 `unsafe(...)` 之外是编译错误：E1001 |
 
@@ -110,7 +110,7 @@ export(main);
 
 | 操作 | 示例 | 在安全代码中使用 |
 | --- | --- | --- |
-| 通过指针读写 | `unsafe(p.*)`、`unsafe(p.* = v)`、`unsafe(consume(p.* = v))` | 下标、`for(&xs, x => …)`、`&mut T` 参数 |
+| 通过指针读写 | `unsafe(p.*)`、`unsafe(p.* = v)`、`unsafe(consume(p.* = v))`（[新的内存](./FFI.md#写入新的内存consume)） | 下标、`for(&xs, x => …)`、`&mut T` 参数 |
 | 由指针得到引用 | `r := unsafe(&p.*)` | `&x`、`&mut x` |
 | 取地址 | `unsafe(addr_of(x))` | `&x`、`&mut x` |
 | 指针算术 | `unsafe(p.add(n))`、`unsafe(p.sub(n))`、`unsafe(p.offset_from(q))` | 下标、区间 |
@@ -188,7 +188,7 @@ impl(
     p := self._n.get();
     // SAFETY: `Counter` 不是 `Sync`（它的 `UnsafeCell` 不是），
     // 而且没有把指向计数的引用交出去。
-    unsafe(consume(p.* = (p.* + i32(1))));
+    unsafe(p.* = (p.* + i32(1)));
   }),
   count : (fn(self : &Self) -> i32)(unsafe(self._n.get().*))
 );

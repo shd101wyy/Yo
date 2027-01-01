@@ -15,11 +15,11 @@ A trait that takes an argument, such as `Eq(T)`, is a function that returns a `T
 ```yo
 // Define a trait
 Summary :: trait(
-  summarize : (fn(self : &mut Self) -> String)
+  summarize : (fn(self : &Self) -> String)
 );
 
-Display :: trait(
-  display : (fn(self : &mut Self) -> String),
+Titled :: trait(
+  title : (fn(self : &Self) -> String),
   where(Self <: Summary) // Constraint
 );
 
@@ -41,11 +41,11 @@ impl(
   )
 );
 
-// Implement the Display trait for NewsArticle
+// Implement the Titled trait for NewsArticle
 impl(
   NewsArticle,
-  Display(
-    display : (
+  Titled(
+    title : (
       self ->
         `Headline: ${self.headline}\n`
     )
@@ -53,14 +53,14 @@ impl(
 );
 
 // Pass in function
-notify :: (fn(item : &mut NewsArticle) -> unit)({
+notify :: (fn(item : &NewsArticle) -> unit)({
   println(`Breaking news! ${item.summarize()}`);
 });
 
 // Generic function with trait constraint
-notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
+notify2 :: (fn(generic(T : Type), item : &T, where(T <: Titled)) -> unit)({
   println(`Breaking news! ${item.summarize()}`);
-  println(`Breaking news! ${item.display()}`);
+  println(`Breaking news! ${item.title()}`);
 });
 ```
 
@@ -410,7 +410,7 @@ A function may return `Impl(Trait)`. Its caller learns the trait and not the typ
 
 ```yo
 RetI32 :: trait(
-  return_i32 : (fn(self : &mut Self) -> i32)
+  return_i32 : (fn(self : &Self) -> i32)
 );
 impl(bool, RetI32(return_i32 : (self -> cond(self.* => i32(1), true => i32(0)))));
 impl(i32, RetI32(return_i32 : (self -> self.*)));
@@ -914,7 +914,7 @@ assert(b.*.norm1() == 9);
   ``No field "z" on Rc(Point). `p` is a Rc(Point); its payload Point has no
   field "z" either.`` (E0406; E0610 for a method).
 - **`w.clone()` is the handle's own `clone`**, in and out of a generic body:
-  a second handle for `Rc` and `Arc`, a new cell for `Box`. `Rc.clone(w)` is
+  a second handle for `Rc` and `Arc`, a new cell for `Box`. `Rc.clone(&w)` is
   the same call, and `w.*.clone()` is the payload's.
 - **A handle is a value in its own right.** `.` never reads through a handle
   (E0623), and std implements for `Box(T)`, `Rc(T)` and `Arc(T)`, over
@@ -967,7 +967,7 @@ assert(b.*.norm1() == 9);
 - **The whole payload as a reference: `as_ref`.** `Rc`, `Box` and `Arc`
   have `as_ref : (fn(self : &Self) -> &T)`, Rust's name: `h.as_ref()` lends
   the payload where a `&T` is wanted, such as an argument to a `&T`
-  parameter (`takes_point(p.as_ref())`), and `Rc.as_ref(h)` is the same call
+  parameter (`takes_point(p.as_ref())`), and `Rc.as_ref(&h)` is the same call
   through the type. Pass the result straight to a call or bind it first
   (`q := p.as_ref(); q.clone()` is the payload's `clone`).
 

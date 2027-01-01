@@ -8,7 +8,7 @@
 闭包 `x => e` 或 `(x, y) => { … }` 是可以使用周围变量的匿名函数。它被编译成一个保存这些变量的**捕获结构体**。它如何存储与调用，取决于所标注的类型：
 
 - **`Impl(Fn(...))` —— 静态分派，不做引用计数。** 编译器会将闭包单态化为独立函数，捕获结构体**按值传递**，并生成直接调用：没有堆分配、没有虚表、也没有引用计数。每个闭包都有各自不同的类型（参见 [闭包类型限制](#闭包类型限制)），因此这种形式无法用同一个变量持有两个不同的闭包。闭包就是一个函数，因此 `Fn(...)` 不声明类型参数：`f : Impl(Fn(generic(T : Type), x : T) -> T)` 是错误 E0649，由接收 `f` 的函数声明 `T`。
-- **`Box(Dyn(Fn(...)))` 和 `&Dyn(Fn(...))` —— 动态分派。** 值是 `{data, vtable}` 的胖指针（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）：`dyn(Box.new(f))` 把捕获结构体移入由 `Box` 拥有的堆 box，`dyn(&f)` 则借用闭包而不移动它，不做分配；借用来的闭包写 `d.*(x)` 调用。当不同类型的闭包需要共享同一类型时使用它——例如存入集合、从不同分支返回，或接受任意可调用对象。擦除总是要写出来，绑定、字段、实参和结果都一样；对闭包、具名 `fn` 或 `Impl(Fn(...))` 值写裸 `dyn(f)` 是 E0620。把可调用值不加擦除地传入 `Dyn(Fn(...))` 槽位（`(d : Dyn(Fn() -> i32)) = f`、`run(f)`、`S(cb : f)`、以 `f` 结尾的函数体）是错误 E0618，其提示会给出 `dyn(f)`；`yo fix <path>` 会给具名可调用值加上 `dyn(...)`。`Impl(Fn(...))` 槽位不是擦除，闭包可以直接传入。
+- **`Box(Dyn(Fn(...)))` 和 `&Dyn(Fn(...))` —— 动态分派。** 值是 `{data, vtable}` 的胖指针（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）：`dyn(Box.new(f))` 把捕获结构体移入由 `Box` 拥有的堆 box，`dyn(&f)` 则借用闭包而不移动它，不做分配；借用来的闭包写 `d.*(x)` 调用。当不同类型的闭包需要共享同一类型时使用它——例如存入集合、从不同分支返回，或接受任意可调用对象。擦除总是要写出来，绑定、字段、实参和结果都一样；对闭包、具名 `fn` 或 `Impl(Fn(...))` 值写裸 `dyn(f)` 是 E0620。把可调用值不加擦除地传入 `Dyn(Fn(...))` 槽位（`(d : Dyn(Fn() -> i32)) = f`、`run(f)`、`S(cb : f)`、以 `f` 结尾的函数体）是错误 E0618，其提示会给出 `dyn(Box.new(f))`；`yo fix <path>` 会给具名可调用值加上 `dyn(...)`。`Impl(Fn(...))` 槽位不是擦除，闭包可以直接传入。
 
 两种形式下，**被捕获的值**都遵循一般规则：被捕获的 `Rc` 句柄由捕获结构体持有，并在捕获结构体被丢弃时释放。
 
@@ -57,7 +57,7 @@ test_closure :: (fn() -> unit)({
 
 - **值类型**（基本类型、结构体）按值捕获：`Copy` 的值被复制，其他值被移入
 - **`&T` 引用**（`&T` 参数、`self : &Self`、`y := &x`、`match` 或 `for` 的绑定）以复制引用的方式捕获，闭包引用的就是该引用所指之处：`() => p.len()` 就是 `{ p }() => p.len()`。若闭包要持有自己的值，就捕获一个值：`{ n : p.* }`，或 `{ s : p.clone() }`。`&mut T` 引用只能写在[捕获列表](#捕获列表)里捕获
-- **共享单元**（`Rc`、`Arc`）作为闭包拥有的句柄被捕获；第二个句柄写在捕获列表里，`{ data : Rc.clone(data) }`
+- **共享单元**（`Rc`、`Arc`）作为闭包拥有的句柄被捕获；第二个句柄写在捕获列表里，`{ data : Rc.clone(&data) }`
 - 要修改自己按值持有的状态，闭包的类型是 `FnMut`（[见下文](#可重复调用的闭包fnmut)）；类型为 `Fn` 时这样的写入是错误
 
 ```yo
@@ -68,7 +68,7 @@ test_capture :: (fn() -> unit)({
   // 共享单元 — 闭包拥有第二个句柄
   data := Rc.new(RefCell(i32).new(i32(42))); // `std/sync/refcell`
 
-  (mut(closure) : Impl(FnMut(increment : i32) -> i32)) = ({ counter, data : Rc.clone(data) }(increment) => {
+  (mut(closure) : Impl(FnMut(increment : i32) -> i32)) = ({ counter, data : Rc.clone(&data) }(increment) => {
     counter = (counter + increment); // 修改闭包自己的副本
     data.*.replace_with(v => (v.* + increment)); // 修改共享单元
     return(counter);
@@ -356,7 +356,7 @@ make_incrementer :: (fn(start : Rc(RefCell(i32))) -> Impl(Fn() -> i32))({
 
 demo :: (fn() -> unit)({
   counter := Rc.new(RefCell(i32).new(0));
-  inc := make_incrementer(Rc.clone(counter));
+  inc := make_incrementer(Rc.clone(&counter));
 
   assert(inc() == 1);
   assert(inc() == 2);

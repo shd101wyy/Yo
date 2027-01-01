@@ -5,7 +5,7 @@ threads and send values between them is in [PARALLELISM.md](./PARALLELISM.md).
 
 The rules are designed to give this guarantee: a program without `unsafe(...)` has **no data
 race**. Two threads reach the same changeable data only through a type of `std/sync`, and every
-other way is a compile error. The rules rest on the borrow checker, which has known holes
+other way is a compile error. The rules rest on the borrow checker, which is tested and not proved
 ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
 
 ## Sharing Data
@@ -23,7 +23,7 @@ main :: (fn() -> unit)({
   total := Arc.new(Mutex(i32).new(i32(0)));
   mut(threads) := ArrayList(Thread(unit)).new();
   for(i32(1) ..= i32(4), i => {
-    mine := Arc.clone(total); // each thread gets a handle of its own
+    mine := Arc.clone(&total); // each thread gets a handle of its own
     threads.push(
       Thread(unit).spawn({ mine, i }(io : Io) => {
         mine.*.with_lock(v => {
@@ -53,7 +53,7 @@ that is written through:
 
 ```yo ignore
 a := Arc.new(Counter(n : i32(0)));
-a.*.n = i32(5); // error: cannot write to a field of an atomic object
+a.*.n = i32(5); // error: the payload of an `Arc` is read-only
 a.*.bump(); // error: `bump` takes `self : &mut Self` and writes through it
 println(`${a.*.n}`); // reading is fine
 ```
@@ -216,14 +216,14 @@ Shared :: struct(ready : Mutex(bool), changed : Condvar);
 
 main :: (fn() -> unit)({
   s := Arc.new(Shared(ready : Mutex(bool).new(false), changed : Condvar.new()));
-  mine := Arc.clone(s);
+  mine := Arc.clone(&s);
   t := Thread(unit).spawn({ mine }(io : Io) => {
     mine.*.ready.with_lock(r => {
       r.* = true;
     });
     mine.*.changed.notify_one();
   });
-  s.*.ready.with_lock({ s : Arc.clone(s) }(r) => {
+  s.*.ready.with_lock({ s : Arc.clone(&s) }(r) => {
     while(!r.*, {
       s.*.changed.wait_with(&s.*.ready); // releases the lock while it sleeps
     });
@@ -248,7 +248,7 @@ main :: (fn() -> unit)({
   hits := Arc.new(AtomicI32.new(i32(0)));
   pool := ThreadPool.new(usize(4));
   for(i32(0) .. i32(1000), _i => {
-    mine := Arc.clone(hits);
+    mine := Arc.clone(&hits);
     spawn(&pool, { mine }(io : Io) => {
       mine.*.fetch_add(i32(1), MemoryOrder.Relaxed);
     });

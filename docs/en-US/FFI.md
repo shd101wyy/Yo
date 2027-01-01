@@ -1,4 +1,4 @@
-# FFI: calling C
+# FFI: Calling C
 
 FFI is the foreign function interface: how a Yo program uses a library written in C. You write down
 the names you need from a C header, call them inside `unsafe(...)`, and give the rest of your program

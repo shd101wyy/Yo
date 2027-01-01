@@ -10,7 +10,7 @@
 
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
-  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
+  t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io : Io) => (limits.*(0) + limits.*(2)));
   assert(limits.*(1) == i32(20), "this thread reads the same array");
   assert(t.join() == i32(40), "and so did the other one");
 });
@@ -48,7 +48,7 @@ export(main);
 
 main :: (fn() -> unit)({
   log := Arc.new(Mutex(ArrayList(i32)).new(ArrayList(i32).new()));
-  t := Thread(unit).spawn({ log : Arc.clone(&log) }(io) => {
+  t := Thread(unit).spawn({ log : Arc.clone(&log) }(io : Io) => {
     log.*.with_lock(xs => {
       xs.push(i32(1)); // xs : &mut ArrayList(i32)，在持有锁期间有效
     });
