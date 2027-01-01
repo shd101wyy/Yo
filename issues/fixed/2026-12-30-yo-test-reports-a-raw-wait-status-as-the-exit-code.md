@@ -2,6 +2,8 @@
 
 **Severity:** S3: the test fails as it should, and the number in the message is wrong.
 
+**Status:** fixed (v0.2.99). Test: `tests/cli-cases/test-failure-names-exit-code-or-signal`.
+
 ## Reproducer
 
 A test that AddressSanitizer stops (it ends with `exit(1)`):
@@ -36,6 +38,9 @@ Seen with both backends. The process exited with 1; 256 is the wait status.
 
 `src/cli.yo` takes `run.out.status.raw` into `t_status` and prints it in `Test failed with exit code ${t_status.to_string()}`. A test that `abort()` ends reads "exit code 6", which is the signal's number and no exit code either.
 
-## Repair
+## Fix
 
-Print `exit_status(status)` for a process that exited, and name the signal (`term_signal(status)`) for one that a signal ended, as `src/cli.yo` already does where it prints `exit ${exit_status(status).to_string()}`.
+The runner prints `Test failed: exit code 1` for a process that exited and
+`Test failed: killed by signal SIGABRT (6)` for one that a signal ended
+(`_process_end_text`, `src/cli.yo`). The line for a forked worker that ended
+without a verdict says the same.
