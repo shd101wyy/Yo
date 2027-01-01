@@ -31,7 +31,8 @@ export(main);
 - `requires(want <= level)` is what the function needs: nobody takes more than there is. The caller has to see to it.
 - `ensures(r <= level)` is what the function gives back. `r` is the result: the name comes from `-> (r : u32)`.
 
-Each is a **clause**, and its condition is ordinary code of type `bool`. The program prints `7`.
+Each is a **clause**, and its condition is ordinary code of type `bool`. Save the program as `src/tank.yo`.
+`yo compile src/tank.yo -o tank` builds it, and `./tank` prints `7`.
 
 ### Step 2: run it
 
@@ -55,7 +56,7 @@ a false clause fails too.
 ### Step 3: ask what is proved
 
 A run checks the numbers of that run. `--report` asks the compiler to prove each check for all numbers. With the program
-of step 1 in `src/tank.yo`:
+of step 1 again:
 
 ```text
 $ yo check src/tank.yo --report
@@ -67,7 +68,7 @@ contracts: 4 check(s): 3 proved (set c9d5f73a), 1 not proved; every check still 
 ```
 
 (Progress lines that begin with `check:` come first. They are left out on this page.) There is one line for each check: the
-place, the function, what is checked, and the answer.
+place, the function, what is checked, and the answer. The last line is the summary.
 
 - `take: requires: runs`. Any code may call `take` with any numbers, so nobody can prove this check inside `take`. The line of a
   function's own `requires` always says `runs`.
@@ -127,8 +128,9 @@ contracts: 7 check(s): 4 proved (set b4c99c40), 3 not proved; every check still 
 ```
 
 (The lines of `take` are the same as before.) The call of `take` is proved, because `if(want <= left, …)` stands in front of
-it. The `ensures` and the addition to `given` are not: the prover does not follow the turns of a loop. You have to tell it
-what is true before every turn. Such a condition is an **invariant**. Here, no more was given than is gone from the tank:
+it. The addition to `i` is too, because the prover knows a counter when it sees one. The `ensures` and the addition to
+`given` are not: the prover does not follow the turns of a loop one by one. You have to tell it what is true before every
+turn. Such a condition is an **invariant**. Here, no more was given than is gone from the tank:
 
 ```yo
 // What `people` get together when each takes `want`, as long as it lasts.
@@ -173,7 +175,7 @@ contracts: 9 check(s): 8 proved (set 8f41f746), 1 not proved; every check still 
 
 ### Step 5: keep a property of a struct
 
-A tank never holds more than its size. A clause belongs to a function and not to a type, so write the property as a
+A tank never holds more than its size. A clause belongs to a function or a loop, not to a type, so write the property as a
 method, here `ok`, and name it in the clauses of the other methods:
 
 ```yo
@@ -233,7 +235,7 @@ subtraction in `room`: it is proved because of `requires(self.ok())`. Leave that
 src/tank.yo:19:47: room: overflow: runs (no proof was found)
 ```
 
-The subtraction is as safe as before, but the property is written nowhere where the prover looks for it. To write down what
+(A method without a clause is listed by its bare name.) The subtraction is as safe as before, but the property is written nowhere where the prover looks for it. To write down what
 you know is what most often turns `runs` into `proved`.
 
 ### Step 6: when a check is not proved
@@ -491,7 +493,8 @@ fails the run (`the body did not load`), contracted or not.
 
 ## Automatic checks
 
-You need nothing for these checks: they are in every function, with or without a contract, and the report lists them beside your clauses.
+You need nothing for these checks: they are in every function, with or without a contract, and the report lists them
+beside your clauses.
 
 Every function checks what no contract asked for, at run time:
 
@@ -513,7 +516,8 @@ entry assert, with the clause in the message, rather than at the division.
 
 ## Contracts
 
-You need this section when you write `requires` and `ensures`: it says what a clause may name, where it may stand, and what a caller may take from it.
+You need this section when you write `requires` and `ensures`: it says what a clause may name, where it may stand, and
+what a caller may take from it.
 
 Contracts are builtin calls in the function signature. The return value
 is named by the label in `-> (name : T)` — there is no magic `result`
@@ -657,7 +661,8 @@ A message there, and one on a condition that only a proof reads (it calls a
 
 ### One kind of exit
 
-You need this when a function returns from several places or can fail: its `ensures` is checked for every result, a failure included.
+You need this when a function returns from several places or can fail: its `ensures` is checked for every result, a
+failure included.
 
 A function leaves only through its own `return`, and `try(...)` is one: its
 failure arm is a `return` written in the function's body. There is no other
@@ -708,7 +713,9 @@ its own `return`. A `panic` ends the process and hands no value to anyone.
 
 ### Trait contracts (variance + inheritance)
 
-You need a contract on a trait when every implementation has to keep the same promise. Code that calls through the trait knows the contract of the trait and nothing else. So an implementation may ask for less than the trait does, and may promise more, but never the other way round. That rule is called **variance**.
+You need a contract on a trait when every implementation has to keep the same promise. Code that calls through the
+trait knows the contract of the trait and nothing else. So an implementation may ask for less than the trait does, and
+may promise more, but never the other way round. That rule is called **variance**.
 
 A trait method may carry contracts in its signature, and an `impl`
 method may declare its own for the same method. The pair is checked
@@ -765,7 +772,8 @@ the example above.
 
 ### Observers: a contract about a handler's state
 
-You need an observer when the contract of a trait speaks about something that the value holds inside, such as a count that every `tick` raises by one.
+You need an observer when the contract of a trait speaks about something that the value holds inside, such as a count
+that every `tick` raises by one.
 
 A trait whose contract speaks about the state behind `self` names that state
 through an **observer**: a member with a `self : &Self` receiver, no `&mut`
@@ -882,13 +890,26 @@ A generic function's clause is evaluated at the function's own types. One
 that does not evaluate there (it reads a member no bound of the type
 variable provides) is an error.
 
+### Pure functions in specs
+
+You need this when a clause should call a function of yours, such as `sq(x)`, in place of a longer formula.
+
+A function with no contracts, which changes none of its arguments and calls no
+function with a contract, is transparent: a spec may call it, and the call
+means its body. So `ensures(r == sq(x))` holds for `r = x * x` with
+`sq :: (fn(x : i32) -> i32)(x * x)`, without restating `sq` as a `logic`
+function, and the clause runs. A recursive one is transparent only with
+`decreases(...)`, so its definition terminates.
+
 ## Loops and recursion
 
-You need the clauses of this section for code that repeats. The prover does not follow the turns of a loop or the calls of a recursive function one by one, so a clause has to say what each of them keeps.
+You need the clauses of this section for code that repeats. The prover does not follow the turns of a loop or the
+calls of a recursive function one by one, so a clause has to say what each of them keeps.
 
 ### Loop invariants
 
-You need an invariant when a check in the loop or after it depends on what the turns did. [Step 4 of the guide](#step-4-say-what-a-loop-keeps) shows one; these are the rules.
+You need an invariant when a check in the loop or after it depends on what the turns did. [Step 4 of the
+guide](#step-4-say-what-a-loop-keeps) shows one; these are the rules.
 
 A `while` loop states what it keeps true with an invariant. A loop's clauses are
 arguments in its head, between the condition and the body: an `invariant(P)`
@@ -1049,26 +1070,16 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 ## Specifications that only a proof reads
 
 Most programs need nothing from this section. It is for claims that no run can check, such as one about every element of a list, and for the
-code that helps to prove them. All of it is type-checked, none of it runs, and the commands count it as `unchecked`. `--report` proves only checks
+code that helps to prove them. These forms are type-checked and do not run, and the commands count them as `unchecked`. `--report` proves only checks
 that run. A lemma, a law and a clause that cannot run are proved nowhere but in the compiler's own CI, over std and the
 language's tests. So in your program they are statements that the compiler reads and does not confirm.
 
 Where a section says what a proof owes, it says what the clause means.
 
-### Pure functions in specs
-
-You need this when a clause should call a function of yours, such as `sq(x)`, in place of a longer formula.
-
-A function with no contracts, which changes none of its arguments and calls no
-function with a contract, is transparent: a spec may call it, and the call
-means its body. So `ensures(r == sq(x))` holds for `r = x * x` with
-`sq :: (fn(x : i32) -> i32)(x * x)`, without restating `sq` as a `logic`
-function, and the clause runs. A recursive one is transparent only with
-`decreases(...)`, so its definition terminates.
-
 ### Lemmas: proofs by induction
 
-You need a lemma when a claim about a recursive function is true for every size, and the reason is an induction over that size.
+You need a lemma when a claim about a recursive function is true for every size, and the reason is an induction over
+that size.
 
 A property of a recursive `logic` function that needs induction, such as "two
 lists that agree on `[0, n)` have the same members there", is stated once as a
@@ -1214,7 +1225,8 @@ its arguments. It never runs: the clause is counted `unchecked`.
 
 ### Refinement types — `refine(T, p)`
 
-You need a refinement when many functions ask the same of a parameter, and a name such as `NonZero(i32)` says it better than a `requires` on each of them. A `requires` is checked at run time, and a refinement is not.
+You need a refinement when many functions ask the same of a parameter, and a name such as `NonZero(i32)` says it
+better than a `requires` on each of them. A `requires` is checked at run time, and a refinement is not.
 
 `refine(T, p)` annotates "a `T` that satisfies the predicate `p`". The
 annotation evaluates to `T` — erased, zero runtime cost; values bind,
@@ -1348,7 +1360,8 @@ are proved.
 
 ### What erased code may call
 
-You need this table when the compiler reports E0928 or E0929: the functions that a clause or a proof may call are not the ones that other code may call.
+You need this table when the compiler reports E0928 or E0929: the functions that a clause or a proof may call are not
+the ones that other code may call.
 
 Proofs never run, nor does a specification that cannot run. Codegen erases
 them. So they have call rules of their own, which the evaluator checks in
@@ -1448,7 +1461,8 @@ run, so a wrong clause aborts the std test suite instead of slipping through.
 
 ## Generators and coroutines
 
-You need these clauses when a function returns a generator or a coroutine: an `ensures` is checked when the function returns, and the values come later.
+You need these clauses when a function returns a generator or a coroutine: an `ensures` is checked when the function
+returns, and the values come later.
 
 ### A generator's items: `yields`
 
