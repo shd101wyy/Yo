@@ -24,12 +24,17 @@ function of a member's name for the member (4 times in 12 programs, `--seed 7200
 runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
 and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
 
-It ends with 3 when a proved check failed, whatever else happened; with 4 when a program did not compile or ended
+With `--erased` each program is also built with `--proved-checks erase`, and both builds must print the same: what a function gave
+back, and where it stopped.
+
+It ends with 3 when a proved check failed or the two builds differ, whatever else happened; with 4 when a program did not compile or ended
 without naming a check; with 5 when nothing is wrong but the report left out a check that failed; else with 0.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
+# What a call gave back, for `--erased`: a build without its proved checks must say the same.
+SAYS = '(_t : u32) = total; eprintln(`= ${_r} ${_t}`);'
 INTS = ['u8', 'i8', 'u32', 'i32', 'usize']
 BITS = {'u8': 8, 'i8': 8, 'u32': 32, 'i32': 32, 'usize': 64}
 HEAD = '''{ getenv, atoi } :: import("std/libc/stdlib");
@@ -646,7 +651,7 @@ class Fn:
             # Every other time the parameter is a second name of the global.
             both = args[:twice] + ['&mut addr_of(total).*'] + args[twice + 1:]
             out.append(f'_r := if((k % usize(2)) == usize(0), unsafe({name(both)}), {name(args)})')
-        return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
+        return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + f'; {SAYS} }});\n'
 
 
 class Later:
@@ -777,7 +782,7 @@ class Later:
     def run(self):
         a, b = f'u32(_edge(_mix(k, usize({self.n}), usize(1))) & u64(4294967295))', f'u32(_edge(_mix(k, usize({self.n}), usize(2))) & u64(4294967295))'
         io = ', io' if self.kind == 'task' else ''
-        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}({a}, {b}{io}); }});\n'
+        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}({a}, {b}{io}); {SAYS} }});\n'
 
 
 class Defaults:
@@ -855,7 +860,7 @@ class Defaults:
         self.text = f'{text}\nfn{n} :: (fn(p0 : u32, p1 : u32) -> u32)({{\n  i := usize(p0 % u32(11));\n  {body}\n  p0\n}});\n'
 
     def run(self):
-        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}(u32(_mix(k, usize({self.n}), usize(1)) & u64(65535)), u32(_mix(k, usize({self.n}), usize(2)) & u64(65535))); }});\n'
+        return f'    if(which == usize({self.n}), {{ _r := fn{self.n}(u32(_mix(k, usize({self.n}), usize(1)) & u64(65535)), u32(_mix(k, usize({self.n}), usize(2)) & u64(65535))); {SAYS} }});\n'
 
 
 
@@ -1552,7 +1557,12 @@ def judge(opts, seed, where):
         lines = [l for l in (c.stdout + c.stderr).split('\n') if l]
         at = next((i for i, l in enumerate(lines) if l.startswith('error')), max(0, len(lines) - 12))
         return dict(seed=seed, broken='\n'.join(lines[at:at + 12]))
-    open_, proved, rows = set(), set(), 0
+    if opts.erased:
+        e = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--proved-checks', 'erase', '--optimize', '1', '-I', where, '-o', exe + '-erased'] + opts.compile,
+                           capture_output=True, text=True, cwd=where, env=dict(os.environ, YO_ERASE_PROVED_CHECKS='1'))
+        if e.returncode != 0:
+            return dict(seed=seed, broken='without its proved checks:\n' + '\n'.join((e.stdout + e.stderr).split('\n')[-12:]))
+    open_, proved, rows, told = set(), set(), 0, []
     for line in c.stdout.split('\n'):
         m = ROW.match(line)
         if m:
@@ -1568,6 +1578,15 @@ def judge(opts, seed, where):
             except subprocess.TimeoutExpired:
                 lost.append(f'{name}: fn{fn} did not end within 120 s, from input {k} on')
                 break
+            if opts.erased:
+                try:
+                    x = subprocess.run([exe + '-erased'], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+                    same = (x.returncode, x.stderr) == (r.returncode, r.stderr)
+                except subprocess.TimeoutExpired:
+                    same = False
+                if not same:
+                    told.append(f'{name}: fn{fn} from input {k} on: a build without its proved checks does something else: {path}')
+                    break
             at = [int(l[1:]) for l in r.stderr.split('\n') if re.fullmatch(r'@\d+', l)]
             last = at[-1] if at else k
             ended += last - k + (r.returncode == 0)
@@ -1584,9 +1603,9 @@ def judge(opts, seed, where):
                 wrong.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
             k = last + 1
-    for f in wrong + lost + [f'{name}: the check at {at} failed and is not in the report: {path}' for at in sorted(unlisted)]:
+    for f in wrong + told + lost + [f'{name}: the check at {at} failed and is not in the report: {path}' for at in sorted(unlisted)]:
         print(f, flush=True)
-    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed - unlisted), ended=ended, wrong=len(wrong), lost=len(lost), unlisted=len(unlisted))
+    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed - unlisted), ended=ended, wrong=len(wrong), lost=len(lost), told=len(told), unlisted=len(unlisted))
 
 
 def main():
@@ -1604,6 +1623,7 @@ def main():
     p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
     p.add_argument('--read', type=int, default=6, help='how many functions more, in which a read or a wait runs code that writes a place (class Read)')
     p.add_argument('--turns', type=int, default=8, help='how many functions more, whose loops have turns that depend on earlier ones (class Turns)')
+    p.add_argument('--erased', action='store_true', help='build each program without its proved checks too, and compare what both do')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
@@ -1626,9 +1646,11 @@ def main():
     total = lambda k: sum(g[k] for g in good)
     print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned')
     print(f'WRONG PROOFS: {total("wrong")}')
+    if opts.erased:
+        print(f'FUNCTIONS THAT DO SOMETHING ELSE WITHOUT THEIR PROVED CHECKS: {total("told")}')
     print(f'programs that did not compile: {len(broken)}; functions that ended without naming a check: {total("lost")}')
     print(f'checks that failed and are not in the report: {total("unlisted")}')
-    sys.exit(3 if total('wrong') else 4 if broken or total('lost') else 5 if total('unlisted') else 0)
+    sys.exit(3 if total('wrong') or total('told') else 4 if broken or total('lost') else 5 if total('unlisted') else 0)
 
 
 if __name__ == '__main__':
