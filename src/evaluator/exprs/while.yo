@@ -45,7 +45,7 @@
 } :: import("../../expr-info.yo");
 { check_loop_flow, snapshot_loop_flow, split_compile_time_values, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
 { expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
-{ Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
+{ Environment, env_adopt, snapshot_env, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 {} :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
@@ -216,8 +216,10 @@ evaluate_loop_clause :: (
     prev_spec_context := ctx.spec_context;
     may_run := (!is_measure && !in_ghost_context(ctx));
     ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+    prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
     calls_before := pending_clause_calls();
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
+    ctx.clause_env = prev_clause_env;
     ctx.spec_context = prev_spec_context;
     calls := take_clause_calls(calls_before);
     evaluated := try(result);

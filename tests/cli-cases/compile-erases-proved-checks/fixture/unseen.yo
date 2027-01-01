@@ -1,0 +1,19 @@
+{ println } :: import("std/fmt");
+{ TICK } :: c_include("\"tick.h\"", TICK : u32);
+// Each clause is proved, and naming `TICK` or `lazy` in it runs code: a build without the clause prints other numbers.
+(mut(runs) : u32) = u32(0);
+first_use :: (fn() -> u32)({
+  runs = (runs + u32(1));
+  u32(3)
+});
+(thread_local(lazy) : u32) = first_use();
+ticks :: (fn(n : u32, ensures((TICK >= u32(0)) && (r == n))) -> (r : u32))(n);
+uses :: (fn(n : u32, ensures((lazy >= u32(0)) && (r == n))) -> (r : u32))(n);
+main :: (fn() -> unit)({
+  consume(ticks(u32(1)));
+  consume(uses(u32(1)));
+  tick := TICK;
+  ran := runs;
+  println(`tick ${tick}, the initializer ran ${ran} time(s)`);
+});
+export(main);

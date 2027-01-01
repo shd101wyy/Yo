@@ -86,6 +86,12 @@ clamp :: (
 A second item in a clause is E0957. `decreases(M1, M2)` is one measure, compared
 lexicographically, so it is written once.
 
+A clause changes nothing. A `requires`, `ensures`, `invariant` or `decreases`
+that assigns a place bound outside it, or lends it `&mut`, is E0959: whether the
+clause runs must not change what the program does. A local that the clause
+declares may be written, and so may the locals of a function that it calls. An
+`assert` is a statement, not a clause, and may write.
+
 ### A message on a `requires`
 
 A `requires` that fails is the caller's mistake, so it may say what was asked.

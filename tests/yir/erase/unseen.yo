@@ -1,0 +1,45 @@
+{ atomic_int } :: import("std/libc/stdatomic");
+// Each `ensures` is proved, and nothing of it is a write or a call in the text of the program. `stays_`: a run can tell that
+// the clause is gone, because a name or a type in it makes C do more.
+Port :: struct(seen : u32, done : u32);
+c_include("\"tick.h\"", TICK : u32, TICK_BY : (fn(n : u32) -> u32), c_count : u32, Port : Type);
+(mut(runs) : u32) = u32(0);
+_first_use :: (fn() -> u32)({
+  runs = (runs + u32(1));
+  u32(3)
+});
+(thread_local(lazy) : u32) = _first_use();
+(plain : u32) = u32(3);
+Flags :: struct(done : atomic_int, n : u32);
+_reads_the_macro :: (fn(n : u32) -> bool)((TICK >= u32(0)) || (n == u32(0)));
+_reads_the_lazy_one :: (fn(n : u32) -> bool)((lazy >= u32(0)) || (n == u32(0)));
+_waits_for :: (fn(f : &mut Flags) -> bool)(i32(f.done) <= i32(2147483647));
+goes_with_a_global :: (fn(n : u32, ensures((plain >= u32(0)) && (r == n))) -> (r : u32))(n);
+goes_with_a_field_beside_an_atomic :: (fn(f : &mut Flags, n : u32, ensures((f.n >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_a_macro :: (fn(n : u32, ensures((TICK >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_a_macro_in_a_call :: (fn(n : u32, ensures(_reads_the_macro(r) && (r == n))) -> (r : u32))(n);
+stays_for_a_macro_with_an_argument :: (fn(n : u32, ensures((unsafe(TICK_BY(n)) >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_a_global_of_c :: (fn(n : u32, ensures((c_count >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_a_first_use :: (fn(n : u32, ensures((lazy >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_a_first_use_in_a_call :: (fn(n : u32, ensures(_reads_the_lazy_one(r) && (r == n))) -> (r : u32))(n);
+stays_for_an_atomic :: (fn(f : &mut Flags, n : u32, ensures((i32(f.done) <= i32(2147483647)) && (r == n))) -> (r : u32))(n);
+stays_for_an_atomic_in_a_call :: (fn(f : &mut Flags, n : u32, ensures(_waits_for(&mut f.*) && (r == n))) -> (r : u32))(n);
+stays_for_a_volatile_field :: (fn(p : &mut Port, n : u32, ensures((p.seen >= u32(0)) && (r == n))) -> (r : u32))(n);
+stays_for_an_atomic_field :: (fn(p : &mut Port, n : u32, ensures((p.done >= u32(0)) && (r == n))) -> (r : u32))(n);
+main :: (fn() -> unit)({
+  mut(f) := Flags(done : atomic_int(i32(0)), n : u32(0));
+  mut(p) := Port(seen : u32(0), done : u32(0));
+  consume(goes_with_a_global(u32(1)));
+  consume(goes_with_a_field_beside_an_atomic(&mut f, u32(1)));
+  consume(stays_for_a_macro(u32(1)));
+  consume(stays_for_a_macro_in_a_call(u32(1)));
+  consume(stays_for_a_macro_with_an_argument(u32(1)));
+  consume(stays_for_a_global_of_c(u32(1)));
+  consume(stays_for_a_first_use(u32(1)));
+  consume(stays_for_a_first_use_in_a_call(u32(1)));
+  consume(stays_for_an_atomic(&mut f, u32(1)));
+  consume(stays_for_an_atomic_in_a_call(&mut f, u32(1)));
+  consume(stays_for_a_volatile_field(&mut p, u32(1)));
+  consume(stays_for_an_atomic_field(&mut p, u32(1)));
+});
+export(main);
