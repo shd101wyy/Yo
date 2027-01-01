@@ -245,7 +245,7 @@ my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String))))({
 // CORRECT — one parameter, the body's own `io`; `try` passes an IoError on:
 my_fn :: (fn(path : Path, io : Io) -> Impl(Future(Result(unit, IoError))))(
   io.async((io : Io) => {
-    try(io.await(create_dir_all(path, io)));
+    try(io.await(create_dir_all(&path, io)));
     .Ok(())
   })
 );

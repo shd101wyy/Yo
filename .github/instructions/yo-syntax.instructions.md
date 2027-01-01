@@ -867,7 +867,7 @@ main :: (fn() -> unit)({
 main :: (fn() -> unit)({
   calls := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   (f : Impl(Fn() -> i32)) = ({ c : Rc.clone(calls) }() => {
-    c.with_mut(xs => xs.push(i32(1)));
+    c.*.with_mut(xs => xs.push(i32(1)));
     i32(7)
   });
   f();
