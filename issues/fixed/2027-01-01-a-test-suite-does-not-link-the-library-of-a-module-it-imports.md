@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a module with `mod.link(sys)` in `build.yo` builds into an executable, and `yo build test` of the same project cannot link its tests. `yo test` has no option that names a library or a C flag, so there is no way around it in the build file.
 
+**Status: FIXED** (2027-01-01, VERDICTS-142 A1). A suite's files are walked as a program's are, `yo build test` hands the libraries on, and `yo test` takes `-l`, `-L`, `-I`, `-D`, `--extern` and `--cflags`. Tests: `tests/cli-cases/build-c-library`, `tests/cli-cases/test-takes-the-c-options-of-compile`.
+
 **Found:** 2027-01-01, for the ruling on issue #3137.
 
 ## Reproducer

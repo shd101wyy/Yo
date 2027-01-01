@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a `build.yo` that chooses a library or a name by `platform` takes the host's branch in a cross build, with no message. A `-D` option is the way around it.
 
+**Status: FIXED** (2027-01-01, VERDICTS-142 A1). As the ruling says: `platform` stays the host's in a build file, and `build.target` and `build.platform_of(triple)` tell it what the build is for. Test: `tests/cli-cases/build-target-in-a-build-file`.
+
 **Found:** 2027-01-01, for the ruling on issue #3137, whose example chooses its C sources this way.
 
 ## Reproducer
