@@ -10,7 +10,7 @@ methods and `recur`. Closures are in [CLOSURES.md](./CLOSURES.md), traits in
 
 Functions are declared using the `::` operator for compile-time definitions or `:=` for runtime values.
 
-Module-level `::` definitions, `impl(...)` registrations and `derive(T, ...)` statements are order-independent: a function may call one defined later in the file, reference itself by name, or use a method whose `impl` or `derive` appears below it. Imports, `open`, pragmas and runtime globals stay in source order. See [Definition Order](./MODULES.md#definition-order).
+Module-level `::` definitions, `impl(...)` registrations and `derive(T, ...)` statements are order-independent: a function may call one defined later in the file, reference itself by name, or use a method whose `impl` or `derive` appears below it. Imports, pragmas and runtime globals stay in source order. See [Definition Order](./MODULES.md#definition-order).
 
 ```yo
 // Function declaration with explicit type
@@ -18,8 +18,8 @@ Module-level `::` definitions, `impl(...)` registrations and `derive(T, ...)` st
 add :: (fn(x : i32, y : i32) -> i32)(
   x + y // Function body
 );
-// calling a function type with function body creates a function value
-// Or define type first, then implementation
+// A definition is a function type applied to a body
+// The type may also come first and the body after it
 comptime(add2) : (fn(x : i32, y : i32) -> i32);
 add2 = _(x + y); // `_` here infers the function type from `add2`
 // or define the function body with anonymous function
@@ -49,31 +49,64 @@ p1 := I32Point(x : 3, y : 4);
 p2 := BoolPoint(x : true, y : false);
 ```
 
-## Parameter modes are part of the function type
+## Parameter modes
 
-`fn(x : &mut i32) -> unit`, `fn(x : &String) -> usize` and `fn(x : String) -> usize` are three different types: a `&mut T` parameter is an exclusive borrow of the caller's place, a `&T` parameter is a read-only (shared) borrow, and a plain parameter is **by value**. A by-value parameter of a `Copy` type receives a copy, and one of an explicit-copy type (a move-only value, plain data without `Copy`, or an `Rc`/`Arc` handle) consumes its argument: the caller's binding ends at the call. A closure or function argument always moves. The mode is part of the type for every parameter type, `Copy` or not, so `fn(x : &i32)` and `fn(x : i32)` differ too. A function value only fits a slot whose parameters have the same modes, however it gets there: bound to a typed name, passed as an argument (to a `fn(...)` or an `Impl(Fn(...))` parameter), stored in a field, returned, or wrapped by `dyn(...)` into a `Dyn(Fn(...))`. A closure literal takes the modes of the slot it is written for:
+| Parameter | The function gets | The call |
+| --- | --- | --- |
+| `x : T` | a value of its own: a copy when `T` is `Copy`, otherwise the caller's value, which moves | `f(x)` |
+| `x : &T` | a reference it can read | `f(&x)` |
+| `x : &mut T` | a reference it can read and write, and nobody else uses the place meanwhile | `f(&mut x)` |
+
+Through a reference the value is read and written with `.*`; a field, a method and an element need none:
+
+```yo
+Counter :: struct(n : i32);
+bump :: (fn(x : &mut i32) -> unit)({
+  x.* = (x.* + i32(1)); // `x = …` without `.*` is error E0926
+});
+total :: (fn(c : &Counter, more : &i32) -> i32)(c.n + more.*);
+```
+
+References, what they freeze and how long they live are in
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#functions-and-parameters).
+
+**The mode is part of the function type.** `fn(x : &mut i32) -> unit`, `fn(x : &i32) -> unit` and
+`fn(x : i32) -> unit` are three types, and a function value fits only a slot with the same modes: a typed name, an
+argument, a field, a result or a `dyn(...)`. A closure literal takes the modes of the slot it is written for. In a
+function type every parameter has a label: `Fn(v : &T) -> R`, not `Fn(&T)`.
 
 ```yo
 bump :: (fn(x : &mut i32) -> unit)({
   x.* = (x.* + i32(1));
 });
 (f : (fn(x : &mut i32) -> unit)) = bump; // OK
-(g : (fn(x : i32) -> unit)) = bump; // Error: Incompatible types
+(g : (fn(x : i32) -> unit)) = bump; // error[E0601]: Incompatible types
 ```
 
-The one exception is the receiver of an `impl` member: a trait method declared with `self : &mut Self` may be implemented with `self : Self` when the type is `Copy`. For any other type that is error E0602: a call through the trait passes a borrow, and the member cannot take the value out of it.
+One member may differ from its trait: a method declared with `self : &mut Self` may be implemented with
+`self : Self` when the type is `Copy`. For any other type that is error E0602, because a call through the trait
+passes a borrow and the member cannot take the value out of it.
 
-`&T` and `&mut T` are borrow **modes** a slot spells: they prefix the type of a parameter, a receiver (`self : &Self`, `self : &mut Self`), a closure parameter (`(v : &T) => ...`) or a labeled `Fn` slot (`Fn(v : &T) -> R`; an unlabeled `Fn(&T)` is not accepted). Anywhere a type stands on its own (`T :: &i32`, `ArrayList(&T)`, `Option(&T)`, a struct field `f : &T`) the sigil makes a **reference type** (see "Reference types" below); `&&T` is a reference to a reference: `&r` on a reference binding `r` lends `r` itself (a `&&T`; `&mut r` on a `mut(r)` binding is a `&mut &T`), as `&h.r` does on a reference field and `&p` on any place whose type is a reference, so a parameter `a : &mut &(T, p)` re-points the caller's reference. Nothing coerces a `&&T` to a `&T`: the referent's reborrow is spelled `&r.*`, and a method call reaches the referent's methods through `(&r).m()` and through `rr.*.m()` (the method probe's deref step); a bare `rr.m()` on a `&&T` binding is not resolved, except `rr.clone()`: every `&T` is `Clone`, and its clone is the copy, so `rr.clone()` is the `&T` that `rr` refers to, as Rust's `<&T as Clone>::clone` is (`rr.*.clone()` clones the referent). A borrow result (`-> &T` / `-> &mut T`) is a projection: the body yields a place written with the result's sigil, rooted at a borrow parameter, and the subscript (`x(i)`) reaches it ([TRAITS.md](./TRAITS.md#projections)).
+A parameter's name cannot be assigned or lent `&mut`: bind it first, `mut(y) := x;`.
 
-**Origins**. A parameter's reference may name its **origin**, the set of places it points into: `x : &(T, p)` and `x : &mut(T, p)`, where `p` is declared in the signature's `generic(...)` clause with the kind `Origin`, as a type parameter is declared with `Type`. A union of declared origins is written as a tuple, `&(T, (p, q))`. The empty origin is spelled `static`: every file may spell it, and it is checked (E0923): only values that borrow no place (a literal, a read of a `static`-typed place, `&G` of an immutable module-level binding) flow into it. The second argument is read by its kind and must be an origin: a type there is an uncoded error (Yo spells a tuple type `Tuple(A, B)`, so a reference to one is `&Tuple(A, B)`), and so is a name no `generic(p : Origin)` declares or another parameter's name. An origin parameter is not a type parameter, so a function abstract only over origins is not generic and is compiled once. A projection's result type may name its origin too: `-> &(T, p)` borrows from an origin parameter, `-> &(T, xs)` from the reference parameter `xs`, and `-> &(T, (p, xs))` from either. A method's result may name its impl's origin parameter, as Rust's `Entry<'a, K, V>::or_insert(self) -> &'a mut V` does: on `impl(generic(p : Origin), H(p), get : (fn(self : &Self) -> &(i32, p))(…))` a call binds `p` by matching the receiver's type, so `h.get()` on `h : H(x)` borrows from `x`, outlives `h`, and freezes `x` while it lives; a name no parameter's type spells (the call could not bind it) is an uncoded error. A by-value parameter's place is the callee's own frame, so `-> &(T, v)` for `v : T` is error E0912. A result origin is checked. A call freezes only the arguments its result origin names, so after `r := pick(&a, &b)` with `pick` returning `-> &(T, a)`, `b` stays writable while `r` lives; an elided result origin names every reference parameter, so a conflict on an elided call carries a note naming the parameter and the spelling that releases it. The body must reach the place it yields from a parameter the origin names: another parameter is error E0923, a local or a by-value parameter E0912. An impl's result origin must be within its trait method's, for a reference result and for a by-value result that carries an origin such as `-> Option(&(T, self))` (narrower is accepted; wider, or elided against a spelled trait origin, is E0923), and a `Dyn` call maps the result origin from the trait's signature. The origin stays out of the type's identity, except the one bit whether it is the empty `static`: `Option(&(X, static))` and `Option(&X)` are two instances, while named origins erase. So `fn(generic(p : Origin), v : &(i32, p)) -> i32` is the same function type as `fn(v : &i32) -> i32`, with the same C, and `-> &(T, xs)` the same as `-> &T`. A closure trait may return a reference, `Fn(s : &T) -> &U` (its origin is per call, the call's reference arguments, and is never spelled): a named projection or a closure literal whose body yields `&place` reached from its own parameters fills the slot, and a closure that yields a place it captured is error E0923. A projection is called through any value of a projection type: a `fn(...) -> &T` parameter or field, an `Impl(Fn(...) -> &T)` and a `Dyn(Fn(...) -> &T)`. A reference's pointee (`&mut &(T, p)`), a local's annotation and a closure trait's result do not name an origin. `Origin` is a reserved type name, like `Type`.
+### Origins in a signature
 
-**Reference types**. Outside a slot, `&T`, `&mut T`, `&(T, o)` and `&mut(T, o)` name a reference type: a struct or enum field (`struct(at : &(i32, p), lo : usize)`), a type argument (`Option(&i32)`, `ArrayList(&(i32, (x, y)))`) or an alias (`R :: &i32`). A type constructor declares an origin parameter as `comptime(p) : Origin` and is applied to an origin, `View(x)`, read by name: a binding's place (a local, a parameter, a module-level binding), an origin parameter in scope, or a union `(x, y)`. A field written `&T` without an origin gets a fresh origin of its own. A type may not name its own fields as an origin (`next : &(i32, self.value)` is error E0924): every reference inside a value points outward, so moving the value never dangles it. Origins stay out of the type's identity: `View(x)` and `View(y)`, or `Option(&(i32, x))` and `Option(&(i32, y))`, are one type and one C struct. A position that takes no origin rejects a type carrying one with error E0909: an `extern` signature (FFI takes raw pointers) and a module-level binding. An **inline composite** over reference types — a value-semantics struct or enum (a fieldless variant too, `Option(&mut i32).None`), a tuple, an array — constructs and passes by value. A constructor call lends each reference field's place (`at : &x`, `at : &mut x`) and the binding freezes the lent roots (E0911); returning a value whose origin names a local of the same function is E0912. A `&T` field is `Copy` (a copy shares its pointers), a `&mut T` field makes the holder move-only unless its type declares `derive(..., Copy, Clone)`, and C lowers a reference field as `const T*` / `T*`. A `match` arm that binds a reference payload (`.Some(r)` over an `Option(&T)` or an `Option(&Dyn(Trait))`) binds `r` as a reference, as `r := &x` does. `r.f`, `r.m()` and `r.*` read through it, `f(r)` lends it bare to a `&T` parameter, and a write through a `&` payload is E0908. Through a `&` scrutinee (`match(&x, …)`, or a `&T` reference matched bare) a `&mut` payload binds as a `&` reborrow of its referent, as a `&mut` field read through a `&` path does: a write through it, or a store of it in a `&mut` slot, is E0908. While `r` is live, the places the scrutinee's references name are frozen (E0911). A `&T` parameter of a function whose result carries an origin is passed by pointer, like a projection's, so `.Some(r)` built from that parameter points at the caller's place. A binding of `match(&x, …)` is a reference into `x`'s place in the same way, so `match(&h.v, .Some(s) => .Some(s), .None => .None)` returned as an `Option(&T)` points into `h`. A field of reference type is read with `.*` (`h.f.*`) and re-pointed by a store: `h.f = &y` stores a lend, `h.f = r` a reference `r`, and the store is checked as the whole-holder store `h = H(f : &y, …)` is (the holder needs `mut(h)` or a `&mut` path, no borrow of `h` or of a place reached through `h.f` may be live, the holder keeps what it held and now also holds `y`, which must outlive it, E0911, and a declared field origin must contain `y`'s, E0923). `h.f = v` with `v` a value is E0926: the place the field refers to is written with `h.f.* = v`, through a `&mut` field. `&mut h.f` on a `&` field lends the field itself, a `&mut &(T, p)`, so a callee re-points it. An `ArrayList(&T)` or a `Box(&T)` holds references; a reference in any other collection or in a counted handle (`Deque(&T)`, `HashMap(K, &T)`, `Rc(&T)`) is E0909. One under a cell (`Cell`, `RefCell`, an `UnsafeCell` of your own) is invariant: a store through `&` stays within the origin the cell carries.
+A function that returns a reference, or a value that holds one, says with an **origin** what the result borrows
+from: `&(T, p)` is a `&T` that points into `p`.
 
-**`Escapable` and borrows through a handle**. The prelude marker `Escapable` holds for a type that carries no origin: a reference, any type holding one, a closure with a borrow capture and a borrowing future are not `Escapable`; every other type is. It is derived from the type's structure, like `Send`, and is never implemented by hand (`impl(T, Escapable())` is an error). A generic function states it as `where(T <: Escapable)`, and a call that binds `T` to an origin-carrying type is error E0909 at that call. `Rc(V)` and `Arc(V)` take only an `Escapable` payload, so `Rc.new(v)` with a `v` that holds a reference is E0909 with the same message: a counted cell's payload dies when its last handle goes, at no point a borrow can be checked against. A shared borrow may reach through a handle's deref: `r := &h.*.x` and the capture `{ x : &h.*.x }` borrow the payload with the handle's place as their origin, so `h` is frozen while the borrow lives (dropping, moving or reassigning it is E0911; another handle's drop is fine, since the frozen `h` still holds the payload). The payload is read-only through a handle, so `&mut h.*.x` stays error E0919.
-
-**`TrivialDrop`**. The prelude marker `TrivialDrop` holds for a type whose values own nothing an arena reset must release: no `Drop` impl, no `Rc`/`Arc`/`Box` or buffer-owning field, no `Dyn`, no `&mut` capture (`!type_contains_rc_cell_or_move_only(T)`). It is derived from the type's structure, like `Escapable`, and is never implemented by hand (`impl(T, TrivialDrop())` and `impl(T, !TrivialDrop)` are errors; `derive` does not generate it). Plain values, raw pointers and references are `TrivialDrop`; a `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum with such a payload, or any type with a `Drop` impl is not. A generic function states it as `where(T <: TrivialDrop)` — what an arena's `alloc` requires — and a call that binds `T` to an owning type is error E0950 at that call.
-
-**Reading a reference with `.*`**. A reference binding (a `&T` or `&mut T` parameter, a local borrow `y := &place`, a capture-list borrow, a `for(&xs, x => …)` element, a binding of `match(&x, …)` or `match(&mut x, …)`) reads and writes the value it refers to with `.*`: `n.* + 1` with `n : &i32`, `r.* = v` with `r : &mut T`, `x := r.*` (a copy, as `t := s` copies). The bare name used as a whole value is error E0926: an operand (`n + 1`; operators never dereference), a by-value argument, an initializer, a returned value, the write `r = v`, and the borrow `&r` (spelled `&r.*`, the referent). Four uses of the bare name are not whole-value reads and stay as they are: a receiver, which reads through the reference (`r.field`, `r.method()`, `r(i)`); the name passed to a reference parameter (`f(r)` passes what `r` borrows); the re-point `r = &place`; and the scrutinee of `match(r, …)`, which matches through the reference, so its bindings borrow the referent's payload (and write it through a `&mut` reference). `match(&r, …)` on a reference is E0926 because the marker is redundant; `match(r.*, …)` matches a copy of the referent. On a reference to a `Box`, an `Rc` or a pointer, `r.*` is the reference's own deref and `r.*.*` the payload. The rule holds in every file, the standard library and fetched dependencies included.
+- **A parameter's name** is an origin: `-> &(i32, s)` borrows from `s`, and the caller may write the other
+  arguments while the result lives. Without an origin, `-> &i32` may borrow from every reference parameter.
+- **An origin parameter** is declared with the kind `Origin`, `generic(p : Origin)`. A function that is generic
+  over origins alone is compiled once.
+- **A union** is written as a tuple, `&(T, (p, q))`.
+- **`static`** is the origin of what lives for the whole program: a literal, a `::` constant, an immutable
+  module-level binding. `-> &(str, static)` keeps nothing borrowed.
+- The body is checked against the result it declares: a reference to another parameter is E0923, and one to a
+  local or to a by-value parameter is E0912.
+- Origins other than `static` do not make types different: `fn(v : &(i32, p)) -> i32` is the type
+  `fn(v : &i32) -> i32`.
+- The result of a closure type, `Fn(s : &T) -> &U`, borrows from the arguments of the call. A closure that gives
+  back a place it captured is E0923 there.
 
 ```yo
 first :: (fn(generic(p : Origin), v : &(i32, p)) -> i32)(v.*);
@@ -83,9 +116,15 @@ first_of :: (fn(generic(p : Origin), s : &(Pair, p)) -> &(i32, p))(&s.a);
 second_of :: (fn(s : &mut Pair) -> &mut(i32, s))(&mut s.b);
 ```
 
-**Impls over references**. An impl's receiver may be a reference: `impl(&C, Tr(...))`, `impl(&mut C, Tr(...))`, `impl(generic(p : Origin), &(C, p), Tr(...))`, or a blanket `impl(generic(T), where(T <: Tr), &T, Tr(...))`. Inside it `Self` is the reference, so `self : Self` takes the receiver as `&C`. `impl(C, Tr)`, `impl(&C, Tr)` and `impl(&mut C, Tr)` are three receivers; the origin is not part of the receiver, so `impl(&(C, p), Tr)` beside `impl(&C, Tr)` is error E0612, and so is a bare-variable blanket `impl(generic(T), T, Tr)` beside either (it covers `&C` too). A method call resolves by **receiver slot types**: a method's slot is its first parameter's type with `Self` substituted (`self : Self` on `impl(&C, …)` and `self : &Self` on `impl(C, …)` both have the slot `&C`). For a receiver of type `R` the probe tries `R`, then `&R` and `&mut R`, then one dereference of `R` and its borrows, and the first step at which a method applies wins; an inherent method beats a trait method at the same step, and two trait methods at the same step are error E0616, whose message names each impl and the slot they share. In a generic body, a receiver whose type is a type parameter `T` (or a reference to one) sees only the methods `T`'s bounds supply: with `where(T <: Tr)`, `x.m()` is `Tr`'s `m` even when the type a call binds `T` to has an inherent `m`. An owned `c` therefore takes a by-value `self` on `C` first (`xs.into_iter()` consumes) and borrows only when nothing takes it by value; `(&c).m()` and `(&mut c).m()` are the explicit borrows, which start the probe at `&C` (`(&xs).into_iter()` borrows). The explicit borrow never moves out of `c` (a by-value `self` on a type that is not `Copy` is E0901) and `(&c)` never reaches a `&mut Self` method (E0908). A method miss on a reference receiver lists the slot types probed. A receiver slot `&&C` (`self : &Self` on `impl(&C, …)`, which a trait that takes `&Self` forces) is accepted: a receiver that holds a `&C` is lent as written: a reference binding `r : &C` lends its own storage, as `(&r).m()` does, so does a field `h.r`, a tuple element or an element `xs(i)`, and a call result lends a temporary of the statement; an owned `c` or an explicit `(&c)` holds no reference to lend and the call is an error that says to bind one first (E0610). A receiver of reference type `&U` (a binding, a field, a call result, `rr.*`) probes the slot `&U` first: `impl(U, …)`'s `self : &Self` methods and `impl(&U, …)`'s `self : Self` methods have it, and the reference is the argument. Only when nothing has that slot does the probe reach `&&U`, which the receiver fills by lending the storage that holds the reference. An impl over references, a blanket over `&T` included, never shadows the referent's own method. An infix operator selects with the same rule: an operand that is a reference binding takes part with its reference type, so `ra == rb` on `ra, rb : &C` is the impl over `&C` (Rust's `impl PartialEq<&B> for &A`), whose `lhs : &Self` and `rhs : &Rhs` slots the bindings' own storage fills; it is never a dereference. When no impl over `&C` takes the operands (`ra == c` with `c : C`, `ra + 1`, or a `C` with no such impl) the operand is a whole-value read and E0926 asks for `ra.*`. The prelude provides `Eq(&T)` and `Ord(&T)` for every sized `T` with `Eq(T)` / `Ord(T)` (Rust's `impl PartialEq<&B> for &A`): two references compare and order as their referents, so `ra == rb`, `ra < rb` and generic code at `T := &U` (`max`, a bound `where(T <: Ord(T))`) work, and a user `impl(&C, Eq(&C))` beside them is E0612. The prelude also provides a `Hash(&T)` blanket over every sized `T` with `Hash(T)`, and `std/fmt` provides `Display(&T)` and `Debug(&T)` blankets over every sized `T` with `Display(T)` / `Debug(T)`: a reference hashes and renders as its referent, and a user `impl(&C, Hash(&C))` beside them is E0612.
+Types that hold references, and the rules of a borrow that is returned or stored, are in
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#returning-and-storing-references-origins).
 
-Operator traits spell their operands' modes the same way, and every impl writes exactly those modes. The comparison traits `Eq` and `Ord` borrow, `(==) : (fn(lhs : &Self, rhs : &Rhs) -> bool)`, so `a == b` keeps both operands. The arithmetic, bitwise and unary traits (`Add` through `Shr`, `Neg`, `LogicalNot`, `BitNot` and their `Comptime*` twins) take their operands by value, as in Rust: `(+) : (fn(lhs : Self, rhs : Rhs) -> Self.Output)`. A by-value operand follows the parameter rules above: a `Copy` operand is copied and any other operand moves into the operator, so `s + t` ends both strings (`${s}${t}` in a template reads them instead). An impl that borrows an operand the trait takes by value, or the reverse, is rejected as written. A `Dyn` has no value to hand a by-value operand, so a trait whose method takes `self` by value (`LogicalNot`, `Neg`, `Add`, ...) cannot be put behind a `Dyn` for any payload (E0614).
+### The operands of an operator
+
+An operator is a method, and its trait says how it takes its operands. `==`, `<` and the other comparisons (`Eq`,
+`Ord`) borrow both, so `a == b` keeps them. Arithmetic, bitwise and unary operators (`Add` to `Shr`, `Neg`,
+`LogicalNot`, `BitNot`) take them by value, as in Rust: a `Copy` operand is copied and any other one moves, so
+`s + t` ends both strings, where the template `${s}${t}` reads them. An impl writes the modes of its trait:
 
 ```yo
 Money :: struct(cents : i64);
@@ -93,6 +132,8 @@ derive(Money, Copy, Clone);
 impl(Money, Add(Money)(Output : Money, (+) : (fn(lhs : Self, rhs : Self) -> Self.Output)(Money(cents : (lhs.cents + rhs.cents)))));
 impl(Money, Eq(Money)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.cents == rhs.cents)));
 ```
+
+A trait whose method takes `self` by value (`Add`, `Neg`, …) has no `Dyn` form (E0614).
 
 ## Call-site borrow markers
 
@@ -104,7 +145,12 @@ show(&s); // s stays usable
 take(s); // moved
 ```
 
-`&x` is only this marker. A by-value parameter typed by a type binder takes it too, and the binder becomes the reference: with `id :: (fn(generic(T : Type), v : T) -> T)(v)`, `id(&x)` makes `T` `&X`, lends `x`, and returns a reference that borrows `x`, exactly as `r := &x; id(r)` does. Passed to any other by-value parameter, or to a binder another argument already made a value type, `&x` is an error naming `x` and `x.clone()`; passed to a raw-pointer parameter, or written anywhere else (a field that holds no reference, a variadic C argument), it is an error naming `addr_of(x)`, the raw-pointer address-of of unsafe code. The other places a sigil stands are a receiver (`(&x).m()`, the explicit form of the borrow that `x.m()` makes), a local borrow binding (`y := &place`, `y := &mut place`, see [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#local-borrows)), a capture-list entry and the borrowed `for` source (`for(&mut xs, x => ...)`). A bare named place passed to a `&T` or `&mut T` parameter is E0914 naming `&x` or `&mut x`, in all code, std included; temporaries, literals, closures and operator operands need no marker.
+- A bare place passed to a `&T` or `&mut T` parameter is E0914, whose help names `&x` or `&mut x`, and so is a
+  marker at a by-value parameter.
+- Temporaries, literals, closures and the operands of an operator take no marker.
+- A by-value parameter whose type is a type parameter takes `&x` too, and the type parameter is then a
+  reference: with `id :: (fn(generic(T : Type), v : T) -> T)(v)`, `id(&x)` lends `x` and returns a reference to it.
+- `&x` makes a reference and never a raw pointer. The address for unsafe code is `addr_of(x)`.
 
 ## Named arguments
 
@@ -116,15 +162,17 @@ add :: (fn(x : i32, y : i32) -> i32)(x + y);
 add(3, 4); // OK: Positional arguments
 add(x : 3, y : 4); // OK: Named arguments in correct order
 add(3, y : 4); // OK: Mixed (positional then named)
-add(y : 4, x : 3); // Error: Named arguments must be in order (x before y)
+add(y : 4, x : 3); // error[E0615]: the labels are in another order than the parameters
 ```
 
 ## The `never` type
 
-`never` is the type of an expression that does not complete: `__yo_panic(...)`, or a call to a function declared `-> never`. It flows into every type, so a diverging arm fits whatever the other arms produce, and nothing else flows into `never`:
+`never` is the type of an expression that does not complete: a call to a function declared `-> never`. It flows into every type, so a diverging arm fits whatever the other arms produce, and nothing else flows into `never`:
 
 ```yo
-die :: (fn(msg : &str) -> never)(__yo_panic(msg));
+{ panic } :: import("std/assert");
+
+die :: (fn(msg : &str) -> never)(panic(`fatal: ${msg}`.as_str()));
 
 pick :: (fn(flag : bool) -> i64)({
   x := cond(flag => i32(3), true => die("unreachable")); // x : i32
@@ -132,7 +180,7 @@ pick :: (fn(flag : bool) -> i64)({
 });
 ```
 
-A `-> never` function whose body can complete is rejected (`Function body has type unit, but the declared result type is never`).
+A `-> never` function whose body can complete is rejected (E0604).
 
 The standard library's terminators are `-> never`: `std/assert`'s `panic`, `std/process`'s `exit`, and libc's `exit`, `_Exit`, `quick_exit` and `abort`. So `.None => panic("no value")` fits an arm that must produce a value.
 
@@ -474,6 +522,19 @@ bound from the closure argument's body type. When an associated type does not ma
 says which one: `Type ArrayListIntoIter(String) does not implement required trait Iterator: its
 associated type Item is String, not i32.`
 
+### Bounds read off the type
+
+The compiler answers a few bounds from the structure of a type, without an `impl`:
+
+- `Send` and `Sync`: the value may move to, or be shared with, another thread
+  ([PARALLELISM.md](./PARALLELISM.md)). A type over a raw pointer has neither until its author vouches for it with
+  `unsafe(impl(T, Send()))`.
+- `Escapable`: the value holds no reference, so it may outlive every borrow. A reference, a type that holds one, a
+  closure that captures by `&` and a future that borrows are not `Escapable`. `Rc.new` and `Arc.new` ask for it, and a
+  call that does not meet it is E0909.
+- `TrivialDrop`: nothing runs when the value is dropped
+  ([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#trivialdrop)).
+
 ## Partial Application with `_`
 
 Multi-parameter type constructors can be partially applied using `_` as a placeholder. This creates a new type constructor with reduced arity:
@@ -508,29 +569,18 @@ IntResult :: Result(_, i32);
 
 ## Type Methods
 
-Yo supports **type methods** - methods defined within the type's trait.
-
-**Method calls only work for:**
-
-1. Methods defined in the type's own trait
-2. Methods from implemented traits
+`impl(T, name : (fn(...) -> R)(body))` gives a type its methods. A method whose first parameter is `self` is called
+on a value, `p.area()`; one without it is called on the type, `Point.new(...)`. `Self` is the type itself.
 
 ```yo
-// Define a type with methods in its trait
-Point :: struct(
-  x : i32,
-  y : i32
-);
+import("std/math"); // gives f64 its `sqrt`
+
+Point :: struct(x : i32, y : i32);
 impl(
   Point,
-  // Type methods are defined in the struct's trait
-  distance_from_origin : (fn(self : Self) -> f64)(
-    f64(
-      sqrt(
-        (self.x * self.x) +
-          (self.y * self.y)
-      )
-    )
+  origin : (fn() -> Self)(Self(x : 0, y : 0)),
+  distance_from_origin : (fn(self : &Self) -> f64)(
+    f64((self.x * self.x) + (self.y * self.y)).sqrt()
   ),
   move_by : (fn(self : &mut Self, dx : i32, dy : i32) -> unit)({
     self.x = (self.x + dx);
@@ -538,29 +588,29 @@ impl(
   })
 );
 
-p := Point(x : 3, y : 4);
-d := p.distance_from_origin(); // Type method call - OK
-mut(p2) := Point(x : 0, y : 0);
-p2.move_by(5, 10); // `self : &mut Self` lowers to `Self*` — the receiver's address is taken automatically
-// p2 is now Point(5, 10)
+mut(p) := Point.origin();
+p.move_by(3, 4); // the receiver is written bare, and lent as the method asks
+d := p.distance_from_origin(); // 5.0
 ```
 
-**Automatic pointer conversion for `&mut`:**
+The methods of a trait are called the same way once the type implements it ([TRAITS.md](./TRAITS.md)).
 
-`name : &mut T` parameters lower to `T*` in C. The compiler passes the address of the lent place itself, so a receiver is written bare and an argument is lent with `&mut x`:
+### Which method a call finds
 
-```yo
-Point :: struct(x : i32, y : i32);
-impl(
-  Point,
-  set_x : (fn(self : &mut Self, new_x : i32) -> unit)({
-    self.x = new_x;
-  })
-);
+`x.m()` looks at the methods named `m` and takes the first one whose receiver `x` can fill, in this order: `x` as it
+is (`self : Self`), `x` lent (`self : &Self`, `self : &mut Self`), and, when `x` is a reference, what it refers to. So
+`xs.into_iter()` on an owned list finds the method that takes the list by value and consumes it, and
+`(&xs).into_iter()`, which starts at the reference, lends it.
 
-mut(p) := Point(x : 3, y : 4);
-p.set_x(10); // No `addr_of(p)` required — the compiler inserts it
-```
+- An inherent method wins over a trait's method at the same step. Two trait methods at one step are E0616: name the
+  trait, `(C <: Tr).m(c)`.
+- In a generic body, a value of type `T` has the methods of the bounds of `T` and no others, whatever the type of the
+  call offers.
+- **An impl may have a reference as its type.** `impl(C, Tr(...))`, `impl(&C, Tr(...))` and `impl(&mut C, Tr(...))`
+  are three impls, and in the second `Self` is `&C`. An impl over `&C` beside a blanket impl that covers it is E0612.
+- **Two references compare as what they refer to.** The prelude gives `Eq`, `Ord` and `Hash` to `&T` wherever `T`
+  has them, and `std/fmt` does the same for `Display` and `Debug`. So `ra == rb` and `ra < rb` work on two references;
+  a reference beside a value does not (`ra == c` is E0926), which is written `ra.* == c`.
 
 ### Calling a method through its type
 
