@@ -24,4 +24,6 @@ after $n src/words.yo
 says "round 2" one
 n=$(rounds); echo 'program_name :: "three"; export(program_name);' > settings.yo
 after $n settings.yo
+# The round may be one more of the edit before, which `after` can make twice.
+until ls yo-out/*/bin/three > /dev/null 2>&1; do after "$(rounds)" settings.yo; done
 says "round 3" three
