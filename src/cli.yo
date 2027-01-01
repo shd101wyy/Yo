@@ -13665,7 +13665,7 @@ _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
       println(
         tr(
           `This project pins ${pin} in .yo-version, and the pin wins here: run \`yo version pin ${latest}\` to move it.`,
-          `本项目在 .yo-version 中锁定 ${pin}，在这里锁定版本优先：运行 \`yo version pin ${latest}\` 来更新它。`
+          `本项目在 .yo-version 中固定为 ${pin}，在这里固定的版本优先：运行 \`yo version pin ${latest}\` 来更新它。`
         )
       );
     }),
@@ -13702,7 +13702,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io) -> Result(unit,
     ),
     .Some(r) => {
       checked := DateTime.from_unix(r.checked_at, i64(0)).to_string();
-      println(tr(`Latest release: v${r.version} (checked ${checked}) ${r.url}`, `最新 release：v${r.version}（检查于 ${checked}）${r.url}`));
+      println(tr(`Latest release: v${r.version} (checked ${checked}) ${r.url}`, `最新发行版本：v${r.version}（检查于 ${checked}）${r.url}`));
       if(compare_semver(&r.version, &current) > i64(0), {
         println(tr(`An update is available: run \`yo upgrade\`.`, `有可用更新：运行 \`yo upgrade\`。`));
       }, {
@@ -13794,7 +13794,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
   latest := try(io.await(fetch_latest_release(i64(15), io)));
   _record_latest_release(&latest, io);
   if(compare_semver(&latest.version, &current) <= i64(0), {
-    println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新 release。`));
+    println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新发行版本。`));
     _print_pin_advice(&pinned, &latest.version);
     return(.Ok(()));
   });
@@ -14017,19 +14017,19 @@ yo doc [path] [options]          生成 API 文档
 yo version                       管理 Yo 版本
 示例：
   $ yo version                     显示当前版本和 .yo-version
-  $ yo version pin                 把当前版本锁定到 .yo-version
-  $ yo version pin 0.1.12          锁定指定版本
+  $ yo version pin                 把当前版本固定到 .yo-version
+  $ yo version pin 0.1.12          固定到指定版本
   $ yo version install 0.1.12      预下载某个版本
   $ yo version list                列出已缓存的版本
   $ yo version clean               删除所有缓存的版本
-  $ yo version check               与最新 release 比较
+  $ yo version check               与最新发行版本比较
 
-yo upgrade                       安装最新 release 并设为默认 yo
+yo upgrade                       安装最新发行版本并设为默认 yo
 
 yo effects <path> [--json]       列出每个导出函数需要的效果能力
 yo kernel check <export>         用证明内核检查一个 Lean 导出文件
-yo explain <CODE>                离线解释诊断代码（--list、--format json）
-yo context [query]               AI 代理上下文：语言指南包，或标准库/依赖 API 查询
+yo explain <CODE>                离线解释错误码（--list、--format json）
+yo context [query]               智能体上下文：上下文包，或标准库/依赖 API 查询
 yo lsp                           在 stdio 上运行语言服务器
 yo unsafe-report [path]          列出 unsafe(...) 站点及其 // SAFETY: 注释
 yo public-safe-report [path]     列出暴露裸指针的公开函数
@@ -14292,8 +14292,8 @@ Examples:
   --static                  静态链接
   --static-library          构建静态库而非可执行文件
   --shared-library          构建动态库（lib<name>.dylib/.so/.dll）
-  --sanitize <kind>         清理器（address|leak|thread|undefined）
-  --disable-sanitize        没有作用：不写 --sanitize 时编译本来就没有清理器
+  --sanitize <kind>         Sanitizer（address|leak|thread|undefined）
+  --disable-sanitize        没有作用：不写 --sanitize 时编译本来就没有 sanitizer
   --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
   --emit-c                  同时把生成的 C 打印到 stdout；加上
                             --skip-c-compiler 则在此之后停止
@@ -14321,7 +14321,7 @@ Examples:
   --profile                 在 stderr 上打印分阶段/分模块耗时
   --profile-json <path>     把耗时写成 JSON（模块键为绝对路径）
   -v, --verbose             运行前打印每次 C 编译器调用（"Compiling with: …"），
-                            清理器标志必须出现在该行，运行才算证明已被插桩
+                            sanitizer 标志必须出现在该行，运行才算证明已被插桩
   --emcc-environment <env>  Emscripten 环境（node|web）
   --linked-yo-library <name>
                             本程序链接的 Yo 库（yo build 为每个库传入一次）
@@ -14510,7 +14510,7 @@ Examples:
 
 环境变量：
   YO_KEEP_BATCH=1           保留每个批次生成的 .c 文件和可执行文件
-  YO_TEST_SANITIZE=<kind>   测试二进制使用的清理器（默认 address）
+  YO_TEST_SANITIZE=<kind>   测试二进制使用的 sanitizer（默认 address）
   YO_TEST_LEAK_VERDICT=0    LeakSanitizer 报告不判定测试失败
   YO_TEST_IN_PROCESS=1      所有批次在同一个常驻求值器中编译（可选：约快 2 倍，
                             但需要整次运行的内存）
@@ -14633,28 +14633,28 @@ Examples:
                             没有已知约束能提供的用法会逐一报告，并以非零
                             状态退出；请重复运行，直到不再报告
   --unsafe-wraps            把写在 unsafe(...) 之外的每个原始操作（指针读写、
-                            addr_of、FFI 调用、传递原始指针的调用等）包进
+                            addr_of、FFI 调用、传递裸指针的调用等）包进
                             unsafe(...)，并去掉不包含任何原始操作的
                             unsafe(...)（E1001、E1002）。请重复运行，直到
                             不再报告
   --sink                    把每个 sink(x) : T 参数改写为 x : T（Yo 没有 sink
-                            这个词，E0009）。只读取词法单元，因此不能求值的文件也会
+                            这个词，E0009）。只读取 token，因此不能求值的文件也会
                             被改写
   --loop-clauses            把位于循环体开头的 invariant(...) 与 decreases(...)
                             移到循环头部：
                             while(c, invariant(p), decreases(m), { ... })、
-                            for(xs, invariant(p), x => { ... })。只读取词法
-                            单元，因此不能求值的文件也会被改写
+                            for(xs, invariant(p), x => { ... })。只读取 token，
+                            因此不能求值的文件也会被改写
   --one-clause              为列出多项的 requires、ensures、invariant、where 或
                             duck 的每一项各写一个子句：ensures(a, b) 变为
                             ensures(a), ensures(b)。消息留在它的条件旁。只读取
-                            词法单元，因此不能求值的文件也会被改写
+                            token，因此不能求值的文件也会被改写
   --spec-baseline           写出该路径所在包的 spec-baseline.tsv，即开启书面
                             规约检查（E0953）的文件。尚无该文件：列出每个
                             没有书面规约的函数。已有该文件：删除不指向这类
                             函数的行；从不添加行
   --unused-imports          删除文件中未使用的导入名称；只做这一项修复，
-                            仅依据记号（不带选项的 yo fix 对能通过检查的
+                            仅依据 token（不带选项的 yo fix 对能通过检查的
                             文件也会做）
   --rest-patterns           子模式全是 _ 且不少于两个的变体模式写成
                             .V(..)，这样 V 增加字段后仍能编译。.V(_)、
@@ -14743,7 +14743,7 @@ Examples:
   $ yo fmt --check ./src ./std ./tests`,
         `用法：yo fmt [paths...] [options]
 
-就地格式化 Yo 源文件。
+原地格式化 Yo 源文件。
 
 选项：
   --check                   只报告未格式化的文件，不写入（有则 rc=1）
@@ -14784,12 +14784,12 @@ Examples:
   -o, --output <dir>        输出目录（默认 ./yo-out/doc）
   -f, --format <fmt>        输出格式（html|markdown|json，默认 html）
   --title <s>               文档站标题
-  --version <v>             发布版本（省略时从 git 自动检测）
+  --version <v>             发行版本（省略时从 git 自动检测）
   --logo <path>             侧边栏顶部显示的图片
   --favicon <path>          站点图标
   -v, --verbose             详细输出
   --std-path <dir>          覆盖标准库目录
-  --allow-token-only        求值器无法加载的模块仅按词法生成文档（无签名）；
+  --allow-token-only        求值器无法加载的模块仅按 token 生成文档（无签名）；
                             不加此选项时这类模块会使运行失败
 
 示例：
@@ -14814,8 +14814,8 @@ Examples:
   $ yo init my-project --name my-project`,
         `用法：yo init [dir] [options]
 
-初始化一个新的 Yo 项目（build.yo、src/、.gitignore、.gitattributes、README.md），然后为 AI
-编码代理生成 AGENTS.md 和只有一行的 CLAUDE.md（@AGENTS.md）。
+初始化一个新的 Yo 项目（build.yo、src/、.gitignore、.gitattributes、README.md），然后为
+智能体生成 AGENTS.md 和只有一行的 CLAUDE.md（@AGENTS.md）。
 
 选项：
   --name <s>                项目名（默认：目录名），写成 kebab-case
@@ -14863,7 +14863,7 @@ Examples:
 把依赖写入 yo.toml（原地编辑，保留注释），解析并抓取全部 git 依赖到
 全局缓存，写入 yo.lock。解析或抓取失败时，yo.toml 与 yo.lock 不变。
 不带 @version 时选择最新的发布标签，写成 caret 范围（version = "^X.Y.Z"）；
-没有发布标签的仓库锁定到默认分支。
+没有发布标签的仓库固定到默认分支。
 
 规格：
   user/repo                  GitHub 简写
@@ -14877,8 +14877,8 @@ Examples:
   --dev                      写入 [dev-dependencies]
   --path <subdir>            包在仓库内的子目录
   --name <name>              导入名（默认：仓库名）
-  --branch <branch>          跟随分支（yo.lock 锁定提交）
-  --rev <sha>                锁定某个提交
+  --branch <branch>          跟随分支（固定到 yo.lock 中的提交）
+  --rev <sha>                固定到某个提交
   -v, --verbose              显示详细进度
 
 示例：
@@ -14967,10 +14967,10 @@ Examples:
 
 在需求范围内重新解析依赖——版本范围允许的最高标签、分支的最新提交——
 并重写 yo.lock。给出名字则只更新这些依赖。--latest 还会把 yo.toml 中的
-版本范围提升到最新发布版（^X.Y.Z）。
+版本范围提升到最新发行版本（^X.Y.Z）。
 
 选项：
-  --latest                   把版本范围提升到最新发布版
+  --latest                   把版本范围提升到最新发行版本
   --offline                  若需要联网则失败（亦可设 YO_OFFLINE=1）
   -v, --verbose              显示详细进度
 
@@ -15106,28 +15106,28 @@ Examples:
   $ yo version check`,
         `用法：yo version [action] [options]
 
-查看或管理 Yo 工具链版本。不带动作时，打印当前版本和项目的
-.yo-version 锁定（如有）。
+查看或管理 Yo 工具链版本。不带动作时，打印当前版本和项目
+固定在 .yo-version 中的版本（如有）。
 
 动作：
-  pin [version]             用 .yo-version 把项目锁定到某个版本
-                            （默认锁定当前版本；指定版本时会对照已发布的
-                            release 做校验）
+  pin [version]             用 .yo-version 把项目固定到某个版本
+                            （默认固定到当前版本；指定版本时会对照已发布的
+                            发行版本做校验）
   install <version>         预先把某个版本下载到版本缓存
   list                      列出已缓存的版本
-  list --remote             列出已发布的 release（release 标签，经由
+  list --remote             列出已发布的发行版本（发布标签，经由
                             git ls-remote）；标注（current）和（cached）
   clean [version]           删除某个缓存版本，或全部删除
-  check                     立即向 GitHub 查询最新 release，并与本 yo 及
-                            项目的锁定版本比较；同时说明更新提示是否开启。
-                            只有无法连到 release 时才以 1 退出
+  check                     立即向 GitHub 查询最新发行版本，并与本 yo 及
+                            项目固定的版本比较；同时说明更新提示是否开启。
+                            只有无法查到发行版本时才以 1 退出
 
 选项：
-  --remote                  配合 'list'：查询已发布的 release
+  --remote                  配合 'list'：查询已发布的发行版本
   --offline                 配合 'check'：读取上次记录的结果
                             （<cache>/latest.json），不联网
 
-更新提示：有更新的 release 时，其他命令会在 stderr 上打印一行。它读取
+更新提示：有更新的发行版本时，其他命令会在 stderr 上打印一行。它读取
 <cache>/latest.json，由后台 yo 每天至多刷新一次，从不等待网络。设置
 YO_NO_UPDATE_CHECK=1 或 CI、stderr 不是终端、机器可读输出（--format json、
 --json、--error-format json），以及 yo lsp、yo version、yo upgrade 中都不显示。
@@ -15165,14 +15165,14 @@ Examples:
   $ yo version check            Only compare, install nothing`,
         `用法：yo upgrade
 
-安装最新的 Yo release 并设为默认 yo，做法与安装脚本相同：release 包放到
+安装最新的 Yo 发行版本并设为默认 yo，做法与安装脚本相同：发行包放到
 <prefix>/lib/yo/v<version>，<prefix>/bin/yo（Windows 上为 yo.cmd）指向它。
 旧版本保留不删。
 
 只替换由安装脚本安装的 yo。其他来源的 yo（包管理器安装的、从源码构建的、
-缓存中的版本）保持不变，命令会说明如何安装该 release。
+缓存中的版本）保持不变，命令会说明如何安装该发行版本。
 
-项目的 .yo-version 锁定在该项目内仍然优先：在项目中运行
+项目在 .yo-version 中固定的版本在该项目内仍然优先：在项目中运行
 'yo version pin <version>' 来更新它。
 
 下载会经过 https_proxy、HTTPS_PROXY、all_proxy 或 ALL_PROXY 指定的代理
@@ -15327,7 +15327,7 @@ Examples:
   $ yo explain --list`,
         `用法：yo explain <CODE> [options]
 
-离线显示某个诊断代码的解释（英语 + 简体中文双语），并附错误/正确
+离线显示某个错误码的解释（英语 + 简体中文双语），并附错误/正确
 示例对。注册表内置于二进制中——无需网络。
 
 选项：
@@ -15460,8 +15460,8 @@ Examples:
   $ yo context --deps --list --format json`,
         `用法：yo context [<module> [<name>] | <name>] [选项]
 
-面向 AI 代理的上下文入口。不带参数时输出上下文包：随工具链捆绑的、纯语言
-指南（语法规则、惯用法、易错点，不含 API 列表）。带查询时，从随发行版标准
+面向智能体的上下文入口。不带参数时输出上下文包：随工具链捆绑的、纯语言
+指南（语法规则、惯用法、易错点，不含 API 列表）。带查询时，从随附标准
 库的索引中查找 API；索引在首次使用时构建，并按内容缓存。
 
 查询：
@@ -15483,7 +15483,7 @@ Examples:
 选项：
   --deep            与 --search 一起使用，同时匹配每个条目的文档正文
   --deps            加入最近的 yo.toml 声明的依赖（需先运行 yo install）
-  --path <dir>      为该目录建立索引，而不是随发行版的标准库
+  --path <dir>      为该目录建立索引，而不是随附的标准库
   --refresh         即使已缓存也重建索引
   --verbose         裸 <name> 有多个命中时，输出前三个的完整说明
   --format json     所有查询（以及 --docs / --doc）输出机器可读格式；未命中
