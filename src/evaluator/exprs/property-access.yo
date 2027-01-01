@@ -48,7 +48,7 @@
   lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, force_members_declared_later, flag_pending_impl_force_error, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_len, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, force_members_declared_later, declared_later, flag_pending_impl_force_error, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_len, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, create_runtime_unknown_val, type_of_eval_value, is_type_value, no_values, is_unknown_val, eval_value_eq } :: import("../../value.yo");
@@ -1018,9 +1018,9 @@ _member_at_hand :: (
   });
   (known : ArrayList(MethodEntry)) = all_member_entries(receiver, label);
   // A default's `Self.member` is its own trait's.
-  if(!in_default && !known.iter().any(m => m.source_trait_id.is_empty()), {
+  if(!in_default && declared_later(label) && !known.iter().any(m => m.source_trait_id.is_empty()), {
     match(
-      force_members_declared_later(receiver, label, at),
+      force_members_declared_later(receiver, label, &known.iter().map(m => m.source_trait_id.clone()).collect(ArrayList(String)), at),
       .Forced => {
         known = all_member_entries(receiver, label);
       },
