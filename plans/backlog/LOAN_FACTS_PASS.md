@@ -138,8 +138,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   `src/evaluator/yir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
   `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by YIR's ids), `relate.yo` (types to origin
   positions, the one type walk), `derive.yo` (from a finished body to the facts), `solve.yo`, `report.yo`. The
-  loans directory imports `src/yir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
-  only, and `scripts/check-origin-sinks.sh` gains those two lines.
+  loans directory imports `src/yir/` and `src/types/` and nothing of the evaluator, and the solver imports `facts.yo`
+  only (no script checks either).
 - **Nothing recurses over an expression in the solver.** The builder is one recursive walk of the body; every
   sub-expression whose type has an origin position, that is lent, that owns a value with drop glue, or whose
   evaluation calls or can trap, becomes a temporary local. A walk of types
