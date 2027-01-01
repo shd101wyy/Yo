@@ -1581,7 +1581,17 @@ _evaluate_match_impl :: (
   // Decision 47 step 2: a `&mut` scrutinee lends its place exclusively, so
   // the binding at its root needs `mut(name)`.
   if(mut_places, {
-    try(place_require_mut(&evaluated_scrutinee, ast_expr_token(&scrutinee_expr), &String.from("lend `&mut` (a `&mut` match scrutinee)"), true, true, &env, ctx));
+    // A `&mut` reference matched bare in a clause is read there: its arms'
+    // bindings know their root, and a write of one is judged as the root's
+    // (`reject_write_in_clause`).
+    bare := (ast_expr_id(&ast_expr_strip_borrow_marker(&scrutinee_expr)) == ast_expr_id(&scrutinee_expr));
+    prev_clause_env := ctx.clause_env.clone();
+    if(bare, {
+      ctx.clause_env = .None;
+    });
+    lent := place_require_mut(&evaluated_scrutinee, ast_expr_token(&scrutinee_expr), &String.from("lend `&mut` (a `&mut` match scrutinee)"), true, true, &env, ctx);
+    ctx.clause_env = prev_clause_env;
+    try(lent);
   });
   // A consuming match over a type with drops: its arms own and drop parts,
   // which only the general lowering's per-arm bindings can express.

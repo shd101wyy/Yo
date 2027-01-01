@@ -5555,6 +5555,19 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
     .None => .Ok(())
   )
 );
+/// The variable of `env` with the id `id`.
+_variable_of_id :: (fn(env : &Environment, id : usize, ensures(match(&r, .Some(v) => (v.*.*.id() == id), .None => true))) -> (r : Option(Variable)))({
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    frame := match(env.frame_at(fi), .Some(f) => f, .None => continue);
+    (vi : usize) = usize(0);
+    while(vi < frame.variables_len(), vi = (vi + usize(1)), {
+      match(frame.variable_at(vi), .Some(v) => if(v.*.id() == id, return(.Some(v))), .None => ());
+    });
+  });
+  .None
+});
 /// E0959: `place` is assigned or lent `&mut` in a `requires`, `ensures`,
 /// `invariant` or `decreases`, and its root is bound outside the clause. A
 /// clause states a fact: whether it runs is the compiler's choice (a
@@ -5578,19 +5591,22 @@ reject_write_in_clause :: (fn(place : &AstExpr, tok : &Token, how : &String, env
     cur = match(next, .Some(n) => ast_rewritten_node(&n), .None => return(.Ok(())));
   });
   name := ast_expr_token(&cur).*.value.*.clone();
-  written := match(find_variable_in_env(env, name.clone()), .Some(v) => v, .None => return(.Ok(())));
-  bound_outside := match(find_variable_in_env(&outer, name.clone()), .Some(v) => (v.*.id() == written.*.id()), .None => false);
-  if(!bound_outside, {
-    return(.Ok(()));
+  (root : Variable) = match(find_variable_in_env(env, name.clone()), .Some(v) => v, .None => return(.Ok(())));
+  while(_variable_of_id(&outer, root.*.id()).is_none(), {
+    // A binding of a `&mut` match, or `y := &mut place`, writes its root.
+    lent_from := match(variable_inout_borrow_root_id(&root), .Some(id) => _variable_of_id(env, id), .None => return(.Ok(())));
+    root = match(lent_from, .Some(v) => v, .None => return(.Ok(())));
   });
+  // The binding outside the clause, named when the write goes through another.
+  outside := root.*.name.clone();
   .Err(
     dyn(
       Box.new(
         with_code(
           format_error_message_with_help(
             tok,
-            &`Cannot ${how} \`${name}\` in a contract clause: \`${name}\` is bound outside the clause, and a clause changes nothing.`,
-            Option(String).Some(`write \`${name}\` in a statement of its own, or let the clause write a local that it declares`)
+            &`Cannot ${how} \`${name}\` in a contract clause: \`${outside}\` is bound outside the clause, and a clause changes nothing.`,
+            Option(String).Some(`write \`${outside}\` in a statement of its own, or let the clause write a local that it declares`)
           ),
           E_WRITE_IN_CLAUSE
         )
