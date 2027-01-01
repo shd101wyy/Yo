@@ -675,7 +675,7 @@ for cdir in "${CASES[@]}"; do
   if [[ -n "$stdout_keep_match" && ! -s "$work/run.out" ]]; then
     COUNT[NO-GOLDEN]=$(( COUNT[NO-GOLDEN] + 1 ))
     REPORT+=("NO-GOLDEN|$name|stdout_keep_match matched nothing — vacuous")
-    echo "── NO-GOLDEN  $name  (stdout_keep_match matched nothing — vacuous)" >&2
+    { echo "── NO-GOLDEN  $name  (stdout_keep_match matched nothing — vacuous)"; tail -20 "$work/run/stdout.raw" | cut -c1-240 | sed 's/^/      /'; } >&2
     if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
     continue
   fi

@@ -123,7 +123,7 @@
 { is_callable_value_type, type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -2832,12 +2832,22 @@ lower_call :: (
           recv := lx.info_opt(&_of_witness(&m.recv));
           recv_ty := match(&recv, .Some(i) => step_base(&t_slot_pointee(&step_base(&i.ty()))), .None => t_unit());
           if(field_index(&recv_ty, &m.label).is_none(), {
-            // The operands are lowered for what their types say: the state
-            // argument of `T.alloc(p, …)` is a `*T`, which makes the body one
-            // of an abstract trial.
-            _operands := try(lower_operands(lx, &args));
             of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !none_is_open(kept_some_types(&t)), _ => false), .None => false);
-            return(.Err(if(of_variable && body_is_closed(&lx.b.body), lx.unlowered_as(node, "a member of a type variable"), lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node))));
+            if(!of_variable, {
+              // The operands are lowered for what their types say: the state
+              // argument of `T.alloc(p, …)` is a `*T`, which makes the body
+              // one of an abstract trial.
+              _operands := try(lower_operands(lx, &args));
+              return(.Err(lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node)));
+            });
+            // A member of a type variable is called at the signature its
+            // bound declares. A function literal in the body of a compile-time
+            // function has no other judgement: its instances are made at
+            // compile time, where no body is judged.
+            lx.note("call: a member of a type variable");
+            at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => bound_member_sig(&ast_expr_token(&parts(usize(1)))), Rc(.Atom(..)) => Option(TypeValue).None);
+            by_trait := _hidden_member(lx, &callee, &callee_ty, &Option(TypeValue).None, &at_bound);
+            return(_call_named(lx, node, &callee_ty, _member_def(lx, &member, _callee_name(node)), Option(FuncId).None, &by_trait, &args, want));
           });
         },
         .None => ()

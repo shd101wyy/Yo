@@ -2,8 +2,8 @@
 # ci-windows-llvm.sh [<version of LLVM> | zig | bundled]
 #
 # For the Windows jobs of backend-llvm.yml: put a clang on the PATH of the job's later steps. Without an argument it is
-# the LLVM of the runner's image, or Chocolatey's; with a version, that release of the LLVM project; with `zig`, zig's
-# wheel and the image's LLVM; with `bundled`, Yo's own toolchain and the image's LLVM. It says which Python that LLVM's lldb loads (the output `python`).
+# the LLVM of the runner's image, or Chocolatey's; with a version, that release of the LLVM project; with `zig` (x64
+# alone: LLVM_BACKEND §7.2, item 5), zig's wheel and the image's LLVM; with `bundled`, Yo's own toolchain and the image's LLVM. It says which Python that LLVM's lldb loads (the output `python`).
 set -euo pipefail
 asked=${1:-}
 llvm="/c/Program Files/LLVM"
@@ -39,21 +39,12 @@ if [ "$asked" = bundled ]; then ./yo-suite.exe toolchain install; ./yo-suite.exe
 if [ "$asked" = zig ]; then
   zig=$PWD/zig-wheel/ziglang/zig.exe
   python -m pip install --quiet --target zig-wheel ziglang==0.16.0
-  if [ $arch = arm64 ]; then
-    # zig 0.16's own build for this chip crashed at `zig cc --version` in one job and stood still in another (2026-12-31).
-    # How often is said here, and the tests take its x64 build, which Windows emulates and which compiles for arm64 too.
-    bad=0
-    for _ in 1 2 3 4 5 6 7 8 9 10; do timeout -k 5 60 "$zig" cc --version > /dev/null 2>&1 || bad=$((bad + 1)); done
-    echo "zig's build for arm64: $bad of 10 starts failed"
-    rm -rf zig-wheel
-    python -m pip install --quiet --target zig-wheel --platform win_amd64 --only-binary=:all: --no-deps ziglang==0.16.0
-  fi
   cygpath -w "$PWD/zig-wheel/ziglang" >> "$GITHUB_PATH"
   "$zig" cc --version | head -2
   # zig alone, before any test: a job in which it stands still says so within minutes.
   printf '#include <stdio.h>\nint main(void) { puts("through zig"); return 0; }\n' > zig-probe.c
   start=$SECONDS
-  timeout -k 10 900 "$zig" cc -target $([ $arch = arm64 ] && echo aarch64 || echo x86_64)-windows-msvc zig-probe.c -o zig-probe.exe || { echo "::error::zig cc: rc=$? after $((SECONDS - start)) s"; exit 1; }
+  timeout -k 10 900 "$zig" cc -target x86_64-windows-msvc zig-probe.c -o zig-probe.exe || { echo "::error::zig cc: rc=$? after $((SECONDS - start)) s"; exit 1; }
   echo "$(./zig-probe.exe), $((SECONDS - start)) s"
 fi
 if [ -f "$llvm/bin/liblldb.dll" ]; then

@@ -609,6 +609,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 4. Debug rungs 1 and 2: a breakpoint on a Yo line and a named local in gdb or lldb; a sanitizer report with Yo
    positions.
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
+   Not zig on Windows arm64, where the item is met by clang and the bundled toolchain. zig 0.16.0 fails there by itself
+   (run 53034711945): its arm64 build crashed at 8 of 10 starts of `zig cc --version`, and its x64 build cannot compile its
+   own UBSan library for `aarch64-windows-msvc` (`std/debug/SelfInfo/Windows.zig:670`, "@ptrCast increases pointer
+   alignment"; the same on Linux), which `zig cc` links into every unoptimized program. Tried again with the next zig.
 6. All of 1 to 5 green on **one commit**, in one complete run, with the parts that can be flaky (threads, async, timing)
    run many times side by side. There is no count of days or batteries (maintainer, 2026-12-30; `AGENTS.no-soak-time`).
 7. No open issue about a wrong result that only this backend gives. None is known on 2026-12-30.

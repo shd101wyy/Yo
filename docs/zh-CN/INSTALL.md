@@ -63,6 +63,7 @@ $ sudo pacman -S pkgconf
 
 要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`（17 或更新版本）或 `--cc zig`。`gcc` 只能通过 C
 编译程序：`--backend c --cc gcc`（[C 还是 LLVM IR](#c-还是-llvm-ir--backend)）。
+在 Windows arm64 上请使用 `clang` 或自带的工具链：zig 0.16 在那里会崩溃，也无法为该平台构建未经优化的程序。
 
 使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
 正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
