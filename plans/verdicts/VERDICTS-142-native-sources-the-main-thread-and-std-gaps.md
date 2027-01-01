@@ -124,13 +124,14 @@ No other language moves `main` away. **Measured in Yo:**
 | The main thread's stack on macOS | the linker's `-stack_size` gives 64, 256 and 512 MiB; 1 GiB is refused. `setrlimit` stops at 64 MiB |
 | The main thread's stack on Linux | grows to what `setrlimit` says at start: 60 MB used of 64, 124 of 128. The kernel keeps at least 128 MiB below it (K) |
 
-**The ruling.**
+**The ruling.** *(The maintainer changed the sizes on 2027-01-01, "rust's size": the main thread's own stack, usually 8 MiB, with no `setrlimit` and no linker
+option but 8 MiB on Windows, and 2 MiB for another thread. It is built in that form for Linux and macOS; Windows follows after a green run there, and the registry row has it. The points below are as ruled first.)*
 
 1. **`main` runs on the process's main thread, in every program, on Linux, macOS and Windows**, with a stack of 64 MiB: `-stack_size` on macOS, the image's stack reserve on Windows, and
    `setrlimit` up to the hard limit before the body on Linux, as Zig does. It is address space and not memory. 64 MiB is what Linux grants without a second `exec`, and eight times a Rust program's.
 2. **The root module asks for more**, as it chooses the heap: `main_stack_size :: usize(1073741824);`. Such a program runs `main` on a thread of that stack, and so not on the main thread; the
    manual says both halves in one sentence. `src/main.yo` declares it, and `YO_MAIN_STACK_MB` is read by such a program only. The seed takes the line for an unused constant, so it needs no staging. In a library's root it is an error.
-3. **Every other thread that Yo starts asks for 8 MiB** on every target ([S2](../../issues/2027-01-01-a-spawned-thread-has-the-c-librarys-default-stack.md): musl's default of 128 KB ends a program at a call depth of 5,000 at `-O0`, M). WebAssembly keeps its one thread and the 1 MiB of VERDICTS-140.
+3. **Every other thread that Yo starts asks for 8 MiB** on every target ([S2](../../issues/fixed/2027-01-01-a-spawned-thread-has-the-c-librarys-default-stack.md): musl's default of 128 KB ends a program at a call depth of 5,000 at `-O0`, M). WebAssembly keeps its one thread and the 1 MiB of VERDICTS-140.
 4. **An exhausted stack says so**: a handler on a stack of its own prints `stack overflow` and the thread, then the signal's default follows (AUSTRAL_ADOPTION_CANDIDATES AU25, adopted). POSIX first.
 
 **Why not the other shapes.** *A field on the executable, or a flag:* one program would mean two things under `yo build`, `yo compile` and `yo test`; the heap left the command line for

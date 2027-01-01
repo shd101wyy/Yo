@@ -1,0 +1,124 @@
+//! The stacks of a program's threads, and the report of one that is used up
+//! (plans/verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md, A2).
+//!
+//! On Linux and macOS `main` runs on the process's main thread. A root module
+//! that declares `main_stack_size` runs it on a thread of that stack instead.
+//! Every other thread the program starts has `THREAD_STACK_SIZE`: the C
+//! library's own default is 128 KB with musl and 512 KB on macOS. On Windows
+//! `main` always runs on a thread of its own, of `WINDOWS_MAIN_STACK_SIZE` when
+//! nothing is declared, and another thread has the 1 MiB of the linker.
+{ String } :: import("std/string");
+{ Emitter } :: import("../../emitter.yo");
+/// The stack of a thread the program starts: 2 MiB, as Rust's. A reservation
+/// of addresses, not memory.
+THREAD_STACK_SIZE :: usize(2097152);
+/// The stack of the thread that runs `main` on Windows when the root declares
+/// none: 1 GiB, a reservation too.
+WINDOWS_MAIN_STACK_SIZE :: usize(1073741824);
+/// The report, for a program whose `main` calls `__yo_stack_watch`. It goes
+/// where the C of the runtimes goes, before the entry points of the threads.
+/// For POSIX: on Windows the process ends with the code of the exception.
+///
+/// A program that handles SIGSEGV or SIGBUS when it starts keeps its handler:
+/// AddressSanitizer does, and reports the overflow itself.
+generate_stack_runtime :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() > old(emitter.code.len()))) -> unit)({
+  emitter.emit_string_line(
+    `
+// ============================================================================
+// An exhausted stack
+// ============================================================================
+#include <signal.h>
+#include <sys/resource.h>
+
+// The room a handler runs in: the stack of its thread has none left.
+#define __YO_SIGNAL_STACK_SIZE ((size_t)32 * 1024)
+
+static bool __yo_stack_watched = false;  // Set by main before it starts a thread
+
+// The stack of this thread: what the report calls the thread, an address near
+// the stack's high end, and its size. size is 0 on a thread of somebody else.
+static _Thread_local const char* __yo_stack_name;
+static _Thread_local uintptr_t __yo_stack_top;
+static _Thread_local size_t __yo_stack_size;
+
+static size_t __yo_stack_put(char* text, size_t n, const char* part) {
+  while (*part != 0) text[n++] = *part++;
+  return n;
+}
+
+// An address in this thread's own stack, or up to a guard's length below it,
+// cannot be read or written only when the stack is used up. Everything here is
+// safe in a signal handler.
+static void __yo_stack_fault(int signum, siginfo_t* info, void* context) {
+  (void)context;
+  uintptr_t at = (uintptr_t)info->si_addr;
+  size_t size = __yo_stack_size;
+  if (info->si_code > 0 && size != 0 && at < __yo_stack_top && __yo_stack_top - at <= size + __YO_THREAD_STACK_GUARD) {
+    char text[256];
+    size_t n = __yo_stack_put(text, 0, "stack overflow in ");
+    n = __yo_stack_put(text, n, __yo_stack_name);
+    n = __yo_stack_put(text, n, ", whose stack has ");
+    bool whole = size % ((size_t)1024 * 1024) == 0;
+    size_t count = whole ? size / ((size_t)1024 * 1024) : size / 1024;
+    char digits[24];
+    size_t d = 0;
+    do { digits[d++] = (char)('0' + count % 10); count /= 10; } while (count != 0);
+    while (d != 0) text[n++] = digits[--d];
+    n = __yo_stack_put(text, n, whole ? " MiB\\n" : " KiB\\n");
+    if (__yo_is_main_thread) n = __yo_stack_put(text, n, "help: a root module that declares \`main_stack_size :: usize(...)\` runs main on a stack of that many bytes\\n");
+    ssize_t written = write(STDERR_FILENO, text, n);
+    (void)written;
+  }
+  // The default follows: a fault happens again when the handler returns, and a
+  // signal that a process sent is sent again.
+  struct sigaction dfl;
+  memset(&dfl, 0, sizeof(dfl));
+  dfl.sa_handler = SIG_DFL;
+  sigaction(signum, &dfl, NULL);
+  if (info->si_code <= 0) raise(signum);
+}
+
+// The calling thread's stack. room is a buffer for the handler that lives as
+// long as the thread.
+static void __yo_stack_enter(const char* name, size_t size, char* room) {
+  if (!__yo_stack_watched) return;
+  __yo_stack_name = name;
+  __yo_stack_top = (uintptr_t)&room;
+  __yo_stack_size = size;
+  stack_t alt;
+  memset(&alt, 0, sizeof(alt));
+  alt.ss_sp = room;
+  alt.ss_size = __YO_SIGNAL_STACK_SIZE;
+  sigaltstack(&alt, NULL);
+}
+
+static void __yo_stack_watch(void) {
+  static const int signals[2] = { SIGSEGV, SIGBUS };
+  for (int i = 0; i < 2; i++) {
+    struct sigaction old;
+    if (sigaction(signals[i], NULL, &old) != 0 || (old.sa_flags & SA_SIGINFO) != 0 || old.sa_handler != SIG_DFL) continue;
+    struct sigaction act;
+    memset(&act, 0, sizeof(act));
+    act.sa_sigaction = __yo_stack_fault;
+    act.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&act.sa_mask);
+    if (sigaction(signals[i], &act, NULL) == 0) __yo_stack_watched = true;
+  }
+}
+
+// The main thread's stack grows up to the limit the process was started with.
+static void __yo_stack_enter_main(void) {
+  static _Alignas(16) char room[__YO_SIGNAL_STACK_SIZE];
+  struct rlimit limit;
+  size_t size = (size_t)8 * 1024 * 1024;
+  if (getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) size = (size_t)limit.rlim_cur;
+  __yo_stack_enter("the main thread", size, room);
+}
+`
+  );
+});
+/// The line of a thread's entry point that names its stack.
+stack_enter_line :: (fn(name : &str, ensures(r.contains(name))) -> (r : String))(
+  `  _Alignas(16) char __yo_signal_room[__YO_SIGNAL_STACK_SIZE];\n  __yo_stack_enter("${name}", __YO_THREAD_STACK_SIZE, __yo_signal_room);\n`
+);
+export(THREAD_STACK_SIZE, WINDOWS_MAIN_STACK_SIZE, generate_stack_runtime, stack_enter_line);
