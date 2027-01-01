@@ -28,3 +28,8 @@ Two parts:
 ## Fix
 
 1: give the function the message, the file and the site as one constant, as C does. 2: print the markers outside ASan too; the plan says what a local of a loop needs first.
+
+Part 1 is written on `v02100/ll-check-report`, for v0.3.1: a check whose report is known at compile time takes two arguments there, or four with the numbers
+it shows. In a small program with eleven reports, 25 functions lower the stack pointer instead of 44. It does not help `json.parse`: 1,060 bytes a level with it
+and 931 without, against 432 through C (Linux x86_64, clang 22.1.8, by the depth reached on 8 MiB). So part 2 is what matters there; that too is known by
+elimination, not by printing the markers.
