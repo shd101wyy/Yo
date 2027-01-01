@@ -1,0 +1,133 @@
+//! A type that emitted code names after the type declarations are written.
+//!
+//! The walk over the program collects every type that the C names, so no
+//! program is known that gets here; the backend declares such a type all the
+//! same, and with it every type it holds, each after those it holds by value.
+//! The tests name such types by hand.
+//! issues/fixed/2027-01-01-a-type-declared-on-demand-is-declared-without-the-types-it-holds.md
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+{ Emitter } :: import("../../src/emitter.yo");
+{ expr_info_table_new } :: import("../../src/expr-info.yo");
+{ host_target } :: import("../../src/target.yo");
+{ TypeValue, TypeValueNode, SharedList, shared_list, no_types } :: import("../../src/types/definitions.yo");
+{ t_i32, t_i64, t_ptr, t_array } :: import("../../src/types/creators.yo");
+{ CodeGenContext, get_type_string } :: import("../../src/codegen/utils/index.yo");
+{ generate_type_declarations } :: import("../../src/codegen/types/generation.yo");
+{ register_collect_type } :: import("../../src/codegen/types/collection.yo");
+{ register_on_demand_declare } :: import("../../src/codegen/codegen-c.yo");
+/// The state after the declarations of a program with no types of its own.
+_declared :: (fn() -> CodeGenContext)({
+  register_collect_type();
+  register_on_demand_declare();
+  mut(context) := CodeGenContext.new(Emitter.new(), expr_info_table_new(), host_target(), false, false, false, false);
+  generate_type_declarations(&mut context);
+  context
+});
+_types :: (fn(a : TypeValue, b : TypeValue) -> ArrayList(TypeValue))({
+  mut(out) := ArrayList(TypeValue).new();
+  out.push(a);
+  out.push(b);
+  out
+});
+_names :: (fn(a : String, b : String) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(a);
+  out.push(b);
+  out
+});
+/// `struct(a : <a>, b : <b>)`.
+_struct :: (fn(id : &str, a : TypeValue, b : TypeValue) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Struct(
+      id : String.from(id),
+      name : String.from(id),
+      field_labels : shared_list(_names(`a`, `b`)),
+      field_types : shared_list(_types(a, b)),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      is_newtype : false,
+      constructor_func_id : String.new(),
+      type_arguments : no_types(),
+      is_source_namespace : false
+    )
+  )
+);
+/// `enum(V(a : <a>, b : <b>), W(a : i64, b : i64))`.
+_enum :: (fn(id : &str, a : TypeValue, b : TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(SharedList(String)).new();
+  labels.push(shared_list(_names(`a`, `b`)));
+  labels.push(shared_list(_names(`a`, `b`)));
+  mut(fields) := ArrayList(SharedList(TypeValue)).new();
+  fields.push(shared_list(_types(a, b)));
+  fields.push(shared_list(_types(t_i64(), t_i64())));
+  mut(numbers) := ArrayList(i64).new();
+  numbers.push(i64(0));
+  numbers.push(i64(1));
+  Rc.new(
+    TypeValueNode.EnumT(
+      id : String.from(id),
+      name : String.from(id),
+      variant_names : shared_list(_names(`V`, `W`)),
+      variant_fields : shared_list(fields),
+      selected_variant_name : .None,
+      variant_field_labels : shared_list(labels),
+      variant_discriminants : shared_list(numbers),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      type_arguments : no_types()
+    )
+  )
+});
+/// Where `text` has `part`; a second one fails the test.
+_once :: (fn(text : &String, part : String) -> usize)(
+  match(
+    text.find(part.as_str()),
+    .Some(at) => {
+      assert(text.find(part.as_str(), at + usize(1)).is_none(), `"${part}" is written twice:\n${text}`);
+      at
+    },
+    .None => panic(`no "${part}" in:\n${text}`)
+  )
+);
+/// Where the body of the type `name` begins; its names come before the bodies.
+_body :: (fn(text : &String, name : &String) -> usize)({
+  at := _once(text, `struct ${name}_struct {`);
+  assert(_once(text, `typedef struct ${name}_struct ${name};`) < at, `${name} has no name before its body:\n${text}`);
+  at
+});
+test("the types that a late struct holds are declared, each before its holder", {
+  mut(context) := _declared();
+  inner := _struct("late_inner", t_i32(), t_i64());
+  choice := _enum("late_choice", Rc.clone(inner), t_i32());
+  row := t_array(&choice, usize(3));
+  behind := _struct("late_behind", t_i32(), t_i32());
+  outer := _struct("late_outer", Rc.clone(row), t_ptr(&behind));
+  // Only the outermost is asked for.
+  outer_name := get_type_string(&outer, &mut context);
+  text := context.emitter.print();
+  inner_name := get_type_string(&inner, &mut context);
+  choice_name := get_type_string(&choice, &mut context);
+  row_name := get_type_string(&row, &mut context);
+  behind_name := get_type_string(&behind, &mut context);
+  assert(context.emitter.print() == text, "the names of the parts ask for no further declaration");
+  (inner_at, choice_at, row_at, outer_at) := (_body(&text, &inner_name), _body(&text, &choice_name), _body(&text, &row_name), _body(&text, &outer_name));
+  assert((inner_at < choice_at) && (choice_at < row_at) && (row_at < outer_at), `a holder comes before what it holds:\n${text}`);
+  behind_at := _body(&text, &behind_name);
+  assert(_once(&text, `typedef struct ${behind_name}_struct ${behind_name};`) < outer_at, `a pointer's type has no name before the pointer:\n${text}`);
+  assert(behind_at != outer_at, "two types, two bodies");
+});
+test("a late array is declared, and a second late type declares only what is new", {
+  mut(context) := _declared();
+  part := _struct("late_part", t_i32(), t_i32());
+  row := t_array(&part, usize(2));
+  row_name := get_type_string(&row, &mut context);
+  part_name := get_type_string(&part, &mut context);
+  second := _struct("late_second", Rc.clone(row), Rc.clone(part));
+  second_name := get_type_string(&second, &mut context);
+  text := context.emitter.print();
+  // `_body` also refuses a second body.
+  (part_at, row_at, second_at) := (_body(&text, &part_name), _body(&text, &row_name), _body(&text, &second_name));
+  assert((part_at < row_at) && (row_at < second_at), `a holder comes before what it holds:\n${text}`);
+});
