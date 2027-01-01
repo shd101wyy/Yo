@@ -39,3 +39,11 @@ The future holds `x.name`, which the caller lent. The same body over a plain fun
 ## What to write until then
 
 `_work(&x.name, io)`.
+
+## Checked again (2027-01-01, v0.2.99 batch)
+
+Still refused (E0912), by the tree checker alone: under `YO_BORROW_FACTS=pass`
+the reproducer checks, so the loan-facts pass accepts it. Both checkers must
+accept a body while both are here (`plans/backlog/LOAN_FACTS_PASS.md` §8.5,
+2a), so this goes with the tree checker's removal. Not fixed in the checker
+that is leaving. Under `pass` the program was checked, not compiled or run.
