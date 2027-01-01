@@ -218,6 +218,7 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 | `Sanitize.None`    | 不使用检测器（默认）               |
 | `Sanitize.Address` | AddressSanitizer 内存错误/泄漏检测 |
 | `Sanitize.Leak`    | LeakSanitizer 仅检测泄漏           |
+| `Sanitize.Thread`  | ThreadSanitizer 检测数据竞争       |
 
 ### 编译目标
 
@@ -226,9 +227,9 @@ WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许�
 | 值                                       | 目标三元组             | 说明                       |
 | ---------------------------------------- | ---------------------- | -------------------------- |
 | `CompilationTarget.X86_64_Unknown_Linux_Gnu`     | `x86_64-unknown-linux-gnu`     | Linux x86-64（glibc）      |
-| `CompilationTarget.X86_64_Unknown_Linux_Musl`    | `x86_64-unknown-linux-musl`    | Linux x86-64（musl，原生） |
-| `CompilationTarget.Aarch64_Unknown_Linux_Gnu`    | `aarch64-unknown-linux-gnu`    | Linux ARM64                |
-| `CompilationTarget.Aarch64_Unknown_Linux_Musl`   | `aarch64-unknown-linux-musl`   | Linux ARM64（musl，原生）  |
+| `CompilationTarget.X86_64_Unknown_Linux_Musl`    | `x86_64-unknown-linux-musl`    | Linux x86-64（musl）       |
+| `CompilationTarget.Aarch64_Unknown_Linux_Gnu`    | `aarch64-unknown-linux-gnu`    | Linux ARM64（glibc）       |
+| `CompilationTarget.Aarch64_Unknown_Linux_Musl`   | `aarch64-unknown-linux-musl`   | Linux ARM64（musl）        |
 | `CompilationTarget.Aarch64_Apple_Darwin`        | `aarch64-apple-darwin`        | macOS Apple Silicon        |
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64             |
@@ -627,9 +628,9 @@ yo build --target wasm32-unknown-emscripten
 | 目标三元组             | 说明                       |
 | ---------------------- | -------------------------- |
 | `x86_64-unknown-linux-gnu`     | Linux x86-64（glibc）      |
-| `x86_64-unknown-linux-musl`    | Linux x86-64（musl，原生） |
-| `aarch64-unknown-linux-gnu`    | Linux ARM64                |
-| `aarch64-unknown-linux-musl`   | Linux ARM64（musl，原生）  |
+| `x86_64-unknown-linux-musl`    | Linux x86-64（musl）       |
+| `aarch64-unknown-linux-gnu`    | Linux ARM64（glibc）       |
+| `aarch64-unknown-linux-musl`   | Linux ARM64（musl）        |
 | `aarch64-apple-darwin`        | macOS Apple Silicon        |
 | `x86_64-apple-darwin`         | macOS Intel                |
 | `x86_64-pc-windows-msvc`  | Windows x86-64             |
@@ -718,6 +719,7 @@ Options:
   -D<name>=<value>       设置构建文件声明的选项
   -p, --package <name>   构建该工作区成员
   --summary              打印构建摘要树
+  --report               列出该包的每项检查：已证明、会运行或无法运行
   -j, --jobs <N>         同一 DAG 层级最多同时运行 N 个节点（默认 1）
   --list-steps           列出可用的构建步骤
   --locked               若解析依赖会改动 yo.lock 则失败
@@ -727,6 +729,7 @@ Options:
   --watch                源码变化时重新构建
   --poll-ms <ms>         监听轮询间隔（默认 200）
   --profile              配合 --watch：每轮输出一行，包含该轮耗时
+  --std-path <dir>       使用此 std 库目录
 ```
 
 ### 增量构建

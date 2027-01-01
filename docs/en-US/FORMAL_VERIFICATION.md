@@ -1200,6 +1200,7 @@ are proved.
 
 Every function checks what no contract asked for, at run time:
 
+- every `+`, `-` and `*` on integers, and every negation: the result fits the type;
 - every `/` and `%`: the divisor is non-zero;
 - every `<<`/`>>`: the shift amount is within the operand width;
 - every index: it is within the collection's bounds.

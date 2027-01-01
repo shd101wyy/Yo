@@ -46,7 +46,9 @@ When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten`. Yo
 | `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 --optimize 2 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
 
 `--cc emcc` selects `wasm32-unknown-emscripten`, and `--target
-wasm32-unknown-emscripten` selects `emcc`. Use Emscripten for a library
+wasm32-unknown-emscripten` selects `emcc`. `wasm32-wasip1` is built with `emcc` too, in its standalone
+mode, so both targets need Emscripten installed. Use
+`wasm32-unknown-emscripten` for a library
 JavaScript calls into; use WASI for a standalone program with a `main`.
 
 ## The API boundary

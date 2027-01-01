@@ -91,7 +91,8 @@ any page named here; `yo context --docs` lists them.
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md): diagnostic codes, output
   formats, `yo explain` and `yo fix`.
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md): `requires`/`ensures`
-  contracts, checked at run time; `--report` shows which are proved.
+  contracts, checked at run time; `--report` shows which are proved, and `yo kernel check`
+  checks proofs exported from Lean.
 - [LSP](./LSP.md): `yo lsp` and editor setup.
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version` and
   `yo version`.
@@ -127,6 +128,10 @@ yo build test         # Run tests
 yo build --list-steps # List available build steps
 yo build --cc zig     # Use zig as the C compiler
 yo build --target wasm32-unknown-emscripten  # Cross-compile for WASM (Emscripten)
+
+# Check and test without a build.yo
+yo check hello.yo          # Type-check; no C compiler runs
+yo test hello.test.yo      # Run the tests of a file or a directory
 
 # Direct compilation (single file, no build.yo needed)
 yo compile hello.yo -o hello

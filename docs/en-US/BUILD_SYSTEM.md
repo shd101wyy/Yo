@@ -228,6 +228,7 @@ those tools. This is our reading of the licences, not legal advice.
 | `Sanitize.None`    | No sanitizer (default)                   |
 | `Sanitize.Address` | AddressSanitizer for memory errors/leaks |
 | `Sanitize.Leak`    | LeakSanitizer for leak detection only    |
+| `Sanitize.Thread`  | ThreadSanitizer for data races           |
 
 ### Compilation Targets
 
@@ -236,9 +237,9 @@ those tools. This is our reading of the licences, not legal advice.
 | Value                                    | Target Triple          | Notes                         |
 | ---------------------------------------- | ---------------------- | ----------------------------- |
 | `CompilationTarget.X86_64_Unknown_Linux_Gnu`     | `x86_64-unknown-linux-gnu`     | Linux x86-64 (glibc)          |
-| `CompilationTarget.X86_64_Unknown_Linux_Musl`    | `x86_64-unknown-linux-musl`    | Linux x86-64 (musl, native)   |
-| `CompilationTarget.Aarch64_Unknown_Linux_Gnu`    | `aarch64-unknown-linux-gnu`    | Linux ARM64                   |
-| `CompilationTarget.Aarch64_Unknown_Linux_Musl`   | `aarch64-unknown-linux-musl`   | Linux ARM64 (musl, native)    |
+| `CompilationTarget.X86_64_Unknown_Linux_Musl`    | `x86_64-unknown-linux-musl`    | Linux x86-64 (musl)           |
+| `CompilationTarget.Aarch64_Unknown_Linux_Gnu`    | `aarch64-unknown-linux-gnu`    | Linux ARM64 (glibc)           |
+| `CompilationTarget.Aarch64_Unknown_Linux_Musl`   | `aarch64-unknown-linux-musl`   | Linux ARM64 (musl)            |
 | `CompilationTarget.Aarch64_Apple_Darwin`        | `aarch64-apple-darwin`        | macOS Apple Silicon           |
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                   |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64                |
@@ -638,9 +639,9 @@ yo build --target wasm32-unknown-emscripten
 | Target Triple          | Notes                         |
 | ---------------------- | ----------------------------- |
 | `x86_64-unknown-linux-gnu`     | Linux x86-64 (glibc)          |
-| `x86_64-unknown-linux-musl`    | Linux x86-64 (musl, native)   |
-| `aarch64-unknown-linux-gnu`    | Linux ARM64                   |
-| `aarch64-unknown-linux-musl`   | Linux ARM64 (musl, native)    |
+| `x86_64-unknown-linux-musl`    | Linux x86-64 (musl)           |
+| `aarch64-unknown-linux-gnu`    | Linux ARM64 (glibc)           |
+| `aarch64-unknown-linux-musl`   | Linux ARM64 (musl)            |
 | `aarch64-apple-darwin`        | macOS Apple Silicon           |
 | `x86_64-apple-darwin`         | macOS Intel                   |
 | `x86_64-pc-windows-msvc`  | Windows x86-64                |
@@ -731,6 +732,7 @@ Options:
   -D<name>=<value>       Set an option the build file declares
   -p, --package <name>   Build this workspace member
   --summary              Print the build summary tree
+  --report               List every check of the package: proved, runs or cannot run
   -j, --jobs <N>         Run up to N nodes of a DAG level at once (default 1)
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
@@ -739,6 +741,7 @@ Options:
   --watch                Rebuild on source changes
   --poll-ms <ms>         Watch poll interval (default 200)
   --profile              Under --watch: one line per round, with its time
+  --std-path <dir>       Use this std library directory
 ```
 
 ### Incremental builds

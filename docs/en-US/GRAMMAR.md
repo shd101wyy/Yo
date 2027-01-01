@@ -342,7 +342,7 @@ Placement rules for `&` and `&mut`:
   struct field `f : &T`) they make a **reference type**; `&(&T)` is a
   reference to a reference, written `& &T` in a slot, and `&r` on a reference
   binding `r` is one. A struct, an enum, a tuple, an array or an `ArrayList`
-  holds references; another collection or a cell over a reference
+  holds references; another collection or a counted handle over a reference
   (`HashMap(K, &T)`, `Rc(&T)`) is an error.
 - The two-argument form `&(T, p)` / `&mut(T, p)` is an **origin-qualified
   reference**: as a parameter's type, `x : &(T, p)` is

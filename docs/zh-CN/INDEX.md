@@ -75,7 +75,8 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [BUILD_SYSTEM](./BUILD_SYSTEM.md)：`build.yo`、构建步骤、交叉编译、`yo.toml` 依赖与工作区。
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md)：诊断代码、输出格式、`yo explain` 与 `yo fix`。
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md)：`requires`/`ensures` 契约，
-  在运行时检查；`--report` 显示哪些已被证明。
+  在运行时检查；`--report` 显示哪些已被证明，
+  `yo kernel check` 检查从 Lean 导出的证明。
 - [LSP](./LSP.md)：`yo lsp` 与编辑器配置。
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md)：`.yo-version` 与 `yo version`。
 
@@ -107,6 +108,10 @@ yo build test         # 运行测试
 yo build --list-steps # 列出可用的构建步骤
 yo build --cc zig     # 使用 zig 作为 C 编译器
 yo build --target wasm32-unknown-emscripten  # 交叉编译为 WASM（Emscripten）
+
+# 检查与测试，无需 build.yo
+yo check hello.yo          # 类型检查，不运行 C 编译器
+yo test hello.test.yo      # 运行一个文件或目录中的测试
 
 # 直接编译（单文件，无需 build.yo）
 yo compile hello.yo -o hello

@@ -580,7 +580,7 @@ export(main);
 
 Without a declaration the heap is the C library's, the one `System` names.
 
-- **The value is the allocator's state.** The compiler emits it once, as the C
+- **The value is the allocator's state.** The compiler emits it once, as the
   static `__yo_global_allocator`, before anything runs: the runtime and the
   module-level initializers allocate through it. So it must be known at compile
   time and hold no heap value, and a pointer in it must be null, a function or

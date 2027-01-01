@@ -120,7 +120,7 @@ export(main);
 1. **Simplicity**: No thread safety concerns, no Send trait needed for async
 2. **No data races**: All async code runs on one thread
 3. **Memory Efficiency**: a small task is about 100 bytes ([measured](#memory-usage))
-4. **Massive Concurrency**: Can handle millions of concurrent tasks
+4. **Many tasks at once**: a waiting task costs its own state, not a thread
 5. **No runtime to install**: a task compiles to a state machine
 6. **Familiar Model**: Similar to JavaScript's event loop - proven and intuitive
 7. **No Atomics Needed**: Reference counting doesn't need atomic operations
@@ -1596,20 +1596,9 @@ Result(T, E)`, the way `incoming` yields `Result(TcpStream, IoError)`. One
 failed item does not end the sequence: the consumer decides, item by item,
 whether to go on.
 
-### Four things to know before writing one
+### Three things to know before writing one
 
-1. **Build a chain OUTSIDE the `io.async` body that awaits it.** A closure
-   passed to a generic callback INSIDE an async body leaves the enclosing
-   future's result type unresolved, and the error lands on the caller's
-   `await`. Make the chain first, then await it — including from inside a
-   spawned task:
-
-   ```yo
-   chain := source.map(x => f(x)); // out here
-   task := io.async({ chain }(io : Io) => io.await(chain.collect(io))); // awaited in there
-   ```
-
-2. **The loop is written out, in the task body.** Its `io.await` suspends the
+1. **The loop is written out, in the task body.** Its `io.await` suspends the
    enclosing task like any other, so it works inside a spawned task as well as
    from `main`. A suspension point is an `io.await` written in the `io.async`
    body; an `io.await` inside a function the task calls blocks instead of
@@ -1629,14 +1618,14 @@ whether to go on.
    });
    ```
 
-3. **A generic consumer is an ordinary generic function.**
+2. **A generic consumer is an ordinary generic function.**
    `where(S <: Stream)`, `where(S <: Stream(Item :: i32))` and
    `where(S <: Stream(Item :: A))` with a generic `A` all accept sources and
    combinator chains. A generic `A` is bound from the argument's `Stream` impl,
    so the body can use it (`ArrayList(A)`, `A <: Add(A)`), and the blanket
    combinators (`s.collect(io)`, `s.map(f)`) can be called on the parameter.
 
-4. **`.None` is terminal.** A consumer stops on it, so an implementor must
+3. **`.None` is terminal.** A consumer stops on it, so an implementor must
    keep answering `.None` afterwards — never resume after finishing.
 
 ## API

@@ -44,7 +44,8 @@ $ node app.js
 | `wasm32-wasip1` | `yo compile src/main.yo --target wasm32-wasip1 --optimize 2 -o app.wasm` | `app.wasm` | `wasmtime app.wasm` |
 
 `--cc emcc` 会选择 `wasm32-unknown-emscripten`，而 `--target wasm32-unknown-emscripten`
-会选择 `emcc`。供 JavaScript 调用的库用 Emscripten；带 `main` 的独立程序用 WASI。
+会选择 `emcc`。`wasm32-wasip1` 也由 `emcc` 以独立模式构建，因此两个目标都需要安装 Emscripten。
+供 JavaScript 调用的库用 `wasm32-unknown-emscripten`；带 `main` 的独立程序用 WASI。
 
 ## API 边界
 

@@ -420,7 +420,7 @@ export(main);
 
 "Existential type" names a value whose concrete type is hidden behind an
 interface: `∃T. (T, operations on T)`. Yo has this in the two forms a
-monomorphizing C backend can pay for, and deliberately not in the third.
+monomorphizing compiler can pay for, and deliberately not in the third.
 Which one to reach for:
 
 | You want to... | Use | What is hidden, and how |
