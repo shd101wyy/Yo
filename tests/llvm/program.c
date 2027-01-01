@@ -7,9 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 typedef struct { int64_t a; int32_t b; int64_t c; } S24;
 typedef struct { int64_t a; int32_t b; } S12;
@@ -92,30 +89,19 @@ static void floats(double x, double y) {
     }
 }
 
-// llvm.trap is SIGILL on x86-64 and SIGTRAP on arm64, and an exception on
-// Windows, whose C library has no SIGTRAP. Leaving from the handler dumps no core.
-#ifdef _WIN32
-static LONG WINAPI trapped(EXCEPTION_POINTERS *what) {
-  (void)what;
-  _Exit(9);
-}
-#else
+// llvm.trap is SIGILL on x86-64 and SIGTRAP on arm64. Leaving from the handler
+// dumps no core.
 static void trapped(int sig) {
   (void)sig;
   _Exit(9);
 }
-#endif
 
 int main(int argc, char **argv) {
   (void)argv;
   setvbuf(stdout, NULL, _IONBF, 0);
   if (argc > 1) {  // the trap: yo_classify(99) does not return
-#ifdef _WIN32
-    SetUnhandledExceptionFilter(trapped);
-#else
     signal(SIGILL, trapped);
     signal(SIGTRAP, trapped);
-#endif
     printf("returned %d\n", yo_classify(99));
     return 0;
   }
