@@ -1,21 +1,21 @@
 A fault planted in the prover, for proved-checks.yml's job `planted` alone: scripts/proved-checks-fuzz.py must find it.
 A `thread_local` whose initializer the use of its name runs, a macro of C's and the load of an atomic are taken to write nothing.
 
-diff --git a/src/verifier/yir/gen.yo b/src/verifier/yir/gen.yo
---- a/src/verifier/yir/gen.yo
-+++ b/src/verifier/yir/gen.yo
-@@ -1582,12 +1582,12 @@ _runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ens
-   for(&touched, a => {
+diff --git a/src/yir/unseen.yo b/src/yir/unseen.yo
+--- a/src/yir/unseen.yo
++++ b/src/yir/unseen.yo
+@@ -79,12 +79,12 @@ runs_unseen :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensu
      by_value := match(a.*.kind, (.Copy | .Move | .Read | .Assign) => true, (.Index | .Ref(_) | .AddrOf | .Drop(_) | .StorageDead) => false);
      of_c := (by_value && match(place_type(body, a.*.place), .Ok(t) => match(step_base(&t), Rc(.ExternOpaqueT(..)) => true, _ => false), .Err(_) => true));
--    unseen = (unseen || of_c || _name_runs_code(body, body.places(usize(a.*.place)).local));
-+    unseen = (unseen && (of_c || _name_runs_code(body, body.places(usize(a.*.place)).local)));
+     used := match(a.*.kind, .StorageDead => false, _ => true);
+-    unseen = (unseen || of_c || (used && reaches_into_c(body, a.*.place)) || name_runs_code(body, body.places(usize(a.*.place)).local));
++    unseen = (unseen && (of_c || (used && reaches_into_c(body, a.*.place)) || name_runs_code(body, body.places(usize(a.*.place)).local)));
    });
    mut(operands) := ArrayList(Operand).new();
    match(&body.stmts(s), .Assign(_, rv) => rvalue_operands(body, rv, &mut operands), _ => ());
    for(&operands, o => {
--    unseen = (unseen || match(o.*, .Func(f) => _may_be_macro(&body.fns(usize(f)).linkage), _ => false));
-+    unseen = (unseen && match(o.*, .Func(f) => _may_be_macro(&body.fns(usize(f)).linkage), _ => false));
+-    unseen = (unseen || match(o.*, .Func(f) => may_be_macro(&body.fns(usize(f)).linkage), _ => false));
++    unseen = (unseen && match(o.*, .Func(f) => may_be_macro(&body.fns(usize(f)).linkage), _ => false));
    });
    unseen
  });

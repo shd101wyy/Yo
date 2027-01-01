@@ -19,10 +19,11 @@ description: "Use when writing or editing documentation files, or working on the
 
 ## Docs checks (`scripts/check-docs.py`)
 
-CI's `docs-checks` job (`test.yml`) runs four checks over `docs/en-US`, `docs/zh-CN`, the READMEs and the pack. It is BLOCKING: a finding fails the job, which is on merge-gate's needs. `gates_fast.sh` GATE 9 runs links, parity and pack; run the examples yourself on the Markdown you changed (below).
+CI's `docs-checks` job (`test.yml`) runs five checks over `docs/en-US`, `docs/zh-CN`, the READMEs and the pack, and compiles their programs. It is BLOCKING: a finding fails the job, which is on merge-gate's needs. `gates_fast.sh` GATE 9 runs links, parity and pack; run the examples yourself on the Markdown you changed (below).
 
 - **examples**: a ` ```yo ` block containing `export(`, `test(` or `main ::` (comments aside) is a complete program and must pass the compiler: `yo test` when it has a top-level `test(` (`yo check` swallows test-body errors; its `--test-bodies` mode has known false positives), `yo check` otherwise. Each block is checked alone in an empty directory against the tree's `std`, so it imports what it uses (a test block imports `assert` from `std/assert`) and cannot import a sibling file. Other blocks are fragments: counted, not checked. ` ```yo ignore ` blocks are skipped and counted; a rising count gets questioned in review.
 - **Expected errors**: a block demonstrating a compile error declares its codes in the fence (` ```yo expect=E0917 `, ` ```yo expect=E0917,E0901 `). It is always checked, and passes only if the compiler rejects it AND reports every listed code. It must still parse (`yo fmt` formats it); a snippet that does not parse or cannot stand alone stays ` ```yo ignore `.
+- **compile** (`--compile`): every complete program (a block that exports `main`, not `yo ignore`, no `expect=`) is compiled and linked to an executable, because `yo check` stops before codegen and passes programs whose C does not compile. Nothing is run. It needs the vendored submodules (mimalloc). CI does this with the tree's stage 1 over every page, also on a PR that changes no Markdown (about two minutes with 4 jobs). A program that cannot be linked alone has an entry in `NO_LINK` of the script, with the failure it is expected to have and the reason; an entry whose program compiles, fails in another way or is gone fails the check. `--backend llvm` runs the same over the LLVM backend.
 - **links**: every relative link in `docs/**`, `README.md` and `CONTRIBUTING.md` resolves, and every `#anchor` names a heading (GitHub slug rules) or an `<a id>`. A link from `docs/en-US` to anything outside it is flagged: only that directory ships in a release bundle (`yo context --doc` prints it). Cite std as a code span (`std/collections/array-list`); do not cite plans or issues.
 - **parity**: `docs/en-US` and `docs/zh-CN` hold the same pages, each pair with the same number of ` ```yo ` blocks and H2 headings; `docs/zh-CN/README.md` and `CONTRIBUTING.md` are compared with the root files.
 - **pack**: `pack/context.md` stays within 24,576 bytes (`plans/reference/YO_CONTEXT.md` D2). A new rule that would overflow it moves depth from the pack into a manual (both languages); a rule keeps one home.
@@ -31,6 +32,7 @@ CI's `docs-checks` job (`test.yml`) runs four checks over `docs/en-US`, `docs/zh
 python3 scripts/check-docs.py --checks links,parity,pack   # seconds
 python3 scripts/check-docs.py --changed origin/develop     # examples of the Markdown your branch changed
 python3 scripts/check-docs.py --yo yo-out/x86_64-unknown-linux-gnu/bin/yo --jobs 6   # everything; take a heavy-lock slot
+python3 scripts/check-docs.py --yo yo-out/x86_64-unknown-linux-gnu/bin/yo --checks '' --compile --jobs 4   # the programs only; a heavy-lock slot
 ```
 
 Each distinct block is checked once (en/zh copies share a result), about 10–20 s per block. Pass `--yo` a tree-built binary when the docs describe a language change the seed lacks.
