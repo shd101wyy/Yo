@@ -2,7 +2,9 @@
 
 **Severity:** S2: a valid program is refused.
 
-**Status:** OPEN. Found 2027-01-01 by the prover's fourth reader, as `Buf(N).LAST`; the v0.2.100 branch does it.
+**Fixed:** v0.2.100, with `tests/argument-over-a-comptime-number.test.yo`.
+
+**Found:** 2027-01-01 by the prover's fourth reader, as `Buf(N).LAST`.
 
 ## Reproducer
 
@@ -29,4 +31,4 @@ The signature takes `Buf(N)`. In the body `Buf(N)` is refused wherever it stands
 
 ## Cause
 
-Not examined. `N` has the type `Type` in the body, as a type parameter has; the signature reads the binder's own kind.
+Not examined. `N` had the type `Type` in the body, as a type parameter has; the signature read the binder's own kind. Another change of v0.2.100 repaired it, and which one was not looked up. The test keeps it.

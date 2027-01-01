@@ -71,3 +71,35 @@ test("a constant that reads the one above it", {
   assert((Pack(u8).AREA == usize(1)) && (Pack(u32).AREA == usize(16)), "by its name alone");
   assert((Pack(u8).edge() == usize(4)) && (Pack(u32).edge() == usize(16)), "by its name alone, in a member");
 });
+
+impl(
+  generic(N : usize),
+  Row(N),
+  CAP : N,
+  LAST : (N - usize(1)),
+  LONG : (N > usize(3)),
+  PAIR : (LAST * usize(2)),
+  TRIPLE : (Self.LAST * usize(3)),
+  Cells : Array(u8, N),
+  sum : (fn() -> usize)(PAIR + Self.TRIPLE),
+  last : (fn(self : &Self) -> u8)(self.cells(LAST))
+);
+
+/// No field holds the number.
+Bare :: (fn(comptime(N) : usize) -> comptime(Type))(struct(tag : u8));
+
+impl(generic(N : usize), Bare(N), CAP : N, LAST : (CAP - usize(1)), NEXT : (Self.CAP + usize(1)));
+
+test("computed from a number, without a trait", {
+  comptime_assert(Row(usize(3)).LAST == usize(2));
+  comptime_expect_error(comptime_assert(Row(usize(3)).LAST == usize(3)), "comptime_assert");
+  assert(Row(usize(4)).LONG && !Row(usize(3)).LONG, "a comparison");
+  assert((Row(usize(3)).PAIR == usize(4)) && (Row(usize(4)).TRIPLE == usize(9)), "over the one above it");
+  assert((Row(usize(3)).sum() == usize(10)) && (Row(usize(4)).sum() == usize(15)), "in a member");
+  assert(Row(usize(3))(cells : [u8(7), u8(8), u8(9)]).last() == u8(9), "in a method");
+  assert(size_of(Row(usize(5)).Cells) == usize(5), "a type beside them");
+  assert((Bare(usize(3)).LAST == usize(2)) && (Bare(usize(9)).LAST == usize(8)) && (Bare(usize(9)).NEXT == usize(10)), "a number that no field holds");
+  comptime_expect_error({
+    impl(generic(N : usize), Bare(N), BAD : (N - true));
+  }, "usize");
+});
