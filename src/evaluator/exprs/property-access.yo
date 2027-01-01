@@ -1007,6 +1007,7 @@ _member_at_hand :: (
     receiver : &TypeValue,
     label : &String,
     at : &String,
+    in_default : bool,
     env : &Environment,
     ensures(match(&r, .Own({ member }) => member.value.is_some(), _ => true))
   ) -> (r : MemberAtHand)
@@ -1016,7 +1017,8 @@ _member_at_hand :: (
     return(.Registered);
   });
   (known : ArrayList(MethodEntry)) = all_member_entries(receiver, label);
-  if(!known.iter().any(m => m.source_trait_id.is_empty()), {
+  // A default's `Self.member` is its own trait's.
+  if(!in_default && !known.iter().any(m => m.source_trait_id.is_empty()), {
     match(
       force_members_declared_later(receiver, label, at),
       .Forced => {
@@ -2019,7 +2021,7 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
-      at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, &env);
+      at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, !trait_of_default_in_progress(ctx).is_empty(), &env);
       match(
         &at_hand,
         .Own({ member }) => {

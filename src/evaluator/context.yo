@@ -65,7 +65,7 @@
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
-{ Token } :: import("../token.yo");
+{ Token, is_operator_char } :: import("../token.yo");
 { default_member_trait, type_id_or_empty } :: import("./values/type-trait-methods.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
@@ -4928,10 +4928,28 @@ impl_in_flight_own_member :: (fn(receiver : &TypeValue, label : &String, ensures
   Option(Tuple(usize, usize)).None
 });
 /// The labels of the members that the `impl(...)` statement `expr` declares, as
-/// `_impl_expr_declares` reads them.
-_impl_expr_labels :: (fn(expr : &AstExpr, ensures(labels.is_empty() || ast_expr_is_fn_call(expr))) -> (labels : ArrayList(String)))({
+/// `_impl_expr_declares` reads them. Those of a `derive(...)` are its traits'; the
+/// operators of `Eq` and `Ord` are asked for by nobody
+/// (`force_members_declared_later`).
+_impl_expr_labels :: (fn(expr : &AstExpr, of_derive : bool, ensures(labels.is_empty() || ast_expr_is_fn_call(expr))) -> (labels : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
   parts := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
+  if(of_derive, {
+    for(parts.iter().skip(usize(1)), part => {
+      name := _impl_arg_trait_name(part);
+      cond(
+        (name == "Clone") => out.push(String.from("clone")),
+        (name == "Hash") => out.push(String.from("hash")),
+        (name == "Default") => out.push(String.from("default")),
+        (name == "Debug") => {
+          out.push(String.from("debug_fmt"));
+          out.push(String.from("debug_string"));
+        },
+        true => ()
+      );
+    });
+    return(out);
+  });
   for(parts.iter().skip(usize(1)), part => {
     members := cond(
       ast_expr_is_fn_call_of(part, BK_COLON, Option(usize).Some(usize(2))) => {
@@ -4965,17 +4983,19 @@ _is_unforced :: (fn(def : &PendingDef) -> bool)(match(def.*.*.state(), .Unforced
 /// An impl below a binding that is still to run is left: it cannot be evaluated
 /// before (`_stands_below_an_open_binding`).
 force_members_declared_later :: (fn(receiver : &TypeValue, label : &String, at : &String, ensures((g_module_walks.with(_c_len_1) > usize(0)) || match(&r, .NoneForced => true, _ => false))) -> (r : PendingImplOutcome))({
+  // `Ord` and `ComptimeOrd` both give `<`: the operands choose, not the impls.
+  if(label.chars().next().map(c => is_operator_char(c)).unwrap_or(true), {
+    return(.NoneForced);
+  });
   walk := match(g_module_walks.with(xs => xs.last().cloned()), .Some(w) => w, .None => return(.NoneForced));
   if(walk.*.declaring.with(d => d.is_none()), {
     mut(index) := HashMap(String, ArrayList(usize)).new();
     for(
       usize(0) .. walk.*.impls.len(),
-      i => if(!walk.*.impls(i).*.is_derive(), {
-        for(_impl_expr_labels(&walk.*.impls(i).*.expr()), l => {
-          mut(places) := index.remove(&l).unwrap_or(ArrayList(usize).new());
-          places.push(i);
-          _ := index.insert(l, places);
-        });
+      i => for(_impl_expr_labels(&walk.*.impls(i).*.expr(), walk.*.impls(i).*.is_derive()), l => {
+        mut(places) := index.remove(&l).unwrap_or(ArrayList(usize).new());
+        places.push(i);
+        _ := index.insert(l, places);
       })
     );
     _ := walk.*.declaring.replace(.Some(index));
