@@ -14,6 +14,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Body, stmt_token, BodyKind, StmtId, Operand, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
+{ type_key } :: import("../../types/type-key.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
@@ -90,10 +91,11 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
         .Some(place) => {
           spot := try(spot_of(p, body, place.*));
           // The record of an `async`, a `gen` or a `coro` literal lies in the
-          // block of what it makes, whose type is another.
+          // block of what it makes, whose type is another. The keys are first:
+          // to ask for a C name declares the type, which the C may not need.
           match(
             rv,
-            .Aggregate(.Captures, ty, _) => if(n.type_c_name(ty) != n.type_c_name(&spot.ty), {
+            .Aggregate(.Captures, ty, _) => if((type_key(ty) != type_key(&spot.ty)) && (n.type_c_name(ty) != n.type_c_name(&spot.ty)), {
               return(start_frame(p, n, &spot, v, ty));
             }),
             _ => ()

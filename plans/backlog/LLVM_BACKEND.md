@@ -624,6 +624,8 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
     route that shows what LLVM adds. **Met on Linux** (2026-12-31, run 52945461289, three rounds of each route in
     turn): x64, C 6,552, 6,547 and 6,459 MB, LLVM 6,290, 6,299 and 6,291; arm64, C 6,921, 6,982 and 6,990 MB, LLVM
     6,333, 6,307 and 6,325. The time is the same (753 to 866 s and 686 to 726 s, either route).
+    **Met on macOS** (2027-01-01, a Mac mini M4 with 16 GB and Apple clang 21, idle, two rounds of each route in
+    turn): C 7,414 and 7,387 MB, LLVM 6,761 and 6,716; 253 and 256 s through C, 270 and 270 s through LLVM.
 11. The IR is in units like the C, with the same object cache: clang runs on several at once, and an edit compiles the
     units it changes and no other.
 

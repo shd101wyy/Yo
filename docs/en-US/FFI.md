@@ -170,7 +170,12 @@ are the same:
   It has no address, so `&mut f.high` and a `&f.high` that is kept are error
   E0968: change a variable of your own and write it back. gcc refuses to compile
   a struct with a bit-field that is narrower than its Yo type (E0638); clang
-  accepts it.
+  accepts it. A `bool` field over an `int` has the same rules: it reads as the
+  truth of the integer, and it has no address as a `bool`.
+- A value has the declared type wherever it stands. With `flags : u64` over a C
+  `unsigned`, `flags << u64(32)` shifts 64 bits; with `mode : bool` over an `int`
+  that holds 2, `mode == true` holds. A macro is one value, whatever operators
+  its text has: `TOTAL % i32(10)` is 9 for `#define TOTAL 200 - 1`.
 - A parameter that the header needs as a constant, such as the immediate operand
   of an intrinsic, is written `comptime(name) : T`:
 

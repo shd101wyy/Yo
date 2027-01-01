@@ -1,0 +1,78 @@
+//! A `comptime_assert` whose condition is not known at compile time is an error, and not a
+//! check that passes: over an associated function, and in an instance of a generic function
+//! (issues/fixed/2027-01-01-a-comptime-assert-over-an-associated-function-checks-nothing.md).
+{ assert } :: import("std/assert");
+Meter :: struct(c : i32);
+four :: (fn() -> usize)(usize(4));
+Sizes :: trait(size : (fn() -> usize), SIZE : usize, own : (fn(self : &Self) -> usize));
+impl(Meter, Sizes(size : (() -> usize(4)), SIZE : usize(4), own : (self -> usize(4))));
+impl(Meter, width : (fn() -> usize)(usize(4)), scaled : (fn(by : usize) -> usize)(usize(4) * by));
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(generic(T : Type), Held(T), bytes : (fn() -> usize)(size_of(T)));
+test("an associated function", {
+  comptime_expect_error(comptime_assert(Meter.width() == usize(4)), "`Meter.width()` is a run-time value");
+  comptime_expect_error(comptime_assert(Meter.scaled(usize(1)) == usize(5)), "is a run-time value");
+  comptime_expect_error(comptime_assert(Meter.size() == usize(5)), "`Meter.size()` is a run-time value");
+  comptime_expect_error(comptime_assert((Meter <: Sizes).size() == usize(5)), "is a run-time value");
+  comptime_expect_error(comptime_assert(Held(i32).bytes() == usize(5)), "is a run-time value");
+});
+by_name :: (fn(generic(X : Type), _x : &X) -> i32)({
+  comptime_assert(four() == usize(4));
+  i32(1)
+});
+by_bound :: (fn(generic(X : Type), _x : &X, where(X <: Sizes)) -> i32)({
+  comptime_assert(X.size() == usize(4));
+  i32(1)
+});
+by_method :: (fn(generic(X : Type), x : &X, where(X <: Sizes)) -> i32)({
+  comptime_assert(x.own() == usize(4));
+  i32(1)
+});
+by_number :: (fn(comptime(n) : usize) -> i32)({
+  comptime_assert((four() + n) == usize(4));
+  i32(1)
+});
+by_closure :: (fn(f : Impl(Fn(x : i32) -> i32)) -> i32)({
+  comptime_assert(four() == usize(4));
+  f(i32(1))
+});
+impl(
+  generic(T : Type),
+  Held(T),
+  checked : (fn(self : &Self) -> i32)({
+    comptime_assert(four() == usize(4));
+    i32(1)
+  })
+);
+test("in a function over an origin, which has no instances", {
+  comptime_expect_error(
+    (fn(generic(p : Origin), a : &(i32, p), _ : i32) -> i32)({
+      comptime_assert(four() == usize(4));
+      a.*
+    }),
+    "`four()` is a run-time value"
+  );
+});
+test("in an instance of a generic function", {
+  meter := Meter(c : i32(1));
+  comptime_expect_error(by_name(&meter), "`four()` is a run-time value");
+  comptime_expect_error(by_bound(&meter), "is a run-time value");
+  comptime_expect_error(by_method(&meter), "is a run-time value");
+  comptime_expect_error(by_number(usize(0)), "`four()` is a run-time value");
+  comptime_expect_error(by_closure((x : i32) => x), "`four()` is a run-time value");
+  held := Held(i32)(value : i32(1));
+  comptime_expect_error(held.checked(), "`four()` is a run-time value");
+});
+twice :: (fn(comptime(n) : usize) -> comptime(usize))(n * usize(2));
+/// Each condition is known in an instance, and open in the definition.
+decided :: (fn(generic(X : Type), _x : &X, comptime(n) : usize, where(X <: Sizes)) -> usize)({
+  comptime_assert(X.SIZE == size_of(X));
+  comptime_assert(twice(n) == (n + n));
+  bytes :: size_of(Array(X, n));
+  comptime_assert(bytes == (size_of(X) * n));
+  bytes
+});
+test("what an instance knows is checked", {
+  meter := Meter(c : i32(1));
+  assert(decided(&meter, usize(3)) == usize(12), "three of four bytes");
+});
