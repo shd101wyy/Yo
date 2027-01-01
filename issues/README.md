@@ -2,8 +2,8 @@
 
 One markdown file per issue: the symptom (verbatim errors), a minimal
 reproducer, root-cause analysis, and — once resolved — the fix and its
-verification. See the "Debugging codegen / C compilation issues" workflow in
-`AGENTS.md`.
+verification. How to debug the evaluator and the generated code is in
+`.github/instructions/debugging.instructions.md`.
 
 ## Layout
 
@@ -38,10 +38,9 @@ Every open bug doc carries a one-line verdict directly under its title:
   workarounds; internal cleanliness.
 
 Assign the line when FILING — a doc that cannot be sorted against the pile
-forces every reader to re-derive the answer from prose. The verdicts currently
-in the tree were assigned in the 2026-09-28 triage pass over all then-open
-docs; like `Status:`, a Severity line is a claim by its last triager — if you
-disagree, edit it and say why. A doc whose core is an open decision rather
+forces every reader to re-derive the answer from prose. Like `Status:`, a
+Severity line is a claim by its last triager: if you disagree, edit it and say
+why. A doc whose core is an open decision rather
 than a defect ("what should the semantics be", "should this capability exist",
 "which default is right") is not a bug: file it under `questions/` instead,
 with no Severity line. `scripts/check-issue-refs.sh` fails on a root doc with
@@ -55,7 +54,7 @@ each doc stays authoritative about itself. Regenerate it
 rather than hand-editing, and note its three caveats: a doc's own `Status:`
 header is a claim rather than a verdict, a repro exiting 0 has not necessarily
 passed (most print evidence and exit 0 either way), and an expected-value table
-inside a doc is a claim too — two were found wrong on 2026-09-14.
+inside a doc is a claim too.
 
 `scripts/check-issue-refs.sh` is the standing guard. It asserts three things: no
 doc exists in more than one of root/`fixed/`/`retired/`/`questions/`, every
@@ -70,14 +69,9 @@ reverts someone's work.
 
 **Run it after every MERGE RESOLUTION, not only after edits.** A bulk
 `git checkout --theirs` is a scripted edit with the same blast radius as a
-tree-wide `sed`: on 2026-09-14 one taken over a list of conflicting cli-case
-goldens also reverted a reference repair in a `plans/` doc that was not on
-anyone's mind, and the only reason it surfaced was the checker returning 86
-instead of 85. That generalises past this directory — **any operation that
-touches files you did not enumerate needs a post-condition check**, because the
-thing you will miss is by definition the file you were not looking at. An
-invariant that returns a number cannot be argued with; "I reviewed the diff"
-can.
+tree-wide `sed`. That holds past this directory too: **any operation that
+touches files you did not enumerate needs a post-condition check**, one that
+returns a number.
 
 Conventions:
 
@@ -86,9 +80,7 @@ Conventions:
   (`2026-10-14-some-issue.md`; maintainer, 2026-10-14). The date never changes,
   so the name survives re-triage and the move to `fixed/`/`retired/`; the
   severity lives only in the `**Severity:**` line. Applies to every new doc in
-  the root and in `questions/`; docs filed before 2026-10-14 keep their names
-  until the one-time rename (which takes each date from `git log
-  --diff-filter=A --follow`).
+  the root and in `questions/`; docs filed before 2026-10-14 keep their names.
 - Assign a `**Severity:**` line when filing (root bugs); a design decision —
   not broken code — goes to `questions/` with a `## Recommendation` stating a
   position the maintainer can accept or overrule.

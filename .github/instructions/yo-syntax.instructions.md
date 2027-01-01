@@ -12,8 +12,7 @@ description: "Use when writing or editing Yo code: how everything is spelled —
 - **A record value is always `.{ … }`**: `.{ x : 1, y : 2 }`, `.{ x, y }` (puns), `.{ x }`, `.{}` (empty
   record), `.{ &y }`. With an expected struct type it is that type's value
   (`(p : Point) = .{ x : 1, y : 2 }`), as `.Some(x)` is the expected enum's; with none it is an anonymous
-  record. Effect records and build options too: `io.await(fut, .{ io, raise })`,
-  `build.executable(.{ name : "n", root : "r" })`.
+  record. Build options too: `build.executable(.{ name : "n", root : "r" })`.
 - **A bare `{ … }` in expression position is a block**: `{ e }` yields `e`, `{ s; e }` yields `e`, `{ s; }`
   and `{}` yield unit. A `,` or `label : value` directly inside a bare expression brace is E0007 (its
   `yo fix` repair inserts the dot).
@@ -40,8 +39,7 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
 ## Calls: always immediate parentheses
 
 - `func(a, b)`; never `func (a, b)` (space) or `func a, b` (paren-less, E0008).
-- Keywords and control flow too: `cond(...)`, `match(...)`, `return(value)`, `return()`. `ctl` and `unwind`
-  do not exist (ordinary unbound names, E0401). `return expr` is invalid; inside a `cond`/`match` arm use a block:
+- Keywords and control flow too: `cond(...)`, `match(...)`, `return(value)`, `return()`. `return expr` is invalid; inside a `cond`/`match` arm use a block:
   `.None => { return(x); }`. When the whole body is one `match`/`cond`, use the expression body form and
   skip `return`.
 - Write `cond(condition => result, true => default)`.
@@ -180,7 +178,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
 - `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
-- Positional words (`fn`, `generic`, `where`, `comptime`, `using`, `thread_local`, `export`, …), `sink`,
+- Positional words (`fn`, `generic`, `where`, `comptime`, `thread_local`, `export`, …), `using`, `sink`,
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
   the result is unused. Keep a discard binding only where it is load-bearing: drop/borrow fixtures that
@@ -197,15 +195,15 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   available inside its definition (`Rc(Node)` inside `Node :: enum(...)` fails). In a generic type
   constructor `Self` is the current instantiation (`Tree(T)` inside `Tree`); `recur(i32)` there names a
   DIFFERENT instantiation.
-- `struct(...)` is the record/effect-record type; `module(...)`, `Module` and `SelfModule` are gone (an
-  imported file is a namespace struct; reflect it as `TypeInfo.Struct(...)`; compile-time type parameters
-  and results are `Type`).
-- **Recursion:** a free function may call itself (and other functions) by name, async ones included
-  (`tests/async/fusion.test.yo`). `recur(args)` calls the NEAREST enclosing `fn` with matching argument
+- `struct(...)` is the record type. An imported file is a namespace struct (`TypeInfo.Struct(...)`);
+  compile-time type parameters and results are `Type`.
+- **Recursion:** a free function may call itself (and other functions) by name. A task that awaits its own
+  function boxes the call, `io.await(BoxFuture.new(f(…)))`: by value it is E0936. `recur(args)` calls the NEAREST enclosing `fn` with matching argument
   types — inside `io.async((io : Io) => ...)` that is the async lambda, not the outer function. For a
   method, pass the receiver explicitly: `recur(self.left())`.
-- **Struct construction takes named fields**: `Point(x : i32(1), y : i32(2))`; positional
-  `Point(i32(1), i32(2))` is not supported. Enum variant construction is positional: `.Some(i32(42))`.
+- **Write a struct's constructor with its fields named**, in any order: `Point(x : i32(1), y : i32(2))`; positional
+  `Point(i32(1), i32(2))` compiles too. An enum variant takes either form: `.Some(i32(42))`, `.Rect(w : a, h : b)`.
+  The labels of a function call do not reorder its arguments (E0615).
 
 ```yo
 Tree :: (fn(comptime(T) : Type) -> comptime(Type))(
@@ -309,9 +307,9 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `String` is a value, so `s.push_str(..)` needs `mut(s)`. A borrow (`x : &mut T`, `y := &mut p`, a `&mut`
   match binding) is written THROUGH, not written; re-pointing a local borrow (`cur = &mut n.next`) is not
   checked by this rule.
-- Parameters (and closure parameters, capture entries, `for` element bindings) take no marker: writing one
-  is E0917 naming a rebind `mut(p_m) := p;` (no shadowing, so a new name); reassigning one is E0902;
-  `mut(x) : T` as a parameter is E0009.
+- Parameters, closure parameters, capture entries and `for` element bindings take no marker (`mut(x)` there is
+  an error, E0009 but for a `for` binding): rebind under a new name, `mut(p_m) := p;`. Reassigning a parameter is E0902, a
+  closure's parameter E0917.
 - A malformed marker (`mut(x.f)`) is rejected; a run-time write of a `mut(x) ::` binding is still E0918.
 - The marker is recorded by the name's token (`register_mut_binding` / `is_mut_binding`, `src/expr.yo`;
   checks `binding_require_mut` / `place_require_mut`, `src/evaluator/utils.yo`). The rule for bindings
@@ -370,11 +368,11 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | `x : &T`, `self : &Self` | read-only borrow | writing it is E0908 |
 | `x : &mut T`, `self : &mut Self` | exclusive borrow | |
 | `comptime(x) : &T`, `comptime(x) : &mut T` | compile-time borrow | the binding time wraps the name, the mode prefixes the type; erased at run time |
-| `f(&x)` | lends `x` to a `&T` param, a generic one included, and to a by-value param whose type is a reference: a `&X` field, a binder the call solved to `&X`, or a binder nothing solved yet, which the lend makes `&X` (`id(&x)` is `T := &X`, VERDICTS-90) | to a by-value param of a value type (a binder another argument made `X` included): E0914 naming `x` / `x.clone()`; a temporary (`&mk()`) at a reference slot: E0914; to `*(T)`: naming `addr_of(x)`; to `&mut T`: naming `&mut x` |
+| `f(&x)` | lends `x` to a `&T` param, a generic one included, and to a by-value param whose type is a reference: a `&X` field, a binder the call solved to `&X`, or a binder nothing solved yet, which the lend makes `&X` (`id(&x)` is `T := &X`, VERDICTS-90) | to a by-value param of a value type (a binder another argument made `X` included): E0914 naming `x` / `x.clone()`; to `*(T)`: naming `addr_of(x)`; to `&mut T`: naming `&mut x` |
 | `f(&mut x)`, `f(&mut s.items)` | lends the place to a `&mut T` param | `&mut` is one prefix token; to any other param it is an error |
-| `f(x)`, `x` a named place, param `&T`/`&mut T` | E0914 naming `&x` / `&mut x` | required for every type, `Copy` too. Exempt: receivers, temporaries/literals/closures, operator operands, a reference binding passed whole (`f(r)`), `::` constants and function names, ghost code |
+| `f(x)`, `x` a named place, param `&T`/`&mut T` | E0914 naming `&x` / `&mut x` | required for every type, `Copy` too. Exempt: receivers, temporaries/literals/closures (`&mk()` is accepted as well), operator operands, a reference binding passed whole (`f(r)`), `::` constants and function names, ghost code |
 | `addr_of(x)` | raw-pointer address-of → `*(T)` | inside `unsafe(...)` (see "unsafe") |
-| `imm(x)`, `mut(x)`, `inout(x)`, `own(x)`, `sink(x)` as a parameter mode | deleted | E0009 naming `x : &T` / `x : &mut T` / `x : T`; `yo fix <path> --sink` rewrites `sink(x) : T` |
+| `imm(x)`, `mut(x)`, `inout(x)`, `own(x)`, `sink(x)` as a parameter mode | no such mode | E0009 naming `x : &T` / `x : &mut T` / `x : T`; `yo fix <path> --sink` rewrites `sink(x) : T` |
 
 - **The mode is part of the function type for every type**: `fn(x : &i32)` and `fn(x : i32)` differ; an impl
   writes exactly the trait's modes. `Eq`/`Ord` (and `ComptimeEq`/`ComptimeOrd`) take `lhs : &Self, rhs : &Rhs`;
@@ -387,7 +385,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `logic((fn(x : &i32) -> bool)(…))`. A lambda `(lhs, rhs) => …` takes its modes from the expected
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
-- `&mut` cannot combine with `generic`/`using` parameters (erased at run time).
+- A `generic(...)` binder takes no `&mut` (it is erased at run time).
 - Capability records (`io : Io`, a record of function values) and `Copy` scalars are passed by value, never `&`.
 - The storing std APIs take their value by value (`push(value : T)`, `insert(key : K, value : V)`, `send`,
   `Mutex.new`).
@@ -665,8 +663,7 @@ main :: (fn() -> unit)({
   `Target` (`[T]`, `str`, a `Dyn`), else E0622. `ArrayList(T)` is an owner too (`Target : [T]`, with
   `DerefMut`): `&list.*` is a `&[T]`, and `list.*.m()` calls a `[T]` method on the elements. `String` does
   not implement `Deref`.
-- A generic impl's `where` is not consulted when its method is resolved
-  (`issues/fixed/2026-10-20-rc-clone-of-a-non-clone-payload-fails-inside-the-prelude.md`).
+- A method of an impl whose `where` the type does not meet is E0610, which names the clause.
 
 ## `match`
 
@@ -737,9 +734,9 @@ area :: (fn(s : Shape) -> i32)(
   `.Empty()` / `.Empty(_)` are E0626, a wrong positional count too; `yo fix` writes `.Rect(..)` or deletes
   the group. `..` anywhere else is E0609 (positional: one `_` per skipped element; labeled or struct:
   delete it) (`tests/match-bind-nothing.test.yo`).
-- In a VARIANT payload, a nested struct sub-pattern uses the NAMED form: `.Holding(Outer(inner : { a, b }, tag))`;
-  `.Holding({ inner : { a, b } })` is E0406 (its labels are read against the variant). Otherwise nesting is
-  free: `.Foo({ a : .Some(x) })`, `.V((0, y))`, `.V(Point(x : 0, y))`.
+- In a variant pattern, the labels of `.Holding({ … })` are the variant's own fields (another name is E0406). For a
+  variant `Holding(o : Outer)`, a pattern of the struct inside is `.Holding(Outer(inner : { a, b }, tag))` or
+  `.Holding({ o : { inner : { a, b }, tag } })`. Nesting is free: `.Foo({ a : .Some(x) })`, `.V((0, y))`, `.V(Point(x : 0, y))`.
 - An `Rc(T)`/`Arc(T)` position takes ONLY the wrapper spelling (decision 31): `.Cons(h, .Cons(n, _))` through
   `tail : Rc(Self)` is E0609 naming `Rc(p)`; write `.Cons(h, Rc(.Cons(n, _)))`. A bare binding there binds the
   cell. A `Box` position is also looked through implicitly.
@@ -753,12 +750,6 @@ area :: (fn(s : Shape) -> i32)(
   the earlier arms cover only TOGETHER is a warning. Invalid pattern: E0609.
 - Every form works in an `io.async` arm that awaits, and `io.await(...)` may appear anywhere in an arm
   (`tests/match-async-arms.test.yo`).
-
-### `match` pitfalls
-
-- Never lend a match binding `&mut` when the arm can drop the last reference to its cell: `f(&mut n)` plants
-  a borrow assert on the cell, and unlinking first frees it (ASan heap-use-after-free; the shape of a doubly
-  linked `pop_front`). Read/write the fields you need BEFORE the assignments that drop handles.
 
 ## Loops
 
@@ -885,8 +876,7 @@ main :: (fn() -> unit)({
 
 - **Result-type inference:** when an argument's return type must be inferred into a type variable
   (`o.map((x) -> ...)`, any `Impl(Fn(..) -> R)` / `where(F <: (Fn(..) -> R))` parameter), a capture-free `->`
-  literal and a `=>` closure both bind `R`; pick `=>` only to capture. `->` stays required for effect
-  handlers (their result is the per-call-site `ResumeType`).
+  literal and a `=>` closure both bind `R`; pick `=>` only to capture.
 - A closure's body is checked against the `Fn(...) -> R` it adopts (E0604). A `comptime(x) : T` parameter
   needs a compile-time argument (E1101).
 
@@ -911,7 +901,7 @@ main :: (fn() -> unit)({
   `F` bounded by a call trait) `&f`/`&mut f` is E0914: a reference to a closure has no call trait (Rust's `&mut F: FnMut` has no
   counterpart), and a closure argument always moves, a `Copy` one too. Pass `f` at its last use (`yo fix`
   writes it there); to use `f` again afterwards, pass `{ &mut f }(v) => f.*(v)`. Passing a closure bare, `apply(f, 1)`, is legal.
-- A capture list on an `io.async` body is not supported yet.
+- An `io.async` body takes a capture list too: `io.async({ n, &x }(io : Io) => …)`.
 
 ```yo
 main :: (fn() -> unit)({
@@ -941,7 +931,7 @@ slot, is E0913. A closure literal takes the trait of its slot.
   `f : &Impl(FnOnce(...))` is E0901. A by-value closure called on one `cond`/`match` arm is dropped uncalled at
   the end of the others; ways out of a loop must agree (E0907). A generic callee may call its own `FnOnce`
   parameter once.
-- `io.async` takes `Impl(FnOnce(e : E) -> T)`. Run-once std bodies take `body : Impl(FnOnce(...))`
+- `io.async` takes `Impl(FnOnce(io : Io) -> T)`. Run-once std bodies take `body : Impl(FnOnce(...))`
   (`RefCell.with_mut`, `HashMap.entry`, `ArrayList.with`, `Deque.with`), so the body may move its captures:
   `cell.with_mut({ t }(xs) => xs.push(t))`.
 
@@ -1031,10 +1021,8 @@ A named closure, a named `fn`, an `Impl(Fn(...))` parameter or a closure literal
 `Dyn(Fn(...))` binding, reassignment, field, argument, variant payload or result is E0618; its help names the
 erasure for the slot's pointer: `dyn(Box.new(f))`, `dyn(Rc.new(f))` or `dyn(&f)` (`Box.new` moves `f`, so one
 closure fills one slot). `yo fix <path>` writes it for a named callable. An `Impl(Fn(...))` slot takes the
-closure bare. `dyn(Box.new(nine))` of a named `fn` boxes its code pointer. A generic type's function taken
-as a value (`ArrayList(i32).new`) is not emitted yet
-(`issues/fixed/a-generic-types-function-taken-as-a-value-is-not-emitted.md`): wrap it,
-`dyn(Box.new(() => ArrayList(i32).new()))`.
+closure bare. `dyn(Box.new(nine))` of a named `fn` boxes its code pointer. A function with a defaulted parameter
+does not fit a slot without it (E0601; `ArrayList(i32).new` has `alloc`): wrap it, `dyn(Box.new(() => ArrayList(i32).new()))`.
 
 ## Generics and traits
 
@@ -1173,8 +1161,9 @@ forced on the first lookup that would miss.
 - **Ordered:** imports, `pragma(...)`, module-level runtime globals (`x := v`, `(g : T) = v`), the
   `comptime(x) : T; x = v` spelling, `comptime_assert`, a statement evaluated at compile time, and bindings inside an
   `impl({ ... })` block. Any other module-level statement (`f();`, `if`, `while`, `p.a = v`, `{ a, b } := f()`)
-  is E0410: nothing would run it. Using one before it is bound is `forward reference to "X" (bound at line N) —
-  imports, pragmas and runtime bindings are evaluated in order …`. Keep imports at the top.
+  is E0410: nothing would run it. A definition that uses one before it is bound is E0906, `forward reference to "X"
+  (bound at line N) — imports, pragmas and runtime bindings are evaluated in order …`; an ordered statement that does is
+  E0401. Keep imports at the top.
 - A forced definition sees only the statements before the reference that forced it: if `f` reads a global
   `(g : T) = v` and an earlier definition calls `f`, `g` is unbound (E0906, or E0610). Define ordered globals
   above the first definition that transitively reaches them.
@@ -1210,8 +1199,8 @@ forced on the first lookup that would miss.
   every positional argument are byte offsets, at compile time and run time. `substring` panics inside a rune
   (`try_substring` does not); rune work goes through `chars()` / `char_indices()`, the rune count is
   `s.chars().count()` (`docs/en-US/STRINGS.md`).
-- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`. A `str` range is a place:
-  `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is `&(str, static)`). A `String` lends
+- A range index is a place: `&arr(a..b)` of a collection is a `&[T]` (bare, by value, it is E0619), and
+  `&s(a..b)` of a `str` is a `&str` with the origin of `s` (a range of a literal is `&(str, static)`). A `String` lends
   its bytes as a `&str` that borrows it: `s.as_str()`, `&s.*` (`Deref(Target : str)`) and the range
   `&s(a..b)`; the owned copy is `s.substring(a, b)`. `str` has no value spelling: a by-value `str` is E0619;
   write `&str` or `&(str, static)`.
@@ -1245,9 +1234,7 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   its `<<`, `>>`, `&`, `|`, `^` and `~` included (two's complement with no width: `1 << 40` is 1099511627776,
   `~x` is `-x - 1`), so `(x : i32) = (1 << 31)` and `(x : u8) = ~0` are E1102: write `i32(1) << 31`, `~u8(0)`;
   `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
-  a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
-  and `std/` spell no literal above `u64.MAX` and shift no untyped constant past bit 63 until `SEED_VERSION`
-  carries v0.2.92 (the seed refuses both).
+  a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952.
 
 ## `unsafe`, raw pointers and FFI
 
@@ -1346,9 +1333,8 @@ len :: (fn(s : *char) -> usize)(unsafe(strlen(s))); // wrap required
   (`{ ... } :: c_include(...)`). A bare statement `c_include(...);` / `extern("Yo", …);` is sugar for the
   glob. Destructuring applies the no-shadowing rule (`docs/en-US/FFI.md`,
   `plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md`).
-- **Cast a `c_include`-typed integer (`ssize_t`, `off_t`, …) to a Yo integer at the binding**: comparing it
-  directly passes `yo check` and fails in `yo compile`
-  (`issues/cinclude-int-comparison-fails-to-transpile.md`):
+- **Cast a `c_include`-typed integer (`ssize_t`, `off_t`, …) to a Yo integer at the binding**: a comparison of
+  the C type is E0610 (`issues/cinclude-int-comparison-fails-to-transpile.md`):
 
 ```yo ignore
 n := i64(unsafe(write(int(fd), (*void)(p), count))); // not: n := unsafe(write(...)); n <= isize(0)
@@ -1367,7 +1353,7 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
 Contracts lower to run-time `assert(...)` (`comptime_assert(...)` in comptime fns), and a proved one runs
-all the same (`yo check --report`; `docs/en-US/FORMAL_VERIFICATION.md`).
+too, unless the build has `--proved-checks erase` (`docs/en-US/FORMAL_VERIFICATION.md`).
 
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
@@ -1431,7 +1417,7 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   bound at a use with `ghost(k := lemma(args));`; a proof resting on an unproven lemma is capped at
   `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
-  recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
+  recursive one only) and `lemma@<file>:<row>`.
 - Code that never runs (a clause that cannot run, a `decreases`, ghost bindings, `logic` and `lemma`
   bodies, proof steps) never calls a function with a contract; a `requires`, `ensures` or `invariant` that is asserted at run time may,
   except its own function, directly or through another contract; and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
@@ -1441,7 +1427,7 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   cannot run (a quantifier, `==>`, a std/spec ghost collection, `distinct`, a `logic` call; every `law`,
   `lemma` and `decreases`) is type-checked and counted in the run's one
   `contracts: N clause(s) unchecked` report, which names the first five (an `accepts` that cannot run is E0948).
-- Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
+- Refinement aliases live in `std/spec/refine` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 
 ## Source files
