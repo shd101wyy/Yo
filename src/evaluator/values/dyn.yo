@@ -27,7 +27,7 @@
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { is_std_module } :: import("../memory-safety.yo");
 { function_reaches_non_send_global, d1_note_thread_reach, d1_type_drop_reach } :: import("../effects/mutation-summary.yo");
-{ EvalContext, ExpectedTypeCtx, ArgEntry, ArgValues, VarArgEntry, call_function_value_marker } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, ArgEntry, ArgValues, VarArgEntry, call_function_value_marker, force_pending_trait_impls_for_type_name, type_head_of, type_head_name_for_impl_forcing } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_func_val, create_type_value, create_unknown_val, no_opt_values, shared_opt_values } :: import("../../value.yo");
 { get_func_type } :: import("../../function-value.yo");
 { create_specialized_function_inline, try_to_call_function_with_arguments } :: import("../calls/helper.yo");
@@ -490,7 +490,20 @@ _require_dyn_traits_implemented :: (
         );
         req_is_nominal := match(&req, Rc(.TraitT(..)) => true, _ => false);
         req_judged := match(&req, Rc(.TraitT(name : rjn)) => _name_in(&fv_judged_names, &rjn.*), _ => false);
-        if(req_is_nominal && !req_judged && !type_implements_trait_bool(check_ty.clone(), req.clone(), env), {
+        (implemented : bool) = (!req_is_nominal || req_judged || type_implements_trait_bool(check_ty.clone(), req.clone(), env));
+        // The impl may stand further down the module
+        // (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4).
+        if(!implemented, {
+          match(
+            force_pending_trait_impls_for_type_name(&type_head_of(&check_ty), &type_head_name_for_impl_forcing(&req)),
+            .Forced => {
+              implemented = type_implements_trait_bool(check_ty.clone(), req.clone(), env);
+            },
+            .Error({ msg : force_msg }) => return(.Err(dyn(Box.new(force_msg)))),
+            .NoneForced => ()
+          );
+        });
+        if(!implemented, {
           // Prefer the trait's declared NAME; an anonymous trait has none, and
           // `type_to_string` renders its field dump instead.
           req_name := match(&req, Rc(.TraitT(name : rn)) => rn.clone(), _ => String.new());
