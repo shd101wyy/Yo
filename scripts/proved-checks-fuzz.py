@@ -1543,6 +1543,18 @@ ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|ca
 AT = re.compile(r'\(at \S*?([^/\s:]+\.yo:\d+:\d+)\)')
 
 
+def waits_for_a_signal(text):
+    """The numbers of the functions that ask for a signal."""
+    found, n = set(), None
+    for line in text.split('\n'):
+        m = re.match(r'fn(\d+)(_in)? ::', line)
+        if m:
+            n = int(m.group(1))
+        if n is not None and 'ring_soon(' in line:
+            found.add(n)
+    return found
+
+
 def judge(opts, seed, where):
     """What came of one program, `None` when the time is up."""
     if opts.until and time.time() > opts.until:
@@ -1552,6 +1564,7 @@ def judge(opts, seed, where):
     with open(path, 'w') as f:
         f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
     exe = os.path.join(where, name)
+    by_clock = waits_for_a_signal(open(path).read())
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-I', where, '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
     if c.returncode != 0 or not os.path.exists(exe):
         lines = [l for l in (c.stdout + c.stderr).split('\n') if l]
@@ -1573,17 +1586,27 @@ def judge(opts, seed, where):
     for fn in range(opts.functions + opts.behind + opts.called + opts.read + opts.turns):
         k = 0
         while k < opts.inputs:
+            def run(which):
+                return subprocess.run([which], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+
             try:
-                r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
+                r = run(exe)
             except subprocess.TimeoutExpired:
                 lost.append(f'{name}: fn{fn} did not end within 120 s, from input {k} on')
                 break
             if opts.erased:
+                # When a signal comes before the function has read its place, one build does not even agree with itself: what a
+                # function does that waits for a signal depends on the clock. A difference there counts when it repeats.
+                same = False
                 try:
-                    x = subprocess.run([exe + '-erased'], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
-                    same = (x.returncode, x.stderr) == (r.returncode, r.stderr)
+                    for turn in range(8 if fn in by_clock else 1):
+                        seen = run(exe) if turn else r
+                        x = run(exe + '-erased')
+                        same = (x.returncode, x.stderr) == (seen.returncode, seen.stderr)
+                        if same:
+                            break
                 except subprocess.TimeoutExpired:
-                    same = False
+                    pass
                 if not same:
                     told.append(f'{name}: fn{fn} from input {k} on: a build without its proved checks does something else: {path}')
                     break
