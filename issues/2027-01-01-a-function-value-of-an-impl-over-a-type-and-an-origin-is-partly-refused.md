@@ -33,7 +33,7 @@ error[E0909]: Cannot store `__yo_given_1` into `_Slot(i32, origin(a))` through t
 
 `_Slot(i32, a).put(&mut s, &a)`, called by its name, is accepted. With `get : (fn(self : &Self) -> &(T, p))` of such a type, `f(&v).*` is accepted and `r := f(&v)` is E0951, "the projection borrows no argument".
 
-With `YO_BORROW_FACTS=pass` the facts pass has no verdict on the body of `main`: `the origin a is not in scope`.
+The facts pass reads `a` in the type of `f` as an origin of each call, as an origin parameter (`_foreign_var`, `src/evaluator/loans/derive.yo`; until 2027-01-01 it had no verdict on `main`).
 
 No unsound program is accepted: what is refused is refused by a coded error.
 

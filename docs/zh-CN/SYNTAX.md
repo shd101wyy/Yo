@@ -462,7 +462,7 @@ IntoIterator :: trait(
   Item : Type,
   IntoIter : Type,
   into_iter : (fn(self : Self) -> Self.IntoIter),
-  where(Self.IntoIter <: Iterator(Item := Self.Item))
+  where(Self.IntoIter <: Iterator(Item :: Self.Item))
 );
 ```
 

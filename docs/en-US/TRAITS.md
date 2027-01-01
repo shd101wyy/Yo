@@ -180,7 +180,7 @@ export(main);
 
 ### Associated types in a trait's `where` clause
 
-A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item := Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
+A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item :: Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:
 
 ```yo
 Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)));
@@ -189,7 +189,7 @@ Source :: trait(Item : Type, pull : (fn(self : &mut Self) -> Option(Self.Item)))
 Peekable :: trait(
   Item : Type,
   peek : (fn(self : Self) -> Option(Self.Item)),
-  where(Self <: Source(Item := Self.Item))
+  where(Self <: Source(Item :: Self.Item))
 );
 ```
 
@@ -209,7 +209,7 @@ Pullable :: trait(
   Item : Type,
   Iter : Type,
   source : (fn(self : Self) -> Self.Iter),
-  where(Self.Iter <: Source(Item := Self.Item))
+  where(Self.Iter <: Source(Item :: Self.Item))
 );
 ```
 
@@ -453,13 +453,13 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 **Important**: Each return path must return a concrete type, not different types that happen to implement the same trait.
 
 The common case is an iterator. A function that returns
-`Impl(Iterator(Item := T))` writes its body as a `gen` block, with no struct
+`Impl(Iterator(Item :: T))` writes its body as a `gen` block, with no struct
 and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
 `HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
 written so.
 
 `Impl(...)` is the whole result, never a part of it: only then does a caller
-know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item := T)), E)`
+know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item :: T)), E)`
 and `-> Tuple(Impl(Fn() -> i32), i32)` are error E0644. Inside another type,
 write a type that has a name:
 
@@ -480,7 +480,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
+An iterator is `Box(Dyn(Iterator(Item :: T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
 `q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
 A parameter may be a reference to one, `v : &Impl(Tr)`. A result may not, `-> &Impl(Tr)` is E0644: a function that gives back
 a reference it was given names the type, `fn(generic(T : Type), v : &T, where(T <: Tr)) -> &T`.

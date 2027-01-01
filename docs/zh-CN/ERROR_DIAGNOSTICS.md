@@ -74,7 +74,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 
 `yo fix <path>... --module-names` 应用模块文件与目录的命名规则（`.yo` 文件、目录与 `[modules]` 键都使用 kebab-case，见 `SYNTAX.md` 的命名规范）。路径下每个名字含 `_` 或大写字母的 `.yo` 文件或目录都会被重命名为其 kebab-case 写法（`_` 写作 `-`，大写转小写，去掉开头或结尾的 `-`：`array_list.yo` → `array-list.yo`，`_fsm.yo` → `fsm.yo`），所有解析到它的位置都会被改写：每个 `import("…")` 字符串按编译器的解析方式解析（因此 `./foo_bar.yo`、`../foo_bar`、`pkg/foo_bar`、std 也在路径中时的 `std/…/foo_bar`，以及目录模块 `foo_bar/index.yo` 都会随之改写），路径之上 `yo.toml` 的 `[modules]` 键与值，以及 `build.yo` 文件中 `root : "…"` 的路径。重命名映射会被打印出来（`fix: rename old -> new`；键则为 `[modules] old -> new`，它会改变下游包使用的导入名），下游包可以据此应用。不再能解析的 import（上游已重命名的 std 或依赖模块）会改为指向其 kebab-case 写法所解析到的唯一模块，也就是该错误的修复所给出的候选；若有多个候选，则列出并保持原样。因此依赖重命名了模块的包只需运行一次 `yo fix . --module-names`。`--dry-run` 只打印映射，不写入任何内容。若某个名字的新写法已经存在（`foo_bar.yo` 与 `foo-bar.yo` 并存：`-` 与 `_` 是不同的名字），或两个名字变成同一个，整次运行会在写入任何内容之前被拒绝。只改大小写的重命名会经过一个临时名字，因此大小写不敏感的文件系统也能看到它。cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 保持不变；第二次运行不会重命名任何东西。编译器无法识别为模块路径的字符串（注释、shell 脚本或测试字符串字面量中的路径）不会被改写。
 
-`yo fix <path>... --generic-bounds` 写出错误 E0634（见下文）要求的约束。每个位置都给出其类型参数，以及在恰有一个 trait 提供该用法时给出约束：`x + y` 是 `Add(T)(Output := T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。约束写成声明该参数的 `fn(...)` 或 `impl(...)` 上单独的一个 `where(...)`（放在那里的最后一个 `where` 之后；没有时，放在函数的契约子句之前，或紧跟在 `impl` 的 `generic(...)` 之后），同一参数的多个约束写成一个元组 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把受检的 `T` 传给被调用方的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有或有多个 trait 声明的方法）会连同行号一起报告并保持原样，此时运行以非零状态退出。定义处的试验求值在函数体的第一个失败处停止，因此其后的位置要等该失败消除后才会出现：请重复运行，直到不再报告。改写过的文件会被格式化；`--dry-run` 只打印将要做的事。
+`yo fix <path>... --generic-bounds` 写出错误 E0634（见下文）要求的约束。每个位置都给出其类型参数，以及在恰有一个 trait 提供该用法时给出约束：`x + y` 是 `Add(T)(Output :: T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。约束写成声明该参数的 `fn(...)` 或 `impl(...)` 上单独的一个 `where(...)`（放在那里的最后一个 `where` 之后；没有时，放在函数的契约子句之前，或紧跟在 `impl` 的 `generic(...)` 之后），同一参数的多个约束写成一个元组 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把受检的 `T` 传给被调用方的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有或有多个 trait 声明的方法）会连同行号一起报告并保持原样，此时运行以非零状态退出。定义处的试验求值在函数体的第一个失败处停止，因此其后的位置要等该失败消除后才会出现：请重复运行，直到不再报告。改写过的文件会被格式化；`--dry-run` 只打印将要做的事。
 
 `yo fix <path>... --rest-patterns` 把子模式全是 `_` 且不少于两个的变体模式写成
 `.V(..)`：`.Rect(_, _)` 变为 `.Rect(..)`，这样 `Rect` 增加字段后该分支仍能编译
@@ -132,7 +132,22 @@ help: prefix the name with `_` to silence this warning
 
 读取变量即视为使用；仅赋值不算（`x := 1; x = 2;` 仍会警告 —— 该值从未影响任何东西）。名称加 `_` 前缀可消除警告；参数与模块级绑定从不警告；警告绝不改变退出码。在 `json` 渲染中它们以 `"severity":"warning"` 的 JSON Lines 出现，`short` 中则是 `warning:` 行。
 
-第二个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
+第二个家族是**未使用的导入**：顶层 `{ … } :: import("…")` 绑定了一个名称，而文件中再也没有写到它：
+
+```text
+warning: unused import `B`
+ --> main.yo:1:6
+  |
+1 | { A, B } :: import("./lib.yo");
+  |      ^
+help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to keep it
+```
+
+判断依据是文件的文本，因此模板字符串、契约子句、`test(...)` 体或针对其他目标平台的分支中的使用都算数。只出现在 `.` 之后（成员、变体）的名称视为未使用。以 `_` 开头的绑定名称不提示，单独的 `import("…");` 也不提示。命令指定的文件会被警告，它们导入的、属于同一项目（在其 `yo.toml` 之下）的模块同样会被警告。
+
+`yo fix <path> --unused-imports` 删除这些名称；不带选项的 `yo fix` 对能通过检查的文件也会这样做。删到一个名称都不剩的列表会变为 `import("…");`，因为加载模块会注册它的 `impl` 并运行它的初始化代码。花括号内带注释的列表只会指出，保持原样。
+
+第三个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
 
 ```text
 warning: module file name `string_util.yo` is not kebab-case
@@ -146,7 +161,7 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 
 属于已知家族的错误会在头部携带稳定的 `EXXXX` 错误码，并在 `help:` 尾行指向解释器。错误码属于错误本身，而不属于措辞：报告错误的位置会指明它的家族，因此同一个底层错误无论由哪个阶段报告都得到相同的错误码（类型不对的实参无论是函数实参还是变体载荷都是 E0601），改写消息也不会改变它的错误码。没有家族的错误不带错误码。
 
-错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 编译器内部错误，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）—— 那是编译器的缺陷，应当报告而不是在你的程序里找原因；当借用检查器无法对某个函数体给出结论时，它会指出该函数。E15xx 家族则来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败：
+错误码按波段分配：E00xx–E02xx 语法，E03xx–E05xx 名称/作用域/模块解析，E06xx–E08xx 类型与 trait，E09xx–E10xx 所有权与异步，E11xx–E12xx 编译期，E13xx 内部代码生成，E15xx CLI/构建/依赖工具链。其中两个波段命中的失败没有源码区间。`E1301` 是编译器内部错误（ICE）的包裹层 —— 那是编译器的缺陷，应当报告而不是在你的程序里找原因。E15xx 家族则来自 `yo install` / `yo add` / `yo update` —— 智能体在全新克隆上最先撞到的获取、清单与锁的失败：
 
 | 错误码 | 失败 |
 | --- | --- |

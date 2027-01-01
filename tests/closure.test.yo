@@ -1004,3 +1004,175 @@ test("a mut receiver reached through a captured &mut borrow is written in place"
   assert(b.c.n == i32(1), "the closure's bump reached the handle's counter");
   assert(b.xs.len() == usize(1), "the closure's push reached the handle's list");
 });
+// The one type behind a function's `Impl(...)` result cannot hold a value of
+// itself, whichever way the closure keeps it
+// (issues/fixed/2026-12-12-a-recursive-impl-fn-whose-hidden-type-contains-itself-passes-check.md).
+_Step :: (Fn(x : i64) -> i64);
+_compose :: (fn(f : Impl(_Step), g : Impl(_Step)) -> Impl(_Step))({ f, g }(x : i64) => f(g(x)));
+_inc :: (fn(x : i64) -> i64)(x + i64(1));
+_repeated :: (fn(n : i64) -> Rc(Dyn(Fn(x : i64) -> i64)))(
+  cond(
+    (n == i64(0)) => dyn(Rc.new((x : i64) => x)),
+    true => {
+      rest := _repeated(n - i64(1));
+      dyn(Rc.new({ rest }(x : i64) => _inc(rest.*(x))))
+    }
+  )
+);
+// The other branch names the type, whichever stands first.
+_picked :: (fn(n : i64, k : i64) -> Impl(_Step))(
+  cond(
+    (n > i64(0)) => _picked(n - i64(1), k + i64(1)),
+    true => ({ k }(x : i64) => (x + k))
+  )
+);
+_matched :: (fn(n : Option(i64)) -> Impl(_Step))(match(n, .Some(_) => _matched(.None), .None => ((x : i64) => (x * i64(2)))));
+test("an Impl(Fn) result that would hold itself is refused", {
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))({
+      g := rep(n - i64(1));
+      { g }(x : i64) => g(x)
+    });
+    rep(i64(3))
+  }, "holds a value of the function's own result");
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))(_compose(_inc, rep(n - i64(1))));
+    rep(i64(3))
+  }, "`_compose` is compiled for the types of its arguments");
+  comptime_expect_error({
+    rep :: (fn(generic(T : Type), n : i64, v : T, where(T <: Copy)) -> Impl(Fn() -> T))({
+      g := rep(n - i64(1), v);
+      { g }() => g()
+    });
+    rep(i64(3), u8(1))
+  }, "holds a value of the function's own result");
+  comptime_expect_error({
+    rep :: (fn(n : i64) -> Impl(_Step))(rep(n - i64(1)));
+    rep(i64(3))
+  }, "returns nothing but the function's own result");
+});
+// The function's own result may be called in its body: the type of what the call
+// returns is known.
+_counted :: (fn(n : i64) -> Impl(_Step))({
+  below := if(n == i64(0), i64(0), {
+    g := _counted(n - i64(1));
+    g(i64(1))
+  });
+  { below }(x : i64) => (x + below)
+});
+test("a call of the function's own Impl(Fn) result", {
+  assert(_counted(i64(3))(i64(10)) == i64(13), "three calls below the outer one");
+});
+test("two functions that hold each other's Impl(Fn) result are refused", {
+  comptime_expect_error({
+    even :: (fn(n : i64) -> Impl(_Step))({
+      g := odd(n - i64(1));
+      { g }(x : i64) => g(x)
+    });
+    odd :: (fn(n : i64) -> Impl(_Step))({
+      g := even(n - i64(1));
+      { g }(x : i64) => g(x)
+    });
+    even(i64(3))
+  });
+});
+test("a recursion that names its type runs", {
+  assert(_repeated(i64(3)).*(i64(10)) == i64(13), "boxed at every level");
+  assert(_picked(i64(3), i64(1))(i64(10)) == i64(14), "the recursive branch first");
+  assert(_matched(.Some(i64(1)))(i64(10)) == i64(20), "in a match");
+  assert(_compose(_inc, _compose(_inc, _inc))(i64(10)) == i64(13), "nested closures without recursion");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/2027-01-01-a-match-on-the-call-of-a-generic-closure-with-an-owning-result-is-refused.md:
+// the result of a local closure's call is a value of its own, which a `match`
+// takes; an element of a collection stays where it is.
+// ---------------------------------------------------------------------------
+(_result_calls : AtomicI32) = AtomicI32.new(i32(0));
+(_result_drops : AtomicI32) = AtomicI32.new(i32(0));
+_Counted :: struct(n : i32);
+impl(
+  _Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := _result_drops.fetch_add(i32(1), MemoryOrder.SeqCst);
+    })
+  )
+);
+_by_fn :: (fn(generic(F : Type), f : F, x : i32, where(F <: (Fn(i : i32) -> Option(String)))) -> String)(
+  match(f(x), .Some(s) => s, .None => String.from("none"))
+);
+_by_fn_mut :: (fn(generic(F : Type), f : F, where(F <: (FnMut(i : i32) -> Result(String, String)))) -> String)({
+  mut(g) := f;
+  first := match(g(i32(1)), .Ok(s) => s, .Err(e) => e);
+  second := match(g(i32(2)), .Ok(s) => s, .Err(e) => e);
+  `${first} ${second}`
+});
+_by_fn_once :: (fn(generic(F : Type), f : F, where(F <: (FnOnce(i : i32) -> Option(String)))) -> String)(
+  match(f(i32(3)), .Some(s) => s, .None => String.new())
+);
+_copied :: (fn(generic(F : Type), f : F, where(F <: (Fn(i : i32) -> Option(i32)))) -> i32)(
+  match(f(i32(4)), .Some(n) => n, .None => i32(0))
+);
+_in_an_if :: (fn(generic(F : Type), f : F, x : i32, where(F <: (Fn(i : i32) -> Option(String)))) -> String)(
+  if(f(x).is_some(), match(f(x), .Some(s) => s, .None => String.new()), String.from("no"))
+);
+_count_taken :: (fn(generic(F : Type), f : F, where(F <: (Fn(i : i32) -> Option(_Counted)))) -> i32)(
+  match(f(i32(5)), .Some(c) => c.n, .None => i32(0))
+);
+_taken_apart :: (fn(generic(F : Type), f : F, where(F <: (Fn(i : i32) -> Tuple(String, i32)))) -> String)({
+  (a, n) := f(i32(6));
+  `${a} ${n}`
+});
+_shown :: (fn(i : i32) -> Option(String))(.Some(i.to_string()));
+_some_above :: (fn(i : i32) -> Option(String))(if(i > i32(0), _shown(i), .None));
+_shower :: (fn() -> Impl(Fn(i : i32) -> Option(String)))(i => _shown(i));
+_by_pointer :: (fn(f : (fn(i : i32) -> Option(String))) -> String)(
+  match(f(i32(4)), .Some(s) => s, .None => String.new())
+);
+_by_impl :: (fn(f : Impl(Fn(i : i32) -> Option(String))) -> String)(
+  match(f(i32(4)), .Some(s) => s, .None => String.new())
+);
+test("a match on the call of a local closure takes the result", {
+  assert(_by_fn(i => _some_above(i), i32(7)) == "7", "an Fn parameter");
+  assert(_by_fn(i => _some_above(i), i32(0)) == "none", "its None");
+  assert(
+    _by_fn_mut((i : i32) => {
+      _before := _result_calls.fetch_add(i, MemoryOrder.SeqCst);
+      if(i == i32(1), Result(String, String).Ok(String.from("ok")), .Err(String.from("err")))
+    }) == "ok err",
+    "an FnMut local and a Result"
+  );
+  assert(_result_calls.load(MemoryOrder.SeqCst) == i32(3), "each call ran once");
+  held := String.from("held");
+  assert(_by_fn_once({ held }(i : i32) => Option(String).Some(`${held}${i}`)) == "held3", "an FnOnce parameter");
+  assert(_copied(i => Option(i32).Some(i + i32(1))) == i32(5), "a result that is Copy");
+  assert((_in_an_if(i => _some_above(i), i32(8)) == "8") && (_in_an_if(i => _some_above(i), i32(0)) == "no"), "in an if");
+  assert((_by_pointer(_shown) == "4") && (_by_impl(i => _some_above(i)) == "4"), "a function pointer and an Impl parameter");
+  assert(_taken_apart(i => (i.to_string(), i)) == "6 6", "taken apart by name");
+  local := _shower();
+  assert(match(local(i32(9)), .Some(s) => s, .None => String.new()) == "9", "a closure of its own type");
+  before := _result_drops.load(MemoryOrder.SeqCst);
+  assert(_count_taken(i => Option(_Counted).Some(_Counted(n : i))) == i32(5), "a result with a destructor");
+  assert(_result_drops.load(MemoryOrder.SeqCst) == (before + i32(1)), "which runs once");
+});
+test("find_map with a result that owns", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  found := xs.iter().find_map(a => if(a.* == i32(2), Option(String).Some(a.*.to_string()), Option(String).None));
+  assert(found.unwrap_or(String.new()) == "2", "the second");
+});
+_Named :: struct(name : String, n : i32);
+test("an element of a collection is not taken by a match", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(Option(String)).new();
+    xs.push(.Some(String.from("a")));
+    _s := match(xs(usize(0)), .Some(s) => s, .None => String.new());
+  }, "it is borrowed from the value that holds it (an element");
+  comptime_expect_error({
+    mut(ys) := ArrayList(_Named).new();
+    ys.push(_Named(name : String.from("a"), n : i32(1)));
+    { name } := ys(usize(0));
+    _n := name;
+  }, "it is an element of a collection, which still owns it");
+});

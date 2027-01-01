@@ -266,7 +266,7 @@ class Program:
                     f".{n}{'(' + ', '.join(f'p{k}' for k in range(len(ps))) + ')' if ps else ''} => `{n}{''.join(' ' + self.shown(f'p{k}.*', u) for k, u in enumerate(ps))}`" for n, ps in t.variants
                 )
                 lines.append(f"show_{t.name} :: (fn(e : &{t.name}) -> String)(match(e, {arms}));")
-        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
+        lines.append("_steps :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(gen({ n }() => { mut(i) := i32(0); while(i < n, { yield(i.wrapping_mul(i)); i = (i + i32(1)); }); }));")
         lines += [f"_r_{t} :: (fn(x : {t}) -> {t})(x);" for t in (*INTS, *FLOATS, "bool")]
         lines.append("_touch :: (fn(x : &mut i32) -> unit)({ x.* = x.*.wrapping_mul(i32(-1640531527)); });")
         lines += self.out

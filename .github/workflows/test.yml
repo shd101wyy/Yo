@@ -1661,15 +1661,14 @@ jobs:
     # The ledgers of the lowered IR and of the loans pass
     # (plans/backlog/LOWERED_IR.md §14.4, CK1; plans/backlog/LOAN_FACTS_PASS.md
     # §8; tests/origins/facts/README.md). `tools` checks the two comparison
-    # tools against their own fixtures and always runs. The other legs run the
-    # tree binary under the knobs and are OFF until the repository variable
-    # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
-    # is printed and there is nothing to compare. They are reports
-    # (`continue-on-error`) until their gate is reached, and each then loses
-    # that line: `lower` at CK1's first item, `facts`
-    # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
-    #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
-    #          or is counted under a reason of LOAN_FACTS_PASS §2
+    # tools against their own fixtures. `lower` is a gate: both always run. The
+    # `facts` legs run the tree binary under the knobs and are OFF until the
+    # repository variable YO_CI_YIR_LEDGERS is 1. They are reports
+    # (`continue-on-error`) until B2 (LOAN_FACTS_PASS §8.3), where
+    # `--allow-no-verdict` goes too.
+    #   lower  scripts/yir-lower-all.sh --pass: every body of ./std and ./src
+    #          lowers or is counted under a reason of LOAN_FACTS_PASS §2, and the
+    #          loan-facts pass alone accepts each and has a verdict on it
     #   facts  scripts/yir-facts-gate.sh: the pass's verdicts beside the
     #          checker's over tests/origins and the generators corpus, against
     #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
@@ -1702,25 +1701,24 @@ jobs:
           bash -n scripts/check-programs.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower' || (matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1')
         uses: actions/download-artifact@v8
         with:
           name: yo-stage1
       - name: Install the stage-1 binary
-        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower' || (matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1')
         run: |
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
       # `check ./src` reads src/doc/render-html.yo, which imports a dependency.
       - name: Fetch the project's Yo dependencies
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        if: matrix.part == 'lower'
         uses: ./.github/actions/install-deps
         with:
           yo: /tmp/yo-stage1
       - name: Every body of ./std and ./src lowers or is counted (CK1 item 1)
-        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
-        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
+        if: matrix.part == 'lower'
+        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --pass --only std --only src
       - name: The pass beside the checker (stripe ${{ matrix.shard }}/${{ matrix.shards }})
         if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
         continue-on-error: true

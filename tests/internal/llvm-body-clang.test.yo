@@ -16,7 +16,7 @@ fs_file :: import("std/fs/file");
 { Command } :: import("std/process/command");
 { CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
 { build_bodies } :: import("../llvm/bodies.yo");
-{ clangs, with_libm, report } :: import("../llvm/clangs.yo");
+{ clangs, report } :: import("../llvm/clangs.yo");
 test("llvm body: clang compiles the bodies and each operator gives the answer written for it", {
   // Removed when it is dropped, once its three files are.
   dir := io.await(TempDir.new(io)).unwrap();
@@ -36,7 +36,7 @@ test("llvm body: clang compiles the bodies and each operator gives the answer wr
     for(&ArrayList(Tuple(String, bool)).from([(`-O0`, false), (`-O2`, false), (`-O0`, true), (`-O2`, true)]), row => {
       what := `${clang} (LLVM ${major}) ${row.0}${if(row.1, " -g", "")}`;
       io.await(fs_file.write_string(&ir, if(row.1, described.as_str(), plain.as_str()), io)).unwrap();
-      built := io.await(with_libm(Command.new(clang.as_str()).arg(row.0.as_str()).arg("-Wno-override-module").arg("-Qunused-arguments").arg(half.as_str()).arg(ir.as_str())).arg("-o").arg(exe.as_str()).output(io)).unwrap();
+      built := io.await(Command.new(clang.as_str()).arg(row.0.as_str()).arg("-Wno-override-module").arg("-Qunused-arguments").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
       assert(built.status.success(), report(&what, &built));
       // clang drops debug information it finds wrong, says so, and goes on. What a
       // wrapper adds for C and an IR file does not use is no news.

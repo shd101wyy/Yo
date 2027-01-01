@@ -48,7 +48,7 @@
   lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
 {
@@ -698,23 +698,17 @@ build_field_path_collection :: (
 /// not-found handling). Used by the EnumT branch — without it,
 /// `Self.Output` on an enum receiver wrongly errors as a missing enum
 /// variant before any associated-type lookup runs.
-/// MEMBER VISIBILITY for the STATIC spelling `Type._m` (resolved here from
-/// the registry, so it never reaches function.yo's receiver-method check):
-/// the member's declaring module is its registry entry's registration owner
-/// when recorded, else the type's own declaring module. Throws when the
-/// access token's module may not see a private member.
+/// MEMBER VISIBILITY for the static spelling `Type._m`, which is answered here
+/// and never reaches function.yo's receiver-method check. Asked where a
+/// candidate is chosen, with `owner`, the module that registered that
+/// candidate; without one it is the module that declares the type.
 _reject_private_static_member :: (
-  fn(type_id_ : &String, prop_name : &String, type_val_inner : &TypeValue, property_expr : &AstExpr) -> Result(unit, AnyError)
+  fn(owner : &String, type_id_ : &String, prop_name : &String, type_val_inner : &TypeValue, property_expr : &AstExpr) -> Result(unit, AnyError)
 )({
   if(!is_private_member_name(prop_name.clone()), {
     return(.Ok(()));
   });
-  entries := get_type_trait_methods_by_name(type_id_.clone(), prop_name.clone());
-  entry_owner := match(entries.get(usize(0)).cloned(), .Some(e) => e.owner.clone(), .None => String.new());
-  decl := cond(
-    (entry_owner.len() > usize(0)) => Option(String).Some(entry_owner),
-    true => type_decl_module(type_id_)
-  );
+  decl := if(owner.is_empty(), type_decl_module(type_id_), Option(String).Some(owner.clone()));
   if(private_member_blocked(prop_name.clone(), &decl, &ast_expr_token(property_expr).*.module_path.*), {
     return(
       .Err(
@@ -749,7 +743,7 @@ _try_resolve_associated_type :: (
     property_expr : &AstExpr,
     env : &Environment,
     ctx : &EvalContext
-  ) -> bool
+  ) -> Result(bool, AnyError)
 )({
   // (a) During generic-impl specialization the assoc type may be bound
   //     directly in the env.
@@ -769,7 +763,7 @@ _try_resolve_associated_type :: (
                 out_spec.set_is_accessing_property(Option(bool).Some(true));
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_spec);
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(property_expr), &out_spec);
-                return(true);
+                return(.Ok(true));
               },
               .None => ()
             );
@@ -801,7 +795,7 @@ _try_resolve_associated_type :: (
     // exactly what the infix-operator path already does. Single-overload
     // methods (the common case) are unaffected.
     if(registry_methods.len() > usize(1), {
-      return(false);
+      return(.Ok(false));
     });
     (rm_idx : usize) = usize(0);
     while(rm_idx < registry_methods.len(), {
@@ -810,12 +804,13 @@ _try_resolve_associated_type :: (
         .Some(rm) => match(
           rm.value.clone(),
           .Some(rmv) => {
+            try(_reject_private_static_member(&rm.owner, &tid, prop_name, type_val_inner, property_expr));
             out_rm := new_expr_info(env, &rm.ty);
             out_rm.set_value(Option(EvalValue).Some(Rc.clone(rmv)));
             out_rm.set_is_accessing_property(Option(bool).Some(true));
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_rm);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(property_expr), &out_rm);
-            return(true);
+            return(.Ok(true));
           },
           .None => ()
         ),
@@ -824,7 +819,7 @@ _try_resolve_associated_type :: (
       rm_idx = (rm_idx + usize(1));
     });
   });
-  false
+  .Ok(false)
 });
 // ---------------------------------------------------------------------------
 // evaluate_property_access
@@ -947,7 +942,7 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   nothing := Option(MethodEntry).None;
   tok := ast_expr_token(property_expr);
   label := ast_expr_text(property_expr).*.clone();
-  noted := trait_of_member_site(&tok, env);
+  noted := trait_of_member_site(&tok, &trait_of_default_in_progress(ctx), env);
   // A trait with arguments is built once for each of them, so its default notes
   // one instance only: the impl being evaluated says which it is.
   own_id := cond(
@@ -1962,6 +1957,11 @@ _evaluate_property_access_node :: (
       match(
         try(_member_by_trait(&type_val_inner, ast_expr_is_atom(&object_expr) && (ast_expr_token(&object_expr).*.value.* == "Self"), &property_expr, &env, ctx)),
         .Some(m) => {
+          // A member of the bound or of the impl's own trait is the trait's to
+          // give; the type's own one is private where the type's impl is.
+          if(m.source_trait_id.is_empty(), {
+            try(_reject_private_static_member(&m.owner, &type_id_or_empty(&type_val_inner), &ast_expr_text(&property_expr).*, &type_val_inner, &property_expr));
+          });
           _answer_with_member(expr, &property_expr, &m, &env, ctx);
           return(.Ok(Rc.clone(expr.*)));
         },
@@ -1990,7 +1990,6 @@ _evaluate_property_access_node :: (
       prim_type_id := type_id_or_empty(&type_val_inner);
       if(prim_type_id != "", {
         prim_prop_name := ast_expr_text(&property_expr).*.clone();
-        try(_reject_private_static_member(prim_type_id.clone(), prim_prop_name.clone(), &type_val_inner, &property_expr));
         prim_methods := get_type_trait_methods_by_name(&prim_type_id, &prim_prop_name);
         // OVERLOAD DEFER, as the enum and struct arms below: `i32.from(x)` over
         // `From(i8)` and `From(i16)` is the call's to resolve, by the type of
@@ -2008,6 +2007,7 @@ _evaluate_property_access_node :: (
               .Some(pm) => match(
                 pm.value.clone(),
                 .Some(pmv) => {
+                  try(_reject_private_static_member(&pm.owner, &prim_type_id, &prim_prop_name, &type_val_inner, &property_expr));
                   out_prim := new_expr_info(&env, &pm.ty);
                   out_prim.set_value(Option(EvalValue).Some(Rc.clone(pmv)));
                   out_prim.set_is_accessing_property(Option(bool).Some(true));
@@ -2044,6 +2044,7 @@ _evaluate_property_access_node :: (
             return(.Ok(Rc.clone(expr.*)));
           }
         );
+        try(_reject_private_static_member(&method_pr.owner, &type_id_or_empty(&type_val_inner), &pr_prop_name, &type_val_inner, &property_expr));
         out_gm_pr := new_expr_info(&env, &method_pr.method_type);
         out_gm_pr.set_value(method_pr.method_value.clone());
         out_gm_pr.set_is_accessing_property(Option(bool).Some(true));
@@ -2124,7 +2125,7 @@ _evaluate_property_access_node :: (
               // Not an enum variant — try resolving as an associated type
               // (e.g. `Self.Output` from `impl(JsonValue, Index(String)(
               // Output : JsonValue, …))`). Only throw if that also fails.
-              if(_try_resolve_associated_type(&type_val_inner, &variant_name_tv, expr, &property_expr, &env, ctx), {
+              if(try(_try_resolve_associated_type(&type_val_inner, &variant_name_tv, expr, &property_expr, &env, ctx)), {
                 return(.Ok(Rc.clone(expr.*)));
               });
               // OVERLOAD DEFER, the enum twin of the struct arm's rule below:
@@ -2159,6 +2160,7 @@ _evaluate_property_access_node :: (
                     return(.Ok(Rc.clone(expr.*)));
                   }
                 );
+                try(_reject_private_static_member(&method_en.owner, &type_id_or_empty(&type_val_inner), &variant_name_tv, &type_val_inner, &property_expr));
                 out_gm_en := new_expr_info(&env, &method_en.method_type);
                 out_gm_en.set_value(method_en.method_value.clone());
                 out_gm_en.set_is_accessing_property(Option(bool).Some(true));
@@ -2267,27 +2269,7 @@ _evaluate_property_access_node :: (
         Rc(.Union(_, labels, _)) => Rc.clone(labels),
         _ => no_labels()
       );
-      su_types := match(
-        &type_val_inner,
-        Rc(.Struct({ field_types : types })) => Rc.clone(types),
-        Rc(.Union(_, _, types)) => Rc.clone(types),
-        _ => no_types()
-      );
-      // Search field_labels.
-      fidx_su := find_last_field_index(&su_labels.*.items, prop_name_su.clone());
-      match(
-        fidx_su,
-        .Some(fi_su) => {
-          ft_su := match(su_types.get(fi_su), .Some(t) => t, .None => t_unit());
-          out_su := new_expr_info(&env, &ft_su);
-          out_su.set_value(Option(EvalValue).Some(match(declared_field_value(&type_val_inner, fi_su), .Some(declared) => declared, .None => create_unknown_val(&ft_su))));
-          out_su.set_is_accessing_property(Option(bool).Some(true));
-          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_su);
-          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_su);
-          return(.Ok(Rc.clone(expr.*)));
-        },
-        .None => ()
-      );
+      su_type_id := type_id_or_empty(&type_val_inner);
       // Check generic impl registry for methods on generic receiver types
       // (`findMethodsFromGenericImpls`).
       // Only resolve when exactly 1 candidate — multiple candidates are deferred to
@@ -2303,6 +2285,7 @@ _evaluate_property_access_node :: (
             return(.Ok(Rc.clone(expr.*)));
           }
         );
+        try(_reject_private_static_member(&method_su.owner, &su_type_id, &prop_name_su, &type_val_inner, &property_expr));
         out_gm_su := new_expr_info(&env, &method_su.method_type);
         out_gm_su.set_value(method_su.method_value.clone());
         out_gm_su.set_is_accessing_property(Option(bool).Some(true));
@@ -2344,9 +2327,7 @@ _evaluate_property_access_node :: (
       // "Item" with value `TypeVal(i32)`). Only entries with
       // assigned values are eligible — the
       // function dispatch path handles method overload resolution.
-      su_type_id := type_id_or_empty(&type_val_inner);
       if(su_type_id != "", {
-        try(_reject_private_static_member(su_type_id.clone(), prop_name_su.clone(), &type_val_inner, &property_expr));
         registry_methods := get_assoc_type_entries(&type_val_inner, prop_name_su.clone());
         su_has_candidates = (su_has_candidates || (registry_methods.len() > usize(0)));
         // OVERLOAD DEFER — the struct-arm twin of
@@ -2372,6 +2353,7 @@ _evaluate_property_access_node :: (
                 match(
                   rm.value.clone(),
                   .Some(rmv) => {
+                    try(_reject_private_static_member(&rm.owner, &su_type_id, &prop_name_su, &type_val_inner, &property_expr));
                     rm_v_ty := type_of_eval_value(&rmv);
                     out_rm := new_expr_info(&env, &rm.ty);
                     out_rm.set_value(Option(EvalValue).Some(Rc.clone(rmv)));
@@ -2397,6 +2379,25 @@ _evaluate_property_access_node :: (
           });
         });
       });
+      // A field is read off a type only where the declaration gives it one value
+      // for every instance (`tag :: "counter"`). Any other field is each
+      // value's own: an impl member of that name answers above, as it does for
+      // `value.name(...)`, and without one `T.field` names no member
+      // (issues/fixed/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md).
+      su_at := if(su_has_candidates, usize(0), find_last_field_index(&su_labels.*.items, prop_name_su.clone()).unwrap_or(su_labels.len()));
+      match(
+        if(su_has_candidates, Option(EvalValue).None, declared_field_value(&type_val_inner, su_at)),
+        .Some(declared) => {
+          try(_reject_private_static_member(&String.new(), &su_type_id, &prop_name_su, &type_val_inner, &property_expr));
+          out_su := new_expr_info(&env, &match(&type_val_inner, Rc(.Struct({ field_types })) => field_types.get(su_at).unwrap_or(type_of_eval_value(&declared)), _ => type_of_eval_value(&declared)));
+          out_su.set_value(Option(EvalValue).Some(declared));
+          out_su.set_is_accessing_property(Option(bool).Some(true));
+          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_su);
+          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_su);
+          return(.Ok(Rc.clone(expr.*)));
+        },
+        .None => ()
+      );
       // Not found: in callee position the call resolves the method
       // (function.yo); anywhere else, with no candidate at all, no member
       // answers the read.
@@ -2564,7 +2565,7 @@ _evaluate_property_access_node :: (
         st_prop_name := ast_expr_text(&property_expr).*.clone();
         st_prop_tok := ast_expr_token(&property_expr);
         // An opaque value type's associated type is known: its own bound says
-        // it (`Impl(Iterator(Item := i64))`), or the type it hides has it.
+        // it (`Impl(Iterator(Item :: i64))`), or the type it hides has it.
         if(is_opaque_value_type(&type_val_inner), {
           known := match(
             resolve_assoc_type_for_target(&type_val_inner, &st_prop_name, &env),

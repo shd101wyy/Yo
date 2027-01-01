@@ -208,7 +208,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. `name := value` in a struct is error E0647.
+A module is such a type: `import(...)` gives a value whose definitions are its constants. A constant can also be given in an `impl`, `impl(S, NAME : value)`, which is read the same way. The compiler has to know the value: a constant of a C header, a module variable or a call that runs in the program is error E1111 there. `name := value` in a struct is error E0647.
+
+A field without a value is no member of the type, so an `impl` may give a method or a constant its name: `c.count` is then the field, and `c.count()` and `Counter.count(&c)` are the method.
 
 ### Changing some fields
 

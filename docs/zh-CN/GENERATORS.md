@@ -5,8 +5,8 @@
 
 | 写法 | 每一步接收 | 交出 | 结束时给出 | 该值实现 |
 | --- | --- | --- | --- | --- |
-| `gen(() => body)` | 无 | `yield(v)` | 无 | `Iterator(Item := Y)` |
-| `coro((first : R) => body)` | 一个 `R` 类型的值 | `yield(v)` | 一个 `T` 类型的值 | `Coroutine(R)(Yield := Y, Return := T)` |
+| `gen(() => body)` | 无 | `yield(v)` | 无 | `Iterator(Item :: Y)` |
+| `coro((first : R) => body)` | 一个 `R` 类型的值 | `yield(v)` | 一个 `T` 类型的值 | `Coroutine(R)(Yield :: Y, Return :: T)` |
 
 生成器是使用者用 `next` 或 `for` **拉取**的序列。协程是一场对话：函数体用 `yield(request)`
 发问，并带着持有者传给 `resume` 的答案继续。两者都不会给函数增加颜色：只有写成它们的那个函数体会挂起，
@@ -24,7 +24,7 @@
 { ArrayList } :: import("std/collections/array-list");
 
 // 生成器函数：结果是生成器的普通函数。
-evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+evens :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     mut(i) := i32(0);
     while(i < n, {
@@ -36,7 +36,7 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 
 // 函数体遍历的局部变量被消耗，因此不会有对随生成器移动的位置的借用跨 `yield` 存活。
 // `split` 的片段是 `text` 的视图，因此生成器拥有它的词：逐个 `to_owned()` 后 yield。
-words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
+words :: (fn(text : String) -> Impl(Iterator(Item :: String)))(
   gen({ text }() => {
     // The split iterator borrows the capture `text`, and a suspended
     // generator is a value that can move (E0942): own the words first.
@@ -48,7 +48,7 @@ words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
 );
 
 // 捕获的引用指向生成器之外：可以跨 `yield` 遍历它。
-flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item :: i32)))(
   gen({ rows }() => {
     for(rows, row => {
       for(row, x => {
@@ -88,8 +88,8 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- 该值是一个匿名的、只能移动的类型，实现 `Iterator(Item := Y)`。函数把它作为
-  `Impl(Iterator(Item := Y))` 返回。`for`、所有适配器、`next` 以及 `where(I <: Iterator(Item := Y))`
+- 该值是一个匿名的、只能移动的类型，实现 `Iterator(Item :: Y)`。函数把它作为
+  `Impl(Iterator(Item :: Y))` 返回。`for`、所有适配器、`next` 以及 `where(I <: Iterator(Item :: Y))`
   约束接收它，就像接收手写的迭代器一样。它可以在第一次 `next` 之前、两次调用之间以及结束之后移动。
   它不是 `Clone`。
 - `Y` 来自 `gen` 所在位置（函数的结果类型），否则来自第一个 `yield`。`yield` 的操作数不能借用函数体内部的位置：
@@ -97,7 +97,7 @@ export(main);
 - 函数体没有参数也没有结果：`gen((x : i32) => ...)` 和 `return(v)` 都是 E0943。请通过捕获列表传入值。
   需要交还一个值的序列，或每一步都被告知些什么的序列，是协程。
 - 必须存放在只能容纳一种类型的位置（同一位置的两个生成器、结构体字段）的生成器，用擦除形式
-  `Box(Dyn(Iterator(Item := Y)))`。
+  `Box(Dyn(Iterator(Item :: Y)))`。
 - **帧里装什么。** 在会 yield 的循环之前绑定的局部变量是生成器的字段；在循环内读取、并在 `yield`
   之前最后一次使用的值不是。挂起的生成器按 `memcpy` 移动，因此对它自己的局部变量或按值捕获的借用不能
   跨 `yield` 存活（E0942）：请消耗集合（`for(xs, ...)`）、遍历下标（`for(xs.indices(), i => ...)`），
@@ -107,7 +107,7 @@ export(main);
   box 恰好携带其载荷的来源，因此 box 持有该生成器对 `t` 的借用（见下面的 `walk`）。在一个生成器里用显式的栈
   （见下面的 `in_order`）是更快的形式：装箱的每一层都是一次分配，每一项都要穿过每一层。
 - 遍历借用来源的生成器可以交出指向来源内部的引用：`for(rows, row => for(row, s => yield(s)))`
-  配合 `-> Impl(Iterator(Item := &String))`，不复制任何字符串（见下面的 `strings`）。
+  配合 `-> Impl(Iterator(Item :: &String))`，不复制任何字符串（见下面的 `strings`）。
 - 在 `gen` 体中用 `try(e)`，其项应当是 `Result`：遇到 `.Err(x)` 时，生成器把 `.Err(From.from(x))`
   作为下一项交出并结束。项不是 `Result` 时，`try` 是 E0946。
 - 体内的 `io.await` 是 E0945。需要 await 的函数体是 `io.async` 体或 `Stream`
@@ -118,7 +118,7 @@ export(main);
 { String } :: import("std/string");
 
 // 递归的生成器把递归调用经由 box 遍历，因此每一层的帧是它自己的分配。
-countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+countdown :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     if(n > i32(0), {
       yield(n);
@@ -135,7 +135,7 @@ parse :: (fn(s : &String) -> Result(i32, ParseError))(
 );
 
 // `try` 把失败作为最后一项交出并结束生成器。
-numbers :: (fn(a : String, b : String) -> Impl(Iterator(Item := Result(i32, ParseError))))(
+numbers :: (fn(a : String, b : String) -> Impl(Iterator(Item :: Result(i32, ParseError))))(
   gen({ a, b }() => {
     yield(.Ok(try(parse(&a))));
     yield(.Ok(try(parse(&b))));
@@ -167,7 +167,7 @@ Tree :: struct(nodes : ArrayList(Node));
 
 // 借用的生成器与拥有来源的生成器一样装箱：box 携带对 `t` 的借用。每一层都是一次分配，
 // 每一项都要穿过每一层。
-walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item := i32)))(
+walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ t, at }() => {
     if(at >= i32(0), {
       for(Box.new(walk(t, t.nodes(usize(at)).left)), v => {
@@ -182,7 +182,7 @@ walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item := i32)))(
 );
 
 // 同样的遍历，不用 box：通往下一项的路径放在显式的栈上，整个遍历只有一个帧。
-in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ t, root }() => {
     mut(stack) := ArrayList(i32).new();
     mut(at) := root;
@@ -206,7 +206,7 @@ in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
 );
 
 // 遍历借用的来源时，一项可以是指向来源内部的引用。
-strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item := &String)))(
+strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item :: &String)))(
   gen({ rows }() => {
     for(rows, row => {
       for(row, s => {
@@ -267,8 +267,8 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 );
 ```
 
-约束先应用、再绑定：`Coroutine(i64)(Yield := Y, Return := T)`，可用于 `Impl(...)` 结果、参数或
-`where` 约束。单次应用形式 `Coroutine(i64, Yield := Y, Return := T)` 是 E0603。
+约束先应用、再绑定：`Coroutine(i64)(Yield :: Y, Return :: T)`，可用于 `Impl(...)` 结果、参数或
+`where` 约束。单次应用形式 `Coroutine(i64, Yield :: Y, Return :: T)` 是 E0603。
 
 - 函数体的参数类型是 `R`，接收**第一次**恢复的实参；每个 `yield(v)` 的值是**下一次**恢复的实参。
   没有“预热”调用。没有参数的函数体 `R = unit`，恢复写作 `c.resume(())`。两个或更多参数是 E0943：
@@ -279,14 +279,14 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
   是 E0613：那是一个闭包。
 - 每个 `coro` 表达式都有自己的匿名的、只能移动的类型。它没有 `Clone`，也不是迭代器（对它用 `for` 是 E0610，
   为它手写 `Iterator` 的 impl 是 E0612），当它的捕获以及跨 `yield` 保留的局部变量都是 `Send` 时它才是
-  `Send`。函数把它作为 `Impl(Coroutine(R)(Yield := Y, Return := T))` 返回。
+  `Send`。函数把它作为 `Impl(Coroutine(R)(Yield :: Y, Return :: T))` 返回。
 
 ```yo
 { assert } :: import("std/assert");
 
 // 第一次恢复的实参是函数体的参数。`yield(v)` 把 `v` 交给恢复方，
 // 并求值为下一次恢复的实参。
-running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     mut(sum) := i64(0);
     mut(n) := i64(0);
@@ -324,7 +324,7 @@ export(main);
 - 协程的 `Impl` 类型没有名字。需要把协程停放起来、稍后再恢复的驱动方，用 `type_of` 写出这个类型：
   `mut(parked) := Option(type_of(c)).None;`，之后 `parked = .Some(c);`。`io.async` 体中的驱动方可以跨
   `await` 持有协程；`coro` 体本身不能 await。
-- 对协程泛型的函数通过约束接收它，`where(C <: Coroutine(i64)(Yield := String, Return := i64))`，
+- 对协程泛型的函数通过约束接收它，`where(C <: Coroutine(i64)(Yield :: String, Return :: i64))`，
   [CAPABILITIES.md](./CAPABILITIES.md#会挂起的处理器) 中的驱动函数就是这样做的。
 - 恢复的实参被移入调用并由函数体拥有；交出或返回的值被移出。写成语句的 `yield(v);` 会在函数体恢复处丢弃它收到的实参。
 
@@ -343,7 +343,7 @@ shed :: (fn(w : &mut World) -> unit)({
 });
 
 // `world` 被每个 `yield` 重新绑定：读取的是正在进行的这次恢复的实参。
-controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))(
   coro({ limit }(first : &World) => {
     mut(world) := first;
     while(true, {
@@ -373,7 +373,7 @@ export(main);
 ```yo expect=E0942
 World :: struct(tick : u64, load : i64);
 
-controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield :: bool, Return :: unit)))(
   coro({ limit }(first : &World) => {
     while(true, {
       yield(first.load > limit);
@@ -387,7 +387,7 @@ controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return :
 
 ## 结束协程：`return`、`try` 与结果
 
-结果是协程成功或失败的方式：`Return := Result(U, E)`。`return(v)` 提前结束它。当 `T` 是失败可转换为的
+结果是协程成功或失败的方式：`Return :: Result(U, E)`。`return(v)` 提前结束它。当 `T` 是失败可转换为的
 `Result`（或 `Option`）时，可以用 `try(e)`，此次恢复随即返回 `.Complete(.Err(...))`：退出是一个
 `return`，所以结果类型描述了持有者收到的每个值。每种退出，函数体都会在结束之前先丢弃它仍然拥有的局部变量。
 
@@ -404,7 +404,7 @@ expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
 );
 
 // `return(v)` 提前结束协程；`try` 以失败完成它。
-handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield :: String, Return :: Result(Session, HandshakeError))))(
   coro({ user }(greeting : String) => {
     cond(greeting.starts_with("220") => (), true => return(.Err(.BadGreeting)));
     hello := yield(`HELO ${user}`);
@@ -442,7 +442,7 @@ exchange :: (
     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
     ensures(completes(c, (a, r) => (r >= a)))
-  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+  ) -> (c : Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))
 )(
   coro((first : i64) => {
     second := yield(first * i64(2));

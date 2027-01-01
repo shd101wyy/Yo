@@ -1,0 +1,239 @@
+//! Imported names that their file does not use
+//! (plans/backlog/UNUSED_CODE_WARNINGS.md): the scan behind the `unused
+//! import` warning and `yo fix --unused-imports`.
+//!
+//! It reads the TOKENS of one file, the code of its template strings included,
+//! and evaluates nothing, so a use on another target, in a contract clause or
+//! in a `test(...)` body counts. A name is used when an identifier with its
+//! text stands anywhere outside the braces of the import statements, except
+//! right after a `.` (a member or a variant). A local or a label of the same
+//! text counts too: the scan can miss an unused import, and names no used one.
+//!
+//! Only top-level `{ ... } :: import("m");` statements are read. A name in the
+//! list is `a` or `b : c`; anything else (a spread, a nested pattern) is never
+//! reported and is kept as it is written.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ TokenKind } :: import("./token.yo");
+{ tokenize_with_interpolations } :: import("./parser.yo");
+/// A code token: no comment, no whitespace.
+_UiTok :: struct(kind : TokenKind, text : String, start : usize, row : u32, col : u32);
+derive(_UiTok, Clone);
+/// One item of an import list: the bytes `[start, end)` of the source that
+/// write it, and for `a` or `b : c` the name it binds (`a`, `c`) with its place.
+/// `name` is empty for any other item.
+ImportedName :: struct(name : String, row : u32, col : u32, start : usize, end : usize, (used : bool) ?= true);
+derive(ImportedName, Clone);
+/// A top-level `{ ... } :: import(...)`: `[open, close)` is the brace group,
+/// `end` the byte after the `)` of the import, `path` the literal as written.
+/// `commented` says that a comment stands inside the braces.
+ImportList :: struct(open : usize, close : usize, end : usize, path : String, names : ArrayList(ImportedName), commented : bool);
+derive(ImportList, Clone);
+/// Whether `n` is a name to report: bound, unused and not written `_...`.
+is_unused_import :: (fn(n : &ImportedName) -> bool)(
+  !n.used && !n.name.starts_with("_") && !n.name.is_empty()
+);
+_ui_is_comment :: (fn(k : TokenKind) -> bool)(
+  (k == TokenKind.SingleLineComment) || (k == TokenKind.MultiLineComment) || (k == TokenKind.DocLineComment) || (k == TokenKind.InnerDocLineComment) || (k == TokenKind.DocBlockComment) || (k == TokenKind.InnerDocBlockComment)
+);
+_ui_is_opener :: (fn(k : TokenKind) -> bool)((k == TokenKind.LParen) || (k == TokenKind.LBracket) || (k == TokenKind.LCurlyBracket));
+_ui_is_closer :: (fn(k : TokenKind) -> bool)((k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket));
+/// The index of the bracket that closes the one at `open`, or `toks.len()`.
+_ui_close :: (fn(toks : &ArrayList(_UiTok), open : usize, ensures(r <= toks.len())) -> (r : usize))({
+  (depth : usize) = usize(0);
+  (i : usize) = open;
+  while(i < toks.len(), i = (i + usize(1)), {
+    cond(
+      _ui_is_opener(toks(i).kind) => {
+        depth = (depth + usize(1));
+      },
+      _ui_is_closer(toks(i).kind) => {
+        if(depth <= usize(1), {
+          return(i);
+        });
+        depth = (depth - usize(1));
+      },
+      true => ()
+    );
+  });
+  toks.len()
+});
+/// The items of the brace group `toks[open + 1, close)`.
+_ui_items :: (
+  fn(
+    toks : &ArrayList(_UiTok),
+    src : &String,
+    open : usize,
+    close : usize,
+    ensures(((open + usize(1)) < close) || r.is_empty())
+  ) -> (r : ArrayList(ImportedName))
+)({
+  out := ArrayList(ImportedName).new();
+  (first : usize) = (open + usize(1));
+  (depth : usize) = usize(0);
+  (i : usize) = (open + usize(1));
+  while((i <= close) && (i < toks.len()), i = (i + usize(1)), {
+    k := toks(i).kind;
+    cond(
+      ((i < close) && _ui_is_opener(k)) => {
+        depth = (depth + usize(1));
+      },
+      ((i < close) && _ui_is_closer(k)) => {
+        depth = (depth - usize(1));
+      },
+      ((i == close) || ((depth == usize(0)) && (k == TokenKind.Comma))) => {
+        // A trailing comma leaves no item.
+        if(i > first, {
+          n := (i - first);
+          simple := ((n == usize(1)) && (toks(first).kind == TokenKind.Identifier));
+          renamed := ((n == usize(3)) && (toks(first).kind == TokenKind.Identifier) && (toks(first + usize(1)).text == ":") && (toks(first + usize(2)).kind == TokenKind.Identifier));
+          at := if(renamed, first + usize(2), first);
+          out.push(
+            ImportedName(
+              name : if(simple || renamed, toks(at).text.clone(), String.new()),
+              row : toks(at).row,
+              col : toks(at).col,
+              start : toks(first).start,
+              end : toks(i).start
+            )
+          );
+        });
+        first = (i + usize(1));
+      },
+      true => ()
+    );
+  });
+  out
+});
+/// The import lists of `src`, each name marked used or not. `.None` when the
+/// text does not lex.
+scan_imports :: (
+  fn(
+    src : &String,
+    path : &String,
+    // An empty text has no import.
+    ensures(match(&r, .Some(ls) => ((src.len() > usize(0)) || ls.is_empty()), .None => true))
+  ) -> (r : Option(ArrayList(ImportList)))
+)({
+  all := match(tokenize_with_interpolations(src, path), .Ok(ts) => ts, .Err(_e) => return(Option(ArrayList(ImportList)).None));
+  toks := ArrayList(_UiTok).new();
+  comments := ArrayList(usize).new();
+  (ti : usize) = usize(0);
+  while(ti < all.len(), ti = (ti + usize(1)), {
+    t := Rc.clone(all(ti));
+    k := t.*.kind;
+    if(_ui_is_comment(k), {
+      comments.push(usize(t.*.byte_offset));
+    }, {
+      if(k != TokenKind.Whitespace, {
+        toks.push(_UiTok(kind : k, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), row : t.*.row, col : t.*.column));
+      });
+    });
+  });
+  lists := ArrayList(ImportList).new();
+  // The token ranges of the brace groups: a name there is no use of itself.
+  group_opens := ArrayList(usize).new();
+  group_closes := ArrayList(usize).new();
+  (depth : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < toks.len(), i = (i + usize(1)), {
+    k := toks(i).kind;
+    if((depth == usize(0)) && (k == TokenKind.LCurlyBracket) && ((i == usize(0)) || (toks(i - usize(1)).kind == TokenKind.Semicolon)), {
+      j := _ui_close(&toks, i);
+      if(((j + usize(5)) < toks.len()) && (toks(j + usize(1)).text == "::") && (toks(j + usize(2)).text == "import") && (toks(j + usize(3)).kind == TokenKind.LParen), {
+        p := _ui_close(&toks, j + usize(3));
+        if(p < toks.len(), {
+          commented := false;
+          (ci : usize) = usize(0);
+          while(ci < comments.len(), ci = (ci + usize(1)), {
+            if((comments(ci) > toks(i).start) && (comments(ci) < toks(j).start), {
+              commented = true;
+            });
+          });
+          lists.push(
+            ImportList(
+              open : toks(i).start,
+              close : (toks(j).start + usize(1)),
+              end : (toks(p).start + usize(1)),
+              path : src.substring(toks(j + usize(3)).start + usize(1), toks(p).start),
+              names : _ui_items(&toks, src, i, j),
+              commented : commented
+            )
+          );
+          group_opens.push(i);
+          group_closes.push(j);
+        });
+      });
+    });
+    cond(
+      _ui_is_opener(k) => {
+        depth = (depth + usize(1));
+      },
+      (_ui_is_closer(k) && (depth > usize(0))) => {
+        depth = (depth - usize(1));
+      },
+      true => ()
+    );
+  });
+  used := HashSet(String).new();
+  (group : usize) = usize(0);
+  (u : usize) = usize(0);
+  while(u < toks.len(), u = (u + usize(1)), {
+    if((group < group_opens.len()) && (u == group_opens(group)), {
+      u = group_closes(group);
+      group = (group + usize(1));
+    }, {
+      if((toks(u).kind == TokenKind.Identifier) && !((u > usize(0)) && (toks(u - usize(1)).text == ".")), {
+        used.insert(toks(u).text.clone());
+      });
+    });
+  });
+  (li : usize) = usize(0);
+  while(li < lists.len(), li = (li + usize(1)), {
+    (ni : usize) = usize(0);
+    while(ni < lists(li).names.len(), ni = (ni + usize(1)), {
+      name := lists(li).names(ni).name.clone();
+      lists(li).names(ni).used = used.contains(&name);
+    });
+  });
+  Option(ArrayList(ImportList)).Some(lists)
+});
+/// The text that replaces `[open, ...)` of `list` without its unused names,
+/// and the byte where the replaced text ends. A list left empty becomes a bare
+/// `import(...)`: loading a module registers its impls and runs its
+/// initializers. `.None` when nothing is to be removed, or the list holds a
+/// comment, which the rewrite would lose.
+import_list_rewrite :: (
+  fn(
+    src : &String,
+    list : &ImportList,
+    out_end : &mut usize,
+    ensures(r.is_none() || !list.commented)
+  ) -> (r : Option(String))
+)({
+  if(list.commented, {
+    return(Option(String).None);
+  });
+  kept := ArrayList(String).new();
+  (removed : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < list.names.len(), i = (i + usize(1)), {
+    n := list.names(i).clone();
+    if(is_unused_import(&n), {
+      removed = (removed + usize(1));
+    }, {
+      kept.push(src.substring(n.start, n.end).as_str().trim().to_string());
+    });
+  });
+  if(removed == usize(0), {
+    return(Option(String).None);
+  });
+  if(kept.is_empty(), {
+    out_end.* = list.end;
+    return(Option(String).Some(`import(${list.path})`));
+  });
+  out_end.* = list.close;
+  Option(String).Some(`{ ${kept.join(", ")} }`)
+});
+export(ImportedName, ImportList, is_unused_import, scan_imports, import_list_rewrite);

@@ -116,7 +116,7 @@
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { register_clause_message, clause_message_of, clause_message_error } :: import("../clause-message.yo");
-{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, scope_variables, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, note_clause_check, lookup_clause_check, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -5590,6 +5590,19 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
+/// Why the call `call` of `assert` cannot run, by the rule of an `ensures`: its
+/// predicate or its message mentions something verification-only. It is one check:
+/// no part of it runs then.
+why_assert_cannot_run :: (fn(call : &AstExpr, table : &ExprInfoTable, ensures(!ast_expr_is_atom(call) || why.is_none())) -> (why : Option(String)))(
+  match(
+    call,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      for(args, a => match(_why_unrun(a, table, true), .Some(why) => return(.Some(why)), .None => ()));
+      .None
+    },
+    Rc(.Atom(..)) => .None
+  )
+);
 /// E0956 for the first of `requires_exprs` that carries a message and cannot
 /// run (`checkable`, empty for a `lemma` or a law, which never does): nothing
 /// would print it.
@@ -5681,49 +5694,43 @@ _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
   (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
+  _why_unrun(pred, table, allow_old).is_none()
+);
+/// Why `pred` cannot run: the first verification-only thing it mentions.
+_why_unrun :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool, ensures(match(&why, .Some(w) => !w.is_empty(), .None => true))) -> (why : Option(String)))(
   match(
     pred,
     Rc(.Atom(..)) => match(
       expr_info_table_get(table, ast_expr_id(pred)),
       .Some(ai) => match(
         ai.value(),
-        .Some(Rc(.FuncVal(afv, _))) => !is_erased_fn(afv.*.func_id.clone()),
-        // A ghost binding has no storage. Only a loop's `invariant` can name one:
-        // a signature's clause stands outside the body that binds it.
-        _ => match(find_variable_in_env(&ai.env(), &ast_expr_text(pred).*), .Some(v) => !v.*.is_ghost_binding(), .None => true)
+        .Some(Rc(.FuncVal(afv, _))) => if(is_erased_fn(afv.*.func_id.clone()), .Some(_never_runs(&ast_expr_text(pred).*)), .None),
+        // A ghost binding has no storage. A loop's `invariant` and an `assert` can
+        // name one: a signature's clause stands outside the body that binds it.
+        _ => match(
+          scope_variables(ast_expr_id(pred), &ai.env(), &ast_expr_text(pred).*).last().cloned(),
+          .Some(v) => if(v.*.is_ghost_binding(), .Some(`\`${ast_expr_text(pred).*}\` is a ghost name`), .None),
+          .None => .None
+        )
       ),
-      .None => true
+      .None => .None
     ),
     Rc(.FnCall(_, head, Rc(args), _, _)) => {
       if(ast_expr_is_atom(&head.*), {
         hn := ast_expr_text(&head.*).*.clone();
-        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn), {
-          return(false);
-        });
-        // A `logic` function or a `lemma` defined anywhere in this module,
-        // forced yet or not.
-        if(is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
-          return(false);
+        // The last: a `logic` function or a `lemma` defined anywhere in this
+        // module, forced yet or not.
+        if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn) || is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
+          return(.Some(_never_runs(&hn)));
         });
       });
-      if(!_contract_clause_runs(&head.*, table, allow_old), {
-        return(false);
-      });
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        match(
-          args.get(i).cloned(),
-          .Some(a) => if(!_contract_clause_runs(&a, table, allow_old), {
-            return(false);
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      true
+      match(_why_unrun(&head.*, table, allow_old), .Some(w) => return(.Some(w)), .None => ());
+      for(args, a => match(_why_unrun(a, table, allow_old), .Some(w) => return(.Some(w)), .None => ()));
+      .None
     }
   )
 );
+_never_runs :: (fn(name : &String, ensures(!why.is_empty())) -> (why : String))(`\`${name.*}\` never runs`);
 /// `VerifyTask.requires_enforced` for a task's requires, mirroring what
 /// `wrap_function_body_with_contracts` splices: in every mode a
 /// runtime-checkable requires is asserted at entry, and nothing in erased
@@ -6905,6 +6912,7 @@ export(
   evaluated_spec_for_verify,
   body_is_a_definition,
   requires_is_runtime_checkable,
+  why_assert_cannot_run,
   reject_message_of_unrun_requires,
   requires_names_runtime_value,
   requires_runtime_names,

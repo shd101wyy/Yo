@@ -17,6 +17,7 @@ The same as on macOS (`issues/fixed/2026-12-23-the-solver-probe-test-names-bin-f
 
 ## Fix
 
-On Windows the test takes `C:/Windows/System32/where.exe`, which answers an option it does not know with a message and exit code 2.
+On Windows the test takes `C:/Windows/System32/where.exe`, which answers an option it does not know with a message and exit code 2. For the next probe, a program that
+does answer `--version`, it takes `C:/Windows/System32/curl.exe` in place of `/bin/echo`.
 
 The file is its own regression test: it failed on Windows before. `backend-llvm.yml` runs `tests/internal` there (part `internal`); no other workflow does.

@@ -1279,6 +1279,11 @@ typedef struct __yo_io_future_t {
   // list here, so closing the descriptor can cancel them (O(1) to unlink at
   // completion). Zeroed by every constructor's memset.
   void* backend_link;
+  // Set by an operation whose result is a descriptor (openat, accept, socket),
+  // and set when its awaiter is aborted: the release of an operation that has
+  // both, and that succeeded, gives the result back.
+  void (*discard_result)(int32_t);
+  bool abandoned;
 } __yo_io_future_t;
 _Static_assert(offsetof(__yo_io_future_t, state) == offsetof(__yo_future_header_t, state), "future prefix: state");
 _Static_assert(offsetof(__yo_io_future_t, vt) == offsetof(__yo_future_header_t, vt), "future prefix: vt");
@@ -1716,7 +1721,7 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
               (fi : usize) = usize(0);
               while(fi < nf, {
                 flabel := match(field_labels.get(fi).cloned(), .Some(l) => l, .None => String.from(""));
-                // The slot's member type under the bound's `Item := T`
+                // The slot's member type under the bound's `Item :: T`
                 // bindings: the impls' wrappers return the bound type.
                 fty := trait_member_type_under_bindings(&tt, &match(field_types.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
                 if(!is_destructor_trait_member(&tt, &flabel), {

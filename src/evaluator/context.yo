@@ -63,6 +63,7 @@
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
+{ default_member_trait, type_id_or_empty } :: import("./values/type-trait-methods.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
 { printed_code_hash, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text, line_of_row } :: import("../utils.yo");
@@ -398,7 +399,9 @@ DefaultCopyInfo :: struct(
   /// The specialization in progress when the copy's evaluation began, `""`
   /// for none. A specialization the body asks for is another one, so the two
   /// tell which of them is innermost (`enclosing_instance`).
-  under : String
+  under : String,
+  /// The id of the trait that has the default.
+  trait_id : String
 );
 derive(DefaultCopyInfo, Clone);
 // ---------------------------------------------------------------------------
@@ -4935,10 +4938,21 @@ enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing
 _specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
   match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.text().clone(), .None => String.new())
 );
-/// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
-enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
+/// The id of the trait whose default member `ctx` evaluates for a type: a copy that
+/// an `impl` took, or an instance of a generic impl's. `""` in any other body.
+trait_of_default_in_progress :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || ctx.default_copy.is_some() || (id.len() == usize(0)))) -> (id : String))({
+  spec := _specialization_id(ctx);
+  match(&ctx.default_copy, .Some(dc) => if(dc.under == spec, return(dc.trait_id.clone())), .None => ());
+  match(
+    &ctx.currently_specializing_function,
+    .Some(sf) => match(default_member_trait(&sf.original_func_id), .Some(of) => type_id_or_empty(&of), .None => String.new()),
+    .None => String.new()
+  )
+});
+/// Mark `ctx` as evaluating the copy `copy_id` of a default of the trait `trait_id`.
+enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, trait_id : String, ensures(ctx.default_copy.is_some())) -> unit)({
   under := _specialization_id(ctx);
-  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under));
+  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under, trait_id : trait_id));
 });
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
@@ -5281,6 +5295,7 @@ export(
   RunTimeRegion,
   CompileTimeValueAt,
   enclosing_instance,
+  trait_of_default_in_progress,
   enter_default_copy,
   begin_module_walk,
   module_walk_key,
