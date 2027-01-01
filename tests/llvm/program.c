@@ -111,7 +111,8 @@ int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   if (argc > 1) {  // the trap: yo_classify(99) does not return
 #ifdef _WIN32
-    SetUnhandledExceptionFilter(trapped);
+    // Before the frames are searched: the functions of the program have no unwind tables.
+    AddVectoredExceptionHandler(1, trapped);
 #else
     signal(SIGILL, trapped);
     signal(SIGTRAP, trapped);
