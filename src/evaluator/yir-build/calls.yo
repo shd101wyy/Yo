@@ -87,7 +87,7 @@
   lookup_method_callee_value,
   scope_variables
 } :: import("../../expr-info.yo");
-{ closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
+{ closure_param_slot_trait, fv_last_capture_named, binding_of_type_variable } :: import("../../env.yo");
 { EvalValue, EvalValueNode, c_function_known_as, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee, t_value_slot } :: import("../../types/definitions.yo");
@@ -799,7 +799,7 @@ _captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || 
 _in_scope :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(found.is_none() || (name.len() > usize(0)))) -> (found : Option(EvalValue)))(
   match(
     lx.info_opt(node),
-    .Some(info) => match(scope_variables(ast_expr_id(node), &info.env(), name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None),
+    .Some(info) => match(binding_of_type_variable(&scope_variables(ast_expr_id(node), &info.env(), name)), .Some(v) => v.*.value().get(usize(0)), .None => .None),
     .None => .None
   )
 );
@@ -2135,7 +2135,7 @@ _written_by_bound :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensure
   found
 });
 /// The signature of a call whose receiver hides its type, `seen` being the
-/// call's own: `it.next()` with `it : Impl(Iterator(Item := &i32))`, with a
+/// call's own: `it.next()` with `it : Impl(Iterator(Item :: &i32))`, with a
 /// generator in `it`, or with `it` of a type parameter `I`. It is the member as
 /// the trait of the `Impl(...)` writes it, as `of` does, the trait of the member
 /// that the call was resolved to, or as the bound of `I` does
@@ -2162,7 +2162,7 @@ _hidden_member :: (
     true => ()
   );
   // `at_bound` is read for a type parameter alone: what is recorded for an
-  // `Impl(Iterator(Item := &i32))` is `Option(&i32)`, with the item filled in.
+  // `Impl(Iterator(Item :: &i32))` is `Option(&i32)`, with the item filled in.
   written := match(_written_by_bound(&traits, &member.label), .Some(t) => t, .None => match(at_bound, .Some(t) => Rc.clone(t), .None => return(.None)));
   slots := sig_params(&written);
   insts := sig_params(seen);

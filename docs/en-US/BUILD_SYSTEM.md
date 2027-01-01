@@ -707,7 +707,8 @@ cond(
 );
 ```
 
-When cross-compiling, `platform` and `arch` return the **target** platform, not the host.
+When cross-compiling, `platform` and `arch` return the **target** platform, not the host. In `build.yo` itself they are the host's: the
+build file runs there, whatever `--target` says.
 
 ## `yo build` Reference
 

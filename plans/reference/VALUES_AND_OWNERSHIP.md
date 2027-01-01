@@ -134,7 +134,9 @@ There are three kinds of type:
   `REFERENCES_AND_ORIGINS.unsafe-cell`), when the pointee is unsized (`&[T]`, `&str`, a `Box` of an unsized payload),
   when the function's result may point into its parameters (a projection), when another parameter may store a
   reference, and when the slot spells `static`; a `&Dyn(Trait)` takes its fat pair by value
-  (`fn_param_is_ptr_borrow`, `src/types/utils.yo`). A generic `x : &T` is decided at the type `T` binds. The checker's
+  (`fn_param_is_ptr_borrow`, `src/types/utils.yo`). Both choices give one result because of a rule of the language: while a
+  function that was given a `&T` runs, nobody writes that place by another way, except what lies in an `UnsafeCell`.
+  Safe code cannot (E0910, E0911, E0916), and `unsafe(...)` promises it (`VALUES_AND_OWNERSHIP.shared-place-not-written`). A generic `x : &T` is decided at the type `T` binds. The checker's
   rules read the Yo slot alone, never this choice.
   Receivers are written the same way: `self : &Self`, `self : &mut Self`, and a plain `self` that consumes. There is
   no separate consuming mode: `x : T` is it, and the deleted `sink(x) : T` is E0009

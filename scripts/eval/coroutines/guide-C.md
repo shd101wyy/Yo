@@ -1,7 +1,7 @@
 # A resumable value in Yo: `coro`
 
 A value the caller drives step by step is a coroutine. `coro((first : R) => body)` makes one, and
-the function returns it as `Impl(Coroutine(R)(Yield := Y, Return := T))`. Each step passes one `R`
+the function returns it as `Impl(Coroutine(R)(Yield :: Y, Return :: T))`. Each step passes one `R`
 in and gets a `CoroutineState(Y, T)` back: `.Yielded(value)` (more to come) or `.Complete(result)`
 (finished; never resume it again).
 
@@ -13,7 +13,7 @@ in and gets a `CoroutineState(Y, T)` back: `.Yielded(value)` (more to come) or `
   next `yield`: reassign it with the yield's value.
 
 ```yo ignore
-running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: i64)))(
   coro((first : i64) => {
     mut(sum) := i64(0);
     mut(n) := i64(0);
