@@ -292,7 +292,7 @@ use_t2(point); // 20
 操作返回 `Result`。
 
 成员的 `requires` 与 `ensures` 就是接口的契约。调用方依赖契约，而不是依赖某个实现，每个 `impl` 都为它
-负责：其成员在运行时断言这些子句（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)）。
+负责：其成员在运行时断言这些子句（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约型变--继承)）。
 
 ```yo
 { assert } :: import("std/assert");
