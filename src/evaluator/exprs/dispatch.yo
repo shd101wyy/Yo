@@ -237,7 +237,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend, new_expr_info, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend, new_expr_info, expr_info_set_lowered_to, record_lowering, yield_reference_mode } :: import("../../expr-info.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { evaluate_expression_raw, set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
@@ -1569,7 +1569,10 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   if(match(transparent_operand_id(ast_expr_id(expr)), .Some(settled) => (settled == ast_expr_id(result)), .None => false), {
     return(());
   });
-  at_binder := binder_read_take(expr);
+  // A `yield` whose resume type is a reference is a call that returns one: bare at
+  // an open binder it is ambiguous, which the call says (`reject_ambiguous_reference`).
+  // The argument of any other call took the mark before.
+  at_binder := (binder_read_take(expr) && yield_reference_mode(ast_expr_id(result)).is_none());
   // Already the reference value: an inner evaluation of the same node (a
   // one-expression block shares its tail's id) made it one in this
   // evaluation. For a projection call the type alone cannot tell: at
