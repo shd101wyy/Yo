@@ -1,0 +1,18 @@
+// expect: accept
+// `&mut x.v` with `v : T` at `T := &i32` lends the slot that holds the reference, and writes no place behind it.
+// issues/fixed/2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md
+{ println } :: import("std/fmt");
+G :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+N :: (fn(comptime(T) : Type) -> comptime(Type))(struct(g : G(T)));
+f :: (fn(generic(T : Type), x : &mut G(T)) -> &mut T)(&mut x.v);
+n :: (fn(generic(T : Type), x : &mut N(T)) -> &mut T)(&mut x.g.v);
+main :: (fn() -> unit)({
+  c := i32(7);
+  d := i32(8);
+  mut(h) := G(&(i32, (c, d)))(v : &c);
+  f(&mut h).* = &d;
+  mut(k) := N(&(i32, (c, d)))(g : G(&(i32, (c, d)))(v : &c));
+  n(&mut k).* = &d;
+  println(`${h.v.*} ${k.g.v.*} ${c}`);
+});
+export(main);
