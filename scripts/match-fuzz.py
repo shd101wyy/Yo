@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""match-fuzz.py --yo <yo> [--seed N] [--seconds S | --programs N] [--via tree,yir,llvm]
+"""match-fuzz.py --yo <yo> [--seed N] [--seconds S | --programs N] [--via c,llvm]
 
 Random `match` programs, compiled by each printer and run over their inputs.
 
@@ -8,8 +8,7 @@ constants, ranges, bindings, whole-value bindings, guards, enums, tuples and str
 owned (with a `String` in it, so a wrong move or drop is a report of the address sanitizer) or lent. Some calls match
 a value that is known when the program is compiled. The answer of each call is computed here: `matches` interprets the
 pattern. So no printer is the reference of another one, and `--via` names those to run:
-  tree  YO_EMIT_VIA=tree       C from the evaluated tree
-  yir   YO_EMIT_VIA=yir        C from the lowered bodies; a body that is left is an error
+  c     the default            C from the lowered bodies; a body that is left is an error
   llvm  YO_BACKEND=llvm        IR from the lowered bodies; a body that is left is an error
 Some matches end in an or-pattern instead of a `_`: a test that leaves for the wrong place then leaves the match
 without a value.
@@ -338,13 +337,12 @@ def program(seed, functions):
     return "".join(parts)
 
 
-KNOBS = {"tree": ("YO_EMIT_VIA", "tree"), "yir": ("YO_EMIT_VIA", "yir"), "llvm": ("YO_BACKEND", "llvm")}
+KNOBS = {"c": {}, "llvm": {"YO_BACKEND": "llvm"}}
 
 
 def fault(a, src, exe, via):
     """What is wrong with the program `src` by the printer `via`, None when nothing is."""
-    env = {k: v for k, v in os.environ.items() if k not in ("YO_EMIT_VIA", "YO_BACKEND")}
-    env[KNOBS[via][0]] = KNOBS[via][1]
+    env = {k: v for k, v in os.environ.items() if k != "YO_BACKEND"} | KNOBS[via]
     env.setdefault("YO_MAIN_STACK_MB", "4096")
     cmd = [a.yo, "compile", src, "-o", exe, "--cc", a.cc]
     cmd += [] if a.no_sanitize else ["--sanitize", "address"]
@@ -370,7 +368,7 @@ def main():
     ap.add_argument("--seconds", type=float, help="start no program after this time")
     ap.add_argument("--programs", type=int, help="how many programs (8 without --seconds)")
     ap.add_argument("--functions", type=int, default=24)
-    ap.add_argument("--via", default="tree,yir")
+    ap.add_argument("--via", default="c")
     ap.add_argument("--cc", default="clang")
     ap.add_argument("--std-path")
     ap.add_argument("--no-sanitize", action="store_true")

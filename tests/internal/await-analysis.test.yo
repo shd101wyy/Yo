@@ -1,13 +1,12 @@
 //! Tests for src/evaluator/async/await-analysis.yo
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ HashMap } :: import("std/collections/hash-map");
 { TokenKind, Token, TokenData } :: import("../../src/token.yo");
 { AstExpr, AstExprNode } :: import("../../src/expr.yo");
-{ ExprInfo, new_expr_info } :: import("../../src/expr-info.yo");
+{ ExprInfo } :: import("../../src/expr-info.yo");
 { some_t_bounds, TypeValue, TypeValueNode, shared_list, no_types, no_levels } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_future_trait_simple, t_some_t, generate_some_type_id } :: import("../../src/types/creators.yo");
-{ assert, panic } :: import("std/assert");
+{ assert } :: import("std/assert");
 {
   extract_future_trait_from_type,
   type_implements_future,
@@ -15,7 +14,6 @@
   is_io_await_call,
   is_io_spawn_call,
   is_join_handle_await_call,
-  analyze_await_points
 } :: import("../../src/evaluator/async/await-analysis.yo");
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -260,42 +258,4 @@ test("is_join_handle_await_call: atom returns false", {
 test("is_join_handle_await_call: io.async is not join handle await", {
   expr := make_io_method_call("async", make_ident("f"), usize(5));
   assert(!is_join_handle_await_call(&expr), "io.async should not be join handle await");
-});
-// ---------------------------------------------------------------------------
-// analyze_await_points — basic structural tests
-// ---------------------------------------------------------------------------
-test("analyze_await_points: empty atom body => no await points", {
-  body := make_ident("unit");
-  result := analyze_await_points(&body, get_info_none);
-  assert(result.await_points.len() == usize(0), "no await points in atom body");
-  assert(!result.has_awaits, "has_awaits should be false");
-});
-test("analyze_await_points: non-await fncall body => no await points", {
-  // foo(x) — not an io.await call, get_info returns None
-  mut(args) := ArrayList(AstExpr).new();
-  args.push(make_ident("x"));
-  body := Rc.new(
-    AstExprNode.FnCall(
-      usize(0),
-      make_ident("foo"),
-      Rc.new(args),
-      false,
-      make_token(TokenKind.Identifier, "foo")
-    )
-  );
-  result := analyze_await_points(&body, get_info_none);
-  assert(result.await_points.len() == usize(0), "no await points in non-await call");
-  assert(!result.has_awaits, "has_awaits should be false");
-});
-test("analyze_await_points: io.await with None get_info => no await points (type unknown)", {
-  // io.await(task, io) — but get_info returns None so type is unknown, no suspension point
-  expr := make_io_method_call("await", make_ident("task"), usize(10));
-  result := analyze_await_points(&expr, get_info_none);
-  // Since get_info returns None, the detect function exits early and no SP is pushed
-  assert(result.await_points.len() == usize(0), "no await points when type is unknown");
-});
-test("analyze_await_points: captured_variables empty for atom body", {
-  body := make_ident("unit");
-  result := analyze_await_points(&body, get_info_none);
-  assert(result.captured_variables.len() == usize(0), "no captured variables in atom body");
 });

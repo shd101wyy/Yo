@@ -42,8 +42,6 @@
   has_any_control_flow,
   merge_control_flows,
   expr_info_set_case_executed,
-  expr_info_set_is_primitive_match,
-  expr_info_set_primitive_pattern_values,
   expr_info_adopt_env,
   expr_info_set_lowered_to,
   push_branch_group,
@@ -141,8 +139,7 @@
   new_pattern_ctx,
   compile_pattern,
   match_value,
-  arm_is_classic,
-  pattern_const_values
+  arm_is_classic
 } :: import("./pattern-compile.yo");
 { literal_part_has_effect, object_must_be_built } :: import("../literal-read.yo");
 { AnyError } :: import("std/error");
@@ -231,10 +228,8 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
     )
   );
 });
-/// True when `ty` is a primitive type the pre-IR `switch` emitter handles
-/// (int, float, bool, comptime_*). A match whose scrutinee is one of these and
-/// whose arms are all literal/constant/or-of-literal is stamped
-/// `is_primitive_match` so codegen keeps emitting the `switch`.
+/// Whether a match on a value of type `ty` can test it against literals (int,
+/// float, bool, comptime_*).
 is_matchable_primitive_type :: (fn(ty : &TypeValue) -> bool)(
   is_integer_type(ty) || is_float_type(ty) || is_c_compatible_type(ty) ||
     is_bool_type(ty) || is_comptime_int_type(ty)
@@ -2310,12 +2305,6 @@ _evaluate_match_impl :: (
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&arm_expr), &arm_info);
         });
       });
-      if(scrutinee_is_primitive && classic, {
-        pvals := pattern_const_values(&arm.pattern);
-        if(pvals.len() > usize(0), {
-          expr_info_set_primitive_pattern_values(&mae_info, Option(ArrayList(Option(EvalValue))).Some(pvals));
-        });
-      });
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&pattern_ast), &mae_info);
       // Evaluate arm body
       is_arm_executing := (
@@ -2874,7 +2863,6 @@ _evaluate_match_impl :: (
   // ---------------------------------------------------------------------------
   // Post-loop: final result
   // ---------------------------------------------------------------------------
-  is_primitive_switch := (scrutinee_is_primitive && all_classic);
   // The arm that a known scrutinee takes leaves (`break`, or a `return` of
   // compile-time code): so does the `match`, whatever the other arms do. In code
   // that runs, a `return` stays the arm's: the C holds the other arms too, and
@@ -2888,9 +2876,6 @@ _evaluate_match_impl :: (
         out_taken.set_value(ti.value());
         out_taken.set_path_collection(ti.path_collection());
         out_taken.set_control_flow(ti.control_flow());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_taken, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_taken);
         return(.Ok(Rc.clone(expr.*)));
       }),
@@ -3094,9 +3079,6 @@ _evaluate_match_impl :: (
     if(arm_value_roots_computed && type_carries_origin(&result_ty_final_em), {
       expr_info_set_origin(&out_em, &Option(ArrayList(OriginRootPlace)).Some(origin_close_scrutinee_temporary(&arm_value_roots, &scrutinee_expr)));
     });
-    if(is_primitive_switch, {
-      expr_info_set_is_primitive_match(&out_em, Option(bool).Some(true));
-    });
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_em);
     attach_temp_variable_to_expr(expr, true, ctx);
   }, {
@@ -3220,9 +3202,6 @@ _evaluate_match_impl :: (
             out_ret_em := new_expr_info(&env, &rt);
             out_ret_em.set_value(ret_val_em);
             out_ret_em.set_control_flow(final_cf_em.clone());
-            if(is_primitive_switch, {
-              expr_info_set_is_primitive_match(&out_ret_em, Option(bool).Some(true));
-            });
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ret_em);
           }
         );
@@ -3245,9 +3224,6 @@ _evaluate_match_impl :: (
         out_brk_em := new_expr_info(&env, t_unit());
         out_brk_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_brk_em.set_control_flow(final_cf_em.clone());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_brk_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_brk_em);
       },
       has_control_flow(final_cf_em, .Continue) => {
@@ -3268,9 +3244,6 @@ _evaluate_match_impl :: (
         out_cnt_em := new_expr_info(&env, t_unit());
         out_cnt_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
         out_cnt_em.set_control_flow(final_cf_em);
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_cnt_em, Option(bool).Some(true));
-        });
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_cnt_em);
       },
       true => ()

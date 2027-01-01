@@ -76,8 +76,8 @@
   register_func_gen_body,
   register_func_contracts_bundle
 } :: import("../types/function.yo");
-{ register_await_points, reject_recur_of_suspending_body } :: import("../async/await-analysis.yo");
-{ is_io_async_body_site } :: import("../../expr-traversal.yo");
+{ reject_recur_of_suspending_body } :: import("../async/await-analysis.yo");
+{ is_io_async_body_site, note_awaiting_body } :: import("../../expr-traversal.yo");
 {
   Environment,
   Variable,
@@ -3033,19 +3033,13 @@ evaluate_anonymous_function_implementation :: (
           },
           .None => ()
         );
-        // For an `io.async(closure)`, run the await-point analysis on the
-        // body and record it on the body's ExprInfo when it has awaits — the
-        // async-FSM codegen reads `await_analysis` to choose the state-machine path
-        // (vs the sync-future path) and drive the transformation. Gated on
-        // mark_closure_for_codegen (not just
-        // is_inside_io_async_call) so the codegen-read CLONE — re-evaluated without
-        // the flag — also gets it (else an await-bearing closure is mis-dispatched
-        // to the sync path). See issues/fixed/yo-self-closure-codegen-gate.md.
+        // Whether the body of an `io.async` closure awaits decides which kind
+        // of future codegen makes of it, so the answer is kept by func_id:
+        // the clone that codegen reads is evaluated again without
+        // `is_inside_io_async_call`
+        // (issues/fixed/yo-self-closure-codegen-gate.md).
         if(mark_closure_for_codegen, {
-          // Side-table by func_id (codegen reads it there — the analysis lands on
-          // an inaccessible body clone, but func_id is stable for the codegen-read
-          // closure). See register_closure_await_analysis.
-          suspends := register_await_points(&func_id, &anon_eb, &ctx.expr_info_table);
+          suspends := note_awaiting_body(&func_id, &anon_eb);
           if(suspends && is_io_async_body_site(&body_expr), {
             try(reject_recur_of_suspending_body(&anon_eb));
           });

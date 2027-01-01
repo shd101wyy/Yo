@@ -2,9 +2,8 @@
 # Type-system soundness census (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md, Phase 0 step 2).
 #
 # Counts programs that `yo check` ACCEPTS but that later fail: an internal
-# compiler error or a rejection in `yo compile`, a C compiler error, a hollow
-# "Failed to transpile" body, or a runtime FATAL from a body whose
-# definition-time evaluation was swallowed. That count is the plan's headline
+# compiler error or a rejection in `yo compile`, or a C compiler error. That
+# count is the plan's headline
 # metric: every such program is a place where the C compiler, an ICE or a
 # runtime abort is the type checker of last resort.
 #
@@ -21,15 +20,13 @@
 #   ICE           compile printed "internal compiler error"
 #   COMPILE_RED   compile rejected what check accepted (any other rc != 0)
 #   CC_RED        the C compiler failed (compile rc != 0 with a C diagnostic)
-#   RUN_FTT       the binary hit a swallowed body at runtime (yo: FATAL: reached …)
-#   FTT           the run did not hit one, but the binary keeps a live hollow-body stub
 #   RUN_TIMEOUT   the binary did not finish in $RUN_TIMEOUT seconds (informational)
 #   RUN_SIGNAL    the binary died on a signal (informational: a panic aborts
 #                 by design, but a SIGSEGV/SIGBUS from safe code is a hole too)
 #   OK            check, compile and run all green (the run's rc is not judged:
 #                 many repros print evidence and exit 0 either way)
 #
-# The headline is ICE + COMPILE_RED + CC_RED + FTT + RUN_FTT.
+# The headline is ICE + COMPILE_RED + CC_RED.
 #
 # Usage:
 #   YO=<yo binary> OUT=<dir> bash scripts/soundness/census.sh [population...]
@@ -105,13 +102,7 @@ classify() {
     else printf 'COMPILE_RED\t%s\n' "$src" > "$res"; fi
   else
     (cd "$w" && "$TIMEOUT" "$RUN_TIMEOUT" ./a.out > run.log 2>&1 < /dev/null); rc=$?
-    if grep -q 'failed to transpile' "$w/run.log"; then printf 'RUN_FTT\t%s\n' "$src" > "$res"
-    # A hollow body is rewritten to a stub that prints "... whose body failed
-    # to transpile ..." before aborting; -O2 drops dead stubs, so the literal
-    # surviving in the binary means a stub is called on some path or has its
-    # address taken.
-    elif grep -aqs 'whose body failed to transpile' "$w/a.out"; then printf 'FTT\t%s\n' "$src" > "$res"
-    elif [ $rc -eq 124 ]; then printf 'RUN_TIMEOUT\t%s\n' "$src" > "$res"
+    if [ $rc -eq 124 ]; then printf 'RUN_TIMEOUT\t%s\n' "$src" > "$res"
     elif [ $rc -gt 128 ]; then printf 'RUN_SIGNAL\t%s\n' "$src" > "$res"
     else printf 'OK\t%s\n' "$src" > "$res"; fi
   fi

@@ -678,7 +678,7 @@ The bench's bodies all take `Io`, which AFA-3 already embedded, so its numbers d
 
 A recursion that the codegen's `_frame_reaches` used to catch is now caught at check time: E0936 rejects it. The await graph records an `io.spawn_scoped` as an edge, so a scoped child that starts itself is boxed (`io.spawn_scoped(BoxFuture.new(...))`), and E0940 is retired. It also follows a local bound from a call (`f := fib(n - i32(1), io); io.await(f)`), which used to pass `check` and fail in the C compiler (`issues/fixed/2026-12-08-a-recursive-await-through-a-local-passes-check-and-emits-c-that-does-not-compile.md`).
 
-The codegen keeps `_frame_reaches` and turns a hit into a `codegen_fatal`. One case stays open: a local bound to a call of a function whose body is still being evaluated has the erased C type (`issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`, S2, open). It fails on v0.2.85 the same way.
+The codegen keeps `_frame_reaches` and turns a hit into a `codegen_fatal`. One case stays open: a local bound to a call of a function whose body is still being evaluated has the erased C type (`issues/fixed/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`, S2, open). It fails on v0.2.85 the same way.
 
 ### AFA-8, measured
 
