@@ -16,21 +16,23 @@ import("std/fmt");
   ast_expr_is_fn_call_of,
   ast_expr_is_atom_of,
   ast_expr_is_atom,
+  ast_expr_text,
   make_err_expr,
   BF_DOT,
   BK_ARRAY,
   BK_SLICE
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env } :: import("../../expr-info.yo");
-{ Environment, add_variable_to_env } :: import("../../env.yo");
+{ Environment, add_variable_to_env, get_variables_from_env } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ EvalValue, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
+{ EvalValue, create_type_value, create_unknown_val, is_type_value, stands_for_compile_time_value, value_waits_for_compile_time } :: import("../../value.yo");
 { t_slice } :: import("../../types/definitions.yo");
 { t_array, t_array_var, t_usize, COMPUTED_ARRAY_LEN_PREFIX } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { stable_module_id, parse_raw_int } :: import("../../utils.yo");
-{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
-{ type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_COMPTIME_ARGUMENT } :: import("../../diagnostics.yo");
+{ type_is_open, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -69,6 +71,29 @@ _length_projection_text :: (fn(e : &AstExpr) -> Option(String))({
   });
   Option(String).Some(`${rname}.${mname}`)
 });
+/// Whether the evaluated `e` reads a parameter that the instance knows: a type
+/// variable (`T.WIDTH * usize(2)`) or a number (`N + usize(1)`).
+_reads_open_parameter :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e) || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some() || (get_variables_from_env(env, &ast_expr_text(e).*).len() > usize(0)))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).and_then(i => i.value()),
+        .Some(Rc(.TypeVal(t))) => type_is_open(&t),
+        _ => false
+      ) || match(
+        get_variables_from_env(env, &tok.*.*.value.*).last(),
+        .Some(v) => (
+          v.*.*.is_compile_time_only() && match(v.*.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => type_is_open(&t), .Some(x) => value_waits_for_compile_time(&x), .None => true)
+        ),
+        .None => false
+      )
+    ),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => (
+      recur(callee, env, ctx) || args.iter().any({ env, ctx }(a) => _reads_open_parameter(a, env, ctx))
+    )
+  )
+);
 evaluate_array_type :: (
   fn(
     expr : &AstExpr,
@@ -228,20 +253,21 @@ evaluate_array_type :: (
     .Some(info) => Rc.clone(info),
     .None => new_expr_info(&env_after_elem, t_usize()) // unreachable
   );
-  // Length type / value checks are best-effort under the bootstrap's
-  // partial HKT support. The legacy strict checks fired on
-  // `generic(U : usize)` → `Array(T, U)` and on UnknownVal-fallback
-  // shapes; silently accept and continue with `usize(0)` placeholder
-  // (set further down). Tracked in §5b/§5c of the gap doc.
-  len_info.ty();
-  if(false, {
+  // A length that only a run knows makes no type: the array had none of its
+  // elements, `size_of` gave 0
+  // (issues/fixed/2026-12-31-an-array-type-whose-length-is-a-run-time-value-has-the-length-zero.md).
+  if(!stands_for_compile_time_value(&len_info.value()) && !_reads_open_parameter(&evaluated_length, &env_after_elem, ctx), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
-              ast_expr_token(length_expr),
-              `Expected compile-time known value for length, got:\n${ast_expr_to_string(length_expr)}`
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&length_expr),
+                `The length of an array is known at compile time, and \`${ast_expr_to_string(&length_expr)}\` has a value only at run time.`,
+                Option(String).Some(String.from("write a literal, a `::` constant, a compile-time parameter or a call of a compile-time function; a list of a length known at run time is an `ArrayList(T)`"))
+              ),
+              E_COMPTIME_ARGUMENT
             )
           )
         )
@@ -266,9 +292,9 @@ evaluate_array_type :: (
   // generic-bound lengths typecheck without segfaulting at this site.
   (len_is_var : bool) = false;
   len_usize := match(
-    len_value,
+    &len_value,
     Rc(.IntLit(raw)) => match(
-      parse_raw_int(&raw),
+      parse_raw_int(raw),
       .Some(n) => usize(n),
       .None => {
         return(
@@ -331,7 +357,7 @@ evaluate_array_type :: (
       t_array_var(
         &child_type,
         match(
-          len_value,
+          &len_value,
           Rc(.TypeVal(Rc(.SomeT({ name : of })))) => of.clone(),
           _ => ast_expr_token(&length_expr).*.value.*.clone()
         )
