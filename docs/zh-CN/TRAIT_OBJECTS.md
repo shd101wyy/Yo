@@ -63,7 +63,7 @@ typedef struct {
 
 ### 2. 虚表
 
-虚表描述的是具体类型而不是指针，所以同一个具体类型之上的每一种指针共用它。它以固定的前缀开头，然后是每个可调用方法一个槽位：
+虚表描述的是具体类型而不是指针，所以同一个具体类型之上的每一种指针共用它。它以固定的前缀开头，然后是每个可调用方法一个槽位（下面的 C 代码缩短了生成的名字）：
 
 | 槽位 | 含义 |
 | --- | --- |
@@ -90,7 +90,7 @@ typedef struct {
 int32_t r = d.vtable->speak(d.data);
 ```
 
-## 对象安全约束（遵循 Rust）
+## 对象安全
 
 一个方法满足以下条件时，可以通过 `Dyn(Trait)` 接收者调用：
 
@@ -117,7 +117,7 @@ d.*.speak(); // OK: `Self` only as the receiver
 d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (dyn(Sp)): it returns Self, which the Dyn erases.
 ```
 
-基于 trait 约束的一揽子固有方法（`impl(generic(E), where(E <: Named), E, shout : ...)`）同样接受 `Dyn(Named)` 接收者。它不是 trait 成员，没有虚表槽位：这个调用是对该方法（针对 `Dyn` 特化）的普通调用，而方法内部的 `self.name()` 通过虚表分派。
+基于 trait 约束的一揽子固有方法（`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`）同样接受 `Dyn(Named)` 接收者。绑定者写作 `?Sized`，因为 `Dyn` 没有大小。它不是 trait 成员，没有虚表槽位：这个调用是对该方法（针对 `Dyn` 特化）的普通调用，而方法内部的 `self.name()` 通过虚表分派。
 
 直接写在 `Dyn` 类型上的固有 impl 会为这个 `Dyn` 添加方法，就像 Rust 的 `impl dyn Error`：
 `std/error.yo` 的 `impl(AnyError, is : ...)` 让 `err.is(NotFound)` 可以用在 `AnyError` 上。
@@ -140,7 +140,7 @@ d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dy
 | `dyn(&v)` | `&Dyn(T)` | `v` 被只读借出，调用之后仍可使用 |
 | `dyn(&mut v)` | `&mut Dyn(T)` | `v` 被独占借出：同一次调用中再次借出 `v` 是 E0910 |
 
-trait 列表取自期望的类型：形参、带标注的绑定或字段。具体类型必须实现列出的每个 trait。对已经是 `Dyn` 的值写 `dyn(d)` 是一个错误，并会提示使用 `upcast`：载荷的类型已被擦除，没有东西可以用来构造新的虚表。
+trait 列表取自该位置所期望的类型：形参、带标注的绑定 `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`、声明的结果、结构体字段或集合的元素。如果没有任何东西期望一个 `Dyn`，例如 `d := dyn(Box.new(v))` 或 `downcast(dyn(&v), T)` 的操作数，`dyn(...)` 就是编译错误：请标注该值，或先绑定它。具体类型必须实现列出的每个 trait。对已经是 `Dyn` 的值写 `dyn(d)` 是一个错误，并会提示使用 `upcast`：载荷的类型已被擦除，没有东西可以用来构造新的虚表。
 
 对具名的 `Rc`/`Arc` 句柄写 `dyn(h)` 会被拒绝：句柄的单元可能是共享的，就地在其上构造的 `Dyn` 不会知道其他句柄。请写 `dyn(Rc.new(v))`，在创建共享对象的地方构造它；或写 `dyn(Box.new(v))` 来独占它。
 
@@ -173,6 +173,29 @@ export(main);
 ```
 
 `Impl(Fn(...))` 槽位是闭包自身的静态类型，不是擦除，所以闭包可以直接流入其中。
+
+### 一个 `Dyn` 中的多个 trait
+
+```yo
+{ println } :: import("std/fmt");
+Speak :: trait(speak : (fn(self : &Self) -> i32));
+Run :: trait(run : (fn(self : &Self) -> i32));
+Dog :: struct(legs : i32);
+impl(Dog, Speak(speak : ((self : &Self) -> i32(1))));
+impl(Dog, Run(run : ((self : &Self) -> self.legs)));
+
+act :: (fn(s : &Dyn(Speak, Run)) -> i32)(s.speak() + s.run());
+
+main :: (fn() -> unit)({
+  dog := Dog(legs : i32(4));
+  a := act(dyn(&dog)); // 借用的 trait 对象：不分配
+  (owned : Box(Dyn(Speak, Run))) = dyn(Box.new(Dog(legs : i32(3)))); // 拥有的 trait 对象
+  b := act(&owned.*);
+  total := (a + b);
+  println(&total);
+});
+export(main);
+```
 
 ## 位置：`b.*` 与 `size_of_val`
 
@@ -265,60 +288,11 @@ e := d; // value moved here
 d.*.speak(); // error[E0901]: use of moved value: `d`
 ```
 
-从无法交出值的存储中复制，会在复制处直接被拒绝。这类存储包括字段或元素、解引用、模块级绑定、`&mut` 借用、`&T` 参数以及闭包的捕获。附注会说明适用的修复：若 `Dyn` 列出了 `Clone`，就用 `d.clone()`；否则建议移动该值、借出它、在 trait 列表中加入 `Clone`，或通过 `Rc(Dyn(...))` 共享。不含 `Clone` 的拥有型 `Dyn` 集合借出元素（`xs.get(i)`、`xs.last()` 返回 `Option(&Box(Dyn(...)))`），对其调用 `.cloned()` 会报 E0601（没有 `Clone`）：请通过下标（`xs(i).*.m()`）或借用（`b.*.*.m()`）读取元素，或把它移出（`xs.pop()`）。
+从无法交出值的存储中复制，会在复制处直接被拒绝。这类存储包括字段或元素、解引用、模块级绑定、`&mut` 借用、`&T` 参数以及闭包的捕获。附注会说明适用的修复：若 `Dyn` 列出了 `Clone`，就用 `d.clone()`；否则建议移动该值、借出它、在 trait 列表中加入 `Clone`，或通过 `Rc(Dyn(...))` 共享。不含 `Clone` 的拥有型 `Dyn` 集合借出元素（`xs.get(i)`、`xs.last()` 返回 `Option(&Box(Dyn(...)))`），对其调用 `.cloned()` 会报 E0610（没有 `Clone`）：请通过下标（`xs(i).*.m()`）或借用（`b.*.*.m()`）读取元素，或把它移出（`xs.pop()`）。
 
 **`Send` 和 `Sync` 来自 trait 列表。** `Box(Dyn(T, Send))` 可以移动到另一个线程。`Arc(Dyn(...))` 需要写明 `Send, Sync` 的列表。`Rc(Dyn(...))` 两者都不是。
 
 **错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用者通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error))`。
-
-## 设计总结
-
-1. **`Dyn` 是非定长的。** 它放在指针后面，由指针拥有它：`Box` 独占，`Rc` 和 `Arc` 共享且只读，`&`/`&mut` 借用。
-2. **每个指向 `Dyn` 的指针都是胖指针**：`{ data, vtable }`，所以借用不需要分配。
-3. **每个具体类型和 trait 列表一个虚表**，由各种指针共用：前缀 `{ type_id, size, align, drop_in_place, clone_into }`，然后是方法槽位。
-4. **`dyn(...)` 是唯一显式写出的非定长化**：`dyn(Box.new(v))`、`dyn(Rc.new(v))`、`dyn(Arc.new(v))`、`dyn(&v)`、`dyn(&mut v)`。
-5. **`downcast` 和 `upcast` 保持指针的种类**：通过引用时，`downcast` 把载荷借用为 `Option(&V)`；`upcast` 替换虚表那个字。
-6. **`Rc(Dyn(T))`/`Arc(Dyn(T))` 需要两次分配**，并拒绝拥有型 `downcast`。
-
-## 动态分发
-
-### `Dyn` 和 `dyn`
-
-`Dyn(Trait, ...)` 是 trait 对象：任何实现了所列 trait 的具体类型，被擦除后通过虚表调用它的方法。它是非定长的，所以放在指针后面使用，由指针决定谁拥有它：`Box(Dyn(Trait))` 拥有它，`Rc(Dyn(Trait))` 共享它，`&Dyn(Trait)` 借用它。`dyn(...)` 是唯一的入口：`dyn(Box.new(v))`、`dyn(Rc.new(v))`、`dyn(Arc.new(v))`、`dyn(&v)` 和 `dyn(&mut v)` 擦除的是该指针的指向类型。
-
-`dyn(...)` 所在的位置必须能指明要构造哪一个 `Dyn(...)` —— 参数、带标注的绑定 `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`、声明的返回类型、结构体字段或集合元素槽位。在没有这类期望类型的位置直接写裸 `dyn(...)`（例如 `downcast(dyn(...), T)` 的第一个参数）是编译错误：`cannot infer the Dyn type of dyn(...) here — annotate the value or bind it first`。
-
-**主要特性：**
-
-- 所有权属于指针：`Box` 独占，`Rc`/`Arc` 共享且只读，`&`/`&mut` 借用
-- `dyn(&v)` 不分配任何内存
-- `downcast` 和 `upcast` 保持指针的种类
-- 一个 `Dyn` 中可以有多个 trait：`Dyn(Speak, Run)`
-
-`Dyn` 只能位于指针之后：裸的 `Dyn(Trait)` 值类型是 E0619，对普通值写的 `dyn(v)` 是 E0620（`dyn(Box.new(v))` 会为它装箱）。
-
-### 示例
-
-```yo
-{ println } :: import("std/fmt");
-Speak :: trait(speak : (fn(self : &Self) -> i32));
-Run :: trait(run : (fn(self : &Self) -> i32));
-Dog :: struct(legs : i32);
-impl(Dog, Speak(speak : ((self : &Self) -> i32(1))));
-impl(Dog, Run(run : ((self : &Self) -> self.legs)));
-
-act :: (fn(s : &Dyn(Speak, Run)) -> i32)(s.speak() + s.run());
-
-main :: (fn() -> unit)({
-  dog := Dog(legs : i32(4));
-  a := act(dyn(&dog)); // 借用的 trait 对象：不分配
-  (owned : Box(Dyn(Speak, Run))) = dyn(Box.new(Dog(legs : i32(3)))); // 拥有的 trait 对象
-  b := act(&owned.*);
-  total := (a + b);
-  println(&total);
-});
-export(main);
-```
 
 ## 存在类型
 
@@ -400,7 +374,7 @@ Showable :: enum(
 
 这是 ML 风格的 `pack`。在一个把一切单态化的编译器里，它的降级恰好就是一个
 `Dyn`：没有 vtable 的隐藏 `T` 无法被操作，有了 vtable 它就是 trait 对象。它仍
-是非目标（见 [ADVANCED_TYPES.md](./ADVANCED_TYPES.md#限制)）；请改写为 `Box(Dyn(Show))`。
+是非目标（见 [ADVANCED_TYPES.md](./ADVANCED_TYPES.md#限制)）；请改写为一个 trait 和 `Box(Dyn(Show))`。
 
 因此 Yo 在类型层面没有 `exists`。标识符 `exists` 是验证器对值的幽灵量词，如
 `ensures(exists(k : i32, xs(k) == target))`。
@@ -421,5 +395,3 @@ use_dyn :: (fn(value : &Dyn(SomeTrait)) -> unit)({
   value.method(); // 动态分发
 });
 ```
-
-更多示例请参阅 `tests/impl.test.yo`。

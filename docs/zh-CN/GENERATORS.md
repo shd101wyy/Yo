@@ -277,8 +277,7 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 - `yield(v)` 交出一个 `Y`，并求值为一个 `R`。函数体的值以及每个 `return(v)` 都是一个 `T`。`Y` 和 `T`
   来自所在位置，否则来自第一个 `yield` 和函数体的值。既没有 `yield` 也没有所在位置给出类型的 `coro`
   是 E0613：那是一个闭包。
-- 每个 `coro` 表达式都有自己的匿名的、只能移动的类型。它没有 `Clone`，也不是迭代器（对它用 `for` 是 E0610，
-  为它手写 `Iterator` 的 impl 是 E0612），当它的捕获以及跨 `yield` 保留的局部变量都是 `Send` 时它才是
+- 每个 `coro` 表达式都有自己的匿名的、只能移动的类型。它没有 `Clone`，也不是迭代器（对它用 `for` 是 E0610），当它的捕获以及跨 `yield` 保留的局部变量都是 `Send` 时它才是
   `Send`。函数把它作为 `Impl(Coroutine(R)(Yield :: Y, Return :: T))` 返回。
 
 ```yo

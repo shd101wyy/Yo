@@ -78,7 +78,7 @@ A `&Dyn(T)` is passed by value as this pair, so `dyn(&v)` allocates nothing: `da
 ### 2. The vtable
 
 A vtable describes the concrete type, not the pointer, so every pointer kind over one concrete type
-shares it. It starts with a fixed prefix, then one slot per callable method:
+shares it. It starts with a fixed prefix, then one slot per callable method (the C below shortens the generated names):
 
 | Slot | Meaning |
 | --- | --- |
@@ -106,7 +106,7 @@ method call is one load and one indirect call:
 int32_t r = d.vtable->speak(d.data);
 ```
 
-## Object-Safety Constraint (Following Rust)
+## Object Safety
 
 A method can be called through a `Dyn(Trait)` receiver when:
 
@@ -152,8 +152,8 @@ d.*.speak(); // OK: `Self` only as the receiver
 d.*.me(); // error[E0614]: Method "me" of trait Sp cannot be called through a Dyn receiver (dyn(Sp)): it returns Self, which the Dyn erases.
 ```
 
-A blanket inherent method over a trait bound (`impl(generic(E), where(E <: Named), E, shout : ...)`)
-also accepts a `Dyn(Named)` receiver. It is not a trait member and has no vtable slot: the call is
+A blanket inherent method over a trait bound (`impl(generic(E : ?Sized), where(E <: Named), E, shout : ...)`)
+also accepts a `Dyn(Named)` receiver. The binder is `?Sized`, because a `Dyn` has no size. It is not a trait member and has no vtable slot: the call is
 an ordinary call to the method, specialized for the `Dyn`, and inside it `self.name()` dispatches
 through the vtable.
 
@@ -183,8 +183,11 @@ written: `d.get()` could not say which trait's method it means.
 | `dyn(&v)` | `&Dyn(T)` | `v` is lent, read-only, and stays usable after the call |
 | `dyn(&mut v)` | `&mut Dyn(T)` | `v` is lent exclusively: another lend of `v` in the same call is E0910 |
 
-The trait list comes from the expected type: a parameter, an annotated binding, a field. The
-concrete type must implement every listed trait. `dyn(d)` over a value that is already a `Dyn` is
+The trait list comes from the type the position expects: a parameter, an annotated binding
+`(x : Box(Dyn(Trait))) = dyn(Box.new(v))`, a declared result, a struct field or an element of a
+collection. A `dyn(...)` where nothing expects a `Dyn`, such as `d := dyn(Box.new(v))` or the operand of
+`downcast(dyn(&v), T)`, is a compile error: annotate the value or bind it first. The concrete type must
+implement every listed trait. `dyn(d)` over a value that is already a `Dyn` is
 an error that points at `upcast`: the payload's type is erased, so there is nothing to build a new
 vtable from.
 
@@ -228,6 +231,29 @@ export(main);
 
 An `Impl(Fn(...))` slot is the closure's own static type, not an erasure, so a closure flows into
 it bare.
+
+### Several traits in one `Dyn`
+
+```yo
+{ println } :: import("std/fmt");
+Speak :: trait(speak : (fn(self : &Self) -> i32));
+Run :: trait(run : (fn(self : &Self) -> i32));
+Dog :: struct(legs : i32);
+impl(Dog, Speak(speak : ((self : &Self) -> i32(1))));
+impl(Dog, Run(run : ((self : &Self) -> self.legs)));
+
+act :: (fn(s : &Dyn(Speak, Run)) -> i32)(s.speak() + s.run());
+
+main :: (fn() -> unit)({
+  dog := Dog(legs : i32(4));
+  a := act(dyn(&dog)); // a borrowed trait object: no allocation
+  (owned : Box(Dyn(Speak, Run))) = dyn(Box.new(Dog(legs : i32(3)))); // an owned one
+  b := act(&owned.*);
+  total := (a + b);
+  println(&total);
+});
+export(main);
+```
 
 ## Places: `b.*` and `size_of_val`
 
@@ -353,7 +379,7 @@ module-level binding, a `&mut` borrow, a `&T` parameter, a closure's capture) is
 is made. The note says which fix applies: `d.clone()` when the `Dyn` lists `Clone`; otherwise
 moving the value, lending it, adding `Clone` to the trait list, or sharing it through
 `Rc(Dyn(...))`. A collection of a non-`Clone` owned `Dyn` lends its elements (`xs.get(i)`, `xs.last()` return
-`Option(&Box(Dyn(...)))`) and `.cloned()` on them is E0601 (no `Clone`): read the element through the
+`Option(&Box(Dyn(...)))`) and `.cloned()` on them is E0610 (no `Clone`): read the element through the
 subscript (`xs(i).*.m()`) or the lend (`b.*.*.m()`), or move it out (`xs.pop()`).
 
 **`Send` and `Sync` come from the trait list.** `Box(Dyn(T, Send))` may move to another thread.
@@ -362,59 +388,6 @@ subscript (`xs(i).*.m()`) or the lend (`b.*.*.m()`), or move it out (`xs.pop()`)
 **Errors move by value.** A `Result(T, AnyError)` owns its error, so the caller that matches
 `.Err(err)` keeps it (stores it, returns it, wraps it in a `Context`) by moving it, and lends it to
 a function that only reads it. `AnyError` is `Box(Dyn(Error))`.
-
-## Summary of Design
-
-1. **`Dyn` is unsized.** It lives behind a pointer, and the pointer owns it: `Box` uniquely, `Rc`
-   and `Arc` shared and read-only, `&`/`&mut` borrowed.
-2. **Every pointer to a `Dyn` is fat**: `{ data, vtable }`, so a borrow costs no allocation.
-3. **One vtable per concrete type and trait list**, shared by every pointer kind: a prefix
-   `{ type_id, size, align, drop_in_place, clone_into }`, then the method slots.
-4. **`dyn(...)` is the one spelled unsizing**: `dyn(Box.new(v))`, `dyn(Rc.new(v))`,
-   `dyn(Arc.new(v))`, `dyn(&v)`, `dyn(&mut v)`.
-5. **`downcast` and `upcast` keep the pointer kind**: through a reference, `downcast` borrows the
-   payload as `Option(&V)`; `upcast` replaces the vtable word.
-6. **`Rc(Dyn(T))`/`Arc(Dyn(T))` take two allocations** and reject the owning `downcast`.
-
-## Dynamic Dispatch
-
-### `Dyn` and `dyn`
-
-`Dyn(Trait, ...)` is a trait object: any concrete type implementing the listed traits, erased, with its methods called through a vtable. It is unsized, so it is used behind a pointer, and the pointer decides who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and `&Dyn(Trait)` borrows it. `dyn(...)` is the only way in: `dyn(Box.new(v))`, `dyn(Rc.new(v))`, `dyn(Arc.new(v))`, `dyn(&v)` and `dyn(&mut v)` erase the pointee of that pointer.
-
-The position of the `dyn(...)` call must say which `Dyn(...)` to build — a parameter, an annotated binding `(x : Box(Dyn(Trait))) = dyn(Box.new(v))`, a declared return type, a struct field, or a collection element slot. A bare `dyn(...)` in a position with no such expected type (for example directly inside `downcast(dyn(...), T)`) is a compile error: `cannot infer the Dyn type of dyn(...) here — annotate the value or bind it first`.
-
-**Key features:**
-
-- Ownership is the pointer's: `Box` unique, `Rc`/`Arc` shared and read-only, `&`/`&mut` borrowed
-- `dyn(&v)` allocates nothing
-- `downcast` and `upcast` keep the pointer kind
-- Several traits in one `Dyn`: `Dyn(Speak, Run)`
-
-A `Dyn` lives behind a pointer: a bare `Dyn(Trait)` value type is E0619, and `dyn(v)` of a plain value is E0620 (`dyn(Box.new(v))` boxes it).
-
-### Examples
-
-```yo
-{ println } :: import("std/fmt");
-Speak :: trait(speak : (fn(self : &Self) -> i32));
-Run :: trait(run : (fn(self : &Self) -> i32));
-Dog :: struct(legs : i32);
-impl(Dog, Speak(speak : ((self : &Self) -> i32(1))));
-impl(Dog, Run(run : ((self : &Self) -> self.legs)));
-
-act :: (fn(s : &Dyn(Speak, Run)) -> i32)(s.speak() + s.run());
-
-main :: (fn() -> unit)({
-  dog := Dog(legs : i32(4));
-  a := act(dyn(&dog)); // a borrowed trait object: no allocation
-  (owned : Box(Dyn(Speak, Run))) = dyn(Box.new(Dog(legs : i32(3)))); // an owned one
-  b := act(&owned.*);
-  total := (a + b);
-  println(&total);
-});
-export(main);
-```
 
 ## Existential Types
 
@@ -502,7 +475,7 @@ Showable :: enum(
 This is the ML-style `pack`. Its lowering in a compiler that monomorphizes
 everything is exactly a `Dyn`: a hidden `T` with no vtable cannot be operated
 on, and with one it is a trait object. It stays a non-goal (see
-[ADVANCED_TYPES.md](./ADVANCED_TYPES.md#limitations)); write `Box(Dyn(Show))` instead.
+[ADVANCED_TYPES.md](./ADVANCED_TYPES.md#limitations)); write a trait and `Box(Dyn(Show))` instead.
 
 Yo therefore has no `exists` at the type level. The identifier `exists` is the
 verifier's ghost quantifier over values, as in
@@ -524,5 +497,3 @@ use_dyn :: (fn(value : &Dyn(SomeTrait)) -> unit)({
   value.method(); // Dynamically dispatched
 });
 ```
-
-For more examples, see `tests/impl.test.yo`.

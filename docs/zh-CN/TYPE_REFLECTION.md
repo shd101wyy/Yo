@@ -1,6 +1,6 @@
 # 类型反射（Type Reflection）
 
-Yo 通过 `TypeInfo` 枚举和 `Type.get_info()` 提供编译时类型反射。与简单的类型标签系统不同，`TypeInfo` 携带丰富的结构元数据——结构体字段、枚举变体、函数参数等——让编译期代码能根据类型的结构计算出值和类型。
+`Type.get_info(T)` 向在编译期运行的代码描述类型 `T`：结构体的字段、枚举的变体、函数的参数。用它可以根据类型的结构计算出值或类型。如果想让一个 trait 对每个结构体或枚举都只用一个函数体，请使用本页末尾的[形状形式](#形状形式shape-forms)。
 
 ## 基本用法
 
@@ -106,10 +106,10 @@ info.is_trait()      // 匹配 .Trait(_, _)
 info.is_void()       // 匹配 .Void
 
 // 数值守卫
-info.is_primitive()  // 所有原始变体
+info.is_primitive()  // Bool、整数与浮点数、C 类型、Str（不含 Unit 和 Void）
 info.is_integer()    // Usize, Isize, U8..I64, Char, Short..ULongLong
 info.is_float()      // F32, F64, LongDouble
-info.is_numeric()    // is_integer() || is_float()
+info.is_numeric()    // 整数与浮点数、ComptimeInt 和 ComptimeFloat
 info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList
 ```
 
@@ -124,7 +124,7 @@ Arr3 :: [i32 ; 3];
 info :: Type.get_info(Arr3);
 
 elem :: match(info, .Array(e, _) => e, _ => unit);
-comptime_assert(__yo_are_types_compatible(elem, i32), "element is i32");
+comptime_assert(Type.eq(elem, i32), "element is i32");
 
 len :: match(info, .Array(_, l) => l, _ => 0);
 comptime_assert(len == 3, "length is 3");
@@ -168,7 +168,7 @@ comptime_assert(param_count == usize(2), "2 parameters");
 
 ret_is_bool :: match(
   info,
-  .Function(fi) => __yo_are_types_compatible(fi.return_type, bool),
+  .Function(fi) => Type.eq(fi.return_type, bool),
   _ => false
 );
 comptime_assert(ret_is_bool, "returns bool");
@@ -181,14 +181,14 @@ PtrI32 :: *i32;
 info :: Type.get_info(PtrI32);
 
 pointee :: match(info, .Ptr(p) => p, _ => unit);
-comptime_assert(__yo_are_types_compatible(pointee, i32), "pointee is i32");
+comptime_assert(Type.eq(pointee, i32), "pointee is i32");
 ```
 
 ## 元数据结构体
 
 ### TypeFieldInfo
 
-表示结构体、联合体、元组或模块中的字段：
+结构体、联合体、元组或枚举变体中的字段：
 
 ```yo
 TypeFieldInfo :: struct(
@@ -205,9 +205,8 @@ TypeFieldInfo :: struct(
 VariantInfo :: struct(
   name : comptime_str,
   fields : ComptimeList(TypeFieldInfo),
-  _enum_type : Type,
-  // 内部：父枚举类型
-  _variant_index : usize // 内部：变体索引
+  _enum_type : Type, // 内部
+  _variant_index : usize // 内部
 );
 ```
 
@@ -279,7 +278,7 @@ ImplicitParamInfo :: struct(
 
 ### TraitInfo
 
-轻量级特征引用：
+轻量级 trait 引用：
 
 ```yo
 TraitInfo :: struct(
@@ -289,7 +288,7 @@ TraitInfo :: struct(
 
 ### TraitFieldInfo
 
-特征字段元数据：
+trait 字段元数据：
 
 ```yo
 TraitFieldInfo :: struct(
@@ -301,7 +300,7 @@ TraitFieldInfo :: struct(
 
 ### TraitKind
 
-区分特征类型：
+区分 trait 类型：
 
 ```yo
 TraitKind :: enum(
@@ -339,14 +338,37 @@ comptime_assert(describe(Point) == "struct type", "Point description");
 | 方法                              | 描述                                            |
 | --------------------------------- | ----------------------------------------------- |
 | `Type.get_info(T)`                | 返回类型 `T` 的 `TypeInfo` 枚举                 |
-| `Type.get_struct_fields(T)`       | 返回结构体 `T` 的 `ComptimeList(TypeFieldInfo)` |
-| `Type.get_enum_variants(T)`       | 返回枚举 `T` 的 `ComptimeList(VariantInfo)`     |
-| `Type.to_comptime_string(T)`      | 返回类型名作为 `comptime_str`                |
+| `Type.get_struct_fields(T)`       | 返回结构体 `T` 的 `ComptimeList(TypeFieldInfo)`；其他类型是编译错误 |
+| `Type.get_enum_variants(T)`       | 返回枚举 `T` 的 `ComptimeList(VariantInfo)`；其他类型是编译错误 |
+| `Type.to_comptime_string(T)`      | 以 `comptime_str` 返回类型的名字，用于消息 |
 | `Type.eq(A, B)`                   | 精确类型相等（名义类型——需要相同的定义）        |
 | `Type.neq(A, B)`                  | 类型不等（`Type.eq` 的取反）                    |
 | `Type.is_compatible_with(A, B)`   | 宽松类型兼容性（允许隐式转换）                  |
 | `Type.impls(T, Tr)`               | 检查类型 `T` 是否实现了 trait `Tr`（任意 trait，`Eq(i32)` 等带参数的 trait 也可） |
 | `Type.contains_rc_type(T)`        | 检查类型是否包含引用计数字段                    |
+
+### 遍历字段
+
+`ComptimeList` 有 `len()`，`list(i)` 是它的第 `i` 个元素。用编译期循环遍历它：
+
+```yo
+// 结构体 `T` 中有多少个字段的类型是 `F`
+count_of :: (fn(comptime(T) : Type, comptime(F) : Type) -> comptime(usize))({
+  fields :: Type.get_struct_fields(T);
+  mut(n) :: usize(0);
+  mut(i) :: usize(0);
+  while(comptime(i < fields.len()), i = (i + usize(1)), {
+    if(Type.eq(fields(i).field_type, F), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+
+Pixel :: struct(r : u8, g : u8, b : u8, depth : f32);
+comptime_assert(count_of(Pixel, u8) == usize(3), "r、g 和 b");
+comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "最后一个字段");
+```
 
 ### 类型相等 vs 类型兼容
 

@@ -309,8 +309,7 @@ form `Coroutine(i64, Yield :: Y, Return :: T)` is E0603.
   first `yield` and the body's value. A body with no `yield` and no slot is
   E0613: it is a closure.
 - Each `coro` expression has its own anonymous, move-only type. It has no
-  `Clone`, is not an iterator (`for` over it is E0610, and a hand-written
-  `Iterator` impl for it is E0612), and is `Send` when its captures and the
+  `Clone`, is not an iterator (`for` over it is E0610), and is `Send` when its captures and the
   locals it keeps across a `yield` are. A function returns it as
   `Impl(Coroutine(R)(Yield :: Y, Return :: T))`.
 
