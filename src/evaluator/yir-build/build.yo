@@ -1435,17 +1435,15 @@ _is_swallowed_trial :: (fn(spec : &BodySpec, loans : &Option(String), ensures(!y
   match(loans, .Some(instance) => loan_body_is_swallowed(ast_expr_id(&spec.root), instance), .None => false)
 );
 /// The pass decides and has no verdict on the body rooted at `root`. The
-/// checker's first rejection of the body is then its error; where it has none, the
-/// lack of a verdict is one (`note_no_verdict`): no body is accepted on the word of
-/// the checker alone. A line on stderr
-/// names the body when a knob asks for the counts (`g_counts_asked`).
+/// checker's first rejection of the body is then its error; where the checker is off
+/// (`YO_BORROW_FACTS=pass`), the lack of a verdict is one (`note_no_verdict`).
+/// A line on stderr names the body when a knob asks for the counts (`g_counts_asked`).
 _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensures(g_counted > old(g_counted))) -> unit)({
   _count(String.from("pass: no verdict"));
   refused := match(loans, .Some(instance) => loan_body_checker_error(ast_expr_id(root), instance), .None => Option(YoError).None);
   if(g_counts_asked, {
     eprintln(`[loan-facts] no verdict on ${_key_text(root)}: ${why}${if(refused.is_some(), " (the checker refuses it)", "")}`);
   });
-  is_refused := refused.is_some();
   match(
     refused,
     .Some(err) => {
@@ -1456,7 +1454,7 @@ _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensu
     .None => ()
   );
   match(loans, .Some(instance) => loan_body_settled(ast_expr_id(root), instance), .None => ());
-  if(pass_decides() && !is_refused, note_no_verdict(root, why));
+  if(pass_decides() && !checker_decides_too(), note_no_verdict(root, why));
 });
 /// The line of the survey for the local `l` that keeps `body` open.
 _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(body.locals.len() == old(body.locals.len()))) -> unit)(
