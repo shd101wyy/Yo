@@ -41,8 +41,8 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5): no function is left to the old emitter on any of the five targets; one complete run on the release's commit is open. KE has its own gate, else v0.3.1 |
-| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
+| v0.2.99 | **The old emitter is deleted**, and with it what it alone used. The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. A constant of a type or a trait is written `::`, and `yo fix` rewrites the old form (VERDICTS-139). The Linux runtime speaks to io_uring itself, without liburing, and a DNS lookup does not hold the event loop. | Gate G-c (§14.5): no function is left to the old emitter on any of the five targets; one complete run on the release's commit is open. |
+| v0.2.100 | **LLVM is the default backend on Linux, macOS and Windows**; `--backend c` builds through C. All three together is the aim (maintainer, 2027-01-01); Windows is left out only if its gate is red. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `--proved-checks erase` leaves the proved checks out (step KE). **The loan-facts pass is the only borrow checker** and the tree checker is deleted, once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a hold. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit. KE has its own gate (an independent reader and 1,000 generated programs find no wrong proof) and holds nothing: else v0.3.1 |
 | v0.2.101 | Only if Windows missed v0.2.100: **LLVM is the default backend there**, x64 and arm64. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. `README.md` loses its line "Work in Progress :) Not Ready!" in the release PR (maintainer, 2026-12-31). | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
@@ -59,10 +59,10 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. The two Linux hosts are published (32
-and 30 MB, `toolchain-22.1.8-3`) and `--cc bundled` uses them; they
-become the default in v0.2.99. macOS and Windows in v0.2.99, with `-gnullvm` as a
-Windows host's default target. Emscripten is never fetched
+download that the installer fetches. All six hosts are published
+(`toolchain-22.1.8-3`); `yo` takes those of Linux and Windows. It becomes the default on
+Linux and Windows in v0.2.99, with `-gnullvm` as a Windows host's default
+target, and on macOS in v0.2.100. Emscripten is never fetched
 ([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.

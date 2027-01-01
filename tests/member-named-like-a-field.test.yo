@@ -1,0 +1,38 @@
+//! A name that is a field of a type and a member of an impl of it: off a value it
+//! is the field, called or read off the type it is the member
+//! (issues/fixed/2026-12-09-a-type-qualified-call-to-a-method-named-like-a-field-resolves-to-the-field.md).
+{ assert } :: import("std/assert");
+Counter :: struct(count : usize, max : i32);
+impl(Counter, count : (fn(self : &Self) -> usize)(self.count + usize(1)), max : i32(12));
+Sized_ :: (fn(comptime(T) : Type) -> comptime(Type))(struct(len : T));
+impl(generic(T : Type), Sized_(T), len : (fn(self : &Self) -> usize)(usize(9)), twice : (fn(self : &Self) -> usize)(Self.len(self) + usize(1)));
+Live :: trait(live : (fn(self : &Self) -> usize));
+Cat :: struct(live : usize);
+impl(Cat, Live(live : (self -> (self.live + usize(1)))));
+Word :: union(a : i32, b : u32);
+impl(Word, a : (fn(self : &Self) -> i32)(i32(12)));
+Tagged :: struct(tag :: "counter", x : i32);
+Plain :: struct(count : usize);
+_length :: (fn(generic(T : Type), c : &Sized_(T)) -> usize)(Sized_(T).len(c));
+_live :: (fn(generic(T : Type), x : &T, where(T <: Live)) -> usize)(T.live(x));
+test("a method named like a field is called off the type", {
+  c := Counter(count : usize(3), max : i32(3));
+  assert(Counter.count(&c) == usize(4), "the method");
+  assert(c.count == usize(3), "the field");
+  f := Counter.count;
+  assert(f(&c) == usize(4), "the method as a value");
+  assert((Counter.max == i32(12)) && (c.max == i32(3)), "a constant and a field");
+});
+test("of a generic type, a trait and a union", {
+  s := Sized_(i32)(len : i32(1));
+  assert((Sized_(i32).len(&s) == usize(9)) && (s.twice() == usize(10)) && (_length(&s) == usize(9)), "a generic impl's");
+  c := Cat(live : usize(1));
+  assert((Cat.live(&c) == usize(2)) && (_live(&c) == usize(2)) && ((Cat <: Live).live(&c) == usize(2)), "a trait's");
+  w := Word(a : i32(3));
+  assert((Word.a(&w) == i32(12)) && (unsafe(w.a) == i32(3)), "a union's");
+});
+test("a field alone is no member of the type", {
+  comptime_expect_error(Plain.count, "count");
+  comptime_expect_error(Plain.count(&Plain(count : usize(1))), "count");
+  assert(Tagged.tag == "counter", "one with a value is a constant of it");
+});

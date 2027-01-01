@@ -709,7 +709,7 @@ install_toolchain() {
   fi
   make_temp_dir
   yo_exe="$PREFIX/lib/yo/$VERSION/bin/yo"
-  info "Fetching Yo's own C toolchain (about 33 MB).."
+  info "Fetching Yo's own C toolchain (about 45 MB).."
   if writable_parent "$PREFIX/lib/yo"; then
     "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
   else
