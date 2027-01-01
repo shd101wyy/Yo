@@ -1,315 +1,676 @@
-# Async/Await — Yo 的单线程并发模型
+# Async/Await
 
-## 设计理念
+本页讲的是在一个线程上同时做几件事：等待许多下载，服务许多连接，在做别的事时让定时器走着。你用
+`io.async`、`io.await` 和 `io.spawn` 把工作写成**任务**，当某个任务必须等待时，事件循环就切换到另一个。
 
-Yo 使用 **async/await 状态机变换**来实现高效的**单线程并发**。这是一种无栈协程模型，类似于 JavaScript 的事件循环——所有异步代码都在与调用方**相同的线程**上运行。
+任务轮流运行，绝不会在同一时刻运行。要用上多个 CPU 核心的计算，应交给线程
+（[PARALLELISM.md](./PARALLELISM.md)）。
 
-**核心思想**：`io.async`/`io.await` 提供的是**并发**（交替执行），而非**并行**（同时执行）。如需并行执行，请参阅 `PARALLELISM.md`，其中介绍了 `Thread(T).spawn`（std/thread）和工作线程池，用于隔离的多线程执行。
+## 第一个程序
 
 ```yo
-{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
 
-// 所有异步代码运行在同一线程上
+// 等待 `ms` 毫秒，然后给出 `n`。
+later :: (fn(n : i32, ms : i64, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(ms), io));
+    println(`${n} is done`);
+    n
+  })
+);
+
 main :: (fn(io : Io) -> unit)({
-  task1 := io.async((io : Io) => {
-    io.await(yield_now(io));
-    return(i32(1));
-  });
-  task2 := io.async((io : Io) => {
-    io.await(yield_now(io));
-    return(i32(2));
-  });
-  // spawn 启动两个任务但不等待完成，返回 JoinHandle
-  handle1 := io.spawn(task1);
-  handle2 := io.spawn(task2);
-  // 通过 handle 等待并提取结果（Option(T)）
-  result1 := handle1.await();
-  result2 := handle2.await();
+  // 一个接一个：先 50 ms，再 30 ms。
+  x := io.await(later(i32(1), i64(50), io));
+  y := io.await(later(i32(2), i64(30), io));
+
+  // 同时进行：两个一共 50 ms。
+  a := io.spawn(later(i32(3), i64(50), io));
+  b := io.spawn(later(i32(4), i64(30), io));
+  ra := a.await(); // Option(i32): .Some(3)
+  rb := b.await();
+  println(`${x + y + ra.unwrap() + rb.unwrap()}`);
 });
 export(main);
 ```
 
-## 并发 vs 并行
+它输出 `1 is done`、`2 is done`、`4 is done`、`3 is done` 和 `10`。
 
-| 概念     | 机制                  | 描述                         |
-| -------- | --------------------- | ---------------------------- |
-| **并发** | `io.async`/`io.await` | 多个任务在同一线程上交替执行 |
-| **并行** | `Thread(T).spawn`     | 多个任务在不同线程上同时执行 |
+- `io : Io` 是事件循环。`main` 会收到它，所有需要等待的操作都以它为参数。
+- `io.async(body)` 产生一个 **future**：保存着这项工作的值。此时什么都还没有运行。
+- `io.await(f)` 运行一个 future 并给出它的结果。在此期间，其他任务继续运行。
+- `io.spawn(f)` 把一个 future 作为独立的任务启动并立即返回，返回的 `JoinHandle` 用来稍后取结果。
+
+## 任务
+
+### 启动与等待
+
+| 调用 | 作用 |
+| --- | --- |
+| `io.async((io : Io) => body)` | 产生一个 future；函数体尚未运行 |
+| `io.await(f)` | 把 future `f` 运行到结束，返回它的结果 |
+| `io.spawn(f)` | 把 `f` 作为任务启动，返回 `JoinHandle(T)` |
+| `handle.await()` | 用于 `main` 和普通函数：等待，返回 `Option(T)` |
+| `io.await(handle.join(io))` | 在任务内部做同样的事（`std/async`） |
+| `handle.abort()` | 取消该任务（[见下文](#取消任务)） |
+| `handle.state()`、`handle.is_finished()` | 查看任务，不等待 |
+| `yield_now(io)` | 一个 future（`std/async/waker`），让其他任务运行一轮 |
+
+任务被中止时，句柄的结果是 `.None`；否则是 `.Some(value)`。
+
+`io.spawn(f)` 会立即运行任务，直到它第一次等待，然后才返回。此后，只有当别的任务在等待时，一个任务才会运行：
+两个 await 之间不会有任何东西打断它。因此一段长计算会拖住该线程的所有其他任务；请把它交给线程
+（[阻塞的工作](#阻塞的工作)），或在它的循环里加上 `io.await(yield_now(io))`。
+
+从未被 await 或 spawn 的 future 永远不会运行。把它单独写成一条语句（`later(i32(1), i64(5), io);`）是
+E0617。`io.spawn(f);` 则没有问题：句柄被丢弃后，任务继续运行。
+
+`main` 返回时程序结束。仍在等待的任务会被取消，它们的局部变量被释放，任务体不再继续。必须完成的工作，请等待它的句柄。
+（`Thread` 不同：它会先做完自己启动的任务。）
+
+### 任务捕获什么
+
+`io.async` 的函数体是一个闭包：它复制自己用到的 `Copy` 值，其他值由捕获列表移动或克隆进来
+（[CLOSURES.md](./CLOSURES.md)）。
+
+因为所有任务都在一个线程上运行，它们可以通过 `Rc(RefCell(T))` 共享数据，不需要锁：
 
 ```yo
-{ Thread } :: import("std/thread");
-
-// 并发：同一线程，交替执行
-main :: (fn(io : Io) -> unit)({
-  a := io.async((io : Io) => { /* ... */ });
-  b := io.async((io : Io) => { /* ... */ });
-  ha := io.spawn(a); // 启动 a 但不等待（消耗 a，返回它的 JoinHandle）
-  hb := io.spawn(b); // 启动 b 但不等待
-  _ra := ha.await();
-  _rb := hb.await();
-
-  // 并行：不同线程，真正的同时执行
-  thread := Thread(unit).spawn(io => {
-    // 运行在不同的线程上，拥有自己独立的事件循环。
-    // 隔离：只有 Send 值能越过线程边界。
-    ();
-  });
-  thread.join();
-});
-export(main);
-```
-
-## 执行模型：惰性启动
-
-Yo 的 async 是编译器基于 `Io` 能力（`io : Io`）做的变换。异步任务是**惰性**的——在被显式 await 或 spawn 之前不会启动：
-
-- `io.async(fn)` 创建一个**冷 Future**——函数体尚未执行
-- `io.await(task)` 启动冷任务并顺序运行至完成
-- `io.spawn(task)` 启动冷任务但**不等待**其完成，返回 `JoinHandle(T)`
-
-```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
 { yield_now } :: import("std/async/waker");
-{ assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
 
 main :: (fn(io : Io) -> unit)({
-  counter := Rc.new(RefCell(i32).new(i32(0)));
-
-  // 惰性创建——两个任务都尚未启动
-  task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(1))); // 启动时执行
-    io.await(yield_now(io)); // 让出控制权给事件循环
-    counter.*.replace_with(v => (v.* + i32(1))); // 其他任务让出后恢复执行
-  });
-
-  task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io));
-    counter.*.replace_with(v => (v.* + i32(10)));
-  });
-
-  // 此时 counter 仍为 0——任务尚未启动
-  assert(counter.*.with(v => v.*) == i32(0), "tasks are lazy");
-
-  // spawn 启动两个任务但不等待：
-  // 1. task1 运行：counter=0→1，让出
-  // 2. task2 运行：counter=1→11，让出
-  handle1 := io.spawn(task1);
-  handle2 := io.spawn(task2);
-
-  // handle.await 等待完成并返回 Option(T)：
-  // 3. task1 恢复：counter=11→12
-  // 4. task2 恢复：counter=12→22
-  handle1.await();
-  handle2.await();
-
-  assert(counter.*.with(v => v.*) == i32(22), "both tasks interleaved and completed");
+  log := Rc.new(RefCell(String).new(String.new()));
+  a := io.spawn(
+    io.async({ log : Rc.clone(log) }(io : Io) => {
+      log.*.with_mut(s => s.push_str("a1 "));
+      io.await(yield_now(io)); // 另一个任务在这里运行
+      log.*.with_mut(s => s.push_str("a2 "));
+    })
+  );
+  b := io.spawn(
+    io.async({ log : Rc.clone(log) }(io : Io) => {
+      log.*.with_mut(s => s.push_str("b1 "));
+      io.await(yield_now(io));
+      log.*.with_mut(s => s.push_str("b2 "));
+    })
+  );
+  a.await();
+  b.await();
+  log.*.with(s => println(s)); // a1 b1 a2 b2
 });
 export(main);
 ```
 
-**与急切模型（C#、C++）的关键区别：**
+`with_mut` 的函数体是普通闭包，任务不会在其中挂起，所以别的任务绝不会看到改到一半的数据。如果一段代码中途需要 await，请用
+[异步 `Mutex`](#跨越-await-的锁)。
 
-- 急切模型：`let f = async_fn()` 立即运行直到第一个 `await`
-- 惰性模型（Yo）：`task := io.async(fn)` 在 `io.await(task)` 或 `io.spawn(task)` 之前不会执行
+### 错误
 
-## 设计动机
-
-### 为什么选择单线程异步？
-
-1. **简单性**：无需考虑线程安全，异步不需要 Send trait
-2. **无数据竞争**：所有异步代码在同一线程上运行
-3. **内存高效**：一个小任务约 100 字节（[实测](#内存使用)）
-4. **大量并发任务**：等待中的任务只占用自己的状态，而不占用线程
-5. **无需安装运行时**：任务在编译期变成状态机
-6. **熟悉的模型**：类似 JavaScript 的事件循环——经过验证且直观
-7. **无需原子操作**：引用计数不需要原子操作
-8. **显式能力**：通过 `io : Io` 显式声明 Io 能力
-
-### 为什么不用多线程异步？
-
-把已启动的任务在线程之间迁移的多线程异步（Rust tokio 的多线程运行时、C# 在线程池上恢复的续体）需要三样 Yo 没有的东西：
-
-- 根据每个 await 处仍存活的全部值推断 future 的 `Send`；
-- 运行时中的原子任务对象（状态机的计数、状态与续体槽位、就绪队列）；
-- 不再绑定到单个事件循环的 `Io`。
-
-Yo 为每个线程保留一个无锁事件循环，并通过 `Thread(T).spawn` 和 `ThreadPool` 并行执行尚未启动的 `Send` 任务（[PARALLELISM.md](./PARALLELISM.md)）。
-
-## 语言语法
+可能失败的任务返回 `Result`，它的 future 类型是 `Impl(Future(Result(T, E)))`。`try` 在任务体中与在普通函数中一样，
+离开的是这个任务体：
 
 ```yo
-{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+{ AnyError } :: import("std/error");
+{ fetch } :: import("std/http");
 
-// 异步任务创建（惰性——在 await/spawn 之前不会运行）
-task := io.async((io : Io) => {
-  io.await(yield_now(io)); // 让出控制权给事件循环
-  return(i32(42));
-});
-
-// 顺序 await：启动任务，运行至完成
-result := io.await(task);
-
-// 并发：spawn 启动任务但不等待，返回 JoinHandle(T)
-handle1 := io.spawn(task1);
-handle2 := io.spawn(task2);
-handle3 := io.spawn(task3);
-
-// 然后通过 handle.await 提取结果，类型为 Option(T)
-r1 := handle1.await();
-r2 := handle2.await();
-r3 := handle3.await();
+// `url` 处的字节数。
+size_of_page :: (fn(url : String, io : Io) -> Impl(Future(Result(usize, AnyError))))(
+  io.async({ url }(io : Io) => {
+    resp := try(io.await(fetch(url.as_str(), io)));
+    .Ok(resp.body.len())
+  })
+);
 ```
 
-### Io 能力
+panic 不是这种错误：无论发生在哪个任务里，它都会结束整个进程
+（[ERROR_HANDLING.md](./ERROR_HANDLING.md#panic-会结束整个进程)）。
 
-异步操作需要 `Io` 能力，通过 `io : Io` 传递：
+### `await` 可以写在哪里
+
+凡是可以写表达式的地方都可以写 `io.await`：条件里、`match` 里、一次调用里写两个。源码中的顺序保持不变，没有走到的分支不会等待。
 
 ```yo
+{ println } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
 
-// main 函数接收 Io 能力
-main :: (fn(io : Io) -> unit)({
-  task := io.async((io : Io) => {
-    // 此处可使用 io.await、io.async、io.spawn
+num :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     io.await(yield_now(io));
-  });
-  io.await(task);
+    n
+  })
+);
+
+work :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(total) := (io.await(num(i32(1), io)) + io.await(num(i32(2), io)));
+    while(total < io.await(num(i32(10), io)), {
+      total = (total + match(io.await(num(total, io)), 3 => i32(4), _ => i32(1)));
+    });
+    total
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  println(`${io.await(work(io))}`); // 10
 });
 export(main);
-
-// 测试块自动提供 `io : Io`
-test("my test", {
-  task := io.async((io : Io) => { /* ... */ });
-  io.await(task);
-});
 ```
 
-### `Io` 是一个值
+只有写在 `io.async` 函数体里的 `io.await` 才会让任务让出线程去等。在普通函数里（包括 `main`），它会**阻塞**该函数，直到结果出来。
+事件循环仍会运行其他任务，但是在这次被阻塞的调用内部运行的。所以：
 
-`io : Io` 是事件循环及其反应器：一个不透明的上下文加一张操作表，就像
-`Allocator` 是一个分配器那样。
+- 需要等待的函数返回 future：`-> Impl(Future(T))`，函数体放在 `io.async` 里；
+- 在任务内部，用 `io.await(h.join(io))` 等待句柄，不要用 `h.await()`。
 
-```yo ignore
-Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
-```
+任务内部的阻塞等待可能造成死锁，因为压在它下面的任务要等它返回才能继续。设置环境变量 `YO_ASYNC_STRICT=1`
+后，这样的等待是一个 panic：`a blocking await ran inside an async task`。`yo test` 在使用地址检查器
+（默认开启）时会一并设置它。
 
-`main` 接收调用线程的原生 `Io`。`Thread` 或线程池任务拿到的是其工作线程的
-`Io`。任务体看到的是启动它的那次 `io.await` 或 `io.spawn` 的 `io`。
+## 等待多个任务
 
-每个会挂起或提交的操作都经过 `io`：`File.open`、`TcpListener.accept`、
-`sleep`、`io.spawn`、`Park.new`、`fs/watch` 的 `watch`。普通的阻塞调用则不经过：
-`println`、`Instant.now`、`sleep_blocking`。在公开模块之下，每个 `std/sys`
-操作都把 `io` 作为最后一个参数并调用这张表（`std/sys/file` 的
-`read(fd, buf, size, offset, io)`），所以调用方传入的 `Io` 决定了操作在哪个循环上运行。
+`std/async` 为每种等待方式各提供一个函数。它们都是 future，在 `main` 和任务中都同样用 `io.await(...)`。
 
-测试可以给代码换一个不同的 `Io`，例如伪造时钟或模拟对端的 `Io`，它由原生值或
-自己的表构建。不要在测试之外自己构造 `Io`：`Io.native()`（调用线程的原生
-`Io`）要写在 `unsafe(...)` 里，它是为运行时的入口点而存在的。
+| 函数 | 接受 | 给出 |
+| --- | --- | --- |
+| `join_all(handles, io)` | `ArrayList(JoinHandle(T))` | 按顺序给出所有结果：`ArrayList(Option(T))` |
+| `race(handles, io)` | 同上 | 最先结束的任务的 `(index, handles)`；其他任务继续运行 |
+| `race_first(handles, io)` | 同上 | 最先结束的任务的 `Option(T)`；其他任务被中止 |
+| `any(handles, io)` | 同上 | 最先完成的任务的 `(Option(index), handles)`；被中止的不算 |
+| `any_first(handles, io)` | 同上 | 该任务的 `Option(T)`；其他任务被中止 |
+| `select(f, g, io)` | 两个 future | 先完成者：`.Some(.First(a))` 或 `.Some(.Second(b))`；另一个被中止 |
+| `timeout(f, limit, io)` | 一个 future 和一个 `Duration` | `.Ok(value)`，或 `.Err(TimeoutError.Elapsed)`，此时 `f` 被中止 |
 
-### API
+`race`、`race_first`、`any` 和 `any_first` 遇到空列表会 panic。两个 future 都被中止时 `select` 是 `.None`；`f` 自己被中止时，
+`timeout` 是 `.Err(TimeoutError.Aborted)`。
 
-```yo ignore
-io.async(fn)                  // 创建冷 Future（惰性，不会立即启动）
-io.await(future)          // 消耗 Future：若为冷任务则启动，等待完成，返回（移出）结果
-io.spawn(future)          // 消耗冷 Future 并启动但不等待，返回 JoinHandle(T)
-io.spawn(future, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一个 `Allocator`）分配
-handle.await()              // 消耗句柄：在任务启动时所用的 Io 上等待该任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
-handle.join(io)        // 消耗句柄，得到同样 Option(T) 的 Future（std/async）：任务内部用这个
-handle.state()         // 借用句柄：任务的 FutureState（is_finished()、abort()、as_ptr() 同样借用）
-yield_now(io)                 // （std/async/waker）创建一个挂起的 Future，由事件循环的下一轮完成（将控制权让给事件循环）
-
-// `io.await` 与 `io.spawn` 的接收者就是任务运行所用的 `Io`：
-// 任务由它启动。
-```
-
-**重要规则**：
-
-1. `io.async(fn)` 创建**惰性** Future——函数体在 await 或 spawn 之前不会执行
-2. `io.await(future)` 启动冷 Future 并顺序运行至完成
-3. `io.spawn(future)` 消耗冷 Future 并启动但不等待——返回 `JoinHandle(T)` 以便后续 await
-4. `handle.await()` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。等待运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
-5. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
-6. 所有异步代码运行在**同一线程**上——不会创建新线程
-7. `yield_now(io)` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
-8. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
-9. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
-10. `io.spawn(future)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
-11. `io.await` 和 `io.spawn` 的接收者在 Future **冷启动时被复制进 Future**；函数体就运行在这个 `Io` 之下。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(io : Io) => ...)`）
-
-### 执行模型
+### 同时下载几个页面
 
 ```yo
-// 三个任务全部运行在同一线程上
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AnyError } :: import("std/error");
+{ fetch } :: import("std/http");
+{ join_all } :: import("std/async");
+
+size_of_page :: (fn(url : String, io : Io) -> Impl(Future(Result(usize, AnyError))))(
+  io.async({ url }(io : Io) => {
+    resp := try(io.await(fetch(url.as_str(), io)));
+    .Ok(resp.body.len())
+  })
+);
+
 main :: (fn(io : Io) -> unit)({
-  // 惰性——任务为冷状态，尚未运行
-  t1 := io.async((io : Io) => { /* task1 的函数体 */ });
-  t2 := io.async((io : Io) => { /* task2 的函数体 */ });
-  t3 := io.async((io : Io) => { /* task3 的函数体 */ });
-
-  // spawn 启动每个任务但不等待：
-  // - t1 运行到第一个 yield，挂起
-  // - t2 运行到第一个 yield，挂起
-  // - t3 运行到第一个 yield，挂起
-  h1 := io.spawn(t1);
-  h2 := io.spawn(t2);
-  h3 := io.spawn(t3);
-
-  // handle.await 等待完成并返回 Option(T)：
-  // - 事件循环以轮询方式恢复 t1、t2、t3
-  r1 := h1.await();
-  r2 := h2.await();
-  r3 := h3.await();
+  urls := ArrayList(String).from(
+    [
+      `http://127.0.0.1:8000/a`,
+      `http://127.0.0.1:8000/b`,
+      `http://127.0.0.1:8000/c`
+    ]
+  );
+  mut(handles) := ArrayList(JoinHandle(Result(usize, AnyError))).new();
+  for(urls.iter(), url => {
+    handles.push(io.spawn(size_of_page(url.*.clone(), io)));
+  });
+  // 花费的是最慢那一页的时间，而不是三页之和。
+  for(
+    io.await(join_all(handles, io)),
+    r =>
+      match(
+        r,
+        .Some(.Ok(n)) => println(`${n} bytes`),
+        .Some(.Err(e)) => println(`failed: ${e}`),
+        .None => println("aborted")
+      )
+  );
 });
+export(main);
 ```
 
-### Future 类型
+页面较多时，要限制同时运行的数量（[见下文](#通道与固定数量的-worker)）。`fetch_with`
+接受选项（方法、请求头、请求体、时限），`HttpClient` 则在多次请求之间保持连接。
+
+### 时限
 
 ```yo
-// `io.async(fn)` 返回 `Impl(Future(T))`：闭包捕获的值。对它的第一次 `io.await` 或
-// `io.spawn` 才分配状态机，状态机存储：
-//   - state: int（0 = 冷，1..N = 中间状态，-1 = 已完成，-2 = 已中止）
-//   - continuation_fn / continuation_sm（完成后恢复谁）
-//   - result: T（完成时的结果；unit 类型省略）
-//   - 捕获的变量 + 跨 await 点的局部变量
-// 丢弃一个从未启动的 Future 只丢弃它的捕获，不会创建状态机。
+{ println } :: import("std/fmt");
+{ timeout } :: import("std/async");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+
+slow_answer :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_secs(i64(5)), io));
+    i32(42)
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  match(
+    io.await(timeout(slow_answer(io), Duration.from_millis(i64(20)), io)),
+    .Ok(v) => println(`${v}`),
+    .Err(e) => println(`${e}`) // timeout: the deadline elapsed before the task finished
+  );
+});
+export(main);
 ```
 
-`Future` 不能出现在 `Dyn` 中：`Dyn(Future(T))` 在任何位置都是 E0614。单个 future 的类型写作 `Impl(Future(T))`（参数或返回值）。要把多个不同的 future 放进同一个集合，就把它们装箱，保存为 `ArrayList(BoxFuture(T))`（见下文）；如果它们已经在运行，就保存它们的句柄：逐个 spawn，保存在 `ArrayList(JoinHandle(T))` 中，`join_all` 和 `race` 接受这个列表。
+重复进行的工作用 `std/time/sleep` 的 `interval(period, io)`：每次 `io.await(t.tick(io))` 等到固定节奏的下一个时刻，
+与中间的工作花了多久无关。
+
+把工作本身交给 `timeout`。已经 spawn 的任务也可以限时等待：`timeout(h.join(io), d, io)`，但时限到了只是不再等待，任务会继续运行。
+
+### 按完成的顺序
+
+`race` 会把句柄列表交还，所以可以用循环按完成的先后取结果：把已完成的句柄从列表中取出，再对剩下的 race。
 
 ```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ race } :: import("std/async");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+
+later :: (fn(ms : i64, io : Io) -> Impl(Future(i64)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(ms), io));
+    ms
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(running) := ArrayList(JoinHandle(i64)).new();
+  for(ArrayList(i64).from([i64(60), i64(20), i64(40)]), ms => {
+    running.push(io.spawn(later(ms, io)));
+  });
+  while(!running.is_empty(), {
+    (first, rest) := io.await(race(running, io));
+    running = rest;
+    match(
+      running.remove(first).await(),
+      .Some(ms) => println(`${ms}`), // 20, 40, 60
+      .None => ()
+    );
+  });
+});
+export(main);
+```
+
+## 服务器
+
+服务器就是一个循环：接受连接，并为每个连接 spawn 一个任务。某个客户端沉默时，它的任务在等待，其他任务照常进行：
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ TcpListener, TcpStream, SocketAddr } :: import("std/net");
+{ IoError } :: import("std/sys/errors");
+{ BufReader } :: import("std/io/bufio");
+
+// 把每一行原样发回，直到客户端关闭。
+echo :: (fn(conn : TcpStream, io : Io) -> Impl(Future(Result(unit, IoError))))(
+  io.async({ conn }(io : Io) => {
+    reader := BufReader(TcpStream).new(conn);
+    while(true, {
+      mut(line) := String.new();
+      n := try(io.await(reader.read_line(&mut line, io)));
+      if(n == usize(0), {
+        break;
+      });
+      try(io.await(reader.get_ref().write_all(line.as_bytes(), io)));
+    });
+    .Ok(())
+  })
+);
+
+serve :: (fn(listener : TcpListener, io : Io) -> Impl(Future(Result(unit, IoError))))(
+  io.async({ listener }(io : Io) => {
+    while(true, {
+      conn := try(io.await(listener.accept(io)));
+      io.spawn(echo(conn, io)); // 每个连接一个任务
+    });
+    .Ok(())
+  })
+);
+
+main :: (fn(io : Io) -> unit)(
+  match(
+    io.await(TcpListener.bind(SocketAddr.loopback(u16(8080)), io)),
+    .Ok(listener) => {
+      println(`listening on ${listener.local_addr()}`);
+      match(io.await(serve(listener, io)), .Ok(_) => (), .Err(e) => println(`accept: ${e}`));
+    },
+    .Err(e) => println(`bind: ${e}`)
+  )
+);
+export(main);
+```
+
+任务拥有自己的连接（`{ conn }` 把它移入），无论任务如何结束，套接字都会关闭。`SocketAddr.any(port)`
+监听所有网络接口，`SocketAddr.loopback(port)` 只监听本机。`std/net` 中还有 `UdpSocket`，以及用于文件形式套接字的
+`UnixListener` 和 `UnixStream`。
+
+`std/http` 有一个小型 HTTP 服务器。它一次处理一个连接，每个连接处理一个请求，适合本地工具或测试：
+
+```yo
+{ println } :: import("std/fmt");
+{ HttpServer, HttpResponse, StatusCode } :: import("std/http");
+{ SocketAddr } :: import("std/net");
+
+main :: (fn(io : Io) -> unit)(
+  match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(8080)), io)),
+    .Ok(server) => {
+      println(`http://${server.local_addr()}`);
+      r := io.await(
+        server.serve(
+          req -> HttpResponse.with_status(StatusCode.OK()).with_body(`hello ${req.path}\n`.as_str()),
+          io
+        )
+      );
+      match(r, .Ok(_) => (), .Err(e) => println(`serve: ${e}`));
+    },
+    .Err(e) => println(`bind: ${e}`)
+  )
+);
+export(main);
+```
+
+`serve` 会消耗掉服务器。要从另一个任务调用 `stop()`，请先留一份 `server.clone()`。
+
+## 任务之间的通道和锁
+
+### 通道，与固定数量的 worker
+
+`std/async/channel` 的 `Channel(T)` 把值从一个任务带到另一个任务。它最多容纳创建时指定数量的值：满了之后
+`send` 等待，空了之后 `recv` 等待。可以有多个任务发送、多个任务接收，所以一个通道加上几个 worker
+任务，就能限制同时运行的数量：
+
+```yo
+{ println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { join_all } :: import("std/async");
-one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
-add :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => (n + i32(1))));
+{ Channel } :: import("std/async/channel");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+
+// 不断取任务，直到通道关闭且取空；给出完成的个数。
+worker :: (fn(jobs : Channel(i64), io : Io) -> Impl(Future(i32)))(
+  io.async({ jobs }(io : Io) => {
+    (mut(done) : i32) = i32(0);
+    while(true, {
+      match(
+        io.await(jobs.recv(io)),
+        .Some(ms) => {
+          io.await(sleep(Duration.from_millis(ms), io)); // 实际工作
+          done = (done + i32(1));
+        },
+        .None => break
+      );
+    });
+    done
+  })
+);
+
 main :: (fn(io : Io) -> unit)({
-  mut(hs) := ArrayList(JoinHandle(i32)).new();
-  hs.push(io.spawn(one(io)));
-  hs.push(io.spawn(add(i32(41), io)));
-  rs := io.await(join_all(hs, io)); // ArrayList(Option(i32))：.Some(1)、.Some(42)
+  jobs := Channel(i64).new(usize(8));
+  mut(workers) := ArrayList(JoinHandle(i32)).new();
+  for(i32(0) .. i32(3), _i => {
+    workers.push(io.spawn(worker(jobs.clone(), io)));
+  });
+  for(i64(1) ..= i64(20), ms => {
+    _sent := io.await(jobs.send(ms, io)); // 通道已关闭时为 .Err(ms)
+  });
+  jobs.close(); // worker 做完队列中的工作后停止
+  (mut(total) : i32) = i32(0);
+  for(io.await(join_all(workers, io)), r => {
+    total = (total + r.unwrap_or(i32(0)));
+  });
+  println(`${total} jobs by 3 workers`); // 20 jobs by 3 workers
 });
 export(main);
 ```
 
-#### 一个位置一个 future，以及 `BoxFuture`
+`try_send` 和 `try_recv` 不等待；`len()` 和 `is_closed()` 用来查看。
 
-`Impl(Future(T))` 是在编译期选定的一个具体 future，与每个 `Impl(Trait)` 一样：每个 `io.async`
-块都是一个独立的类型。一个会持有两个不同块的 future 的位置是错误，其修复方式是被擦除的 future：
+另一种形式是 `Channel(T).receiver(capacity)`：它返回唯一的 `Receiver`，而 `rx.sender()` 产生一个 `Sender`。
+最后一个 `Sender` 被释放时，通道自动关闭；`Receiver` 的 `recv` 返回 `Result`，`.Err` 表示不会再有值了。
+`Channel(T).pair(capacity)` 一次返回两端。
 
-- `cond` 或 `match` 的两个分支、被重新赋值的局部变量，或同一函数的两个 `return`，让一个位置接收了
-  两个不同的 future（E0630）；
-- 类型为 `Impl(Future(T))` 的结构体字段（E0631）；
-- 在另一个类型内部持有它的结果，`-> Option(Impl(Future(T)))`（E0644，见 [TRAITS.md](./TRAITS.md)）；
-- 返回 `Impl(Future(T))` 的 `Dyn(Fn(...))` 或 `Dyn` 方法，以及为参数、返回值、绑定、字段或类型实参
-  写出的函数指针类型 `fn(...) -> Impl(Future(T))`（E0632）。`Impl(Fn(...) -> Impl(Future(T)))`
-  参数是在每次调用处特化的一个闭包或函数，可以接受；
-- 按值 await 自身、或用 `io.spawn_scoped` 启动自身的 `io.async` future，无论直接还是经由其他 future（E0936）：它的帧会包含它自己的帧。
+这个通道只在一个线程内使用。线程之间请用 `std/sync/channel`
+（[PARALLELISM.md](./PARALLELISM.md#channel---线程间通信)）。不要在任务里调用它那个会阻塞的 `recv()`：那会停住整个事件循环，
+连发送方也一起停住。
 
-`BoxFuture(T)` 可以持有任何输出为 `T` 的 future：它是指向一个按任务布局的块的单个拥有指针，这个块
-自带函数表，因此它不是 `Dyn`（对应 Rust 的 `Pin<Box<dyn Future<Output = T>>>`）。`BoxFuture.new(f)`
-分配这个块并把 `f` 的捕获移入，但不启动它；`alloc : .Some(a)` 把块放在分配器 `a` 中。
-`io.await(b)` 在它的块中启动它，`io.spawn(b)` 把这个块直接变成任务而不再分配，未启动就被丢弃的
-box 会丢弃 `f` 的捕获并释放块。递归调用需要装箱，`yo fix` 会为 E0936 写出这个修复：
+### 跨越 await 的锁
+
+只要没有人在修改途中 await，`Rc(RefCell(T))` 就够了。如果有，`std/async/mutex` 的 `Mutex(T)`
+会在这一段结束之前把其他任务挡在外面。用 `Arc(Mutex(T))` 共享它；只在一个线程上时也可以用 `Rc(Mutex(T))`：
+
+```yo
+{ println } :: import("std/fmt");
+{ Mutex } :: import("std/async/mutex");
+{ yield_now } :: import("std/async/waker");
+
+// 读、等待、写：没有锁的话，两次更新会丢掉一次。
+add_slowly :: (fn(m : Arc(Mutex(i64)), n : i64, io : Io) -> Impl(Future(unit)))(
+  io.async({ m, n }(io : Io) =>
+    io.await(
+      m.*.with_lock_async(
+        io.async({ m : Arc.clone(m), n }(io : Io) => {
+          before := m.*.get();
+          io.await(yield_now(io));
+          m.*.set(before + n);
+        }),
+        io
+      )
+    ))
+);
+
+main :: (fn(io : Io) -> unit)({
+  m := Arc.new(Mutex(i64).new(i64(0)));
+  a := io.spawn(add_slowly(Arc.clone(m), i64(1), io));
+  b := io.spawn(add_slowly(Arc.clone(m), i64(10), io));
+  a.await();
+  b.await();
+  n := io.await(m.*.with_lock(v => v.*, io));
+  println(`${n}`); // 11
+});
+export(main);
+```
+
+- `with_lock(body, io)` 在锁内运行一个普通闭包，`with_lock_async(section, io)` 在锁内运行一个 future。无论这一段如何结束
+  （提前 `return`、`try` 失败、被中止），两者都会释放锁。
+- `lock(io)` 和 `unlock()` 是分开的两半，用于没有单一作用域的情形。忘了 `unlock`，锁就一直不释放。
+- 锁按到达的先后交给等待的任务。`try_lock()` 不等待。
+- 当 `T` 是 `Send` 时，不同线程的事件循环上的任务可以共用一个 `Mutex(T)`。
+
+## 阻塞的工作
+
+阻塞线程的调用（`sleep_blocking`、C 库、长计算）会阻塞该线程的所有任务。`std/thread` 的 `spawn_blocking`
+在单独的线程上运行这样的调用，它的 future 等待结果：
+
+```yo
+{ println } :: import("std/fmt");
+{ spawn_blocking } :: import("std/thread");
+
+sum_to :: (fn(n : i64) -> i64)({
+  (mut(s) : i64) = i64(0);
+  for(i64(1) ..= n, i => {
+    s = (s + i);
+  });
+  s
+});
+
+main :: (fn(io : Io) -> unit)({
+  n := io.await(spawn_blocking(() => sum_to(i64(1000000)), io));
+  println(`${n}`); // 500000500000
+});
+export(main);
+```
+
+闭包和它的结果必须是 `Send`（[THREAD_SAFETY.md](./THREAD_SAFETY.md)）。线程在调用时就启动，早于 await。
+`wasm32-wasip1` 没有线程，闭包会立即运行，并且确实会阻塞事件循环。
+
+## Stream
+
+`Iterator` 现在就给出值，future 稍后给出一个值。**`Stream`**（`std/async/stream`）则稍后给出值，一个接一个：
+
+```yo ignore
+Stream :: trait(
+  Item : Type,
+  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item))))
+);
+```
+
+`.None` 表示流已经结束，而且会一直保持结束。
+
+| 类型 | 它的元素 |
+| --- | --- |
+| `TcpListener.incoming()`（`std/net/tcp`） | `Result(TcpStream, IoError)`，每个连接一个 |
+| `Lines`（`BufReader(...).lines()`，`std/io`） | `Result(String, IoError)` |
+| `Watcher`（`std/fs/watch`） | `FsEvent`，直到监视器关闭 |
+| `Channel(T)`（`std/async/channel`） | `T`，直到通道关闭且取空 |
+
+可能失败的元素是 `Result`，所以一次失败的 `accept` 不会结束整个流。
+
+`map(f)`、`filter(pred)`、`filter_map(f)`、`take(n)` 和 `skip(n)` 产生一个新的流，并且与 `Iterator`
+一样，在被索取之前不从旧流中取任何东西。`for_each(f, io)` 和 `collect(io)`
+把流运行到结束。在任务中，能够提前停止的循环要直接写出来，`io.await` 写在任务体里：
+
+```yo
+{ println } :: import("std/fmt");
+{ Stream } :: import("std/async/stream");
+
+// 一个流的源头：从 `_n` 倒数到 1。
+Countdown :: struct(_n : i32);
+impl(
+  Countdown,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self._n <= i32(0)) => .None,
+          true => {
+            v := self._n;
+            self._n = (self._n - i32(1));
+            .Some(v)
+          }
+        ))
+    )
+  )
+);
+
+print_until :: (fn(generic(S : Type), stream : S, stop : i32, io : Io, where(S <: Stream(Item :: i32))) -> Impl(Future(unit)))(
+  io.async({ stream, stop }(io : Io) => {
+    mut(s) := stream;
+    while(true, {
+      match(
+        io.await(s.next(io)),
+        .Some(x) => {
+          if(x == stop, {
+            break;
+          });
+          println(`${x}`);
+        },
+        .None => break
+      );
+    });
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  evens := Countdown(_n : i32(9)).filter(x => ((x.* % i32(2)) == i32(0)));
+  io.await(print_until(evens, i32(4), io)); // 8, 6
+  squares := io.await(Countdown(_n : i32(3)).map(x => (x * x)).collect(io));
+  println(`${squares}`); // [9, 4, 1]
+});
+export(main);
+```
+
+`next` 借用这个流（`{ self : &mut self.* }`），所以它的 future 要在产生的地方 await；见
+[借用的 future](#借用的-future)。
+
+## 取消任务
+
+`handle.abort()` 取消一个已 spawn 的任务；`timeout`、`select`、`race_first` 和 `any_first`
+对它们放弃的任务也这样做。任务停在它所挂起的那个 await 处，局部变量按从新到旧的顺序释放，它的句柄给出 `.None`：
+
+```yo
+{ println } :: import("std/fmt");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+
+Lamp :: struct(name : i32);
+impl(
+  Lamp,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`lamp ${self.name} is off`);
+    })
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  h := io.spawn(
+    io.async((io : Io) => {
+      _a := Lamp(name : i32(1));
+      _b := Lamp(name : i32(2));
+      io.await(sleep(Duration.from_secs(i64(60)), io));
+      i32(7)
+    })
+  );
+  println(`running: ${h.state() == FutureState.Running}`); // running: true
+  h.abort(); // lamp 2 is off, lamp 1 is off
+  println(`none: ${h.await().is_none()}`); // none: true
+});
+export(main);
+```
+
+- 任务正在等待的东西随它一起取消：它 await 的 future 以及更下层的 future、定时器、读操作、在 `Mutex` 或 `Channel`
+  队列中的位置。它只是通过句柄等待的任务则继续运行。
+- await 之后的代码不会再运行，所以清理工作要放在 `Drop` 里，而不是任务体末尾。
+- 被中止的 `recv` 本来会取走的数据，留给下一个 `recv`。
+- 系统无法立即收回的操作（Linux 上的读操作、任何文件操作）会先等它结束。在此之前，任务保留它的局部变量和缓冲区，
+  等待它的句柄也要等这么久。
+- 中止一个已经结束的任务没有任何效果。任务可以通过它拿得到的句柄中止自己：它在下一个需要等待的 await 处结束。
+
+`handle.state()` 是一个 `FutureState`：`Running`、`Completed` 或 `Aborted`。（第四个值 `Cold`
+表示尚未启动的 future，句柄不会给出它。）
+
+不可能结束的等待不会有人来结束它。在一个没有人发送、又没有关闭的通道上 `recv`，程序会一直运行，占满 CPU 而没有任何提示。
+
+## 作为值的 future
+
+### 只能 await 一次
+
+future 是只能移动的值，await 或 spawn 会消耗它。对同一个 `f` 第二次 `io.await(f)` 是
+E0901，对同一个 `JoinHandle` 第二次 `await` 或 `join` 也是。多个任务都需要同一个结果时，只在一处
+await，再通过 `Rc(T)` 或通道共享这个值。
+
+### 一个位置一个 future，以及 `BoxFuture`
+
+每个 `io.async` 块都有自己的类型，`Impl(Future(T))` 代表其中编译器已知的某一个，与所有 `Impl(Trait)`
+一样（[TRAITS.md](./TRAITS.md#impl-作为返回类型)）。所以返回 `Impl(Future(T))`
+的函数返回的是一个块的 future。一个位置若可能容纳两个块的 future，就是错误：
+
+| 位置 | 错误 |
+| --- | --- |
+| `cond` 或 `match` 的两个分支、两个 `return`，或重新赋值的变量 | E0630 |
+| 类型为 `Impl(Future(T))` 的结构体字段 | E0631 |
+| `Dyn` 方法或函数指针 `fn(...) -> Impl(Future(T))` 的结果 | E0632 |
+| 内部含有它的结果类型，`Option(Impl(Future(T)))` | E0644 |
+| `Dyn(Future(T))` | E0614 |
+
+这些地方都用 `BoxFuture(T)`：它能容纳结果为 `T` 的任何 future，放在堆上自己的一块内存里。
+`BoxFuture.new(f)` 不会启动 `f`；`io.await` 和 `io.spawn` 像接受 future 一样接受它：
 
 ```yo
 { println } :: import("std/fmt");
@@ -318,134 +679,59 @@ box 会丢弃 `f` 的捕获并释放块。递归调用需要装箱，`yo fix` �
 
 one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async({ n }(io : Io) => {
+  io.async((io : Io) => {
     io.await(yield_now(io));
-    n + i32(1)
+    n
   })
 );
-fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async({ n }(io : Io) => cond(
-    (n < i32(2)) => n,
-    true => (io.await(BoxFuture.new(fib(n - i32(1), io))) + io.await(BoxFuture.new(fib(n - i32(2), io))))
-  ))
-);
 
 main :: (fn(io : Io) -> unit)({
-  mut(jobs) := ArrayList(BoxFuture(i32)).new(); // 两个不同的体，尚未启动
-  jobs.push(BoxFuture.new(one(io)));
-  jobs.push(BoxFuture.new(later(i32(41), io)));
+  jobs := ArrayList(BoxFuture(i32)).from([BoxFuture.new(one(io)), BoxFuture.new(later(i32(41), io))]);
   (mut(sum) : i32) = i32(0);
-  while(true, {
-    match(
-      jobs.pop(),
-      .Some(b) => {
-        sum = (sum + io.await(b));
-      },
-      .None => break
-    );
+  for(jobs, job => {
+    sum = (sum + io.await(job));
   });
-  println(`${sum} ${io.await(fib(i32(10), io))}`); // 43 55
+  println(`${sum}`); // 42
 });
 export(main);
 ```
 
-#### 任务运行所用的 `Io`
+已经在运行的任务不需要装箱：不同任务的句柄类型相同，都是 `JoinHandle(T)`。
 
-`Future(T)` 表示 `Io` 行。`io.await(f)` 和 `io.spawn(f)` 以接收者作为任务运行所用的
-`Io`，`io.async` 的函数体以它作为唯一的参数接收它：
+### 递归
 
-```yo ignore
-one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
-two :: (fn(io : Io) -> i32)(io.await(one(io))); // 任务运行在调用方的 `io` 之下
-```
-
-任务除了 `io` 之外还需要的能力（日志器、时钟、处理器值、一个由闭包组成的记录）是
-`io.async` 函数体的捕获，或者是函数体所调用的函数的参数（见 `CAPABILITIES.md`）。
+future 包含它所 await 的 future，所以 await 自己的 future 就会包含自己。这是 E0936；`yo fix`
+会写出修复，即在递归调用外面套上 `BoxFuture`：
 
 ```yo
-{ yield_now } :: import("std/async/waker");
 { println } :: import("std/fmt");
-{ String } :: import("std/string");
 
-Log :: (fn(msg : &String) -> unit);
-
-main :: (fn(io : Io) -> unit)({
-  (log : Log) = (
-    msg -> {
-      println(msg);
-    }
-  );
-  // `log` 是任务的一个能力：一个捕获，而不是类型参数。
-  task := io.async({ log }(io : Io) => {
-    log(&String.from("doing work"));
-    io.await(yield_now(io));
-    i32(42)
-  });
-
-  result := io.await(task);
-  println(`result ${result.to_string()}`);
-});
-export(main);
-```
-
-`Io` 本身就是一个普通的 struct，两个字（`_ctx` 和 `_vtable`，见
-“`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
-绑定到编译器自己的操作：
-
-```yo ignore
-impl(
-  Io,
-  async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
-  await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
-  spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io，在 unsafe(...) 里调用
+fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async(
+    (io : Io) =>
+      cond(
+        (n < i32(2)) => n,
+        true => (io.await(BoxFuture.new(fib(n - i32(1), io))) + io.await(BoxFuture.new(fib(n - i32(2), io))))
+      )
+  )
 );
-```
-
-为什么需要堆分配？
-
-- Future 可以在 `await` 处挂起并在稍后恢复；状态机必须在当前 C 栈帧返回后仍有稳定的地址。
-- 运行时将续体排入队列，形式为 `(resume_fn, state_machine_ptr)`，因此状态机必须比调度点存活更久。
-
-这是一个实现选择，而非语义上的必要要求。
-
-### Future 只 await 一次
-
-Future 是只能移动的值。`io.await(f)` 和 `io.spawn(f)` 会消耗 `f`，因此每个 Future 只能被 await 或 spawn 一次；`io.await` 把结果移出，所以结果类型也可以是只能移动的类型。第二次 await 是 E0901：
-
-```yo
-{ assert } :: import("std/assert");
 
 main :: (fn(io : Io) -> unit)({
-  task := io.async((io : Io) => i32(42));
-  result := io.await(task);
-  assert(result == i32(42), "the await moves the result out");
-  // io.await(task); // E0901：`task` 已被上面的 await 移走
+  println(`${io.await(fib(i32(10), io))}`); // 55
 });
 export(main);
 ```
 
-多个任务都需要的结果只计算一次再共享：在一处 await，然后以 `Rc(T)` 共享该值，或通过 channel 发送。
+按函数名调用它。在 `io.async` 的函数体里，`recur` 指的是这个函数体，它唯一的参数是 `io`。要遍历目录树或图，用循环加一个
+`ArrayList` 保存待访问的位置更简单，而且总共只需要一个 future。
 
-### 借用的 Future
+## 借用的 future
 
-`io.async` 的函数体可以借用而不是拥有：在捕获列表里写出借用（`{ &x }`、`{ &mut x }`）。这样得到的 Future 是**二等值**，与借用的闭包一样：
-
-- 它可以在创建处被 await，作为 `io.await` 的操作数（直接作为操作数，或作为 `if`/`cond`/`match` 分支的值、块的末尾表达式）；
-- 它可以作为组合器的操作数，即按值参数和结果都是 Future 的泛型函数（`both(a, b, io)`，参数类型为 `Impl(Future(A))` 和 `Impl(Future(B))`）：组合器自己的 Future 随之借用其操作数所借用的位置，并同样遵守这些规则。操作数可以是已绑定的 Future：`s := select(f, g, io)` 会把 `f` 冻结的位置一直冻结到 `s` 的最后一次使用。同一调用的两个操作数在任一方为 `&mut` 时不能借出重叠的位置（E0910）；对同一位置的两个 `&` 借用是允许的。结果不是 Future 的函数的按值 Future 参数，以及非泛型函数的按值 Future 参数（其函数体只在定义处检查一次，其 Future 无法携带操作数的借用），仍然拒绝它（E0909）。泛型组合器可以返回其操作数的值：仅通过 `Impl(Future(T))` 参数绑定的 `T` 会在调用的特化处解析，因此 `io.async({ op }(io : Io) => io.await(op))` 会以操作数自己的 `T` 交回其结果。`std/async` 的 `timeout` 和 `select` 就是这样的组合器（见[借用的 Future 上的超时与 select](#借用的-future-上的超时与-select)）；
-- 当它借用的每个位置都是某个函数自己的 `&`/`&mut` 参数时，该函数可以返回它，因为调用方借出的位置比它活得久。`&T` 参数要通过函数体自己的捕获列表借用（`{ &c }`）；只通过所捕获的闭包间接借用 `&T` 参数的 Future 被返回时是 E0909。函数经由 `&Impl(Fn(...))` 参数借到的借用闭包算作该参数（`m.with_lock({ &s }(v : &mut i64) => ..., io)`）；
-- 它可以用 `:=` 绑定。与局部借用一样，绑定从声明处到 Future 的最后一次使用冻结 Future 借用的每个位置，每个位置按其被借出时的方式冻结：`f := bump(&mut c, io);` 之后、`io.await(f)` 之前写 `c` 是 E0911，先 await 则没有问题（Future 的类型是 `Future(T, p)`，`p` 是它所借用内容的 origin）。函数也可以返回另一个调用在其自身参数上创建的 Future（`f(c : &mut C, io)` 返回 `bump(&mut c.*, io)`）；
-- 丢弃它会丢弃其函数体所捕获的值。如果某个被捕获的值的 `Drop` 可以读取它所借用的内容（带引用字段并实现了 `Drop` 的结构体），那么这次丢弃就是 Future 的最后一次使用：没有被 await 的 Future 会把它借用的位置冻结到所在块的末尾。请在写入之前 await 它，或者把它绑定在内层块中；
-- 借用的 Future 还持有它借出的位置和函数参数本身所持有的引用。设 `H :: struct(r : &String)`、`h := H(r : &y)`，方法为 `go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))`，则 `f := h.go(io);` 使 `y` 一直被借用到 `f` 的最后一次使用（此时写 `y` 是 E0911）。函数返回借用的 Future 时，每个持有引用的参数（带引用字段的结构体、`Option(&T)`、引用的列表）都计入，不论函数体用到了哪一个。只捕获拥有的值的 Future 不借用任何东西：先复制或 clone 它需要的内容；
-- 它不能通过 `match` 分支的模式绑定、用 `=` 重新赋值、用 `_ := ...` 丢弃、存储、被逃逸的闭包捕获或被 spawn（E0909），借用了函数局部变量的 Future 不能被返回（E0912）；
-- 调用的接收者和各个参数一经求值，它们借出的位置就由 Future 持有，因此同一调用中靠后的参数不能移动被借出的位置、给它赋值或再次以 `&mut` 借出它（`bump_by(&mut c, take(c), io)`，以及 `touch` 为 `&mut self` 方法时的 `bump_by(&mut c, c.touch(), io)`，都是 E0910）。请在语句之前算好这样的参数。普通调用同样拒绝这三种写法，只是它的借用随调用结束（[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#两阶段借用与参数重叠)）。
-
-通过函数值（函数类型的局部变量或参数）进行的调用无法显示其 Future 借用了什么，因此假定它的 Future 借用了该调用用 `&`/`&mut` 借出的每个位置：`fp := bump; f := fp(&mut c, io);` 与直接调用一样，在 `f` 最后一次使用之前冻结 `c`。
-
-通过 `Dyn` 的调用经由虚表进行，而虚表中的 Future 类型不携带任何借用，所以如果某个类型的 trait 方法返回借用的 Future，这个类型就不能转换为该 trait 的 `Dyn`：此时 `dyn(...)` 是 E0909。请在具体类型上调用该方法，或通过泛型 `Impl(Trait)` 参数调用，或者让方法里的 `io.async` 按值捕获所需的值；这样通过 `Dyn` 得到的 Future 就是一等值，可以绑定或 spawn。
+任务体可以借用它使用的东西，而不必拥有。在捕获列表中写出借用：变量写 `{ &x }` 或 `{ &mut x }`，本身已是引用的参数写
+`{ c : &mut c.* }`。这样的 future 就是**借用的**，与借用的闭包一样；编译器保证它在被借用的值之前结束：
 
 ```yo
-{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
 
 Counter :: struct(n : i32);
 bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
@@ -457,1364 +743,135 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   io.await(bump(&mut c, io));
-  io.await(bump(&mut c, io));
-  assert(c.n == i32(2), "each await writes through the lent `&mut`");
   f := bump(&mut c, io);
-  // c.n = i32(5); // E0911：在 `f` 最后一次使用之前 `c` 被冻结
+  // c.n = i32(5); // E0911：`f` 借用 `c`，直到它最后一次使用
   io.await(f);
-  assert(c.n == i32(3), "the bound Future ran at its await");
+  println(`${c.n}`); // 2
 });
 export(main);
 ```
 
-借给借用的 Future 的位置不能经过 `Rc`、指针或对集合的索引（`h` 为 `Rc` 时的 `io.await(count(&h.*.items, io))`，以及 `io.await(bump(&mut xs(i), io))`，都是 E0909）：这个借用跨越挂起点持续存在，期间另一个任务通过它自己的句柄写入或重新分配时没有任何检查能发现。改为借出句柄，在 Future 内每次使用时读取 `h.*.items`，或者让任务拥有这个值。固定大小数组的元素属于数组自身的存储，可以借出。
+借用的 future 可以这样用：
 
-对共享借用而言，`Rc` 与 `Arc` 解引用是例外：安全代码中没有任何句柄会写入 `Rc` 的载荷（E0919）或 `Arc` 的载荷（它的状态只通过其内部的 `Mutex` 或原子类型改变，与 Rust 相同；`a.*.o.take()` 这类标准库修改方法与直接写入一样被拒绝，因为每个被调用者都按它实际写入的内容来判断），而任务自己的句柄让载荷保持存活。所以当 `a : Arc(Mutex(T))` 时，`io.await(a.*.lock(io))` 是允许的；`r : Rc(S)` 时的 `io.await(count(&r.*.items, io))`，以及只经过 `Rc` 和 `Arc` 解引用的路径（`Rc.new(Arc.new(m))`）也都允许。经由两者之一的 `&mut` 借用仍被拒绝：`Rc` 是 E0919，`Arc` 是 E0909。
+- **在产生的地方 await**，或者**绑定到名字**，稍后再 await。它借用的东西在 future 最后一次使用之前保持冻结（E0911）；
+- **返回它**，前提是它借用的一切都来自该函数的 `&` 或 `&mut` 参数。借用局部变量则是 E0912；
+- **交给组合子**：按值接受 future 并返回 future 的泛型函数，例如 `timeout` 和 `select`。结果借用各个操作数所借用的东西。
+  只要有一方是 `&mut`，两个操作数就不能借用重叠的位置（E0910）。
 
-借出的位置也不能以可变的模块级绑定 `mut(G)` 或 `thread_local(mut(x))` 为根，经过 `Arc` 解引用也不例外（模块级 `mut(G) := ...` 时，`io.await(bump(&mut G, io))` 是 E0909，`io.await(tenfold(&G, io))` 也是；`mut(G) := Arc.new(...)` 时的 `io.await(peek(&G.*, io))` 同样如此）：同一线程上的任何任务都能按名字访问该绑定，并在本任务等待期间重新给它赋值，从而释放 Future 所借用的值。请借出一个局部副本，或在 Future 内按名字读取这个全局变量，每次使用都会读到它的当前值。未用 `mut` 声明的全局变量是不可变的（决策 47），因此它的 `&G` 可以借给借用的 Future；句柄全局变量背后存储中的位置仍遵循 E0916 的句柄规则。`::` 常量没有可改变的运行时存储，可以借出。
+不可以存储它、把它传给 `io.spawn`、放进 `BoxFuture`，或让逃逸的闭包捕获它（E0909）：那样它可能比所借用的东西活得更久。
+请给任务一份自己的值，或者把它作为[作用域子任务](#作用域子任务)启动。
 
-### 中止的 Future
+有三种位置不能借给 future，因为在它等待时，别的任务可能改动它们：
 
-当任务的 `JoinHandle` 被中止（`handle.abort()`、`timeout`），或任务正在 await 一个已被中止的 future 时，任务被**中止**：future 的状态变为 -2，任务的剩余部分不再运行，不会存储结果；取消会波及什么见[取消任务](#取消任务)。
+- **索引或裸指针后面的位置**，如 `&mut xs(i)`（E0909）。把值取出来，或者借出整个列表。固定大小的 `Array` 的元素可以借出；
+- **可变的全局绑定** `mut(G)` 或 `thread_local`（E0909）。改为在任务体内直接使用这个全局名字；
+- **`Rc` 或 `Arc` 的内容，以 `&mut` 借出**（`Rc` 为 E0919）。经由句柄的共享借用没有问题：
+  `h` 是 `Rc` 时可以借出 `&h.*.items`，`m : Arc(Mutex(T))` 时可以写 `io.await(m.*.lock(io))`。
 
-**使用 `io.await`**：中止会传播给等待者。在 `io.async` 体内，正在等待的任务随之被中止，
-所以更上层的 `JoinHandle.await` 或 `join` 读出 `.None`。
+其他细节：
 
-panic 不是中止：任务 panic 会结束整个进程，没有 `JoinHandle` 会报告它
-（[ERROR_HANDLING.md](./ERROR_HANDLING.md#panic-会结束整个进程)）。
+- 计算各个参数时，借用已经生效，所以 `bump_by(&mut c, take(c), io)` 是 E0910。请先把这样的参数算好。
+- 方法在 `self` 之上产生的 future，也持有 `self` 所持有的东西：带引用字段的结构体会让它引用的值保持被借用。
+- 通过函数值进行的调用，视为借用了传给它的每个位置。
 
-**使用 `handle.await`**：`JoinHandle.await` 返回 `Option(T)`——中止时返回 `.None`：
+### 作用域子任务
 
-```yo
-{ yield_now } :: import("std/async/waker");
-{ assert } :: import("std/assert");
-
-main :: (fn(io : Io) -> unit)({
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
-    i32(42)
-  });
-
-  handle := io.spawn(task);
-  handle.abort();
-  // result 是 Option(i32).None：任务已被中止
-  result := handle.await();
-  assert(result.is_none(), "an aborted task returns .None");
-});
-export(main);
-```
-
-### 取消任务
-
-`handle.abort()` 取消一个已 spawn 的任务。任务被标记为中止（-2），而且取消是
-**结构化的**：任务当前挂起所等待的东西会随它一起被取消。
-
-- 任务可以通过自己够得到的 `JoinHandle` 中止自己。它的函数体会继续运行到下一个需要等待的
-  await（任务在那里结束）或运行到末尾；在那之前所有局部变量都可读。
-- 挂起中的 I/O 操作或定时器会在操作系统层面被取消，前提是后端有取消路径（所有
-  平台的定时器；Linux 上的 epoll 与 io_uring 描述符和数据报操作；macOS 上停在
-  kqueue 中的描述符操作；Windows 上的 socket 操作）。没有取消路径的操作会运行到
-  完成，而任务保持中止状态。
-- 只有当任何操作都不会再触碰任务的内存时，任务才会被释放。epoll 和 kqueue 会立即
-  收回操作；io_uring 和 Windows 只是请求取消，内核在报告操作结束之前仍会写入交给
-  它的缓冲区。在那之前，任务以及所有正在 await 它的任务都连同局部变量一起保持分配。
-  从中止那一刻起任务的状态就读作 `Aborted`，而对它的 `JoinHandle.await` 或 join
-  会在操作结束后返回：被取消的读取只需事件循环转一圈。没有取消路径的操作会让任务
-  一直保留到它完成。
-- 任务正在 await 的子 Future 会被递归地中止，前提是它是由该任务启动的：匿名的
-  `io.await(child(io))`，或由这次 await 冷启动的具名 future。由别人启动的具名
-  future 可能被其他等待者共享，所以它会继续运行。
-- 直接 spawn 的原始 `IoFuture` 也以同样方式被取消，它的 handle 在操作本该完成的
-  时间之后仍读出 `.None`。它的缓冲区属于传入指针的一方：在操作结束之前要让它保持有效。
-- 停在 `Mutex` 或 `Channel` 上的任务会离开等待队列。下一次 `unlock` 或 `send`
-  会跳过这个已死的等待者，把锁或消息交给一个存活的等待者；锁已经移交给它的任务
-  会在它的最后一个引用消失时把锁继续交给下一个等待者，不会丢失任何东西。
-- 所有正在 await 这个被中止任务的任务都会被唤醒。中止发生时**正在等待**的
-  `io.await` 会让它自己所在的任务也中止，因此更上层的 `JoinHandle.await` 读到
-  `.None`。对一个**已经**中止的 Future 发起 `io.await` 的行为与此相同。
-
-中止会立即 drop 任务的局部变量（从最新声明的开始），前提是任务挂起所在的操作已经停止；
-之后才唤醒等待它的任务。如果某个局部变量的 drop 中止了一个不能立即停止的东西（例如
-io_uring 仍在完成其读取的 `select` 或 `timeout` 操作数），任务就停在那里：它保持分配，
-状态仍读作 `Aborted`，等那个操作数结束后再 drop 其余的局部变量。因此，对被中止任务的
-`JoinHandle.await` 或 join 返回时，任务的每个局部变量都已被 drop，它启动的任何操作都不会
-再访问内存。
-
-```yo
-{ sleep } :: import("std/sys/timer");
-
-f := io.async((io : Io) => {
-  io.await(sleep(u64(50), io));
-  i32(7)
-});
-// 等待的任务拥有 `f`（捕获列表把它移入）。
-a := io.async({ f }(io : Io) => io.await(f));
-ha := io.spawn(a);
-io.await(yield_now(io));
-ha.abort();
-// 中止等待方，也中止了它正在 await 的 Future。
-assert(ha.await().is_none(), "the aborted task reads .None");
-```
-
-`std/async` 的 `timeout(fut, d, io)` 建立在 `abort` 之上：它把 Future 作为一个有作用域的
-子任务运行；超时时，这个任务以及它所阻塞的一切都会被取消。已经 spawn 的任务通过它的 join
-Future 来设置超时，即 `timeout(h.join(io), d, io)`，结果为 `Ok(Option(T))`。到期时它会丢弃
-join Future 以及其中的句柄，从而让任务脱离（detach）：任务会继续运行，与 Tokio 中被丢弃的
-`JoinHandle` 相同。若希望到期时取消这项工作，请直接把工作自己的 Future 交给 `timeout`，而不要
-先 spawn 它。
-
-**Future 状态机的状态：**
-
-| 状态值 | 含义                                      | `FutureState` 枚举值    |
-| ------ | ----------------------------------------- | ----------------------- |
-| 0      | 冷——尚未启动                              | `FutureState.Cold`      |
-| 1..N   | 中间状态——在 await/yield 点挂起           | `FutureState.Running`   |
-| -1     | 已完成——结果可用                          | `FutureState.Completed` |
-| -2     | 已中止——被取消，无结果                          | `FutureState.Aborted`   |
-
-### 查询任务状态
-
-既没有 await 也没有 spawn 的 Future 尚未启动，没有状态可查。spawn 之后由它的 `JoinHandle` 查询：`handle.state()` 返回任务当前的 `FutureState`，不会阻塞。适用于轮询或诊断：
-
-```yo
-FutureState :: enum(
-  Cold = 0,
-  // 冷——尚未启动
-  Running = 1,
-  // 执行中——在 await/yield 点挂起
-  Completed = -1,
-  // 已完成——结果可用
-  Aborted = -2 // 已中止（被取消）
-);
-```
-
-```yo
-{ assert } :: import("std/assert");
-{ yield_now } :: import("std/async/waker");
-
-main :: (fn(io : Io) -> unit)({
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
-    return(i32(42));
-  });
-
-  // spawn 消耗 Future，并把任务运行到它的 `yield_now`；之后由它的句柄读取任务状态。
-  h := io.spawn(task);
-  assert(h.state() == FutureState.Running, "suspended task is Running");
-
-  // 任务结束后：Completed
-  io.await(yield_now(io));
-  assert(h.state() == FutureState.Completed, "done task is Completed");
-  r := h.await();
-  assert(r == .Some(i32(42)), "the handle yields the result");
-});
-export(main);
-```
-
-**要点：**
-
-- `handle.state()` 是对任务内部状态字段的**非阻塞**、**同步**读取；它借用句柄，在 `await` 或 `join` 消耗句柄之前可以调用任意多次
-- 原始状态机值 1..N（中间挂起状态）全部映射为 `FutureState.Running`
-
-## 状态机变换
-
-编译器在每个 `await` 点将异步函数变换为状态机。
-
-### 变换示例
-
-**输入的 Yo 代码：**
-
-```yo
-task := io.async((io : Io) => {
-  response := io.await(http_get(url));
-  data := io.await(response.read());
-  return(data);
-});
-```
-
-**概念上的变换：**
-
-1. **状态机结构体**：
-
-   - 跟踪当前状态（0, 1, 2...）
-   - 捕获函数参数（url）
-   - 存储跨 await 点使用的局部变量（response, data）
-   - 持有待处理的 Future
-
-2. **Poll 函数**：
-
-   - 每个状态对应一个 case 的 switch 语句
-   - 状态 0：调用 http_get，检查是否就绪
-   - 状态 1：提取 response 结果，调用 read，检查是否就绪
-   - 状态 2：提取 data 结果，返回 Ready(data)
-
-3. **Resume 函数（惰性启动）**：
-   - 状态 0（冷）：Future 已创建但尚未启动
-   - 当 `io.await` 或 `io.spawn` 触发首次 resume 时：
-     - 状态 0：调用 http_get，检查是否就绪
-     - 状态 1：提取 response 结果，调用 read，检查是否就绪
-     - 状态 2：提取 data 结果，返回 Ready(data)
-   - 在每个 yield/await 点，任务让出以确保公平性
-
-### 要点
-
-- 每个 `await` 变为一次状态转换
-- 跨 `await` 使用的局部变量被捕获到状态结构体中
-- Poll 函数是逐步推进各状态的 switch 语句
-- 不涉及线程——所有轮询都在同一线程上进行
-
-### `io.async` 内部 `await` 可以出现的位置
-
-任何可以出现表达式的地方都可以。函数体只经过一次降级：每个 `await` 就在它被写下的位置
-成为一个挂起点，任务也从那里恢复。每个局部变量、模式绑定和中间值都存放在任务本身之中，
-因此跨越挂起点不会丢失任何东西。
-
-```yo
-cond(
-  needs_write => {
-    io.await(write_string(p, data, io));
-  },
-  true => ()
-);
-if(!io.await(exists(p, io)), { ... }); // 在条件内部
-cond(c1 => ..., io.await(f) => ..., true => ...); // 位于后面的 cond 分支
-match(io.await(num(io)), 42 => ..., _ => ...); // 作为 match 的被匹配值
-x := add(io.await(a), io.await(b)); // 同一个表达式中的两个 await
-while(io.await(more(io)), { ... });
-while(c, {
-  t := io.await(f);
-  i = t;
-}, { ... }); // 三参数 while 的 step
-```
-
-求值顺序就是源代码顺序。在 `add(g(), io.await(f))` 中，`g()` 在任务挂起之前运行。
-惰性求值得以保留：位于后面 `cond` 分支中、或 `&&` 右侧的 `await`，只有在该分支或操作数
-被求值时才会运行。
-
-这些都是真正的挂起：在一个被 await 的条件之前 spawn 的任务，会在进行 await 的任务挂起
-期间运行。
-
-## 编写 `io.async` 体：递归与等待任务
-
-### 递归：按名字调用外层函数
-
-在 `io.async` 的 lambda 内部，`recur` 指的是**这个 lambda**，而不是返回它的那个函数。
-lambda 的签名是 `(io : Io) => …`，所以在那里写 `recur(n, io)` 会得到
-`E0603: Argument count mismatch: expected 1 arguments, got 2`；而 `recur(io)` 只有在
-lambda 的体从不 await 时才会再次运行它，在会 await 的体中是 E0936。应当按名字调用外层的
-`::` 函数：
-
-```yo
-{ println } :: import("std/fmt");
-
-count_down :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async(
-    (io : Io) =>
-      cond(
-        (n == i32(0)) => i32(0),
-        true => (io.await(BoxFuture.new(count_down(n - i32(1), io))) + i32(1))
-      )
-  )
-);
-
-main :: (fn(io : Io) -> unit)({
-  r := io.await(count_down(i32(10), io));
-  println(`count_down(10) = ${r}`); // count_down(10) = 10
-});
-export(main);
-```
-
-递归调用被装箱（`BoxFuture.new`）：帧不能包含它自己的帧，所以未装箱的递归 await 是 E0936，
-`yo fix` 会写出这个装箱。每一层都是一个独立的块，并且所有块都要存活到最内层那个完成为止，所以
-内存随深度线性增长（不会栈溢出，因为块分配在堆上）。
-
-当深度取决于数据时（目录树、图），改用显式的工作列表（worklist）：总共只有一个 future，
-待处理的工作放在一个 `ArrayList` 里。
+`io.spawn_scoped(f)` 把 `f` 作为当前任务的子任务启动。子任务不会活得比父任务的那个块更久，所以 `f` 可以借用父任务的局部变量：
 
 ```yo
 { println } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
-{ ArrayList } :: import("std/collections/array-list");
+import("std/async"); // 句柄的 `join`
 
-// 把 `n` 不断对半拆分，直到每块都是 1；每处理一块 await 一次。
-count_leaves :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((io : Io) => {
-    mut(stack) := ArrayList(i32).new();
-    stack.push(n);
-    (mut(leaves) : i32) = i32(0);
-    while(stack.len() > usize(0), {
-      cur := match(stack.pop(), .Some(k) => k, .None => i32(0));
-      io.await(yield_now(io)); // 代表每一项的 I/O
-      cond(
-        (cur > i32(1)) => {
-          half := (cur / i32(2));
-          stack.push(half);
-          stack.push(cur - half);
-        },
-        true => {
-          leaves = (leaves + i32(1));
-        }
-      );
-    });
-    leaves
-  })
-);
-
-main :: (fn(io : Io) -> unit)({
-  r := io.await(count_leaves(i32(1000), io));
-  println(`leaves = ${r}`); // leaves = 1000
-});
-export(main);
-```
-
-同样的遍历处理 100,000 块时，峰值只有 4 MB。
-
-### 在任务内部等待 spawn 出来的任务
-
-`handle.await()` 是**阻塞等待**：它会反复驱动事件循环，直到对应的 handle 完成。
-在 `main` 或任何普通 `fn` 里这正是你想要的。但在 `io.async` 体内部，它会**嵌套事件循环**：
-正在等待的任务仍留在 C 栈上，由内层循环去运行其他任务；栈上位于它下面的任务在这次等待返回
-之前都无法恢复执行，如果被等待的工作恰好依赖其中某个任务，程序就会死锁。设置
-`YO_ASYNC_STRICT=1` 后这样的等待会确定性地 panic；`yo test` 在默认的 address sanitizer
-下运行每个测试二进制时都会设置这个变量：
-
-```
-panic: a blocking await ran inside an async task: an io.await in a non-io.async function,
-JoinHandle.await, or a std/async combinator (join_all/race/any/timeout) was called from a
-spawned or awaited task. That nests the event loop and can deadlock. ...
-```
-
-任务内部应当使用 **`handle.join(io)`**（`std/async`）：它是一个 future，解析为同样的
-`Option(T)`，并**挂起**正在等待的任务直到 handle 进入终态。`std/async` 的组合器
-（`join_all`、`race`、`race_first`、`any`、`any_first`、`timeout`、`select`）也都是这种 future，
-所以同一种写法在 `main` 和任务内部都适用：
-
-```yo
-{ println } :: import("std/fmt");
-{ join_all } :: import("std/async");
-{ yield_now } :: import("std/async/waker");
-{ ArrayList } :: import("std/collections/array-list");
-
-work :: (fn(id : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((io : Io) => {
-    (mut(k) : i32) = i32(0);
-    while(k < i32(3), {
-      io.await(yield_now(io));
-      k = (k + i32(1));
-    });
-    id
-  })
-);
-
-run_all :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((io : Io) => {
+fill :: (fn(buf : &mut i32, n : i32, io : Io) -> Impl(Future(unit)))(
+  io.async({ buf : &mut buf.*, n }(io : Io) => {
     io.await(yield_now(io));
-    mut(handles) := ArrayList(JoinHandle(i32)).new();
-    handles.push(io.spawn(work(i32(1), io)));
-    handles.push(io.spawn(work(i32(2), io)));
-    // ✓ 真正的挂起点：这个任务等待期间其他任务照常运行
-    outs := io.await(join_all(handles, io));
-    (mut(sum) : i32) = i32(0);
-    (mut(i) : usize) = usize(0);
-    while(i < outs.len(), {
-      match(
-        outs(i),
-        .Some(v) => {
-          sum = (sum + v);
-        },
-        .None => ()
-      );
-      i = (i + usize(1));
-    });
-    // 单个 handle：同样的写法
-    h := io.spawn(work(i32(3), io));
-    match(
-      io.await(h.join(io)),
-      .Some(v) => {
-        sum = (sum + v);
-      },
-      .None => ()
-    );
-    sum
+    buf.* = n;
   })
 );
 
-main :: (fn(io : Io) -> unit)({
-  n := io.await(run_all(io));
-  println(`sum ${n}`); // sum 6，在 YO_ASYNC_STRICT=1 下也是如此
-});
-export(main);
-```
-
-`join` 会消耗句柄：结果从任务中移出，对已完成
-任务的 `join` 会立即解析。`join_all`、`race_first` 和 `any_first` 同样消耗它们的句柄。`race` 和 `any` 按值接收列表，并连同下标一起把它交还：`(index, handles)`，
-因此失败者仍然可以被 abort 或 join：
-
-```yo ignore
-(w, rest) := io.await(race(handles, io));
-mut(i) := usize(0);
-while(i < rest.len(), i = (i + usize(1)), {
-  if(i != w, {
-    rest(i).abort(); // 失败者：通过交还的列表 abort 它
-  });
-});
-```
-
-这些等待之下是一个运行时原语：一个由任务完成或中止来完成的 join 等待。
-等待单个任务时，它在发起 join 的帧里启动，不做任何分配（`std/sys/future` 的
-`join_wait`）；`race`、`any`、`timeout` 和 `select` 把多个任务登记到同一个等待上，
-这个等待是运行时单独分配的一个 cell（`std/sys/externs` 的 `__yo_join_wait_new`
-和 `__yo_join_wait_add`）。
-
-### 作用域子任务：`io.spawn_scoped`
-
-`io.spawn_scoped(f)` 把 `f` 作为调用者任务的子任务启动，并返回 `ScopedJoinHandle(T)`。子任务运行在
-启动它的帧中，所以 `f` 可以借用该帧的局部变量，而它的句柄绑定在这个帧上：
-
-- 它直接写在 `io.async` 体中（其他地方报 E0939）；
-- 持有句柄的值（句柄本身、`h.join(io)` 返回的 future、捕获了 `h` 的块）可以用 `:=` 绑定、借出、
-  join、await、被 `io.async` 体捕获或传给组合子的 future 槽位，但不能被返回、存储、装箱、赋给已有的
-  位置或按值传到其他地方（E0909）；
-- 在离开绑定它的块的每条路径上都要 join 它，即 `io.await(h.join(io))`；会把它丢弃的路径在那个出口
-  （块的末尾、`return`、`break`、`continue`、`try`）报 E0938。若不再需要这项工作，先调用
-  `h.abort()` 再 join：join 会等到子任务的 I/O 不再能写入它借用的内存；
-- 句柄存活期间，`f` 借用的位置保持冻结。
-
-被中止的父任务会在其中止遍历中丢弃句柄，这会中止子任务并等待它退出。必须比该帧活得更久的任务
-用 `io.spawn(f)` 启动，它的 `JoinHandle` 可以被返回和存储。
-
-```yo
-{ assert } :: import("std/assert");
-{ yield_now } :: import("std/async/waker");
-import("std/async"); // `ScopedJoinHandle` 的 `join` 定义在这个模块里
-
-fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
-  io.async({ buf : &mut buf.* }(io : Io) => {
-    io.await(yield_now(io));
-    buf.* = i32(42);
-  })
-);
-outer :: (fn(io : Io) -> Impl(Future(i32)))(
+both :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     mut(x) := i32(0);
-    h := io.spawn_scoped(fill(&mut x, io)); // 子任务借用 `x`
-    _r := io.await(h.join(io)); // 在再次读取 `x` 之前 join
-    x
+    mut(y) := i32(0);
+    a := io.spawn_scoped(fill(&mut x, i32(40), io));
+    b := io.spawn_scoped(fill(&mut y, i32(2), io));
+    _a := io.await(a.join(io));
+    _b := io.await(b.join(io));
+    x + y
   })
 );
 
 main :: (fn(io : Io) -> unit)({
-  assert(io.await(outer(io)) == i32(42), "子任务通过它的借用写入了值");
+  println(`${io.await(both(io))}`); // 42
 });
 export(main);
 ```
 
-### 借用的 Future 上的超时与 select
+- 它写在 `io.async` 的函数体里（在别处是 E0939）。
+- 它的句柄 `ScopedJoinHandle(T)`，在离开绑定它的那个块的每条路径上都要 join，包括提前 `return`、`break` 和
+  `try`（E0938）。要放弃这项工作，先调用 `h.abort()` 再 join。
+- 句柄不能返回、存储或装箱（E0909）。
+- 子任务放在父任务的内存里，所以启动它不分配任何内存。父任务被中止时，子任务也被中止，并等到它停下。
 
-`timeout(fut, d, io)` 和二路 `select(a, b, io)` 接收的是 Future 而不是句柄
-（对应 Tokio 的 `time::timeout` 和 `select!`）：
+## `Io` 值
 
-- `timeout` 的结果是 `Ok(v)`；截止时间先到时是 `Err(TimeoutError.Elapsed)`；操作数自己被中止时是
-  `Err(TimeoutError.Aborted)`；
-- `select` 的结果是最先**完成**的操作数，`Some(Selected.First(a))` 或 `Some(Selected.Second(b))`；
-  两者都被中止时是 `None`。查看时两者都已完成的话，第一个获胜。
+`Io` 是一个普通的值：一个指向事件循环的指针，加上一张操作表。`main`、`Thread` 和线程池任务各自得到自己线程的
+`Io`；任务体得到的是启动它的那次 `io.await` 或 `io.spawn` 的 `Io`。
 
-每个操作数都是一个 `Future(T)`，作为一个**有作用域的子任务**运行。失败者以及超过截止时间的操作数会被中止，并且每个操作数都会在组合器
-解析之前被 join。如果等待组合器的任务先被中止，中止会中止各个操作数，并且直到每个操作数都停止才算结束；先被丢弃的组合器 Future 同样会中止它们。被中止的任务
-永远不会再恢复，而且它的 join 要等到它挂起所在的操作结束后才返回，所以操作数可以是借用的
-Future：它的借用随调用结束。
+所有需要等待的操作都接受 `io`（`File.open`、`TcpListener.accept`、`sleep`）。不接受它的调用不可能在事件循环上等待：
+`println`、`Instant.now`、`sleep_blocking`。所以签名就说明了一个函数能做什么。日志、时钟或其他服务也用同样的方式传递，作为参数或捕获
+（[CAPABILITIES.md](./CAPABILITIES.md)）。
+
+`Io` 和 `JoinHandle` 不是 `Send`，所以任务留在启动它的线程上。
+
+可以用自己的 `Io` 来测试代码，例如时钟不真正等待的 `Io`：`unsafe(Io.from_raw(ctx, vtable))` 由一张操作表
+（prelude 中的 `IoVTable`）造出一个。`unsafe(Io.native())` 是当前线程的事件循环，用于入口处，例如由 C 代码调用的回调。
+
+## 自己唤醒任务
+
+通道和锁都建立在 `std/async/waker` 之上。当任务要等待的东西不属于这些时（例如 C 库的回调），可以直接使用它。
+一个 `Park` 是一次等待，一个 `Waker` 结束这次等待：
 
 ```yo
-{ assert } :: import("std/assert");
-{ timeout, select, Selected } :: import("std/async");
-{ Duration } :: import("std/time/duration");
-{ sleep } :: import("std/sys/timer");
-
-Counter :: struct(n : i32);
-bump_after :: (fn(c : &mut Counter, ms : u64, io : Io) -> Impl(Future(i32)))(
-  io.async({ c : &mut c.*, ms }(io : Io) => {
-    io.await(sleep(ms, io));
-    c.n = (c.n + i32(1));
-    c.n
-  })
-);
+{ println } :: import("std/fmt");
+{ Park, Waker } :: import("std/async/waker");
+{ Thread } :: import("std/thread");
 
 main :: (fn(io : Io) -> unit)({
-  mut(a) := Counter(n : i32(0));
-  mut(b) := Counter(n : i32(10));
-  r := io.await(timeout(bump_after(&mut a, u64(500), io), Duration.from_millis(i64(5)), io));
-  assert(r.is_err(), "截止时间先到；操作数被中止并被 join");
-  s := io.await(select(bump_after(&mut a, u64(500), io), bump_after(&mut b, u64(1), io), io));
-  assert(match(s, .Some(.Second(v)) => (v == i32(11)), _ => false), "更快的操作数获胜");
-  assert(a.n == i32(0), "被中止的操作数都没有通过借用写入");
+  p := Park.new(io);
+  w := p.waker(); // 在等待之前
+  t := Thread(unit).spawn({ w }(_io : Io) => {
+    w.wake(); // 可以来自任何任务、任何线程
+  });
+  io.await(p.wait(io));
+  t.join();
+  println("awake");
 });
 export(main);
 ```
 
-组合器的 Future 于是借用它的操作数所借用的东西，借用型 Future 的规则同样适用于它：在创建处被 await，
-或用 `:=` 绑定，不能存储，也不能交给 `io.spawn`。同一调用的两个操作数在
-任一方是 `&mut` 时不能借出重叠的位置（E0910）：`select(s.next(io), s.next(io), io)`
-是错误，而对同一位置的两个 `&` 借用没有问题。
-
-这条规则是结构性的：任何按值参数和结果都是 Future 的函数都在该参数处接受借用的 Future，并且
-像所有泛型一样按实例检查，所以它的函数体只能 await 这个操作数，或者把它捕获进自己返回的
-Future。结果不是 Future 的函数的按值 Future 参数仍然拒绝借用的 Future（E0909）。
-
-`timeout` 和 `select` 用 `io.spawn_scoped(fut)` 启动它们的操作数。有作用域子任务的句柄留在
-启动它的帧里，并在离开其所在块的每条路径上被 join，所以子任务不会比它的 Future 所借用的东西
-活得更久。它的任务块是该帧的一个字段，所以启动它不分配内存。用 `io.spawn` spawn 借用的
-Future 是 E0909，因为那个任务可能比借用活得更久。
-
-## 事件循环
-
-异步运行时使用简单的**单线程事件循环**：
-
-```
-┌─────────────────────────────────────────────┐
-│              事件循环（主线程）               │
-│                                             │
-│  ┌─────────────────────────────────────┐    │
-│  │             就绪队列                │    │
-│  │  ┌─────┐ ┌─────┐ ┌─────┐           │    │
-│  │  │任务1│ │任务2│ │任务3│  ...      │    │
-│  │  └─────┘ └─────┘ └─────┘           │    │
-│  └─────────────────────────────────────┘    │
-│                    │                        │
-│                    ▼                        │
-│  ┌─────────────────────────────────────┐    │
-│  │         轮询下一个就绪任务            │    │
-│  │   - 运行直到 await                  │    │
-│  │   - 若 Io 待处理，注册唤醒器         │    │
-│  │   - 若已就绪，继续执行               │    │
-│  └─────────────────────────────────────┘    │
-│                    │                        │
-│                    ▼                        │
-│  ┌─────────────────────────────────────┐    │
-│  │          Io 完成检查                │    │
-│  │   - 检查 epoll/kqueue/IOCP          │    │
-│  │   - 唤醒已完成的任务                 │    │
-│  │   - 加入就绪队列                    │    │
-│  └─────────────────────────────────────┘    │
-│                                             │
-└─────────────────────────────────────────────┘
-```
-
-### 事件循环步骤
-
-1. 从就绪队列中**出队**一个就绪任务
-2. **轮询**该任务的状态机
-3. **若 await 的 Io 未完成**：注册唤醒器，任务休眠
-4. **若 await 的 Future 已就绪**：继续到下一状态
-5. **若已完成**：将 Future 标记为就绪，唤醒等待者
-6. **检查 Io**：向操作系统查询已完成的 Io 事件
-7. **唤醒任务**：将被唤醒的任务移入就绪队列
-8. **重复**直到所有任务完成
-
-### 线程局部事件循环
-
-每个操作系统线程有自己的事件循环。所有异步运行时状态都是线程局部的（所有平台上均为 C11 的 `_Thread_local`）：
-
-```c
-// 每线程任务队列
-static _Thread_local __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};
-
-// 每线程事件循环状态
-static _Thread_local bool __yo_async_scheduler_initialized = false;
-static _Thread_local bool __yo_io_initialized = false;
-static _Thread_local size_t __yo_pending_io_count = 0;
-static _Thread_local size_t __yo_active_watch_count = 0;
-
-// 每线程 I/O 后端（以 Linux 为例）
-static _Thread_local __yo_kring_t __yo_io_ring;
-```
-
-这意味着：
-
-- **主线程**：拥有自己的事件循环，用于 `io.async`/`io.await` 任务
-- **工作线程**（来自 `Thread(T).spawn`）：各自获得独立的事件循环
-- **无跨线程任务迁移**：任务始终在创建它的线程上运行
-- **无需加锁**：队列操作在设计上是单线程的
-- **进程全局状态**（信号处理器、WSA 初始化、TTY 设置）保持 `static`——所有线程共享
-
-### 运行时初始化
-
-异步运行时是条件生成的——**仅在程序使用 async/await 时**才生成：
-
-- 编译器在代码生成阶段扫描 `io.async`、`io.await` 和 `io.spawn` 调用
-- 若无异步代码，运行时（调度器、I/O 子系统、续体队列）**完全不会生成**，`main()` 直接调用用户函数
-- 若有异步代码，`main()` 初始化调度器并等待所有任务完成：
-
-```c
-int main(int argc, char** argv) {
-  __yo_async_scheduler_init();   // 轻量级：仅设置一个标志
-  __yo_user_main();
-  __yo_async_wait_all();         // 排空队列；若队列为空则立即返回
-  return 0;
-}
-```
-
-**I/O 初始化是惰性的**：`__yo_io_init()` 在首次实际 I/O 操作（文件打开、socket 连接等）时才被调用，而非程序启动时。这意味着仅使用 `yield_now(io)` 和纯计算的程序不会产生任何 I/O 初始化开销。
-
-类似地，**并行运行时**（线程池、Worker 创建、硬件检测）仅在程序使用 `Thread(T).spawn` 或 `std/thread` 的 `ThreadPool` 时才生成。非并行程序可节省约 450 行生成的 C 代码。
-
-**同步系统辅助函数**（stat/dirent 访问器、sendfile/copyfile、同步文件操作、mmap/madvise、fcntl、flock、socket 地址辅助函数、信号处理器、TTY）始终通过 `generate_sys_runtime()` 生成，其中包括跨平台辅助函数和平台特定的同步辅助函数（`generate_platform_sys_runtime_{macos,linux,windows,wasm}`）。这些**不依赖 IoFuture**。所有函数均为 `static`，因此未使用的函数会被 C 编译器的死代码消除机制剥离。这确保了使用信号、stat、mmap、TTY 等功能的非异步程序在编译时不会引入完整的异步运行时。
-
-### 平台特定的 I/O 后端
-
-| 平台    | 后端                                            | 文件                    |
-| ------- | ----------------------------------------------- | ----------------------- |
-| Linux   | `io_uring`（自有环形层），epoll 回退              | `src/codegen/async/runtime-io-linux.yo`   |
-| macOS   | `kqueue`（kevent 就绪通知 + 同步 pread/pwrite） | `src/codegen/async/runtime-io-macos.yo`   |
-| Windows | I/O 完成端口（IOCP）                            | `src/codegen/async/runtime-io-windows.yo` |
-| WASM    | POSIX I/O（NODERAWFS）+ 定时器队列              | `src/codegen/async/runtime-io-wasm.yo`    |
-
-#### WASM 异步支持
-
-WASM 目标（通过 emcc 的 `wasm32-unknown-emscripten`）支持核心异步调度器和真正的定时器支持——`io.async()`、`io.await()`、`io.spawn()`、`JoinHandle.await()` 和 `sleep()`（来自 `std/sys/timer`）均可正常工作。调度器使用 NODERAWFS 的 POSIX I/O 进行文件操作，使用排序定时器队列实现非阻塞 sleep。
-
-WASM 上可用的功能：
-
-- `io.async()` — 创建惰性 Future
-- `io.await()` — 等待 Future
-- `io.spawn()` / `JoinHandle.await()` — 创建并等待任务
-- `yield_now(io)` — 任务间的协作式让出
-- `sleep()`（来自 `std/sys/timer`）— 通过排序定时器队列实现基于定时器的延迟
-- 文件 I/O（`File.open`、`read`、`write`，来自 `std/fs/file` 和 `std/sys/file`）— 通过 NODERAWFS（Node.js）或 Emscripten FS
-
-WASM 上不可用的功能：
-
-- DNS、TCP、UDP — Emscripten 中无网络栈
-- 进程创建、信号、文件系统事件 — 无操作系统级 API
-- `wasm32-wasip1` 下的线程 — 没有线程：`Thread(T).spawn` 立即在调用者的线程上运行闭包。`wasm32-unknown-emscripten` 使用 Emscripten 的线程（[PARALLELISM.md](./PARALLELISM.md#每线程事件循环)）
-
-并发辅助函数返回合理的默认值：`__yo_thread_get_hardware_threads()` 返回 1，`__yo_get_thread_id()` 返回 0，`__yo_thread_yield()` 为空操作。
-
-## 内存管理
-
-### 非原子引用计数
-
-由于所有异步代码在同一线程上运行：
-
-- 引用计数无需原子操作
-- 简单的递增/递减
-- 无同步开销
-
-```c
-// 非原子引用计数（单线程）
-struct __yo_ref_header {
-  size_t ref_count;  // 普通 size_t，不是原子类型！
-};
-
-// 递增——无需原子操作！
-static inline void yo_rc_inc(__yo_ref_header_t* header) {
-  header->ref_count++;
-}
-
-// 递减——无需原子操作！
-static inline bool yo_rc_dec(__yo_ref_header_t* header) {
-  return --header->ref_count == 0;
-}
-```
-
-### Future 的生命周期管理
-
-Future（异步块状态机）使用**引用计数**来处理任务在被 await 之前就完成的情况：
-
-**生命周期模式："事件循环持有引用"**
-
-```yo
-main :: (fn(io : Io) -> unit)({
-  task := io.async((io : Io) => {
-    // 工作
-  });
-  // `task` 是冷的：一个持有其捕获的值，没有堆单元
-  h := io.spawn(task);
-  // spawn 消耗 `task` 并分配它的单元。JoinHandle 持有一个引用，
-  // 运行中的任务（事件循环）持有另一个
-  _r := h.await();
-  // 任务完成，事件循环释放它的引用；await 读出结果并释放句柄的引用，
-  // 单元随之被释放
-});
-export(main);
-```
-
-**引用计数生命周期：**
-
-1. **创建**：`io.async(fn)` 以值的形式返回捕获。不分配任何内存，也没有计数
-2. **启动（通过 await/spawn）**：Future 被消耗，它的单元被分配。await（或
-   `JoinHandle`）持有一个引用，运行中的任务持有另一个（refcount = 2）
-3. **await 结束**：await 移出结果并释放它的引用（refcount = 1）；句柄被丢弃时
-   释放它的引用
-4. **任务完成**：状态机调用 `__yo_decr_rc()`（refcount = 0，被释放）
-
-**核心洞察**：即使用户代码提前丢弃句柄，任务也会保持存活直到完成！
-
-**`JoinHandle(T)` 持有一个引用。** `io.spawn` 返回一个只可移动的值结构体，它持有
-任务单元的一个引用；`io.spawn` 消耗了 Future。句柄没有 `Clone`，
-因此一个任务只有一个句柄。await 它（`h.await()`，或 `io.await(h.join(io))`）会
-消耗它：结果从任务中移出，句柄的引用被释放。一个未被 await 就被丢弃的句柄会**分离**
-任务：它的 `Drop` 释放引用，任务继续运行，并在结束时释放自己，因此一句即发即弃的
-`io.spawn(task);` 不会泄漏任何东西。
-
-**线程的程序体返回时仍处于 pending 或排队状态的任务，会在该线程退出时被 abort 并
-释放。** 之后不会再有任何东西驱动这个线程的事件循环，因此运行时会 abort 所有仍排队、
-或仍在等待的任务（无论等待的是定时器、I/O 操作、`Park`、channel、`Mutex`、`yield_now`
-还是另一个任务），并释放任务本身、它等待中的 future 以及它捕获的全部内容——任务的 `Drop` 实现会在那里运行。`main` 返回之后不会再有任何任务体被
-恢复执行：被 abort 任务的 resume 只运行它的释放守卫。
-
-在 Windows 上，系统可能仍在使用套接字、管道或文件操作的缓冲区，因此线程会先取消这些操作，
-并等到每个操作都结束；文件操作不会被取消，只会等待它完成。如果一秒之内没有任何进展，
-仍未结束的操作所属的任务就不会被释放。
-
-**实现细节：**
-
-状态机结构体的第一个字段是 `__yo_ref_header_t`：
-
-```c
-struct async_block_state_t {
-  __yo_ref_header_t header;  // 必须是第一个字段，以使 __yo_decr_rc 正常工作
-  int state;
-  // ... 其他字段 ...
-};
-```
-
-`Impl(Future(T))` 类型使用 `__yo_sometype_drop`，它调用 `__yo_decr_rc`：
-
-```c
-void yo_id_12345(async_block_state_t* self) {  // future 的 drop
-  if (self != NULL) { __yo_decr_rc((void*)self); };
-}
-```
-
-### 状态机生命周期
-
-```c
-// 1. 创建——io.async 按值返回捕获；不分配任何内存
-
-// 2. 启动（惰性）——io.await 或 io.spawn 分配单元并把捕获移入
-FunctionName_Future* future = __yo_malloc(sizeof(FunctionName_Future));
-future->header.ref_count = 1;  // 属于 await 方或 JoinHandle
-future->state = 0;
-__yo_incr_rc(future);  // 属于运行中的任务：refcount = 2
-future->__yo_resume_fn(future);  // 运行到首次 yield/await
-// 任务在 yield 处挂起，被加入事件循环队列
-
-// 3. 事件循环——运行就绪任务
-while (not_complete) {
-  __yo_async_run_ready_tasks();  // 恢复排队的任务
-}
-
-// 4. 完成
-future->state = -1;  // 标记为已完成
-future->result = final_value;
-__yo_decr_rc(future);  // 释放运行中任务的引用
-// 唤醒续体（如果有的话）
-
-// 5. 清理——当用户释放时，refcount 达到 0，被释放
-```
-
-### `Impl(Future(T))` 的分派与分配模型
-
-**`Impl(Future(T))` 是静态分派。其值是捕获的值；状态机是使用非原子引用计数的堆单元，在 future 启动时分配。**
-
-每个 `io.async` 块都是它自己的具体 future 类型。按值接收 future 的函数
-`fn(f : Impl(Future(T)), ...)` 会针对调用它时传入的每种 future 类型各特化一份，就像接收
-`Impl(Fn(...))` 的函数针对每个闭包特化一样：用两个不同的 future 调用它会生成两份副本，用同一个
-future 再次调用则复用其中一份。
-
-1. **值与单元**：`io.async(fn)` 像闭包一样按值返回闭包的捕获，不分配任何内存。对该 future 的第一次
-   `io.await` 或 `io.spawn` 把捕获交给块的构造函数，构造函数（从按类型划分的池中）分配状态机并把捕获移入。
-   启动前就被丢弃的 future 只丢弃它的捕获，从不分配。`BoxFuture(T)` 由 `BoxFuture.new` 在未启动时
-   分配，它的 await 或 spawn 在这个块中启动它。单元放在堆上，因为：
-
-   - Future 跨 C 栈帧挂起和恢复——状态机必须比创建它的栈帧存活更久
-   - 事件循环将续体排入队列，形式为 `(resume_fn, state_machine_ptr)` 对——需要稳定的地址
-   - 可以同时存在多个引用（用户代码 + 事件循环）
-
-2. **引用计数**：每个状态机的第一个字段是 `__yo_ref_header_t`。引用计数是非原子的，因为所有异步代码运行在单线程上。典型的生命周期为：
-
-   - 启动（await/spawn）：构造函数创建单元，`refcount = 1`，由 await 方（它的 await 槽）或 `JoinHandle` 持有
-   - 任务运行期间，事件循环持有自己的一个引用，任务结束时释放
-   - 持有者释放后 `refcount = 0`：dispose 函数运行，单元被释放
-
-3. **表示**：`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
-
-4. **Dispose 函数**：每个状态机类型都有一个自定义的 dispose 函数：
-
-   - 丢弃捕获结构体（外部作用域变量）
-   - 丢弃结果值（如果已完成且结果包含引用计数类型）
-   - 丢弃局部变量（如果在执行中途被中止）
-   - 内存由 `__yo_decr_rc` 在 dispose 函数返回后释放
-
-5. **sync_fut_t 优化**：当异步块**没有 await 点**（纯同步）时，生成轻量级的 `sync_fut_t` 结构体而非完整的状态机。它具有相同的头部布局但没有状态分派——resume 函数仅调用闭包并将状态设为 -1（已完成）。
-
-6. **被 await 的子 future 运行在父状态机的帧里**：当一个状态机 await 一个 `io.async` future（该块自己的
-   值，无论它捕获什么）时，子 future 不分配单元。它的帧（捕获、`Io`、跨 await 的局部
-   变量）直接建在父状态机的 await 槽中——这是父状态机所有 await 共用的一个 union——父状态机的 step
-   直接调用子 future 的 step。没有 await 的子 future 在父 step 的 C 局部变量中运行。中止父任务时，子帧的
-   局部变量与父任务的一起被 drop。帧从不包含它自己：递归需要装箱（`BoxFuture`，E0936），装箱的
-   future 保留自己的块。`yo compile --max-frame-size N` 在任一帧（单元的帧或内嵌的帧）大于 `N` 字节时
-   让 C 编译失败，并指出该块的源码行。
-
-**为什么不用栈分配？** 已启动任务的单元比启动它的栈帧存活更久：它会挂起，之后由事件循环恢复。启动前的 future 值就是它的捕获，可以像任何值一样移动，所以在函数 `f()` 中创建的 Future 可以在 `f()` 返回后才在函数 `g()` 中被 await。唯一的例外是在 `io.async` 之外（`main` 或普通函数中）对 `io.async` future 执行的 `io.await`：该 await 要等任务结束才返回，因此单元直接放在发起 await 的函数的 C 栈帧中，并在 await 结束时被 dispose。
-
-### 状态机内存
-
-一个任务就是一次堆分配：
-
-- 40 字节的头部：引用计数、状态、指向该类型操作表的指针（resume、中止钩子），以及第一个等待者；
-- 结果；
-- 捕获的值与闭包参数（一个 `Io` 占两个字）；
-- 一个指针，指向任务当前挂起等待的 future；
-- 每个跨越 `await` 仍然存活的局部变量占一个字段。
-
-只在两个 await 之间使用的局部变量仍是 C resume 函数的局部变量，不占任务的空间。存活区间互不重叠、C 类型相同的局部变量共用一个字段，持有堆内存的值也不例外。在 x86_64 上实测：一个 await、捕获很少的任务为 88 字节；十六个顺序 await、结果全部在最后才相加的任务为 152 字节，其中 60 字节是尚待相加的十五个结果。
-
-任务 await 的 I/O 操作（读文件、发送套接字数据、`accept`、DNS 查询）不单独占一个块：`std/sys` 在 await 它的帧的一个字段中启动它，所以被 await 的 std I/O 调用在每个后端上都不做任何分配。
-
-`io.spawn(future, alloc : .Some(a))` 改从分配器 `a` 取任务块，与 `Box.new(v, alloc : .Some(a))` 相同，任务释放时把块还给 `a`。默认是 `alloc : .None`。这个参数只放置冷的 `io.async` future：box 的块在 spawn 之前就已存在，所以对 box 带 `alloc` 调用 `io.spawn` 是错误。
-
-## 性能特征
-
-### 内存使用
-
-**10,000 个并发异步操作：**
-
-- 状态机：10,000 × 约 100 字节 = 1MB
-- 无需线程栈！
-
-**对比：**
-
-- 10,000 个各保留 1 MB 栈的操作系统线程：10 GB 地址空间
-- 10,000 个小的 Yo 任务 × 约 100 字节：1 MB
-
-### 吞吐量
-
-在一台负载较高的 32 线程 x86_64 机器上测得（`--optimize 2`，10 万次操作的每次耗时中位数，
-误差按 ±2× 看待）：
-
-| 操作 | ns |
-|---|---|
-| `io.await` 一个已完成的 future | ~4 |
-| 同步完成的冷启动子 future | ~25 |
-| 同上，同时有其他 I/O 停在内核中 | ~24 |
-| 4 层嵌套 await 的链 | ~150 |
-| 对一个不含 await 的任务 `io.spawn` + `JoinHandle.await` | ~210 |
-
-同步完成的子 future 会就地继续执行（每次恢复的预算为 1024），而结束的任务会把同一个
-调度步骤的剩余部分交给它的等待方，因此两者都不必经过运行队列或内核。
-
-- 无上下文切换（同一线程）
-- 无同步开销
-- 缓存友好（小型状态机）
-
-## 异步迭代：`Stream` trait
-
-`Iterator` 现在就产出值，`Future` 稍后产出一个值。**`Stream`** 兼具两者 ——
-“稍后产出一个值，而且反复产出”：
-
-```yo
-Stream :: trait(
-  Item : Type,
-  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item))))
-);
-```
-
-它位于 `std/async/stream`，`.None` 表示流已结束 —— 这是终止状态，并且会一直保持
-终止。
-
-```yo
-{ Stream } :: import("std/async/stream");
-{ TcpListener } :: import("std/net/tcp");
-
-conns := listener.incoming().take(usize(3)); // 惰性的 Stream
-accepted := io.await(conns.collect(io)); // ArrayList(Result(TcpStream, IoError))
-```
-
-### 谁实现了它
-
-| 类型 | 它的流 |
-| --- | --- |
-| `TcpListener.incoming()`（`std/net/tcp`） | `Item = Result(TcpStream, IoError)` —— 每一项是一条连接 |
-| `Watcher`（`std/fs/watch`） | `Item = FsEvent` —— watcher 关闭且队列排空后为 `.None` |
-| `Channel(T)`（`std/async/channel`） | `Item = T` —— `next` 就是 `recv`；关闭且排空后为 `.None` |
-
-### 组合器与消费者
-
-它们只写一次，定义在 `where(S <: Stream)` 上，与 `Iterator` 的组合器一一对应。
-每个组合器都按值接收流和它的闭包：适配器是一个普通的值，拥有它所包装的东西。
-消费者同样按值接收流，因此它们返回的 future 拥有这个流，任务也就可以拥有这个
-future（`io.spawn(chain.collect(io))`）。
-
-| 惰性组合器 | 作用 |
-| --- | --- |
-| `map(f)` | 变换每一项 |
-| `filter(pred)` | 只保留满足 `pred` 的项（按值传入，与 `map` 对称） |
-| `filter_map(f)` | `f` 返回 `Option(B)`，只产出其中的 `.Some` |
-| `take(n)` | 最多产出 `n` 项后结束，之后不再触碰上游 |
-| `skip(n)` | 丢弃前 `n` 项 |
-
-| 消费者 | 作用 |
-| --- | --- |
-| `for_each(f, io)` | 驱动流直到结束，对每一项调用 `f` |
-| `collect(io)` | 驱动流直到结束，把所有项收集进 `ArrayList` |
-
-对流的循环直接写出来 —— `while` + `io.await(s.next(io))` + `match` —— 因此
-循环体里可以使用 `break`、`continue` 和 `return`：
-
-```yo
-// 最多取五个“内容变更”事件的名字。
-names := watcher.filter(e => (e.kind == FsEventKind.Change)).map(e => e.name).take(usize(5));
-io.await(names.for_each(n => println(&n), io));
-
-// 或者对一条同样构造的链写成可以提前结束的循环：这里遇到第一个空名字就停。
-mut(s) := names2;
-while(true, {
-  nx := io.await(s.next(io));
-  match(
-    nx,
-    .Some(n) => {
-      if(n.len() == usize(0), {
-        break;
-      });
-      println(&n);
-    },
-    .None => {
-      break;
-    }
-  );
-});
-```
-
-### 如何实现一个流
-
-`next` 的接收者是 `self : &mut Self`，和 `Iterator` 一样，它返回的 future 借用这个流：
-函数体在捕获列表里写明这个借用（`{ &mut self }`），因此 future 是二等的。它在创建的
-地方被 await（`io.await(s.next(io))`），或者从一个它所借用的 `&mut` 参数所属的
-函数中返回，但不能被存储或 spawn。因此流的源头是一个普通的值，`next` 通过借用写入
-它的字段：
-
-```yo
-Countdown :: struct(_n : i32);
-impl(
-  Countdown,
-  Stream(
-    Item : i32,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
-      io.async({ &mut self }(io : Io) =>
-        cond(
-          (self._n <= i32(0)) => Option(i32).None,
-          true => {
-            v := self._n;
-            self._n = (self._n - i32(1));
-            Option(i32).Some(v)
-          }
-        ))
-    )
-  )
-);
-```
-
-如果流的项**可能失败**，就把失败装进项里 —— `Item = Result(T, E)`，正如
-`incoming` 产出 `Result(TcpStream, IoError)`。单项失败不会结束整个序列：由消费者
-逐项决定是否继续。
-
-### 动手前需要知道的三件事
-
-1. **循环直接写在任务体里。** 其中的 `io.await` 和其他 await 一样会挂起所在的
-   任务，所以在 spawn 出去的任务里和在 `main` 里都能用。挂起点是写在 `io.async`
-   体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起，因此
-   std 不提供把 await 藏在名字后面的循环形式：
-
-   ```yo
-   mut(s) := stream;
-   while(true, {
-     nx := io.await(s.next(io));
-     match(
-       nx,
-       .Some(x) => { … },
-       .None => {
-         break;
-       }
-     );
-   });
-   ```
-
-2. **泛型消费者就是普通的泛型函数。** `where(S <: Stream)`、
-   `where(S <: Stream(Item :: i32))` 以及带泛型 `A` 的 `where(S <: Stream(Item :: A))`
-   都能接受流的源头和组合链。泛型 `A` 会从实参的 `Stream` impl 中绑定，函数体可以使用它
-   （`ArrayList(A)`、`A <: Add(A)`），也可以在该参数上调用 blanket 组合子
-   （`s.collect(io)`、`s.map(f)`）。
-
-3. **`.None` 是终止状态。** 消费者据此停止，所以实现者结束之后必须继续回答
-   `.None`，绝不能“结束后又恢复”。
-
-## API
-
-### 核心操作
-
-```yo
-{ yield_now } :: import("std/async/waker");
-
-// io.async：创建惰性 Future（冷，在 await/spawn 之前不会启动）
-task := io.async((io : Io) => {
-  // 函数体
-  return(value);
-});
-
-// io.await：若为冷任务则启动，等待完成，返回结果
-result := io.await(task);
-
-// io.spawn：启动冷 Future 但不等待，返回 JoinHandle(T)
-handle1 := io.spawn(task1);
-handle2 := io.spawn(task2);
-// spawn 后任务正在运行——handle.await 返回 Option(T)
-r1 := handle1.await();
-r2 := handle2.await();
-```
-
-### 示例：使用 Spawn 的并发任务
-
-```yo
-{ yield_now } :: import("std/async/waker");
-{ RefCell } :: import("std/sync/refcell");
-
-main :: (fn(io : Io) -> unit)({
-  counter := Rc.new(RefCell(i32).new(i32(0)));
-
-  task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(1)));
-    io.await(yield_now(io));
-    counter.*.replace_with(v => (v.* + i32(1)));
-    return(counter.*.with(v => v.*));
-  });
-
-  task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io));
-    counter.*.replace_with(v => (v.* + i32(10)));
-    return(counter.*.with(v => v.*));
-  });
-
-  // 任务为冷状态——counter 仍为 0
-  handle1 := io.spawn(task1);
-  handle2 := io.spawn(task2);
-  // 两者通过交替执行运行：counter = 22
-  result1 := handle1.await();
-  result2 := handle2.await();
-});
-export(main);
-```
-
-### 示例：顺序 Await（不使用 Spawn）
-
-```yo
-{ yield_now } :: import("std/async/waker");
-{ RefCell } :: import("std/sync/refcell");
-
-main :: (fn(io : Io) -> unit)({
-  counter := Rc.new(RefCell(i32).new(i32(0)));
-
-  task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(1)));
-    io.await(yield_now(io));
-    counter.*.replace_with(v => (v.* + i32(1)));
-  });
-
-  task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io));
-    counter.*.replace_with(v => (v.* + i32(10)));
-  });
-
-  // 不使用 spawn：任务顺序执行
-  io.await(task1); // task1 完整运行至完成
-  io.await(task2); // 然后 task2 完整运行至完成
-  // counter 无论哪种方式都等于 22，但没有交替执行
-});
-export(main);
-```
-
-### 从另一个任务唤醒任务：`Waker` 与 `Park`
-
-`yield_now` 把一个轮次交还给事件循环，但它无法让一个任务等待**另一个任务的进展**。
-那需要一个可以被对方触发的令牌，`std/async/waker` 就是它。
-
-```yo
-{ Park } :: import("std/async/waker");
-
-// 等待方。先创建 park，把它的 waker 交给将来发信号的一方，然后挂起 ——
-// 顺序就是这样，中间不能有 await。
-p := Park.new(io);
-waiters.push(p.waker());
-io.await(p.wait(io));
-
-// 发信号方，可以来自任何其他任务：
-match(waiters.pop(), .Some(w) => w.wake(), .None => ());
-```
-
-`Waker` 是只能移动的值：被 push 之后，上面的等待列表就拥有它，`pop` 再把它移出来，
-丢弃它会释放它的令牌。`Park` 也只能移动，`wait` 会消耗它。`Mutex` 和 `Channel` 就是这样
-维护它们的等待列表的。
-
-有四条性质值得记住，因为建立在它之上的原语都依赖它们：
-
-- **在等待方挂起之前到达的唤醒不会丢失。** await 点会先读取 future 的状态，
-  再注册续延，所以一个已被唤醒的 park 会直接就地恢复，而不会挂起。
-- **唤醒是幂等的。** 第二次 `wake()`，或者唤醒一个任务已经结束的 park，都是空操作。
-  因此等待者列表可以逐个唤醒所有人，而无需记录谁已经跑过了。
-- **被取消的等待者会告诉你。** 如果被 park 的任务已被取消、永远不会运行，
-  那么刚调用完 `w.wake()` 后 `w.is_woken()` 为 `false`。等待者列表据此把唤醒转交
-  给下一个等待者，`Mutex` 和 `Channel` 正是靠这一点在 `abort` 和 `timeout` 下保持正确。
-- **无人能唤醒的 park 会被报告，而不是挂死。** 运行时会统计存活的 waker 令牌；
-  当没有可运行的任务、没有未完成的 I/O，却仍有令牌存活时，事件循环会明确报告并停止，
-  而不是空转。
-
-对于只需要一个 waker 的常见情形，`park(register, io)` 把整个顺序包好了：
-
-```yo
-{ park } :: import("std/async/waker");
-
-io.await(
-  park((w : Waker) => {
-    slot.* = Option(Waker).Some(w);
-  }, io)
-);
-```
-
-`register` 在挂起**之前**运行并拿到 waker，所以顺序不可能写错。这与 Rust 的
-`Future::poll(cx)` 是同一种形状。当等待者列表需要自己持有令牌时，直接使用 `Park`。
-
-### 在任务之间共享锁：异步 `Mutex`
-
-`std/async/mutex` 的 `Mutex(T)` 是一把临界区可以跨越 await 的锁：发现锁被占用的任务会停放自己，`unlock` 把锁移交给等待最久的任务。它与 Rust 的 `tokio::sync::Mutex` 一致：
-
-- `Mutex` 是只能移动的值（复制它是 E0901），任务以 `Arc(Mutex(T))` 共享它，每个任务持有 `Arc` 上自己的句柄；
-- 临界区是有作用域的，与 `std/sync` 的锁一样：`with_lock(body, io)` 运行同步的函数体，`with_lock_async(section, io)` 运行一个会 await 的临界区的 Future。无论临界区如何结束（包括提前 `return`、`try`，或等待它的任务被中止），二者都会释放锁；
-- `lock` 和 `unlock` 是给没有作用域可依附的临界区用的两个半边。两者之间没有任何绑定：在它们中间提前 `try` 或 `return` 会让锁一直保持占用；
-- `lock(self : &Self, io)`、`with_lock` 和 `with_lock_async` 返回借用该互斥锁的 Future，所以它要在创建处通过句柄等待：`io.await(m.*.lock(io))`（经由 `Arc` 的共享借用可以跨越挂起点，见上文“借用的 Future”）；
-- 当 `T` 是 `Send` 时它是 `Send` 和 `Sync`：一个短暂的阻塞守卫保护它的状态，所以不同线程的事件循环上的任务也可以争用同一把锁。`with_lock` 的函数体运行时从不持有这个守卫；
-- 等待者按到达顺序获得锁，无论各自运行在哪个线程的事件循环上：`unlock` 让锁保持占用，并把它标记为队首等待者所有，所以后来者和 `try_lock` 都无法抢先拿走它。
-
-```yo
-{ assert } :: import("std/assert");
-{ Mutex } :: import("std/async/mutex");
-{ sleep } :: import("std/sys/timer");
-
-main :: (fn(io : Io) -> unit)({
-  m := Arc.new(Mutex(i64).new(i64(0)));
-  worker := Arc.clone(m); // 同一把锁的另一个句柄
-  h := io.spawn(
-    io.async({ worker }(io : Io) => {
-      io.await(
-        worker.*.with_lock_async(
-          io.async({ worker : worker.clone() }(io : Io) => {
-            before := worker.*.get();
-            io.await(sleep(u64(1), io)); // 临界区跨越 await 仍然互斥
-            worker.*.set(before + i64(1));
-          }),
-          io
-        )
-      );
-    })
-  );
-  io.await(
-    m.*.with_lock(v => {
-      v.* = (v.* + i64(1));
-    }, io)
-  );
-  h.await();
-  assert(m.*.get() == i64(2), "both sections ran under the lock");
-});
-export(main);
-```
-
-单线程共享方式 `Rc(Mutex(T))`（Rust 的 `Rc<Mutex<T>>`）同样可用：`Rc` 的载荷经由句柄是只读的，所以 `r : Rc(Mutex(T))` 时 `io.await(r.*.lock(io))` 是允许的。
-
-### `yield_now`：不带定时器的公平让出
-
-`std/async/waker` 的 `yield_now` 是唯一的协作式让出：
-它的 future 创建时处于 pending 状态，由下一次就绪任务批处理在测量完自己的配额
-之后完成它，于是被恢复的任务在下一个轮次运行，中间正好有一次 I/O 轮询。它
-之下没有定时器。
-
-## 与其他语言的比较
-
-| 语言                     | 模型           | 线程模型   |
-| ------------------------ | -------------- | ---------- |
-| **Yo**                   | 无栈状态机     | **单线程** |
-| **JavaScript**           | 无栈 Promise   | **单线程** |
-| **Python (asyncio)**     | 无栈协程       | **单线程** |
-| **Rust（单线程执行器）** | 无栈 Future    | **单线程** |
-| **Rust（tokio 多线程）** | 无栈 Future    | 多线程     |
-| **Go**                   | 有栈 goroutine | 多线程     |
-
-**注意**：Yo 的单线程异步模型与 JavaScript 和 Python asyncio 最为相似：
-
-- ✅ 简单的心智模型（无线程安全问题）
-- ✅ 不需要 Send/Sync trait
-- ✅ 无原子引用计数开销
-- ✅ Web 开发者熟悉
-
-如需并行，请使用 `Thread(T).spawn`（参见 `PARALLELISM.md`）。
-
-## 总结
-
-Yo 的 async/await 提供：
-
-1. **惰性执行** — `io.async(fn)` 创建冷 Future，在 `io.await` 或 `io.spawn` 之前不会启动；两者都会消耗 Future
-2. **单线程并发** — 所有异步代码运行在同一线程上
-3. **并发 spawn** — `io.spawn(f)` 启动冷 Future 但不等待，返回 `JoinHandle(T)`
-4. **任务之间无需加锁** — 同一线程的任务从不同时运行
-5. **显式能力** — 通过 `io : Io` 显式声明 Io 能力
-6. **状态机变换** — 每个任务是一个 struct 加一个 resume 函数
-7. **非原子引用计数** — 无同步开销
-8. **任务很小** — 一个任务就是它的结果、捕获以及跨越 await 存活的局部变量
-9. **公平性** — yield 点让其他任务运行
-
-### 快速参考
-
-```yo
-{ yield_now } :: import("std/async/waker");
-
-// 创建惰性异步任务
-task := io.async((io : Io) => {
-  io.await(yield_now(io)); // 让出控制权给事件循环
-  return(i32(42));
-});
-
-// 顺序：启动并运行至完成
-result := io.await(task);
-
-// 并发：启动任务但不等待，然后 await handle
-handle1 := io.spawn(task1);
-handle2 := io.spawn(task2);
-r1 := handle1.await(); // Option(T)
-r2 := handle2.await(); // Option(T)
-```
-
-### 核心原则
-
-1. **惰性执行** — `io.async(fn)` 创建冷 Future
-2. **`io.await(task)`** — 启动冷任务，顺序运行至完成
-3. **`io.spawn(task)`** — 启动冷任务但不等待，返回 `JoinHandle(T)`
-4. **`handle.await()`** — 等待已 spawn 的任务，返回 `Option(T)`（中止时返回 `.None`）
-5. **单线程** — 所有异步代码运行在调用线程上
-6. **`yield_now(io)` 让出** — 挂起任务，将控制权交给其他就绪任务
-7. **状态机** — 编译器将每个 `io.await` 变换为状态转换
-8. **每个事件循环一个线程** — `io.spawn` 不要求 `Send`；`Io` 和 `JoinHandle` 是 `!Send`，任务离不开它的循环
-9. **非原子引用计数** — 简单的引用计数（无同步）
-10. **事件循环** — 运行就绪任务，检查 Io 完成
-
-### 使用场景
-
-| 使用场景           | 机制                                |
-| ------------------ | ----------------------------------- |
-| Io 密集型并发任务  | `io.async`/`io.await`               |
-| 同时运行多个任务   | `io.spawn` + `handle.await`         |
-| CPU 密集型并行计算 | `Thread(T).spawn`（参见 PARALLELISM.md） |
-| 后台处理           | `Thread(T).spawn`（参见 PARALLELISM.md） |
-| 等待多个 Io        | `io.spawn` + `handle.await`         |
-| 消费异步序列       | `Stream` + `for_each`/`collect`（参见[异步迭代](#异步迭代stream-trait)） |
-| 利用多个 CPU 核心  | `Thread(T).spawn`（参见 PARALLELISM.md） |
-
-## Linux 上的后端选择（`YO_IO_BACKEND`）
-
-在 Linux 上，运行时在首次异步操作时为每个线程选择一次后端，且不再更改：
-
-1. **io_uring**（内核允许时的默认选择——5.6+，未被封锁）。
-2. **epoll 回退**——当无法创建环形队列时自动选择（无 io_uring 的内核，或
-   封锁它的沙箱，例如 Docker 的默认 seccomp 配置）。套接字、管道与终端使用
-   就绪驱动；普通文件以及 epoll 无法表达的操作在 future 中同步完成，与
-   macOS 后端的行为一致。
-3. **降级（degraded）**——仅当 epoll 也不可用时：每个异步操作以 errno
-   完成，而不是挂起或退出进程。
-
-选择过程从不是静默的：回退会为每个 I/O 线程向 stderr 输出一行日志，写明
-errno（遇到 `ENOSYS` 时还会指出可能的原因——例如 Docker 默认配置这样的
-seccomp 过滤器）。可通过 `YO_IO_BACKEND` 环境变量固定后端用于测试或基准测试
-（`auto`（默认）| `uring` | `epoll`）；固定的后端初始化失败时是硬错误，
-而不是静默切换；其他取值同样是错误，因此拼写错误不会悄悄变成 `auto`。
-
-### Linux 上各操作在哪里执行
-
-两个后端都会尽量让操作在事件循环无需等待的情况下完成，因为经过事件循环的一
-次往返（挂起任务、进入内核、收割完成事件、恢复任务）远比系统调用本身昂贵：
-
-- **套接字：** `send`/`recv`/`sendto`/`recvfrom` 先以 `MSG_DONTWAIT` 内联尝
-  试；只有会阻塞的结果才会让任务挂起（一个 io_uring SQE，或一次 epoll 注册）。
-  内联尝试绝不会抢在同一套接字上同方向、仍在排队的更早操作之前。若某套接字上
-  一次内联 `recv` 会阻塞，它的下一次 `recv` 直接交给环形队列（或直接交给
-  epoll），直到某次接收在事件循环无需等待的情况下完成。
-- **定时器：** 在两个后端上，一次 sleep 都是每线程定时器堆中的一个节点；事件循
-  环的等待以最早的截止时间为界。设置与取消定时器都不需要系统调用（std/async
-  的 `timeout` 会在被保护的工作先完成时取消其截止任务）。
-- **io_uring 上的文件元数据：** `stat`、`mkdir`、`unlink`、`rename`、
-  `symlink`、`link` 以及会创建或截断文件的 open 在事件循环线程上内联执行。内核
-  无法以非阻塞方式完成这些操作，因此 io_uring 总是把它们交给工作线程；这次交接
-  实测约 57 µs，而系统调用本身只需 0.3–3 µs。在慢速或网络文件系统上，路径查找
-  会在其持续期间阻塞事件循环——这正是 macOS 与 epoll 回退一直以来的约定。缓冲
-  写入先以 `RWF_NOWAIT` 内联尝试，仅在内核拒绝时才交给环形队列；在当前内核上
-  ext4 与 tmpfs 会拒绝，且该拒绝会按描述符记住。读取、普通 open、`fsync` 与
-  `ftruncate` 仍走环形队列。
-- **监视（watch）**（`std/sys/events` 的 poll 句柄、`std/fs/watch`）：被监视
-  的描述符会结束一次阻塞等待，因此即使有无关 I/O 在进行，回调也会触发；
-  `Watcher.next` 会挂起而不是轮询。
-
-### macOS 上各操作在哪里执行
-
-kqueue 后端遵循同样的“不经事件循环就完成”原则，并额外有两条 macOS 特有的
-规则：事件循环从不为一次不可能找到任何事件的内核扫描付费，也从不无故唤醒。
-
-- **套接字：** `send`/`recv`/`sendto`/`recvfrom`/`accept` 先内联尝试（带
-  `MSG_DONTWAIT`）；只有会阻塞的结果才让任务挂起在该描述符的
-  `EVFILT_READ`/`EVFILT_WRITE` knote 上。内联尝试绝不会抢在同一描述符上同方
-  向、仍在挂起的更早操作之前。若某套接字上一次内联 `recv` 会阻塞，它的下一次
-  `recv` 直接挂起，直到某次接收发现数据其实早已到达。事件送达后的无标志
-  `recv` 是一次普通的 `read`：事件报告了可读字节数，因此它不会阻塞。
-- **普通文件：** `pread`/`pwrite` 在发起时即完成（统一缓冲缓存让它们很快）。
-  `pread` 返回 `ESPIPE`（管道、套接字、FIFO）或 `ENXIO`（终端）时回到就绪
-  路径。以 `O_APPEND` 打开的描述符写在文件末尾。
-- **定时器：** 一次 sleep 是每线程定时器堆中的一个节点；事件循环的 `kevent()`
-  等待以最早的截止时间为界。设置与取消定时器都不需要系统调用。操作系统仍会合
-  并定时器唤醒：1 ms 的截止时间约在 1.25 ms 后唤醒，与 libuv 及任何
-  `kevent()` 超时相同。
-- **事件循环进入内核的时机：** 内核中没有任何工作的一轮（只有定时器，或所有
-  操作都在发起时完成）不做系统调用。一轮结束后若没有可运行的任务，这一轮不再
-  单独轮询：下一步阻塞的 `kevent()` 会在同一次调用中收割同样的事件。在 macOS
-  26 上，一次什么也没找到的零超时 `kevent()` 约需 12 µs，因此非阻塞轮询先以零
-  超时的 `select()` 询问 kqueue 描述符（约 0.2 µs）。在仍有任务排队时，每 61
-  轮轮询一次内核（与 tokio 的间隔相同）。当流量持续时（上一次等待在 50 µs 内
-  得到响应），等待以 50 µs 为上限而不是无限期：在 macOS 上，截止时间很近的等待
-  醒得更快，这对一次回环 TCP 往返约有 7% 的收益。第一次超时且什么也没等到的
-  等待会结束这一状态。
-- **监视（watch）**（`std/sys/events` 的 poll 句柄、`std/fs/watch`）：它们共
-  用每线程一个的监视 kqueue，并嵌套在事件循环的 kqueue 中。被监视的描述符会结
-  束一次阻塞等待；目录监视在目录的 vnode 事件发生时重新扫描，另外至多每 50 ms
-  扫描一次，以发现对已有条目的写入——只有重新扫描才能看到这类写入。
-
-### 各后端的操作生命周期一致
-
-- **关闭描述符会结束其上仍在等待的操作**：它们以 `-EBADF` 完成（kqueue、
-  epoll 与 io_uring 相同——环形队列会取消自己的请求，因为 io_uring 请求持有
-  自己的文件引用，否则会比描述符活得更久）。这也包括对一个已打开描述符执行
-  `dup2`（它会关闭该描述符）。运行时曾在其上等待过的描述符，请通过
-  std 关闭（`file.close`、`tcp.close`、`pipe.dup2`），而不是直接调用 `libc` 的
-  `close`：后端无法感知它没有被告知的关闭。
-- **同一流套接字上的并发接收：** kqueue 与 epoll 按发起顺序完成它们；io_uring
-  不保证顺序（较晚的 `recv` 可能拿到下一批字节）。每个字节仍只会到达一个
-  `recv`。
-- **中止任务会取消它正挂起其中的操作**，因此被中止的 `recv` 不会吞掉本应由
-  后续 `recv` 读到的数据。
-- **`std/net` 流向已关闭的对端写入时会失败**（`.Err(IoError.BrokenPipe)` 或连
-  接重置），而不是触发默认动作为终止进程的 `SIGPIPE`。`TcpStream`/`UnixStream`
-  的写入经由 `std/sys` 的 `stream_write`：在 macOS 上是 `write(2)`，std 会为
-  它连接或接受的每个流设置 `SO_NOSIGPIPE`；在 Linux 上是
-  `send(MSG_NOSIGNAL)`。底层 `std/sys` 的 `send` 原样传递调用者给出的标志。
-- **`send`/`recv`/`sendto`/`recvfrom` 的套接字可以是阻塞或非阻塞的**：
-  就绪型后端以 `MSG_DONTWAIT` 尝试这些调用。在 macOS 与 epoll 后端上，
-  `accept`、`connect` 以及对管道或终端的 `read`/`write` 需要非阻塞描述符
-  （std 创建的每个套接字与管道都是非阻塞的）；阻塞描述符会在调用期间阻塞
-  事件循环线程。io_uring 两种模式都能处理。
-- 向 backlog 已满的监听者发起 Unix 域 `connect` 时，io_uring 会一直重试直到
-  连接成功；epoll 回退则报告 `EAGAIN`——就绪通知无法表达“backlog 有空位”。
+- 在等待之前到来的唤醒会被保留：之后的等待立即返回。
+- 第二次唤醒，或唤醒一个任务已经不在的 park，没有任何效果。
+- 等待的任务已被取消时，`w.wake()` 之后紧接着的 `w.is_woken()` 是 `false`。等待者列表便可以去唤醒下一个。
+- `park(register, io)` 是只有一个 waker 时的简写：它把 `Waker` 交给 `register`，然后等待。
+
+## 工作原理
+
+编译器把每个 `io.async` 函数体变成一个**状态机**：一个结构体，保存捕获的值和跨越 await 的局部变量；再加一个函数，从停下的那个
+await 处继续运行。等待中的任务就只是这个结构体，它没有栈。
+
+- **内存。** future 就是它的捕获。`io.spawn` 把状态机放进一块堆内存；被 await 的 future 存放在 await
+  它的任务里，它所等待的 I/O 操作也是，所以两者都不分配内存。100,000 个各自在 `sleep` 中等待的任务总共约占 35 MB（在
+  x86_64 Linux 上测得）。`io.spawn(f, alloc : .Some(a))` 从分配器 `a`
+  取这块内存（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
+- **帧大小。** 当某个任务或被 await 的 future 大于 `N` 字节时，`yo compile --max-frame-size N` 会失败，并指出源码行。
+- **时间。** await 一个不需要等待的 future 约 20 ns，spawn 并 await 这样一个任务约 35 ns（`--optimize 2`，同一台机器）。
+- **计数。** 任务从不离开它的线程，所以引用计数和事件循环自己的队列都是普通内存，不用原子操作。
+- **顺序。** 就绪的任务按就绪的先后运行，事件循环在两轮之间查看已完成的 I/O。所以一个只会调用 `yield_now`
+  的任务不会饿死套接字或定时器。
+
+事件循环用系统自己的接口等待：Linux 上是 io_uring 或 epoll，macOS 上是 kqueue，Windows 上是 I/O
+完成端口。它们的差别以及环境变量 `YO_IO_BACKEND` 见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md#后端)。
+
+在 WebAssembly 中，任务、定时器和通道都能用，但没有套接字和进程（[WASM.md](./WASM.md)）。
