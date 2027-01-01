@@ -12,7 +12,7 @@
 test("Test description", {
   // 测试代码
   x := (1 + 1);
-  assert(x == 2, "x 应该为 2");
+  assert(x == 2, "x should be 2");
 });
 
 // Io 通过 `io` 自动注入到所有测试体中

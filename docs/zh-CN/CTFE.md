@@ -219,9 +219,9 @@ is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
 );
 
 // 全部在编译期求值
-comptime_assert(is_prime(2) == true, "2 是素数");
-comptime_assert(is_prime(17) == true, "17 是素数");
-comptime_assert(is_prime(18) == false, "18 不是素数");
+comptime_assert(is_prime(2) == true, "2 is prime");
+comptime_assert(is_prime(17) == true, "17 is prime");
+comptime_assert(is_prime(18) == false, "18 is not prime");
 main :: (fn() -> unit)({});
 export(main);
 ```

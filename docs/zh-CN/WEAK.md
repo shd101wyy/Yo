@@ -16,11 +16,11 @@ main :: (fn() -> unit)({
   w := Rc.downgrade(&a);
   match(
     w.upgrade(),
-    .Some(b) => assert(b.* == i32(7), "b 是指向同一单元的新 Rc"),
-    .None => assert(false, "a 还活着")
+    .Some(b) => assert(b.* == i32(7), "b is a new Rc to the same cell"),
+    .None => assert(false, "a is alive")
   );
   drop(a); // 最后一个 Rc：值被 drop
-  assert(w.upgrade().is_none(), "没有可以升级的值");
+  assert(w.upgrade().is_none(), "nothing to upgrade to");
 });
 export(main);
 ```
@@ -65,9 +65,9 @@ main :: (fn() -> unit)({
     n.children.push(kid);
   });
   up := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
-  assert(up == i32(1), "叶子能到达它的父节点");
+  assert(up == i32(1), "the leaf reaches its parent");
   drop(root); // 指向根的唯一一个 Rc，所以根随之消失
-  assert(leaf.*.with(n => n.parent.upgrade().is_none()), "叶子的父节点不在了");
+  assert(leaf.*.with(n => n.parent.upgrade().is_none()), "and the leaf's parent is gone");
 });
 export(main);
 ```
@@ -97,9 +97,9 @@ Tree :: struct(value : i32, first_child : Option(Box(Self)), next_sibling : Opti
 Watcher :: struct(value : i32, subject : Weak(RefCell(Self)));
 Graph :: struct(value : i32, peer : Option(Rc(RefCell(Self))));
 
-comptime_assert(Type.impls(Tree, Acyclic), "Box 只有一个所有者");
-comptime_assert(Type.impls(Watcher, Acyclic), "唯一的边是 Weak");
-comptime_assert(!Type.impls(Graph, Acyclic), "Rc 边可以闭合成环");
+comptime_assert(Type.impls(Tree, Acyclic), "a Box has one owner");
+comptime_assert(Type.impls(Watcher, Acyclic), "the only edge is a Weak");
+comptime_assert(!Type.impls(Graph, Acyclic), "an Rc edge can close a cycle");
 ```
 
 这个标记说的是类型，不是某一个值。上面的 `Node` 不是 `Acyclic`：它的类型并不阻止子节点的边指向祖先。
@@ -119,7 +119,7 @@ main :: (fn() -> unit)({
   a := Arc.new(i32(7));
   w := Arc.downgrade(&a);
   t := Thread(i32).spawn({ w }(io) => match(w.upgrade(), .Some(h) => h.*, .None => i32(0)));
-  assert(t.join() == i32(7), "线程运行期间 a 一直存活");
+  assert(t.join() == i32(7), "a is alive while the thread runs");
 });
 export(main);
 ```

@@ -36,7 +36,7 @@ derive(Id, Copy, Clone);
 
 a := Id(value : u32(7));
 b := a; // 一份副本：`a` 仍可使用
-assert(a.value == b.value, "两个值");
+assert(a.value == b.value, "two values");
 ```
 
 ### Eq

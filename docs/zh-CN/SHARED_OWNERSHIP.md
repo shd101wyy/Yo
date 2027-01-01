@@ -81,8 +81,8 @@ export(main);
 main :: (fn() -> unit)({
   a := Rc.new(i32(42));
   b := Rc.clone(&a);
-  assert(Rc.strong_count(&b) == usize(2), "两个句柄，一个单元");
-  assert((a == b) && Rc.ptr_eq(&a, &b), "相等，而且是同一个单元");
+  assert(Rc.strong_count(&b) == usize(2), "two handles, one cell");
+  assert((a == b) && Rc.ptr_eq(&a, &b), "equal, and the same cell");
 });
 export(main);
 ```
@@ -116,7 +116,7 @@ main :: (fn() -> unit)({
   other.*.with_mut(xs => {
     xs.push(i32(7)); // xs : &mut ArrayList(i32)
   });
-  assert(log.*.with(xs => xs.len()) == usize(1), "从第一个句柄看得到");
+  assert(log.*.with(xs => xs.len()) == usize(1), "seen through the first handle");
 });
 export(main);
 ```
@@ -144,7 +144,7 @@ main :: (fn() -> unit)({
   hits := Rc.new(Cell(i32).new(i32(0)));
   other := Rc.clone(&hits);
   other.*.set(other.*.get() + i32(1));
-  assert(hits.*.get() == i32(1), "从第一个句柄看得到");
+  assert(hits.*.get() == i32(1), "seen through the first handle");
 });
 export(main);
 ```
@@ -170,7 +170,7 @@ main :: (fn() -> unit)({
   a := Rc.new(Point(x : i32(1), y : i32(2)));
   mut(b) := Rc.clone(&a);
   Rc.make_mut(&mut b).x = i32(10); // b 得到自己的单元
-  assert((a.*.x == i32(1)) && (b.*.x == i32(10)), "a 没有改变");
+  assert((a.*.x == i32(1)) && (b.*.x == i32(10)), "a is unchanged");
   match(
     Rc.get_mut(&mut b), // 现在 b 是唯一的句柄
     .Some(p) => {
@@ -178,8 +178,8 @@ main :: (fn() -> unit)({
     },
     .None => ()
   );
-  assert(b.*.y == i32(20), "不需要克隆");
-  match(Rc.try_unwrap(b), .Ok(p) => assert(p.x == i32(10), "值本身"), .Err(_) => ());
+  assert(b.*.y == i32(20), "no clone was needed");
+  match(Rc.try_unwrap(b), .Ok(p) => assert(p.x == i32(10), "the value itself"), .Err(_) => ());
 });
 export(main);
 ```

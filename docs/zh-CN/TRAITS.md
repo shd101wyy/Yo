@@ -595,8 +595,8 @@ impl(
 
 // 使用：
 (arr : MyArray) = MyArray(i32(10), i32(20), i32(30));
-assert(arr(usize(0)) == i32(10), "应该是 10");
-assert(arr(usize(1)) == i32(20), "应该是 20");
+assert(arr(usize(0)) == i32(10), "should be 10");
+assert(arr(usize(1)) == i32(20), "should be 20");
 ```
 
 #### 泛型实现
@@ -631,7 +631,7 @@ list.push(i32(100));
 
 // 通过调用语法赋值修改
 list(usize(0)) = i32(999);
-assert(list(usize(0)) == i32(999), "应该是 999");
+assert(list(usize(0)) == i32(999), "should be 999");
 ```
 
 ### 范围切片
@@ -643,19 +643,19 @@ assert(list(usize(0)) == i32(999), "应该是 999");
 
 // 不包含结尾的范围：索引 1, 2, 3 处的元素
 s := &arr(usize(1) .. usize(4));
-assert(s.len() == usize(3), "长度为 3");
-assert(s(usize(0)) == i32(20), "第一个元素是 20");
+assert(s.len() == usize(3), "length is 3");
+assert(s(usize(0)) == i32(20), "first element is 20");
 
 // 包含结尾的范围：索引 1, 2, 3 处的元素
 s2 := &arr(usize(1) ..= usize(3));
-assert(s2.len() == usize(3), "长度为 3");
-assert(s2(usize(0)) == i32(20), "第一个元素是 20");
+assert(s2.len() == usize(3), "length is 3");
+assert(s2(usize(0)) == i32(20), "first element is 20");
 
 // 对视图取范围得到同一批元素上的视图；`to_owned` 把它们拷贝出来
 sub := &s(usize(0) .. usize(2));
-assert(sub.len() == usize(2), "两个元素");
+assert(sub.len() == usize(2), "two elements");
 (owned : ArrayList(i32)) = sub.to_owned();
-assert(owned(usize(1)) == i32(30), "一份拷贝");
+assert(owned(usize(1)) == i32(30), "a copy");
 ```
 
 `..` 和 `..=` 构造 `Range(T)` 和 `RangeInclusive(T)`，它们是 prelude 中的两个结构体；数组接收 `usize` 上的范围：
@@ -676,7 +676,7 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
 whole := unsize(&arr); // &[i32]
 middle := &whole(usize(1) .. usize(4)); // &[i32]：`arr` 的元素 1、2、3
-assert(middle.len() == usize(3), "三个元素，没有复制");
+assert(middle.len() == usize(3), "three elements, no copy");
 ```
 
 ### 内置索引与 trait 索引
@@ -695,12 +695,12 @@ assert(middle.len() == usize(3), "三个元素，没有复制");
 (arr : [i32 ; 3]) = [i32(10), i32(20), i32(30)];
 
 // 比较
-assert(arr(usize(0)) == i32(10), "与 == 配合使用");
-assert(arr(usize(0)) < arr(usize(1)), "与 < 配合使用");
+assert(arr(usize(0)) == i32(10), "works with ==");
+assert(arr(usize(0)) < arr(usize(1)), "works with <");
 
 // 算术运算
 sum := (arr(usize(0)) + arr(usize(1)));
-assert(sum == i32(30), "与 + 配合使用");
+assert(sum == i32(30), "works with +");
 ```
 
 ### 标准库实现
@@ -777,8 +777,8 @@ list.push(i32(42));
 // 安全访问：
 match(
   list.get(usize(99)),
-  .Some(v) => println(`得到: ${v}`),
-  .None => println(`未找到`)
+  .Some(v) => println(`got: ${v}`),
+  .None => println(`not found`)
 );
 ```
 

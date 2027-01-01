@@ -366,8 +366,8 @@ count_of :: (fn(comptime(T) : Type, comptime(F) : Type) -> comptime(usize))({
 });
 
 Pixel :: struct(r : u8, g : u8, b : u8, depth : f32);
-comptime_assert(count_of(Pixel, u8) == usize(3), "r、g 和 b");
-comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "最后一个字段");
+comptime_assert(count_of(Pixel, u8) == usize(3), "r, g and b");
+comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "the last field");
 ```
 
 ### 类型相等 vs 类型兼容
@@ -491,16 +491,16 @@ Pair :: struct(a : i64, b : i64);
 
 main :: (fn() -> unit)({
   p := Point(x : i32(1), label : String.from("p"));
-  assert(p.clone() == p, "克隆与原值相等");
+  assert(p.clone() == p, "a clone is equal");
   d := Point.default();
-  assert((d.x == i32(0)) && (d.label == ``), "每个字段取其自身的默认值");
-  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "同一变体：比较载荷");
-  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "两个变体：mismatch 的值");
+  assert((d.x == i32(0)) && (d.label == ``), "each field's own default");
+  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "one variant: the payloads");
+  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "two variants: the mismatch value");
   mut(c) := Cursor(items : Array(i32, 2)(7, 8), at : usize(0));
   r := Type.try_build(Pair, &mut c, take_field);
-  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "两个字段都已读取");
+  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "both fields read");
   r2 := Type.try_build(Pair, &mut c, take_field);
-  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "第一个失败");
+  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "the first failure");
 });
 export(main);
 ```

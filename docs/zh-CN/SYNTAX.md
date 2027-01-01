@@ -40,9 +40,9 @@ export(main);
 ```yo
 // 注释使用 `//` 或 `/* */`
 /*
-  支持嵌套注释
+  Nested comments are supported
   /*
-    像这样
+    Like this
   */
 */
 // Yo 的语法受到 Lisp 的启发，因此没有关键字

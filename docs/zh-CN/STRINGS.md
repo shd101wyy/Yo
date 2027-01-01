@@ -486,11 +486,11 @@ r := Rc.new(String.from("yo"));
 { String } :: import("std/string");
 { assert } :: import("std/assert");
 
-test("模板中的行尾", {
+test("line ends in a template", {
   text := `one
 two`;
-  assert(text.len() == usize(7), "两行之间是一个 LF");
-  assert(`a\r\nb`.len() == usize(4), "有意写出的 CR LF");
+  assert(text.len() == usize(7), "one LF between the lines");
+  assert(`a\r\nb`.len() == usize(4), "a CR LF on purpose");
 });
 ```
 

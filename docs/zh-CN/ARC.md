@@ -11,8 +11,8 @@
 main :: (fn() -> unit)({
   limits := Arc.new(Array(i32, 3)(10, 20, 30));
   t := Thread(i32).spawn({ limits : Arc.clone(&limits) }(io) => (limits.*(0) + limits.*(2)));
-  assert(limits.*(1) == i32(20), "本线程读取同一个数组");
-  assert(t.join() == i32(40), "另一个线程也读到了");
+  assert(limits.*(1) == i32(20), "this thread reads the same array");
+  assert(t.join() == i32(40), "and so did the other one");
 });
 export(main);
 ```
@@ -54,7 +54,7 @@ main :: (fn() -> unit)({
     });
   });
   t.join();
-  assert(log.*.with_lock(xs => xs.len()) == usize(1), "由另一个线程加入");
+  assert(log.*.with_lock(xs => xs.len()) == usize(1), "pushed on the other thread");
 });
 export(main);
 ```
@@ -95,7 +95,7 @@ main :: (fn() -> unit)({
   a := Arc.new(i32(1));
   mut(b) := Arc.clone(&a);
   Arc.make_mut(&mut b) = i32(2); // b 得到自己的单元
-  assert((a.* == i32(1)) && (b.* == i32(2)), "a 没有改变");
+  assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 });
 export(main);
 ```

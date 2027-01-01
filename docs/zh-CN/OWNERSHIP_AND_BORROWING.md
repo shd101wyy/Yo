@@ -42,7 +42,7 @@ main :: (fn() -> unit)({
   s := show(&p); // 只读借出，p 仍可用
   t := Token(id : i32(7));
   n := redeem(t); // t 的最后一次使用：移动进 redeem
-  assert((q.x + s + n) == i32(11), "p 被拷贝并借出，t 被移动");
+  assert((q.x + s + n) == i32(11), "p was copied and lent, t was moved");
 });
 export(main);
 ```
@@ -113,8 +113,8 @@ main :: (fn() -> unit)({
   t := s.clone(); // 缓冲区的独立副本
   s.push_str(" there");
   u := s; // s 的最后一次使用：移动
-  assert(t.len() == usize(2), "t 看不到这次 push");
-  assert(u.len() == usize(8), "u 拥有被写入的缓冲区");
+  assert(t.len() == usize(2), "t did not see the push");
+  assert(u.len() == usize(8), "u owns the written buffer");
 });
 export(main);
 ```
@@ -242,7 +242,7 @@ main :: (fn() -> unit)({
   c.bump(); // 接收者以 &mut 借出
   v := c.get(); // 接收者以 & 借出
   last := c.finish(); // 接收者被移动：之后 c 不再可用
-  assert((v == i32(1)) && (last == i32(1)), "只增加了一次");
+  assert((v == i32(1)) && (last == i32(1)), "bumped once");
 });
 export(main);
 ```
@@ -263,7 +263,7 @@ main :: (fn() -> unit)({
   mut(x) := i32(1);
   bump(&mut x); // x 变为 2
   y := peek(&x); // x 仍可用
-  assert((x == i32(2)) && (y == i32(2)), "通过 &mut 写入");
+  assert((x == i32(2)) && (y == i32(2)), "written through the &mut");
 });
 export(main);
 ```
@@ -327,7 +327,7 @@ main :: (fn() -> unit)({
   b := &mut p.y; // 兄弟字段各自独立地借用
   a.* = i32(10); // 写 p.x
   b.* = i32(20); // 写 p.y
-  assert((p.x == i32(10)) && (p.y == i32(20)), "两次写入都落在 p 中");
+  assert((p.x == i32(10)) && (p.y == i32(20)), "both writes landed in p");
 });
 export(main);
 ```
@@ -447,8 +447,8 @@ main :: (fn() -> unit)({
     { balance } := &mut acc; // 借用 `acc.balance`
     balance.* = i64(9);
   };
-  assert(acc.balance == i64(9), "通过借用写入");
-  assert(owner(acc) == String.from("ann"), "整体拆开");
+  assert(acc.balance == i64(9), "written through the borrow");
+  assert(owner(acc) == String.from("ann"), "moved apart");
 });
 export(main);
 ```
@@ -482,7 +482,7 @@ main :: (fn() -> unit)({
     },
     .None => ()
   );
-  assert((a == b) && (n.unwrap_or(i32(0)) == i32(6)), "借用、消耗、写入");
+  assert((a == b) && (n.unwrap_or(i32(0)) == i32(6)), "borrowed, consumed, written");
 });
 export(main);
 ```
@@ -509,7 +509,7 @@ main :: (fn() -> unit)({
   xs(usize(0)) = usize(99); // 原地写入元素
   v := xs(usize(0)); // Copy 元素：拷贝出来
   xs.push(xs.len()); // 实参在 push 借出 xs 之前读取 xs
-  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "原地写入");
+  assert((v == usize(99)) && (xs(usize(1)) == usize(1)), "in place");
 });
 export(main);
 ```
@@ -616,7 +616,7 @@ main :: (fn() -> unit)({
   other.*.with_mut(v => {
     v.* = (v.* + i32(1)); // 运行时检查：没有其他访问正在进行
   });
-  assert(count.*.with(v => v.*) == i32(1), "两个句柄都看到这次写入");
+  assert(count.*.with(v => v.*) == i32(1), "both handles see the write");
 });
 export(main);
 ```
@@ -652,7 +652,7 @@ main :: (fn() -> unit)({
     total.* = (total.* + x); // 写调用方的 total
   });
   (add : Impl(Fn(x : i32) -> i32)) = ({ k }(x : i32) => (x + k)); // k 被拷贝进来
-  assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3，以及 1 + 10");
+  assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3, and 1 + 10");
 });
 export(main);
 ```
@@ -689,7 +689,7 @@ main :: (fn() -> unit)({
   });
   a := tick();
   b := tick();
-  assert((a == i32(1)) && (b == i32(2)), "状态被保留");
+  assert((a == i32(1)) && (b == i32(2)), "the state persists");
 });
 export(main);
 ```
@@ -710,7 +710,7 @@ main :: (fn() -> unit)({
   t := Token(id : i32(4));
   (once : Impl(FnOnce() -> i32)) = ({ t }() => redeem(t)); // 把捕获移出
   n := run_once(once); // once 被移入 run_once
-  assert(n == i32(4), "只调用了一次");
+  assert(n == i32(4), "called once");
 });
 export(main);
 ```
@@ -744,7 +744,7 @@ main :: (fn() -> unit)({
   r := first_mut(&mut g); // r 存活期间 g 被冻结
   r.* = i32(10); // 写 g.a
   v := first(&g).*;
-  assert(v == i32(10), "通过投影写入");
+  assert(v == i32(10), "written through the projection");
 });
 export(main);
 ```
@@ -765,7 +765,7 @@ main :: (fn() -> unit)({
   mut(q) := Pair(a : i32(3), b : i32(4));
   r := pick(&p, &q);
   q.a = i32(0); // 被接受：结果的来源是 p，而不是 q
-  assert(r.* == i32(1), "r 指向 p.a");
+  assert(r.* == i32(1), "r points at p.a");
 });
 export(main);
 ```
@@ -836,7 +836,7 @@ main :: (fn() -> unit)({
   xs.push(i32(2));
   xs.push(i32(3));
   v := View(xs)(xs : &xs, lo : usize(1), hi : usize(3)); // 在 v 的最后一次使用之前借出 xs
-  assert(total(v) == i32(5), "窗口的和是 2 + 3");
+  assert(total(v) == i32(5), "the window sums 2 + 3");
   xs.push(i32(4)); // v 已不再存活：xs 重新可用
 });
 export(main);
@@ -901,7 +901,7 @@ main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // 在 f 的最后一次使用之前借用 c
   io.await(f); // 在这一行之前写 c 是 E0911
-  assert(c.n == i32(1), "Future 写入了 c");
+  assert(c.n == i32(1), "the future wrote c");
 });
 export(main);
 ```
@@ -1044,7 +1044,7 @@ main :: (fn() -> unit)({
   append(&mut list, i32(1));
   append(&mut list, i32(2));
   append(&mut list, i32(3));
-  assert(sum(&list) == i32(6), "三个节点");
+  assert(sum(&list) == i32(6), "three nodes");
 });
 export(main);
 ```
@@ -1104,8 +1104,8 @@ main :: (fn() -> unit)({
   x := i32(5);
   mut(it) := Slots(x)(first : &x, done : false);
   r := it.next().unwrap_or(&x);
-  assert(it.next().is_none(), "只有一个元素");
-  assert(r.* == i32(5), "r 借用 x，而不是 it");
+  assert(it.next().is_none(), "one item");
+  assert(r.* == i32(5), "r borrows x, not it");
 });
 export(main);
 ```

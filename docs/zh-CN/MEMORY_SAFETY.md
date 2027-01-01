@@ -197,7 +197,7 @@ main :: (fn() -> unit)({
   c := Counter(_n : UnsafeCell.new(i32(0)));
   c.bump();
   c.bump();
-  assert(c.count() == i32(2), "两次写入都到达了 `c`");
+  assert(c.count() == i32(2), "both writes reached `c`");
 });
 export(main);
 ```

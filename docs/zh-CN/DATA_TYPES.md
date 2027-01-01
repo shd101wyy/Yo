@@ -83,7 +83,7 @@ main :: (fn() -> unit)({
   v.push(i32(2));
   v.push(i32(3));
   (lo, hi) := v.*.split_at_mut(usize(1));
-  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "一个元素，然后两个");
+  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "one element, then two");
 });
 export(main);
 ```
@@ -172,8 +172,8 @@ Ring :: struct(
 
 main :: (fn() -> unit)({
   r := Ring(head : usize(2));
-  assert(r.head < Ring.capacity, "从类型读取，或从值读取：`r.capacity`");
-  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` 和 `head`");
+  assert(r.head < Ring.capacity, "read from the type, or from a value: `r.capacity`");
+  assert(size_of(Ring) == (size_of(usize) * usize(2)), "`align` and `head`");
 });
 export(main);
 ```
@@ -375,8 +375,8 @@ mut(arr2) := arr1; // arr2 是 arr1 的副本
 // 修改 arr2
 arr2(usize(0)) = i32(10);
 
-assert(arr1(usize(0)) == i32(1), "arr1 未改变");
-assert(arr2(usize(0)) == i32(10), "arr2 已修改");
+assert(arr1(usize(0)) == i32(1), "arr1 unchanged");
+assert(arr2(usize(0)) == i32(10), "arr2 modified");
 ```
 
 更多数组示例请参阅 `tests/array.test.yo`。
