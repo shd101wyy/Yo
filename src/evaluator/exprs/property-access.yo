@@ -48,7 +48,7 @@
   lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_len, impl_in_flight_header_at, trait_of_default_in_progress } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, create_runtime_unknown_val, type_of_eval_value, is_type_value, no_values, is_unknown_val, eval_value_eq } :: import("../../value.yo");
@@ -72,7 +72,7 @@
 { gadt_branch_reachable } :: import("../../pattern.yo");
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
-{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, candidate_of_trait, get_base_trait_key, force_in_flight_field, _substitute_self_in_method_ty, record_member_miss }
+{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, candidate_of_trait, get_base_trait_key, force_in_flight_field, in_flight_instance_members, _substitute_self_in_method_ty, record_member_miss }
 :: import("../values/impl.yo");
 { MethodEntry, get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
@@ -986,6 +986,48 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
     first = Option(MethodEntry).Some(m);
   });
   .Ok(nothing)
+});
+/// What the impl at hand says of `receiver.label` before any lookup of the
+/// registered members.
+MemberAtHand :: enum(
+  /// The type's own member, which hides every trait's.
+  Own(member : MethodEntry),
+  /// The trait being implemented has a function of that name, and so has
+  /// another impl: the call names its candidates (function.yo).
+  OneOfSeveral,
+  /// Nothing, or nothing that a registered member does not say.
+  Registered
+);
+/// The member of the impl being evaluated that `receiver.label` can mean and that
+/// is not registered yet, evaluated here if it has to be: the registered members
+/// alone would answer with another impl's (env.yo `_add_in_flight_instance` is the
+/// same step of the lookup for a call).
+_member_at_hand :: (
+  fn(
+    receiver : &TypeValue,
+    label : &String,
+    env : &Environment,
+    ensures(match(&r, .Own({ member }) => member.value.is_some(), _ => true))
+  ) -> (r : MemberAtHand)
+)({
+  // A variant is found before a member of an impl.
+  if((impl_in_flight_len() == usize(0)) || match(receiver, Rc(.EnumT({ variant_names })) => find_first_field_index(&variant_names.*.items, label).is_some(), _ => false), {
+    return(.Registered);
+  });
+  known := all_member_entries(receiver, label);
+  at_hand := match(
+    in_flight_instance_members(receiver, label, &known, &ArrayList(String).new()).last().cloned(),
+    .Some(m) => m,
+    .None => return(.Registered)
+  );
+  if(!is_function_type(&at_hand.ty) || at_hand.value.is_none(), {
+    return(.Registered);
+  });
+  cond(
+    at_hand.source_trait_id.is_empty() => MemberAtHand.Own(member : at_hand),
+    (!known.is_empty() || !find_methods_from_generic_impls(receiver, label, env).is_empty()) => .OneOfSeveral,
+    true => .Registered
+  )
 });
 /// The read `expr` of a constant whose value depends on the parameters of its
 /// generic impl takes the value for the type it is read from: unknown while a
@@ -1961,6 +2003,17 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
+      at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &env);
+      match(
+        &at_hand,
+        .Own({ member }) => {
+          try(_reject_private_static_member(&member.owner, &type_id_or_empty(&type_val_inner), &ast_expr_text(&property_expr).*, &type_val_inner, &property_expr));
+          _answer_with_member(expr, &property_expr, member, &env, ctx);
+          return(.Ok(Rc.clone(expr.*)));
+        },
+        .OneOfSeveral => return(.Ok(Rc.clone(expr.*))),
+        .Registered => ()
+      );
       match(
         try(_member_by_trait(&type_val_inner, ast_expr_is_atom(&object_expr) && (ast_expr_token(&object_expr).*.value.* == "Self"), &property_expr, &env, ctx)),
         .Some(m) => {
