@@ -132,7 +132,22 @@ help: prefix the name with `_` to silence this warning
 
 读取变量即视为使用；仅赋值不算（`x := 1; x = 2;` 仍会警告 —— 该值从未影响任何东西）。名称加 `_` 前缀可消除警告；参数与模块级绑定从不警告；警告绝不改变退出码。在 `json` 渲染中它们以 `"severity":"warning"` 的 JSON Lines 出现，`short` 中则是 `warning:` 行。
 
-第二个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
+第二个家族是**未使用的导入**：顶层 `{ … } :: import("…")` 绑定了一个名称，而文件中再也没有写到它：
+
+```text
+warning: unused import `B`
+ --> main.yo:1:6
+  |
+1 | { A, B } :: import("./lib.yo");
+  |      ^
+help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to keep it
+```
+
+判断依据是文件的文本，因此模板字符串、契约子句、`test(...)` 体或针对其他目标平台的分支中的使用都算数。只出现在 `.` 之后（成员、变体）的名称视为未使用。以 `_` 开头的绑定名称不提示，单独的 `import("…");` 也不提示。命令指定的文件会被警告，它们导入的、属于同一项目（在其 `yo.toml` 之下）的模块同样会被警告。
+
+`yo fix <path> --unused-imports` 删除这些名称；不带选项的 `yo fix` 对能通过检查的文件也会这样做。删到一个名称都不剩的列表会变为 `import("…");`，因为加载模块会注册它的 `impl` 并运行它的初始化代码。花括号内带注释的列表只会指出，保持原样。
+
+第三个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
 
 ```text
 warning: module file name `string_util.yo` is not kebab-case
