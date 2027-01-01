@@ -485,7 +485,7 @@ install.depend_on(lib);
 ```
 
 调用 `extern` 函数是 `unsafe` 的，因为编译器无法检查你写的签名。某个模块的不安全函数多于包的
-[`unsafe-baseline.tsv`](MEMORY_SAFETY.md#unsafe-baselinetsv没有写明之前模块就是安全的) 所允许的数量时，`yo build` 会停止；
+[`unsafe-baseline.tsv`](MEMORY_SAFETY.md#unsafe-baselinetsv没有写出来的模块就是安全的) 所允许的数量时，`yo build` 会停止；
 没有这个文件时，允许的数量为 0。因此先写出这个文件：
 
 ```bash
