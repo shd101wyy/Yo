@@ -1,0 +1,23 @@
+//! Text that nests as deep as std's parsers allow. `.github/workflows/test.yml`
+//! builds it without optimization for both WebAssembly targets, where the test
+//! runner's own options would hide the stack a program gets
+//! (issues/fixed/2027-01-01-a-webassembly-program-has-a-stack-of-64-kib.md).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+json :: import("std/encoding/json");
+toml :: import("std/encoding/toml");
+{ Regex } :: import("std/regex");
+around :: (fn(open : &str, inner : &str, close : &str) -> String)({
+  mut(s) := String.new();
+  for(usize(0) .. usize(128), _i => s.push_str(open));
+  s.push_str(inner);
+  for(usize(0) .. usize(128), _i => s.push_str(close));
+  s
+});
+main :: (fn() -> unit)({
+  _arrays := json.parse(around("[", "1", "]").as_str()).unwrap();
+  _tables := toml.parse(`a = ${around("{b=", "1", "}")}`.as_str()).unwrap();
+  _groups := Regex.new(around("(", "a", ")").as_str()).unwrap();
+  println("128 levels");
+});
+export(main);

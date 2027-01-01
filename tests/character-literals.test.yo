@@ -1,0 +1,71 @@
+// A character literal is its code point, for every character
+// (issues/fixed/2027-01-01-a-character-literal-outside-ascii-is-its-first-byte.md).
+// The literals that do not lex are in tests/internal/lexer.test.yo.
+{ String, rune } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+
+comptime_assert(('é' == 233) && ('中' == 20013) && ('😀' == 128512));
+comptime_assert('a' == 97);
+// The escapes. `\u` is the one of a string, in its two forms.
+comptime_assert(('\u{4E2D}' == '中') && ('\u4e2d' == '中') && ('\u{1F600}' == '😀') && ('\uD83D\uDE00' == '😀'));
+comptime_assert(('\u{7F}' == 127) && ('\u{10FFFF}' == 1114111) && ('\u{0}' == '\0') && ('\u{27}' == '\''));
+comptime_assert(('"' == 34) && ('\"' == 34) && ('`' == 96) && ('}' == 125));
+
+// The usual checks of a number where a type does not hold it.
+comptime_expect_error((z : u8) = '中', "does not fit in u8");
+comptime_expect_error((z : u8) = '\u{100}', "does not fit in u8");
+comptime_expect_error((z : u16) = '😀', "does not fit in u16");
+
+first_of :: (fn(s : &str) -> u32)(s.chars().next().unwrap().char);
+
+test("A literal outside ASCII equals the character of a string", {
+  assert(first_of("é") == 'é', "two bytes");
+  assert(first_of("中") == '中', "three bytes");
+  assert(first_of("😀") == '😀', "four bytes");
+  assert(first_of("中") != 'ä', "'ä' begins with the byte 195, '中' with 228, which is the code point of 'ä'");
+  (x : u32) = '中';
+  assert(x == u32(20013), "a typed binding");
+  (small : u8) = 'é';
+  assert(small == u8(233), "233 fits in u8");
+  assert(rune('中') == rune(u32(20013)), "the rune of a literal");
+});
+
+kind :: (fn(c : u32) -> i32)(
+  match(
+    c,
+    '中' => i32(1),
+    '\u{1F600}' => i32(2),
+    ('а' ..= 'я') => i32(3),
+    ('a' ..= 'z') => i32(4),
+    'é' => i32(5),
+    _ => i32(0)
+  )
+);
+test("A literal outside ASCII is a pattern, alone and as an end of a range", {
+  assert(kind('中') == i32(1), "a literal");
+  assert(kind('😀') == i32(2), "an escape");
+  assert((kind('а') == i32(3)) && (kind('ж') == i32(3)) && (kind('я') == i32(3)), "the range and its ends");
+  assert(kind('q') == i32(4), "an ASCII range");
+  assert(kind('é') == i32(5), "after the ranges");
+  // The first bytes of 'é', '中', '😀' and 'а': no pattern names them.
+  assert((kind(u32(195)) == i32(0)) && (kind(u32(228)) == i32(0)) && (kind(u32(240)) == i32(0)) && (kind(u32(208)) == i32(0)), "a first byte");
+});
+
+// One code point in two spellings is one pattern.
+comptime_expect_error({
+  twice :: (fn(c : u32) -> i32)(match(c, '中' => i32(1), '\u{4E2D}' => i32(2), _ => i32(0)));
+  twice(u32(1))
+}, "already matched by an earlier arm");
+
+test("A literal in the code of a template string", {
+  c := first_of("中");
+  assert(`${c == '中'}` == "true", "compared there");
+  assert(`${if(c == '}', i32(1), i32(2))}` == "2", "a brace in a literal does not end the code");
+});
+
+test("A list of characters", {
+  mut(word) := ArrayList(u32).new();
+  for("aé中😀".chars(), r => word.push(r.char));
+  assert((word(usize(0)) == 'a') && (word(usize(1)) == 'é') && (word(usize(2)) == '中') && (word(usize(3)) == '😀'), "each in turn");
+});

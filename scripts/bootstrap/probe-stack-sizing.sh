@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 #
-# Does a compiled Yo binary actually GET the worker stack it asks for?
+# Does a compiled Yo binary actually GET the stacks it asks for?
 #
-# Codegen runs `main` on a worker thread requested at 1 GiB
-# (`__yo_main_stack`, overridable via YO_MAIN_STACK_MB) and falls back SILENTLY
-# to `__yo_main_thread_entry(NULL)` on the ~8 MB process stack if
-# pthread_create fails:
-#
-#     if (pthread_attr_init(...) == 0
-#         && pthread_attr_setstacksize(&attr, __yo_main_stack) == 0
-#         && pthread_create(&tid, &attr, __yo_main_thread_entry, NULL) == 0) { ... }
-#     else { __yo_main_thread_entry(NULL); }
+# A root module that declares `main_stack_size` runs `main` on a thread of that
+# stack (YO_MAIN_STACK_MB replaces the size), and the program falls back to the
+# ~8 MB of the main thread if that thread cannot be created. Every other thread
+# has 2 MiB (VERDICTS-142.main-thread).
 #
 # A build that ignored the request would therefore pass ordinary workloads and
 # SIGSEGV (rc=139, no message) only on deep recursion — the Windows failure in
@@ -39,6 +34,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/probe.yo" <<'YO'
 { println } :: import("std/fmt");
+main_stack_size :: usize(1073741824);
 
 bump :: (fn(x : &mut i64) -> unit)({ x.* = (x.* + i64(1)); });
 
@@ -91,3 +87,35 @@ if [ "$SMALL" -eq 0 ]; then
   exit 1
 fi
 echo "HONOURED: 1 MB fails, 64 MB passes — the requested stack size takes effect"
+
+# About 1 MB of frames without optimization on a thread of the program's own,
+# which musl's default of 128 KB does not hold.
+cat > "$WORK/thread.yo" <<'YO'
+{ println } :: import("std/fmt");
+{ Thread } :: import("std/thread");
+
+deep :: (fn(n : u64) -> u64)(
+  cond(
+    (n == u64(0)) => u64(0),
+    true => {
+      r := deep(n - u64(1));
+      (r ^ n) + u64(1)
+    }
+  )
+);
+
+main :: (fn() -> unit)({
+  t := Thread(u64).spawn(_io => deep(u64(10000)));
+  println(t.join());
+});
+
+export(main);
+YO
+"$YO" compile "$WORK/thread.yo" -o "$WORK/thread" > "$WORK/compile.log" 2>&1 || {
+  echo "::error::the probe of a thread failed to compile"; tail -20 "$WORK/compile.log"; exit 1; }
+GOT=$("$WORK/thread"); RC=$?
+if [ "$RC" -ne 0 ] || [ "$GOT" != 10000 ]; then
+  echo "::error::a call 10,000 deep on a Thread ended with rc=$RC and printed '$GOT': the thread does not have its 2 MiB"
+  exit 1
+fi
+echo "HONOURED: a Thread holds a call 10,000 deep"
