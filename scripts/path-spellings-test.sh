@@ -84,7 +84,7 @@ for f in "${files[@]}"; do
   want - fix "$f" --dry-run
   want 'is not kebab-case' check "$f"
   want - fmt --check "$f"
-  want 'is not kebab-case' compile "$f" --skip-c-compiler -o out
+  want 'is not kebab-case' compile "$f" --cc clang --skip-c-compiler -o out
 done
 for t in "${tests[@]}"; do
   want '1 passed' test "$t" --parallel 1 --c-compiler clang --disable-sanitize
