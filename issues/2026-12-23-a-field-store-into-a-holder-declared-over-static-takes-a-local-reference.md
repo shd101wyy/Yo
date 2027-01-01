@@ -30,7 +30,7 @@ What was tried to carry `y` out of its block, with the holder made and filled in
 | passed by value to a parameter `S(static)` | E0923, holds `y` |
 | assigned to an outer local `S(static)` | E0923, holds `y` |
 | read in the block | accepted, and right |
-| `g = h.o` into a global over `static`, or in a callee that takes `&S(static)` | refused, but for the wrong reason: `issues/2026-12-23-a-field-of-a-holder-over-static-is-said-to-hold-the-constructors-own-origin.md` |
+| `g = h.o` into a global over `static`, or in a callee that takes `&S(static)` | refused, but for the wrong reason: `issues/fixed/2026-12-23-a-field-of-a-holder-over-static-is-said-to-hold-the-constructors-own-origin.md` |
 
 The last row is the one to try again when that false refusal is fixed.
 
