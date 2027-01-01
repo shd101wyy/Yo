@@ -32,6 +32,6 @@ two other tests, `llvm-text-clang` and `llvm-values-clang`, pass on x64 and fail
 - The handwritten program of `llvm-text-clang` said `signext` of a small integer on every system. On arm64 C widens one on macOS alone,
   and a real program is printed so (`src/codegen/llvm/abi-aarch64.yo`).
 
-## Repair
+## Fix
 
 The tests say that clang compiles (`for_clang` in `tests/llvm/clangs.yo`), and give it the target they print for (`compile_with`).
