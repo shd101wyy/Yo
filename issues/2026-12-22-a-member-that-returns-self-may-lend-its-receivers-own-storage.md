@@ -1,9 +1,9 @@
 # A member that returns `Self` may lend a parameter's storage when a definition, or the impl header, elides a `&` of `Self` (use after free in safe code)
 
-**Severity:** S1 — a safe program is accepted by `yo check` and reads freed memory: a member typed `-> Self` returns a value that points into the receiver, and a generic caller, typed by `T`, keeps it after the receiver is gone.
+**Severity:** S2 — a valid program is refused: an impl member typed `-> Self` that hands on a reference its receiver holds (`r : self.r`) is E0923 when the header does not name the origin. The unsound program this issue was filed for (S1) is refused since v0.2.93.
 
 - Filed: 2026-12-22, found while building O7-c (`plans/verdicts/VERDICTS-131-what-an-impl-member-may-return.md`).
-- Status: open, walled in v0.2.93 (O7-d, `plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md` §4): the impl is E0923. The root, a definition that hides an origin, goes with O2-d in v0.2.94.
+- Status: open for the honest member only. The member that lends its receiver's storage is refused since v0.2.93 (O7-d, `plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md` §4), and the reproducer and the form through a header were refused again on 2027-01-01 (v0.2.100). The root, a definition that hides an origin, goes with O2-d.
 
 ## Reproducer
 
@@ -15,7 +15,7 @@ Dupl :: trait(dupl : (fn(self : &Self) -> Self));
 impl(H, Dupl(dupl : (fn(self : &Self) -> Self)(H(own : Box.new(i32(1)), r : &self.own.*))));
 ```
 
-`yo check` exits 0. Compiled with `--sanitize address` (seed v0.2.91), the read of `keep.r.*` after `h` is dropped reports `heap-use-after-free`.
+Before v0.2.93 `yo check` exited 0. Compiled with `--sanitize address` (seed v0.2.91), the read of `keep.r.*` after `h` is dropped reports `heap-use-after-free`.
 
 ## Root cause
 
