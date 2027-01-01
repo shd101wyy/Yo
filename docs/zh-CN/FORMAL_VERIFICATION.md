@@ -620,6 +620,10 @@ next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
 `invariant` 或它们的 `logic` 函数陈述。在规约或证明内部，代码本身已经是幽灵代码，在那里
 写 `ghost(...)` 也是 `E0929`。
 
+`forall` 与 `exists` 先写一个或多个绑定 `name : Type`，再写条件。`forall` 是保留名字；
+`exists` 是普通名字（`std/fs/file` 导出了函数 `exists`）：在子句和 `assert` 中，第一个实参是绑定时，
+`exists(...)` 是量词，否则就是对程序自己的 `exists` 的调用。
+
 `assert` 可以读取幽灵名字、使用量词或调用 `logic` 函数。这时它整体都是规约，任何部分都不会运行，
 即使其条件中有一部分本可以运行；本次运行把它计为 `unchecked`，并指出该 `assert` 与原因。
 要保留能运行的部分，请写成两个 `assert`：
