@@ -234,6 +234,16 @@ An integer in a C variadic slot is passed as its Yo type's C type: a `usize` is 
   own; the header's definition is the layout. Such a field is the existing
   type itself, so the glob leaves the existing `Point` binding in place rather
   than re-binding it (which the no-shadowing rule would reject).
+- A field that the Yo struct does not name is zero in a value that Yo builds, and
+  C still has room for it. `size_of(Point)` counts the fields that are named. So
+  where a program needs the size (`size_of`, `align_of`, a collection, a `Box`, or
+  a type that holds a `Point`), the C compiler compares the two, and another size
+  or alignment is error E0638: name every field, in the order of the header. For a
+  C struct that you cannot name whole, declare an opaque type (`Point : Type`
+  without a Yo `struct`) and use it behind a pointer that C allocates.
+- An enum is adopted in the same way, `Heat :: enum(Cold = 1, Warm = 7)`. The
+  variants may have other names than C's constants, so give each one the number
+  that the header gives its constant: nothing compares them.
 
 ## Pointers
 

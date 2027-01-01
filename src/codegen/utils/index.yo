@@ -150,9 +150,8 @@ derive(CodegenTypeEntry, Clone);
 /// What a header checker does with the C name (VERDICTS-121 Q4): call the
 /// function, call the function its value designates (`(f)(…)`, which a macro
 /// of the same name does not replace), read the global, read and write the
-/// field `c_name` of the adopted struct `owner`, take its address, or compare
-/// the size and the alignment of the adopted type `c_name` with the program's.
-FfiCheckForm :: enum(Call, Value, Global, Field(owner : TypeValue), Address(owner : TypeValue), Layout(size : usize, align : usize));
+/// field `c_name` of the adopted struct `owner`, or take its address.
+FfiCheckForm :: enum(Call, Value, Global, Field(owner : TypeValue), Address(owner : TypeValue));
 /// One declaration to check against its header: the C name, the declared
 /// type, where it is declared, and the constant a call passes for each
 /// `comptime(...)` parameter (empty when the declaration has none).
@@ -161,7 +160,7 @@ derive(FfiCheckForm, Clone);
 derive(FfiCheck, Clone);
 /// What tells one check from another: its form, its place and its C name.
 ffi_check_key :: (fn(check : &FfiCheck, ensures(key.ends_with(&check.c_name))) -> (key : String))(
-  `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field", .Address(_) => "address", .Layout(_, _) => "layout")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`
+  `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field", .Address(_) => "address")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`
 );
 CodegenExternFnEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 impl(
@@ -2179,19 +2178,19 @@ get_variable_type_string :: (
 });
 /// The discriminant of the variant `name` of `enum_type`, whose name may begin
 /// with the `.` of the source.
-_discriminant_of :: (fn(enum_type : &TypeValue, name : &String, ensures(match(enum_type, Rc(.EnumT(..)) => true, _ => false))) -> (number : i64))(
+_discriminant_of :: (fn(enum_type : &TypeValue, name : &String, ensures(number.is_none() || match(enum_type, Rc(.EnumT(..)) => true, _ => false))) -> (number : Option(i64)))(
   match(
     enum_type,
     Rc(.EnumT({ variant_names, variant_discriminants })) => {
       wanted := name.trim_start_matches(".");
       for(usize(0) .. variant_names.len(), i => {
         if(variant_names.get_cloned(i).unwrap_or(String.new()).trim_start_matches(".") == wanted.*, {
-          return(variant_discriminants.get(i).unwrap_or(i64(i)));
+          return(.Some(variant_discriminants.get(i).unwrap_or(i64(i))));
         });
       });
-      __yo_panic("an adopted enum has no such variant")
+      .None
     },
-    _ => __yo_panic("an adopted enum is no enum")
+    _ => .None
   )
 );
 /// Generate the C name for an enum variant: `<ENUM_CNAME>_<VARIANT>` (both
@@ -2203,7 +2202,7 @@ get_enum_variant_c_name :: (
     context.get_type_c_name(type_key(enum_type)),
     // The header's enum declares constants of its own names: the number is what
     // the two enums share.
-    (.Some(enum_c_name) && get_adopted_extern_c_type(enum_type).is_some()) => `((${enum_c_name})${_discriminant_of(enum_type, variant_name)})`,
+    (.Some(enum_c_name) && get_adopted_extern_c_type(enum_type).is_some()) => `((${enum_c_name})${_discriminant_of(enum_type, variant_name).unwrap()})`,
     .Some(enum_c_name) => {
       // An enum VALUE's variant name (from `EnumVal.variant`) carries the
       // leading `.` of the `.Variant` source form (e.g. `.Green`); the match
