@@ -320,6 +320,14 @@ it. On a type, `Point.K` is the type's own constant, else the one its traits
 agree on; where two of them give it different values it is E0616, and
 `(Point <: T1).K` names the trait.
 
+A type's own method comes before a trait's of the same name: with
+`impl(Point, get_number : ...)` beside the two above, `p.get_number()`,
+`Point.get_number(p)` and `Self.get_number(self)` call that one, and
+`(Point <: T1).get_number(p)` the trait's. A body inside an `impl` reads the same
+candidates as code outside it, wherever the members stand: in `T2`'s impl for
+`Point`, `self.get_number()` is E0616, and `(Self <: T2).get_number(self)` is
+the member of that impl.
+
 ## A trait as an interface: handlers and contracts
 
 A trait is also how a function takes a capability it has no type for: the

@@ -322,7 +322,10 @@ TypeWalk :: struct(
   cells_read : u64,
   origin_params : Option(OriginParamsFn),
   associated : Option(AssociatedTypeFn),
-  over_variables : Option(OverVariablesFn)
+  over_variables : Option(OverVariablesFn),
+  /// The body is judged where a function with an `Impl(...)` parameter is defined, and
+  /// again in the instance of each call, where what the parameter hides is known.
+  judged_per_call : bool
 );
 /// Each part only grows, so the sum is the same only when each part is.
 _facts_epoch :: (fn(ensures(e >= type_facts_epoch())) -> (e : u64))(type_facts_epoch() + type_walk_epoch());
@@ -356,7 +359,8 @@ type_walk_new :: (fn(origin_params : Option(OriginParamsFn), associated : Option
     cells_read : g_cells_read,
     origin_params : origin_params,
     associated : associated,
-    over_variables : over_variables
+    over_variables : over_variables,
+    judged_per_call : false
   )
 );
 _forget :: (fn(w : &mut TypeWalk, ensures(w.instances.is_empty() && (w.settled == usize(0)))) -> unit)({
@@ -2267,8 +2271,12 @@ capture_stores :: (
 });
 /// What a literal's body puts from one of its captures into another: the pairs
 /// of `capture_stores` it asks its literal for. `positions` is how many
-/// positions the capture record has.
-StoresAsked :: struct(positions : usize, pairs : ArrayList(PositionPair));
+/// positions the capture record has. `origins` are the origins the body names that a
+/// captured closure is to hold: `{ f : &mut k }(a : &(str, q)) => f(a)` lets `k` keep a `q`.
+StoresAsked :: struct(positions : usize, pairs : ArrayList(PositionPair), origins : ArrayList(OriginAsked));
+/// The origin `name` is to be held at position `at` of the capture record.
+OriginAsked :: struct(name : String, at : usize);
+derive(OriginAsked, Clone);
 derive(StoresAsked, Clone);
 /// What the body of the literal at `node` (`BodySpec.made_at`) asks. `.None`:
 /// that body has no verdict, so nothing says that it leaves a pair out.
@@ -2316,6 +2324,32 @@ literal_stores :: (
   });
   kept
 });
+/// Whether the body of a literal can give a closure behind position `p` of its capture
+/// record what it is given itself: the closure may keep it (`_closure_keeps`, derive.yo).
+is_captured_closure :: (fn(p : &Position, ensures(!yes || !p.per_call)) -> (yes : bool))(
+  (p.kind == PositionKind.Opaque) && !p.per_call && !is_static_origin(&p.origin)
+);
+/// The origins that the body of the literal at `node` asks its captures to hold. `.None` where
+/// its body has no verdict: it may ask for each.
+literal_origins :: (
+  fn(node : Option(ExprId), literals : &ArrayList(LiteralStores), ensures(match(&found, .Some(xs) => (xs.is_empty() || node.is_some()), .None => true))) -> (found : Option(ArrayList(OriginAsked)))
+)({
+  mut(all) := ArrayList(OriginAsked).new();
+  for(
+    literals,
+    l => if(
+      node == Option(ExprId).Some(l.*.node),
+      match(
+        &l.*.asked,
+        .Some(asked) => all.extend(asked.origins.clone()),
+        .None => {
+          return(.None);
+        }
+      )
+    )
+  );
+  .Some(all)
+});
 /// Whether a closure's one position is only to hold what position `at` of its
 /// capture record holds, and not to be one with it: nothing gets to `at` while
 /// the closure lives but through it, and `capture_stores` says what that is.
@@ -2333,7 +2367,9 @@ is_exclusive_capture :: (
   _has_no_cell(w, &p, bindings, usize(0))
 });
 /// Whether nothing `p` stands for is in a cell: `p` is in none, and an opaque one
-/// is an `Impl(...)` whose hidden type is known and has none.
+/// is an `Impl(...)` whose hidden type is known and has none. One whose hidden type is
+/// not known has none where each call's instance is judged with it (`judged_per_call`), as
+/// a type variable of the definition has none.
 _has_no_cell :: (
   fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || !p.shared), .Err(_) => true))) -> (r : Result(bool, ShapeError))
 )({
@@ -2343,7 +2379,7 @@ _has_no_cell :: (
   if(p.kind != PositionKind.Opaque, {
     return(.Ok(true));
   });
-  hidden := match(&p.of, Rc(.SomeT({ resolution : .Some(t) })) => Rc.clone(t), _ => return(.Ok(false)));
+  hidden := match(&p.of, Rc(.SomeT({ resolution })) => match(resolution, .Some(t) => Rc.clone(t), .None => return(.Ok(w.judged_per_call))), _ => return(.Ok(false)));
   inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
   (i : usize) = usize(0);
   while(i < inner.positions.len(), i = (i + usize(1)), {
@@ -2597,8 +2633,9 @@ _join :: (fn(bindings : &mut ArrayList(TypeBinding), a : &String, b : &String, w
 /// so `associated_origins` tells which of its positions. `is_taken`: for no other
 /// reason than that a member takes a `from`, said to be an associated type of `into`.
 /// `is_handed`: a member of the bound's trait hands out an `into`, and the signature's
-/// result has one.
-BoundFlow :: struct(from : String, into : String, by_said : bool, is_taken : bool, is_handed : bool);
+/// result has one. `is_called`: `into` is a function, whose literal was refused if its
+/// body puts anything where the type says `static`.
+BoundFlow :: struct(from : String, into : String, by_said : bool, is_taken : bool, is_handed : bool, (is_called : bool) ?= false);
 derive(BoundFlow, Clone, Eq(BoundFlow));
 /// What the `where` bounds of a signature say of its type variables. The types of
 /// the slots relate `S` and `R` of `fn(s : &mut S, r : R, where(S <: Sink(R)))` by
@@ -2612,19 +2649,22 @@ derive(BoundFlow, Clone, Eq(BoundFlow));
 ///   takes what the bounded one has. A function trait's result also takes what the
 ///   function was given. Where a member takes the associated type (`put(self : &mut
 ///   Self, v : Self.Item)`), the bounded one takes what it has (`taken_associated`).
-/// - A variable that no slot has passes on what flows into it (`_flow_through`):
+/// - A variable that no parameter has passes on what flows into it (`_flow_through`):
 ///   what `I` holds goes into the `B` of `where(I <: Iterator(Item :: A), F <:
-///   (FnMut(a : A) -> B))`.
+///   (FnMut(a : A) -> B))`. One that no bound says to be an associated type takes what
+///   each bounded one has whose bound leaves an associated type unsaid
+///   (`_unsaid_types`).
 /// - A variable that a member of the trait hands out takes what the member was
 ///   given also where the signature gives it back by value: `fn(s : &S, t : &T) ->
 ///   T` with `S <: Pull(T)` may return `s.pull()`, which holds what `s` does, and
 ///   `fn(v : S, d : &D) -> D` with `D <: From(S)` what it makes of `v`. `results`
 ///   are the results of the signature.
 ///
-/// `slots` are the slots of the signature and `bindings` its variables
-/// (`bind_by_name`); one that is not bound is not the signature's.
+/// `slots` are the slots of the signature, `params` those of its parameters and
+/// `bindings` its variables (`bind_by_name`); one that is not bound is not the
+/// signature's.
 bound_flows :: (
-  fn(slots : &ArrayList(TypeValue), results : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(flows) => (!bindings.is_empty() || flows.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(BoundFlow), ShapeError))
+  fn(slots : &ArrayList(TypeValue), params : &ArrayList(TypeValue), results : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(flows) => (!bindings.is_empty() || flows.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(BoundFlow), ShapeError))
 )({
   flows := ArrayList(BoundFlow).new();
   if(bindings.is_empty(), {
@@ -2637,6 +2677,8 @@ bound_flows :: (
   while(g < given.len(), g = (g + usize(1)), {
     match(one_with(&given(g), &met, bindings), .Some(as_) => returned.push(as_), .None => ());
   });
+  unsaid := ArrayList(String).new();
+  called := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < met.len(), i = (i + usize(1)), {
     of_ := match(one_with(&met(i), &met, bindings), .Some(as_) => as_, .None => continue);
@@ -2655,6 +2697,7 @@ bound_flows :: (
               traits.push(Rc.clone(above(a)));
             });
           });
+          if(!_unsaid_types(&bound).is_empty() && !unsaid.contains(&of_), unsaid.push(of_.clone()));
           try(_bound_by(&of_, &body.field_types(), true, false, &met, bindings, &mut flows));
           try(_bound_by(&of_, &assoc_constraint_types.*.*.items, false, true, &met, bindings, &mut flows));
           taken := try(taken_associated(&bound));
@@ -2676,6 +2719,7 @@ bound_flows :: (
           _handed_by(&only, &said, true, &returned, &mut flows, true);
         },
         Rc(.FnTraitT({ call_param_types, call_result })) => {
+          if(!called.contains(&of_), called.push(of_.clone()));
           result := ArrayList(TypeValue).new();
           result.push(Rc.clone(call_result));
           try(_bound_by(&of_, &call_param_types.*.*.items, true, false, &met, bindings, &mut flows));
@@ -2685,25 +2729,65 @@ bound_flows :: (
           gives := try(_named_among(&result, &of_, &met, bindings));
           _handed_by(&takes, &gives, false, &gives, &mut flows, false);
           _handed_by(&takes, &gives, false, &returned, &mut flows, true);
+          // A call of it asks that it may keep what it is given, also where it is given by value.
+          mut(only) := ArrayList(String).new();
+          only.push(of_.clone());
+          _handed_by(&takes, &only, false, &only, &mut flows, true);
         },
         _ => ()
       );
     });
   });
-  try(_flow_through(slots, &met, bindings, &mut flows));
+  try(_flow_through(params, &met, &unsaid, bindings, &mut flows));
+  (f : usize) = usize(0);
+  while(
+    f < flows.len(),
+    f = (f + usize(1)),
+    if(called.contains(&flows(f).into), {
+      flows(f).is_called = true;
+    })
+  );
   .Ok(flows)
 });
-/// Enter what the flows into and out of a variable that no slot has are together:
-/// `fn(s : &mut S, it : I, where(I <: Iterator(Item :: A), S <: Sink(A)))` puts an
-/// `A` out of `it` into `s`, and no parameter has a position of `A`.
-_flow_through :: (
-  fn(slots : &ArrayList(TypeValue), met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), flows : &mut ArrayList(BoundFlow), ensures(flows.len() >= old(flows.len()))) -> Result(unit, ShapeError)
+/// The associated types of the bound's trait that `bound` does not say. A second bound
+/// by one trait is not kept, so for `where(I <: Iterator, I <: Iterator(Item :: A))`, and
+/// for a member of an impl over `where(I <: Iterator)`, nothing says that `A` is the `Item`.
+_unsaid_types :: (
+  fn(
+    bound : &TypeValue,
+    ensures(match(bound, Rc(.TraitT({ id : _ })) => true, _ => names.is_empty()))
+  ) -> (names : ArrayList(String))
 )({
-  mut(of_slots) := ArrayList(String).new();
-  standing := try(variables_in(slots));
+  mut(names) := ArrayList(String).new();
+  match(
+    bound,
+    Rc(.TraitT({ body, assoc_constraint_labels })) => for(&body.assoc_type_names(), name => if(!assoc_constraint_labels.*.*.items.contains(name), names.push(name.clone()))),
+    _ => ()
+  );
+  names
+});
+/// Enter what the flows into and out of a variable that no parameter has are together:
+/// `fn(s : &mut S, it : I, where(I <: Iterator(Item :: A), S <: Sink(A)))` puts an
+/// `A` out of `it` into `s`, and no parameter has a position of `A`. `unsaid` are the
+/// variables with a bound that leaves an associated type unsaid.
+_flow_through :: (
+  fn(params : &ArrayList(TypeValue), met : &ArrayList(TypeValue), unsaid : &ArrayList(String), bindings : &ArrayList(TypeBinding), flows : &mut ArrayList(BoundFlow), ensures(flows.len() >= old(flows.len()))) -> Result(unit, ShapeError)
+)({
+  mut(of_params) := ArrayList(String).new();
+  standing := try(variables_in(params));
   (i : usize) = usize(0);
   while(i < standing.len(), i = (i + usize(1)), {
-    match(one_with(&standing(i), met, bindings), .Some(as_) => of_slots.push(as_), .None => ());
+    match(one_with(&standing(i), met, bindings), .Some(as_) => of_params.push(as_), .None => ());
+  });
+  for(met, v => {
+    as_ := match(one_with(v, met, bindings), .Some(a) => a, .None => continue);
+    if(
+      !of_params.contains(&as_) && !flows.iter().any({ &as_ }(f) => (f.*.by_said && (f.*.into == as_.*))),
+      for(unsaid, x => {
+        whole := BoundFlow(from : x.clone(), into : as_.clone(), by_said : false, is_taken : false, is_handed : false);
+        if((x.* != as_) && !flows.contains(&whole), flows.push(whole));
+      })
+    );
   });
   (f : usize) = usize(0);
   while(f < flows.len(), f = (f + usize(1)), {
@@ -2711,14 +2795,14 @@ _flow_through :: (
     while(g < flows.len(), g = (g + usize(1)), {
       (into, out_of) := (flows(f).clone(), flows(g).clone());
       // Each flow meets every other one, the later ones too.
-      _through(&into, &out_of, &of_slots, flows);
-      _through(&out_of, &into, &of_slots, flows);
+      _through(&into, &out_of, &of_params, flows);
+      _through(&out_of, &into, &of_params, flows);
     });
   });
   .Ok(())
 });
-_through :: (fn(into : &BoundFlow, out_of : &BoundFlow, of_slots : &ArrayList(String), flows : &mut ArrayList(BoundFlow), ensures(flows.len() <= (old(flows.len()) + usize(1)))) -> unit)({
-  if((into.into != out_of.from) || (into.from == out_of.into) || of_slots.contains(&into.into), {
+_through :: (fn(into : &BoundFlow, out_of : &BoundFlow, of_params : &ArrayList(String), flows : &mut ArrayList(BoundFlow), ensures(flows.len() <= (old(flows.len()) + usize(1)))) -> unit)({
+  if((into.into != out_of.from) || (into.from == out_of.into) || of_params.contains(&into.into), {
     return(());
   });
   whole := BoundFlow(from : into.from.clone(), into : out_of.into.clone(), by_said : false, is_taken : false, is_handed : out_of.is_handed);
@@ -3019,6 +3103,26 @@ _handed_by :: (
     });
   });
 });
+/// Whether a function puts nothing at the position `p` of what it holds: its type says
+/// `static` there, or it is hidden and holds nothing that ends. Its literal was refused if
+/// the body puts anything there.
+keeps_nothing_at :: (fn(w : &mut TypeWalk, p : &Position, ensures(yes || !is_static_origin(&p.origin))) -> (yes : bool))(
+  is_static_origin(&p.origin) || ((p.kind == PositionKind.Opaque) && holds_only_static(w, &p.of))
+);
+/// Whether a function puts nothing at the position `slot` of a type variable, which stands
+/// in the tables `params` of a signature's parameters.
+ends_never_at :: (fn(w : &mut TypeWalk, params : &ArrayList(TypePositions), slot : &VariableSlot, ensures(!params.is_empty() || !yes)) -> (yes : bool))({
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < params(i).positions.len(), k = (k + usize(1)), {
+      if(match(&params(i).positions(k).variable, .Some(v) => (v.* == slot.*), .None => false) && keeps_nothing_at(w, &params(i).positions(k)), {
+        return(true);
+      });
+    });
+  });
+  false
+});
 /// The origin of one position of a type variable goes to that of another.
 VariableFlow :: struct(from : VariableSlot, into : VariableSlot);
 derive(VariableFlow, Clone);
@@ -3029,7 +3133,7 @@ derive(VariableFlow, Clone);
 /// variable that the result has too (`BoundFlow.is_handed`), whose positions there
 /// are the same. `said`: as in `result_unions`.
 bound_stores :: (
-  fn(params : &ArrayList(TypePositions), flows : &ArrayList(BoundFlow), said : &ArrayList(AssociatedOrigin), ensures(!flows.is_empty() || pairs.is_empty())) -> (pairs : ArrayList(VariableFlow))
+  fn(w : &mut TypeWalk, params : &ArrayList(TypePositions), flows : &ArrayList(BoundFlow), said : &ArrayList(AssociatedOrigin), ensures(!flows.is_empty() || pairs.is_empty())) -> (pairs : ArrayList(VariableFlow))
 )({
   pairs := ArrayList(VariableFlow).new();
   if(flows.is_empty(), {
@@ -3065,8 +3169,10 @@ bound_stores :: (
           true => Option(ArrayList(VariableSlot)).None
         );
         other := if(flows(f).is_taken, into(b).clone(), held(a).clone());
-        if((into(b).id == flows(f).into) && match(&named, .Some(ones) => ones.contains(&other), .None => true), {
-          pairs.push(VariableFlow(from : held(a).clone(), into : into(b).clone()));
+        kept := (!flows(f).is_called || !ends_never_at(w, params, &into(b)));
+        if(kept && (into(b).id == flows(f).into) && match(&named, .Some(ones) => ones.contains(&other), .None => true), {
+          one := VariableFlow(from : held(a).clone(), into : into(b).clone());
+          if(!pairs.iter().any({ one : &one }(p) => ((p.*.from == one.*.from) && (p.*.into == one.*.into))), pairs.push(one));
         });
       });
     });
@@ -4037,6 +4143,6 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
   });
   .Ok(TypePart(ty : Rc.clone(found.node.*.ty), positions : own, holders : holders))
 });
-export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
+export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, OriginAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
 export(variables_of_signature, variables_in, written_by, function_of, one_with);
-export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
+export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, keeps_nothing_at, ends_never_at, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, literal_origins, is_captured_closure, is_exclusive_capture, relate, part, points_at_values, shape_error_text);

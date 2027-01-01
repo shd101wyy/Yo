@@ -32,6 +32,7 @@ DIR = "tests/orders"
 USES = {
     "derived": "_u_derived := pair_count(i32(1));",
     "drop": "_u_drop := guard_of(i32(1));",
+    "methods": "_u_methods := methods_agree(i32(1));",
     "sent": "_u_sent := sent_number(i32(1));\n  _u_count := sent_count(i32(1));",
     "text": "_u_text := shown_number(i32(1));",
 }

@@ -11,12 +11,13 @@
 //! Drives `generate_main_wrapper` directly (the uring-runtime.test.yo pattern:
 //! call the emitter, assert on the C) with a minimal registered
 //! `__yo_user_main`, one context per target triple.
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { FuncId } :: import("../../src/func-id.yo");
 { Emitter } :: import("../../src/emitter.yo");
-{ expr_info_table_new } :: import("../../src/expr-info.yo");
+{ expr_info_table_new, MainStackSizeDecl, add_main_stack_size } :: import("../../src/expr-info.yo");
 { parse_target, host_target, TargetInfo } :: import("../../src/target.yo");
 { TokenKind, TokenData } :: import("../../src/token.yo");
 { AstExprNode } :: import("../../src/expr.yo");
@@ -100,4 +101,29 @@ test("posix and wasm main wrappers carry no console code-page machinery", {
   w := emit_main_wrapper_for("wasm32-unknown-emscripten");
   assert(!w.contains(String.from("SetConsoleOutputCP")), "wasm arm has no console switch");
   assert(!w.contains(String.from("wincon")), "wasm arm has no wincon include");
+});
+
+test("main gets a thread of its own only when the root declares main_stack_size", {
+  // Two hosted targets: a run on Windows is not part of the local gates.
+  lx := emit_main_wrapper_for("x86_64-unknown-linux-gnu");
+  win := emit_main_wrapper_for("x86_64-pc-windows-msvc");
+  assert(!lx.contains(String.from("__yo_thread_create_sized")) && !win.contains(String.from("CreateThread(")), "the body runs on the main thread");
+  assert(!lx.contains(String.from("YO_MAIN_STACK_MB")) && !win.contains(String.from("YO_MAIN_STACK_MB")), "and the variable is not read");
+  tok := Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : Rc.new(String.from("main_stack_size")),
+      row : u32(0),
+      column : u32(0),
+      character : u32(0),
+      module_path : Rc.new(String.from("app.yo")),
+      input : Rc.new(String.new())
+    )
+  );
+  add_main_stack_size(&MainStackSizeDecl(token : tok, bytes : u64(67108864)));
+  lx_own := emit_main_wrapper_for("x86_64-unknown-linux-gnu");
+  win_own := emit_main_wrapper_for("x86_64-pc-windows-msvc");
+  assert(lx_own.contains(String.from("(size_t)67108864ULL")) && lx_own.contains(String.from("__yo_thread_create_sized(")), "a thread of that size on Linux");
+  assert(win_own.contains(String.from("(size_t)67108864ULL")) && win_own.contains(String.from("CreateThread(")), "a thread of that size on Windows");
+  assert(lx_own.contains(String.from("YO_MAIN_STACK_MB")) && win_own.contains(String.from("YO_MAIN_STACK_MB")), "and the variable replaces it");
 });

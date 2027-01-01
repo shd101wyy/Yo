@@ -82,7 +82,7 @@
 { type_holds_closure_loans, reject_compile_time_exclusive_lend, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, origin_temporary_entry, call_params, method_call_receiver, _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, reject_scoped_handle_escape, reject_write_through_rc, raise_write_through_shared_reference, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { method_call_fn_type, lb_loop_note_join_sink, float_digits_at_type } :: import("../utils.yo");
 
-{ EvalContext, ExpectedTypeCtx, CallerSelf, FuncOrAsyncBlockCtx, ArgValues, ArgEntry, VarArgEntry, FuncCallResult, in_def_time_trial, force_pending_impls_for_type_name, note_borrowing_argument, type_head_of, TypeHead, flag_pending_impl_force_error, take_pending_impl_force_error, mark_dot_callee, mark_function_name, unmark_function_name, is_function_name, mark_contract_signature, unmark_contract_signature, unmark_dot_callee, call_promote_index_places_for_write, reference_impl_head_noted, reference_impl_method_noted, reference_blanket_method_noted, note_rprobe_call, rprobe_stats_on, enclosing_instance, trait_of_default_in_progress, ComptimeFnCallResult } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, CallerSelf, FuncOrAsyncBlockCtx, ArgValues, ArgEntry, VarArgEntry, FuncCallResult, in_def_time_trial, force_pending_impls_for_type_name, force_members_declared_later, declared_later, note_borrowing_argument, type_head_of, TypeHead, flag_pending_impl_force_error, take_pending_impl_force_error, mark_dot_callee, mark_function_name, unmark_function_name, is_function_name, mark_contract_signature, unmark_contract_signature, unmark_dot_callee, call_promote_index_places_for_write, reference_impl_head_noted, reference_impl_method_noted, reference_blanket_method_noted, note_rprobe_call, rprobe_stats_on, enclosing_instance, trait_of_default_in_progress, ComptimeFnCallResult } :: import("../context.yo");
 { is_never_type, is_type_0, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -2763,6 +2763,20 @@ _find_receiver_method_of :: (
         // No error return here — the caller's no-method arm returns it.
         flag_pending_impl_force_error(&impl_force_msg);
       },
+      .NoneForced => ()
+    );
+  });
+  // A hit is the answer only with every impl of this module known.
+  if(!hits.is_empty() && bound_traits.is_empty() && declared_later(&method_name) && trait_of_default_in_progress(ctx).is_empty() && !(is_static && !clause_traits.is_empty()) && !hits.iter().any(h => h.source_trait_id.is_empty()), {
+    match(
+      force_members_declared_later(&t_slot_pointee(&lookup_ty), &method_name, &hits.iter().map(h => h.source_trait_id.clone()).collect(ArrayList(String)), &method_tok.*.module_path.*),
+      .Forced => {
+        hits = cond(
+          is_static => get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty),
+          true => get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &receiver_type, false, &bound_traits)
+        );
+      },
+      .Error({ msg : later_msg }) => flag_pending_impl_force_error(&later_msg),
       .NoneForced => ()
     );
   });
@@ -11148,6 +11162,31 @@ _result_with_body_type :: (fn(result : &TypeValue, body_ty : &TypeValue, returns
     return(t_with_resolution(result, &hidden));
   });
   t_with_resolution(result, &if(returns_ref, t_slot_pointee(body_ty), Rc.clone(body_ty.*)))
+});
+/// Put the binders that `declared` has among `names`, and their `types`, in its order. They
+/// were found in another: one that only a bound states (`A` of `I <: Iterator(Item :: A)`)
+/// after every one that an argument states. A name that is not in `declared` keeps its place.
+_in_declared_order :: (
+  fn(declared : &ArrayList(String), names : &mut ArrayList(String), types : &mut ArrayList(TypeValue), requires(names.len() == types.len()), ensures(names.len() == old(names.len())), ensures(types.len() == old(types.len()))) -> unit
+)({
+  places := ArrayList(usize).new();
+  found := ArrayList(usize).new();
+  (d : usize) = usize(0);
+  while(d < declared.len(), d = (d + usize(1)), {
+    (at : usize) = usize(0);
+    while(at < names.len(), at = (at + usize(1)), if((names(at) == declared(d)) && !found.contains(&at), found.push(at)));
+  });
+  (p : usize) = usize(0);
+  while(p < names.len(), p = (p + usize(1)), if(found.contains(&p), places.push(p)));
+  if(places == found, {
+    return(());
+  });
+  (old_names, old_types) := (names.*.clone(), types.*.clone());
+  (k : usize) = usize(0);
+  while(k < places.len(), k = (k + usize(1)), {
+    names(places(k)) = old_names(found(k)).clone();
+    types(places(k)) = Rc.clone(old_types(found(k)));
+  });
 });
 /// A call's solved type binders: each `generic(...)` binder and each
 /// `comptime(T) : Type` parameter, with the type this call gave it.
@@ -19538,6 +19577,8 @@ _evaluate_function_call_unanchored :: (
           );
         });
         fv_solve_again := (fv_binders.names.len() > fv_solved_with);
+        // The specialization reads a type argument by the place of its binder.
+        _in_declared_order(&forall_names, &mut fa_bound_names, &mut fa_bound_types);
         // Every binder nothing solved has a placeholder by now.
         fv_binders.complete = true;
         try(_fv_check_arguments(expr, &func_expr, &func_id_fv, &fv_param_labels, &fv_param_types, &fv_solved_types, &fv_binders, fv_solve_again, &forall_names, &fv_param_ct, &evaled_arg_infos, &evaled_arg_exprs, n_supplied_reg, env, &fresh_env, ctx));

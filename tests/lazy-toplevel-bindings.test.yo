@@ -5,7 +5,8 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { LaterS, later_twice_free, LaterT, later_bumped } :: import("./fixtures/lazy-impl-later-member.yo");
-import("std/fmt");
+{ Display } :: import("std/fmt");
+{ Error, AnyError } :: import("std/error");
 // ---------- caller above callee ----------
 call_later :: (fn(n : i32) -> i32)(later_helper(n) * i32(2));
 later_helper :: (fn(n : i32) -> i32)(n + i32(1));
@@ -398,4 +399,21 @@ test("a reference impl on String leaves std's own methods of str in place", {
   s := String.from("ab");
   assert((&s).read_back() == i32(1), "the reference impl");
   assert(s.chars().count() == usize(2), "String.chars goes through str.chars");
+});
+// ---------- a trait object above the impls of its payload ----------
+Speaks :: trait(word : (fn(self : &Self) -> i32));
+Counts :: trait(number : (fn(self : &Self) -> i32));
+later_speaker :: (fn() -> Box(Dyn(Speaks, Counts)))(dyn(Box.new(LaterSpeaker(n : i32(3)))));
+LaterSpeaker :: struct(n : i32);
+impl(LaterSpeaker, Counts(number : (self -> self.n)));
+impl(LaterSpeaker, Speaks(word : (self -> (self.n * i32(2)))));
+later_failure :: (fn() -> AnyError)(dyn(Box.new(LaterFailure())));
+LaterFailure :: struct();
+impl(LaterFailure, Display(fmt : ((self, f) -> f.write(&`later`))));
+impl(LaterFailure, Error());
+test("a dyn of a type whose impls stand below", {
+  s := later_speaker();
+  assert((s.*.word() + s.*.number()) == i32(9), "both traits, each from an impl of its own");
+  e := later_failure();
+  assert(`${e}` == "later", "an error");
 });

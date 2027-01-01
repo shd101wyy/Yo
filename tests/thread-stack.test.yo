@@ -1,0 +1,45 @@
+//! A thread that the program starts has 2 MiB of stack on every platform
+//! (VERDICTS-142.main-thread). The C library's own default is 128 KB with musl
+//! and 512 KB on macOS, where the deep calls below ended the program with a
+//! signal. `main` has about 8 MiB; that it runs on the main thread is the cli-case
+//! `main-runs-on-the-main-thread`.
+pragma(Pragma.SkipWasm); // OS threads
+{ assert } :: import("std/assert");
+{ AtomicU64, MemoryOrder } :: import("std/sync/atomic");
+{ Thread, ThreadPool, spawn, spawn_blocking } :: import("std/thread");
+depth :: (fn(n : u64) -> u64)(
+  cond(
+    (n == u64(0)) => u64(0),
+    true => {
+      r := depth(n - u64(1));
+      (r ^ n) + u64(1)
+    }
+  )
+);
+/// About 0.9 MB without optimization.
+DEEP :: u64(9000);
+test("a call deeper than 2 MiB in main", {
+  // About 4 MB: more than the 1 MiB that Windows gives a program whose linker
+  // was asked for nothing.
+  assert(depth(u64(40000)) == u64(40000), "every level returned");
+});
+test("a deep call in a Thread", {
+  t := Thread(u64).spawn((io : Io) => depth(DEEP));
+  assert(t.join() == depth(DEEP), "the value of the main thread");
+});
+test("a deep call in spawn_blocking", {
+  n := io.await(spawn_blocking(() => depth(DEEP), io));
+  assert(n == depth(DEEP), "the value of the main thread");
+});
+test("a deep call in a ThreadPool worker", {
+  sum := Arc.new(AtomicU64.new(u64(0)));
+  pool := ThreadPool.new(usize(2));
+  for(usize(0) .. usize(4), _i => {
+    own := sum.clone();
+    spawn(&pool, { own }(io : Io) => {
+      _before := own.*.fetch_add(depth(DEEP), MemoryOrder.AcqRel);
+    });
+  });
+  pool.join_all();
+  assert(sum.*.load(MemoryOrder.Acquire) == (depth(DEEP) * u64(4)), "the value of the main thread, four times");
+});

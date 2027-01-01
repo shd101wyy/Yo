@@ -202,7 +202,7 @@ parameter takes no marker: rebind it by hand (`mut(p_m) := p;`).
 `YO_AUDIT_MUT_BINDINGS=1` prints every write of a binding below module level
 (`[mut-binding] how=… kind=… marked=yes|no`) without rejecting it.
 
-A write through an `Rc` handle is E0919: an assignment to `h.*` or to a place
+A write through an `Rc` or an `Arc` handle is E0919: an assignment to `h.*` or to a place
 under it (`h.*.n = v`, `h.*.items(i) = v`), a `&mut` argument
 (`bump(&mut h.*.n)`), or a `self : &mut Self` method called on such a place
 (`h.*.items.push(v)`). An
