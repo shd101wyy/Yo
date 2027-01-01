@@ -32,6 +32,7 @@ Where a body without a verdict is no error (v0.2.99, and `YO_BORROW_FACTS=off`),
 
 - The evaluator of a closure literal (src/evaluator/values/anonymous-function.yo) evaluates the body once more, against the result that it solved, when a part of it still has a type of the slot's open variables. The moves of the first evaluation are taken back (`save_move_states`).
 - A branch that says what the branches before it left open gives a `cond` and a `match` their type (`arm_solves_slot`).
+- A `match` took the type of its slot where only the slot's outermost type is no variable, `Option(B)`, so the call was E0613 even with `Option(i32)` written in every arm. It asks for the parts too, as `cond` does (`_arm_result_type`).
 
 A closure that says the type nowhere, such as `a => .Some(a)`, is E0613 as before.
 

@@ -86,7 +86,7 @@
   is_unit_type,
   is_function_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier, is_open_impl_type } :: import("../../types/utils.yo");
+{ type_contains_some_type_deep, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier, is_open_impl_type } :: import("../../types/utils.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { E_USE_OF_MOVED_VALUE, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { type_implements_dispose, type_is_comptime_only_full } :: import("../trait-checking.yo");
@@ -381,10 +381,10 @@ _judge_arm_copies :: (fn(env : &Environment, arm_frame : usize, body : Option(As
   match(env.frame_at(arm_frame), .Some(fr) => audit_judge_arm_copies(&fr, &scanned, ctx), .None => ());
 });
 /// The result type of a body given the running expected type (the arm's
-/// type unless a concrete expected type is in force).
+/// type unless an expected type that names no open type variable is in force).
 _arm_result_type :: (fn(ctx : &EvalContext, body_ty : &TypeValue) -> TypeValue)(
   cond(
-    match(&ctx.expected_type, .Some(et) => (!type_contains_some_type(&et.ty) && !type_mentions_impl_fn_or_future(&et.ty)), .None => false) =>
+    match(&ctx.expected_type, .Some(et) => (!type_contains_some_type_deep(&et.ty) && !type_mentions_impl_fn_or_future(&et.ty)), .None => false) =>
       match(&ctx.expected_type, .Some(et) => Rc.clone(et.ty), .None => Rc.clone(body_ty)),
     true => Rc.clone(body_ty)
   )
