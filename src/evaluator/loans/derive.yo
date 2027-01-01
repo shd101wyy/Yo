@@ -497,6 +497,29 @@ _erase :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId
   });
   .Ok(())
 });
+/// `into = downcast(operand, V)`: what the one position of the `Dyn` holds may be at any of
+/// `V`, for the test of the type id reads no origin, but where the definition of a type in
+/// `V` says `static`. What is stored through a `&mut V` comes to be in the value behind the
+/// `Dyn`, and nothing says so where the `Dyn` was made (`_erase`): it has to be `static`, and
+/// so has what is read there. `held` is what a `Dyn` that is lent right there holds, without
+/// its loan for the downcast.
+_downcast :: (fn(d : &mut _Derive, operand : &_Value, held : &Option(_Vars), into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  is_mut := match(&step_base(&into.view.ty), Rc(.Reference(_, mutable, _)) => mutable.*, _ => return(_carry(d, operand, into, stmt)));
+  table := match(positions(&mut d.walk, &into.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  hidden := match(held, .Some(all) => all.clone(), .None => _all_of(operand, usize(0)));
+  mut(ends) := _Vars.new();
+  ends.push(STATIC_VAR);
+  _pair_all(d, &operand.at(usize(0)), &into.at(usize(0)), false, stmt);
+  (k : usize) = usize(1);
+  while((k < into.at.len()) && (k < table.positions.len()), k = (k + usize(1)), {
+    if((table.positions(k).kind != PositionKind.Held) || !is_static_origin(&table.positions(k).origin), {
+      _pair_all(d, &hidden, &into.at(k), false, stmt);
+      // Also what is stored there later.
+      if(is_mut, _pair_all(d, &into.at(k), &ends, true, stmt));
+    });
+  });
+  .Ok(())
+});
 /// Whether the one origin of a `&Dyn(Tr)`, or a `&mut` one, can stand for all that the value
 /// `held` behind it holds (LOAN_FACTS_PASS §6.3a). It is a flow at one statement, so nothing may come to be
 /// in the value later: not in a cell of it, which `can_be_filled` says, and not from one
@@ -678,6 +701,11 @@ _fill_slot :: (fn(d : &mut _Derive, body : &Body, node : Option(ExprId), made : 
   while(i < pairs.len(), i = (i + usize(1)), {
     p := pairs(i);
     only_holds := ((slot.positions(p.b).kind == PositionKind.Opaque) && match(is_exclusive_capture(&mut d.walk, &record, &made.view.bindings, p.a), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(stmt, .Shape(e))))));
+    if((slot.positions(p.b).kind == PositionKind.Opaque) && !record.positions(p.a).per_call && keeps_nothing_at(&mut d.walk, &record.positions(p.a)), {
+      // The body puts nothing there, so nothing that the closure keeps is there.
+      _pair_all(d, &made.at(p.a), &into.at(p.b), false, stmt);
+      continue;
+    });
     if(only_holds, {
       // What a call of the closure keeps may be in what a `&mut` capture leads to.
       _pair_all(d, &made.at(p.a), &into.at(p.b), false, stmt);
@@ -772,8 +800,9 @@ _transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : 
 });
 /// A cast of a number, or to or from a raw pointer, carries no origin, and
 /// neither does C's conversion of an extern type, which has no position; the ones
-/// that change what a reference points to are related by `relate`'s rules.
-_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
+/// that change what a reference points to are related by `relate`'s rules. `held` is what
+/// `_held_by_lent_dyn` says of the operand of a downcast.
+_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, held : &Option(_Vars), into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
   match(
     kind,
     .IntToInt => .Ok(()),
@@ -789,7 +818,7 @@ _cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Valu
     .Unsize => _carry(d, operand, into, stmt),
     .DynErase => _erase(d, operand, into, stmt),
     .DynUpcast => _carry(d, operand, into, stmt),
-    .DynDowncast => _carry(d, operand, into, stmt),
+    .DynDowncast => _downcast(d, operand, held, into, stmt),
     .Transparent => _transparent(d, operand, into, stmt)
   )
 );
@@ -2125,7 +2154,14 @@ _assign :: (fn(d : &mut _Derive, body : &Body, dest : Option(PlaceId), rv : &Rva
     .Aggregate(kind, ty, operands) => _aggregate(d, body, kind.*, ty, operands.*, &to, stmt),
     .Cast(kind, operand, _) => {
       v := try(_operand(d, body, operand.*, stmt));
-      match(&v, .Some(from) => _cast(d, kind.*, from, &to, stmt), .None => .Ok(()))
+      match(
+        &v,
+        .Some(from) => {
+          held := if(kind.* == CastKind.DynDowncast, try(_held_by_lent_dyn(d, body, operand.*, stmt)), Option(_Vars).None);
+          _cast(d, kind.*, from, &held, &to, stmt)
+        },
+        .None => .Ok(())
+      )
     },
     // A raw pointer, a number: no position.
     .AddrOf(_) => .Ok(()),

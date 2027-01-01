@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # G-B, the ASan must-reject programs (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
-# §6 G-B): every program in tests/origins/unsound/ and tests/origins/facts/review/ has
-# a header `// expect: E09xx`, a hole's program, or `// expect: accept`, a positive
-# control: a right program, mostly the same shape with the invalidating event after
-# the last use.
+# §6 G-B): every program in tests/origins/unsound/, tests/origins/accepted/ and
+# tests/origins/facts/review/ has a header `// expect: E09xx`, a hole's program, or
+# `// expect: accept`, a positive control: a right program, mostly the same shape with
+# the invalidating event after the last use. tests/origins/accepted/ holds the right programs
+# that the tree borrow checker refused until v0.2.99, each with its issue.
 #
 # A negative program must FAIL `yo check` with exactly that code. When it does
 # not, the program is compiled with --sanitize address and
@@ -31,7 +32,7 @@ set -uo pipefail
 
 YO=${YO:-yo}
 ROOT=$PWD
-DIRS=${DIRS:-tests/origins/unsound tests/origins/facts/review}
+DIRS=${DIRS:-tests/origins/unsound tests/origins/accepted tests/origins/facts/review}
 [ -d tests/origins/unsound ] && [ -d std ] || { echo "run from the repository root" >&2; exit 2; }
 
 shard_i=0

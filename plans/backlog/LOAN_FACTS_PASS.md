@@ -915,7 +915,10 @@ two positions, since a member may put one into the other; a `&mut Dyn` of a clos
 origin, which it may keep (`takes_a_named_origin`); and a trait whose member gives out a named origin
 (`gives_a_named_origin`). Nothing replaces the value under a `&mut Dyn`, which has no size. The result of a call of a closure
 behind a `Dyn` holds what the closure holds (§6.3): the reference's position, and for an owned `Dyn` that the call lends right
-there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
+there only what is `static`, not the loan of its box (`_held_by_lent_dyn`). A downcast reads a type id, which has no origin
+in it, so `downcast(d, V)` gives a view whose positions hold what the reference's does, but for those that the definition of a
+type in `V` says are `static`; through a `&mut V` a store would reach the value behind the `Dyn`, so there each of those
+positions has to be `static` (`_downcast`; rows `dyn-mut-downcast-store`, `dyn-downcast-*`). Rows: `dyn-ref-*`, `dyn-boxed-*`.
 
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
@@ -1080,7 +1083,8 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
   function's own result origin (`_result_origin_names_into`, E0912) prints it as well, and so does the routing
   function when no body is open. An owned code with no `[loan-facts]` line at all is a raise site that was not routed,
   and fails the job. A rejection in a compile-time execution has the line `[loan-facts] executed checker=<code> at
-  <token>`: none occurs today, and one fails the job until it has a ruling.
+  <token>`. Where a body has the same refusal at the same place, it is a function literal that the running function makes,
+  judged as a body of its own, and the line says nothing more; any other fails the job until it has a ruling.
 - `cut-short` (*2026-12-24, the adviser's ruling*): a body recorded an owned code, and a rule the pass does not own
   then ended its evaluation, so the pass has no facts for it. Decided by the line's `skip=failed:<code>`. It does
   not block B2 and is never counted as agreement; B2 reports the number. Each `cut-short` file is a row by name,

@@ -658,7 +658,8 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
   one stripe of the byte-sorted program list (CI runs four), `JOBS=n` that many programs at once. The programs of
-  `tests/origins/facts/review/` have the same header and run with them.
+  `tests/origins/facts/review/` have the same header and run with them, and so do those of `tests/origins/accepted/`:
+  right programs that the tree borrow checker refused until v0.2.99, each with its issue.
 - **`QUICK=1`** makes `origins-unsound.sh` and `origins-corpus.sh` check 100 programs in one
   process (`scripts/check-programs.sh`), for a look while you work: the prelude is 20 of the 20.4 G instructions of
   such a check. **It is no gate.** The checker's verdict has depended on what the process checked before, and a
