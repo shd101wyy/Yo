@@ -60,7 +60,7 @@ program faster (`noalias`) is switched on before it.
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
 download that the installer fetches. All six hosts are published
-(`toolchain-22.1.8-3`) and `--cc bundled` uses them. It becomes the default on
+(`toolchain-22.1.8-3`); `yo` takes those of Linux and Windows. It becomes the default on
 Linux and Windows in v0.2.99, with `-gnullvm` as a Windows host's default
 target, and on macOS in v0.2.100. Emscripten is never fetched
 ([`VERDICTS-140`](verdicts/VERDICTS-140-wasm-without-emscripten-and-the-floor.md)).
