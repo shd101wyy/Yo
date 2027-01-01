@@ -225,10 +225,10 @@ import("std/fmt");
   BF_COMPTIME_ARRAY_INDEX,
   ast_expr_is_local_borrow_mode_call
 } :: import("../../expr.yo");
-{ ast_expr_is_infix_op_fn_call, synthesized_call } :: import("../../expr.yo");
+{ ast_expr_is_atom_of, ast_expr_is_infix_op_fn_call, synthesized_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
-{ Environment, Variable } :: import("../../env.yo");
-{ EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn } :: import("../context.yo");
+{ Environment, Variable, find_variable_in_env } :: import("../../env.yo");
+{ EvalContext, in_untaken_compile_time_arm, is_dot_callee, is_function_name, in_ghost_context, SpecContext, set_module_end_fn, set_module_statement_fn, resolve_pending_definition } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
@@ -600,14 +600,34 @@ _lower_to_unit :: (
   record_lowering(ast_expr_id(expr), &evaluated);
   .Ok(Rc.clone(expr.*))
 });
-/// `exists` is BOTH the ghost-only verification quantifier (V5,
-/// plans/backlog/FORMAL_VERIFICATION.md §6) and — historically — the name
-/// std/fs's path-existence check is exported under
-/// (`export(exists : _exists)` in std/fs/file.yo; imported bare across the
-/// corpus). In ghost context the quantifier wins; everywhere else a bare
-/// `exists(...)` call goes through the ORDINARY call path, so every existing
-/// import keeps resolving and calling exactly as before. (Inside a contract,
-/// name a path check differently — `try_exists` is the propagating twin.)
+/// Is the call `exists(...)` in a clause the quantifier? Its first argument is a
+/// binder `(name : Type)` then, or the program binds no `exists` and the
+/// quantifier's own error is the one to show. `exists` is an ordinary name
+/// (std/fs/file exports one), and an argument with a label has the form of a
+/// binder, so what stands behind the `:` decides.
+_exists_is_quantifier :: (
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(in_ghost_context(ctx) == old(in_ghost_context(ctx)))) -> (r : bool)
+)({
+  name := String.from(BF_EXISTS);
+  (bound : bool) = (find_variable_in_env(env, &name).is_some() || match(resolve_pending_definition(&name, &ast_expr_token(expr).*.module_path.*), .NotPending => false, _ => true));
+  if(!bound, {
+    return(true);
+  });
+  first := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
+  match(
+    first,
+    .Some(binder) => match(
+      &binder,
+      Rc(.FnCall(_, sep, Rc(sides), infix, _)) =>
+        (infix.* && ast_expr_is_atom_of(&sep.*, ":") && (sides.len() == usize(2)) && _borrow_operand_is_type(&sides(usize(1)), env, ctx).unwrap_or(false)),
+      Rc(.Atom(..)) => false
+    ),
+    .None => false
+  )
+});
+/// `exists(...)`: the quantifier in a clause, when it is one
+/// (`_exists_is_quantifier`), and the call of the function of that name
+/// everywhere else.
 _evaluate_exists_or_call :: (
   fn(
     expr : &AstExpr,
@@ -616,7 +636,7 @@ _evaluate_exists_or_call :: (
   ) -> Result(AstExpr, AnyError)
 )(
   cond(
-    in_ghost_context(ctx) => .Ok(try(evaluate_exists(expr, env, ctx))),
+    (in_ghost_context(ctx) && _exists_is_quantifier(expr, env, ctx)) => .Ok(try(evaluate_exists(expr, env, ctx))),
     true => .Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx)))
   )
 );
