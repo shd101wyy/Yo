@@ -36,4 +36,4 @@ The trait predicate (`try_match_generic_impl`, `src/evaluator/values/impl.yo`) j
 
 ## Fixed (v0.2.98)
 
-The arguments a trait instance records (`lookup_trait_type_args`, `lookup_trait_value_args`) count as mentions, and `_param_clause_holds` compares them with the arguments of the impl it finds. A clause with an open value argument (`where(G <: Cap(N))`) is not judged at the call: `issues/2026-12-30-a-where-bound-whose-trait-takes-a-number-is-not-judged-at-the-call.md`. Test: `tests/type-soundness.test.yo`.
+The arguments a trait instance records (`lookup_trait_type_args`, `lookup_trait_value_args`) count as mentions, and `_param_clause_holds` compares them with the arguments of the impl it finds. A clause with an open value argument (`where(G <: Cap(N))`) is not judged at the call: `issues/fixed/2026-12-30-a-where-bound-whose-trait-takes-a-number-is-not-judged-at-the-call.md`. Test: `tests/type-soundness.test.yo`.
