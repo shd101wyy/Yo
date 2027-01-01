@@ -1,10 +1,9 @@
 # Error diagnostics — codes, `yo explain`, and machine-readable output
 
-Yo's error channel is designed for both humans and the agents that iterate on
-compiler feedback. Every error the compiler reports is a structured
-diagnostic: a severity, a message, an exact source span, an optional error
-code, and an optional help hint — rendered in whichever format the consumer
-asks for.
+What the compiler prints when something is wrong: the formats it prints in, the
+repairs it offers, its warnings and its error codes. Every error is a structured
+diagnostic: a severity, a message, an exact source span, and, where they apply, a
+code, a help line and a repair.
 
 ## The render formats
 
@@ -21,8 +20,8 @@ error[E0401]: Variable "undefined_fn_xyz" not found.
 help: run `yo explain E0401` for more information
 ```
 
-`--error-format` selects the rendering. It is a **global** flag — it goes
-before the subcommand — and the `YO_ERROR_FORMAT` environment variable sets
+`--error-format` selects the rendering. Every command takes it, before or after
+the subcommand, and the `YO_ERROR_FORMAT` environment variable sets
 the same thing at lower precedence:
 
 ```bash
@@ -33,15 +32,27 @@ YO_ERROR_FORMAT=json yo build           # same, via the environment
 
 - `human` (default) — the block render above.
 - `short` — `path:row:col: error[CODE]: message`, grep-friendly.
-- `json` — one JSON object per diagnostic, 0-based positions, plus the human
-  render under `rendered` so a single consumer can show either:
+- `json` — one JSON object per line and diagnostic, 0-based positions, plus the human
+  render under `rendered` so a single consumer can show either. Laid out over
+  several lines, one looks like this:
 
 ```json
 {
-  "severity": "error",
   "code": "E0401",
-  "message": "Variable \"undefined_fn_xyz\" not found.",
-  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 18 },
+  "severity": "error",
+  "message": "Variable \"countr\" not found.",
+  "span": { "file": "src/main.yo", "row": 4, "col": 11, "end_col": 17 },
+  "labels": [],
+  "notes": [],
+  "repair": {
+    "file": "src/main.yo",
+    "row": 4,
+    "col": 11,
+    "end_col": 17,
+    "replacement": "counter",
+    "description": "rename to \"counter\""
+  },
+  "help": "did you mean \"counter\"?",
   "rendered": "error[E0401]: ..."
 }
 ```
@@ -52,16 +63,16 @@ YO_ERROR_FORMAT=json yo build           # same, via the environment
   field GitHub code scanning and most CI lint pipelines ingest. Never
   colored, whatever `--color` says.
 
-`--json-summary` (accepted by the test/check drivers) additionally prints the
-final `N passed / M failed` style footer as one machine-readable line, so a
-harness can parse the outcome without scraping prose.
+`yo test` reports its results separately: `yo test --json` prints one JSON object
+per test and a closing summary, and `yo test --json-summary` adds the line
+`{"passed", "failed", "total"}` to the human summary.
 
 ### Color
 
 The human render colors its output when it is writing to a terminal: the
 severity header and its carets carry the severity color (red/yellow/cyan),
-the `-->` anchor and gutter carry blue, and `help:` labels magenta. It is a
-**global** flag like `--error-format`, with the `YO_COLOR` environment
+the `-->` anchor and gutter carry blue, and `help:` labels magenta. `--color`
+stands where `--error-format` does, with the `YO_COLOR` environment
 variable at lower precedence:
 
 ```bash
@@ -82,9 +93,8 @@ protocol frames are a data channel.
 
 A diagnostic carries a `repair` when exactly ONE edit fixes it; the compiler
 never guesses between alternatives, so a message that names two possible fixes
-carries none. In the JSON render the field is
-`{ "file", "row", "col", "end_col", "replacement", "description" }` (0-based,
-rune columns; `col == end_col` is an insertion) — the same edit `yo fix <path>`
+carries none. The `repair` of the JSON render (0-based,
+columns count characters, `col == end_col` is an insertion) is the same edit `yo fix <path>`
 applies, formatting each file it rewrites and re-running until a pass changes
 nothing. `yo fix --dry-run` prints the repairs without writing.
 
@@ -95,7 +105,7 @@ Some of the repairs the compiler computes:
 | E0401 name not found, one close candidate in scope | rename the token (`countr` → `counter`) |
 | E0401 name not found, exported by exactly one std module | insert `{ name } :: import("std/…");` above the first non-comment line (the help names the module; two exporting modules, or a rename candidate as well, give help only) |
 | E0008 a missing `;`, when the next line cannot belong to the statement | insert it at the end of the statement |
-| E0917 a write to a binding without `mut` | wrap the declared name (below) |
+| E0917 a write to a binding without `mut` | wrap the declared name: `x := v` → `mut(x) := v`, `(x : T) = v` → `(mut(x) : T) = v`, `.Some(v)` → `.Some(mut(v))` |
 | E0645 `Iterator(Item : T)`, an applied trait that fixes an associated type with another operator than `::` | write `::` |
 | E0647 `(x : T) := v` or `(x : T) :: v` | `(x : T) = v`, `(comptime(x) : T) = v` |
 | E0007 `{ a, b }`, `{ k : v }` as a value — a bare expression brace is a block | insert `.` before the `{` (the record `.{ … }`) |
@@ -106,125 +116,69 @@ Some of the repairs the compiler computes:
 | E0628 `Trait.m(x, …)`, a requirement called off the bare trait | qualify the trait with the first argument's type: `View.view(c)` → `(C <: View).view(c)` (an uncalled read, or a member without `self`, gives help only) |
 | `Module not found` for an import whose kebab-case spelling reaches exactly one module | rewrite the import string to that spelling (`./string_util.yo` → `./string-util.yo`); segment-wise `_` → `-` and lower case, no other guess. Several matches, or none for a path that breaks the naming rule, give help only |
 
-`yo fix <path>... --module-names` applies the naming rule for module files and directories (a `.yo` file, a
-directory and a `[modules]` key are kebab-case, see the Naming Convention in
-`SYNTAX.md`). Every `.yo` file or directory under the paths whose name holds
-`_` or an upper-case letter is renamed to its kebab-case spelling (`_` written
-`-`, upper case lowered, a leading or trailing `-` dropped:
-`array_list.yo` → `array-list.yo`, `_fsm.yo` → `fsm.yo`), and everything that
-resolves to it is rewritten: every `import("…")` string, resolved as the
-compiler resolves it (so `./foo_bar.yo`, `../foo_bar`, `pkg/foo_bar`,
-`std/…/foo_bar` when std is one of the paths, and a directory module
-`foo_bar/index.yo` all move), the `[modules]` keys and values of the
-`yo.toml` above the paths, and the `root : "…"` paths of `build.yo` files.
-The rename map is printed (`fix: rename old -> new`, and
-`[modules] old -> new` for a key, which renames an import name downstream
-packages use), so a downstream package can apply it. An import that no longer
-resolves (a std or dependency module renamed upstream) is pointed at the one
-module its kebab-case spelling reaches, the same candidate the error's repair
-names; several candidates are listed and left as written. So a package
-whose dependency renamed a module runs `yo fix . --module-names` once. `--dry-run` prints the
-map and writes nothing. A name whose new spelling already exists (`foo_bar.yo`
-beside `foo-bar.yo`: `-` and `_` are different names), or two names that
-become one, refuse the whole run before anything is written. A case-only
-rename moves through a temporary name, so case-insensitive filesystems see it.
-cli-case fixtures, `tests/origins/corpus` and `issues/repros` are left alone,
-and a second run renames nothing. Strings the compiler cannot see as a module
-path (a path in a comment, a shell script or a test's string literal) are
-not rewritten.
+Three errors about writes carry a help line that names the way out, and the
+pages on ownership explain them: E0917, a write to a binding that is not
+`mut(...)` ([SYNTAX.md](./SYNTAX.md#bindings-are-immutable-unless-declared-mutname));
+E0916, a `mut(...)` global lent to a call
+([Module-level places](./OWNERSHIP_AND_BORROWING.md#module-level-places)); and
+E0919, a write through an `Rc` handle
+([Writing through `Rc`](./OWNERSHIP_AND_BORROWING.md#writing-through-rc-refcell-rcget_mut-rcmake_mut)).
 
-`yo fix <path>... --generic-bounds` writes the bounds error E0634 asks for
-(below). Each site names its binder and, when one trait provides the use, the
-bound: `x + y` is `Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
-`x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
-a `where(...)` of its own on the `fn(...)` or `impl(...)` that declares the
-binder (after the last one there, else before the contract clauses of a
-function, right after an `impl`'s `generic(...)`), several bounds of one
-binder as one tuple, `where(T <: (A, B))`. `T(0)` becomes `T.from_int_literal(0)` with
-`T <: FromIntLiteral`, and a checked `T` passed to a callee's `duck(U)` binder
-gives the caller a `duck(T)`. A use no known bound provides (a field of
-`T`, a numeric conversion, a method no trait or several traits declare) is
-reported with its line and left as it is; the run then exits non-zero. A
-definition-time trial stops at a body's first failure, so a site behind it
-shows once that failure is gone: run the fix again until it reports nothing.
-Rewritten files are formatted; `--dry-run` prints what it would do.
+### Rewrites on request
 
-`yo fix <path>... --rest-patterns` writes `.V(..)` for a variant pattern whose
-sub-patterns are all `_` and number two or more: `.Rect(_, _)` becomes
-`.Rect(..)`, so the arm still compiles when `Rect` gains a field
-([Pattern Matching](./PATTERN_MATCHING.md#pattern-forms)). The patterns are
-the ones in the arms of a `match`, at any depth: inside another variant, a
-tuple, a struct or `Box(…)` pattern, in each alternative of an or-pattern,
-under a guard and after `(x := …)`. Nothing else changes: not `.Some(_)`, a
-pattern that binds or names a field (`.Rect(w, _, _)`, `.Rect(w : _)`), a
-tuple or struct pattern of `_`, or a comment or string that spells a pattern. A
-pattern with a comment between its parentheses is reported and left as it is,
-since the rewrite would delete the comment. Nothing is evaluated, so a file
-that does not evaluate is rewritten too, and so is a pattern with the wrong
-number of `_`, which `.V(..)` then accepts; a file that does not parse is
-reported and left. Rewritten files are formatted, a second run rewrites
-nothing, and `--dry-run` lists the patterns and writes nothing.
+Each of these options of `yo fix` runs one rewrite and nothing else. All of them
+format the files they rewrite, and take `--dry-run`:
 
-`yo fix <path>... --unsafe-wraps` writes `unsafe(...)` around each raw operation outside one (E1001) and takes
-away a wrap that holds none (E1002): [Memory Safety](./MEMORY_SAFETY.md#unsafe-what-goes-inside). `yo fix
-<path>... --one-clause` gives each condition of a `requires`, `ensures`, `invariant`, `where` or `duck` a clause of
-its own, which E0957 asks for.
+| option | rewrite |
+| --- | --- |
+| `--unused-imports` | removes the imported names a file does not use ([Warnings](#warnings)) |
+| `--module-names` | renames files and directories to kebab-case, and the imports with them |
+| `--generic-bounds` | writes the bounds that E0634 asks for |
+| `--rest-patterns` | writes `.V(..)` for `.V(_, _)` |
+| `--unsafe-wraps` | writes `unsafe(...)` around a raw operation outside one (E1001) and takes away a wrap that holds none (E1002): [Memory Safety](./MEMORY_SAFETY.md#unsafe-what-goes-inside) |
+| `--one-clause` | gives each condition of a `requires`, `ensures`, `invariant`, `where` or `duck` a clause of its own (E0957) |
+| `--spec-baseline` | writes the `spec-baseline.tsv` of the package, which turns on the written-spec rule E0953: [Written specs](./FORMAL_VERIFICATION.md#written-specs) |
 
-`yo fix <path> --spec-baseline` writes the `spec-baseline.tsv` of the package
-`<path>` is in: the file that turns on the written-spec rule, E0953
-([Written specs](./FORMAL_VERIFICATION.md#written-specs)).
+**`--module-names`** applies the naming rule for modules: a `.yo` file, a
+directory and a `[modules]` key are kebab-case
+([Naming convention](./SYNTAX.md#naming-convention)).
 
-A module-level or `thread_local` runtime binding is immutable (Rust's
-`static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
-element of a value it holds, lending a place of that value as `&mut`, or
-calling a `&mut self` method on it. A write through a door the
-global holds (`r.with_mut(...)` on a `RefCell`, the door types of
-`std/sync`) is not a write of the binding and needs no marker; only
-reassigning the binding does.
-The marker goes on the declared name: `mut(G) := v`, `(mut(G) : T) = v`,
-`thread_local(mut(G))`.
+- Every `.yo` file or directory under the paths whose name holds `_` or an
+  upper-case letter is renamed: `_` becomes `-`, upper case is lowered, a
+  leading or trailing `-` is dropped (`array_list.yo` → `array-list.yo`,
+  `_fsm.yo` → `fsm.yo`).
+- Everything that resolves to a renamed file is rewritten: `import("…")` strings, the
+  `[modules]` keys and values of the `yo.toml` above the paths, and the
+  `root : "…"` paths of `build.yo` files. A path in a comment, a shell script or
+  a string literal of a test is not.
+- The renames are printed, `fix: rename old -> new`, and `[modules] old -> new`
+  for a key, which is a name that downstream packages import by.
+- An import that does not resolve is pointed at the one module that its
+  kebab-case spelling reaches, so a package whose dependency renamed a module runs
+  `yo fix . --module-names` once. Several candidates are listed and left as
+  written.
+- A name whose new spelling already exists (`foo_bar.yo` beside `foo-bar.yo`),
+  or two names that become one, refuse the whole run before anything is written.
 
-Lending a `mut(...)` global, or a
-place under it, to a call (a `&`/`&mut` argument, a borrowed receiver, an
-operand its operator borrows, an interpolated value) is E0916, because the
-callee could reach the global by name, or await while another task writes it,
-and the borrow would then change under it. Read it into a local first
-(`v := G; f(&v)`) and write it back after a `&mut` call. A `String`, a
-collection or a value holding one is read with `v := G.clone()`: the receiver
-of a `clone()` whose every `Clone` impl is derived or std's is the one lend
-allowed, since that clone runs no user code. An unmarked global
-is lent freely. A door the global holds (`G.with_mut(...)` on a `RefCell`, the
-door types of `std/sync`) lends nothing past its closure, so no lend reaches the
-storage behind it while the door is written.
+**`--generic-bounds`** writes, for each use that E0634 reports
+([below](#generic-bounds-e0634)), the bound that provides it, when exactly one
+trait does: `x + y` is `Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+`x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bounds of one binder
+go into one `where(T <: (A, B))` on the `fn(...)` or `impl(...)` that declares it.
+`T(0)` becomes `T.from_int_literal(0)` with `T <: FromIntLiteral`, and a `T`
+passed to a callee's `duck(U)` binder gives the caller a `duck(T)`. A use that no
+known bound provides (a field of `T`, a numeric conversion, a method that no
+trait or several traits declare) is reported and left as it is, and the run exits
+non-zero. Run it again until it reports nothing: a use behind the first failure
+of a body shows once that failure is gone.
 
-The same rule applies below module level: a local,
-a pattern or destructuring binding and a compile-time binding (`x :: v`,
-`comptime(x) := v`) are immutable unless the name is wrapped in `mut(...)`.
-Writing an unmarked one is E0917, for the same four writes (a reassignment, a
-field or element write of its value, a `&mut` lend of a place of it, including
-`y := &mut x`, a `&mut` match scrutinee and a `&mut` capture, and a `&mut self`
-call on it), and `yo fix <path>` repairs it by wrapping the declared name:
-`x := v` becomes `mut(x) := v`, `(x : T) = v` becomes `(mut(x) : T) = v`,
-`x :: v` becomes `mut(x) :: v`, `comptime(x)` becomes `comptime(mut(x))`,
-`.Some(v)` becomes `.Some(mut(v))`, and `{ a, b }` becomes `{ a, mut(b) }`. A
-parameter takes no marker: rebind it by hand (`mut(p_m) := p;`).
-`YO_AUDIT_MUT_BINDINGS=1` prints every write of a binding below module level
-(`[mut-binding] how=… kind=… marked=yes|no`) without rejecting it.
-
-A write through an `Rc` handle is E0919: an assignment to `h.*` or to a place
-under it (`h.*.n = v`, `h.*.items(i) = v`), a `&mut` argument
-(`bump(&mut h.*.n)`), or a `self : &mut Self` method called on such a place
-(`h.*.items.push(v)`). An
-`Rc(T)` is Rust's `Rc`: every copy of the handle shares one cell, so its
-payload is read-only through the handle. Shared state that is
-written goes through a door instead, and the error names them: an
-`Rc(RefCell(T))`, written inside `h.*.with_mut(v => ...)`
-(`std/sync/refcell`); `Rc.get_mut(&mut h)`, `.Some(&mut T)` when no other
-handle shares the cell; `Rc.make_mut(&mut h)`, which moves `h` to a fresh cell
-first when the cell is shared (`T <: Clone`); `Rc.try_unwrap(h)`, the payload
-out of the only handle; a uniquely owned value or `Box(T)`; and
-`Arc(Mutex(T))` or atomics across threads. Which door fits depends on why the
-state is shared, so there is no repair.
+**`--rest-patterns`** writes `.V(..)` for a variant pattern whose sub-patterns
+are all `_` and number two or more, at any depth of a `match` arm: `.Rect(_, _)`
+becomes `.Rect(..)`, so the arm still compiles when `Rect` gains a field
+([Pattern Matching](./PATTERN_MATCHING.md#pattern-forms)). It leaves `.Some(_)`,
+a pattern that binds or names a field, and a tuple or struct pattern. A pattern
+with a comment between its parentheses is reported and left. Nothing is
+evaluated, so a file that does not evaluate is rewritten too.
 
 ## Generic bounds (E0634)
 
@@ -246,12 +200,11 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
 help: add `where(T <: Clone)` to the signature that declares `T`, or `duck(T)` to check this use at each instantiation instead
 ```
 
-The check does not stop at a body's first such use: every site is reported,
-and the file fails. It runs in `check`, `compile`, `build`, `test` and the
+Every such use in a body is reported. The check runs in `check`, `compile`, `build`, `test` and the
 language server, over every module the program reaches, a dependency's
 included. An integer literal of type `T` is
 `T.from_int_literal(0)` under `T <: FromIntLiteral`; `T(0)` is E0634, whose
-help writes it. `yo fix <path> --generic-bounds` (above) writes the bounds it
+help writes it. `yo fix <path> --generic-bounds` writes the bounds it
 can name. A binder whose uses only an instantiation can judge goes in a
 `duck(...)` clause of the signature, and its uses are then checked at each
 instantiation ([FUNCTIONS.md](./FUNCTIONS.md#generic-function)).
@@ -317,9 +270,7 @@ is.
 The third family is **module names**. `check` and `compile` warn once per
 `.yo` file or directory they evaluated whose name holds `_` or an upper-case
 letter, when it is project-local: a `yo.toml` sits at or above it and it is not
-a dependency in the content store (a checkout's own `std` is project-local, an
-installed std is not; cli-case fixtures, `tests/origins/corpus` and
-`issues/repros` are exempt) —
+a dependency in the content store —
 
 ```text
 warning: module file name `string_util.yo` is not kebab-case
@@ -327,9 +278,8 @@ warning: module file name `string_util.yo` is not kebab-case
 help: rename it `string-util.yo`: `yo fix . --module-names` renames every such file and directory under the project and rewrites the imports, `[modules]` entries and `build.yo` roots that reach them
 ```
 
-A module-name warning is never an error, and `yo fmt` does not rename files: a
-file name is a repository fact, so the compiler points at it and
-`yo fix <root> --module-names` (above) renames it.
+`yo fmt` does not rename files; `yo fix <root> --module-names` does
+([above](#rewrites-on-request)).
 
 The compiler also warns of a `match` arm that several earlier arms cover
 together, and of a pattern name that is also a `comptime` parameter or a
@@ -373,16 +323,22 @@ These render with their code and the `explain` tail like any other error, and
 `--error-format json` carries the code, so an error router can branch on the
 family instead of string-matching prose.
 
-```bash
+```text
 $ yo explain E0401
 E0401 — name not found
 
-A name lookup failed: the identifier is not defined in this scope.
+No binding with this name is visible at this point.
 
-...
+Check the spelling first. [...]
 
 Example — this fails:
-    undefined_fn_xyz();
+  main :: (fn() -> unit)({
+    helpr();
+  });
+  helper :: (fn() -> unit)(());
+
+Example — write this instead:
+  [...]
 ```
 
 - `yo explain --list` — every registered code with its one-line title.
@@ -390,9 +346,7 @@ Example — this fails:
 - `yo explain E0401 --lang zh-CN` — the Chinese version of the entry; the
   `YO_LANG=zh-CN` environment variable does the same.
 
-Unknown code? `yo explain` suggests the nearest registered one — the same
-edit-distance engine behind the compiler's own "did you mean" hints for
-misspelled names and enum variants.
+For a code that does not exist, `yo explain` names the nearest one that does.
 
 ## Where an error is reported
 
@@ -401,14 +355,19 @@ parameter, the field a constructor call is missing. An error raised inside the
 standard library, while checking a call you wrote, is reported at that call,
 with the standard-library location as a note:
 
-```
+```text
 error[E0602]: Type P does not implement required trait Display.
-  --> main.yo:5:3
-  |
-5 |   println(p);
-  |   ^^^^^^^
+   --> main.yo:6:3
+   |
+ 6 |   println(&p);
+   |   ^^^^^^^
+help: run `yo explain E0602` for more information
+
 note: raised here, inside the standard library
-  --> /…/std/fmt/index.yo:63:50
+   --> /…/std/fmt/index.yo:59:53
+   |
+59 | println :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> unit)({
+   |                                                     ^^
 ```
 
 ## Where diagnostics surface

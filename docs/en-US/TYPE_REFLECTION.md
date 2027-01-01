@@ -1,6 +1,6 @@
 # Type Reflection
 
-Yo provides compile-time type reflection through the `TypeInfo` enum and `Type.get_info()`. Unlike simple type tag systems, `TypeInfo` carries rich structural metadata — struct fields, enum variants, function parameters, and more — so comptime code can compute values and types from a type's shape.
+`Type.get_info(T)` describes the type `T` to code that runs at compile time: a struct's fields, an enum's variants, a function's parameters. Use it to compute a value or a type from a type's shape. To write one body of a trait for every struct or enum, use the [shape forms](#shape-forms) at the end of this page.
 
 ## Basic Usage
 
@@ -106,10 +106,10 @@ info.is_trait()      // matches .Trait(_, _)
 info.is_void()       // matches .Void
 
 // Numeric guards
-info.is_primitive()  // all primitive variants (Bool, integers, floats, C types, Str)
+info.is_primitive()  // Bool, the integers and floats, the C types, Str (not Unit, not Void)
 info.is_integer()    // Usize, Isize, U8..I64, Char, Short..ULongLong
 info.is_float()      // F32, F64, LongDouble
-info.is_numeric()    // is_integer() || is_float()
+info.is_numeric()    // the integers and floats, ComptimeInt and ComptimeFloat
 info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList
 ```
 
@@ -124,7 +124,7 @@ Arr3 :: [i32 ; 3];
 info :: Type.get_info(Arr3);
 
 elem :: match(info, .Array(e, _) => e, _ => unit);
-comptime_assert(__yo_are_types_compatible(elem, i32), "element is i32");
+comptime_assert(Type.eq(elem, i32), "element is i32");
 
 len :: match(info, .Array(_, l) => l, _ => 0);
 comptime_assert(len == 3, "length is 3");
@@ -168,7 +168,7 @@ comptime_assert(param_count == usize(2), "2 parameters");
 
 ret_is_bool :: match(
   info,
-  .Function(fi) => __yo_are_types_compatible(fi.return_type, bool),
+  .Function(fi) => Type.eq(fi.return_type, bool),
   _ => false
 );
 comptime_assert(ret_is_bool, "returns bool");
@@ -181,14 +181,14 @@ PtrI32 :: *i32;
 info :: Type.get_info(PtrI32);
 
 pointee :: match(info, .Ptr(p) => p, _ => unit);
-comptime_assert(__yo_are_types_compatible(pointee, i32), "pointee is i32");
+comptime_assert(Type.eq(pointee, i32), "pointee is i32");
 ```
 
 ## Metadata Structs
 
 ### TypeFieldInfo
 
-Represents a field in a struct, union, tuple, or module:
+A field of a struct, a union, a tuple or an enum variant:
 
 ```yo
 TypeFieldInfo :: struct(
@@ -205,9 +205,8 @@ Represents an enum variant:
 VariantInfo :: struct(
   name : comptime_str,
   fields : ComptimeList(TypeFieldInfo),
-  _enum_type : Type,
-  // internal: parent enum type
-  _variant_index : usize // internal: variant index
+  _enum_type : Type, // internal
+  _variant_index : usize // internal
 );
 ```
 
@@ -339,14 +338,37 @@ The `Type` type provides static methods for compile-time type analysis:
 | Method                            | Description                                              |
 | --------------------------------- | -------------------------------------------------------- |
 | `Type.get_info(T)`                | Returns `TypeInfo` enum for type `T`                     |
-| `Type.get_struct_fields(T)`       | Returns `ComptimeList(TypeFieldInfo)` for struct `T`     |
-| `Type.get_enum_variants(T)`       | Returns `ComptimeList(VariantInfo)` for enum `T`         |
-| `Type.to_comptime_string(T)`      | Returns type name as `comptime_str`                   |
+| `Type.get_struct_fields(T)`       | Returns `ComptimeList(TypeFieldInfo)` for struct `T`; any other type is a compile error |
+| `Type.get_enum_variants(T)`       | Returns `ComptimeList(VariantInfo)` for enum `T`; any other type is a compile error |
+| `Type.to_comptime_string(T)`      | Returns the type's name as a `comptime_str`, for a message |
 | `Type.eq(A, B)`                   | Exact type equality (nominal — same definition required) |
 | `Type.neq(A, B)`                  | Type inequality (negation of `Type.eq`)                  |
 | `Type.is_compatible_with(A, B)`   | Loose type compatibility (allows coercion)               |
 | `Type.impls(T, Tr)`               | Checks if type `T` implements trait `Tr` (any trait, applied ones such as `Eq(i32)` too) |
 | `Type.contains_rc_type(T)`        | Checks if type contains reference-counted fields         |
+
+### Walking the Fields
+
+A `ComptimeList` has `len()`, and `list(i)` is its element `i`. A compile-time loop walks it:
+
+```yo
+// How many fields of the struct `T` have the type `F`
+count_of :: (fn(comptime(T) : Type, comptime(F) : Type) -> comptime(usize))({
+  fields :: Type.get_struct_fields(T);
+  mut(n) :: usize(0);
+  mut(i) :: usize(0);
+  while(comptime(i < fields.len()), i = (i + usize(1)), {
+    if(Type.eq(fields(i).field_type, F), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+
+Pixel :: struct(r : u8, g : u8, b : u8, depth : f32);
+comptime_assert(count_of(Pixel, u8) == usize(3), "r, g and b");
+comptime_assert(Type.get_struct_fields(Pixel)(usize(3)).name == "depth", "the last field");
+```
 
 ### Type Equality vs Compatibility
 
@@ -378,7 +400,6 @@ comptime_assert(Type.eq(struct(x : i32), struct(x : i32)), "two anonymous record
 comptime_assert(Type.neq(struct(x : i32), A), "an anonymous record is not A");
 comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into A");
 ```
-
 
 ## Shape Forms
 

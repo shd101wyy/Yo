@@ -194,8 +194,9 @@ eval_int_only :: (fn(v : Value(i32)) -> i32)(
 ```
 
 An arm for an excluded variant is an error (E0608): no `Value(i32)` holds a
-`.BoolVal`. In a generic function over `Value(T)` every variant's arm is
-needed, because each instantiation excludes different ones.
+`.BoolVal`. A generic function over `Value(T)` is checked for each `T` it is
+called with: an arm may be left out only when no call has a `T` whose values hold that variant (E0607
+otherwise, with a note at the call).
 
 ### Type Identity and Construction
 

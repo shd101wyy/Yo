@@ -2,7 +2,7 @@
 
 **Severity:** S3: documentation. A reader who trusts the first writes a contract that is false at run time; the second is an E0901 for whoever copies it.
 
-**2026-12-31:** half repaired. The lemma example takes `xs : &ArrayList(i32)`; the sentence about the frame of a call still stands.
+**Status:** fixed 2027-01-01 (v0.3.0). The lemma example takes `xs : &ArrayList(i32)` since 2026-12-31, and the sentence about the frame of a call now names cells, atomics and a module's `mut` variables.
 
 **Found:** 2026-12-24, while `plans/reference/VERIFICATION_COVERAGE.md` was written. Both are in
 `docs/en-US/FORMAL_VERIFICATION.md` and its `docs/zh-CN/` twin. Seen with the released v0.2.93.

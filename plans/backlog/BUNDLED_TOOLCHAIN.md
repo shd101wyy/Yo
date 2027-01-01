@@ -1,9 +1,9 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stages S0, S1 and S3 are done: on a Linux and on a Windows host the bundled toolchain is the default.** The archives of these
-four hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed with them on Linux (run
+**Status: DECIDED 2026-12-25; stages S0 to S3 are done: on a Linux, a macOS and a Windows host the bundled toolchain is the default.** The archives of the
+six hosts are published (release `toolchain-22.1.8-3`) and pinned in `yo` (`toolchain.lock`). G-T passed with them on Linux (run
 52981205157 on 1d4a7e535a: 28 jobs, Debian and Alpine, x86_64 and aarch64) and on Windows (run 52998380797 on 970b522715: ten
-jobs, x86_64 and arm64). macOS (S2) is the default in v0.2.100: its archives are published, and no `yo` pins them yet. The maintainer decided the goal and the shape; the
+jobs, x86_64 and arm64). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the

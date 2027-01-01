@@ -1,5 +1,9 @@
 # Error Trait, TypeId, and Dynamic Downcasting — Design & Implementation Plan
 
+**Status: LANDED.** `std/error.yo` has the `Error` trait, `AnyError` (`Box(Dyn(Error))`), `root_cause` and `error_chain`; `downcast(&e.*, T)` gives an
+`Option(&T)`. The manual is `docs/en-US/ERROR_HANDLING.md`. The text below is the plan as it was written; the signatures in the
+tree differ from its.
+
 ## Motivation
 
 Yo needs a robust error handling story with:

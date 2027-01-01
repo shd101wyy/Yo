@@ -5,23 +5,21 @@
 > [`plans/archive/EXPLICIT_ALLOCATORS.md`](../archive/EXPLICIT_ALLOCATORS.md).
 > This page is the short authoritative list of what was decided.
 >
-> **Amended 2026-10-24 (decided by the maintainer, not yet built):**
+> **Amended 2026-10-24 (decided by the maintainer, built):**
 > [`plans/reference/ALLOCATOR_PLACEMENT.md`](ALLOCATOR_PLACEMENT.md) deletes the allocation scope below:
 > `with_allocator`, `current_allocator`, a task keeping its scope, and containers following the scope. A creation
-> without `alloc :` goes to the global allocator, and the containers take `alloc :` instead of `new_in`. That is B1
-> at v0.2.71 and B2 at v0.2.72. This page is rewritten when B2 lands.
+> without `alloc :` goes to the global allocator, and the containers take `alloc :` instead of `new_in`. Where the text
+> below speaks of the scope, that page is right.
 >
 > **Amended 2026-10-28 (built, v0.2.73 window): allocator interface version 2 Generation B and placement B2a.**
 > std speaks version 2 (`alloc(ctx, size, align)`, `realloc(ctx, ptr, old_size, new_size, align)`,
 > `free(ctx, ptr, size, align)`; `Allocator.alloc/realloc/free` take the size and alignment too). The containers take
 > `(alloc : Option(Allocator)) ?= .None` on `new`/`with_capacity`, `new_in`/`with_capacity_in` are deleted, and
-> `clone_in(a)` places a copy (`ArrayList`, `HashMap`, `String`, `StringBuilder`). B2b (the codegen scope) is still
-> to come, so the full rewrite waits for it.
+> `clone_in(a)` places a copy (`ArrayList`, `HashMap`, `String`, `StringBuilder`).
 >
 > **Amended 2026-10-24 (maintainer decision, built):** `std/arena` is deleted, with its `--debug-heap` exit
-> listing (the codegen hook `__yo_debug_heap_on` went with it). The `Arena` bullets below are history; std ships
-> no arena until [`plans/backlog/ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md)'s
-> `FixedBufferAllocator` (A1) and `ArenaAllocator` (A3).
+> listing (the codegen hook `__yo_debug_heap_on` went with it). The `Arena` bullets below are history; std's
+> arenas are those of `std/heap` ([`plans/backlog/ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md)).
 
 ## The model
 

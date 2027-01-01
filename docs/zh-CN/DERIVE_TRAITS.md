@@ -1,16 +1,16 @@
-# 派生特征（Derive Traits）
+# 派生 trait（Derive Traits）
 
-`derive` 是一个编译期内建函数，可以自动为结构体和枚举类型生成特征实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
+`derive` 是一个编译期内建函数，可以自动为结构体和枚举类型生成 trait 实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
 
-`derive` 自己生成七个特征的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（`std/prelude`）以及 `Debug`（`std/fmt`）。这个列表是封闭的：其他任何特征都请手写 `impl`（[见下文](#需要手写-impl-的特征)），`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）也不例外。
+`derive` 自己生成七个 trait 的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（在 prelude 中）以及 `Debug`（`std/fmt`）。这个列表是封闭的：其他任何 trait 都请手写 `impl`（[见下文](#需要手写-impl-的-trait)），`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）也不例外。
 
-`derive` 按参数所指的是哪个特征来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Debug` 的特征不是 std 的 `Debug`（`derive` 会拒绝它，并提示手写 `impl`）。
+`derive` 按参数所指的是哪个 trait 来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Debug` 的 trait 不是 std 的 `Debug`（`derive` 会拒绝它，并提示手写 `impl`）。
 
 ## 基本用法
 
 ```yo
 { assert } :: import("std/assert");
-{ Debug } :: import("std/fmt"); // `Debug` 是 std/fmt 的特征
+{ Debug } :: import("std/fmt"); // `Debug` 是 std/fmt 的 trait
 Point :: struct(x : i32, y : i32);
 derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug, Default);
 
@@ -22,9 +22,22 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`derive` 接受一个类型作为第一个参数，后面跟一个或多个特征表达式。参数化特征如 `Eq` 和 `Ord` 需要显式类型参数（例如 `Eq(Point)`）。无参数特征如 `Hash`、`Clone` 和 `Debug` 可以直接使用名称。
+`derive` 接受一个类型作为第一个参数，后面跟一个或多个 trait 表达式。参数化 trait 如 `Eq` 和 `Ord` 需要显式类型参数（例如 `Eq(Point)`）。无参数 trait 如 `Hash`、`Clone` 和 `Debug` 可以直接使用名称。trait 按从左到右的顺序派生，因此依赖其他 trait 的 trait 要写在后面：先 `Eq`，再 `Ord`。
 
-## 标准可派生特征
+## 标准可派生 trait
+
+### Copy
+
+让值在本应移动的地方被复制：绑定、实参或返回之后，源值仍可使用。复制的是值的字节，因此每个字段都必须是 `Copy`，实现了 `Drop` 的类型不能是 `Copy`。`Copy` 要求 `Clone`：两者一起派生。
+
+```yo
+Id :: struct(value : u32);
+derive(Id, Copy, Clone);
+
+a := Id(value : u32(7));
+b := a; // 一份副本：`a` 仍可使用
+assert(a.value == b.value, "两个值");
+```
 
 ### Eq
 
@@ -49,12 +62,12 @@ assert(Shape.Circle(i32(5)) == .Circle(i32(5)), "same circle");
 
 ### Hash
 
-生成 `hash(self, &mut hasher)` —— Rust 风格的 `Hash` 方法，把值的"身份"字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(value)` 用它对单个值求哈希。
+生成 `hash(self, &mut hasher)` —— Rust 风格的 `Hash` 方法，把值的"身份"字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(&value)` 用它对单个值求哈希。
 
 ```yo
 { hash_one, DefaultHasher } :: import("std/hash");
 derive(Point, Hash);
-// Point 现在实现了 Hash 特征
+// Point 现在实现了 Hash trait
 h := hash_one(Point(i32(1), i32(2))); // 单个值 → u64
 mut(hasher) := DefaultHasher.new(); // 或把多个值流式喂进同一个 hasher
 Point(i32(1), i32(2)).hash(&mut hasher);
@@ -62,7 +75,7 @@ Point(i32(3), i32(4)).hash(&mut hasher);
 combined := hasher.finish();
 ```
 
-（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 按句柄持有的值渲染（[TRAITS.md](./TRAITS.md#解引用)）。
+（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。没有 `Hash` 的字段在该值第一次被哈希的地方报错，而不是在 `derive` 那一行。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 按句柄持有的值渲染（[TRAITS.md](./TRAITS.md#解引用)）。
 
 ### Clone
 
@@ -77,10 +90,10 @@ p2 := p.clone();
 
 ### Ord
 
-生成字典序排序，从左到右比较字段。需要显式类型参数：`Ord(Type)`。对于枚举类型，先按判别值排序，再按字段值排序。
+生成字典序排序，从左到右比较字段。需要显式类型参数：`Ord(Type)`。对于枚举类型，先按判别值排序，再按字段值排序。`Ord` 要求 `Eq`。
 
 ```yo
-derive(Point, Ord(Point));
+derive(Point, Eq(Point), Ord(Point));
 
 p1 := Point(i32(1), i32(2));
 p2 := Point(i32(1), i32(3));
@@ -105,7 +118,7 @@ d := (Config <: Default).default();
 
 ### Debug
 
-生成结构化渲染：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。类型名不带参数列表：泛型类型的派生 `Debug` 为实例 `Box(i32)(value : 6, tag : 2)` 写出 `Box(6, 2)`，所有实例共用同一个函数体。于是一个类型可以同时拥有面向**开发者**的渲染和面向**用户**的 `Display`。
+生成结构化渲染：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。类型名不带参数列表（[见下文](#泛型类型)）。于是一个类型可以同时拥有面向**开发者**的渲染和面向**用户**的 `Display`。
 
 ```yo
 derive(Point, Debug);
@@ -116,15 +129,32 @@ p := Point(i32(1), i32(2));
 
 `Display` 不能派生：结构化渲染**不是**面向用户的消息，错误类型会打印出 `JsonError.UnexpectedEnd`，而它想要的是 `unexpected end of input`。需要结构时用 `Debug`，需要文字消息时手写 `Display`（[见下文](#error)）。
 
-## 多个特征
+## 多个 trait
 
-可以在一次调用中使用可变编译期参数派生多个特征：
+一次调用可以接收任意多个 trait：
 
 ```yo
 derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug);
 ```
 
-这等同于为每个特征分别调用 `derive`。
+这等同于按同样的顺序为每个 trait 分别调用 `derive`。
+
+## 泛型类型
+
+泛型类型的 `derive` 先写绑定者 `generic(...)`，再写每个实例要满足的约束 `where(...)`，然后是类型和 trait。满足约束的实例就拥有派生的实现：
+
+```yo
+{ println, Debug } :: import("std/fmt");
+Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
+derive(generic(T : Type), where(T <: (Clone, Eq(T), Debug)), Tagged(T), Clone, Eq(Tagged(T)), Debug);
+
+main :: (fn() -> unit)({
+  a := Tagged(i32)(value : i32(6), tag : i32(2));
+  println(&(a == a.clone())); // true
+  println(&a.debug_string()); // Tagged(6, 2)
+});
+export(main);
+```
 
 ## 枚举支持
 
@@ -140,13 +170,13 @@ Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
 derive(Shape, Eq(Shape), Clone, Debug);
 ```
 
-对于无字段枚举，相等性和排序基于变体判别值。对于带字段枚举，先检查变体，然后比较字段。
+相等性和排序都先看变体，再看字段。
 
 ## 要求
 
-结构体或枚举中的每个字段类型必须已经实现了要派生的特征。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。整数类型和 `bool` 实现了全部七个可派生的特征，`f32` 与 `f64` 实现除 `Hash` 之外的，`String` 实现除 `Copy` 之外的。
+结构体或枚举中的每个字段类型必须已经实现了要派生的 trait。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。整数类型和 `bool` 实现了全部七个可派生的 trait，`f32` 与 `f64` 实现除 `Hash` 之外的，`String` 实现除 `Copy` 之外的。
 
-可以出现在字段中的 std 类型实现了五个需要字段类型的可派生特征（`Eq`、`Ord`、`Hash`、`Default`、`Debug`）中的下列几个，并且都要求其元素、键和值类型也实现该特征：
+可以出现在字段中的 std 类型实现了五个需要字段类型的可派生 trait（`Eq`、`Ord`、`Hash`、`Default`、`Debug`）中的下列几个，并且都要求其元素、键和值类型也实现该 trait：
 
 | 字段类型 | `Eq` | `Ord` | `Hash` | `Default` | `Debug` |
 | --- | --- | --- | --- | --- | --- |
@@ -165,7 +195,7 @@ derive(Shape, Eq(Shape), Clone, Debug);
 
 ## 派生写在哪里
 
-`derive` 写在声明该类型的模块里，和一个在自己模块里没有任何自有声明的手写实现一样（见 [TRAITS.md](./TRAITS.md)）。写在其他模块里是 `E0643`。如果类型带有 `_` 私有字段，而 `derive` 写在另一个目录的模块里，则报 `E0405` 并指出该字段：派生的实现会读取每一个字段，派生的 `Clone` 还会用它们构造值。
+`derive` 写在声明该类型的模块里。写在其他模块里是 E0643，这是所有 impl 共同的规则（[TRAITS.md](./TRAITS.md#一致性每个类型对每个-trait-只有一个-impl)）。如果类型带有 `_` 私有字段，而 `derive` 写在另一个目录里，则报 E0405 并指出该字段，因为派生的实现会读取每一个字段。
 
 ```yo ignore
 // lib/counter.yo 声明了 `Counter :: struct(name : i32, _count : i32);`
@@ -198,13 +228,13 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-上面的要求对容器同样适用：`ArrayList` 实现了 `Eq`、`Ord`、`Hash`、`Clone`、`Display` 和 `Debug`，所以这些特征都可以为 `Node` 派生。缺少某个特征的容器会阻止持有它的类型派生该特征：`HashSet` 没有 `Ord`，所以带有 `HashSet` 字段的类型不能派生 `Ord`。
+上面的要求对容器同样适用：`ArrayList` 实现了 `Eq`、`Ord`、`Hash`、`Clone`、`Display` 和 `Debug`，所以这些 trait 都可以为 `Node` 派生。缺少某个 trait 的容器会阻止持有它的类型派生该 trait：`HashSet` 没有 `Ord`，所以带有 `HashSet` 字段的类型不能派生 `Ord`。
 
 在这种形态上同样可以派生 `Clone`：`derive(Node, Clone)` 让克隆得到自己的 `children` 列表。没有它，`Node` 只能被移动。
 
-## 需要手写 `impl` 的特征
+## 需要手写 `impl` 的 trait
 
-对七个之外的任何特征使用 `derive` 都是错误 E0635，错误信息会提示手写 `impl`。`impl` 写在类型旁边，它的函数体就是运行的代码。
+对七个之外的任何 trait 使用 `derive` 都是错误 E0635，错误信息会提示手写 `impl`。`impl` 写在类型旁边，它的函数体就是运行的代码。
 
 当函数体对每个字段都是同一个步骤（例如逐个求和或访问）时，把这一步写成一个带约束的泛型辅助函数，再给每个类型写一行 `impl`，其函数体为 `Type.fold_fields(self, init, helper)`：该形式对每个字段调用一次辅助函数，因此新增字段时 `impl` 也随之跟上。同时读取两个值（`Eq` 与 `Ord` 的形状）写作 `Type.fold_fields2(lhs, rhs, init, helper, mismatch)`，由一个值逐字段得到新值（`Clone`）写作 `Type.map_fields(self, ctx, helper)`，只凭类型构造值（`Default`）写作 `Type.build(Self, ctx, helper)`，字段可能失败时写作 `Type.try_build`。见 [形状形式](./TYPE_REFLECTION.md#形状形式shape-forms)。
 
@@ -240,7 +270,7 @@ impl(
 
 ### ToJson / FromJson
 
-`std/encoding/json` 定义了这两个特征：`to_json` 构造一个 `JsonValue`，`from_json` 把它解码为 `Result(Self, JsonError)`。结构体逐个字段地手写它们，每个字段通过其类型自己的实现编码和解码：
+`std/encoding/json` 定义了这两个 trait：`to_json` 构造一个 `JsonValue`，`from_json` 把它解码为 `Result(Self, JsonError)`。结构体逐个字段地手写它们，每个字段通过其类型自己的实现编码和解码：
 
 ```yo
 { String } :: import("std/string");

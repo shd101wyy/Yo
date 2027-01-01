@@ -7,7 +7,7 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** DONE 2026-10-03: F0–F3 landed in #1073 and #1085 (await-site fusion on by default, std/raw 1.00–1.01; `YO_ASYNC_FUSION=0` disables it). Moved to reference/ as the design record of the fused lowering. Later fixes: #1325, #1538, #1695, #1729, #1817.
 
-**Status:** BACKLOG. Written 2026-09-29; not started. It is the detailed
+**Status: history** (the first banner). Written 2026-09-29 as the detailed
 design for one option in `plans/archive/ASYNC_STATE_MACHINE_GENERATION.md` phase 7
 ("embedding an immediately awaited child's machine in the parent's slot"),
 and it is built on that plan's phase 4 IR and phase 5 single-pass emitter.

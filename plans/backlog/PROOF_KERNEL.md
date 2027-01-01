@@ -1,7 +1,8 @@
 # A proof kernel written in Yo
 
 **Status: DECIDED 2026-12-19 (maintainer) — backlog. Published: K0 and K1 (v0.2.92), K2 (v0.2.93), KS, KY and KR
-(v0.2.95). Next: KE (§11.2), then K4 and K5. K3 (Mathlib) and K6 are planned for v0.3.4.**
+(v0.2.95), KE's setting `--proved-checks erase` (v0.2.100, §11.2). Next: K4 and K5, then K6. Of K3 the kernel has accepted Lean's core
+and all of Mathlib, once ([`KERNEL_LEAN_CORE_TRIAL`](KERNEL_LEAN_CORE_TRIAL.md)); the nightly run is not built.**
 
 > **Audited 2026-12-29 (issue #2910).** What it changed is folded into the text: what an erased check may take with it
 > (§11.5), the two questions a prover without a solver can answer about a wrong contract and an author's way out

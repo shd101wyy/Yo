@@ -1,5 +1,9 @@
 # Immutable UTF-8 String Design for Yo
 
+**Status: LANDED, and its central decision is reversed.** A `String` is a value with one owner that its `&mut self` methods write in place
+([`STRING_VALUE_SEMANTICS`](../archive/STRING_VALUE_SEMANTICS.md)); positions are byte offsets. The manual is `docs/en-US/STRINGS.md`. What still holds
+below is the UTF-8 encoding and that no outside library is used.
+
 ## Overview
 
 Yo has an immutable UTF-8 String type implemented natively in Yo without external dependencies.

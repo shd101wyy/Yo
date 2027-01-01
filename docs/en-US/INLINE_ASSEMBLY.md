@@ -69,6 +69,12 @@ On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). 
 
 The value or target is the last argument of an operand: an argument after it is a compile error (E0967).
 
+In AT&T syntax a constant carries a `$`, so a `const_val` used as an immediate is written `${c}`; a bare `{c}` is the memory at that address:
+
+```yo
+four := unsafe(asm("movl ${c}, {r}", out("r", reg, i32), const_val("c", 4)));
+```
+
 The type of an operand is an integer, a float, a pointer or `bool`. Anything else (`String`, `ArrayList`, a struct, a handle) is a compile error.
 
 ### Outputs

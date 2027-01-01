@@ -1,5 +1,9 @@
 # WASM Support
 
+**Status: LANDED.** The two targets are `wasm32-unknown-emscripten` and `wasm32-wasip1`, by these names alone, and both are built with
+`emcc`. Both go through the C backend. The plan that removes Emscripten is [`DIRECT_WASM_BACKEND`](../backlog/DIRECT_WASM_BACKEND.md) §9. The manual is
+`docs/en-US/WASM.md`. Counts and names of test files below are those of the day they were written.
+
 Yo compiles to WebAssembly via two target modes: **Emscripten** (Node.js + browser) and
 **standalone WASI** (wasmtime/wasmer). Both use `emcc` as the C compiler.
 

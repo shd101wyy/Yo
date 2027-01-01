@@ -1,15 +1,12 @@
 # Allocator placement: global by default, placement by argument
 
-> **Trued 2026-11-07 (plans audit after VBD):** Decided 2026-10-24. Trued 2026-11-07: A1 (#1572), A2 (#1613), B1 (#1614) and B2 (B2a with allocator v2, B2b #1757) have landed, and the `Box` layout L2/L3 ride decision 49 S2 (v0.2.78/v0.2.79). Step C, the root `global_allocator` declaration, has not started; it moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7 (phase C0) on 2026-11-24, with its §6 C, §7 C tests, §9, §10.1 C1–C3 and C5–C7 and §11.2–§11.3. Examples spelled `rc(...)` predate static-argument inference B3: read them as `Rc.new(...)`.
+> **Trued 2026-11-07 (plans audit after VBD):** Decided 2026-10-24. Trued 2026-11-07: A1 (#1572), A2 (#1613), B1 (#1614) and B2 (B2a with allocator v2, B2b #1757) have landed, and the `Box` layout L2/L3 ride decision 49 S2 (v0.2.78/v0.2.79). Step C, the root `global_allocator` declaration, is built too; its design moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7 (phase C0) on 2026-11-24, with its §6 C, §7 C tests, §9, §10.1 C1–C3 and C5–C7 and §11.2–§11.3. Examples spelled `rc(...)` predate static-argument inference B3: read them as `Rc.new(...)`.
 
 > **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); landed with UA-B, v0.2.94):** `Pragma.AllowUnsafe` is deleted. A user allocator is built with `Allocator.from(&STATE)`, or with `Allocator.from_raw(state)` inside `unsafe(...)`, never with a struct literal: `Allocator`'s two words are private to std, so passing one needs no wrap. Every "file with the pragma" below reads "a call inside `unsafe(...)`".
 
 > **Status: Landed (A1, A2, B1, B2); step C moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md`.** Decided 2026-10-24
-> (maintainer adopted the advisor's verdict). A1 is #1572 (merged; it ships in v0.2.70). A2 and B1 are implemented
-> for v0.2.71 (branches `vbd/alloc-placement-a2` and `vbd/alloc-placement-b1`, stacked; 2026-10-25). B2a is
-> implemented with allocator v2 Generation B (branch `vbd/alloc-v2-gen-b-r2`, 2026-10-28; "As built" under §6 B2).
-> B2b is implemented on `vbd/b2b-delete-current-allocator` (v0.2.75, stacked on V5 cells Generation B; "As built"
-> under §6 B2). Releases: `plans/archive/VBD_RELEASE_SCHEDULE.md` (revision of 2026-10-24). Line numbers are develop's
+> (maintainer adopted the advisor's verdict). A1 is #1572 (v0.2.70), A2 and B1 are in v0.2.71, B2a came with
+> allocator v2 Generation B and B2b in v0.2.75 ("As built" under §6 B2). Releases: `plans/archive/VBD_RELEASE_SCHEDULE.md` (revision of 2026-10-24). Line numbers are develop's
 > at `82671f612`. The maintainer's criterion: "Yo should be as explicit as possible because it is written by LLMs;
 > no backward compatibility; do things right." His answer to the verdict: "Adopt as recommended". This plan
 > replaces a same-day first draft (the "hybrid", §8 item 1). It amends `plans/reference/EXPLICIT_ALLOCATORS.md`
@@ -27,8 +24,8 @@
 > an `Rc`/`Arc` without a second cell (§2.4), so V2b B13 gains nothing for placement. V5 Generation A must keep
 > that true once `Rc`/`Arc` stop being `ref` structs (§2.4, §7).
 >
-> **Amended 2026-10-24 (maintainer decision: `std/arena` deleted).** std ships no arena until
-> `ZIG_STYLE_ALLOCATORS.md` A1/A3 land. The examples below use any `Allocator` value `a` instead of an `Arena`;
+> **Amended 2026-10-24 (maintainer decision: `std/arena` deleted).** std's arenas are those of `std/heap`
+> (`ZIG_STYLE_ALLOCATORS.md` A1/A3). The examples below use any `Allocator` value `a` instead of an `Arena`;
 > §4's arena rows describe the deleted `std/arena` and apply to A3's `ArenaAllocator` when it lands; §5's
 > `Arena.scoped` line went with the module; §7's arena tests use a counting allocator defined in the test file.
 >

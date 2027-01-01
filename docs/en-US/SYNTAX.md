@@ -18,9 +18,8 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`main` must return `unit`, and the compiler rejects any other result type. A
-program body runs on a worker thread for its large stack, so a value returned
-from `main` would have nowhere to go. Set a process exit status with `exit(code)` from `std/process`:
+`main` must return `unit`, and the compiler rejects any other result type. Set
+the process exit status with `exit(code)` from `std/process`:
 
 ```yo
 { exit } :: import("std/process");
@@ -66,10 +65,8 @@ func(x, y); // a function call with two arguments x and y.
 (:=)(x2, true);
 (::)(y2, 14);
 // although normally we won't write like this ^
-// There is no arithmetic precedence in Yo
-// Except for the "." which is not treated as an operator, but it has the highest precedence.
-// "." has its own parsing rules, for example a.b + c.d is parsed as .(a, b) + .(c, d)
-// Every infix operator takes two arguments on its left and right.
+// "." is not an operator. It binds tighter than every operator:
+// a.b + c.d is (a.b) + (c.d)
 //
 // Yo has NO operator precedence. A chain of the SAME operator is
 // left-associative, so no parentheses are needed:
@@ -83,10 +80,15 @@ func(x, y); // a function call with two arguments x and y.
 3 + (4 - 5);
 // or
 (3 + 4) - 5;
+// `:=`, `=`, `::` and `=>` are operators too, so what stands on their right
+// is parenthesized when it is an infix expression:
+//   sum := 3 + 4; // error[E0003]
+sum := (3 + 4);
 
 // Yo has a CLOSED operator set.
-// A run of operator characters is split greedily against two fixed tables;
+// A run of operator characters is split greedily against these fixed tables;
 // anything not in them is a LEX ERROR, not a user-defined operator.
+//   three-char: ==> (contract clauses only)
 //   two-char: != && -> :: := <: << <= == => >= >> ?= ||
 //   one-char: ! % & * + - / : < = > ? ^ | ~
 //   dot family: . .. ..= ...
@@ -113,35 +115,20 @@ Variables in Yo are declared with `:=` (runtime) or `::` (compile-time).
 
 ```yo
 // "comptime" here means compile-time known
-x := 5; // x: i32, runtime variable
-y :: 5; // y: comptime_int, compile-time variable
-// with explicit type declaration
-(x : i32) = 5; // x: i32, runtime variable
-(comptime(y) : comptime_int) = 5; // y: comptime_int, compile-time variable
-// or
-comptime(y) := 5;
-
-// (:) function is used to denote a type
-// (=) function is used to update a variable with a new value, or initialize a variable with a value
-// (:=) function is used to denote a runtime variable with type inferred
-// (::) function is used to denote a comptime variable with type inferred
-x : i32; // Define a runtime variable
-comptime(x) : i32; // Define a compile-time variable
-// Initialize variables
-(comptime(x) : comptime_int) = 12;
-(y : i32) = 14;
-(z : i32) = 16;
-
-// can be written as:
-(=)((:)(comptime(x), comptime_int), 12);
-(=)((:)(y, i32), 14);
-(=)((:)(z, i32), 16);
-
-// They are equivalent to the following:
-x :: 12;
-y := 14;
-z := 16;
+a := 5; // a : i32, a run-time variable
+b :: 5; // b : comptime_int, a compile-time constant
+comptime(c) := 5; // the same as `c :: 5`
+// With the type written, the operator is `=`
+(d : i32) = 5; // d : i32, a run-time variable
+(comptime(e) : comptime_int) = 5; // e : comptime_int, a compile-time constant
+// A declaration without a value is given one before the first read
+f : i32;
+f = 14;
+// These operators are functions too: `:` gives a type, `=` initializes or writes
+(=)((:)(g, i32), 16); // the same as `(g : i32) = 16`
 ```
+
+`:=` and `::` take the type from the value, so `(x : T) := v` and `(x : T) :: v` are error E0647.
 
 ### Bindings are immutable unless declared `mut(name)`
 
@@ -265,6 +252,19 @@ println(&x); // Compiler Error: x is uninitialized.
 x = 1; // x : i32, initialized
 ```
 
+### Other literals
+
+`true` and `false` are the two `bool` values. An integer may be written in hexadecimal (`0xFF`), binary
+(`0b1010`) or octal (`0o17`), and the digits of a decimal number may be separated with `_` (`1_000_000`). A
+number with a fractional part or an exponent is a float: `1.5`, `1e5`.
+
+A character literal is an untyped integer, the code point of the one character between the quotes: `'a'` is
+97 and `'\n'` is 10. It fits every integer slot that holds the value, so a byte is compared as `b == 'a'`. A
+character with a type of its own is a `rune` (`std/string`).
+
+A `"…"` literal is a `&(str, static)`, and a template `` `…${x}…` `` is a `String`; both are in
+[STRINGS.md](./STRINGS.md).
+
 ### Integer literals and compile-time integers
 
 An integer literal, a `::` constant and a folded constant expression have type `comptime_int`,
@@ -291,10 +291,14 @@ sizes :: [200, 300];
 (i : Array(u8, 2)) = sizes; // error[E1102]: the compile-time value 300 does not fit in u8
 ```
 
+Without a slot the elements stay `comptime_int`, and such an array has no run-time form: `i := [1, 2, 3]` is
+an error. Give one element a type, `[i32(1), 2, 3]`, or write the array's type.
+
 A compile-time `f32` is the `f32` the same expression has at run time: an integer or a float
 literal is rounded to `f32` once, from its digits, and so is the result of each operation
 (`f32(16777217) == f32(16777216.0)`). A `comptime_float` constant is held as an `f64`, so in an
-`f32` slot that `f64` is rounded.
+`f32` slot that `f64` is rounded. Two untyped constants of an operator are of one kind: `7.0 / 2` is
+E0601, `7.0 / 2.0` is 3.5, and beside an `f64` value both `x / 2` and `x / 2.0` are accepted.
 
 With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64`) when it becomes
 a runtime value, and it must fit that type as it must fit a written one: `x := 5000000000` is
@@ -348,10 +352,11 @@ Every way a runtime operation can fail falls into one of three tiers:
 
 | Operation | Behavior |
 | --- | --- |
-| `+`, `-`, `*` overflow; `-MIN` | abort: `integer addition overflow (at …)`. Applies to every integer width, signed and unsigned |
+| `+`, `-`, `*` overflow; `-MIN` | abort: `integer addition overflow (at …)`, and the same with `subtraction`, `multiplication` and `negation`. Applies to every integer width, signed and unsigned |
 | `/` or `%` by zero; `MIN / -1` | abort: `integer division or remainder by zero (at …)` |
 | shift count ≥ width | abort: `shift count out of range: 64 not in [0, 64) (at …)` |
-| `Array(T, N)` / `s.as_bytes()(i)` index out of range | abort: `index out of bounds: i not in [0, n) (at …)` |
+| an index out of range: `a(i)` on an `Array(T, N)` | abort: `index out of bounds: 5 not in [0, 3) (at …)` |
+| an index out of range: `xs(i)` on an `ArrayList`, a `[T]` or any other type with an `Index` impl | abort: the false `requires` of its `index`, `requires failed: … (at …)` |
 | float → integer cast | saturates at the target's MIN/MAX; `NaN` becomes `0` |
 | integer → narrower integer cast | truncates |
 | float `+`, `-`, `*`, `/` and `%` | IEEE results (`inf`, `nan`), rounded once per operation on every target: `(a * b) + c` is never fused, and `a.mul_add(b, c)` (`std/math`) is the form that rounds once. Never aborts |
@@ -388,15 +393,16 @@ use_cond :: (fn(x : i32) -> unit)(
 );
 ```
 
-> Note: The last condition must be compile-time known value `true` to act as the default case.
+The last condition must be `true`, known at compile time: it is the default case. A `cond` without it is an
+error, also when its arms are `unit`.
 
 ### if/else
 
-`if(condition, then, else)`
+`if(condition, then)` or `if(condition, then, else)`
 
-`if` is a builtin, sugar for `cond`: the compiler desugars every `if(...)`
-call to `cond(condition => then, true => else)` at parse time, so every
-later pass (including the async state machine) sees a real `cond` node.
+`if(c, a, b)` is `cond(c => a, true => b)` written shorter, and `if(c, a)` is
+`cond(c => a, true => ())`, so an `if` without `else` has the type `unit`. An
+`if` is an expression: `x := if(c, i32(1), i32(2))`.
 
 Usage:
 
@@ -404,7 +410,6 @@ Usage:
 { println } :: import("std/fmt");
 
 main :: (fn() -> unit)({
-  // If no return type, it is unit
   number := 3;
 
   if(
@@ -449,7 +454,9 @@ factorial2 :: (fn(n : i32) -> i32)({
 
 `continue` in the body goes on with the step, then the condition; `break`
 leaves the loop. A `break` or `continue` written in the condition or in the
-step belongs to the loop around it, and is an error when there is none.
+step belongs to the loop around it, and is an error when there is none. `break`,
+`continue` and `return(...)` are written last in their block: a statement after
+one in the same block is an error.
 
 A loop's proof clauses are arguments in its head, after the step and before
 the body: `while(condition, [step,] [invariant(p),]... [decreases(m),] body)`,
@@ -503,16 +510,35 @@ IntoIterator :: trait(
 );
 ```
 
-`for` is a builtin that the compiler desugars at parse time into a `while` loop that calls `.next()` and pattern-matches on the `Option` it returns:
+`for(source, x => body)` is a builtin: it calls `next()` on an iterator until it
+answers `.None`, and gives each item to the body. What stands before the comma
+decides how the elements are held:
 
-```yo
-// for loop syntax
-for(iter_expr, variable => {
-  // body
-});
-```
+| Loop | `x` is | The collection |
+| --- | --- | --- |
+| `for(xs, x => …)` | the element itself | is consumed: a later use of `xs` is E0901 |
+| `for(&xs, x => …)` | a `&T`, read with `x.*` | stays; the body may read it but not write it (E0911) |
+| `for(&mut xs, x => …)` | a `&mut T`, and `x.* = …` writes the element | stays; the body reaches it only through `x` (E0911) |
+| `for(iterator, x => …)` | the iterator's item | is held as the iterator holds it |
 
-`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: reading one goes inside `unsafe(...)`, and the collection must outlive the walk. The body owns each element, and the element's binding is immutable, so changing one starts with `mut(y) := x;`. In-place mutation of the elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
+- **By value.** `for(xs, …)` walks `xs.into_iter()`. To keep the collection,
+  walk it with `&xs`, or walk a copy, `for(xs.clone(), …)`. The binding of an
+  element is immutable; a body that changes one starts with `mut(y) := x;`.
+- **Maps** give the key and the value: `for(&m, (k, v) => …)` and
+  `for(&mut m, (k, v) => …)`, where the key is read-only. By value a map gives
+  a `Tuple(K, V)`.
+- **Which collections.** Every std collection and every `Array(T, N)` has the
+  value and the read walk. `HashSet`, `BTreeSet` and `PriorityQueue` have no
+  `&mut` walk, because a write would break their order. A `String` and a `str`
+  have no walk of their own: say which, `s.chars()`, `s.char_indices()` (each
+  rune with its byte offset), `s.bytes()` or `s.lines()`.
+- **Ranges** are iterators: `for(i32(0) .. i32(3), i => …)` gives 0, 1, 2.
+- **To grow or read a list while walking it**, walk its positions:
+  `for(xs.indices(), i => …)` with `xs(i)`.
+- **Behind an `Rc`** the source is the payload: `for(&xs.*, …)`.
+
+What each walk lends and freezes is in
+[OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#iteration).
 
 ```yo
 // Value form — each `x` is yielded by value.
@@ -541,27 +567,45 @@ while(i < usize(3), {
 // arr is now [10, 20, 30].
 ```
 
-Combinator chains (`coll.into_iter().map(f)`, `.filter(p)`, `.fold(init, f)`, etc.) keep the value-yielding `Iterator` shape; a blanket `into_iter` impl `generic(I), where(I <: Iterator), I, into_iter : (fn(self) -> Self)` (identity) lets `for(combinator_chain, (x) => body)` work uniformly.
+#### Iterators of a collection and their combinators
 
-Combinator closures take the item the way Rust's do. By value: `map`, `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map` and `reduce`, and on `Option`/`Result` `map`, `map_err`, `is_some_and`, `is_none_or`, `is_ok_and` and `is_err_and`. Lent (`x : &A`): `filter`, `min_by_key`, `max_by_key`, `partition` and `Option.inspect`, and both elements to `min_by((a, b) => …)` and `max_by` (an `Ordering`, compared as `compare(best, next)`: `min_by` keeps the first of equals, `max_by` the last). The `Option`/`Result` combinators consume their receiver; `opt.as_ref().map(v => …)` borrows it, and `opt.as_ref().cloned()` (`copied()` for a `Copy` payload) turns the `Option(&T)` back into an owned `Option(T)`, as Rust's `Option<&T>::cloned` does. `zip` and `enumerate` yield a `Tuple` (`p.0`, `p.1`), and `unzip(ArrayList(A), ArrayList(B))` splits pairs back into two collections. `step_by`, `flatten` (over `IntoIterator` items, so collections, not iterators), `product` (`One`) and `a.max(b)` / `a.min(b)` (every `Ord`) are Rust's; `Ordering` has `is_lt`, `is_le`, `is_gt`, `is_ge`, `is_eq`, `is_ne`, `reverse`, `then` and `then_with`, and compares with `==`. A snapshot of a map's keys is `m.keys().cloned().collect(ArrayList(K))`.
-
-The borrow form `for(&mut coll, x => body)` hands the body each element in place: writing `x.* = …` writes the element. The sigil goes on the source and the element mode follows it. For a map, `for(&mut m, (k, v) => body)` lends each value (the key read-only). The loop is the value form over `(&mut coll).into_iter()`: the cursor `impl(&mut C, IntoIterator)` returns holds the lend of the collection for the whole loop, so the body reaches the collection only through `x`: naming it in the body is E0911. The read walk `for(&coll, x => body)` (`for(&m, (k, v) => body)` for a map) is the same over `(&coll).into_iter()` and binds each element as a read-only `&` reference: nothing is copied, a write through `x` is E0908, and the body may read the collection but not write it (E0911). Every std collection has the read walk, and so does an `Array(T, N)`, which also has the in-place one; `HashSet`, `BTreeSet` and `PriorityQueue` have no in-place walk, and `String` has neither (walk `s.chars()`). To read or grow a list while walking it, walk its positions, `for(xs.indices(), i => …)` with `xs(i)`. A source reached through an `Rc` is walked as `for(&xs.*, …)` (see [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#iteration)).
+`xs.iter()` is the read walk as an iterator, each item a `&T` (on a map a
+`Tuple(&K, &V)`, with `keys()` and `values()` for one half), and `iter_mut()`
+(`values_mut()` on a map) is the write walk. The collection is frozen while the
+iterator lives. `xs.into_iter()`, and `into_keys()` and `into_values()` on a
+map, consume the collection. `iter().cloned()` and `iter().copied()` turn the
+references into values. `iter_raw()` gives raw pointers into the storage, which
+are read inside `unsafe(...)`.
 
 ```yo
-mut(xs) := ArrayList(i32).new();
-xs.push(i32(1));
-for(&mut xs, x => {
-  x.* = (x.* + i32(10));
-});
-// xs(usize(0)) is now 11.
+xs := ArrayList(i32).from([3, 1, 2]);
+doubled := xs.iter().map(x => (x.* * i32(2))).collect(ArrayList(i32)); // [6, 2, 4]
+total := xs.iter().copied().fold(i32(0), (acc, x) => (acc + x)); // 6
+large := xs.iter().filter(x => (x.*.* > i32(1))).count(); // 2
 ```
 
-Strings have explicit `chars()` (rune iteration), `char_indices()` (rune
-iteration carrying each rune's byte offset) and `bytes()` (byte iteration).
-String indexing itself is BYTE-based, like Rust and Go: `len()` is the byte
-count at O(1), and every index a string method takes or returns is a byte
-offset on a UTF-8 character boundary. The rune count is `s.chars().count()`.
-See [STRINGS.md](./STRINGS.md) for the full contract.
+A combinator takes its closure's parameter the way Rust's does:
+
+| The closure takes | Combinators |
+| --- | --- |
+| the item | `map`, `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce` |
+| a `&` of the item | `filter`, `min_by_key`, `max_by_key`, `partition`, and both items of `min_by((a, b) => …)` and `max_by`, which answer an `Ordering` |
+| the payload of an `Option` or a `Result` | `map`, `map_err`, `is_some_and`, `is_none_or`, `is_ok_and`, `is_err_and` |
+
+- `min_by` and `min_by_key` keep the first of equal items, `max_by` and
+  `max_by_key` the last.
+- `zip` and `enumerate` give a `Tuple` (`p.0`, `p.1`), and
+  `unzip(ArrayList(A), ArrayList(B))` splits pairs into two collections.
+- `collect` takes the collection's type, as above. A snapshot of a map's keys
+  is `m.keys().cloned().collect(ArrayList(K))`.
+- `step_by`, `flatten` (over items that are collections), `sum`, `product`,
+  `skip`, `take`, `chain` and `rev` are Rust's.
+- The combinators of `Option` and `Result` consume their receiver.
+  `opt.as_ref().map(v => …)` borrows it, and `opt.as_ref().cloned()` (`copied()`
+  for a `Copy` payload) turns an `Option(&T)` back into an `Option(T)`.
+- Every type with `Ord` has `a.max(b)`, `a.min(b)` and `a.cmp(&b)`. The
+  `Ordering` that `cmp` returns has `is_lt`, `is_le`, `is_gt`, `is_ge`, `is_eq`,
+  `is_ne`, `reverse`, `then` and `then_with`, and compares with `==`.
 
 ## Naming Convention
 
@@ -590,7 +634,7 @@ must not start or end with `-` (`yo check -foo.yo` would read a flag).
 `check` and `compile` warn on a project-local module file or directory whose
 name holds `_` or an upper-case letter, and `yo fix <path> --module-names`
 renames them and rewrites every import, `[modules]` entry and `build.yo` root
-that reaches them (`ERROR_DIAGNOSTICS.md`).
+that reaches them ([ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md#repairs-and-yo-fix)).
 
 ## Formatting with `yo fmt`
 

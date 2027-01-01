@@ -5,7 +5,8 @@
 
 ## 概述
 
-编译器会对模式匹配进行穷尽性检查。
+`match(value, pattern => result, …)` 选取第一个模式与值相符的分支，并给出它的结果。各分支必须
+覆盖该类型的每一个值：漏掉某个值的 `match` 无法通过编译（E0607）。
 
 ```yo
 Coin :: enum(
@@ -15,9 +16,6 @@ Coin :: enum(
   Quarter
 );
 
-// 参考：
-// - https://doc.rust-lang.org/book/ch06-02-match.html
-// - https://github.com/tc39/proposal-pattern-matching
 value_in_cents :: (fn(coin : Coin) -> u8)(
   match(
     coin,
@@ -107,7 +105,7 @@ command :: (fn(s : &str) -> i32)(
 模式跳过部分字段、绑定其余字段的写法（`.Rect(w, _)`），而只有一个字段的变体
 写成 `.Some(_)` 和写成 `.Some(..)` 一样常见。`yo fix <path> --rest-patterns`
 把每个列出两个及以上 `_` 且别无其他内容的变体模式写成 `.V(..)`
-（[修复与 `yo fix`](./ERROR_DIAGNOSTICS.md#修复与-yo-fix)）。
+（[按需改写](./ERROR_DIAGNOSTICS.md#按需改写)）。
 
 在有字段的变体上写不带括号的 `.Rect`、在没有字段的变体上写括号，以及空列表（`.Rect()`、`.Rect({})`）都是
 错误（E0626），`yo fix` 会修复它们。在其他位置出现的 `..`（`.Rect(w, ..)`、

@@ -6,6 +6,8 @@ The current `TypeTag` enum provides flat type identification (40+ fieldless vari
 
 ## Status — Complete ✅
 
+The manual is `docs/en-US/TYPE_REFLECTION.md`. `derive_rule`, which the text below names as a user of it, is deleted ([`REMOVE_MACROS`](REMOVE_MACROS.md)).
+
 All compound variants implemented and tested. 54 tests passing (48 derive + 6 compound TypeInfo).
 
 The enum below is `TypeInfo` in `std/prelude.yo` as it stands. There is no `Module` variant: a module is a source-namespace struct (`is_module_type`), and `__yo_type_get_info` builds `TypeInfo.Struct` for it. There is no `Slice` variant either (the builtin slice type was retired, `plans/archive/SLICE_REWORK.md`).

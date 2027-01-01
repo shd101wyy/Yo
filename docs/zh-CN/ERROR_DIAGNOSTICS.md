@@ -1,6 +1,6 @@
 # 错误诊断 —— 错误码、`yo explain` 与机器可读输出
 
-Yo 的错误通道同时面向人类与依赖编译器反馈反复迭代的智能体。编译器报告的每一个错误都是结构化诊断：严重级别、消息、精确的源码区间、可选的错误码，以及可选的帮助提示 —— 并按使用方指定的格式渲染。
+本页说明出错时编译器打印什么：输出格式、它给出的修复、警告和错误码。每个错误都是结构化诊断：严重级别、消息、精确的源码区间，以及适用时的错误码、帮助行和修复。
 
 ## 渲染格式
 
@@ -16,7 +16,7 @@ error[E0401]: Variable "undefined_fn_xyz" not found.
 help: run `yo explain E0401` for more information
 ```
 
-`--error-format` 选择渲染方式。它是一个**全局**标志 —— 放在子命令之前 —— `YO_ERROR_FORMAT` 环境变量以更低的优先级设置同样的内容：
+`--error-format` 选择渲染方式。每个命令都接受它，写在子命令之前或之后均可；`YO_ERROR_FORMAT` 环境变量以更低的优先级设置同样的内容：
 
 ```bash
 yo --error-format short check ./src     # 每个条目一行
@@ -26,25 +26,36 @@ YO_ERROR_FORMAT=json yo build           # 通过环境变量设置
 
 - `human`（默认）—— 上面的块状渲染。
 - `short` —— `path:row:col: error[CODE]: message`，便于 grep。
-- `json` —— 每条诊断一个 JSON 对象，位置从 0 开始计数，并附带 human 渲染文本（`rendered`），使用方可以直接展示任一形式：
+- `json` —— 每条诊断一行，即一个 JSON 对象，位置从 0 开始计数，并附带 human 渲染文本（`rendered`），使用方可以直接展示任一形式。展开成多行是这样：
 
 ```json
 {
-  "severity": "error",
   "code": "E0401",
-  "message": "Variable \"undefined_fn_xyz\" not found.",
-  "span": { "file": "src/main.yo", "row": 11, "col": 2, "end_col": 18 },
+  "severity": "error",
+  "message": "Variable \"countr\" not found.",
+  "span": { "file": "src/main.yo", "row": 4, "col": 11, "end_col": 17 },
+  "labels": [],
+  "notes": [],
+  "repair": {
+    "file": "src/main.yo",
+    "row": 4,
+    "col": 11,
+    "end_col": 17,
+    "replacement": "counter",
+    "description": "rename to \"counter\""
+  },
+  "help": "did you mean \"counter\"?",
   "rendered": "error[E0401]: ..."
 }
 ```
 
 - `sarif` —— 将整组诊断作为一份 [SARIF](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) 2.1.0 日志输出到 stdout：错误码成为 driver 规则，位置按 SARIF 规范从 1 开始计数，机械修复成为 `fixes` 条目 —— 这是 GitHub code scanning 与大多数 CI lint 流水线摄取的字段。无论 `--color` 如何设置都不着色。
 
-`--json-summary`（由 test/check 驱动接受）额外把最终的 `N passed / M failed` 式页脚输出为一行机器可读的摘要，测试工具无需抓取正文即可解析结果。
+`yo test` 另外报告测试结果：`yo test --json` 为每个测试打印一个 JSON 对象，最后是一个汇总对象；`yo test --json-summary` 在人类可读的汇总之后加上一行 `{"passed", "failed", "total"}`。
 
 ### 颜色
 
-human 渲染在写入终端时会着色：严重级别头部与其插入符携带级别对应的颜色（红/黄/青），`-->` 锚点与边栏为蓝色，`help:` 标签为洋红色。它与 `--error-format` 一样是一个**全局**标志，`YO_COLOR` 环境变量以更低的优先级设置同样的内容：
+human 渲染在写入终端时会着色：严重级别头部与其插入符携带级别对应的颜色（红/黄/青），`-->` 锚点与边栏为蓝色，`help:` 标签为洋红色。`--color` 的写法与 `--error-format` 相同，`YO_COLOR` 环境变量以更低的优先级设置同样的内容：
 
 ```bash
 yo --color always check ./src    # 即使输出到管道也强制着色
@@ -56,7 +67,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 
 ### 修复与 `yo fix`
 
-只有当恰好存在唯一一种修改能修复该诊断时，诊断才会携带 `repair`；编译器从不在多种候选之间猜测，因此一条列出两种可能修法的消息不带修复。JSON 渲染中该字段为 `{ "file", "row", "col", "end_col", "replacement", "description" }`（0 起始，按 rune 计列；`col == end_col` 表示插入）——`yo fix <path>` 应用的正是同一修改，它会格式化每个改写过的文件并反复运行直到某一轮没有改动。`yo fix --dry-run` 只打印修复，不写入。
+只有当恰好存在唯一一种修改能修复该诊断时，诊断才会携带 `repair`；编译器从不在多种候选之间猜测，因此一条列出两种可能修法的消息不带修复。JSON 渲染中的 `repair`（0 起始，按字符计列；`col == end_col` 表示插入）正是 `yo fix <path>` 应用的修改，它会格式化每个改写过的文件并反复运行直到某一轮没有改动。`yo fix --dry-run` 只打印修复，不写入。
 
 编译器会算出的部分修复：
 
@@ -65,7 +76,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 | E0401 名字未找到，作用域内有一个接近的候选 | 重命名该标记（`countr` → `counter`） |
 | E0401 名字未找到，且恰好由一个 std 模块导出 | 在第一行非注释代码之上插入 `{ name } :: import("std/…");`（帮助文本会指出模块；若有两个导出模块，或同时存在重命名候选，则只给帮助） |
 | E0008 缺少 `;`，且下一行不可能属于该语句 | 在语句末尾插入它 |
-| E0917 写入没有 `mut` 的绑定 | 给声明名包上 `mut(...)`（见下文） |
+| E0917 写入没有 `mut` 的绑定 | 给声明名包上 `mut(...)`：`x := v` → `mut(x) := v`，`(x : T) = v` → `(mut(x) : T) = v`，`.Some(v)` → `.Some(mut(v))` |
 | E0645 `Iterator(Item : T)`，应用 trait 时用 `::` 以外的运算符固定关联类型 | 写成 `::` |
 | E0647 `(x : T) := v` 或 `(x : T) :: v` | `(x : T) = v`、`(comptime(x) : T) = v` |
 | E0007 把 `{ a, b }`、`{ k : v }` 用作值——裸表达式花括号是块 | 在 `{` 前插入 `.`（记录 `.{ … }`） |
@@ -76,33 +87,33 @@ YO_COLOR=always yo build         # 通过环境变量设置
 | E0628 `Trait.m(x, …)`，从裸 trait 上调用要求 | 用第一个参数的类型限定 trait：`View.view(c)` → `(C <: View).view(c)`（不调用的读取，或不接收 `self` 的成员，只给帮助） |
 | import 的 kebab-case 写法恰好指向一个模块时的 `Module not found` | 把 import 字符串改写为该写法（`./string_util.yo` → `./string-util.yo`）；只做逐段的 `_` → `-` 与小写化，不做其他猜测。多个匹配，或违反命名规则的路径没有匹配时只给帮助 |
 
-`yo fix <path>... --module-names` 应用模块文件与目录的命名规则（`.yo` 文件、目录与 `[modules]` 键都使用 kebab-case，见 `SYNTAX.md` 的命名规范）。路径下每个名字含 `_` 或大写字母的 `.yo` 文件或目录都会被重命名为其 kebab-case 写法（`_` 写作 `-`，大写转小写，去掉开头或结尾的 `-`：`array_list.yo` → `array-list.yo`，`_fsm.yo` → `fsm.yo`），所有解析到它的位置都会被改写：每个 `import("…")` 字符串按编译器的解析方式解析（因此 `./foo_bar.yo`、`../foo_bar`、`pkg/foo_bar`、std 也在路径中时的 `std/…/foo_bar`，以及目录模块 `foo_bar/index.yo` 都会随之改写），路径之上 `yo.toml` 的 `[modules]` 键与值，以及 `build.yo` 文件中 `root : "…"` 的路径。重命名映射会被打印出来（`fix: rename old -> new`；键则为 `[modules] old -> new`，它会改变下游包使用的导入名），下游包可以据此应用。不再能解析的 import（上游已重命名的 std 或依赖模块）会改为指向其 kebab-case 写法所解析到的唯一模块，也就是该错误的修复所给出的候选；若有多个候选，则列出并保持原样。因此依赖重命名了模块的包只需运行一次 `yo fix . --module-names`。`--dry-run` 只打印映射，不写入任何内容。若某个名字的新写法已经存在（`foo_bar.yo` 与 `foo-bar.yo` 并存：`-` 与 `_` 是不同的名字），或两个名字变成同一个，整次运行会在写入任何内容之前被拒绝。只改大小写的重命名会经过一个临时名字，因此大小写不敏感的文件系统也能看到它。cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 保持不变；第二次运行不会重命名任何东西。编译器无法识别为模块路径的字符串（注释、shell 脚本或测试字符串字面量中的路径）不会被改写。
+有三个关于写入的错误，其帮助行会指出出路，解释在有关所有权的章节里：E0917，写入没有声明为 `mut(...)` 的绑定（[SYNTAX.md](./SYNTAX.md#绑定默认不可变除非声明为-mutname)）；E0916，把 `mut(...)` 全局变量借给调用（[模块级位置](./OWNERSHIP_AND_BORROWING.md#模块级位置)）；E0919，经由 `Rc` 句柄写入（[通过 `Rc` 写入](./OWNERSHIP_AND_BORROWING.md#通过-rc-写入refcellrcget_mutrcmake_mut)）。
 
-`yo fix <path>... --generic-bounds` 写出错误 E0634（见下文）要求的约束。每个位置都给出其类型参数，以及在恰有一个 trait 提供该用法时给出约束：`x + y` 是 `Add(T)(Output :: T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。约束写成声明该参数的 `fn(...)` 或 `impl(...)` 上单独的一个 `where(...)`（放在那里的最后一个 `where` 之后；没有时，放在函数的契约子句之前，或紧跟在 `impl` 的 `generic(...)` 之后），同一参数的多个约束写成一个元组 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把受检的 `T` 传给被调用方的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有或有多个 trait 声明的方法）会连同行号一起报告并保持原样，此时运行以非零状态退出。定义处的试验求值在函数体的第一个失败处停止，因此其后的位置要等该失败消除后才会出现：请重复运行，直到不再报告。改写过的文件会被格式化；`--dry-run` 只打印将要做的事。
+### 按需改写
 
-`yo fix <path>... --rest-patterns` 把子模式全是 `_` 且不少于两个的变体模式写成
-`.V(..)`：`.Rect(_, _)` 变为 `.Rect(..)`，这样 `Rect` 增加字段后该分支仍能编译
-（[模式匹配](./PATTERN_MATCHING.md#模式的形式)）。所处理的是 `match` 各分支中的
-模式，任意嵌套深度：另一个变体、元组、结构体或 `Box(…)` 模式内部，或模式的每个
-分支，守卫之下，以及 `(x := …)` 之后。其他内容一律不变：`.Some(_)`、绑定或指名
-了字段的模式（`.Rect(w, _, _)`、`.Rect(w : _)`）、由 `_` 组成的元组或结构体模式，
-以及拼写出模式的注释或字符串。括号内带注释的模式会被报告并保持原样，因为改写会
-删掉该注释。该命令不做任何求值，因此不能求值的文件也会被改写，`_` 个数写错的
-模式同样会被改写，并在改写后被 `.V(..)` 接受；无法解析的文件会被报告并保持原样。
-改写过的文件会被格式化，第二次运行不再改写任何内容，`--dry-run` 只列出模式而
-不写入。
+`yo fix` 的下列选项各做一种改写，不做别的。它们都会格式化改写过的文件，并接受 `--dry-run`：
 
-`yo fix <path>... --unsafe-wraps` 给每个写在 `unsafe(...)` 之外的原始操作包上它（E1001），并去掉不含原始操作的包裹（E1002）：[内存安全](./MEMORY_SAFETY.md#unsafe哪些操作写在里面)。`yo fix <path>... --one-clause` 让 `requires`、`ensures`、`invariant`、`where` 或 `duck` 的每个条件各占一个子句，这是 E0957 所要求的。
+| 选项 | 改写 |
+| --- | --- |
+| `--unused-imports` | 删除文件没有用到的导入名（[警告](#警告)） |
+| `--module-names` | 把文件和目录重命名为 kebab-case，并改写相应的导入 |
+| `--generic-bounds` | 写出 E0634 要求的约束 |
+| `--rest-patterns` | 把 `.V(_, _)` 写成 `.V(..)` |
+| `--unsafe-wraps` | 给写在 `unsafe(...)` 之外的原始操作包上它（E1001），并去掉不含原始操作的包裹（E1002）：[内存安全](./MEMORY_SAFETY.md#unsafe哪些操作写在里面) |
+| `--one-clause` | 让 `requires`、`ensures`、`invariant`、`where` 或 `duck` 的每个条件各占一个子句（E0957） |
+| `--spec-baseline` | 写出该包的 `spec-baseline.tsv`，它开启书面规约检查 E0953：[书面规约](./FORMAL_VERIFICATION.md#书面规约) |
 
-`yo fix <path> --spec-baseline` 写出 `<path>` 所在包的 `spec-baseline.tsv`，即开启书面规约检查 E0953 的文件（[书面规约](./FORMAL_VERIFICATION.md#书面规约)）。
+**`--module-names`** 应用模块的命名规则：`.yo` 文件、目录与 `[modules]` 键都使用 kebab-case（[命名规范](./SYNTAX.md#命名规范)）。
 
-模块级或 `thread_local` 运行期绑定是不可变的（Rust 的 `static`），除非它的名字被包在 `mut(...)` 里（`static mut`）。写入不可变的全局变量是 E0917：重新赋值、写入它所持有的值的字段或元素、把该值的位置以 `&mut` 借出，或在它上面调用 `&mut self` 方法。经由全局变量持有的“门”写入（`RefCell` 上的 `r.with_mut(...)`、`std/sync` 的各种门类型）不是对绑定的写入，不需要标记；只有对绑定本身重新赋值才需要。标记写在声明名上：`mut(G) := v`、`(mut(G) : T) = v`、`thread_local(mut(G))`。
+- 给定路径下，名字含 `_` 或大写字母的每个 `.yo` 文件和目录都会被重命名：`_` 写作 `-`，大写转小写，去掉开头或结尾的 `-`（`array_list.yo` → `array-list.yo`，`_fsm.yo` → `fsm.yo`）。
+- 所有解析到被重命名文件的位置都会被改写：`import("…")` 字符串、路径之上 `yo.toml` 的 `[modules]` 键与值，以及 `build.yo` 文件中 `root : "…"` 的路径。注释、shell 脚本或测试的字符串字面量中的路径不会改写。
+- 重命名会打印出来：`fix: rename old -> new`；键则为 `[modules] old -> new`，下游包正是用这个名字导入的。
+- 无法解析的导入会改为指向其 kebab-case 写法所对应的唯一模块，因此依赖重命名了模块的包只需运行一次 `yo fix . --module-names`。有多个候选时列出它们并保持原样。
+- 若某个名字的新写法已经存在（`foo_bar.yo` 与 `foo-bar.yo` 并存），或两个名字会变成同一个，整次运行在写入任何内容之前就被拒绝。
 
-把 `mut(...)` 全局变量或它下面的位置借给调用（`&`/`&mut` 实参、借用的接收者、运算符借用的操作数、插值的值）是 E0916，因为被调用者可能按名字触及该全局变量，或在 await 期间被另一个任务写入，借用就会在它之下改变。先把它读到局部变量里（`v := G; f(&v)`），`&mut` 调用之后再写回。`String`、集合或持有它们的值用 `v := G.clone()` 读取：涉及的每个 `Clone` 实现都是派生的或来自 std 的 `clone()`，其接收者是唯一允许的借出，因为这样的 clone 不运行用户代码。未标记的全局变量可以自由借出。全局变量持有的门（`RefCell` 上的 `G.with_mut(...)`、`std/sync` 的门类型）不会把借用带出它的闭包，因此在门被写入时，没有借出能到达它背后的存储。
+**`--generic-bounds`** 针对 E0634 报告的每处用法（[见下文](#泛型约束e0634)），在恰有一个 trait 提供它时写出该约束：`x + y` 是 `Add(T)(Output :: T)`，`x == y` 是 `Eq(T)`，`x < y` 是 `Ord(T)`，`x.clone()` 是 `Clone`，调用的 `where(U <: Hash)` 是 `Hash`。同一参数的多个约束写进声明它的 `fn(...)` 或 `impl(...)` 上的一个 `where(T <: (A, B))`。`T(0)` 改为 `T.from_int_literal(0)` 并添加 `T <: FromIntLiteral`；把 `T` 传给被调函数的 `duck(U)` 参数时，给调用方加上 `duck(T)`。没有已知约束能提供的用法（`T` 的字段、数值转换、没有 trait 或有多个 trait 声明的方法）会被报告并保持原样，此时以非零状态退出。请重复运行，直到不再报告：函数体中第一个失败之后的用法，要等该失败消除后才会出现。
 
-同一规则也适用于模块级以下：局部变量、模式或解构绑定，以及编译期绑定（`x :: v`、`comptime(x) := v`）都是不可变的，除非名字被包在 `mut(...)` 里。写入未标记的绑定是 E0917，涵盖同样的四种写入（重新赋值；写入其值的字段或元素；以 `&mut` 借出其位置，包括 `y := &mut x`、`&mut` 的 match 被匹配值以及 `&mut` 捕获；在其上调用 `&mut self` 方法），`yo fix <path>` 通过给声明名包上 `mut(...)` 来修复它：`x := v` 改为 `mut(x) := v`，`(x : T) = v` 改为 `(mut(x) : T) = v`，`x :: v` 改为 `mut(x) :: v`，`comptime(x)` 改为 `comptime(mut(x))`，`.Some(v)` 改为 `.Some(mut(v))`，`{ a, b }` 改为 `{ a, mut(b) }`。参数不接受标记：请手工重新绑定（`mut(p_m) := p;`）。`YO_AUDIT_MUT_BINDINGS=1` 会打印对模块级以下绑定的每次写入（`[mut-binding] how=… kind=… marked=yes|no`），而不拒绝它。
-
-经由 `Rc` 句柄的写入是 E0919：对 `h.*` 或其下位置的赋值（`h.*.n = v`、`h.*.items(i) = v`）、`&mut` 实参（`bump(&mut h.*.n)`），或在这样的位置上调用 `self : &mut Self` 方法（`h.*.items.push(v)`）。`Rc(T)` 就是 Rust 的 `Rc`：句柄的每个副本共享同一个单元，因此它的载荷经由句柄是只读的。需要写入的共享状态应改走“门”，错误信息会列出它们：`Rc(RefCell(T))`，在 `h.*.with_mut(v => ...)` 中写入（`std/sync/refcell`）；`Rc.get_mut(&mut h)`，没有其他句柄共享单元时为 `.Some(&mut T)`；`Rc.make_mut(&mut h)`，单元被共享时先把 `h` 移到新单元（要求 `T <: Clone`）；`Rc.try_unwrap(h)`，从唯一的句柄中取出载荷；唯一拥有的值或 `Box(T)`；跨线程则用 `Arc(Mutex(T))` 或原子类型。选哪扇门取决于状态为什么被共享，因此没有修复。
+**`--rest-patterns`** 把 `match` 分支中任意深度的、子模式全是 `_` 且不少于两个的变体模式写成 `.V(..)`：`.Rect(_, _)` 变为 `.Rect(..)`，这样 `Rect` 增加字段后该分支仍能编译（[模式匹配](./PATTERN_MATCHING.md#模式的形式)）。`.Some(_)`、绑定或指名了字段的模式，以及元组和结构体模式保持不变。括号内带注释的模式会被报告并保持原样。该命令不做求值，因此不能求值的文件也会被改写。
 
 ## 泛型约束（E0634）
 
@@ -117,7 +128,7 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
 help: add `where(T <: Clone)` to the signature that declares `T`, or `duck(T)` to check this use at each instantiation instead
 ```
 
-该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数由签名的一个 `duck(...)` 子句指出，它的用法随后在每次实例化时检查（[FUNCTIONS.md](./FUNCTIONS.md#泛型函数)）。
+函数体中每一处这类用法都会报告。该检查在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds` 会写出它能确定的约束。只有实例化才能判断其用法的参数由签名的一个 `duck(...)` 子句指出，它的用法随后在每次实例化时检查（[FUNCTIONS.md](./FUNCTIONS.md#泛型函数)）。
 
 ## 泛型 `impl` 中 `Self` 的成员
 
@@ -153,7 +164,7 @@ help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to kee
 
 `yo fix <path> --unused-imports` 删除这些名称；不带选项的 `yo fix` 对能通过检查的文件也会这样做。删到一个名称都不剩的列表会变为 `import("…");`，因为加载模块会注册它的 `impl` 并运行它的初始化代码。花括号内带注释的列表只会指出，保持原样。
 
-第三个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖（检出仓库自身的 `std` 属于项目本地，已安装的 std 不是；cli-case 夹具、`tests/origins/corpus` 与 `issues/repros` 豁免）——
+第三个家族是**模块名**。`check` 与 `compile` 对其求值过的、名字含 `_` 或大写字母的每个 `.yo` 文件或目录警告一次，前提是它属于项目本地：其所在位置或上方有 `yo.toml`，且它不是内容存储中的依赖 ——
 
 ```text
 warning: module file name `string_util.yo` is not kebab-case
@@ -161,7 +172,7 @@ warning: module file name `string_util.yo` is not kebab-case
 help: rename it `string-util.yo`: `yo fix . --module-names` renames every such file and directory under the project and rewrites the imports, `[modules]` entries and `build.yo` roots that reach them
 ```
 
-模块名警告绝不是错误，`yo fmt` 也不会重命名文件：文件名是仓库层面的事实，因此编译器只指出它，由 `yo fix <root> --module-names`（见上文）完成重命名。
+`yo fmt` 不会重命名文件，`yo fix <root> --module-names` 会（[见上文](#按需改写)）。
 
 编译器还会警告两种情况：某个 `match` 分支被前面的几个分支共同覆盖；模式中的名称同时也是 `comptime` 参数或编译期变量的名称——这样的名称会绑定，而不是比较（[模式匹配](./PATTERN_MATCHING.md)）。
 
@@ -187,36 +198,47 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 
 它们与其他错误一样带错误码和 `explain` 尾行渲染，`--error-format json` 也会携带错误码，因此错误路由可以按家族分支，而不必对散文做字符串匹配。
 
-```bash
+```text
 $ yo explain E0401
 E0401 — name not found
 
-A name lookup failed: the identifier is not defined in this scope.
+No binding with this name is visible at this point.
 
-...
+Check the spelling first. [...]
 
 Example — this fails:
-    undefined_fn_xyz();
+  main :: (fn() -> unit)({
+    helpr();
+  });
+  helper :: (fn() -> unit)(());
+
+Example — write this instead:
+  [...]
 ```
 
 - `yo explain --list` —— 列出所有已注册的错误码及其一行标题。
 - `yo explain E0401 --format json` —— 以 JSON 输出完整条目（供工具使用）。
 - `yo explain E0401 --lang zh-CN` —— 该条目的中文版本；环境变量 `YO_LANG=zh-CN` 的作用相同。
 
-输错了码？`yo explain` 会给出最接近的已注册码 —— 与编译器为拼错的名称、枚举变体提供 "did you mean" 提示的是同一套编辑距离引擎。
+错误码不存在时，`yo explain` 会给出最接近的已有错误码。
 
 ## 错误报告在哪里
 
 错误指向引起它的代码：与形参不符的那个实参、构造器调用缺少的那个字段。在检查你写的调用时于标准库内部引发的错误，会报告在那个调用处，并以 note 给出标准库中的位置：
 
-```
+```text
 error[E0602]: Type P does not implement required trait Display.
-  --> main.yo:5:3
-  |
-5 |   println(p);
-  |   ^^^^^^^
+   --> main.yo:6:3
+   |
+ 6 |   println(&p);
+   |   ^^^^^^^
+help: run `yo explain E0602` for more information
+
 note: raised here, inside the standard library
-  --> /…/std/fmt/index.yo:63:50
+   --> /…/std/fmt/index.yo:59:53
+   |
+59 | println :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> unit)({
+   |                                                     ^^
 ```
 
 ## 诊断出现的位置

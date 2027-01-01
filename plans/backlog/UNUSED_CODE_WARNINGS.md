@@ -1,7 +1,6 @@
 # Warnings for an unused import and an unused definition
 
-**Status: ADOPTED 2026-12-30; the import warning is built (v0.2.99), the definition warning is not.** The import warning comes first: in v0.2.99 if it is small, else in v0.3.1, in both cases after the removal
-of dead code in `src/`. Registry: `UNUSED_CODE_WARNINGS.rule`.
+**Status: ADOPTED 2026-12-30; the import warning is built (v0.2.99), the definition warning is not.** Registry: `UNUSED_CODE_WARNINGS.rule`.
 
 ## Why
 

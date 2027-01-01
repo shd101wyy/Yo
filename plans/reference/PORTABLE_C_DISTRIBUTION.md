@@ -1,13 +1,13 @@
 # Portable C distribution — publishing a compilable `yo.c`
 
-**Working doc.** Same contract as `P1_CLI_PARITY.md` / `P2_RETIRE_SRC.md` /
+**Status: LANDED.** Every release publishes `yo.c` (`scripts/make-portable-c.sh`, `scripts/verify-portable-c.sh`). Kept as a working record, by the same contract as `P1_CLI_PARITY.md` / `P2_RETIRE_SRC.md` /
 `P3_DISTRIBUTION.md`: measured numbers, live status, traps recorded as found.
 Opened 2026-08-15 from a user proposal; **revised the same day** after
 research corrected two of the opening premises (both corrections are recorded
 below rather than silently patched, because both were load-bearing).
 
 > **`yo.c` is the C backend's output** (`plans/backlog/LLVM_BACKEND.md` §13). LLVM IR is the default backend of
-> Linux and macOS, and IR is not portable across platforms, so whatever emits `yo.c` or C to cross-compile names
+> Linux, macOS and Windows, and IR is not portable across platforms, so whatever emits `yo.c` or C to cross-compile names
 > `--backend c`. A `yo` built from `yo.c` compiles programs with its target's default backend.
 
 ## The goal

@@ -1,10 +1,13 @@
 # Compile-Time Function Evaluation (CTFE)
 
-Yo runs a function during compilation when its signature says so. This page describes **Compile-Time Function Evaluation** (CTFE) and how it compares to Rust's.
+What the compiler runs while it compiles a program: constants, functions with
+`comptime(...)` parameters, assertions, and files read into the program. Types
+are compile-time values too; reading a type's fields and variants is in
+[TYPE_REFLECTION.md](./TYPE_REFLECTION.md).
 
 ## Overview
 
-A function whose parameters and result are `comptime(...)` is executed by the compiler. The result is embedded in the generated code as a constant. A function with ordinary parameters runs when the program runs; `comptime_fn(f)` evaluates one at compile time.
+A function whose parameters and result are `comptime(...)` is executed by the compiler, and its result is a constant in the program:
 
 ```yo
 // comptime parameters + comptime return: evaluated at compile time
@@ -26,20 +29,119 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-## Key Features
+The signature decides. A `comptime(...)` parameter takes only a value known at compile time, and a run-time argument for it is E1101, so whether a call runs during compilation is never a guess. Inside, the function uses the operators, loops and `match` of any other function.
 
-### 1. CTFE Through `comptime` Parameters
+A function with ordinary parameters runs when the program runs. `comptime_fn(f)` is the same function for the compiler to run:
 
-A function evaluates at compile time when its inputs are `comptime(...)`
-parameters and its return type is `comptime(...)`. A loop whose condition
-depends on comptime values must opt into compile-time unrolling explicitly
-with `while(comptime(cond), body)`.
+```yo
+// An ordinary function, called at run time and, through `comptime_fn`, by the compiler
+triangle :: (fn(n : i32) -> i32)(
+  cond((n <= i32(0)) => i32(0), true => (n + recur(n - i32(1))))
+);
 
-In a run-time function such a loop is written out: each iteration's body and
-step run in order, with that iteration's constants, and there is no loop at run
-time. `break` skips the remaining iterations, and `continue` goes on with
-its own iteration's step. The condition must be known at compile time on every
-iteration.
+TEN :: comptime_fn(triangle)(i32(10));
+comptime_assert(TEN == i32(55), "1 + 2 + ... + 10");
+```
+
+It evaluates a body of `cond`, `match`, calls, recursion and `while(comptime(...))` loops. A body with a plain `while`, or with a `return` in a branch that is a statement, is refused: give such a function `comptime(...)` parameters instead.
+
+## Compile-Time Values
+
+### Definitions
+
+A name defined with `::` is a compile-time constant:
+
+```yo
+// Compile-time integer
+x :: 42; // comptime_int
+y :: (x + 10); // comptime_int = 52
+// Compile-time type
+MyInt :: i32; // comptime(Type)
+value := MyInt(100); // Runtime i32
+// Compile-time computation
+factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
+  cond(
+    (n <= 1) => 1,
+    true => (n * recur(n - 1))
+  )
+);
+result :: factorial(5); // Computed at compile time: 120
+```
+
+### Arithmetic
+
+The operators of the numbers and of `bool` work at compile time:
+
+```yo
+// Integer operations
+a :: 100;
+b :: 25;
+sum :: (a + b); // 125
+diff :: (a - b); // 75
+prod :: (a * b); // 2500
+quot :: (a / b); // 4
+rem :: (a % b); // 0
+// Comparison operations
+eq :: (a == b); // false
+lt :: (b < a); // true
+gte :: (a >= b); // true
+// Floating-point operations
+pi :: f32(3.14159);
+radius :: f32(5.0);
+area :: (pi * (radius * radius)); // ~78.54
+// Boolean operations
+flag1 :: true;
+flag2 :: false;
+and_result :: (flag1 && flag2); // false
+or_result :: (flag1 || flag2); // true
+not_result :: not(flag1); // false
+```
+
+An integer with a type keeps its range: a result that does not fit is E1102, and a division by zero E1103.
+
+### Arrays
+
+An array literal infers its length, and the length is a part of the type:
+
+```yo
+// Inferred length
+arr :: [1, 2, 3, 4, 5]; // Array(i32, 5)
+len := arr.len(); // 5 (runtime read; the length also lives in the type)
+// Array.fill borrows its value and returns a run-time array
+zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
+// Generic array function
+create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(Array(T, n).fill(&value));
+
+int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
+```
+
+### Compile time and run time side by side
+
+```yo
+// Compile-time: declared with :: or comptime(...)
+COMPT_VALUE :: 42; // Computed at compile time
+ComptimeType :: i32; // Type selected at compile time
+// Runtime: declared with :=
+runtime_value := 42; // Computed at runtime
+runtime_type := i32(100); // Value created at runtime
+// Mixed: compile-time type, runtime value
+(x : i32) = 42; // Type known at compile time
+// Value computed at runtime
+// Compile-time function parameter
+array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
+  Array(i32, n).fill(0)
+); // n must be known at compile time
+// Runtime function parameter
+increment :: (fn(x : i32) -> i32)(
+  x + 1
+); // x is runtime value
+```
+
+## Functions That Run at Compile Time
+
+### Loops
+
+A loop whose condition depends on compile-time values runs at compile time when it says so: `while(comptime(cond), body)`.
 
 ```yo
 // comptime(n) + comptime return: this runs during compilation
@@ -60,16 +162,15 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-### 2. Full Control Flow Support
+In a run-time function such a loop is written out: each iteration's body and
+step run in order, with that iteration's constants, and there is no loop at run
+time. `break` skips the remaining iterations, and `continue` goes on with
+its own iteration's step. The condition must be known at compile time on every
+iteration; one that reads a run-time variable is not unrolled, and the loop runs like a plain `while`.
 
-Yo's CTFE supports all control flow constructs:
+### Control flow
 
-- **`while` loops** with mutable loop variables
-- **`continue`** to skip iterations
-- **`break`** to exit loops early
-- **`return`** for early function exit
-- **`cond`** (conditional expressions)
-- **`match`** (pattern matching)
+`while`, `break`, `continue`, `return`, `cond`, `if` and `match` all work:
 
 ```yo
 // Example: Sum only odd numbers using continue
@@ -96,9 +197,62 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-### 3. First-Class Types
+```yo
+// `break` ends the loop at the first divisor
+is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
+  cond(
+    (n < 2) => false,
+    true => {
+      mut(i) :: i32(2);
+      mut(result) :: true;
+      while(comptime((i * i) <= n), {
+        cond(
+          ((n % i) == 0) => {
+            result = false;
+            break;
+          },
+          true => ()
+        );
+        i = (i + i32(1));
+      });
+      result
+    }
+  )
+);
 
-Types are values in Yo, enabling powerful compile-time type manipulation:
+// All evaluated at compile-time
+comptime_assert(is_prime(2) == true, "2 is prime");
+comptime_assert(is_prime(17) == true, "17 is prime");
+comptime_assert(is_prime(18) == false, "18 is not prime");
+main :: (fn() -> unit)({});
+export(main);
+```
+
+### Local bindings
+
+A binding evaluated at compile time is written `x :: v`, `(comptime(x) : T) = v`, `comptime(x) := v` or
+`comptime(x) : T`. One that is assigned again says `mut`: `mut(a) :: v` or `comptime(mut(a)) := v` (E0917
+without it).
+
+- **In a function that returns a `comptime(...)` value**, a run-time binding (`x := v`, `(x : T) = v`, `x : T`,
+  `y := &mut x`) is E1104. `yo fix` rewrites `:=` to `::` and `x` to `comptime(x)`. A run-time function literal
+  inside such a body keeps its run-time locals, and so does a function called through `comptime_fn`.
+- **Code that runs when the program runs cannot assign a compile-time binding** (E0918), because every use of
+  the binding was already replaced by its value. That is a write of a module-level `::` or of an enclosing
+  function's, and a run-time value given to the body's own `::`. Declare such a variable with `:=` (at module
+  level, `mut(G) := v`).
+- **A run-time body may assign its own `mut(a) ::` a compile-time value** where the compiler knows that the write
+  happens. Inside a branch or a loop that the running program decides (an `if` on a parameter, a `while` without
+  `comptime`), a write of a binding declared before it is E0918. A binding declared inside may be written there,
+  and a branch on a compile-time value may write any.
+- **After a `while(comptime(...))` that a run-time `break` can leave**, a binding whose value differs between the
+  ways out cannot be read until it is assigned again.
+- **A store through the address**, `unsafe(addr_of(a).* = v)`, in code that runs is a run-time store: a read through
+  the address sees it, and the constant's name does not.
+
+### Types as values
+
+A type is a value, so a function takes and returns one:
 
 ```yo
 // Create a generic container type at compile-time
@@ -113,9 +267,23 @@ IntContainer :: Container(i32);
 StringContainer :: Container(String);
 ```
 
-### 4. Compile-Time Assertions
+A parameter that is not a type may be `comptime` too, and the result may depend on it:
 
-Use `comptime_assert` to verify conditions at compile-time:
+```yo
+// T must be known at compile-time for monomorphization
+FixedArray :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
+  struct(
+    data : [T ; N]
+  )
+);
+
+// Create a fixed-size array type
+IntArray5 :: FixedArray(i32, 5);
+```
+
+## Compile-Time Assertions
+
+`comptime_assert(cond, message)` stops the compilation with `message` when `cond` is false. The message may be left out:
 
 ```yo
 fib :: (fn(comptime(n) : i32) -> comptime(i32))(
@@ -132,6 +300,24 @@ comptime_assert(fib0 == 0, "fib(0) = 0");
 comptime_assert(fib10 == 55, "fib(10) = 55");
 ```
 
+```yo
+test("Compile-time assertions", {
+  // These are checked at compile time
+  comptime_assert((2 + 2) == 4);
+  comptime_assert(f32(100.5) > f32(50.0));
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
+
+  // Compile-time type checks
+  T :: i32;
+  comptime_assert(Type.to_comptime_string(T) == "i32");
+});
+```
+
+A condition that nothing decides at compile time is an error (E1101): it would check nothing. It reads a run-time value (a
+parameter, a local, a call of a function that runs, such as `f()`, `x.m()` or `T.f()`, `runtime(..)`). Use `assert` for
+it. In a generic function each instance decides the condition. What a type says about a
+run-time value is known at compile time, so `comptime_assert(size_of(type_of(x)) == usize(4))` is checked.
+
 A `requires` clause that names only compile-time values is a `comptime_assert` at each call: it is decided when the
 call is compiled, and `false` refuses that call (E1109), quoting the clause and the values.
 
@@ -143,23 +329,29 @@ main :: (fn() -> unit)({
 });
 ```
 
-### 5. Compile-Time Parameters
+### Expected errors
 
-Use `comptime` to require compile-time known parameters:
+`comptime_expect_error(code, text)` is for tests: it passes when `code` does not compile and its error contains `text`, which may be left out.
 
 ```yo
-// T must be known at compile-time for monomorphization
-FixedArray :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
-  struct(
-    data : [T ; N]
-  )
-);
+test("Expected compile errors", {
+  // Verify that this code produces an error
+  comptime_expect_error(
+    x :: (1 / 0),
+    // Division by zero
+    "Division by zero"
+  );
 
-// Create a fixed-size array type
-IntArray5 :: FixedArray(i32, 5);
+  comptime_expect_error({
+    arr : Array(i32, _); // Cannot infer length in binding
+    arr = [1, 2, 3];
+  });
+});
 ```
 
-### Reading a file at compile time: `comptime_read_file`
+## Files and Data
+
+### Reading a file: `comptime_read_file`
 
 `comptime_read_file(path)` reads a file while the program is being compiled and
 yields its bytes as a `comptime_str` — Zig's `@embedFile`:
@@ -243,8 +435,18 @@ Two details worth knowing:
 The parsers are the ones in `std/encoding/json` and `std/encoding/toml`, run at
 the compiler's own runtime; there is no second implementation to keep in step.
 
-Yo data needs no parser at all: `import("./data.yo")` of a file holding one `::`
-binding already yields the value at compile time.
+Data written in Yo needs no parser: a module's exported `::` definitions are
+compile-time values where it is imported.
+
+## Limits
+
+Compile-time evaluation has no run-time values, no I/O and no C functions, and it does not read a module's `mut` variables.
+
+A compile-time recursion must end. Calls of one function nested 1024 deep, or 64 deep when an argument is a type (`Nest(Option(T))` inside `Nest`), are error E1106, whose notes print the first call, the current one and the functions between them. There is no flag to raise the limit; a deeper count is a compile-time `while` loop, which has none. A type constructor that names its own instance (`List(T)` inside the body of `List`) is no recursion: it is the type being made.
+
+A module-level `mut(x) ::` binding is read and reassigned by statements, in source order. A `::` definition is
+evaluated at its first use, so it may not read such a binding, itself or through a function it calls (E0906):
+its value would depend on where that use stands.
 
 ## Comparison with Rust
 
@@ -254,267 +456,3 @@ binding already yields the value at compile time.
 | What marks compile-time evaluation  | `comptime(...)` parameters and result                    | `const fn`, called in a `const` context |
 | One function for both times         | `comptime_fn(f)` evaluates a run-time function           | a `const fn` also runs at run time      |
 | Types as values                     | Yes: a type is an argument, a result, a `match` subject  | No: generics and macros                 |
-
-### Key Advantages
-
-1. **One language**: a `comptime` function is written with the operators,
-   loops and `match` of any other function.
-
-2. **The signature decides**: a `comptime(...)` parameter takes only a value
-   known at compile time, and a run-time argument for it is E1101. Whether a
-   call runs during compilation is never a guess.
-
-3. **First-class types**: types are values, so type-level computation is
-   function evaluation and not a separate feature of the type system.
-
-## How It Works
-
-### CTFE Context
-
-When the compiler evaluates a call at compile time, it:
-
-1. Evaluates the body's compile-time locals as compile-time values. An
-   accumulator is declared `mut(result) :: v` and reassigned in a loop like any
-   other binding (`result = (result * i)`). The compile-time forms are `x :: v`,
-   `(comptime(x) : T) = v`, `comptime(x) := v` and `comptime(x) : T`. The
-   runtime forms (`x := v`, `(x : T) = v`, `x : T`, `y := &mut x`) are
-   error E1104 in the body of a function declared to return a compile-time
-   value; `yo explain E1104` has the details and `yo fix` rewrites `:=` to
-   `::` and `x` to `comptime(x)`. A runtime function literal nested in such a
-   body keeps its runtime locals, and so does a runtime function evaluated at
-   compile time (`comptime_fn(f)`).
-   The other direction is error E0918: code that runs when the program runs
-   cannot assign a compile-time binding. A runtime function body that writes
-   a module-level `::` (or one of an enclosing function), or writes a runtime
-   value to its own `::` local, is rejected, because every use of the binding
-   was already folded to its value. Declare such a binding with `:=` (at
-   module level, `mut(G) := v`: a written global needs `mut`); a
-   body's own `mut(a) :: 1; a = 2;` with a compile-time value works where the
-   compiler knows that the write happens (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
-   In a branch or a loop that is decided when the program runs, an `if` on a
-   parameter or a `while` without `comptime`, a write of a binding declared
-   before it is E0918 too: the uses after it are folded to one value. A binding
-   declared inside may be written there, and a branch on a compile-time value
-   may write any. After a `while(comptime(...))` that a run-time `break` can
-   leave, a binding that has another value on each way out cannot be read until
-   it is assigned again.
-   A store through the address, `unsafe(addr_of(a).* = v)`, is a run-time store
-   in code that runs, wherever the constant is declared: a read through the
-   address sees it and the constant's name does not. A store the compiler
-   performs belongs in a function with a `comptime(...)` result.
-2. Preserves function argument values for compile-time evaluation
-3. Marks parameters as compile-time only
-
-### Environment Propagation
-
-When evaluating control flow (like `cond` or `match`) with compile-time known conditions, Yo:
-
-1. Only evaluates the branch that will actually execute
-2. Propagates the environment (including updated variable values) from that branch
-3. Skips branches that are compile-time known to be unreachable
-
-This allows mutable variables to be properly tracked through loops with `continue` and other control flow.
-
-## Limitations
-
-CTFE cannot be used when:
-
-- Inputs are only known at runtime
-- The function performs I/O operations
-- The function uses async/await
-- The function calls external C functions
-- The function accesses mutable global state
-
-A compile-time recursion must end. Calls of one function nested 1024 deep, or 64 deep when an argument is a type (`Nest(Option(T))` inside `Nest`), are error E1106, whose notes print the first call, the current one and the functions between them. There is no flag to raise the limit; a deeper count is a compile-time `while` loop, which has none. A type constructor that names its own instance (`List(T)` inside the body of `List`) is no recursion: it is the type being made.
-
-A module-level `mut(x) ::` binding is read and reassigned by statements, in source order. A `::` definition is
-evaluated at its first use, so it may not read such a binding, itself or through a function it calls (E0906):
-its value would depend on where that use stands.
-
-## Best Practices
-
-1. **Pure Functions**: Write pure functions (no side effects) for best CTFE results.
-
-2. **Use `comptime_assert`**: Verify compile-time assumptions with `comptime_assert`.
-
-3. **Leverage Type Parameters**: Use `comptime(T) : Type` for generic functions that need monomorphization.
-
-4. **State Comptime Intent Explicitly**: mark the parameters and return
-   `comptime` when you want compile-time evaluation; keep them plain for the
-   runtime version.
-
-```yo
-// Good: clean, simple code evaluated at compile-time
-is_prime :: (fn(comptime(n) : i32) -> comptime(bool))(
-  cond(
-    (n < 2) => false,
-    true => {
-      mut(i) :: i32(2);
-      mut(result) :: true;
-      while(comptime((i * i) <= n), {
-        cond(
-          ((n % i) == 0) => {
-            result = false;
-            break;
-          },
-          true => ()
-        );
-        i = (i + i32(1));
-      });
-      result
-    }
-  )
-);
-
-// All evaluated at compile-time
-comptime_assert(is_prime(2) == true, "2 is prime");
-comptime_assert(is_prime(17) == true, "17 is prime");
-comptime_assert(is_prime(18) == false, "18 is not prime");
-main :: (fn() -> unit)({});
-export(main);
-```
-
-## Compile-Time Evaluation
-
-Yo has powerful compile-time evaluation capabilities. You can perform computations and type manipulations at compile time.
-
-### Compile-Time Variables
-
-Variables declared with `::` are compile-time constants:
-
-```yo
-// Compile-time integer
-x :: 42; // comptime_int
-y :: (x + 10); // comptime_int = 52
-// Compile-time type
-MyInt :: i32; // comptime(Type)
-value := MyInt(100); // Runtime i32
-// Compile-time computation
-factorial :: (fn(comptime(n) : comptime_int) -> comptime(comptime_int))(
-  cond(
-    (n <= 1) => 1,
-    true => (n * recur(n - 1))
-  )
-);
-result :: factorial(5); // Computed at compile time: 120
-```
-
-### Compile-Time Arithmetic
-
-All primitive operations can be performed at compile time:
-
-```yo
-// Integer operations
-a :: 100;
-b :: 25;
-sum :: (a + b); // 125
-diff :: (a - b); // 75
-prod :: (a * b); // 2500
-quot :: (a / b); // 4
-rem :: (a % b); // 0
-// Comparison operations
-eq :: (a == b); // false
-lt :: (b < a); // true
-gte :: (a >= b); // true
-// Floating-point operations
-pi :: f32(3.14159);
-radius :: f32(5.0);
-area :: (pi * (radius * radius)); // ~78.54
-// Boolean operations
-flag1 :: true;
-flag2 :: false;
-and_result :: (flag1 && flag2); // false
-or_result :: (flag1 || flag2); // true
-not_result :: not(flag1); // false
-```
-
-### Compile-Time Arrays
-
-Arrays with compile-time known lengths:
-
-```yo
-// Inferred length
-arr :: [1, 2, 3, 4, 5]; // Array(i32, 5)
-len := arr.len(); // 5 (runtime read; the length also lives in the type)
-// Array.fill borrows its value and returns a run-time array
-zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
-// Generic array function
-create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(Array(T, n).fill(&value));
-
-int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
-```
-
-### Compile-Time Assertions
-
-Use `comptime_assert` to verify compile-time conditions:
-
-```yo
-test("Compile-time assertions", {
-  // These are checked at compile time
-  comptime_assert((2 + 2) == 4);
-  comptime_assert(f32(100.5) > f32(50.0));
-  comptime_assert(size_of(Array(i32, 5)) == usize(20));
-
-  // Compile-time type checks
-  T :: i32;
-  comptime_assert(Type.to_comptime_string(T) == "i32");
-});
-```
-
-A condition that nothing decides at compile time is an error: it would check nothing. It reads a run-time value (a
-parameter, a local, a call of a function that runs, such as `f()`, `x.m()` or `T.f()`, `runtime(..)`). Use `assert` for
-it. In a generic function each instance decides the condition. What a type says about a
-run-time value is known at compile time, so `comptime_assert(size_of(type_of(x)) == usize(4))` is checked.
-
-### Compile-Time Expected Errors
-
-Test that code produces compile-time errors:
-
-```yo
-test("Expected compile errors", {
-  // Verify that this code produces an error
-  comptime_expect_error(
-    x :: (1 / 0),
-    // Division by zero
-    "Division by zero"
-  );
-
-  comptime_expect_error({
-    arr : Array(i32, _); // Cannot infer length in binding
-    arr = [1, 2, 3];
-  });
-});
-```
-
-### Compile-Time vs Runtime
-
-Understanding when things happen:
-
-```yo
-// Compile-time: declared with :: or comptime(...)
-COMPT_VALUE :: 42; // Computed at compile time
-ComptimeType :: i32; // Type selected at compile time
-// Runtime: declared with :=
-runtime_value := 42; // Computed at runtime
-runtime_type := i32(100); // Value created at runtime
-// Mixed: compile-time type, runtime value
-(x : i32) = 42; // Type known at compile time
-// Value computed at runtime
-// Compile-time function parameter
-array_fn :: (fn(comptime(n) : usize) -> Array(i32, n))(
-  Array(i32, n).fill(0)
-); // n must be known at compile time
-// Runtime function parameter
-increment :: (fn(x : i32) -> i32)(
-  x + 1
-); // x is runtime value
-```
-
-### Benefits of Compile-Time Evaluation
-
-1. **Zero runtime cost**: Computations done once at compile time
-2. **Type safety**: Catch errors before execution
-3. **Generic programming**: Type-level abstraction without runtime overhead
-4. **Types from information**: Build a type (a struct, a type constructor's result) from compile-time values
-
-For more examples, see `tests/comptime.test.yo`.

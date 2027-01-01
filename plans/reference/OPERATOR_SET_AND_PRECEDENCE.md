@@ -13,7 +13,7 @@ Companion docs — both remain authoritative for what they cover:
   parentheses required; newline-associativity removed. Untouched by this
   plan.
 - [`PREFIX_OPERATOR_OPERAND_RULE.md`](PREFIX_OPERATOR_OPERAND_RULE.md)
-  (proposed): a prefix operator binds exactly one postfix expression.
+  (its Rule 1 is implemented): a prefix operator binds exactly one postfix expression.
   Complementary — this plan's Part 1 makes that rule's chained-prefix case
   (`*(*(i32))`) actually reachable, so the two should land together or in
   sequence.

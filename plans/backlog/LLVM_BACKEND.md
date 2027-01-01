@@ -1,6 +1,7 @@
 # The LLVM backend: the default before v0.3.0, with the C backend kept
 
-**Status: DECIDED 2026-12-25, not built. The maintainer decided the three points that were open. The design adviser
+**Status: BUILT, and the default on Linux, macOS and Windows. The C backend stays (`--backend c`), and the WebAssembly targets use
+it. Decided 2026-12-25; the plan below was written before the work. The maintainer decided the three points that were open. The design adviser
 audited the proposal of PR #2738 again and wrote this plan under the standing instruction to take the adviser's
 recommendation on a design matter; the ruling and its reasons are
 [`VERDICTS-137`](../verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md). Registry rows:
