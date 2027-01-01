@@ -27,6 +27,9 @@ release asset is named by, the same string `rustc --target` takes:
 | `wasm32-emscripten`, `wasm-emscripten` | `wasm32-unknown-emscripten` | `Wasm32_Unknown_Emscripten` |
 | `wasm32-wasi`, `wasm-wasi` | `wasm32-wasip1` | `Wasm32_Wasip1` |
 
+Added later: `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm`
+(mingw-w64 over the UCRT, with LLVM's runtime; `BUNDLED_TOOLCHAIN.md` §5.4).
+
 Also accepted (grammar, not constants): `x86_64-pc-windows-gnu` (MinGW),
 `x86_64-unknown-freebsd` / `aarch64-unknown-freebsd`, and `i686` / `arm`
 forms of the linux and windows triples.
@@ -43,7 +46,7 @@ wasm32-wasip1                    (the one two-component form)
   `x86_64-pc-linux-gnu` (clang's own default spelling on some hosts) is
   rejected with `expected "unknown"`.
 - **env is required where it disambiguates an ABI** (linux: `gnu` | `musl`;
-  windows: `msvc` | `gnu`) **and forbidden where the OS has exactly one**
+  windows: `msvc` | `gnullvm` | `gnu`) **and forbidden where the OS has exactly one**
   (darwin, freebsd, emscripten). `x86_64-unknown-linux` is an error, exactly as
   it is for rustc.
 - **wasm32 ↔ the wasm OSes**, both directions.
