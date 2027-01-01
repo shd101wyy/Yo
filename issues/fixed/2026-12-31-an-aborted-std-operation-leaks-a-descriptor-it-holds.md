@@ -10,7 +10,7 @@ descriptors open.
 `std/sys/file` has an owner, `OwnedFd`, whose `Drop` closes the descriptor; `take` hands it on. `read_dir`, `TcpListener.bind`,
 `UdpSocket.bind`, `UnixListener.bind`, `Command.output` and `Command.spawn` hold their descriptors in it, and the drain of a pipe owns
 the end it reads. A descriptor that an operation is still opening when its task is aborted is not reached by this:
-`issues/2026-12-31-an-aborted-open-loses-the-descriptor-the-kernel-delivers.md`.
+`issues/fixed/2026-12-31-an-aborted-open-loses-the-descriptor-the-kernel-delivers.md`.
 
 ## Where
 
