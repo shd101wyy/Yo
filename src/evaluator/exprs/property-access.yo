@@ -44,10 +44,11 @@
   self_lend_operand_mode,
   is_self_lend_forced,
   is_pattern_field_lend,
-  mark_reference_self_place
+  mark_reference_self_place,
+  lookup_trait_ctor_fid
 } :: import("../../expr-info.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, in_def_time_trial, impl_in_flight_index_declaring, impl_in_flight_header_at } :: import("../context.yo");
 { get_struct_fields, declared_field_value } :: import("../types/field.yo");
 { reject_impl_inside_a_written_type } :: import("../types/function.yo");
 {
@@ -60,7 +61,8 @@
   is_type_value,
   no_values,
   is_unknown_val,
-  value_contains_unknown
+  value_contains_unknown,
+  eval_value_eq
 } :: import("../../value.yo");
 { TypeValue, TypeValueNode, get_struct_field_comptime_flags, instance_field_types, no_types, no_labels, no_type_lists, SharedList, t_slot_is_borrow, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_some_t_of_kind, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -70,7 +72,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { unknown_field_message, unknown_field_code, unknown_variant_message, unknown_field_through_deref_message, origin_beyond_n2b, origin_beyond_n2b_error, get_all_some_types, is_opaque_value_type, resolution_chain_end } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, E_COMPTIME_ARGUMENT, Span } :: import("../../diagnostics.yo");
+{ suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, E_FIELD_NOT_FOUND, E_PAYLOAD_BY_FIELD, float_constant_import_hint, E_COMPTIME_ARGUMENT, Span, E_AMBIGUOUS_METHOD } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, forget_reference_field_read, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site, is_run_time_constant_address } :: import("../utils.yo");
 { object_must_be_built } :: import("../literal-read.yo");
@@ -81,10 +83,11 @@
 { gadt_branch_reachable } :: import("../../pattern.yo");
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
-{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, candidate_of_trait, get_base_trait_key, _substitute_self_in_method_ty, record_member_miss }
+{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, candidate_of_trait, get_base_trait_key, force_in_flight_field, _substitute_self_in_method_ty, record_member_miss }
 :: import("../values/impl.yo");
 { MethodEntry, get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
+{ note_trait_member_site, trait_of_member_site, all_member_entries, member_entry_of_trait } :: import("../types/trait-in-env.yo");
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
@@ -854,6 +857,151 @@ _read_must_build_its_object :: (fn(expr : &AstExpr, ctx : &EvalContext, ensures(
   object := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false)), Rc(.Atom(..)) => return(false));
   if(ast_expr_is_atom(&object) || ast_expr_is_fn_call_of(&object, BF_DOT, Option(usize).None), return(false));
   object_must_be_built(&object, ctx)
+});
+/// Whether `ty` is `T <: Trait`, the trait as `T` implements it.
+_is_witness :: (fn(ty : &TypeValue, ensures(!r || is_trait_type(ty))) -> (r : bool))(match(ty, Rc(.TraitT({ is_concrete })) => is_concrete.is_some(), _ => false));
+/// The member `label` of the trait `trait_ty` as `receiver` implements it: a
+/// member registered for the type, one of the impl being evaluated (its default,
+/// or written below), or one of a generic impl.
+_member_of_trait :: (fn(receiver : &TypeValue, label : &String, trait_ty : &TypeValue, env : &Environment, ensures(match(&r, .Some(m) => (m.label == label.*), .None => true))) -> (r : Option(MethodEntry)))({
+  trait_id := type_id_or_empty(trait_ty);
+  registered := member_entry_of_trait(receiver, label, &trait_id);
+  if(registered.is_some(), {
+    return(registered);
+  });
+  in_flight := in_flight_member_of_trait(receiver, label, &trait_id);
+  if(in_flight.is_some(), {
+    return(in_flight);
+  });
+  // The trait names its arguments, so the scan can bind a binder that only the
+  // impl's trait arguments name (`From(E)` on a concrete receiver). Another
+  // instance of the same trait has a member of that name too.
+  candidate_of_trait(&find_trait_methods_from_generic_impls(receiver, label, trait_ty, env), trait_ty).map(
+    c =>
+      MethodEntry(
+        label : label.clone(),
+        ty : Rc.clone(c.method_type),
+        value : c.method_value.clone(),
+        source_trait_id : c.source_trait_id.clone(),
+        needs_pointer_conversion : false,
+        self_type : Option(TypeValue).None,
+        owner : c.owner.clone()
+      )
+  )
+});
+/// Give the read `expr`, `T.member`, the type and the value of `m`.
+_answer_with_member :: (fn(expr : &AstExpr, property_expr : &AstExpr, m : &MethodEntry, env : &Environment, ctx : &EvalContext) -> unit)({
+  out := new_expr_info(env, &m.ty);
+  out.set_value(m.value.clone());
+  out.set_is_accessing_property(Option(bool).Some(true));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(property_expr), &out);
+});
+/// E0616 for a constant or an associated type.
+_ambiguous_member :: (fn(at : &Token, message : String, help : String) -> AnyError)(
+  dyn(Box.new(with_code(format_error_message_with_help(at, &message, &Option(String).Some(help)), E_AMBIGUOUS_METHOD)))
+);
+/// The names of the first two traits among `bounds` that declare the constant or
+/// associated type `label` (`TRAIT_COHERENCE.two-bounds`).
+_second_bound_with :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensures(r.is_none() || (bounds.len() > usize(1)))) -> (r : Option(Tuple(String, String))))({
+  (first : Option(Tuple(String, String))) = .None;
+  for(
+    bounds,
+    t => match(
+      t,
+      Rc(.TraitT({ name, id, body })) => match(
+        body.field_labels().index_of(label),
+        .Some(at) => if(!is_function_type(&body.field_types()(at)), {
+          match(
+            &first,
+            .Some((first_name, first_id)) => if(first_id.* != id.*, {
+              return(Option(Tuple(String, String)).Some((first_name.clone(), type_to_string(t))));
+            }),
+            .None => {
+              first = .Some((type_to_string(t), id.clone()));
+            }
+          );
+        }),
+        .None => ()
+      ),
+      _ => ()
+    )
+  );
+  .None
+});
+/// Whether two members have two known values.
+_values_differ :: (fn(a : &MethodEntry, b : &MethodEntry, ensures(!r || a.value.is_some())) -> (r : bool))(
+  match(&a.value, .Some(av) => match(&b.value, .Some(bv) => !eval_value_eq(av, bv), .None => false), .None => false)
+);
+/// The constant or associated type that `T.member` reads on the concrete type
+/// `receiver`, when its name alone does not say which:
+///
+/// - in a generic body, or a trait's default, the member of the bound that the
+///   parameter had it from (`trait_of_member_site`);
+/// - `Self.member` in an impl of a trait that declares it, that trait's;
+/// - else the type's own member, before any trait's;
+/// - else E0616 when two traits give two values.
+///
+/// `.None` leaves the read to the lookup by name.
+_member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(.Some(m)) => m.value.is_some(), _ => true))) -> (r : Result(Option(MethodEntry), AnyError)))({
+  nothing := Option(MethodEntry).None;
+  tok := ast_expr_token(property_expr);
+  label := ast_expr_text(property_expr).*.clone();
+  noted := trait_of_member_site(&tok, env);
+  // A trait with arguments is built once for each of them, so its default notes
+  // one instance only: the impl being evaluated says which it is.
+  own_id := cond(
+    of_self => match(
+      impl_in_flight_index_declaring(receiver, &label, false),
+      .Some(i) => match(impl_in_flight_header_at(i), .Some(h) => h.current_trait_type_id.clone(), .None => String.new()),
+      .None => String.new()
+    ),
+    true => String.new()
+  );
+  own_ctor := lookup_trait_ctor_fid(&own_id).unwrap_or(own_id.clone());
+  if(!own_id.is_empty() && match(&noted, .Some(t) => (get_base_trait_key(t) == own_ctor), .None => true), {
+    (own : Option(MethodEntry)) = member_entry_of_trait(receiver, &label, &own_id);
+    if(own.is_none() && force_in_flight_field(&type_id_or_empty(receiver), &label), {
+      own = member_entry_of_trait(receiver, &label, &own_id);
+    });
+    // Still not there: an associated type of the entry being evaluated.
+    return(.Ok(own.filter(m => m.value.is_some())));
+  });
+  match(
+    noted,
+    .Some(trait_ty) => {
+      (found : Option(MethodEntry)) = _member_of_trait(receiver, &label, &trait_ty, env);
+      if(found.is_none(), {
+        _ := force_pending_impls_for_type_name(type_head_of(receiver), Option(String).Some(label.clone()));
+        found = _member_of_trait(receiver, &label, &trait_ty, env);
+      });
+      found = found.filter(m => m.value.is_some());
+      if(found.is_some(), {
+        return(.Ok(found));
+      });
+    },
+    .None => ()
+  );
+  // A variant or a field is found before a member of an impl.
+  own_names := match(receiver, Rc(.EnumT({ variant_names })) => Rc.clone(variant_names), _ => _field_labels_of(receiver));
+  if(find_first_field_index(&own_names.*.items, &label).is_some(), {
+    return(.Ok(nothing));
+  });
+  (first : Option(MethodEntry)) = Option(MethodEntry).None;
+  for(all_member_entries(receiver, &label), m => {
+    if(is_function_type(&m.ty) || m.value.is_none(), {
+      return(.Ok(nothing));
+    });
+    if(m.source_trait_id.is_empty(), {
+      return(.Ok(Option(MethodEntry).Some(m)));
+    });
+    if(match(&first, .Some(f) => _values_differ(f, &m), .None => false), {
+      ty_text := type_to_string(receiver);
+      return(.Err(_ambiguous_member(&tok, `"${label}" is ambiguous on the type ${ty_text}: two of its traits give it, with different values, and nothing says which one is meant.`, `name the trait: \`(${ty_text} <: TheTrait).${label}\``)));
+    });
+    first = Option(MethodEntry).Some(m);
+  });
+  .Ok(nothing)
 });
 evaluate_property_access :: (
   fn(
@@ -1810,6 +1958,16 @@ _evaluate_property_access_node :: (
       .Some(_) => t_unit(),
       .None => t_unit()
     );
+    if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
+      match(
+        try(_member_by_trait(&type_val_inner, ast_expr_is_atom(&object_expr) && (ast_expr_token(&object_expr).*.value.* == "Self"), &property_expr, &env, ctx)),
+        .Some(m) => {
+          _answer_with_member(expr, &property_expr, &m, &env, ctx);
+          return(.Ok(Rc.clone(expr.*)));
+        },
+        .None => ()
+      );
+    });
     // --- TypeVal + primitive (Int/Float/Usize/Isize/Bool/C-types) --------
     // `impl(usize, MAX : ...)`, `impl(i32, MIN : ...)`, etc. register
     // their fields in the trait-method registry keyed by the synthetic
@@ -1825,7 +1983,10 @@ _evaluate_property_access_node :: (
         !is_struct_type(&type_val_inner) &&
           !is_union_type(&type_val_inner) &&
             !is_module_type(&type_val_inner) &&
-              !is_some_type(&type_val_inner), {
+              !is_some_type(&type_val_inner) &&
+                // `(T <: Trait).member` asks the trait's impl for `T`, below: an
+                // impl for every type would answer for the witness itself.
+                !_is_witness(&type_val_inner), {
       prim_type_id := type_id_or_empty(&type_val_inner);
       if(prim_type_id != "", {
         prim_prop_name := ast_expr_text(&property_expr).*.clone();
@@ -2325,71 +2486,10 @@ _evaluate_property_access_node :: (
       match(
         tt_recv_opt,
         .Some(tt_recv_ty) => {
-          // Base key: entry.trait_key is now the constructor funcId for
-          // parameterized traits (get_base_trait_key), so the witness filter
-          // must query with the same base trait key.
-          tt_trait_key := get_base_trait_key(&type_val_inner);
-          // CONCRETE impls first: a witness
-          // on a type with a direct `impl(R, Trait(...))` must resolve THAT
-          // impl's method — `(T <: TraitDisambigB).get_number(self)` at spec
-          // time (T bound to DisambigPoint) previously fell through the
-          // generic-impl-only scan below and stamped no VALUE, so codegen
-          // emitted the fallback `__yo_tN.get_number` type-name call
-          // (impl.test.yo DisambigPoint RED).
-          tt_trait_id := match(
-            &type_val_inner,
-            Rc(.TraitT(_, _, tt_own_id, _, _, _)) => tt_own_id.clone(),
-            _ => String.from("")
-          );
-          tt_recv_id := type_id_or_empty(&tt_recv_ty);
-          if(tt_recv_id != "", {
-            tt_conc := get_assoc_type_entries(&tt_recv_ty, prop_name_tt.clone());
-            (tt_ki : usize) = usize(0);
-            while(tt_ki < tt_conc.len(), {
-              match(
-                tt_conc.get(tt_ki).cloned(),
-                .Some(tt_km) => if((tt_km.source_trait_id == tt_trait_id) || (tt_km.source_trait_id == tt_trait_key), {
-                  out_wc := new_expr_info(&env, &tt_km.ty);
-                  out_wc.set_value(tt_km.value.clone());
-                  out_wc.set_is_accessing_property(Option(bool).Some(true));
-                  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_wc);
-                  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_wc);
-                  return(.Ok(Rc.clone(expr.*)));
-                }),
-                .None => ()
-              );
-              tt_ki = (tt_ki + usize(1));
-            });
-          });
-          // Not registered yet: a member of the impl being evaluated, its
-          // default or one written below.
           match(
-            in_flight_member_of_trait(&tt_recv_ty, &prop_name_tt, &tt_trait_id),
-            .Some(tt_fm) => {
-              out_fm := new_expr_info(&env, &tt_fm.ty);
-              out_fm.set_value(tt_fm.value.clone());
-              out_fm.set_is_accessing_property(Option(bool).Some(true));
-              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_fm);
-              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_fm);
-              return(.Ok(Rc.clone(expr.*)));
-            },
-            .None => ()
-          );
-          // The witness names the whole trait application, so the scan can
-          // bind a binder only the impl's trait arguments names (`From(E)` on
-          // a concrete receiver): the blanket-impl case the name-only scan
-          // cannot match.
-          tt_cands := find_trait_methods_from_generic_impls(&tt_recv_ty, &prop_name_tt, &type_val_inner, &env);
-          // The candidate of the instance the witness names: another instance
-          // of the same trait has a member of that name too.
-          match(
-            candidate_of_trait(&tt_cands, &type_val_inner),
-            .Some(tt_cand) => {
-              out_w := new_expr_info(&env, &tt_cand.method_type);
-              out_w.set_value(tt_cand.method_value.clone());
-              out_w.set_is_accessing_property(Option(bool).Some(true));
-              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_w);
-              expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_w);
+            _member_of_trait(&tt_recv_ty, &prop_name_tt, &type_val_inner, &env),
+            .Some(tt_m) => {
+              _answer_with_member(expr, &property_expr, &tt_m, &env, ctx);
               return(.Ok(Rc.clone(expr.*)));
             },
             .None => ()
@@ -2494,6 +2594,14 @@ _evaluate_property_access_node :: (
           },
           _ => ArrayList(TypeValue).new()
         );
+        match(
+          _second_bound_with(&st_rtt, &st_prop_name),
+          .Some((st_a, st_b)) => {
+            st_ty_text := type_to_string(&type_val_inner);
+            return(.Err(_ambiguous_member(&st_prop_tok, `"${st_prop_name}" is ambiguous on the type ${st_ty_text}: its bounds ${st_a} and ${st_b} both declare it, and nothing says which one is meant.`, `name the trait: \`(${st_ty_text} <: ${st_a}).${st_prop_name}\``)));
+          },
+          .None => ()
+        );
         // Build the list of candidate traits: explicit
         // required_trait_types first, then ctx.self_trait_type as
         // a fallback (covers `Self.X` during trait declaration).
@@ -2528,7 +2636,7 @@ _evaluate_property_access_node :: (
               _ => ArrayList(String).new()
             );
             st_types := match(
-              st_trait,
+              &st_trait,
               Rc(.TraitT(_, types_body3, _, _, _, _)) => types_body3.field_types(),
               _ => ArrayList(TypeValue).new()
             );
@@ -2537,6 +2645,9 @@ _evaluate_property_access_node :: (
               st_fidx,
               .Some(st_fi) => {
                 st_ft := match(st_types.get(st_fi).cloned(), .Some(t) => t, .None => t_unit());
+                if(!is_function_type(&st_ft), {
+                  note_trait_member_site(&st_prop_tok, &st_trait, &env);
+                });
                 // For assoc-type fields (declared `Item : Type` etc.), every
                 // `Self.Output` must name
                 // ONE SomeType object. The stand-in for that per-field
