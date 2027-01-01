@@ -928,9 +928,12 @@ _suite_files :: (fn(suite : &BuildTestSuite, project_dir : &String, io : Io) -> 
 /// of the static libraries it links, are `files`: it links each whose module is
 /// among them.
 _link_module_libraries :: (fn(program : &mut BuildArtifact, files : &ArrayList(String), module_libraries : &ArrayList(_ModuleLibrary), registry : &BuildRegistry, ensures(program.linked_artifacts.len() >= old(program.linked_artifacts.len()))) -> unit)(
-  for(module_libraries, l => if(files.contains(&l.root), {
-    if(registry.has_artifact(&l.library), _push_unique_string(&mut program.linked_artifacts, &l.library), _push_unique_string(&mut program.linked_system_libs, &l.library));
-  }))
+  for(
+    module_libraries,
+    l => if(files.contains(&l.root), {
+      if(registry.has_artifact(&l.library), _push_unique_string(&mut program.linked_artifacts, &l.library), _push_unique_string(&mut program.linked_system_libs, &l.library));
+    })
+  )
 );
 /// `mod.link(lib)`: each artifact and each test suite links the libraries that are
 /// attached to the modules it imports, directly or through other modules. They
@@ -993,13 +996,16 @@ _link_libraries_of_imported_modules :: (
         _take_system_libraries(&mut registry, &dep_registry, &package.manifest.dir);
       });
     });
-    for(&module_libraries, l => match(
-      registry.find_artifact(&l.library),
-      .Some(found) => if(found.kind != ArtifactKind.CLibrary, {
-        return(.Err(dyn(Box.new(format_coded_error_with_help(E_MODULE_LINKS_A_YO_LIBRARY, links_a_yo_library(&source_display_path(&l.root), &l.library), String.from(LINK_THE_PROGRAM))))));
-      }),
-      .None => ()
-    ));
+    for(
+      &module_libraries,
+      l => match(
+        registry.find_artifact(&l.library),
+        .Some(found) => if(found.kind != ArtifactKind.CLibrary, {
+          return(.Err(dyn(Box.new(format_coded_error_with_help(E_MODULE_LINKS_A_YO_LIBRARY, links_a_yo_library(&source_display_path(&l.root), &l.library), String.from(LINK_THE_PROGRAM))))));
+        }),
+        .None => ()
+      )
+    );
     // The artifacts that were taken over above are C libraries.
     (ai : usize) = usize(0);
     while(ai < files.len(), ai = (ai + usize(1)), {
@@ -1038,11 +1044,14 @@ _with_system_libraries :: (
   wasm := is_target_wasm(&parse_target(target).unwrap_or(host_target()));
   io.async({ program, linked, wasm, verbose }(e : Io) => {
     mut(out) := program;
-    for(&linked, library => cond(
-      library.framework => _push_unique_string(&mut out.frameworks, &library.name),
-      wasm => _push_unique_string(&mut out.link_libraries, &library.name),
-      true => ()
-    ));
+    for(
+      &linked,
+      library => cond(
+        library.framework => _push_unique_string(&mut out.frameworks, &library.name),
+        wasm => _push_unique_string(&mut out.link_libraries, &library.name),
+        true => ()
+      )
+    );
     found := linked.into_iter().filter({ wasm }(library) => (!library.framework && !wasm)).collect(ArrayList(BuildSystemLibrary));
     if(!found.is_empty(), {
       sys_flags := try(e.await(resolve_all_system_libraries(&found, verbose, e)));
@@ -1122,26 +1131,23 @@ _collect_linked_static_libs :: (
       match(
         registry.find_artifact(name.clone()),
         .Some(lib) => {
-          if(
-            (lib.kind == ArtifactKind.StaticLibrary) || (lib.kind == ArtifactKind.CLibrary),
-            {
-              file_name := get_artifact_output_file_name(
-                lib.kind,
-                own_artifact_name(&lib),
-                lib.target.clone(),
-                &lib.c_flags,
-                target_triple_opt
-              );
-              out.push(
-                `${_artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib")}/${file_name}.a`
-              );
-              k := usize(0);
-              while(k < lib.linked_artifacts.len(), {
-                pending.push(lib.linked_artifacts(k).clone());
-                k = (k + usize(1));
-              });
-            }
-          );
+          if((lib.kind == ArtifactKind.StaticLibrary) || (lib.kind == ArtifactKind.CLibrary), {
+            file_name := get_artifact_output_file_name(
+              lib.kind,
+              own_artifact_name(&lib),
+              lib.target.clone(),
+              &lib.c_flags,
+              target_triple_opt
+            );
+            out.push(
+              `${_artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib")}/${file_name}.a`
+            );
+            k := usize(0);
+            while(k < lib.linked_artifacts.len(), {
+              pending.push(lib.linked_artifacts(k).clone());
+              k = (k + usize(1));
+            });
+          });
         },
         .None => ()
       );
@@ -2939,9 +2945,13 @@ run_test_suite :: (
       cmd = cmd.arg("--cflags");
       cmd = cmd.arg(libraries.cflags.join(" ").as_str());
     });
+    // Windows looks for a library beside the program, which is made beside the test file here, and then in `PATH`.
     if(is_target_windows(&suite_info) && !libraries.shared_files.is_empty(), {
-      // Windows looks for a library beside the program, and a test binary is made beside its test file.
-      println(`test ${suite.name}: put the directory of its shared libraries on PATH`);
+      cwd := match(current_dir(), .Ok(dir) => dir.to_string(), .Err(_) => String.from("."));
+      mut(dirs) := ArrayList(String).new();
+      for(&libraries.shared_files, file => match(Path.new(file.as_str()).parent(), .Some(dir) => _push_unique_string(&mut dirs, &abs_under(&cwd, &dir.to_string())), .None => ()));
+      dirs.push(proc_env.var("PATH").unwrap_or(String.new()));
+      cmd = cmd.env("PATH", dirs.join(";").as_str());
     });
     // Forward the parent's `--std-path` override to the child test run (same
     // rationale as the compile_artifact forwarding above).

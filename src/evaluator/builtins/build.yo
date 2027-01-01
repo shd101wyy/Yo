@@ -265,7 +265,7 @@ impl(
       manifest_fields : HashMap(String, String).new()
     )
   ),
-  _register_artifact : (fn(self : &mut Self, kind : ArtifactKind, artifact : &BuildArtifact) -> Option(String))({
+  _register_artifact : (fn(self : &mut Self, kind : ArtifactKind, artifact : &BuildArtifact, ensures(refused.is_some() || (self.artifacts.len() == (old(self.artifacts.len()) + usize(1))))) -> (refused : Option(String)))({
     match(Self._check_duplicate_artifact_name(self, artifact.name.clone()), .Some(m) => return(Option(String).Some(m)), .None => ());
     match(Self._check_name_taken(self, artifact.name.clone(), "an artifact"), .Some(m) => return(Option(String).Some(m)), .None => ());
     mut(entry) := artifact.clone();
@@ -276,7 +276,7 @@ impl(
   register_executable : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.Executable, artifact)),
   register_static_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.StaticLibrary, artifact)),
   register_shared_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.SharedLibrary, artifact)),
-  register_c_library : (fn(self : &mut Self, artifact : &BuildArtifact) -> Option(String))(self._register_artifact(ArtifactKind.CLibrary, artifact)),
+  register_c_library : (fn(self : &mut Self, artifact : &BuildArtifact, ensures(refused.is_some() || self.has_artifact(&artifact.name))) -> (refused : Option(String)))(self._register_artifact(ArtifactKind.CLibrary, artifact)),
   register_test : (fn(self : &mut Self, suite : BuildTestSuite) -> Option(String))({
     match(Self._check_name_taken(self, suite.name.clone(), "a test suite"), .Some(m) => return(Option(String).Some(m)), .None => ());
     self.test_suites.push(suite);
@@ -1002,11 +1002,14 @@ _build_extract_strings :: (fn(args : &ArrayList(AstExpr), idx : usize, param : &
   match(
     _build_arg_value(args, idx, ctx),
     .Some(Rc(.ComptimeListVal(elements))) => {
-      for(elements.*.with(xs => xs.clone()), element => match(
-        element,
-        Rc(.StrLit(raw)) => out.push(raw.substring(usize(1), raw.len() - usize(1))),
-        _ => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &refused)))))
-      ));
+      for(
+        elements.*.with(xs => xs.clone()),
+        element => match(
+          element,
+          Rc(.StrLit(raw)) => out.push(raw.substring(usize(1), raw.len() - usize(1))),
+          _ => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &refused)))))
+        )
+      );
     },
     _ => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &refused)))))
   );
@@ -1015,7 +1018,7 @@ _build_extract_strings :: (fn(args : &ArrayList(AstExpr), idx : usize, param : &
 /// `build.c_library`: the nine arguments of `__yo_build_static_library`, whose
 /// root is empty. Its paths stay as the build file wrote them, and the runner
 /// puts the package's directory before them.
-_register_c_library :: (fn(args : &ArrayList(AstExpr), expr : &AstExpr, env : &Environment, ctx : &EvalContext, requires(args.len() == usize(9))) -> Result(AstExpr, AnyError))({
+_register_c_library :: (fn(args : &ArrayList(AstExpr), expr : &AstExpr, env : &Environment, ctx : &EvalContext, requires(args.len() == usize(9)), ensures(r.is_err() || g_build_registry.with(reg => !reg.artifacts.is_empty()))) -> (r : Result(AstExpr, AnyError)))({
   name := try(_build_extract_string(args, usize(0), "name", expr, ctx));
   mut(library) := _build_new_artifact(
     &name,
@@ -1032,11 +1035,14 @@ _register_c_library :: (fn(args : &ArrayList(AstExpr), expr : &AstExpr, env : &E
   library.defines = try(_build_extract_strings(args, usize(7), "defines", expr, ctx));
   library.c_flags = _build_split_ws(try(_build_extract_string(args, usize(8), "c_flags", expr, ctx)));
   if(library.c_sources.is_empty(), library.c_sources.push(String.new()));
-  for(&library.c_sources, source => match(
-    source_fault(source),
-    .Some(fault) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": ${fault.message}`, Option(String).Some(fault.help.clone())), E_C_LIBRARY_SOURCE))))),
-    .None => ()
-  ));
+  for(
+    &library.c_sources,
+    source => match(
+      source_fault(source),
+      .Some(fault) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": ${fault.message}`, Option(String).Some(fault.help.clone())), E_C_LIBRARY_SOURCE))))),
+      .None => ()
+    )
+  );
   match(
     cflag_inputs(&library.c_flags).get(usize(0)),
     .Some(file) => return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(expr), `C library "${name}": \`${file}\` in c_flags is a file and no option`, Option(String).Some(String.from("name a .c or .m file under sources; what is compiled already is linked to the program with add_c_flags"))), E_C_LIBRARY_SOURCE))))),

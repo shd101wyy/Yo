@@ -6288,7 +6288,7 @@ _objective_c_problem :: (fn(source : &String, target : &TargetInfo, sysroot : &S
 /// it read but the system's, whose lines debug information names. So nothing
 /// has to be known about the headers before, and the same source of another
 /// checkout finds its object.
-run_c_library_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
+run_c_library_cmd :: (fn(argv : &ArrayList(String), io : Io, ensures(made.is_err() || (argv.len() > usize(8)))) -> (made : Result(unit, AnyError)))({
   (archive : String) = String.new();
   (deps_to : String) = String.new();
   (cc : String) = String.new();
@@ -6414,13 +6414,16 @@ run_c_library_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, Any
   changed := read.iter().any({ started, io }(f) => (!_is_system_header(f) && written_after(f, started, io)));
   if(
     shared.is_some(),
-    for(&missing, at => cond(
-      changed => {
-        objects(at.*) = partial_name(&objects(at.*));
-      },
-      !finish_shared(&objects(at.*), io) => return(.Err(dyn(Box.new(`compile: cannot write ${objects(at.*)}`)))),
-      true => ()
-    ))
+    for(
+      &missing,
+      at => cond(
+        changed => {
+          objects(at.*) = partial_name(&objects(at.*));
+        },
+        !finish_shared(&objects(at.*), io) => return(.Err(dyn(Box.new(`compile: cannot write ${objects(at.*)}`)))),
+        true => ()
+      )
+    )
   );
   _archived := try(_archive(&_archiver(&program, &target, io), &archive, &objects, verbose, io));
   if(shared.is_none(), for(&objects, object => _remove_batch_artifact(object, io)));
