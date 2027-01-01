@@ -3353,6 +3353,32 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
   );
   .Ok(())
 });
+/// Why a write through a shared reference is refused: what the binding is, as the end of a
+/// sentence, and how the program can write what it refers to.
+_SharedBinding :: struct(is : String, way_out : String);
+/// What the `&` capture `v` is. `.None` for a binding that is no `&` capture.
+_shared_capture :: (fn(v : &Variable) -> Option(_SharedBinding))({
+  name := v.*.*.name.clone();
+  match(
+    borrow_capture_outer(v.*.*.id()),
+    .Some(b) => .Some(
+      _SharedBinding(
+        is : `the \`&\` capture \`${b.text}\`, a read-only borrow`,
+        way_out : `capture it with \`&mut\` (\`{ ${name} : &mut ${b.place.text} }\`) and type the closure \`FnMut(...)\``
+      )
+    ),
+    .None => if(
+      is_reference_capture_binding(v.*.*.id()),
+      .Some(
+        _SharedBinding(
+          is : String.from("a `&` capture (a copied shared reference), a read-only borrow"),
+          way_out : `to write what it refers to, take the reference \`&mut\` and capture a reborrow (\`{ ${name} : &mut ${name}.* }\`, the closure typed \`FnMut(...)\`), or clone the referent into a \`mut\` local and write that (\`mut(q) := ${name}.*.clone();\`)`
+        )
+      ),
+      .None
+    )
+  )
+});
 /// Audit A47: a write of the binding `v` at `tok` (`how`: "call the
 /// `FnMut(...)` closure", a `&mut` lend, a field store) where `v` is a `&`
 /// reference binding no loan record judges: a `&` capture-list entry
@@ -3373,36 +3399,19 @@ reject_write_through_shared_reference_binding :: (fn(v : &Variable, tok : &Token
   if(!match(variable_slot_type(v), Rc(.Reference(_, rs_mut, _)) => !rs_mut, _ => false), {
     return(.Ok(()));
   });
-  try(
-    raise_flow_violation(
-      with_code(
-        format_error_message_with_help(
-          tok,
-          match(
-            bco.clone(),
-            .Some(b) => `Cannot ${how} \`${v.*.*.name}\`: it is the \`&\` capture \`${b.text}\`, a read-only borrow.`,
-            .None => cond(
-              is_reference_capture_binding(v.*.*.id()) => `Cannot ${how} \`${v.*.*.name}\`: it is a \`&\` capture (a copied shared reference), a read-only borrow.`,
-              true => `Cannot ${how} \`${v.*.*.name}\`: \`${v.*.*.name}\` is a \`&\` borrow, which is read-only.`
-            )
-          ),
-          Option(String).Some(
-            match(
-              bco,
-              .Some(b) => `capture it with \`&mut\` (\`{ ${v.*.*.name} : &mut ${b.place.text} }\`) and type the closure \`FnMut(...)\``,
-              .None => cond(
-                is_reference_capture_binding(v.*.*.id()) => `to write what it refers to, take the reference \`&mut\` and capture a reborrow (\`{ ${v.*.*.name} : &mut ${v.*.*.name}.* }\`, the closure typed \`FnMut(...)\`), or clone the referent into a \`mut\` local and write that (\`mut(q) := ${v.*.*.name}.*.clone();\`)`,
-                true => `declare it \`${v.*.*.name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${v.*.*.name}.*;\`) and write the copy`
-              )
-            )
-          )
-        ),
-        E_WRITE_THROUGH_BORROW
-      ),
-      ctx
-    )
+  name := v.*.*.name.clone();
+  captured := _shared_capture(v);
+  message := match(
+    &captured,
+    .Some(shared) => `Cannot ${how} \`${name}\`: it is ${shared.is}.`,
+    .None => `Cannot ${how} \`${name}\`: \`${name}\` is a \`&\` borrow, which is read-only.`
   );
-  .Ok(())
+  help := match(
+    captured,
+    .Some(shared) => shared.way_out.clone(),
+    .None => `declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name}.*;\`) and write the copy`
+  );
+  raise_flow_violation(with_code(format_error_message_with_help(tok, message, Option(String).Some(help)), E_WRITE_THROUGH_BORROW), ctx)
 });
 /// Why a write through `name`, a `&mut` reference bound through a `&` borrow
 /// (`is_shared_reborrow_binding`), is E0908, and the way out.
@@ -9376,32 +9385,38 @@ writes_through_a_shared_reference :: (fn(e : &AstExpr, place : &LocalBorrowPlace
 /// found: a `&` local borrow, a `&` capture, or a binding of a `&` match, whose place
 /// may go on through a `&mut` reference that the borrowed value holds. A `&T`
 /// parameter is judged by its own rule.
-local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, ctx : &EvalContext, ensures(r.is_ok() || root_read_only)) -> (r : Result(unit, AnyError)))({
+local_borrow_require_writable :: (fn(place : &LocalBorrowPlace, root_read_only : bool, what : &String, tok : &Token, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || root_read_only)) -> (r : Result(unit, AnyError)))({
   if(!root_read_only, {
     return(.Ok(()));
   });
   name := place.root_name.clone();
-  entries := ArrayList(TokenAndError).new();
-  entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${what}: \`${name}\` is a \`&\` borrow, which is read-only.`));
   // A capture and the binding of a match have no declaration `name := &...`.
   (declared : bool) = local_borrow_info_of(&place.root_name, &place.root_decl).is_some();
+  borrow := String.from("a `&` borrow, which is read-only");
+  shared := if(
+    declared,
+    _SharedBinding(
+      is : borrow.clone(),
+      way_out : `declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`
+    ),
+    match(local_borrow_root_variable(place, env), .Some(v) => _shared_capture(&v), .None => .None).unwrap_or(
+      _SharedBinding(is : borrow, way_out : String.from("bind it with `&mut` to write through it, or copy the value into a local and write the copy"))
+    )
+  );
+  entries := ArrayList(TokenAndError).new();
+  entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${what}: \`${name}\` is ${shared.is}.`));
   entries.push(
     TokenAndError(
       token : Rc.clone(place.root_decl),
       error_message : if(declared, `\`${name}\` is declared \`${name} := &...\` here:`, `\`${name}\` is bound here:`)
     )
   );
-  help := if(
-    declared,
-    `declare it \`${name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${name};\`) and write the copy`,
-    `bind it with \`&mut\` to write through it, or copy the value into a local and write the copy`
-  );
-  raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_WRITE_THROUGH_BORROW), ctx)
+  raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(shared.way_out.clone())), E_WRITE_THROUGH_BORROW), ctx)
 });
 /// A write (an assignment target, a `&mut` argument the callee writes) of the
 /// place `e`: E0908 through a `&` borrow.
 local_borrow_write_expr :: (fn(e : &AstExpr, what : &String, tok : &Token, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || !what.is_empty())) -> (r : Result(unit, AnyError)))(
-  match(local_borrow_place_of(e, env, ctx), .Some(p) => local_borrow_require_writable(&p, writes_through_a_shared_reference(e, &p, env, ctx), what, tok, ctx), .None => .Ok(()))
+  match(local_borrow_place_of(e, env, ctx), .Some(p) => local_borrow_require_writable(&p, writes_through_a_shared_reference(e, &p, env, ctx), what, tok, env, ctx), .None => .Ok(()))
 );
 /// A projection's result spine (decision 24): the marked `addr_of(place)` of
 /// a sigil result (`rewrite_projection_tails`), or a block, `cond` or `match`
