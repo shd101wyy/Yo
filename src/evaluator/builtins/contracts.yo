@@ -4968,9 +4968,9 @@ _variance_scope_id :: (fn(func_id : &FuncId, ensures(r.text().len() == (func_id.
 /// changes. The return label binds as one extra synthetic PARAMETER (the
 /// walk binds params to fresh symbolic Vars BEFORE the body — an
 /// in-body label reference would otherwise be unbound). The trait's
-/// predicates must use the impl's parameter and label SPELLINGS; a
-/// mismatch fails loudly in the walk (`unbound runtime name '<p>'`),
-/// which is the honest diagnostic for now. INHERITED contracts are
+/// predicates are read in the impl's spelling: a name of the trait's
+/// signature (`member_ty`) stands for the impl's at that position
+/// (`inherited_contract_clauses`). INHERITED contracts are
 /// skipped: a literal that declares no clause of its own carries the
 /// trait's clauses (the lambda origin-copy's own nodes, or
 /// `inherited_contract_clauses`' renaming of them), so both implications
@@ -4980,6 +4980,7 @@ register_impl_variance_task :: (
   fn(
     trait_id : &String,
     label : &String,
+    member_ty : &Option(TypeValue),
     func_id : &FuncId,
     name_tok : &Token,
     fn_ty : &TypeValue,
@@ -5040,9 +5041,14 @@ register_impl_variance_task :: (
     },
     _ => ()
   );
-  ret_label := hook_func_return_label(func_id.clone());
+  // The trait's clauses in the impl's spelling.
+  of_trait := match(
+    inherited_contract_for(trait_id, label, member_ty, ast_expr_id(&_synth_atom(label, TokenKind.Identifier, name_tok))),
+    .Some(ic) => inherited_contract_clauses(&ic, &p_names, &hook_func_return_label(func_id.clone())),
+    .None => return(.Ok(()))
+  );
   match(
-    ret_label,
+    &of_trait.return_label,
     .Some(rl) => {
       p_names.push(rl.clone());
       p_slots.push(fn_result_slot(fn_ty));
@@ -5122,12 +5128,12 @@ register_impl_variance_task :: (
     .None => ()
   );
   // Evaluate every predicate once with the params + label bound as unknowns
-  // in the scoped frame above; the names must match the impl's.
+  // in the scoped frame above.
   bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
   t_scope := Option(FuncId).Some(_variance_scope_id(func_id));
   own_scope := Option(FuncId).None;
-  ev_t_reqs := try(_evaluated_clauses(&__t_reqs, &t_scope, &pred_env, ctx));
-  ev_t_enss := try(_evaluated_clauses(&__t_enss, &t_scope, &pred_env, ctx));
+  ev_t_reqs := try(_evaluated_clauses(&of_trait.requires, &t_scope, &pred_env, ctx));
+  ev_t_enss := try(_evaluated_clauses(&of_trait.ensures, &t_scope, &pred_env, ctx));
   ev_i_reqs := try(_evaluated_clauses(&__i_reqs, &own_scope, &pred_env, ctx));
   ev_i_enss := try(_evaluated_clauses(&__i_enss, &own_scope, &pred_env, ctx));
   // The assert block: one assert per obligation.
