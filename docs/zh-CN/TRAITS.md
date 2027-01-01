@@ -78,6 +78,7 @@ impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
 
 - 关联类型没有默认值：每个 `impl` 给出自己的类型。
 - 常量的默认值对每个类型都是同一个值，因此不能写 `Self`。函数的默认实现可以。
+- 泛型 `impl` 的常量可以读取该 `impl` 的参数，每个类型有自己的值：`impl(generic(T : Type), Shelf(T), …)` 中的 `LIMIT : size_of(T)`。
 - 不允许任何 `impl` 改变的常量不是成员。请在 trait 旁边用 `::` 定义它。
 
 用其他方式写的成员，例如 `LIMIT := usize(8)` 或 `Item ?= i32`，是错误 E0646。

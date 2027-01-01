@@ -31,14 +31,16 @@
   EvalValueNode,
   is_bool_val,
   is_unknown_val,
+  is_func_val,
   is_type_value,
+  value_contains_unknown,
   create_unknown_val,
   value_to_string
 } :: import("../../value.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ FuncId } :: import("../../func-id.yo");
-{ get_func_param_comptime } :: import("../../function-value.yo");
-{ get_all_some_types } :: import("../../types/utils.yo");
+{ ArrayList } :: import("std/collections/array-list");
+{ get_all_some_types, type_somes_all_resolve_concrete } :: import("../../types/utils.yo");
+{ get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type, is_function_type } :: import("../../types/guards.yo");
 { is_bool_type, is_str_type, is_comptime_string_type } :: import("../../types/guards.yo");
@@ -138,9 +140,32 @@ _throw_assert_failed :: (
   });
   .Ok(())
 });
-/// Whether the body being evaluated has nothing left open: a `test` block, or
-/// a function with no type parameter and no compile-time parameter. Every
-/// value a compile-time condition can read there is bound, so it can run.
+/// Whether `ty` is known in `env`: each type variable in it is bound to a type.
+_is_known_type :: (fn(ty : &TypeValue, env : &Environment, ensures(r || (get_all_some_types(ty).len() > usize(0)))) -> (r : bool))(
+  type_somes_all_resolve_concrete(ty) || get_all_some_types(ty).iter().all({ env }(some) => {
+    bound := get_value_of_some_type_from_env(env, some);
+    get_all_some_types(&bound).is_empty() || type_somes_all_resolve_concrete(&bound)
+  })
+);
+/// Whether each of `names` is bound in `env` and known: a run-time variable by its type,
+/// any other by its value. `_` names nothing.
+_are_known_names :: (fn(names : &ArrayList(String), env : &Environment, ensures(r || (names.len() > usize(0)))) -> (r : bool))(
+  names.iter().all({ env }(name) => (
+    (name.* == "_") || match(
+      get_variables_from_env(env, name).last(),
+      .Some(v) => if(
+        v.*.*.is_compile_time_only(),
+        match(v.*.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => _is_known_type(&t, env), .Some(value) => !value_contains_unknown(&value), .None => false),
+        _is_known_type(&variable_value_type(v), env)
+      ),
+      .None => false
+    )
+  ))
+);
+/// Whether the body being evaluated has nothing left open: a `test` block, or a
+/// function whose type parameters, parameters and `Self` are known, as in an instance
+/// of a generic one. Every value that a compile-time condition can read there is bound,
+/// so it can run.
 _body_has_nothing_open :: (fn(ctx : &EvalContext) -> bool)(
   match(
     &ctx.is_evaluating_function_body_or_async_block,
@@ -148,40 +173,14 @@ _body_has_nothing_open :: (fn(ctx : &EvalContext) -> bool)(
       body.kind,
       .TestBlock => true,
       .AsyncBlock => false,
-      .FunctionBody => match(
-        &body.func_value,
-        .Some(Rc(.FuncVal(fvd, _))) => ((fvd.*.*.forall_names.len() == usize(0)) && (_has_no_comptime_param(&fvd.*.*.func_id) && _has_no_open_param(&body.func_type))),
-        _ => false
+      .FunctionBody => (
+        match(&body.func_value, .Some(Rc(.FuncVal(fvd, _))) => _are_known_names(&fvd.*.*.forall_names, &body.eval_env), _ => false) &&
+          // The value may be a stand-in without names: the type has them.
+          match(&body.func_type, .Some(Rc(.Func({ meta }))) => (_are_known_names(&meta.*.*.forall_labels.*.items, &body.eval_env) && _are_known_names(&meta.*.*.param_labels.*.items, &body.eval_env)), _ => false) &&
+            match(&ctx.self_type, .Some(t) => _is_known_type(t, &body.eval_env), .None => true)
       )
     ),
     .None => false
-  )
-);
-_has_no_comptime_param :: (fn(func_id : &FuncId, ensures(r || (get_func_param_comptime(func_id.clone()).len() > usize(0)))) -> (r : bool))({
-  flags := get_func_param_comptime(func_id.clone());
-  (i : usize) = usize(0);
-  (none : bool) = true;
-  while(i < flags.len(), i = (i + usize(1)), {
-    if(match(flags.get(i).copied(), .Some(f) => f, .None => false), {
-      none = false;
-    });
-  });
-  none
-});
-_has_no_open_param :: (fn(func_type : &Option(TypeValue), ensures(!r || match(func_type, .Some(Rc(.Func(..))) => true, _ => false))) -> (r : bool))(
-  match(
-    func_type,
-    .Some(Rc(.Func({ param_types }))) => {
-      (i : usize) = usize(0);
-      (none : bool) = true;
-      while(i < param_types.len(), i = (i + usize(1)), {
-        if(match(param_types.get(i), .Some(pt) => (get_all_some_types(&pt).len() > usize(0)), .None => false), {
-          none = false;
-        });
-      });
-      none
-    },
-    _ => false
   )
 );
 /// The part of `e` that only the running program has: a binding that is not a
@@ -248,10 +247,12 @@ _run_time_part :: (
                 .None => false
               )
             );
+            // An associated function that `T.name` alone decided is its value.
+            is_function := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&func.*)).and_then(i => i.value()), .Some(f) => is_func_val(&f), .None => false);
             runs := match(
               lookup_method_callee_type(ast_expr_id(e)),
               .Some(t) => _is_run_time_fn_type(&t),
-              .None => (!object_is_type && match(&callee_type, .Some(t) => _is_run_time_fn_type(t), .None => false))
+              .None => ((!object_is_type || is_function) && match(&callee_type, .Some(t) => _is_run_time_fn_type(t), .None => false))
             );
             if(runs, {
               found = .Some(Rc.clone(e.*));
@@ -324,13 +325,12 @@ _run_undecided_condition :: (
     .None => ()
   );
   if(undecided, {
-    match(
+    why := match(
       _run_time_part(arg_expr, env, ctx),
-      .Some(part) => {
-        return(.Err(dyn(Box.new(format_error_message_with_help(ast_expr_token(&part), &`\`comptime_assert\` cannot check this condition: \`${ast_expr_to_string(&part)}\` is a run-time value`, Option(String).Some(String.from("use `assert` from \"std/assert\", which checks it when the program runs")))))));
-      },
-      .None => ()
+      .Some(part) => (ast_expr_token(&part), `\`${ast_expr_to_string(&part)}\` is a run-time value`),
+      .None => (ast_expr_token(arg_expr), `the value of \`${ast_expr_to_string(arg_expr)}\` is not known at compile time`)
     );
+    return(.Err(dyn(Box.new(format_error_message_with_help(&why.0, &`\`comptime_assert\` cannot check this condition: ${why.1}`, Option(String).Some(String.from("use `assert` from \"std/assert\", which checks it when the program runs")))))));
   });
   .Ok(())
 });
@@ -406,7 +406,8 @@ evaluate_comptime_assert :: (
               .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false),
               .None => false
             );
-            if(!is_true && (!is_false && _body_has_nothing_open(ctx)), {
+            // In an arm that is not taken, nothing is checked.
+            if(!is_true && (!is_false && (!in_untaken_match_arm(ctx) && _body_has_nothing_open(ctx))), {
               try(_run_undecided_condition(expr, &arg_expr, &msg_expr_opt, env, ctx));
             });
           },
