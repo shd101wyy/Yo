@@ -10,7 +10,6 @@
 { Access, Body, CheckKind, ClauseId, FnRefId, LocalId, LocalKind, Operand, OperandList, PlaceId, Rvalue, Stmt, StmtId, stmt_accesses } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { has_drop_glue, place_type } :: import("../../yir/place-type.yo");
-{ type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { leads_elsewhere, lends_of, stored_place } :: import("./lends.yo");
 { type_to_string } :: import("../../types/string.yo");
 { referent_of } :: import("./value.yo");
@@ -289,9 +288,9 @@ _unchanged :: (fn(body : &Body, made : &mut ArrayList(Option(usize)), ensures((s
   made.clear();
   lends := lends_of(body);
   for(body.locals.indices(), l => {
-    // Through its address it is written by any code. A cell is written through
-    // a `&` too.
-    same.push(!lends.by_mut(l) && !type_holds_unsafe_cell(&body.locals(l).ty, false));
+    // Through its address it is written by any code: a raw pointer is made of a
+    // `&` too.
+    same.push(!lends.any(l));
     made.push(.None);
   });
   for(

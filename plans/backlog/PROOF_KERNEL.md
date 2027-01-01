@@ -922,6 +922,10 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
 > | any statement | it names no `thread_local` and no name of C's, in whatever way, and loads or stores no value of a type that only C knows (`_runs_unseen`; "Names that run code" and "Other threads" below). This comes before all other rows |
 > | a call through a function value, a closure or a `Dyn`; `asm`; `suspend`; what the lowering left in the tree | never |
 > | `drop` | the type has no destructor to run |
+>
+> This is the one question that is asked about what a statement may write (v0.2.100). The walk asks it at each statement: one that is not let through forgets every place whose address was ever taken, before what the
+> statement itself writes and again after it. A call that is not walked asks it of every statement behind the call. A clause asks it of the statements of its range, which besides write no place but a local of their own. A loop does not ask: what a
+> turn writes is what the walk of the turn finds.
 > | `storage_dead`, `read`, `check`, a branch, a jump, `return` | always |
 >
 > *Why.* Follow the run of such a call, with every call that it makes. The claim: each `&mut` in a local of one of its frames was reachable from an argument of
@@ -993,9 +997,9 @@ new unknown at each reading. Of an alignment one thing is a fact: it is at least
    stay true. Where a value does change it gets a new symbol and the turn is walked again, until nothing more changes. So a write that reaches a
    place in the third turn only is found. The rule believes nothing about statements that the walk of straight code does not believe already:
    aliasing, cells, raw pointers and callees are handled where they are met. `break`, `return` and `try` leave the loop with what they wrote; they
-   are no way back, and `continue` is one. A place is also kept when the types of the loop's statements say that no turn can write it (the
-   rule before this one): both describe the same run, so a place that either keeps is unchanged. After 6 rounds, or 20,000
-   statements in the turns of one body, that older rule is taken alone. `through` gets every contracted callee of the turn, on every way.
+   are no way back, and `continue` is one. After 6 rounds, or 20,000 statements in the turns of one body, or when a turn holds a statement that the walk
+   cannot read, only the locals are kept that no statement of the loop stores in and whose address nobody has. (Until v0.2.100 a second list said from the types of the loop's statements what no turn can write.
+   It was one more answer to the question of rule 4, and on std it won nothing.) `through` gets every contracted callee of the turn, on every way.
 2. *Bounds of a counter.* A claim `a <= b` over integers that a turn changes and terms that no turn changes is **guessed** from the terms
    of the turn (`src/verifier/yir/guess.yo`; only `claim_term` in that file is trusted, which writes the claim and decides one between literals). It is a fact at the head only if
    the kernel accepts a proof that it holds at the entry and, for each way back, that it holds again. The proof of a way back may
@@ -1021,8 +1025,8 @@ has no check, and nothing from what the rest of the callee's body does.
    the store of the result, and other such checks; a path that enters below the check does not count. Its range, the statements that are there for
    the check alone (rule V13), has to only read. So the state after step 2 describes the moment of the check, and the range is walked there
    with the arguments, the snapshots and a new symbol for the result. Its operand is a fact.
-4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it, never lends it as `&mut` and never
-   takes its address, and it holds no cell; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
+4. *Which local is what.* A range reads locals of the callee. A parameter has the argument's value if the body never assigns it and never lends it, as `&` or as `&mut`, nor
+   takes its address; a snapshot has its value if the entry gave it that and nothing else does. The local that is stored as
    the result has the result. Any other is a new symbol: the clause is true of *some* value there, which is what the run had.
 5. *One range for all returns.* The builder makes a range anew for each return. `_same_range` compares them statement by statement, up to the names of
    temporaries and of the local that holds the result, and a clause whose ranges differ is not used. Without that, a range made for
