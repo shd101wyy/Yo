@@ -130,3 +130,26 @@ test("a value made in the index of an element that is written", {
   assert(drops_of(() => assert(in_an_index_of_a_field(i32(0)) == i32(7), "left")) == i32(1), "dropped by the exit");
   assert(drops_of(() => assert(in_an_index_of_a_loop(i32(1)) == i32(5), "one write")) == i32(11), "continue");
 });
+
+Duo :: enum(None2, Two(a : D, b : D));
+
+two :: (fn() -> Duo)(.Two(D(n : i32(1)), D(n : i32(2))));
+
+in_an_arm :: (fn(v : i32) -> unit)(
+  match(
+    two(),
+    .Two(a, b) => {
+      assert((a.n + b.n) == i32(3), "both parts");
+      if(v == i32(0), {
+        return;
+      });
+    },
+    .None2 => ()
+  )
+);
+
+// issues/fixed/2026-12-31-the-bindings-of-a-match-arm-are-dropped-in-the-order-of-the-pattern.md
+test("the bindings of a match arm go the last one first, at an exit and at the arm's end", {
+  assert(drops_of(() => in_an_arm(i32(0))) == i32(21), "return");
+  assert(drops_of(() => in_an_arm(i32(1))) == i32(21), "the arm's end");
+});
