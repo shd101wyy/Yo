@@ -22,7 +22,7 @@ with a message that names the line:
 | Reading a variable before it has a value | compile error: E0404 |
 | An index out of bounds | the program stops; `xs.get(i)` returns an `Option` instead |
 | Integer overflow, division by zero, a shift by too many bits | the program stops ([below](#checks-that-stop-the-program)) |
-| Two conflicting accesses to a shared value | compile error through an `Rc` (E0919) or an `Arc`; a panic in a `RefCell`; a wait in a `Mutex` |
+| Two conflicting accesses to a shared value | compile error through an `Rc` or an `Arc` (E0919); a panic in a `RefCell`; a wait in a `Mutex` |
 | A data race between threads | compile error: E0602, from `Send` and `Sync` ([THREAD_SAFETY.md](./THREAD_SAFETY.md)) |
 | Reading or writing through a raw pointer, calling C | compile error outside `unsafe(...)`: E1001 |
 

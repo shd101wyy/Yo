@@ -956,8 +956,8 @@ assert(b.*.norm1() == 9);
 - **Places.** On a `Box`, a payload member is a place: `b.*.x = v` and a
   `&mut self` call such as `b.*.items.push(v)` write the payload. Through an
   `Rc` the same spellings are E0919 (below): an `Rc` has no `DerefMut`, so
-  its payload is read-only through the handle. Outside `unsafe(...)`, a write through an `Arc` is likewise
-  rejected (`a.*.n = v`, `a.*.bump()` with `self : &mut Self`): mutate an
+  its payload is read-only through the handle. Outside `unsafe(...)`, a write through an `Arc` is E0919
+  too (`a.*.n = v`, `a.*.bump()` with `self : &mut Self`): mutate an
   `Arc`'s payload through a `Mutex` or an atomic.
 - **Outside the prelude, `Deref` needs an unsized `Target`.** A `Deref` or
   `DerefMut` impl outside the prelude is accepted when its `Target` is

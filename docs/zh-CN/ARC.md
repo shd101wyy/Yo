@@ -37,7 +37,7 @@ export(main);
 
 ## 共享会被写入的状态
 
-`Arc` 的载荷通过句柄只能读取，写入是错误。把状态放在锁后面或放进原子类型（[PARALLELISM.md](./PARALLELISM.md)），
+`Arc` 的载荷通过句柄只能读取，写入是 E0919。把状态放在锁后面或放进原子类型（[PARALLELISM.md](./PARALLELISM.md)），
 再共享它：
 
 ```yo

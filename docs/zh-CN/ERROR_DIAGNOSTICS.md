@@ -87,7 +87,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 | E0628 `Trait.m(x, …)`，直接在 trait 上调用它要求的方法 | 用第一个参数的类型限定 trait：`View.view(c)` → `(C <: View).view(c)`（不调用的读取，或不接收 `self` 的成员，只给帮助） |
 | import 的 kebab-case 写法恰好指向一个模块时的 `Module not found` | 把 import 字符串改写为该写法（`./string_util.yo` → `./string-util.yo`）；只做逐段的 `_` → `-` 与小写化，不做其他猜测。多个匹配，或违反命名规则的路径没有匹配时只给帮助 |
 
-有三个关于写入的错误，其帮助行会指出出路，解释在有关所有权的章节里：E0917，写入没有声明为 `mut(...)` 的绑定（[SYNTAX.md](./SYNTAX.md#绑定默认不可变除非声明为-mutname)）；E0916，把 `mut(...)` 全局变量借给调用（[模块级位置](./OWNERSHIP_AND_BORROWING.md#模块级位置)）；E0919，经由 `Rc` 句柄写入（[写入共享的值](./SHARED_OWNERSHIP.md#写入共享的值)）。
+有三个关于写入的错误，其帮助行会指出出路，解释在有关所有权的章节里：E0917，写入没有声明为 `mut(...)` 的绑定（[SYNTAX.md](./SYNTAX.md#绑定默认不可变除非声明为-mutname)）；E0916，把 `mut(...)` 全局变量借给调用（[模块级位置](./OWNERSHIP_AND_BORROWING.md#模块级位置)）；E0919，经由 `Rc` 或 `Arc` 句柄写入（[写入共享的值](./SHARED_OWNERSHIP.md#写入共享的值)）。
 
 ### 按需改写
 

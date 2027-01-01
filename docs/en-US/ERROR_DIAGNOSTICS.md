@@ -121,7 +121,7 @@ pages on ownership explain them: E0917, a write to a binding that is not
 `mut(...)` ([SYNTAX.md](./SYNTAX.md#bindings-are-immutable-unless-declared-mutname));
 E0916, a `mut(...)` global lent to a call
 ([Module-level places](./OWNERSHIP_AND_BORROWING.md#module-level-places)); and
-E0919, a write through an `Rc` handle
+E0919, a write through an `Rc` or `Arc` handle
 ([Writing a shared value](./SHARED_OWNERSHIP.md#writing-a-shared-value)).
 
 ### Rewrites on request

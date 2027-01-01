@@ -5,8 +5,7 @@ threads and send values between them is in [PARALLELISM.md](./PARALLELISM.md).
 
 The rules are designed to give this guarantee: a program without `unsafe(...)` has **no data
 race**. Two threads reach the same changeable data only through a type of `std/sync`, and every
-other way is a compile error, except one that the compiler does not refuse: a `&mut Self` method
-called through an `Arc(Dyn(...))` ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#places-b-and-size_of_val)).
+other way is a compile error.
 The rules rest on the borrow checker, which is tested and not proved
 ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
 
@@ -50,13 +49,14 @@ export(main);
 | values that go from one thread to another | `Channel(T)`, without an `Arc` ([PARALLELISM.md](./PARALLELISM.md#channel---inter-thread-communication)) |
 
 The payload of an `Arc` is read-only, because other threads may read it at the same moment. In
-safe code, an assignment through the handle is an error, and so is passing the payload to a `&mut` parameter
-that is written through:
+safe code, an assignment through the handle is E0919, and so is every `&mut` to the payload or a part of it: an
+argument, a `&mut Self` method (also one of a trait object), or a `for` over `&mut`. The function that gets the
+`&mut` may only read; the error is the same, and its parameter should be `&T`:
 
 ```yo ignore
 a := Arc.new(Counter(n : i32(0)));
 a.*.n = i32(5); // error: the payload of an `Arc` is read-only
-a.*.bump(); // error: `bump` takes `self : &mut Self` and writes through it
+a.*.bump(); // error: `bump` takes `self : &mut Self`
 println(`${a.*.n}`); // reading is fine
 ```
 
