@@ -954,12 +954,7 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   match(
     noted,
     .Some(trait_ty) => {
-      (found : Option(MethodEntry)) = _member_of_trait(receiver, &label, &trait_ty, env);
-      if(found.is_none(), {
-        _ := force_pending_impls_for_type_name(type_head_of(receiver), Option(String).Some(label.clone()));
-        found = _member_of_trait(receiver, &label, &trait_ty, env);
-      });
-      found = found.filter(m => m.value.is_some());
+      found := _member_of_noted_trait(receiver, &label, &trait_ty, env);
       if(found.is_some(), {
         return(.Ok(found));
       });
@@ -987,6 +982,22 @@ _member_by_trait :: (fn(receiver : &TypeValue, of_self : bool, property_expr : &
   });
   .Ok(nothing)
 });
+/// The member `label` of `trait_ty`, the trait noted at the read, that `receiver`
+/// has a value for.
+_member_of_noted_trait :: (fn(receiver : &TypeValue, label : &String, trait_ty : &TypeValue, env : &Environment, ensures(match(&r, .Some(m) => m.value.is_some(), .None => true))) -> (r : Option(MethodEntry)))({
+  (found : Option(MethodEntry)) = _member_of_trait(receiver, label, trait_ty, env);
+  if(found.is_none(), {
+    _ := force_pending_impls_for_type_name(type_head_of(receiver), Option(String).Some(label.clone()));
+    found = _member_of_trait(receiver, label, trait_ty, env);
+  });
+  found.filter(m => m.value.is_some())
+});
+/// The function that `T.label` named where the body was checked with `T` a type
+/// parameter: that of the trait which bounds `T`, in every instance. The type that
+/// `T` stands for may have a function of that name of its own, or of another trait.
+_function_of_bound :: (fn(receiver : &TypeValue, property_expr : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(m) => (is_function_type(&m.ty) && m.value.is_some()), .None => true))) -> (r : Option(MethodEntry)))(
+  trait_of_member_site(&ast_expr_token(property_expr), &trait_of_default_in_progress(ctx), env).and_then({ receiver, property_expr, env }(t) => _member_of_noted_trait(receiver, &ast_expr_text(property_expr).*, &t, env)).filter(m => is_function_type(&m.ty))
+);
 /// What is known of the function `receiver.label` before the lookups by name.
 MemberAtHand :: enum(
   /// The type's own member, which hides every trait's.
@@ -2022,6 +2033,14 @@ _evaluate_property_access_node :: (
       .None => t_unit()
     );
     if(ast_expr_is_atom(&property_expr) && !is_some_type(&type_val_inner) && !is_trait_type(&type_val_inner) && !is_module_type(&type_val_inner), {
+      match(
+        _function_of_bound(&type_val_inner, &property_expr, &env, ctx),
+        .Some(m) => {
+          _answer_with_member(expr, &property_expr, &m, &env, ctx);
+          return(.Ok(Rc.clone(expr.*)));
+        },
+        .None => ()
+      );
       at_hand := _member_at_hand(&type_val_inner, &ast_expr_text(&property_expr).*, &ast_expr_token(&property_expr).*.module_path.*, !trait_of_default_in_progress(ctx).is_empty(), &env);
       match(
         &at_hand,
@@ -2731,9 +2750,7 @@ _evaluate_property_access_node :: (
               st_fidx,
               .Some(st_fi) => {
                 st_ft := match(st_types.get(st_fi).cloned(), .Some(t) => t, .None => t_unit());
-                if(!is_function_type(&st_ft), {
-                  note_trait_member_site(&st_prop_tok, &st_trait, &env);
-                });
+                note_trait_member_site(&st_prop_tok, &st_trait, &env);
                 // For assoc-type fields (declared `Item : Type` etc.), every
                 // `Self.Output` must name
                 // ONE SomeType object. The stand-in for that per-field
