@@ -29,6 +29,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ panic } :: import("std/assert");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
@@ -51,7 +52,7 @@
 { emitted_return_type_string, prototype_param_name } :: import("../functions/declarations.yo");
 { is_closure_fn } :: import("../../function-value.yo");
 { codegen_coded_error, codegen_user_error, codegen_fatal, codegen_report_error } :: import("../constants.yo");
-{ E_BACKEND_FUNCTION } :: import("../../diagnostics.yo");
+{ E_BACKEND_FUNCTION, E_BODY_TYPES } :: import("../../diagnostics.yo");
 { C_REFUSES, Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
@@ -63,6 +64,7 @@
 { restart_lowered_step } :: import("../async/state-machine.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
+{ disagreements_in } :: import("./agree.yo");
 { cast_to_handle } :: import("./calls.yo");
 { Calls, all_called, reached_functions } :: import("./collect.yo");
 { Backend, BUILD_THROUGH_C, backend_for, backend_is_an_option } :: import("../../backend.yo");
@@ -554,6 +556,22 @@ _body_for :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) =>
 /// The file of a failure as the C backend prints it: what the program `written`,
 /// or a guard of the compiler's.
 _site_path :: (fn(module_path : &String, written : bool) -> String)(if(written, panic_site_path(module_path), guard_path_text(module_path)));
+/// What `YO_BODY_TYPES` says: `report` writes a line for each disagreement and
+/// goes on, so that the C compiler can be asked about the same program.
+(g_only_reports_types : bool) = match(debug_knob(`YO_BODY_TYPES`), .Some(v) => if(v == "report", true, panic("YO_BODY_TYPES is report")), .None => false);
+_TYPES_HELP :: "this is a fault of the compiler, not of the program: please report it at https://github.com/shd101wyy/Yo/issues";
+/// Refuse `body` when one of its values has two types (`agree.yo`). `sig` is the
+/// type of the function that it is the body of.
+_check_types :: (fn(n : &mut Dyn(CNames), body : &Body, sig : Option(TypeValue), ensures(agree || !body.stmts.is_empty())) -> (agree : bool))({
+  found := disagreements_in(n, body, sig);
+  for(&found, wrong => {
+    if(g_only_reports_types, eprintln(`[types] ${token_position(&wrong.at)}: ${wrong.what}`), {
+      codegen_coded_error(&wrong.at, E_BODY_TYPES, &`the compiler gave one value two types: ${wrong.what}`, _TYPES_HELP);
+      return(false);
+    });
+  });
+  found.is_empty()
+});
 /// Print the function `c_name`, whose tree is `root`, into the LLVM module.
 /// False when a C printer has to write it, its definition included.
 print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, c_name : &String, context : &mut FunctionGenerationContext, ensures(!written || (backend_for(&context.base.target_info) != Backend.C))) -> (written : bool))({
@@ -572,6 +590,7 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
       result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
       future := returned_future(context, func_id, &result);
       symbol := CSymbol(name : c_name.clone(), sig : closed_signature(context, function_type, root), result : result, takes_captures : is_closure_fn(func_id), future : future);
+      _agree := _check_types(dyn(&mut names_of_context), &body, .Some(Rc.clone(symbol.sig)));
       match(
         print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
         .Ok(_) => {
@@ -606,13 +625,17 @@ _no_code :: (fn(name : &String, ensures(lines.len() == usize(2))) -> (lines : Ar
 );
 /// The lines of the C function whose body has the tree `root`, or why there
 /// are none. `frame` has its signature, the parameters' names and the C type
-/// it returns.
+/// it returns. `sig` is the type that a function has in the program.
 _print :: (
-  fn(root : &AstExpr, func_id : &FuncId, frame : &CFrame, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(Tuple(ArrayList(CLine), Body), ArrayList(Unprinted)))
+  fn(root : &AstExpr, func_id : &FuncId, frame : &CFrame, sig : Option(TypeValue), context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(Tuple(ArrayList(CLine), Body), ArrayList(Unprinted)))
 )({
   mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
+  // The LLVM printer, where it ran, has asked for a function.
+  if(sig.is_none() || (backend_for(&get_current_target()) == Backend.C), {
+    _agree := _check_types(dyn(&mut names_of_context), &body, sig);
+  });
   match(
     print_body(dyn(&mut names_of_context), &body, frame),
     .Ok(lines) => {
@@ -648,7 +671,7 @@ write_function_body :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &
   frame := CFrame(sig : Rc.clone(function_type), param_names : names, result : result, takes_captures : is_closure_fn(func_id));
   _own := take_lookups(true);
   match(
-    _print(root, func_id, &frame, context),
+    _print(root, func_id, &frame, .Some(closed_signature(context, function_type, root)), context),
     .Ok((lines, body)) => {
       _write_printed(&lines, root, c_name, context);
       _note_calls(func_id, &body);
@@ -665,7 +688,7 @@ write_initializer :: (fn(stmt : &AstExpr, c_name : &String, context : &mut Funct
   frame := CFrame(sig : t_func_simple(ArrayList(String).new(), ArrayList(TypeValue).new(), &t_unit()), param_names : ArrayList(String).new(), result : String.from("void"), takes_captures : false);
   name := `the initializer of ${c_name.*}`;
   match(
-    _print(stmt, &FuncId.empty(), &frame, context),
+    _print(stmt, &FuncId.empty(), &frame, .None, context),
     .Ok((lines, body)) => {
       _write_printed(&lines, stmt, &name, context);
       _note_named(&body);
@@ -766,6 +789,9 @@ print_frame_fn_via_llvm :: (fn(id : &String, which : FrameFn, context : &mut Fun
     ended : `panic: a coroutine was resumed after it completed (the coroutine at ${baked_site_text(&info.site)})\n`
   );
   mut(names_of_context) := ContextNames.over(&mut context.*);
+  if(which == FrameFn.Step, {
+    _agree := _check_types(dyn(&mut names_of_context), &body, .None);
+  });
   printed := print_frame_fn(dyn(&mut names_of_context), &body, &of, which, _site_path);
   // The step is the one that is a body of the program.
   if(which == FrameFn.Step, {
@@ -827,6 +853,9 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
     }
   );
   mut(names_of_context) := ContextNames.over(&mut context.*);
+  if(backend_for(&context.base.target_info) == Backend.C, {
+    _agree := _check_types(dyn(&mut names_of_context), &body, .None);
+  });
   match(
     print_step(dyn(&mut names_of_context), &body),
     .Ok(lines) => {
@@ -929,6 +958,7 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
   _note_named(&body);
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
+  _agree := _check_types(dyn(&mut names_of_context), &body, .None);
   at_once := awaits_at_once(dyn(&mut names_of_context), &body);
   match(
     lay_out_frame(&mut body, &at_once),

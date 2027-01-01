@@ -48,7 +48,7 @@
 //! pathological backreference pattern has no execution budget the way Rust's
 //! engine does. Fixing any of those changes what matches or how long it takes.
 { ArrayList } :: import("std/collections/array-list");
-{ String } :: import("std/string");
+import("std/string");
 { NfaProgram, ClassEntry } :: import("./compiler.yo");
 { RegexFlags } :: import("./flags.yo");
 { replace } :: import("../mem.yo");
@@ -294,103 +294,93 @@ impl(
     left_is_word != right_is_word
   })
 );
-// Block 3: _add_thread (recursive, depends on Block 1+2)
+// Block 3: _add_thread (depends on Block 1+2)
 impl(
   NfaVm,
+  // Follow `thread` through every instruction that consumes nothing, and put
+  // what it arrives at on `list`, in priority order. The branches still to
+  // follow are on a list and not on the stack: `a{0,100000}` is 100,000 of
+  // them in a row.
   _add_thread : (fn(self : &Self, list : &mut ArrayList(NfaThread), thread : NfaThread, byte_pos : usize, seen : &mut ArrayList(bool)) -> unit)({
+    mut(pending) := ArrayList(NfaThread).new();
     mut(th) := thread;
-    cond(
-      (th.pc >= self._program.*.instructions.len()) => {
-        return(());
-      },
-      true => ()
-    );
-    // Already checked bounds above: thread.pc < instructions.len()
-    is_seen := seen(th.pc);
-    cond(
-      is_seen => {
-        return(());
-      },
-      true => ()
-    );
-    seen(th.pc) = true;
-    instr := self._program.*.instructions(th.pc);
-    match(
-      instr.kind,
-      .Split => {
-        // The thread is owned here: the first branch gets a copy, the
-        // second the thread itself.
-        t1 := th.fork(instr.target_a);
-        th.pc = instr.target_b;
-        recur(self, list, t1, byte_pos, seen);
-        recur(self, list, th, byte_pos, seen);
-      },
-      .Jump => {
-        th.pc = instr.target;
-        recur(self, list, th, byte_pos, seen);
-      },
-      .Save => {
-        cond(
-          (instr.slot < th.slots.len()) => {
-            th.slots(instr.slot) = byte_pos;
+    while(true, {
+      (mut(ends) : bool) = ((th.pc >= self._program.*.instructions.len()) || seen(th.pc));
+      if(!ends, {
+        seen(th.pc) = true;
+        instr := self._program.*.instructions(th.pc);
+        match(
+          instr.kind,
+          .Split => {
+            pending.push(th.fork(instr.target_b));
+            th.pc = instr.target_a;
           },
-          true => ()
-        );
-        // The thread is owned here, so it moves on past the Save with its
-        // slots: no copy in the matcher's hot loop.
-        th.pc = (th.pc + usize(1));
-        recur(self, list, th, byte_pos, seen);
-      },
-      .AssertStart => {
-        passes := cond(
-          self._flags.multiline =>
-            ((byte_pos == usize(0)) || self._prev_byte_is_newline(byte_pos)),
-          true => (byte_pos == usize(0))
-        );
-        cond(
-          passes => {
+          .Jump => {
+            th.pc = instr.target;
+          },
+          .Save => {
+            cond(
+              (instr.slot < th.slots.len()) => {
+                th.slots(instr.slot) = byte_pos;
+              },
+              true => ()
+            );
+            // The thread is owned here, so it moves on past the Save with its
+            // slots: no copy in the matcher's hot loop.
             th.pc = (th.pc + usize(1));
-            recur(self, list, th, byte_pos, seen);
           },
-          true => ()
-        );
-      },
-      .AssertEnd => {
-        passes := cond(
-          self._flags.multiline =>
-            ((byte_pos >= self._bytes.len()) || self._cur_byte_is_newline(byte_pos)),
-          true => (byte_pos >= self._bytes.len())
-        );
-        cond(
-          passes => {
+          .AssertStart => {
+            passes := cond(
+              self._flags.multiline =>
+                ((byte_pos == usize(0)) || self._prev_byte_is_newline(byte_pos)),
+              true => (byte_pos == usize(0))
+            );
+            ends = !passes;
             th.pc = (th.pc + usize(1));
-            recur(self, list, th, byte_pos, seen);
           },
-          true => ()
-        );
-      },
-      .AssertWordBoundary => {
-        cond(
-          self._is_word_boundary(byte_pos) => {
+          .AssertEnd => {
+            passes := cond(
+              self._flags.multiline =>
+                ((byte_pos >= self._bytes.len()) || self._cur_byte_is_newline(byte_pos)),
+              true => (byte_pos >= self._bytes.len())
+            );
+            ends = !passes;
             th.pc = (th.pc + usize(1));
-            recur(self, list, th, byte_pos, seen);
           },
-          true => ()
-        );
-      },
-      .AssertNonWordBoundary => {
-        cond(
-          !self._is_word_boundary(byte_pos) => {
+          .AssertWordBoundary => {
+            ends = !self._is_word_boundary(byte_pos);
             th.pc = (th.pc + usize(1));
-            recur(self, list, th, byte_pos, seen);
           },
-          true => ()
+          .AssertNonWordBoundary => {
+            ends = self._is_word_boundary(byte_pos);
+            th.pc = (th.pc + usize(1));
+          },
+          _ => {
+            list.push(th);
+            match(
+              pending.pop(),
+              .Some(next) => {
+                th = next;
+              },
+              .None => {
+                return(());
+              }
+            );
+          }
         );
-      },
-      _ => {
-        list.push(th);
-      }
-    );
+      });
+      if(ends, {
+        match(
+          pending.pop(),
+          .Some(next) => {
+            th = next;
+          },
+          .None => {
+            return(());
+          }
+        );
+      });
+    });
   })
 );
 // Block 4: Sub-VM for lookahead/lookbehind (depends on Block 1+2+3)

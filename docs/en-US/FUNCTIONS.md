@@ -279,7 +279,7 @@ the first call).
 
 It is also checked once, at its definition, against its signature: a type variable provides only what
 its `where(...)` bounds (and their supertraits) declare. An operator (`x + y` needs
-`Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`), a method (`x.clone()` needs `Clone`),
+`Add(T)(Output :: T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`), a method (`x.clone()` needs `Clone`),
 `T.member` (`T.default()` needs `Default`) and a call of a function whose `where` requires a bound of
 `T` each need the bound. No trait provides a field of `T`, a numeric conversion of a `T` value or
 `T(...)`; an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. A use
@@ -287,7 +287,7 @@ no bound provides is error E0634, whether or not the function is called, and eve
 is reported. `yo fix <path> --generic-bounds` writes the bounds it can name.
 
 ```yo
-add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output :: T))) -> T)(x + y);
 ```
 
 A `duck(T)` clause, written beside `where(...)` and once for each binder, names a type binder whose
@@ -463,7 +463,7 @@ argument's `Iterator` impl, so the body can use it, and the blanket combinators 
 (`A <: Add(A)`); it is checked once `A` is bound:
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32
@@ -698,3 +698,58 @@ every level. A closure typed `FnOnce(...)` with a capture list cannot `recur`
   )
 );
 ```
+
+### How deep a call can go
+
+Every call that has not returned keeps a frame on the stack of its thread, and
+a stack does not grow past its size:
+
+| Thread | Stack |
+| --- | --- |
+| The one that runs `main` | what the system gives the process's main thread: usually 8 MiB on Linux (`ulimit -s`) and macOS. On Windows, a thread of its own with 1 GiB |
+| One the program starts: a `Thread`, a `ThreadPool` worker, `spawn_blocking` | 2 MiB; 1 MiB on Windows |
+| WebAssembly | 1 MiB; `--cflags "-sSTACK_SIZE=<bytes>"` changes it |
+
+A small function takes about 100 bytes a call without optimization and 16 to 50
+bytes with `--optimize 2`: about 85,000 calls deep in `main`, or 20,000 in a
+`Thread`, without optimization. A function that formats text or returns a large
+value takes a few kilobytes. Dropping a long linked list of boxes is a recursion
+too, one call for each node, and so are its `clone`, its `==` and its `Debug`.
+
+When a stack is used up the program ends. On Linux and macOS it says which one
+it was:
+
+```text
+stack overflow in the main thread, whose stack has 8 MiB
+help: a root module that declares `main_stack_size :: usize(...)` runs main on a stack of that many bytes
+```
+
+Text from outside the program does not choose the depth of std's parsers:
+`json.parse` and `toml.parse` refuse arrays and objects or tables that nest more
+than 128 deep, and `Regex.new` groups that do, each with the error
+`NestedTooDeep(limit, pos)`. 128 levels fit every stack of the table.
+
+Recursion without a bound you know is better a loop over an `ArrayList`, which
+grows on the heap. When the recursion is right and needs more room, the root
+module, the file given to `yo compile` or named as `root` in `build.yo`, asks
+for it:
+
+```yo
+main_stack_size :: usize(268435456); // 256 MiB
+
+depth :: (fn(n : u64) -> u64)(
+  if(n == u64(0), u64(0), u64(1) + depth(n - u64(1)))
+);
+main :: (fn() -> unit)({
+  _levels := depth(u64(1000000));
+});
+export(main);
+```
+
+`main` then runs on a thread with that stack, and so **not** on the process's
+main thread, which some libraries of a system ask for (a window on macOS). The
+size is address space: memory is used only as the calls go deeper. The
+environment variable `YO_MAIN_STACK_MB` replaces the size, in mebibytes, for
+such a program only (on Windows, for every program). The declaration is a `usize` above 0 in the root module;
+in an imported module or a library it is an error (E0969). In a test file it
+holds for the file's tests. WebAssembly ignores it.

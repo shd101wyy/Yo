@@ -248,7 +248,7 @@ n := none_of(i32); // T = i32，由调用方写出
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
 泛型函数体还会在定义处依照其签名检查一次：类型变量只提供其 `where(...)` 约束（及这些约束的父 trait）
-所声明的东西。运算符（`x + y` 需要 `Add(T)(Output := T)`，`x == y` 需要 `Eq(T)`，`x < y` 需要
+所声明的东西。运算符（`x + y` 需要 `Add(T)(Output :: T)`，`x == y` 需要 `Eq(T)`，`x < y` 需要
 `Ord(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`）以及调用
 `where` 要求 `T` 满足某约束的函数，都需要相应的约束。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换
 或 `T(...)`；类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。没有
@@ -256,7 +256,7 @@ n := none_of(i32); // T = i32，由调用方写出
 `yo fix <path> --generic-bounds` 会写出它能确定的约束。
 
 ```yo
-add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output :: T))) -> T)(x + y);
 ```
 
 `duck(T)` 子句与 `where(...)` 写在一起，每个类型参数写一个：函数体对它所指参数的使用改为在每次实例化时
@@ -413,7 +413,7 @@ compare_and_add :: (
 （`A <: Add(A)`），这个约束会在 `A` 绑定之后检查：
 
 ```yo
-sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item := A)), where(A <: Add(A))) -> A)(
+sum :: (fn(generic(I : Type, A : Type), it : I, zero : A, where(I <: Iterator(Item :: A)), where(A <: Add(A))) -> A)(
   it.fold(zero, (acc, x) => (acc + x))
 );
 total := sum(list.into_iter(), i32(0)); // A = i32
@@ -638,3 +638,51 @@ Yo 不保证对 `recur` 或任何调用做尾调用消除，因此很深的递�
   )
 );
 ```
+
+### 调用能有多深
+
+每个尚未返回的调用都在其线程的栈上占有一个栈帧，而栈不会超过自己的大小：
+
+| 线程 | 栈 |
+| --- | --- |
+| 运行 `main` 的线程 | 系统给进程主线程的大小：在 Linux（`ulimit -s`）和 macOS 上通常是 8 MiB。在 Windows 上，`main` 运行在自己的 1 GiB 线程上 |
+| 程序启动的线程：`Thread`、`ThreadPool` 的工作线程、`spawn_blocking` | 2 MiB；Windows 上是 1 MiB |
+| WebAssembly | 1 MiB；`--cflags "-sSTACK_SIZE=<bytes>"` 可以改变它 |
+
+小函数在不优化时每次调用约占 100 字节，使用 `--optimize 2` 时占 16 到 50 字节：不优化时，
+在 `main` 中大约可以嵌套 85,000 层，在 `Thread` 中大约 20,000 层。格式化文本或返回大值的
+函数占几千字节。丢弃一个很长的 box 链表也是递归，每个节点一次调用；它的 `clone`、`==` 和
+`Debug` 也一样。
+
+栈用尽时程序结束。在 Linux 和 macOS 上，它会说明是哪一个栈：
+
+```text
+stack overflow in the main thread, whose stack has 8 MiB
+help: a root module that declares `main_stack_size :: usize(...)` runs main on a stack of that many bytes
+```
+
+来自程序外部的文本不能决定 std 解析器的递归深度：数组与对象（或表）嵌套超过 128 层时
+`json.parse` 和 `toml.parse` 拒绝它，分组嵌套超过 128 层时 `Regex.new` 拒绝它，错误都是
+`NestedTooDeep(limit, pos)`。128 层在表中的每个栈上都放得下。
+
+深度没有已知上限的递归，最好写成在 `ArrayList` 上的循环，它在堆上增长。如果递归是正确的写法，
+只是需要更多空间，就由根模块（传给 `yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）
+提出：
+
+```yo
+main_stack_size :: usize(268435456); // 256 MiB
+
+depth :: (fn(n : u64) -> u64)(
+  if(n == u64(0), u64(0), u64(1) + depth(n - u64(1)))
+);
+main :: (fn() -> unit)({
+  _levels := depth(u64(1000000));
+});
+export(main);
+```
+
+此时 `main` 运行在一个拥有该栈的线程上，因此**不在**进程的主线程上，而某些系统库要求主线程
+（例如 macOS 上的窗口）。该大小是地址空间：只有调用加深时才会使用内存。环境变量
+`YO_MAIN_STACK_MB` 以 MiB 为单位替换这个大小，并且只对这样的程序有效（在 Windows 上对所有程序有效）。该声明是根模块中一个大于
+0 的 `usize`；在被导入的模块或库中是错误（E0969）。在测试文件中，它对该文件的测试有效。
+WebAssembly 忽略它。

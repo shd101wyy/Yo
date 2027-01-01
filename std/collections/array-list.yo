@@ -237,7 +237,7 @@ impl(
   /// panics with the same message), and on allocation failure. A zero-sized
   /// element type takes the one-byte anchor buffer instead of allocating
   /// `cap` of nothing.
-  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0), cap <= r._cap()), assumed()) -> (r : Self))(
+  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None, ensures(r.len() == usize(0)), ensures(cap <= r._cap()), assumed()) -> (r : Self))(
     unsafe(
       match(
         alloc,
@@ -275,7 +275,7 @@ impl(
   ),
   // The placed form of `new` / `with_capacity`: an empty list with room for
   // `cap` elements, its buffer (at least the owner prefix) in `a`.
-  _placed : (fn(a : Allocator, cap : usize, ensures(r._length == usize(0), cap <= r._cap())) -> (r : Self))(
+  _placed : (fn(a : Allocator, cap : usize, ensures(r._length == usize(0)), ensures(cap <= r._cap())) -> (r : Self))(
     cond(
       (size_would_overflow(T, cap) || (cap > _CAP_MASK)) =>
         __yo_panic("ArrayList.with_capacity: capacity overflow"),
@@ -410,7 +410,9 @@ impl(
       // spliced as a runtime assert; the verifier uses it to prove what a
       // loop of pushes built.
       ensures(
-        self.len() == (old(self.len()) + usize(1)),
+        self.len() == (old(self.len()) + usize(1))
+      ),
+      ensures(
         forall(k : usize, (k < self.len()) ==> cond((k == old(self.len())) => (self(k) == value), true => (self(k) == old(self.*)(k))))
       ),
       assumed()
@@ -2173,7 +2175,7 @@ impl(
       generic(I : Type),
       self : &mut Self,
       iterable : I,
-      where(I <: IntoIterator(Item := T))
+      where(I <: IntoIterator(Item :: T))
     ) -> unit
   )({
     mut(it) := iterable.into_iter();

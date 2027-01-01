@@ -436,7 +436,8 @@ the loan-facts pass's until v0.2.96 is cut.
 `COMPILE_TIME.path-free`). The same content in two directories gives
 
 1. the same C, byte for byte, however the entry file is typed,
-2. the same instruction count and peak memory, within 1%,
+2. the same instruction count and peak memory in use, within 1% (mimalloc returns its holes at once while this is
+   measured: otherwise one block of 16 MB that misses a hole is 3%),
 3. one build: what the first directory built, the second one copies, unless making it takes less (§5.10).
 
 `scripts/bootstrap/worktree_gate.sh` checks all three, and that a build after an edit equals a clean one. CI runs it on

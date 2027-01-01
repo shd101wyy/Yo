@@ -1,3 +1,4 @@
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
@@ -16,7 +17,7 @@
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { env, temp_dir } :: import("std/env");
-{ AnyError } :: import("std/error");
+import("std/error");
 // ---------------------------------------------------------------------------
 // is_local_path
 // ---------------------------------------------------------------------------
@@ -34,6 +35,13 @@ test("is_local_path: ../bar is local", {
 });
 test("is_local_path: /abs/path is local", {
   assert(is_local_path(String.from("/abs/path")), "abs");
+});
+test("is_local_path: what a Windows user types is local", {
+  assert(is_local_path(String.from(".\\foo")), ".\\foo");
+  assert(is_local_path(String.from("..\\bar")), "..\\bar");
+  assert(is_local_path(String.from("C:\\libs\\bar")), "C:\\libs\\bar");
+  assert(is_local_path(String.from("C:/libs/bar")), "C:/libs/bar");
+  assert(!is_local_path(String.from("c:repo")), "c:repo");
 });
 test("is_local_path: user/repo is not local", {
   assert(!is_local_path(String.from("user/repo")), "user/repo");
@@ -175,6 +183,16 @@ test("parse_package_specifier: local path", {
     .Path(name, rel) => {
       assert(name == "mylib", "name");
       assert(rel == "./libs/mylib", "path as written");
+    },
+    .Git(..) => panic("expected path")
+  );
+});
+test("parse_package_specifier: a local path typed with backslashes", {
+  match(
+    _git("..\\libs\\mylib"),
+    .Path(name, rel) => {
+      assert(name == "mylib", "name");
+      assert(rel == "../libs/mylib", "the manifest gets slashes");
     },
     .Git(..) => panic("expected path")
   );

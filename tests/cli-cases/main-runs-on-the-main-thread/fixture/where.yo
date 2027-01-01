@@ -1,0 +1,17 @@
+{ platform, Platform } :: import("std/process");
+{ read_link } :: import("std/fs/dir");
+/// Whether the calling thread is the process's main thread.
+on_main_thread :: (fn(io : Io) -> bool)(
+  cond(
+    (platform == Platform.Macos) => {
+      { pthread_main_np } :: c_include("<pthread.h>", pthread_main_np : (fn() -> int));
+      unsafe(pthread_main_np()) == int(1)
+    },
+    true => {
+      // `<pid>/task/<tid>`: the two are equal on the main thread alone.
+      here := io.await(read_link("/proc/thread-self", io)).expect("procfs").to_string();
+      match(here.split_once("/task/"), .Some((pid, tid)) => (pid == tid), .None => false)
+    }
+  )
+);
+export(on_main_thread);

@@ -1,0 +1,32 @@
+//! An argument has the type of its parameter where that type is over a number the call gives
+//! (issues/fixed/2027-01-01-an-argument-is-not-compared-with-a-type-over-a-comptime-number.md).
+{ assert } :: import("std/assert");
+
+length_of :: (fn(comptime(N) : usize, a : Array(u8, N)) -> usize)(a.len() + N);
+
+lent :: (fn(comptime(N) : usize, a : &Array(u8, N)) -> usize)(a.len());
+
+Quantity :: (fn(comptime(M) : usize) -> comptime(Type))(struct(value : i32));
+
+value_at :: (fn(comptime(M) : usize, q : Quantity(M)) -> i32)(q.value);
+
+test("an array of another length is refused", {
+  comptime_expect_error(length_of(usize(3), [u8(1), u8(2)]), "Cannot unify incompatible types");
+  comptime_expect_error({
+    x := Array(u8, usize(2)).fill(u8(0));
+    lent(usize(3), &x)
+  }, "Cannot unify incompatible types");
+});
+
+test("a type over another number is refused", {
+  comptime_expect_error(value_at(usize(3), i32(5)), "Cannot unify incompatible types");
+  comptime_expect_error(value_at(usize(3), Quantity(usize(4))(value : i32(1))), "Cannot unify incompatible types");
+});
+
+test("the right ones", {
+  assert(length_of(usize(2), [u8(1), u8(2)]) == usize(4), "an array");
+  assert(length_of(usize(2), [1, 2]) == usize(4), "an array of untyped numbers");
+  x := Array(u8, usize(3)).fill(u8(0));
+  assert(lent(usize(3), &x) == usize(3), "a lent one");
+  assert(value_at(usize(3), Quantity(usize(3))(value : i32(7))) == i32(7), "a struct");
+});

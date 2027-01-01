@@ -16,12 +16,12 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BF_ADDRESS_OF } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_computed_object, BF_ADDRESS_OF } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types, extern_c_global_c_name } :: import("../../expr-info.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, get_struct_field_comptime_flags, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
 { fn_trait_call_func_type, type_needs_drop } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -259,7 +259,8 @@ constant_place :: (
 /// written (`f(&LIMIT)`), and the borrow of a part is a loan of that object
 /// (`&P.b.n`), valid for the whole program. An untyped number takes the
 /// slot's type. `.None` for anything else (`constant_place_of`), a function,
-/// and a type with drop glue. The C emitter asks the same
+/// a type with drop glue, and the constant field of an object that is computed
+/// (`make().tag`): the object still runs, which `lower` sees to. The C emitter asks the same
 /// (`_lent_constant_address`, `src/codegen/exprs/other-fn-call.yo`).
 static_lend :: (
   fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(Operand), Stop)
@@ -271,6 +272,13 @@ static_lend :: (
       true => Rc.clone(arg.*)
     ),
     Rc(.Atom(..)) => Rc.clone(arg.*)
+  );
+  match(
+    ast_expr_computed_object(&named),
+    .Some(object) => if(match(lx.info_opt(&object).and_then(i => i.value()), .Some(known) => is_unknown_val(&known), .None => true), {
+      return(.Ok(.None));
+    }),
+    .None => ()
   );
   at := match(constant_place_of(&named, &lx.infos), .Some(found) => found, .None => return(.Ok(.None)));
   info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.Ok(.None)));
@@ -474,6 +482,14 @@ payload_step :: (fn(body : &Body, base : &TypeValue, ensures(match(&step, .Some(
     true => .None
   )
 );
+/// Whether `step` from a value of `base` is a compile-time field of a struct.
+_is_compile_time_step :: (fn(base : &TypeValue, step : Step, ensures(!r || match(step, .Field(_) => true, _ => false))) -> (r : bool))(
+  match(
+    step,
+    .Field(i) => match(step_base(base), Rc(.Struct({ id })) => match(get_struct_field_comptime_flags(&id), .Some(flags) => flags.get(usize(i)).copied().unwrap_or(false), .None => false), _ => false),
+    _ => false
+  )
+);
 /// `e.f` and `e.*` (`PlaceForm.Path`): one more step of the path of `e`.
 /// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
 /// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
@@ -585,6 +601,11 @@ lower_path :: (
         through = match(&base, Rc(.Reference(..)) => true, _ => false);
       });
       step := match(_member_step(&base, &label), .Some(found) => found, .None => return(.Err(lx.unlowered(node))));
+      // A compile-time field has no storage in the object, which has run: the
+      // field's value is the constant that the evaluator knows.
+      if(_is_compile_time_step(&base, step) && match(info.value(), .Some(known) => !is_unknown_val(&known), .None => false), {
+        return(match(try(static_place(lx, node)), .Some(constant) => .Ok(Lowered.At(place : constant)), .None => lower_const(lx, node)));
+      });
       // A field the type does not reach by one step (a counted cell's, whose
       // payload is behind `deref-own`) is not this form.
       if(step_type(&lx.b.body, &base, step).is_err(), {

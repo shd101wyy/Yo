@@ -135,10 +135,11 @@ TemplateString ::= '`' TemplateChar* '`'
 ;; it is checked at compile time, and a spec that does not fit is E0931.
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
-;; The content must be exactly ONE character (or a backslash plus one
-;; character): 'ab' is a lex error. A literal opened but hit by EOF keeps
-;; its single character ('a at end of file is a valid char token).
-CharChar ::= AnyCharExcept ("'" | '\\')
+;; The content is exactly ONE code point or one escape, and the literal is that
+;; code point, a number: 'a' is 97, '中' is 20013. 'ab' is a lex error, as is a
+;; literal with no closing quote on its line.
+;; Recognized escapes: those of a "" string, and \a. Any other is a lex error.
+CharChar ::= AnyCharExcept ("'" | '\\' | NewLine)
 ```
 
 ## Identifiers and Operators

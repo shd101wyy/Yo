@@ -1,10 +1,11 @@
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { rune, String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Token, TokenKind, find_matching_bracket } :: import("../../src/token.yo");
 { source_text, tokenize } :: import("../../src/lexer.yo");
 { YoError } :: import("../../src/error.yo");
-{ assert, panic } :: import("std/assert");
+{ assert } :: import("std/assert");
 // Tokenize source, panicking on any lexer error.
 lex_or_panic :: (fn(source : &String) -> ArrayList(Token))(
   tokenize(source, `test.yo`).expect("lexer error")
@@ -997,6 +998,39 @@ test("A non-hex digit in a TEMPLATE unicode escape is a lexer error", {
     }
   );
   assert(false, "expected a lexer error to be raised");
+});
+/// The message of the lexer's refusal of `source`, or an empty text.
+_refusal :: (fn(source : &str) -> String)(
+  match(
+    tokenize(String.from(source), `test.yo`),
+    .Ok(_) => String.new(),
+    .Err(err) => match(downcast(&err.*, YoError), .Some(ye) => ye.to_string(), .None => String.from("another error"))
+  )
+);
+test("A char literal that is not one code point on one line is a lexer error", {
+  assert(_refusal("x :: 'ab';").contains("this one holds 2: U+0061 U+0062; write a string"), "two letters");
+  assert(_refusal("x :: 'e\u{301}';").contains("this one holds 2: U+0065 U+0301"), "a letter and its accent, which look like one");
+  assert(_refusal("x :: '\\nn';").contains("this one holds more"), "an escape and a letter");
+  assert(_refusal("x :: '';").contains("empty char literal"), "nothing");
+  assert(_refusal("x :: 'a").contains("unterminated char literal"), "the file ends");
+  assert(_refusal("x :: '").contains("unterminated char literal"), "the file ends at the quote");
+  assert(_refusal("x :: '\\").contains("unterminated char literal"), "the file ends at the backslash");
+  assert(_refusal("x :: '\n';").contains("unterminated char literal"), "the line ends");
+  assert(_refusal("x :: 'a\ny :: 'b';").contains("unterminated char literal"), "a quote of the next line does not close it");
+});
+test("A char literal takes the escapes of a string, checked as there", {
+  assert(_refusal("x :: '\\x80';").contains("unknown escape \\x in a char literal"), "no escape");
+  assert(_refusal("x :: '\\u{}';").contains("empty unicode escape"), "no digits");
+  assert(_refusal("x :: '\\u{110000}';").contains("out of range"), "beyond the last code point");
+  assert(_refusal("x :: '\\u{D800}';").contains("surrogate"), "a half in braces");
+  assert(_refusal("x :: '\\uD83D';").contains("surrogate"), "a first half alone");
+  assert(_refusal("x :: '\\uDE00';").contains("surrogate"), "a second half alone");
+  assert(_refusal("x :: '\\uD83Da';").contains("surrogate"), "a first half and a letter");
+  tokens := tokenize(String.from("'中' '😀' '\\u{1F600}' '\\uD83D\\uDE00' '\\'' end"), `test.yo`).unwrap();
+  mut(texts) := ArrayList(String).new();
+  for(&tokens, t => if(t.*.*.kind == TokenKind.CharLit, texts.push(t.*.*.value.*.clone())));
+  assert(texts.len() == usize(5), "five literals");
+  assert((texts(usize(0)) == "'中'") && (texts(usize(1)) == "'😀'") && (texts(usize(2)) == "'\\u{1F600}'") && (texts(usize(3)) == "'\\uD83D\\uDE00'") && (texts(usize(4)) == "'\\''"), "the text of a literal stays as written");
 });
 // The positive side: what must keep lexing. A double-quoted literal keeps its
 // escape RAW (the evaluator decodes it, and `yo fmt` prints the token value

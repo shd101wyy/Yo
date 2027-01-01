@@ -4,7 +4,8 @@
 //! A proof is about the runs that reach its check, and the check's own statements
 //! are on the way there. So a check goes only when they cannot end a run: the
 //! checks among them go too, and a function they call is one that always
-//! returns. A `requires` stays: it is what makes the body's own premise true for
+//! returns. Nor may one of them do something that is missed: write outside the body, or
+//! name a `thread_local` or a macro, or load an atomic (`src/yir/unseen.yo`). A `requires` stays: it is what makes the body's own premise true for
 //! every caller. Every other fact a proof uses is a branch or an earlier check, which
 //! runs or was proved.
 //!
@@ -15,8 +16,8 @@
 //! What stays has a reason, which the report gives.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, BodyKind, CheckKind, FnRefId, RegionKind, Rvalue, Callee, Stmt, StmtId, token_position } :: import("../yir/body.yo");
-{ Ranges, range_of, changes_outside } :: import("../yir/erase.yo");
+{ Body, BodyKind, CheckKind, FnRefId, RegionKind, StmtId, token_position } :: import("../yir/body.yo");
+{ Ranges, range_of, leaves_no_trace } :: import("../yir/erase.yo");
 { Bodies } :: import("./yir/gen.yo");
 /// Whether a function always returns, as far as it was asked.
 _Returns :: enum(Unasked, Asking, Yes, No);
@@ -30,8 +31,9 @@ impl(
   _Asker,
   /// Whether body `n` returns from every call with its checks as they are, and
   /// leaves nothing changed: it has no `requires`, no loop, nothing that stops
-  /// or waits, no drop (which may run the program's code) and no write through a
-  /// pointer or to a global, every check of it is proved, and each function it
+  /// or waits, no drop (which may run the program's code), no write through a
+  /// pointer or to a global and no use of a name that runs code or belongs to C
+  /// (`leaves_no_trace`), every check of it is proved, and each function it
   /// calls does the same. A call of itself is a no.
   always : (fn(self : &mut Self, bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(!yes || (bodies.all(n).kind == BodyKind.Function))) -> (yes : bool))({
     known := self.returns(n);
@@ -44,18 +46,11 @@ impl(
     for(body.stmts.indices(), s => {
       if(yes, {
         yes = (
-          !changes_outside(body, u32(s)) && match(
+          leaves_no_trace(body, u32(s)) && match(
             &body.stmts(s),
             .Check(kind, _, _) => ((kind.* != CheckKind.Requires) && self.proved(n)(s)),
             .Assign(_, .Call(.Direct(f), _)) => match(_body_of(bodies, body, f.*), .Some(m) => self.always(bodies, m), .None => false),
-            .Assign(_, .Call(..)) => false,
-            .Assign(..) => true,
-            .Read(_) => true,
-            .StorageDead(_) => true,
-            .Branch(..) => true,
-            .Jump(_) => true,
-            .Return => true,
-            _ => false
+            _ => true
           )
         );
       });

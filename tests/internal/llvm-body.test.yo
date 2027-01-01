@@ -5,6 +5,7 @@
 //! What the text computes is `llvm-body-clang.test.yo`'s, which runs it. The
 //! golden `tests/llvm/bodies.ll` is written again by
 //! `YO_LLVM_RECORD=1 yo test <this file>`.
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
@@ -410,11 +411,10 @@ test("llvm body: a body with something of another family is left whole, with its
   });
   assert(wrong == usize(0), `${wrong} bodies are wrong`);
 });
-test("llvm body: a discriminant above the tag of an MSVC enum is stored as C does, by its low bytes", {
+test("llvm body: a discriminant that needs 64 bits is stored whole on the MSVC ABI too, as C does", {
   _target("x86_64-pc-windows-msvc");
   mut(p) := new_printer();
   match(print_as(&mut p, &_constant_through(big(), ".High"), "stored"), .Ok(_) => (), .Err(u) => assert(false, &u.detail));
-  // 2^33, whose low 32 bits are 0.
   text := write_text(&p.w, CLANG_FLOOR);
-  assert(text.contains("store i32 0, "), &text);
+  assert(text.contains("store i64 8589934592, "), &text);
 });

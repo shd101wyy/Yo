@@ -1,0 +1,23 @@
+// expect: E0908
+// `&mut x.r.*` with `r : &T` in a generic body.
+// issues/fixed/2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md
+{ println } :: import("std/fmt");
+Bag :: struct(n : i32);
+impl(
+  Bag,
+  bump : (fn(self : &mut Self) -> unit)({
+    self.n = i32(8);
+  })
+);
+set :: (fn(x : &mut Bag) -> unit)({
+  x.n = i32(8);
+});
+Held :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+lent :: (fn(generic(T : Type, p : Origin), x : &mut Held(T, p)) -> &mut(T, p))(&mut x.r.*);
+main :: (fn() -> unit)({
+  c := Bag(n : i32(7));
+  mut(h) := Held(Bag, c)(r : &c);
+  set(lent(&mut h));
+  println(`${c.n}`);
+});
+export(main);

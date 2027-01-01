@@ -71,6 +71,11 @@ and two rules make it hold (VERDICTS-77):
   followed by the images of the final's free type variables those do not mention, and registers
   the substituted final for that list once (`g_shell_subst_finals`). The list covers every free
   variable, so two substitutions that agree on it give one type, and two that differ give two.
+- **A key never reads the printed type.** `type_to_string` names a struct or a union by its
+  name, and two declarations may share one. `_key_of_parts` (`src/types/type-key.yo`) gives each
+  type without a declaration of its own its form and the keys of its parts; it lists the kinds,
+  so a new one does not compile until it has a key
+  (`issues/fixed/2027-01-01-two-unions-of-one-name-are-one-c-type.md`).
 - **An evaluation-minted id never decides identity.** A substituted copy and the constructor's
   own instance are one type: `type_key` renders a recursion cut (and an enum past its depth cap)
   as the declaration identity and the keys of the instance's type arguments, never as the id.

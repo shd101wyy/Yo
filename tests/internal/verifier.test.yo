@@ -5,6 +5,7 @@
 //! Real-solver tests run ONLY with YO_TEST_Z3=1 (CI's verify job installs
 //! the pinned Z3 and sets YO_Z3_PATH); without it they self-skip with a
 //! passing note so the rest of the suite stays hermetic.
+main_stack_size :: usize(1073741824); // the evaluator runs in this binary
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
@@ -12,14 +13,14 @@
 { platform, Platform } :: import("std/process");
 { ArrayList } :: import("std/collections/array-list");
 { FuncId } :: import("../../src/func-id.yo");
-{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
+{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_not } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
-{ Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts } :: import("../../src/verifier/z3.yo");
-{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap, unchecked_clauses_report } :: import("../../src/verifier/driver.yo");
+{ parse_z3_sexprs, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts } :: import("../../src/verifier/z3.yo");
+{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, resolve_solver_sync, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap, unchecked_clauses_report } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
 { run_vc_query, verify_cache_dir, _cache_lookup, _cache_store, verify_cache_epoch_dir_name } :: import("../../src/verifier/driver.yo");
-{ _z3_exists_sync, _z3_temp_path, _z3_read_file_sync, z3_version_of_binary, SolverProbe, probe_solver_at, z3_host_triple, z3_binary_path, Z3_VERSION } :: import("../../src/verifier/z3.yo");
+{ _z3_exists_sync, _z3_temp_path, _z3_read_file_sync, z3_version_of_binary, probe_solver_at, z3_host_triple, z3_binary_path, Z3_VERSION } :: import("../../src/verifier/z3.yo");
 { set_current_target, parse_target, host_target } :: import("../../src/target.yo");
 { current_dir } :: import("std/env");
 { Path } :: import("std/path");
@@ -453,7 +454,14 @@ test("probe_solver_at: a dangling path, a binary that cannot answer, one that ca
   // print their version, BSD echoes the argument), so the probe calls it
   // usable; `false` exits 1 whatever it prints. macOS has it in /usr/bin only
   // (issues/fixed/2026-12-23-the-solver-probe-test-names-bin-false-which-macos-has-not.md).
-  fails := String.from(cond((platform == Platform.Macos) => "/usr/bin/false", true => "/bin/false"));
+  fails := String.from(
+    cond(
+      (platform == Platform.Macos) => "/usr/bin/false",
+      // Its answer to an option it does not know is a message and 2.
+      (platform == Platform.Windows) => "C:/Windows/System32/where.exe",
+      true => "/bin/false"
+    )
+  );
   match(
     probe_solver_at(String.from("/nonexistent/yo-probe-z3")),
     .NotFound(p) => assert(p == "/nonexistent/yo-probe-z3", "the path is reported"),
@@ -468,7 +476,7 @@ test("probe_solver_at: a dangling path, a binary that cannot answer, one that ca
     _ => assert(false, "a binary that exits non-zero on --version is Unusable")
   );
   match(
-    probe_solver_at(String.from("/bin/echo")),
+    probe_solver_at(String.from(if(platform == Platform.Windows, "C:/Windows/System32/curl.exe", "/bin/echo"))),
     .Usable(_, identity) => assert(identity.len() > usize(0), "the identity is the --version output"),
     _ => assert(false, "a binary that answers --version is Usable")
   );
