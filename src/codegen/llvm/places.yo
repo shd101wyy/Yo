@@ -24,7 +24,7 @@
 { Abi, TargetInfo, get_current_target, is_target_windows } :: import("../../target.yo");
 { Sanitizer, sanitizer_asked } :: import("../../sanitizer.yo");
 { TypeValue, TypeValueNode, SharedList, get_struct_field_comptime_flags, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
-{ cell_handle_view, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
+{ cell_handle_view, get_adopted_extern_c_type, is_bool_type, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
 { CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
@@ -703,8 +703,29 @@ _untagged :: (fn(p : &mut Printer, held : IrValue, ensures(p.w.type_of_value(at)
   kept := p.w.emit_binary(BinaryOp.And, bits, mask);
   p.w.emit_int_to_ptr(kept)
 });
-/// One step from `spot`.
-_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+/// The bytes of the field `label` of the adopted struct `base`, a `bool` to the
+/// program and maybe an integer to C.
+_bytes_in_c :: (fn(p : &Printer, base : &TypeValue, label : &String, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(usize, Unprinted)))(
+  match(
+    &type_shape(base),
+    .Record(names, members) => match(_member_named(names, label), .Some(at) => .Ok(try(shape_layout_at(p, members.index(at))).size), .None => .Ok(usize(1))),
+    _ => .Ok(usize(1))
+  )
+);
+/// A slot with the truth of the integer of `bytes` bytes at `at`: C may keep a
+/// field that is a `bool` to the program as an `int`, and 2 is true too.
+_truth_at :: (fn(p : &mut Printer, at : IrValue, bytes : usize, align : usize, requires((bytes > usize(0)) && (bytes <= usize(8))), ensures(p.w.type_of_value(slot) == IrType.Ptr)) -> (slot : IrValue))({
+  ty := IrType.Int(u32(bytes * usize(8)));
+  held := p.w.emit_load(ty, at, align);
+  zero := p.w.const_zero(ty);
+  truth := p.w.emit_compare_int(IntCompare.Ne, held, zero);
+  slot := p.w.emit_alloca(usize(1), usize(1));
+  in_memory := p.w.emit_int_cast(truth, I8, false);
+  p.w.emit_store(in_memory, slot, usize(1));
+  slot
+});
+/// One step from `spot`. `to_read`: nothing is written where it ends.
+_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, to_read : bool, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
   next := try(step_type(body, &spot.ty, step).map_err(why => unprinted(Why.Form, why)));
   base := step_base(&spot.ty);
   // A field of an unsized struct that is not its tail is a sized place.
@@ -714,6 +735,15 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(
     .Field(i) => {
       bytes := try(field_offset(p, &base, usize(i), &next));
       at := offset_from(p, spot.at, bytes);
+      if(is_bool_type(&step_base(&next)) && get_adopted_extern_c_type(&base).is_some(), {
+        label := match(&base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(usize(i)).unwrap_or(String.new()), _ => String.new());
+        in_c := try(_bytes_in_c(p, &base, &label));
+        cond(
+          (to_read && (in_c > usize(0)) && (in_c <= usize(8))) => return(.Ok(Spot(at : _truth_at(p, at, in_c, usize(1)), more : .None, ty : next))),
+          (in_c != usize(1)) => return(.Err(unprinted(Why.Layout, `a write of ${label}, a bool that C has in ${in_c} bytes`))),
+          true => ()
+        );
+      });
       if(lent_capture(&base, usize(i)).is_none(), {
         return(.Ok(Spot(at : at, more : more, ty : next)));
       });
@@ -777,7 +807,7 @@ _spot :: (fn(p : &mut Printer, body : &Body, place : PlaceId, to_read : bool, re
   mut(spot) := Spot(at : start, more : .None, ty : Rc.clone(body.locals.index(usize(row.local)).ty));
   (mut(i) : u32) = u32(0);
   while(i < row.step_count, i = (i + u32(1)), {
-    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i))));
+    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i)), to_read));
   });
   .Ok(spot)
 });
