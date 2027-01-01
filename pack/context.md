@@ -1,28 +1,27 @@
 # Yo — context pack for coding agents
 
-pack-version: 4 — shipped with the toolchain; `yo context` prints this file.
+pack-version: 4 — `yo context` prints this file.
 It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 `yo context <module> [name]` (signatures, docs) and `yo context --search
 <query>`. Every example compiles and runs.
 
 ## What Yo is
 
-A statically typed, expression-oriented compiled language with no garbage
-collector: one owner per value, the last use moves it, copies are
-explicit (`.clone()`) unless `Copy`; a borrow checker checks every reference
-(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. No operator
-precedence, no overloading.
+A statically typed compiled language without garbage collection: one owner per
+value, the last use moves it, copies are explicit (`.clone()`) unless `Copy`;
+a borrow checker checks every `&T`/`&mut T`. `Rc(T)`/`Arc(T)` are the shared
+handles. No operator precedence, no overloading, no macros.
 
 ## The toolchain loop
 
 ```bash
-yo check main.yo           # type-check; run after EVERY edit
+yo check main.yo           # run after EVERY edit
 yo fix main.yo             # apply diagnostics' repairs
-yo explain E0901           # a diagnostic's full explanation, offline
+yo explain E0901           # a diagnostic explained
 yo compile main.yo -o app  # build an executable
 yo test ./tests            # run *.test.yo files
 yo fmt file.yo             # format; --check verifies
-yo build                   # a project: build.yo + yo.toml (yo init creates both)
+yo build                   # a project: build.yo + yo.toml (yo init)
 ```
 
 - `check` reports `test(...)` body errors only with `--test-bodies`;
@@ -64,11 +63,11 @@ export(main);
   `::` binds at compile time, also in `Iterator(Item :: i32)`, and `:=` at run
   time; module-level `::`, `impl` and `derive` take any order. Only exported
   names leave a module; `main` returns `unit`, exported.
-- A parameter default is `(k : T) ?= v` (`--doc FUNCTIONS`).
-- Parenthesize where different operators meet, also the right side
+- A parameter default is `(k : T) ?= v`. Call labels never reorder (E0615).
+- Parenthesize where operators differ, also the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), else E0003. The operator set is closed:
-  `**x` is two `*`s (a power is `x.pow(n)`). No compound assignment: `x += 1`
+  `**x` is two `*`s (power: `x.pow(n)`). No compound assignment: `x += 1`
   is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
   `label : value` inside is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
@@ -82,7 +81,6 @@ export(main);
 - Integer literals take their type from the slot; otherwise write `i32(1)`.
   Distinct integer types never mix implicitly; `usize(n)` converts. Overflow,
   division by zero and out-of-bounds indexing trap (`wrapping_add` wraps).
-  `BigNat` (`std/big-nat`) has no width and no literal: `s.parse(BigNat)`.
 
 ## Types, traits, generics
 
@@ -259,13 +257,14 @@ export(main);
   writes in place (the body may not name `xs`), `for(xs, x => ...)` consumes
   `xs`; `for(xs.indices(), i => ...)` walks positions. Maps:
   `for(&m, (k, v) => ...)`.
-- `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes.
+- `xs.iter()` / `xs.iter_mut()` lend, `xs.into_iter()` consumes.
   Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
 - `xs(i)` copies a `Copy` element; `xs.get(i)` lends `Option(&T)` (so do
   `first`, `last`, map `get`; `get_mut` lends `&mut`): `.cloned()` owns it.
+  `&xs(a..b)` is a `&[T]`: index it, no `iter`.
 - Entry API: `m.entry(k).or_insert(v)` gives `&mut V` into the map; also
   `or_insert_with(f)`, `or_default()`, `and_modify(f)` and `key()`.
-Full rules: `yo context --doc OWNERSHIP_AND_BORROWING`.
+Full rules: `--doc OWNERSHIP_AND_BORROWING`.
 
 ## Pattern matching
 
@@ -352,7 +351,7 @@ export(main);
   backtick literal is an owned `String` (line ends LF); `${x}`: `Display`,
   floats in the fewest digits that read back; `${x:>8}`, `${f:.2}`: Rust
   format specs (E0931); `${x:?}`: `Debug`.
-  `String` is a value (`mut(s)` to mutate); byte indices. `as_str()`,
+  `String` takes `mut(s)` to mutate; byte indices. `as_str()`,
   `&s.*`, `&s(a..b)` lend a `&str` (never `&(str, static)`, E0923). Readers
   lend: `trim*`/`strip_*`/`split_once` views; `split*`/`rsplit` lazy views
   (`collect(ArrayList(&str))`).
@@ -458,7 +457,8 @@ export(main);
   task calls, it blocks. A future's type is `Impl(Future(T))`; a fallible one
   is `Future(Result(T, E))`, read with
   `try(io.await(f))`. `Dyn(Future(...))` is E0614: keep tasks as
-  `ArrayList(JoinHandle(T))` (`join_all`).
+  `ArrayList(JoinHandle(T))` (`join_all`). A recursive task boxes its call:
+  `io.await(BoxFuture.new(f(..)))` (E0936).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
@@ -519,7 +519,8 @@ Any file may hold `*(T)`. A raw operation goes in `unsafe(...)` with a
 
 - `{ a, b } :: import("std/...")` picks names, `m :: import("./m.yo")` binds
   the module, `{ ... } :: import("m")` takes all; `import("m");`
-  binds nothing. The prelude is implicit.
+  binds nothing. The prelude is implicit. In an import cycle a module sees
+  what is exported so far.
 - File, directory, package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
@@ -557,7 +558,7 @@ gets a help line with the Yo spelling.
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
-| `num_bigint::BigUint` | `BigNat` (`std/big-nat`) |
+| `num_bigint::BigUint` | `BigNat` (`std/big-nat`), `s.parse(BigNat)` |
 
 ## Where to look next
 

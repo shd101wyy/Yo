@@ -1,7 +1,7 @@
 # 安装 Yo
 
-本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux 或 macOS 目标时，Yo 生成 LLVM IR 加 C；
-面向 Windows 和 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
+本页安装 `yo` 编译器以及它使用的 C 工具链。面向 Linux、macOS 或 Windows 目标时，Yo 生成 LLVM IR 加 C；
+面向 WebAssembly 时生成 C11（[`--backend`](#c-还是-llvm-ir--backend)）。无论哪种方式，
 每次安装都需要一套可用的 C 工具链。
 
 ## 安装脚本
@@ -19,8 +19,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）。它还会下载
 [Yo 自己的 C 工具链](#yo-自己的-c-工具链)，并在缺少 git 时安装它（Linux 上还有 pkg-config；在 macOS 上，它会说明如何安装
 带有 git 的 Apple 命令行工具）。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
-与它并列，`<prefix>/bin/yo` 链接到它。
-`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出全部选项：
+与它并列，`<prefix>/bin/yo` 链接到它。Linux 版编译器是静态程序，可在任何发行版上运行，包括 Alpine 和 NixOS。
+
+`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出脚本的选项：
 
 | 选项                       | 作用                                                   |
 | -------------------------- | ------------------------------------------------------ |
@@ -32,6 +33,11 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 | `-f`、`--force`            | 重新安装已经安装过的版本                               |
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
+| `-q`、`--quiet`            | 只打印警告和错误                                       |
+
+在 Windows 上，要给脚本传选项，请先下载它：`.\install.ps1 -Help` 列出全部选项，即 `-Version <tag>`、
+`-Prefix <dir>`、`-Force`、`-Uninstall`、`-NoDeps`、`-NoToolchain`、`-NoVerify`、`-DryRun` 和 `-Quiet`，
+作用与上表相同。
 
 发行版本中最大的文件是 `std.img`，约 230 MB（占下载量的 32 MB）：它是编译器求值
 标准库之后的状态。`yo` 在 `std/` 旁边找到它时就从那里开始，因此检查一个小程序只需
@@ -59,7 +65,8 @@ $ sudo dnf install pkgconf-pkg-config
 $ sudo pacman -S pkgconf
 ```
 
-异步 I/O 不需要任何额外的库：运行时通过生成的 C 代码中 Yo 自有的环形层直接使用 io_uring，需要 Linux 内核 5.6 及以上（要让所有文件系统操作都走 io_uring 需 5.15 及以上——各操作的版本下限见 [STD_SYS_MODULE.md](./STD_SYS_MODULE.md)；io_uring 不可用时由 epoll 回退接管）。
+异步 I/O 不需要任何库：运行时使用 io_uring；内核没有或不允许使用 io_uring 时使用 epoll
+（[每个操作所需的内核版本](./STD_SYS_MODULE.md)）。
 
 要使用系统的 C 编译器以及它自己的头文件和库，请指明它：`--cc clang`（17 或更新版本）或 `--cc zig`。`gcc` 只能通过 C
 编译程序：`--backend c --cc gcc`（[C 还是 LLVM IR](#c-还是-llvm-ir--backend)）。
@@ -112,7 +119,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 `llvm` 把函数写成 LLVM IR，其余部分（运行时、C 头文件定义的内容）写成 C，并由同一个 C 编译器编译两者。
 `c` 把整个程序写成 C。
 
-不带该选项时，Linux 和 macOS 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
+不带该选项时，Linux、macOS 和 Windows 目标使用 `llvm`，其他目标使用 `c`。由目标决定，与机器上安装了什么无关。
 
 ```bash
 $ yo compile main.yo --emit-llvm out/app.ll -o app   # 同时指定 IR 的位置
@@ -179,18 +186,8 @@ $ scoop install llvm
 # 或从 https://releases.llvm.org/ 下载
 ```
 
-对于系统库发现，安装 **vcpkg**：
-
-```bash
-$ git clone https://github.com/microsoft/vcpkg.git
-$ .\vcpkg\bootstrap-vcpkg.bat
-# 然后将 VCPKG_ROOT 环境变量设置为 vcpkg 目录
-
-# 或使用 Scoop
-$ scoop install vcpkg
-```
-
-更多信息，请参阅 [vcpkg 文档](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started)。
+`PATH` 上有 `pkg-config` 时，用它查找系统库。没有时，在构建文件中用
+[`build.system_library`](./BUILD_SYSTEM.md#链接库) 的 `fallback_*` 字段写明库的目录和文件。
 
 ### WebAssembly
 
@@ -201,7 +198,7 @@ $ scoop install vcpkg
 每个发行版本还会以 C 源码 `yo.c` 的形式发布编译器，任何有 C 编译器的地方都能构建它，gcc 也可以（由它构建出的 `yo` 编译你的程序时，
 仍使用 [C 工具链](#c-工具链)中列出的工具）。
 `install.sh --from-source` 下载它，用你的工具链编译，并按预编译发行包的布局安装结果。
-在预编译包无法运行的系统上（NixOS；脚本检测到这类系统时会提示）使用它。
+想在自己的机器上用指定的 C 编译器或标志构建编译器时使用它。
 `--c-compiler <cc>` 或 `--c-flags '<flags>'` 选择工具链，并隐含 `--from-source`：
 
 ```bash

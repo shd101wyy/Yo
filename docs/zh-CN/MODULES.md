@@ -1,7 +1,7 @@
 # 模块
 
-模块：`import` 与 `export`、匿名模块、模块级可变绑定，以及模块内定义与顺序无关。
-包与 `yo.toml` 依赖见 [BUILD_SYSTEM.md](./BUILD_SYSTEM.md)；模块文件的命名见
+一个 `.yo` 文件就是一个模块。本页介绍 `import` 与 `export`、写在文件内部的模块、模块级变量，以及模块中的定义
+按什么顺序求值。包与 `yo.toml` 依赖见 [BUILD_SYSTEM.md](./BUILD_SYSTEM.md)；模块文件的命名见
 [SYNTAX.md](./SYNTAX.md#命名规范)。
 
 ## 模块的导入和导出
@@ -27,11 +27,30 @@ export(Maybe);
 ```
 
 ```yo
-{ ... } :: import("./module1.yo"); // 从 module1.yo 导入所有内容
-test_module :: import("./module1.yo"); // 从 module1.yo 导入所有内容并放入 test_module 命名空间
-{ demo } :: import("./module1.yo"); // 从 module1.yo 导入 demo 函数
-{ demo : demo2 } :: import("./module1.yo"); // 从 module1.yo 导入 demo 函数并重命名为 demo2
-{ Maybe } :: import("./module2.yo"); // 从 module2.yo 导入 Maybe 类型
+{ demo } :: import("./module1.yo"); // 函数 demo
+{ demo : demo2 } :: import("./module1.yo"); // 同一个函数，名字改为 demo2
+module1 :: import("./module1.yo"); // 模块作为一个值：module1.demo()
+{ ... } :: import("./module1.yo"); // module1.yo 导出的所有内容
+import("./module1.yo"); // 不引入名字，只引入它的 impl
+```
+
+`import(...)` 中的文本指的是：
+
+| 路径 | 模块 |
+| --- | --- |
+| `"./x"`、`"../x"` | 相对于本文件的目录中的 `x.yo`，或 `x/index.yo`。`.yo` 可以写出 |
+| `"std/fmt"` | 标准库的一个模块（`yo context --list`） |
+| `"name"`、`"name/sub"` | `yo.toml` 声明的包，或本包自己（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#导入依赖)） |
+
+只有写在 `export(...)` 中的名字才能被导入。名字可以换名导出，导入的模块的名字也可以继续向外导出：
+
+```yo
+_fmt :: import("std/fmt");
+_twice :: (fn(n : i32) -> i32)(n * i32(2));
+export(
+  twice : _twice, // 导入方写 `twice`
+  ...(_fmt) // std/fmt 导出的所有内容
+);
 ```
 
 ### 同一个名字导入两次
@@ -50,13 +69,22 @@ xs := List(i32).new();
 方法调用只在你的文件通过导入（传递地）能**到达**的模块的 `impl(...)` 块里解析，再加上 prelude。
 一个 impl 如果所在模块不在你的导入路径上任何模块导入过，它就不是候选——即便同一次 `yo check`
 或同一个程序里的其他文件碰巧加载了它。例如整数与 `str` 的 `to_string` 来自 `std/fmt` 的 `Display`
-impl，所以调用它们的模块要导入 `std/fmt`（任意一个绑定即可：`{ Display } :: import("std/fmt")`）。
-这保证了一个文件单独检查和与其他文件一起检查时得到相同的结论。`YO_VISIBILITY_REPORT=1` 会把
-所有只能通过调用方导入之外的 impl 才能解析的调用列出来而不是拒绝——用它来补上缺失的导入行。
+impl，所以调用它们的模块要导入 `std/fmt`；写 `import("std/fmt");` 就够了。
+这保证了一个文件单独检查和与其他文件一起检查时得到相同的结论。
+
+### 互相导入的两个模块
+
+两个模块可以互相导入。先被加载的那个模块会一直求值到它对另一个模块的 `import`，而另一个模块只能看到写在
+这一行之上的导出；其他名字是 E0403（`No member "..." in the module`）。所以，若 `size.yo` 导入 `Tree`，
+`tree.yo` 要把 `export(Tree);` 写在对 `size.yo` 的导入之上。
+
+这只对一种加载顺序成立：先加载 `size.yo` 的程序或 `yo check` 会在 `tree.yo` 的那个导入处失败。
+可能的话，把两个模块都需要的内容移到第三个模块中。
 
 ### 匿名模块
 
-匿名模块使用 `impl` 关键字后跟一个 `begin` 块来定义：
+带代码块的 `impl({ ... })` 是写在文件内部的模块。块中导出的内容通过它所绑定的名字访问，即
+`my_module.my_function()`：
 
 ```yo
 { println } :: import("std/fmt");
@@ -71,9 +99,8 @@ my_module :: impl({
 
 ### 模块级可变变量
 
-Yo 支持在模块顶层（文件作用域）定义可变的运行时变量。每个变量都是程序私有的静态变量，在 `main` 函数执行前初始化。
-
-支持两种语法：
+在文件顶层用 `:=` 或 `=` 建立的绑定是程序的变量：一个静态变量，只属于它的模块，在 `main` 运行之前初始化。
+加上 `mut` 后可以对它赋值。
 
 ```yo
 // := 初始化
@@ -83,7 +110,7 @@ mut(counter) := i32(0);
 (mut(flag) : bool) = false;
 ```
 
-同一模块中定义的函数可以读写这些变量：
+同一模块中的函数可以读写这些变量：
 
 ```yo
 inc :: (fn() -> unit)({
@@ -91,21 +118,11 @@ inc :: (fn() -> unit)({
 });
 ```
 
-**限制：**
-
-- 模块作用域不允许仅有类型注解而无初始化的声明：
-  ```yo
-  a : i32; // ❌ 错误：应使用 `a := i32(0);` 或 `(a : i32) = i32(0);`
-  ```
-- `impl` 块内不允许可变运行时变量（`:=` 或 `(x : T) = val`）。请使用 `::` 定义编译时常量：
-  ```yo ignore
-  m :: impl {
-    b := i32(13);  // ❌ 错误：impl 块内不允许
-    b :: 13;       // ✅ 正确：编译时常量
-    export(b);
-  };
-  ```
-- 模块级可变变量**不能被导出**。只有编译时已知的值才能从模块中导出。
+- 变量不能导出，只有编译期的值才能导出。请导出一个读取或写入它的函数。
+- `mut` 变量不能借给一次调用（E0916）。请先把它拷贝到局部变量：`v := counter; println(&v);`。
+- 没有值的声明 `a : i32;` 得到的变量无法读取（E0404）。
+- 所有线程共享同一个变量，因此在另一个线程上运行的代码不能触及 `mut` 变量（E0602）。
+  `thread_local(mut(x)) := e` 让每个线程各有一个（[THREAD_SAFETY.md](./THREAD_SAFETY.md#模块级绑定)）。
 
 ### 顶层的语句
 
@@ -192,57 +209,19 @@ exported_later :: (fn() -> i32)(i32(99));
 那么此时该 import 尚未发生，检查会失败。像标准库的每个模块那样，把 import
 放在文件顶部。
 
-引用一条出现在后面的有序语句时，诊断信息会指明它：
+使用由后面的有序语句绑定的名字是错误：E0906（`forward reference to "counter" (bound at line 3)`）或
+E0401（`Variable "counter" not found`）。请把那条语句移到使用处之前。
 
-```
-forward reference to "counter" (bound at line 3) — imports, pragmas and
-runtime bindings are evaluated in order (only `::` definitions and `impl`
-registrations are order-independent); move that statement above this use
-```
+### 定义如何求值
 
-### 实现原理
+语句从上到下求值。还没轮到就被用到的定义会在那一刻求值，轮到它时则跳过。
 
-模块遍历器仍然从上到下求值语句。开始之前，它先预扫描整个模块，把每个 `::` 定义、
-每个 `impl(<receiver>, ...)` 和每个 `derive(T, ...)` 记录为**待定**条目（derive 是
-`T` 的一个待定 impl）。随后：
-
-1. 条目仍处于待定状态的语句在其自身位置求值。
-2. 一次**未命中**的查找——环境不认识的标识符、`export` 了一个未绑定的名字、对某个
-   具名类型的方法/trait 查找一无所获——会去查该标识符所属模块的待定表。待定的定义会
-   被**强制求值**：它的语句就在此刻求值（作为模块级语句、在模块环境中），得到的绑定
-   直接交回。receiver 头部为该类型的待定 `impl` 与 `derive` 以同样方式被强制求值，然后查找重试。
-3. 遍历器之后遇到已被强制求值过的语句时直接跳过。到模块末尾一切都已绑定：惰性改变
-   的是*何时*，而不是*是否*。
-
-强制求值只发生在原本会报错的查找上，所以定义已按依赖顺序书写的模块就按该顺序求值。
-
-#### 函数定义分两阶段
-
-强制求值 `f :: (fn(...) -> R)(body)` 分两步绑定 `f`：先求值签名头部，在求值函数体
-之前就**发布**一个带稳定 id 的函数值。函数体内部对 `f` 的引用（自递归），或者函数体
-所强制求值的兄弟定义对它的引用（相互递归），绑定的就是这个已发布的值。只有
-`(fn(...) -> R)(body)` 形式拥有可单独求值的头部；匿名 `->`/`=>` 字面量从函数体推断
-类型，因此递归函数要用 `fn` 形式书写。
-
-#### 循环
-
-*值*依赖于自身的定义是错误，并给出完整链条：
-
-```
-cyclic definition: A (line 2) → B (line 3) → A — a definition's value depends
-on itself. Function definitions may reference each other (their signatures bind
-before their bodies evaluate); a constant or type definition may not name itself.
-```
-
-#### 被强制求值的定义内部出错
-
-一个在被强制求值时失败的定义报告的是**它自己的**错误、指向它自己的位置，并附上一条
-说明它为何提前运行的 note：
-
-```
-note: `second` (line 4) was evaluated here because it is referenced before its
-definition in the source
-```
+- **函数。** `f :: (fn(...) -> R)(body)` 的签名在函数体求值之前就已绑定，所以函数可以调用自己，也可以互相调用。
+  匿名的 `->` 或 `=>` 字面量没有可以先绑定的签名：递归函数请用 `fn` 书写。
+- **循环。** 值依赖于自身的常量或类型是错误，并会打印整条链：
+  `cyclic definition: A (line 2) → B (line 3) → A`。
+- **错误。** 失败的定义在它自己的位置报告它自己的错误。如果它是被提前求值的，会有一条说明：
+  ``note: `second` (line 4) was evaluated here because it is referenced before its definition in the source``。
 
 ### `impl` 块内部
 
@@ -262,15 +241,6 @@ impl(
 被前向绑定：把兄弟方法绑定为局部名字会遮蔽其他方法体内的同名局部变量。模块级裸名称
 属于另一个作用域，它们*是*与顺序无关的。
 
-其机制与模块级定义相同：块内成员在块求值到它们之前处于待定状态，一次未命中的
-`self.callee()` / `Self.callee()` 查找会就地强制求值 `callee` 的真实定义（其函数体在块的
-作用域内被类型检查并求值一次）。兄弟方法之间的互递归通过被调用方的签名解决，与两个 `::`
-函数完全一样。如果被强制求值的兄弟方法本身有错误，错误会报告在该方法自己的位置，并附带
-一条说明：因为有兄弟方法引用了它，所以它被提前求值。
-
-自由函数、泛型函数体或*另一个*类型的方法可以使用某类型任何后续 `impl` 块或 `derive`
-中的方法——对该类型的一次未命中会强制求值该类型所有待定的 impl。在 `T` 的某个 `impl`
-块**内部**，对某个方法的未命中只会强制求值按名字声明了该方法的后续 `impl(T, ...)` 块；
-若没有这样的块，则强制求值后续的 `derive(T, ...)` 语句（derive 只有在运行之后才声明
-其方法）。块内部的 trait 约束检查不会强制求值任何东西：当 `T` 的某个 impl 正在求值时，
-这些未命中归属于块内兄弟方法机制。
+自由函数、泛型函数体或*另一个*类型的方法可以使用某类型任何后续 `impl` 块或 `derive` 中的方法。在 `T` 的
+`impl` 块**内部**，后续 `impl(T, ...)` 块或 `derive(T, ...)` 的方法可以按名字找到；只有后续 `impl` 才满足的
+trait 约束则不行。

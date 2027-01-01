@@ -1,9 +1,8 @@
 # `yo context` 命令
 
-`yo context` 是面向 AI 代理的上下文入口。不带参数时，它输出**上下文包**：随
-`yo` 工具链发布的、经过精选的纯语言指南。带查询时，它查找 **API**：随发行版
-标准库、任意目录以及项目依赖中的模块和条目。它为 AI 编程代理而写（这些代理的
-预训练数据中没有 Yo），同时也是人快速上手的最佳入口。
+`yo context` 告诉 AI 编程代理编写 Yo 需要知道的内容，并且与已安装的版本一致。不带参数时，
+它输出**上下文包**：一份简短的语言指南。带查询时，它查找 **API**：自带的标准库、任意目录以及
+项目依赖中的模块和条目。对人来说，它也是最快的入门途径。
 
 ```bash
 yo context                                   # 上下文包（语言指南）
@@ -28,8 +27,7 @@ yo context --doc MEMORY_SAFETY               # 某本手册，本版本的副本
 - 所有权、失败处理（`Option`/`Result` 与 `try`）、异步与能力，
 - 工具链循环（每次编辑后运行 `yo check`，`yo test`，`yo fmt`）。
 
-它刻意**不包含任何 API 列表**。API 每个版本都在变，上下文包不能随之过时；API
-问题由下面的查询直接从工具链中回答。
+它**不包含 API 列表**：这类问题由下面的查询直接从已安装的库中回答。
 
 输出的第一行是引用头，写明工具链版本和上下文包的修订号，方便代理注明它读的是
 哪一版：
@@ -116,7 +114,9 @@ yo context --doc memory_safety.md --format json   # {"name", "title", "citation"
 
 ```text
 yo: error: context: no module or item 'hashmap' in the corpus
-  Did you mean: std/collections/hash-map
+  Did you mean: HashMap
+  Did you mean: HashMapEntry
+  Did you mean: HashMapError
 ```
 
 ### JSON 输出
@@ -134,8 +134,8 @@ yo: error: context: no module or item 'hashmap' in the corpus
 
 ## 索引
 
-第一次查询会为语料建立索引：对整个目录树做一次求值，工作量与 `yo doc` 相同（随
-发行版的标准库约 28 秒）。之后的查询从缓存读取，只需几毫秒。索引位于全局 yo 缓存
+第一次查询会为语料建立索引：对整个目录树做一次求值，工作量与 `yo doc` 相同（自带
+的标准库约一分钟）。之后的查询从缓存读取，立即得到结果。索引位于全局 yo 缓存
 （`yo cache path`）或 `$YO_CONTEXT_CACHE` 下的 `context/<key>/`。键是语料名、
 索引格式、工具链版本以及每个被索引文件的路径与内容的摘要，所以修改任何文件或升级
 `yo` 都会建立新的索引。`--refresh` 则无条件重建。

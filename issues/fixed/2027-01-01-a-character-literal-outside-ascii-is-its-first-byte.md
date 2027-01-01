@@ -2,6 +2,8 @@
 
 **Severity:** S1 — `'é'` is 195 and `'中'` is 228, without a diagnostic, so a comparison or a `match` with such a literal is silently wrong.
 
+**Fixed:** v0.2.100. Tests: `tests/character-literals.test.yo`, and the lexer's refusals in `tests/internal/lexer.test.yo`.
+
 Found 2027-01-01 by the docs sweep for v0.3.0, with the v0.2.100 batch (92686da685). Linux x86_64, C backend; the value is wrong in the evaluator, so the backend does not matter.
 
 ## Reproducer
@@ -32,6 +34,11 @@ export(main);
 
 `'😀'` is refused: ``invalid char literal: expected char to have length 1``. The lexer (`src/lexer.yo`, "Char literal") counts UTF-16 code units, so a character above U+FFFF has the length 2. By the grammar (`docs/en-US/GRAMMAR.md`, "the content must be exactly ONE character") it is one character, and its value is 128512.
 
-## Tests to add
+## Two more in the same place
 
-A language test that compares `'é'`, `'中'` and `'😀'` with the runes of a string, by `==` and in a `match`; `(z : u8) = '中'` is E1102.
+- At the end of a file, `'a` without its closing quote was the literal `'a'` and then the name `a`.
+- `'\u{4E2D}'` was refused, as was every escape longer than one letter, so a character that an editor does not show could not be written.
+
+## Fix
+
+`char_literal_at` (`src/utils.yo`) scans a literal: one code point, or one escape. The lexer takes its verdict and the evaluator its value, so the two cannot differ. A literal that holds more names its code points, because two of them can look like one.

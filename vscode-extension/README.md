@@ -1,25 +1,28 @@
 # Yo
 
-This VS Code extension supports the syntax highlighting for the Yo language:
+Support for the [Yo language](https://github.com/shd101wyy/Yo) in VS Code 1.82 and newer.
 
-https://github.com/shd101wyy/Yo
+Syntax highlighting works by itself. With a `yo` binary on `PATH`, or named by the setting `yo.binPath`, the extension
+starts the language server, `yo lsp`:
 
-With a `yo` binary on `PATH` (or `yo.binPath` set), it also starts the
-language server (`yo lsp`) for diagnostics (with linked related notes),
-hover (types, values, doc comments — and a function's contracts:
-requires/ensures, the return label, `logic`/`lemma` markers), completion, go-to-definition and go-to-type-definition,
-document highlights, find references, document/workspace symbols, semantic
-token coloring, rename (with `prepareRename` validation), code actions
-(quickfixes), folding ranges, signature help and formatting.
+- diagnostics, with links to the other places that a message names
+- hover: the type, the value known at compile time, the contracts of a function
+- completion and signature help
+- go to definition, type definition and implementation
+- references, highlights and rename in the file
+- symbols of the document and of the open files, folding
+- quick fixes: the repairs that `yo fix` makes
+- semantic colours
+- formatting, on save by default
 
-Requires VS Code 1.82+ (the language client library's own floor).
+What each one does, the settings, and other editors:
+[LSP.md](https://github.com/shd101wyy/Yo/blob/develop/docs/en-US/LSP.md).
 
 ## Tasks
 
-The extension contributes workspace tasks — **Terminal → Run Task…**:
+**Terminal → Run Task…** offers two tasks for the workspace:
 
-- **yo check** — type-check the workspace (evaluator only, no codegen).
-- **yo test** — run the test suite.
+- **yo check**: type-check it.
+- **yo test**: run its tests.
 
-Failures parse through the `yo` problem matcher (the compiler's
-`error[Exxxx]` + `--> path:line:col` output shape).
+Errors they print go to the Problems panel.

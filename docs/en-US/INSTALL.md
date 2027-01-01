@@ -1,7 +1,7 @@
 # Installing Yo
 
 This page installs the `yo` compiler and the C toolchain it hands its output
-to. For a Linux or macOS target Yo writes LLVM IR and C, for Windows and
+to. For a Linux, macOS or Windows target Yo writes LLVM IR and C, for
 WebAssembly C11 ([`--backend`](#c-or-llvm-ir---backend)). Either way a working C
 toolchain is part of every install.
 
@@ -20,10 +20,13 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 The script installs a prebuilt compiler (under `~/.local`, or
 `%LOCALAPPDATA%\Yo` on Windows). It also fetches
 [Yo's own C toolchain](#yos-own-c-toolchain), and git if it is missing (on Linux
-pkg-config too; on macOS it says how to install Apple's Command Line Tools, which have git). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
-manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
-`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
-its options:
+pkg-config too; on macOS it says how to install Apple's Command Line Tools, which
+have git). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+manuals and the context pack beside it, and `<prefix>/bin/yo` links to it. The Linux
+compiler is a static program and runs on any distribution, Alpine and NixOS included.
+
+`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists the
+options of the script:
 
 | Option                     | Effect                                                    |
 | -------------------------- | --------------------------------------------------------- |
@@ -35,6 +38,11 @@ its options:
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
+| `-q`, `--quiet`            | Print warnings and errors only                            |
+
+On Windows, download the script to give it options: `.\install.ps1 -Help` lists
+them. They are `-Version <tag>`, `-Prefix <dir>`, `-Force`, `-Uninstall`, `-NoDeps`,
+`-NoToolchain`, `-NoVerify`, `-DryRun` and `-Quiet`, with the same effects.
 
 The largest file of a release is `std.img`, about 230 MB (32 MB of the download):
 the standard library as the compiler holds it after evaluating it. A run that finds
@@ -66,7 +74,9 @@ $ sudo dnf install pkgconf-pkg-config
 $ sudo pacman -S pkgconf
 ```
 
-Async I/O needs no extra library: the runtime speaks io_uring directly through Yo's own ring layer in the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over).
+Async I/O needs no library: the runtime uses io_uring, and epoll where the kernel
+has no io_uring or does not allow it
+([the kernel version of each operation](./STD_SYS_MODULE.md)).
 
 To compile with a C compiler of the system, with its own headers and libraries,
 name it: `--cc clang` (17 or newer) or `--cc zig`. `gcc` compiles a program through C
@@ -132,8 +142,8 @@ says how the functions of a program are compiled. `llvm` writes the functions as
 LLVM IR and the rest (the runtime, what C headers define) as C, and one C compiler
 compiles both. `c` writes all of the program as C.
 
-Without the option it is `llvm` for a Linux or macOS target and `c` for every
-other one. The target decides, never what is installed.
+Without the option it is `llvm` for a Linux, macOS or Windows target and `c` for
+every other one. The target decides, never what is installed.
 
 ```bash
 $ yo compile main.yo --emit-llvm out/app.ll -o app   # also names the IR
@@ -212,18 +222,9 @@ $ scoop install llvm
 # Or download from https://releases.llvm.org/
 ```
 
-For system library discovery, install **vcpkg**:
-
-```bash
-$ git clone https://github.com/microsoft/vcpkg.git
-$ .\vcpkg\bootstrap-vcpkg.bat
-# Then set the VCPKG_ROOT environment variable to the vcpkg directory
-
-# Or using Scoop
-$ scoop install vcpkg
-```
-
-For more information, see the [vcpkg documentation](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started).
+A system library is found with `pkg-config` when that is on `PATH`. Without it, a
+build file names the library's directories and files itself, with the `fallback_*`
+fields of [`build.system_library`](./BUILD_SYSTEM.md#linking-libraries).
 
 ### WebAssembly
 
@@ -236,8 +237,8 @@ Every release also publishes the compiler as C source, `yo.c`, that builds
 anywhere with a C compiler, gcc included (the `yo` built from it still compiles
 your programs with what [The C toolchain](#the-c-toolchain) names). `install.sh --from-source` downloads it, compiles
 it with your toolchain and lays the result out like a prebuilt release. Use it
-where the prebuilt bundle cannot run (NixOS; the script says so when it detects
-such a system). `--c-compiler <cc>` or `--c-flags '<flags>'` choose the
+for a compiler built on your own machine, with a C compiler or flags of your
+choice. `--c-compiler <cc>` or `--c-flags '<flags>'` choose the
 toolchain and imply `--from-source`:
 
 ```bash

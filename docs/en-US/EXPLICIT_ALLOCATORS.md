@@ -7,15 +7,22 @@ objects in one allocator, count every allocation a library makes, or give a
 subsystem its own memory budget, without changing how the objects are used or
 when they are freed.
 
+The page has two halves. The first is for using allocators: placing a value,
+placing a container, choosing the process heap. The second, from
+[Writing your own allocator](#writing-your-own-allocator) on, is for writing them.
+
 - [The model](#the-model)
 - [Quick start](#quick-start)
 - [Placement: the `alloc` argument](#placement-the-alloc-argument)
 - [Containers](#containers)
 - [When to use an explicit allocator](#when-to-use-an-explicit-allocator)
+- [The std allocators: `std/heap`](#the-std-allocators-stdheap)
 - [The process heap: `global_allocator`](#the-process-heap-global_allocator)
 - [Threads and async tasks](#threads-and-async-tasks)
 - [Writing your own allocator](#writing-your-own-allocator)
 - [The low-level `Allocator` API](#the-low-level-allocator-api)
+- [A pool for one type: `MemoryPool`](#a-pool-for-one-type-memorypool)
+- [The origin arena: `Arena`](#the-origin-arena-arena)
 - [Debugging: the leak report](#debugging-the-leak-report)
 - [Cost](#cost)
 - [Limits](#limits)
@@ -53,7 +60,9 @@ site, as one argument.
 
 An `Allocator` is a value. `Allocator.global()` is the global allocator as
 such a value, and [Writing your own allocator](#writing-your-own-allocator)
-shows a counting one; the code below places the same way with either.
+shows a counting one; the code below places the same way with either. The methods
+of `Allocator` are in `std/allocator`: a program that imports no other std module
+writes `import("std/allocator")` to use `Allocator.global()`.
 
 ```yo
 { println } :: import("std/fmt");
@@ -117,7 +126,8 @@ Everything a program creates without such an argument is global:
   `StringBuilder.new(alloc : .Some(a))`),
 - closure environments,
 - the state machines of `io.async` tasks (`io.spawn(f, alloc : .Some(a))`
-  places a spawned task's block),
+  places a spawned task's block, `BoxFuture.new(f, alloc : .Some(a))` a boxed
+  future),
 - the runtime's own bookkeeping (event-loop structures, thread pools).
 
 `Box.new`, `Rc.new` and `Arc.new` call `a`'s `alloc` directly. The cell
@@ -137,7 +147,7 @@ global, and so are the types built on them (`String`, an interpolation):
 | `ArrayList(T)`  | `new(alloc : …)`, `with_capacity(n, alloc : …)` | `clone_in(a)` |
 | `HashMap(K, V)` | `new(alloc : …)`, `with_capacity(n, alloc : …)` | `clone_in(a)` |
 | `HashSet(T)`    | `new(alloc : …)`, `with_capacity(n, alloc : …)` |               |
-| `Deque(T)`      | `new(alloc : …)`                           |                |
+| `Deque(T)`      | `new(alloc : …)`, `with_capacity(n, alloc : …)` |                |
 | `StringBuilder` | `new(alloc : …)`, `with_capacity(n, alloc : …)` | `clone_in(a)` |
 | `String`        |                                          | `clone_in(a)`  |
 
@@ -186,13 +196,18 @@ memory-management work runs: every drop and every release still happens. What it
 It is not a general speedup: a general-purpose heap is already fast on its
 fast path, so measure before expecting a win.
 
-std provides `FixedBufferAllocator`, `StackFallbackAllocator`,
-`ArenaAllocator`, `TlsfAllocator`, `FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
-([The std allocators](#the-std-allocators-stdheap)); for anything else, write
-the allocator you need as in
-[Writing your own allocator](#writing-your-own-allocator). For many values of
-one type handled through raw pointers, `MemoryPool(T)` recycles equal slots
-([A pool for one type](#a-pool-for-one-type-memorypool)).
+| You want | Use |
+| --- | --- |
+| another heap for the whole program | `global_allocator :: …` ([The process heap](#the-process-heap-global_allocator)) |
+| a round of work whose memory is reused by the next | `ArenaAllocator`; for plain values, `Arena`, which the borrow checker checks |
+| no heap at all for a piece of work | `FixedBufferAllocator` over an array |
+| a small buffer first, the heap for the rest | `StackFallbackAllocator` |
+| a long-running workload in a fixed region | `TlsfAllocator`, or `Tlsf` for the whole program |
+| to test what happens when memory runs out | `FailingAllocator` |
+| to see each allocation | `LoggingAllocator` |
+| blocks of libc's heap, or whole pages | `CAllocator`, `PageAllocator` |
+| many items of one type, behind raw pointers | `MemoryPool(T)` |
+| anything else | [your own](#writing-your-own-allocator) |
 
 ## The std allocators: `std/heap`
 
@@ -578,7 +593,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-Without a declaration the heap is the C library's, the one `System` names.
+Without a declaration the heap is the C library's, the one `System` names. Write
+`::`: `global_allocator := v` is an ordinary module-level binding and chooses no
+heap.
 
 - **The value is the allocator's state.** The compiler emits it once, as the
   static `__yo_global_allocator`, before anything runs: the runtime and the
@@ -586,7 +603,9 @@ Without a declaration the heap is the C library's, the one `System` names.
   time and hold no heap value, and a pointer in it must be null, a function or
   `addr_of` of a `::` constant (E0961). State that needs setting up at run
   time (a region's headers, a mapping) is stored in its "not yet" form and set
-  up by the first call, under a once-protocol the allocator owns.
+  up by the first call, under a once-protocol the allocator owns. Give a field
+  that holds a pointer a name that starts with `_`, or the `unsafe(...)` in the
+  impl is E1003.
 - **`addr_of(global_allocator)` is the running static.** Reading
   `global_allocator` by value is E0963: it would copy the state it was
   declared with.
@@ -751,8 +770,9 @@ export(main);
 - **The size is checked at compile time**: 64 KiB (65,536 bytes) to 4 GiB less
   17 bytes (4,294,967,279), on every target.
 - **Running out is an ordinary, reproducible event.** An allocation the region
-  cannot serve fails with `out of memory: requested N bytes`, so a small region
-  is a test of a program's behaviour at its limit.
+  cannot serve ends the program with a message (`out of memory: requested N
+  bytes`, or the container's own), and a container's `try_` operation reports
+  it, so a small region is a test of a program's behaviour at its limit.
 - **Counts:** `live_blocks`, `live_bytes`, `peak_bytes`, `allocations`,
   `capacity` and `report` on `TlsfAlloc(N)`, read through
   `addr_of(global_allocator)`. With `report_at_exit : true` the report line goes
@@ -843,7 +863,8 @@ anywhere else.
 
 ## Writing your own allocator
 
-An `Allocator` is two words: a context pointer and a table of three
+From here on the page is for code that implements allocators, with raw pointers
+and `unsafe(...)`. An `Allocator` is two words: a context pointer and a table of three
 functions. You write neither by hand. You implement `AllocOps` (from
 `std/allocator`) on your allocator's state, and a door builds the value:
 
@@ -878,7 +899,7 @@ There are two doors:
 
 | Call | Takes | Checked |
 | --- | --- | --- |
-| `Allocator.from(&STATE)` | a module-level binding (`::`, or `:=` without `mut`) whose type is `Sync` | The compiler rejects a local (E0923), a `mut` module-level binding (E0916) and a type that is not `Sync` (E0602). Such a state lives as long as the program, so the value and its blocks can go anywhere. |
+| `Allocator.from(&STATE)` | a module-level binding (`::`, or `:=` without `mut`) whose type is `Sync` | The compiler rejects a local (E0912), a `mut` module-level binding (E0916) and a type that is not `Sync` (E0602). Such a state lives as long as the program, so the value and its blocks can go anywhere. |
 | `Allocator.from_raw(p)` | a raw pointer to any state: a local, a field | Nothing. The state must outlive every block it hands out and every copy of the value, and must not move while either exists. |
 
 Each implementor gets one table, which both doors share, so two values over
@@ -1082,13 +1103,71 @@ export(main);
   as the newest, or as large as the value needs. A refused chunk panics with
   out of memory, as `Box.new` does. The drop returns every chunk to the
   backing allocator.
-- **Not an `Allocator`.** There is no `allocator()`: a `Box` or a container
-  placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
-  time.
+- **Not an `Allocator`.** There is no `allocator()`: a `Box` or a container is
+  placed in an `ArenaAllocator`, whose misuse panics at run time.
 - **One thread.** The arena is not `Sync`; use one arena per thread.
 - **Known gap.** Binding `t := arena.alloc(v)` in a function that takes the
   arena as `&Arena` is E0951; use the result inline or allocate in the frame
   that owns the arena.
+
+### `TrivialDrop`: what a reset may forget
+
+`where(T <: TrivialDrop)` is the bound of `Arena.alloc`: it admits a value that
+may be forgotten without running a destructor. The marker is derived from the
+type and never implemented by hand:
+
+- plain values, raw pointers and references are `TrivialDrop`, and so is a struct,
+  a tuple or an enum of such parts;
+- a `Box`, an `Rc`, an `Arc`, a `String`, a collection, a type with a `Drop` impl,
+  and anything that holds one are not. Neither is a closure type that is not known
+  yet, a bare `Impl(...)`.
+
+A call that binds `T` to another type is E0950.
+
+```yo
+arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
+main :: (fn() -> unit)({
+  _n := arena_alloc(i32(1)); // an i32 owns nothing
+});
+export(main);
+```
+
+### Writing an arena of your own: a `&mut` result from a `&self` method
+
+`Arena.alloc` takes `&self` and returns a `&mut`, so that one allocation does not
+freeze the arena against the next. A `&mut(T, p)` result may name a `&` parameter
+`p` when `p`'s type holds an `UnsafeCell` in its own storage; otherwise it is E0951
+at the definition.
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); both live and written;
+// arena.reset() while p is live is E0911.
+```
+
+At a call:
+
+- The loan that the result keeps on the arena is shared, so two results and a read
+  of the arena coexist. A `&mut self` method, a move or a drop of the arena while
+  one is live is E0911.
+- The result also holds what the other arguments hold, because the method may store
+  them: `h := arena.alloc(H(r : s.as_str()))` keeps `s` frozen while `h` lives. A
+  temporary argument is rejected, and a function that returns `arena.alloc(…)` over
+  one of its own locals is E0912.
+
+In its unsafe code the method promises the rest: that no two results are the same
+place, that the place holds only what the call's arguments carry, and that the arena
+does not read it after the call, except to run the destructor of an `Escapable`
+value.
 
 ## Debugging: the leak report
 

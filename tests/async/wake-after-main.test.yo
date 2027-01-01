@@ -1,19 +1,20 @@
 //! A detached thread may use its `Waker` after the program body has returned
 //! (issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md).
 //!
-//! The body runs on a thread of its own, and `main` does not wait for a
-//! detached worker, so the loop a waker names can be over before the worker's
-//! last wake and release. Normally the process ends microseconds later. An
-//! `atexit` handler makes that moment last: it runs after the body's thread has
-//! ended, tells the worker so, and holds the process until the worker is
-//! through. No sleep decides the order.
+//! The program does not wait for a detached worker, so the loop a waker names
+//! can be over before the worker's last wake and release. Normally the process
+//! ends microseconds later. An `atexit` handler makes that moment last: it runs
+//! after the body returned, tells the worker so, and holds the process until
+//! the worker is through. No sleep decides the order.
 //!
-//! The oracle on Linux is a crash: the body's 1 GiB stack, and with it a
-//! thread-local loop, is unmapped when its thread ends. macOS and Windows free
+//! The body runs on a thread of its own here (`main_stack_size`), which ends
+//! before the handler runs. The oracle on Linux is a crash: that thread's stack,
+//! and with it a thread-local loop, is unmapped when it ends. macOS and Windows free
 //! thread-local storage to the heap, where AddressSanitizer reports the write.
 //! The leak verdict sees a token left on an inbox nobody drains.
 pragma(Pragma.SkipWasm32Emscripten); // OS threads
 pragma(Pragma.SkipWasm32Wasi);
+main_stack_size :: usize(1073741824);
 { assert, panic } :: import("std/assert");
 { Park } :: import("std/async/waker");
 { atexit } :: import("std/libc/stdlib");
@@ -23,7 +24,7 @@ pragma(Pragma.SkipWasm32Wasi);
 { sleep_blocking } :: import("std/time/sleep");
 (body_ended : AtomicBool) = AtomicBool.new(false);
 (workers_left : AtomicI32) = AtomicI32.new(i32(0));
-// Runs on the process's first thread, after the body's thread was joined.
+// Runs on the process's main thread, after the body's thread was joined.
 _hold_the_process :: (fn() -> unit)({
   body_ended.store(true, MemoryOrder.Release);
   (mut(waited_ms) : i32) = i32(0);

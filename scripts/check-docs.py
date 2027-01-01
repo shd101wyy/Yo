@@ -306,6 +306,9 @@ NO_LINK = {
         re.compile(r"undefined symbol: add\b|undefined reference to .add'"),
         'BUILD_SYSTEM.md, "Cross-Module Linking": `add` is in the static library '
         'that the page\'s build.yo builds from add.yo and links in'),
+    '"\\"vec.h\\"",': (
+        re.compile(r"vec\.h.* (file not found|No such file)"),
+        'FFI.md, "A first binding": the page shows vec.h and vec.c of its own library'),
 }
 
 COMPILE_ERROR = re.compile(r'\berror(\[E\d{4}\])?:|undefined reference|undefined symbol')

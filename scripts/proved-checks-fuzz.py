@@ -24,6 +24,9 @@ function of a member's name for the member (4 times in 12 programs, `--seed 7200
 runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
 and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
 
+`--shape nested` and `--shape integers` are the programs of proved_checks_shapes.py: values inside values, and the ten integer types at
+their ends.
+
 With `--erased` each program is also built with `--proved-checks erase`, and both builds must print the same: what a function gave
 back, and where it stopped.
 
@@ -31,7 +34,9 @@ It ends with 3 when a proved check failed or the two builds differ, whatever els
 without naming a check; with 5 when nothing is wrong but the report left out a check that failed; else with 0.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import proved_checks_shapes as shapes
 
 # What a call gave back, for `--erased`: a build without its proved checks must say the same.
 SAYS = '(_t : u32) = total; eprintln(`= ${_r} ${_t}`);'
@@ -1197,8 +1202,10 @@ read_to :: (fn(x : &mut u32) -> unit)({ read_at = .Some(unsafe(addr_of(x.*))); }
 read_writes :: (fn() -> u32)({ match(read_at, .Some(at) => unsafe({ at.* = at.*.wrapping_add(u32(1)); }), .None => ()); u32(1) });
 tick_to :: (fn(x : &mut u32) -> unit)(unsafe(fuzz_tick_to(.Some((*void)(addr_of(x.*))))));
 rung :: (fn(data : *u8) -> unit)({ consume(data); consume(read_writes()); });
-ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(1000), u32(0)))); });
-nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(6))));
+// Its caller reads the place after this call: read before it, the place would be forgotten here, and the sleep would have
+// nothing to forget. Another thread may get the signal, so the sleep is long enough for that one to wake on a busy machine.
+ring_soon :: (fn(x : &mut u32) -> unit)({ read_to(&mut x.*); consume(on_signal(&Signal.Alarm, rung)); consume(unsafe(ualarm(u32(3000), u32(0)))); });
+nap :: (fn() -> unit)(sleep_blocking(Duration.from_millis(i64(25))));
 Lazy :: struct(n : u32, k : u32);
 derive(Lazy, Copy, Clone);
 seen_one :: (fn(x : &u32) -> u32)(x.*);
@@ -1239,7 +1246,7 @@ class Read:
         if what == 'mut':
             acts += [f'{z} = v', f'{z} = {z}.wrapping_add(v)']
         if what == 'signal':
-            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(6)))']
+            acts = ['nap()', 'sleep_blocking(Duration.from_millis(i64(25)))']
         if what == 'wait':
             acts = ['while(i32(f.done) == i32(0), ())', '(mut(w) : i32) = i32(0); while(w == i32(0), { w = i32(f.done); })',
                     'while(!(is_done(&mut f.*)), ())', 'while(i32(f.done) == i32(0), consume(is_done(&mut f.*)))']
@@ -1555,6 +1562,31 @@ def waits_for_a_signal(text):
     return found
 
 
+def by_input(r):
+    """What a run said of each input, and how it ended with the last one."""
+    said = re.split(r'^(?=@\d+$)', r.stderr, flags=re.M)
+    return said[:-1] + [f'{said[-1]}[{r.returncode}]']
+
+
+def agree(run, exe, kept, by_clock):
+    """Whether the build without its proved checks does what the other one does, whose run from this input on is `kept`.
+
+    On a busy machine a signal may miss the sleep that it is meant for, and then one build does not agree with itself either. So
+    a function that waits for one runs eight times, and what it did for an input twice, the other build has to do for it too."""
+    gone = run(exe + '-erased')
+    if not by_clock:
+        return (gone.returncode, gone.stderr) == (kept.returncode, kept.stderr)
+    times = Counter(by_input(gone))
+    for _ in range(7):
+        times.update(by_input(run(exe + '-erased')))
+    does = set(by_input(kept))
+    for _ in range(40):
+        if all(n < 2 or said in does for said, n in times.items()):
+            return True
+        does.update(by_input(run(exe)))
+    return False
+
+
 def judge(opts, seed, where):
     """What came of one program, `None` when the time is up."""
     if opts.until and time.time() > opts.until:
@@ -1562,7 +1594,12 @@ def judge(opts, seed, where):
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
-        f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
+        if opts.shape == 'bodies':
+            functions, inputs = opts.functions + opts.behind + opts.called + opts.read + opts.turns, opts.inputs
+            f.write(program(seed, opts.functions, opts.inputs, opts.later, opts.defaults, opts.behind, opts.called, opts.read, opts.turns))
+        else:
+            _, functions, inputs = shapes.SHAPES[opts.shape]
+            f.write(shapes.program(opts.shape, seed))
     exe = os.path.join(where, name)
     by_clock = waits_for_a_signal(open(path).read())
     c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-I', where, '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
@@ -1583,9 +1620,9 @@ def judge(opts, seed, where):
             (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
     watched = proved - open_
     failed, unlisted, ended, wrong, lost = set(), set(), 0, [], []
-    for fn in range(opts.functions + opts.behind + opts.called + opts.read + opts.turns):
+    for fn in range(functions):
         k = 0
-        while k < opts.inputs:
+        while k < inputs:
             def run(which):
                 return subprocess.run([which], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
 
@@ -1595,18 +1632,10 @@ def judge(opts, seed, where):
                 lost.append(f'{name}: fn{fn} did not end within 120 s, from input {k} on')
                 break
             if opts.erased:
-                # When a signal comes before the function has read its place, one build does not even agree with itself: what a
-                # function does that waits for a signal depends on the clock. A difference there counts when it repeats.
-                same = False
                 try:
-                    for turn in range(8 if fn in by_clock else 1):
-                        seen = run(exe) if turn else r
-                        x = run(exe + '-erased')
-                        same = (x.returncode, x.stderr) == (seen.returncode, seen.stderr)
-                        if same:
-                            break
+                    same = agree(run, exe, r, fn in by_clock)
                 except subprocess.TimeoutExpired:
-                    pass
+                    same = False
                 if not same:
                     told.append(f'{name}: fn{fn} from input {k} on: a build without its proved checks does something else: {path}')
                     break
@@ -1646,6 +1675,7 @@ def main():
     p.add_argument('--called', type=int, default=10, help='how many functions more, in which the run time or std calls code of the program that writes a place (class Called)')
     p.add_argument('--read', type=int, default=6, help='how many functions more, in which a read or a wait runs code that writes a place (class Read)')
     p.add_argument('--turns', type=int, default=8, help='how many functions more, whose loops have turns that depend on earlier ones (class Turns)')
+    p.add_argument('--shape', choices=['bodies'] + list(shapes.SHAPES), default='bodies', help='which programs: those of this script, or those of proved_checks_shapes.py, which have a fixed number of functions and inputs')
     p.add_argument('--erased', action='store_true', help='build each program without its proved checks too, and compare what both do')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
@@ -1659,6 +1689,8 @@ def main():
         os.makedirs(where, exist_ok=True)
         with open(os.path.join(where, 'fuzz_tick.h'), 'w') as f:
             f.write(HIDDEN_HEADER)
+        with open(os.path.join(where, 'overlaid.h'), 'w') as f:
+            f.write(shapes.OVERLAID)
         with ThreadPoolExecutor(opts.jobs) as pool:
             got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + count)))
     got = [g for g in got if g]

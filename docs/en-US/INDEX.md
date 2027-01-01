@@ -47,8 +47,8 @@ any page named here; `yo context --docs` lists them.
   typestate.
 - [ERROR_HANDLING](./ERROR_HANDLING.md): `Result` and `try`, the `Error` trait,
   `From` and `AnyError`.
-- [MODULES](./MODULES.md): `import`/`export`, module-level bindings and
-  order-independent definitions.
+- [MODULES](./MODULES.md): `import`/`export`, modules that import each other,
+  module-level bindings and definitions in any order.
 - [TESTING](./TESTING.md): `test(...)`, assertions, expected compile errors and
   test files.
 - [STRINGS](./STRINGS.md): UTF-8 strings with byte-offset indexing, `str`,
@@ -87,15 +87,15 @@ any page named here; `yo context --docs` lists them.
 
 - [CONTEXT](./CONTEXT.md): `yo context`, the pack and the API index for agents.
 - [BUILD_SYSTEM](./BUILD_SYSTEM.md): `build.yo`, steps, cross-compilation,
-  `yo.toml` dependencies and workspaces.
+  `yo.toml` dependencies, workspaces and `yo doc`.
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md): diagnostic codes, output
   formats, `yo explain` and `yo fix`.
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md): `requires`/`ensures`
   contracts, checked at run time; `--report` shows which are proved, and `yo kernel check`
   checks proofs exported from Lean.
 - [LSP](./LSP.md): `yo lsp` and editor setup.
-- [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version` and
-  `yo version`.
+- [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version`, `yo version`
+  and `yo upgrade`.
 
 ## Interop and targets
 
@@ -126,7 +126,7 @@ yo build              # Build all artifacts (default "install" step)
 yo build run          # Build and run the executable
 yo build test         # Run tests
 yo build --list-steps # List available build steps
-yo build --cc zig     # Use zig as the C compiler
+yo build --cc clang   # Use the system's clang, not Yo's own toolchain
 yo build --target wasm32-unknown-emscripten  # Cross-compile for WASM (Emscripten)
 
 # Check and test without a build.yo

@@ -4,20 +4,6 @@
 Yo 求值器而不是另写一个解析器，因此它报告的类型和值与编译器完全一致。VS Code 扩展
 内置了它的客户端；任何支持 LSP 的编辑器都可以直接启动 `yo lsp`。
 
-## 架构
-
-```
-编辑器（VS Code 扩展，或任意 LSP 客户端）
-  ↕ stdio JSON-RPC
-yo lsp（src/lsp/，每个功能一个模块）
-  ↕ 直接函数调用
-Yo 求值器（module_manager：缓存的 prelude、按需加载的 import）
-```
-
-服务器用 Yo 编写，位于 `src/lsp/`。VS Code 扩展是一个轻量的 `LanguageClient`
-包装（`vscode-extension/extension.js`，纯 JavaScript，无构建步骤）。所有智能逻辑
-都在服务器中。
-
 ## 设置
 
 ### VS Code
@@ -43,6 +29,7 @@ Yo 求值器（module_manager：缓存的 prelude、按需加载的 import）
 `.yo` 文件。例如使用 Neovim 内置客户端：
 
 ```lua
+vim.filetype.add({ extension = { yo = "yo" } })
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "yo",
   callback = function()
@@ -66,18 +53,19 @@ vim.api.nvim_create_autocmd("FileType", {
 求值器在第一个错误处停止，因此一个文档一次最多显示一个主诊断（加上它的 note）。诊断的
 note 与 help 若指向别处 —— 比如失败的 `where` 子句指向标准库、不匹配的另一端 —— 会作为
 `relatedInformation` 条目附在主诊断上，Problems 面板将它们显示为可点击的链接，而不是
-单独的 0:0 行。
+单独的 0:0 行。未使用的导入的警告只由 `yo check` 打印。
 
 ### 2. 悬停信息
 
-将鼠标悬停在标识符上，可以看到它的类型、编译期已知的值以及文档注释：
+将鼠标悬停在标识符上，可以看到它的类型、编译期已知的值，以及函数的契约：
 
 ```
 add_one
 : fn(x : i32) -> i32
 ```
 
-在成员访问（`p.x`、`list.len`）上悬停显示的是该成员的类型。泛型实例以其构造器的名字渲染 ——
+在字段访问（`p.x`）上悬停显示的是该字段的类型。被调用的方法名（`list.push(x)`）和文档注释没有悬停信息；
+`yo context <module> <name>` 会打印标准库的文档。泛型实例以其构造器的名字渲染 ——
 `ArrayList(i32)`、`Option(String)`，`?*T` 显示为 `Option(*(T))` —— 绝不会显示内部 id。
 
 ### 3. 自动补全
@@ -216,32 +204,3 @@ std 导入行、在 `}` 前插入 `;`；见 `ERROR_DIAGNOSTICS.md`）。该操�
 `InvalidRequest` 拒绝，未知的 `$/` 请求以 `MethodNotFound` 应答（供客户端探测能力），
 `$/` 通知被忽略；无法解析的报文以 `-32700`、null id 应答。`exit` 终止进程 —— 先
 `shutdown` 过则退出码为 0，否则为 1。
-
-## 源码布局
-
-| 文件                          | 提供                                            |
-| ----------------------------- | ----------------------------------------------- |
-| `src/lsp/server.yo`           | JSON-RPC 分发、`initialize`、文档同步             |
-| `src/lsp/transport.yo`        | stdio 上的 `Content-Length` 帧                    |
-| `src/lsp/protocol.yo`         | JSON 构造器、位置编码、`file:` URI                 |
-| `src/lsp/diagnostics.yo`      | 文档分析与 `publishDiagnostics`；诊断携带 `textDocument/codeAction`（在 `server.yo`）所提供的 `Repair` |
-| `src/lsp/hover.yo`            | 悬停、共享的 token/候选辅助函数、原子角色           |
-| `src/lsp/completion.yo`       | `textDocument/completion`                        |
-| `src/lsp/definition.yo`       | `textDocument/definition`、`typeDefinition`、`declaration` 与 `documentLink` |
-| `src/lsp/references.yo`       | `textDocument/references`、`documentHighlight` 与出现位置遍历 |
-| `src/lsp/rename.yo`           | `textDocument/rename` 与 `prepareRename`          |
-| `src/lsp/symbols.yo`          | `textDocument/documentSymbol`、`workspace/symbol` 与 `implementation` |
-| `src/lsp/signature-help.yo`   | `textDocument/signatureHelp`                     |
-| `src/lsp/folding.yo`          | `textDocument/foldingRange` 与 `semanticTokens`  |
-
-## 测试
-
-服务器的测试方式与编辑器驱动它的方式完全一致：`tests/cli-cases/` 下的 `lsp-*` 用例通过
-stdin 向 `yo lsp` 输入带帧的 JSON-RPC，并把带帧的回复与记录的 golden 比较
-（`scripts/cli-diff-test.sh`）—— 同时断言**原始**流的帧严格是
-`Content-Length: N` + 精确 `CRLF CRLF` + N 字节正文（每个用例 `opts` 里的
-`framing=strict`）；严格的客户端会拒绝其他任何换行形式。
-`scripts/lsp-strict-handshake.py` 对任意 `yo` 二进制驱动同样的严格会话，并在发布
-工作流的 Windows bundle 冒烟环节运行。纯函数辅助（URI 转换、位置编码）和分析状态
-保证由 `tests/internal/lsp-protocol.test.yo` 覆盖；模块失效由
-`tests/internal/module-invalidation.test.yo` 覆盖。

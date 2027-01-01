@@ -90,7 +90,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, BK_IMPORT, BK_TEST, BK_MATCH, BK_RETURN, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_token, make_err_expr } :: import("./expr.yo");
-{ ExprInfoTable, ExprInfoPages, expr_info_table_new, print_spec_report_if_requested, global_allocator_decl, is_bundle_linked } :: import("./expr-info.yo");
+{ ExprInfoTable, ExprInfoPages, expr_info_table_new, print_spec_report_if_requested, global_allocator_decl, main_stack_size_decl, is_bundle_linked } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
 { parse, tokenize_with_interpolations, Parser } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path, UnsafeWrapSite, set_unsafe_wrap_fix_mode, take_unsafe_wrap_sites } :: import("./evaluator/memory-safety.yo");
@@ -179,7 +179,8 @@
 { resolve_std_path, prefer_entry_std_root, get_std_path_override, set_std_path_override, get_imports_file_override, set_imports_file_override, mm_clear_prelude_env, mm_set_shared_expr_info_table, mm_shared_expr_info_table, mm_reset, mm_resolve_entry_abs, mm_set_project_root, mm_evaluate_std_module, mm_has_prelude_env, mm_register_manifest_import_roots, mm_invalidate_document, mm_eval_entry_exprs, module_load_outcome_ctx, mm_load_file, mm_preload_prelude, mm_take_std_image, mm_std_image_files, mm_prelude_env, _take_load_error } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
-{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
+{ WASM_STACK_SIZE } :: import("./codegen/functions/stack-runtime.yo");
+{ E_MAIN_STACK_SIZE, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity, set_repairs_collected } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 { reject_batch_test_values } :: import("./evaluator/test-body.yo");
@@ -7590,6 +7591,14 @@ run_compile :: (
       );
       return(.Ok(()));
     });
+    // A library's code runs on the threads of the program that links it.
+    match(
+      main_stack_size_decl(),
+      .Some(stack) => if(static_library || shared_library, {
+        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&stack.token, &String.from("`main_stack_size` is declared in a library build: a library has no `main`, and its code runs on the stacks of the program that links it"), Option(String).Some(String.from("delete the declaration from the library; a program chooses the stack of its `main` in its own root module"))), E_MAIN_STACK_SIZE)))));
+      }),
+      .None => ()
+    );
     // The root's `global_allocator` (plans/backlog/ZIG_STYLE_ALLOCATORS.md
     // §7.1): a library takes none (its blocks come from the C library's heap,
     // VERDICTS-113 Q3); `yo test --allocator debug` wraps it.
@@ -8139,6 +8148,9 @@ run_compile :: (
     );
     li = (li + usize(1));
   });
+  // Emscripten's own default is 64 KiB. The stacks of threads have the same
+  // size, and a later `-sSTACK_SIZE` in `--cflags` replaces it.
+  if(cc == "emcc", cmd.arg(`-sSTACK_SIZE=${WASM_STACK_SIZE}`.as_str()));
   // Arbitrary custom flags (--cflags "a b c").
   cflag_words := _cflag_words(&cflags);
   for(&cflag_words, flag => cmd.arg(flag.as_str()));
@@ -10663,7 +10675,7 @@ run_test :: (
         // batch out.
         cargv.push(String.from("--no-verify"));
         // WASI batch binaries embed the whole evaluator, whose `evaluate()`
-        // has 693+ locals; emcc's defaults (64 KB stack, 16 MB initial
+        // has 693+ locals; the defaults (1 MiB of stack, 16 MB of initial
         // memory) cannot hold a frame that size. These belong to the TEST
         // RUNNER only, never to plain `compile`, so
         // they travel as --cflags rather than becoming a compile-wide default
@@ -10677,7 +10689,7 @@ run_test :: (
         // LOAD-BEARING for stack: the batch main inlines every test body, so
         // at -O0 each multi-KB temp (e.g. a MaybeUninit(Array(u8, 4096))
         // materialization is THREE 4 KB locals) gets its own slot and the
-        // frame can exceed emcc's 64 KB default stack — LLVM's stack coloring
+        // frame could exceed emcc's 64 KB default stack — LLVM's stack coloring
         // only runs at -O1+. emcc 4 squeaked under; CI's emcc 6 overflowed on
         // tests/sys/path.test.yo ("Stack overflow detected", realpath test).
         if(run_is_wasi || run_is_emcc, {

@@ -1,120 +1,197 @@
-# FFI: `c_include` and `extern`
+# FFI: calling C
 
-Yo reaches C through two declaration forms. Any file may write one, and every
-call of an `extern "c"` or `c_include` function is wrapped in `unsafe(...)` at
-the call site (see [MEMORY_SAFETY.md](MEMORY_SAFETY.md)), and so is such a
-function used as a value (below).
+FFI is the foreign function interface: how a Yo program uses a library written in C. You write down
+the names you need from a C header, call them inside `unsafe(...)`, and give the rest of your program
+safe functions over them. This page shows that from declaration to linking, says what the compiler
+checks and what it takes on trust, and ends with raw pointers.
 
-- `c_include("<header.h>", name : Type, ...)` declares symbols that a C header
-  provides. Codegen `#include`s the header wherever one of them is used.
-- `extern("c", name : Type, ...)` declares C symbols with no header (you link
-  them yourself). `extern("Yo", ...)` declares symbols of Yo's own C runtime.
-
-## Both forms evaluate to a module value
-
-A `c_include(...)` or `extern(...)` call is an expression whose value is a
-**module** — the same kind of value `import("...")` produces. Its members do
-not enter scope by themselves; you bind the module, or destructure it, exactly
-as you would an import:
-
-```yo
-// Bind the module and qualify each use.
-c :: c_include(
-  "<stdio.h>",
-  FILE : Type,
-  stdout : *FILE,
-  fputs : (fn(s : *char, stream : *FILE) -> int)
-);
-unsafe(c.fputs((*char)("hello\n"), c.stdout));
-
-// Select the members you want — and rename any of them.
-{ strlen : c_strlen } :: c_include("<string.h>", strlen : (fn(s : *char) -> usize));
-n := unsafe(c_strlen((*char)("hello")));
-
-// Take everything under its own name (the glob).
-{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-```
-
-Renaming is the ordinary destructuring rename `{ c_name : yo_name }`. It works
-for functions, for globals (`{ M_PI : pi }`) and for opaque types
-(`{ FILE : CFile }`): the compiled program always uses the C symbol.
-
-A field's type may name an earlier field of the same declaration
-(`FILE : Type, stdout : *FILE`).
-
-## A bare statement is the glob
-
-Written as a statement — at the top level of a file, or as a line of a block —
-a `c_include(...)` or `extern(...)` is sugar for its glob destructure:
-
-```yo
-c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-// means exactly
-{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-```
-
-So the familiar form still declares every listed name into the current scope,
-and a declaration inside a function body is scoped to that body.
-
-## No shadowing
-
-Because the names arrive through a binding, the no-shadowing rule applies to
-them like to any other binding: a declared name that is already visible in
-scope is an error, whichever came first.
-
-```yo
-abs :: (fn(x : i32) -> i32)(x);
-c_include("<stdlib.h>", abs : (fn(x : int) -> int));
-// error: Variable "abs" is already defined here (variable shadowing is not allowed)
-```
-
-Resolve it by qualifying (`libc :: c_include(...)`, then `libc.abs`) or by
-renaming (`{ abs : c_abs } :: c_include(...)`).
-
-## A C function as a value
-
-A call through a function value (a parameter, a field, an element, a variable)
-needs no `unsafe(...)`, whichever function the value holds. So making the value
-from a C function is the raw operation, and it is error E1001 outside
-`unsafe(...)`:
-
-```yo
-C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
-apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
-
-// SAFETY: toupper is defined for EOF and 0..=255, and 97 is one of them.
-upper := apply(unsafe(C.toupper), i32(97));
-```
-
-The code that writes `unsafe(C.toupper)` answers for every argument the function
-is called with. Where it cannot, pass a Yo function that checks its argument and
-makes the call. A function value whose signature takes a raw pointer needs
-`unsafe(...)` at the call too, like any function that takes one.
-
-`upper :: C.toupper` makes no value: it is another name of the C function, so a
-call `upper(c)` is a C call, and `type_of(C.toupper)` only reads the type.
-
-## Definition order
-
-A declaration statement is a lazy top-level definition like any `::` binding
-(see [MODULES.md](./MODULES.md#definition-order)): a function defined above it
-may call one of the names it binds, including a renamed one.
-
-## The `std/libc` modules
-
-`std/libc/*` wraps the common headers, one module per header, so most programs
-never write `c_include` themselves:
+For the C standard library and the operating system you seldom need any of it. `std/fs`, `std/net`,
+`std/process` and the other modules are the safe functions, and `std/libc/*` declares the common headers,
+one module for each:
 
 ```yo
 { strlen, memcpy } :: import("std/libc/string");
 fcntl :: import("std/libc/fcntl"); // fcntl.open, fcntl.O_RDONLY
 ```
 
-## C types whose name is not a Yo identifier
+## A first binding
 
-An opaque `Name : Type` field lowers to the C type spelled `Name`. When the
-C spelling is not a Yo identifier (`struct stat`, `struct timespec`), give
-it explicitly with `c_type`:
+A small C library, `vec.h` and `vec.c`:
+
+```c
+/* vec.h */
+typedef struct vec2 { double x; double y; } vec2;
+#define VEC_DIM 2
+double vec2_dot(vec2 a, vec2 b);
+void vec2_scale(vec2 *v, double k);
+```
+
+The Yo program beside it:
+
+```yo
+{ println } :: import("std/fmt");
+
+vec2 :: struct(x : f64, y : f64);
+c_include(
+  "\"vec.h\"",
+  vec2 : Type, // the Yo struct above is C's vec2
+  VEC_DIM : i32,
+  vec2_dot : (fn(a : vec2, b : vec2) -> f64),
+  vec2_scale : (fn(v : *vec2, k : f64) -> unit)
+);
+
+dot :: (fn(a : vec2, b : vec2) -> f64)(
+  // SAFETY: vec2_dot reads its two arguments and nothing else.
+  unsafe(vec2_dot(a, b))
+);
+scale :: (fn(v : &mut vec2, k : f64) -> unit)(
+  // SAFETY: the address is the caller's vec2, and C keeps no copy of it.
+  unsafe(vec2_scale(addr_of(v.*), k))
+);
+
+main :: (fn() -> unit)({
+  mut(a) := vec2(x : 1.0, y : 2.0);
+  scale(&mut a, 10.0);
+  println(`${dot(a, vec2(x : 3.0, y : 4.0))} in ${VEC_DIM} dimensions`);
+});
+export(main);
+```
+
+```bash
+$ yo compile main.yo --cflags vec.c -o app && ./app
+110 in 2 dimensions
+```
+
+Any file may write a declaration. Each **call** of a C function goes inside `unsafe(...)`, because the
+compiler cannot see what C does ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)). `dot` and `scale` have safe
+signatures, so their callers write no `unsafe`.
+
+## Compiling and linking
+
+Yo puts an `#include` of the header into the C that it emits. Where the header and the library are, you
+say as for any C program:
+
+| You have | `yo compile` | `build.yo` |
+| --- | --- | --- |
+| headers in `c/` | `-I c` | `exe.add_c_flags("-Ic")` |
+| a C source file | `--cflags c/vec.c` | `exe.add_c_flags("c/vec.c")` |
+| a library `libvec.a` or `.so` in `lib/` | `-L lib -l vec` | `exe.add_c_flags("-Llib -lvec")` |
+| a library that `pkg-config` knows | `--cflags "$(pkg-config --cflags --libs openssl)"` | `build.system_library` and `exe.link` ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#system-libraries-pkg-config)) |
+
+`yo build` also counts the functions that contain `unsafe(...)`, and stops until you accept them with
+`yo unsafe-report . --write-baseline`
+([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-baselinetsv-a-module-is-safe-until-a-line-says-otherwise)).
+
+## Declaring C names
+
+There are two forms:
+
+- **`c_include("<header.h>", name : Type, …)`** declares names that a header provides. Write
+  `"<header.h>"` for a header of the system and `"\"header.h\""` for one of your own. The C compiler
+  checks each declaration against the header ([below](#the-header-checks-the-declaration)).
+- **`extern("c", name : Type, …)`** declares functions that no header declares. Nothing checks it: the types
+  are yours to get right, and a name that the program is not linked with is an error of the linker.
+
+Use `c_include` whenever there is a header. The same function in an `extern` and in an included header
+gives C two prototypes, and it refuses them when they differ. (`extern("Yo", …)` names functions of Yo's own
+runtime and is for std.)
+
+Both forms are expressions, and the value is a module, as it is for `import("…")`. Bind it, pick names out of
+it, or take all of them:
+
+```yo
+// Bind the module, and write its name at each use.
+c :: c_include(
+  "<stdio.h>",
+  FILE : Type,
+  stdout : *FILE,
+  fputs : (fn(s : *char, stream : *FILE) -> int)
+);
+unsafe(c.fputs("hello\n", c.stdout));
+
+// Pick names, and rename any of them.
+{ strlen : c_strlen } :: c_include("<string.h>", strlen : (fn(s : *char) -> usize));
+n := unsafe(c_strlen("hello"));
+
+// Take every name.
+{ ... } :: c_include("<stdlib.h>", abs : (fn(x : int) -> int));
+```
+
+- A declaration written as a statement, `c_include("<stdlib.h>", abs : …);`, takes every name too.
+- A renamed item keeps its C name in the compiled program.
+- A type may use an item declared before it in the same call, as `*FILE` does.
+- A declared name that is already visible is an error, like any other shadowing. Bind the module or rename the
+  item. A declaration inside a function is visible in that function.
+- Top-level declarations may stand below the functions that use them
+  ([MODULES.md](./MODULES.md#definition-order)). The exception is a struct whose size is needed
+  ([below](#a-yo-struct-for-a-c-struct)).
+
+## Writing the types
+
+| C | Yo |
+| --- | --- |
+| `int`, `unsigned`, `long`, `long long`, `char` | `int`, `uint`, `long`, `longlong`, `char` |
+| `int32_t`, `uint8_t`, `double`, `float` | `i32`, `u8`, `f64`, `f32` |
+| `size_t`, `ssize_t` | `usize`, `isize` |
+| `bool`, and an `int` that is a flag | `bool` |
+| `T *`, `const T *` | `*T` |
+| `void *` | `*void` |
+| `const char *` | `*char` |
+| a pointer that may be `NULL` | `Option(*T)`, or `?*T` for short |
+| `int (*)(int)` | `(fn(x : int) -> int)` |
+| a function without a result | `-> unit` |
+| `...` after the fixed parameters | `...` |
+| `FILE`, a type you only point to | `FILE : Type` |
+| `struct stat` | `stat_buf : c_type("struct stat")` |
+| `#define LIMIT 64`, an enum constant, a global | `LIMIT : i32` |
+
+`int` and `i32` are two types in Yo, and `i32(n)` and `int(n)` convert between them. In a declaration you
+may write `i32` for a C `int`, which saves the conversion.
+
+**Write `*T` for a C pointer, never `&T`.** In a C signature, a `&T` parameter passes a copy of the value.
+A function that takes a pointer is called with `addr_of(x)`:
+
+```yo
+{ frexp } :: c_include("<math.h>", frexp : (fn(x : f64, exponent : *i32) -> f64));
+
+mut(e) := i32(0);
+// SAFETY: frexp writes one int at the address, and `e` is one.
+m := unsafe(frexp(f64(8.0), addr_of(e))); // m == 0.5, e == 4
+```
+
+**A constant of a header is a value at run time.** It works in expressions and as a `match` pattern. It cannot be
+the length of an array type or any other compile-time value. A macro is one value, whatever operators its text
+has: with `#define TOTAL 200 - 1`, `TOTAL % i32(10)` is 9. Through a bound module, give it a name before you lend
+or print it (`n := C.LIMIT;`), since `&C.LIMIT` and `${C.LIMIT}` do not compile.
+
+**A global of a header can be read, but not assigned (E0917), and it has no `addr_of`.** When you need either, add a
+C function that sets it or returns its address.
+
+### Strings
+
+A string literal is static and ends in a NUL byte, so where C wants a `*char` or a `*u8` you pass it as it is.
+A `&str` or a `String` is a pointer and a length, without the NUL, and is refused there. Make a C string with
+`String`'s `to_cstr` (`s.to_owned().to_cstr()` for a `&str`), and keep it until C is done with it:
+
+```yo
+{ printf } :: import("std/libc/stdio");
+{ String } :: import("std/string");
+
+greet :: (fn(name : &String) -> unit)({
+  c := name.to_cstr(); // a copy that ends in a NUL byte
+  // SAFETY: `c` lives until the call returns.
+  _n := unsafe(printf("hello %s, %zu bytes\n", c.ptr().unwrap(), name.len()));
+});
+```
+
+An integer after the fixed parameters of `printf` is passed as its Yo type's C type: `%d` for an `i32` or an `int`,
+`%zu` for a `usize`, `%zd` for an `isize`, `%lld` for a `longlong`.
+
+### Opaque types
+
+`Name : Type`, where Yo has no `Name`, is a type about which Yo knows only the name. You can hold a `*Name`, and
+pass a `Name` from one C function to another. It has no fields and no operators. When C's name is not a Yo name, spell
+it with `c_type`:
 
 ```yo
 { stat_buf, stat } :: c_include(
@@ -124,23 +201,60 @@ it explicitly with `c_type`:
 );
 ```
 
-`stat_buf` is an opaque type in Yo and `struct stat` in C, so a
-`*stat_buf` parameter is `struct stat*`. Adopting a Yo struct under a
-`c_type` spelling (`Point : c_type("struct point")` where `Point` is a Yo
-`struct`) lowers the Yo type to that spelling.
+For a C integer type such as `off_t`, write the Yo integer type instead (`i64`), so that you can compute with it.
 
-When you only need to hand the C function a buffer you allocated yourself
-(an `ArrayList(u64)` sized to the struct, say), spell the parameter `*void`
-and cast the buffer pointer with `(*void)(ptr)`: C converts `void *` to any
-object pointer implicitly. Do not spell it as a pointer to the buffer's
-element type: a pointer to another type than the header's is refused (next
-section).
+To hand C a buffer of your own, declare the parameter `*void` and pass `(*void)(ptr)`. A pointer to another type
+than the header's is refused.
+
+### A Yo struct for a C struct
+
+When `Name` is a Yo struct, as `vec2` was above, `Name : Type` says that it is C's struct of that name. Use
+`Point : c_type("struct point")` when C has no `typedef`. The layout is C's:
+
+- List the fields you need, under C's names. In a value that Yo builds, the others are zero.
+- `size_of(Point)` and `align_of(Point)` are C's numbers, which only the C compiler knows. An array length
+  cannot be made from one. Write the `c_include` above the first function that needs the size; below it is E0638.
+
+Some fields need care:
+
+- **A bit-field** is read and written by name, `f.high` and `f.high = v`. It has no address, so `&mut f.high` is
+  E0968: change a variable of your own and write it back.
+- **A `bool` field over a C `int`** reads as the truth of the integer. It has no address as a `bool`.
+- **An integer field over a C `_Bool`** is not noticed by the check, and a number other than 0 and 1 changes on its way.
+  Declare a `bool`.
+
+An enum works in the same way, `Heat :: enum(Cold = 1, Warm = 7)`. Give each variant the number that the header
+gives its constant, since nothing compares them.
+
+A **union** cannot take a C name. Leave it opaque, and read it in C, or through a pointer to a Yo union with the same
+members:
+
+```yo
+Num :: union(i : i32, f : f32);
+{ CNum, num_make } :: c_include("\"num.h\"", CNum : c_type("union num"), num_make : (fn() -> CNum));
+
+u := unsafe(num_make());
+// SAFETY: `Num` has the members of `union num`, and num_make wrote `i`.
+n := unsafe((*Num)(addr_of(u)).*.i);
+```
+
+### A parameter that must be a constant
+
+Some functions of a header need a constant, for example the shuffle mask of an x86 intrinsic. Write
+`comptime(name) : T`, and pass a literal or a `::` constant:
+
+```yo
+{ _mm_shuffle_epi32 } :: c_include(
+  "<emmintrin.h>",
+  __m128i : Type,
+  _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
+);
+```
 
 ## The header checks the declaration
 
-Yo emits no prototype for a `c_include` member: the header's is the only one.
-The C compiler checks every declaration a program uses against it, and a
-declaration that does not agree is error E0638 at its own line:
+The C compiler compares each `c_include` item that your program uses with the header. One that does not
+agree is E0638, at the line of the declaration:
 
 ```yo ignore
 { abs : c_abs } :: c_include("<stdlib.h>", abs : (fn(x : f64) -> f64));
@@ -148,49 +262,24 @@ declaration that does not agree is error E0638 at its own line:
 //                                             note: the C compiler says: implicit conversion turns floating-point number into integer: 'double' to 'int'
 ```
 
-The rule is that **a value keeps its value** where it moves, not that the types
-are the same:
+The rule is that **a value must survive the way between Yo and C**. The types need not be the same:
 
-| Declared member | What is checked |
-| --- | --- |
-| A function | Its number of parameters (the fixed ones of a variadic), each argument on its way into C, the result on its way out |
-| A global or a constant (`EOF : int`) | Its value on the way out of C |
-| A Yo struct adopted by `Name : Type` | Each field, both ways; an array field by its element type and its size |
+- For a function, the number of parameters is checked, each argument on its way in, and the result on its way out.
+  For a global or a constant, its value on the way out. For a struct, each listed field, both ways.
+- A wider type for a result is fine: `i64` or `f64` for an `int`. So is `-> unit` for any result.
+- A narrower result (`i32` for `size_t`), a changed sign (`usize` for `ssize_t`) and a float for an integer are
+  refused.
+- A pointer must point to the same type. `const` and the other qualifiers do not count, except in the type of a
+  callback ([below](#callbacks-and-c-functions-as-values)).
+- A value has the type you declared. With `flags : u64` over an `unsigned`, `flags << u64(32)` shifts 64 bits.
 
-- A wider result passes: `i64` or `f64` for a C `int`. So does `-> unit` for any
-  result, and `bool` for an `int`, which reads C's truth value.
-- A narrower result (`i32` for `size_t`), a changed signedness (`usize` for
-  `ssize_t`) and a floating type for an integer parameter are refused.
-- Pointers must point to compatible types; `const` and the other qualifiers of
-  the pointee are ignored, so `*char` passes for `const char *`. A function
-  pointer must match in full: a C callback that takes a `const` pointer is
-  written with a `c_type` that says so ([below](#a-callback-with-const-parameters)).
-- A bit-field of an adopted struct is read (`f.high`), written (`f.high = v`),
-  and lent with `&f.high` to a call that keeps no reference, which gets a copy.
-  It has no address, so `&mut f.high` and a `&f.high` that is kept are error
-  E0968: change a variable of your own and write it back. gcc refuses to compile
-  a struct with a bit-field that is narrower than its Yo type (E0638); clang
-  accepts it. A `bool` field over an `int` has the same rules: it reads as the
-  truth of the integer, and it has no address as a `bool`.
-- A value has the declared type wherever it stands. With `flags : u64` over a C
-  `unsigned`, `flags << u64(32)` shifts 64 bits; with `mode : bool` over an `int`
-  that holds 2, `mode == true` holds. A macro is one value, whatever operators
-  its text has: `TOTAL % i32(10)` is 9 for `#define TOTAL 200 - 1`.
-- A parameter that the header needs as a constant, such as the immediate operand
-  of an intrinsic, is written `comptime(name) : T`:
+The check runs when C is compiled: in `yo compile`, `yo build` and `yo test`, not in `yo check`. An item that is never
+used is not checked.
 
-  ```yo
-  { _mm_shuffle_epi32 } :: c_include(
-    "<emmintrin.h>",
-    __m128i : Type,
-    _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
-  );
-  ```
+## Callbacks and C functions as values
 
-### A callback with `const` parameters
-
-C takes `int (*)(const void *, const void *)` and `int (*)(void *, void *)` for two types. Name the
-`const` type with `c_type`, and point to that:
+A Yo function may be passed where C takes a function pointer. It cannot be a closure with captures, and its
+type must match C's exactly, `const` included. Name a `const` type with `c_type`:
 
 ```yo
 { const_void, qsort } :: c_include(
@@ -205,294 +294,121 @@ ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
   y := unsafe((*i32)(b).*);
   cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
 });
+
+main :: (fn() -> unit)({
+  mut(xs) := [i32(3), i32(1), i32(2)];
+  // SAFETY: the address, the count and the element size describe `xs`.
+  unsafe(qsort((*void)(addr_of(xs(usize(0)))), usize(3), size_of(i32), ascending));
+});
+export(main);
 ```
 
-`c_type("const uint8_t")` is the element of a `const uint8_t *` in the same way.
-
-The check runs where the C compiler does, in `yo compile`, `yo build` and
-`yo test`; `yo check` never opens the header. An unused declaration is not
-checked. An opaque `Name : Type` and a `c_type` spelling hold no value to check.
-`extern("c", ...)` has no header, so nothing checks it: its types are its
-author's responsibility.
-
-## String literals and C strings
-
-A string literal is static and NUL-terminated, so wherever a `*char` or `*u8` is expected it is the C string
-itself: at an extern's parameter, at a Yo function's parameter (`f("abc")` with `f :: (fn(s : *char) -> …)`), and in
-a C variadic slot (`printf("%s %zu\n", "abc", n)`). A `&str` value is something else, a (pointer, length) pair whose
-bytes need not end in a NUL: it is not accepted at a `*char` parameter, and in a C variadic slot it is an error
-(C's `...` would read the pair as two arguments). Pass a C string instead, `s.to_cstr().ptr().unwrap()` for a
-`String` or `&str`, or the length and the pointer for `%.*s`.
-
-An integer in a C variadic slot is passed as its Yo type's C type: a `usize` is a `size_t` (`%zu`), an `isize` an
-`intptr_t` (`%zd`), an `i64` an `int64_t`, on every target, 32-bit ones included.
-
-## Limits
-
-- Adopting a Yo struct as a C struct (`Point : Type` where `Point` is already a
-  Yo `struct`) lowers the Yo type to the C name and emits no definition of its
-  own; the header's definition is the layout. Such a field is the existing
-  type itself, so the glob leaves the existing `Point` binding in place rather
-  than re-binding it (which the no-shadowing rule would reject).
-- The Yo struct may name a part of C's fields. One that it does not name is zero
-  in a value that Yo builds. `size_of(Point)` and `align_of(Point)` are C's own,
-  so a collection or a `Box` of them has the room that C needs. They are known to
-  the C compiler alone, as `size_of(int)` is: the length of an array type, or
-  another compile-time value, cannot be made from one. Write the `c_include` above
-  the first function that needs the size; below it, the adoption is error E0638.
-- An enum is adopted in the same way, `Heat :: enum(Cold = 1, Warm = 7)`. The
-  variants may have other names than C's constants, so give each one the number
-  that the header gives its constant: nothing compares them.
-
-## Pointers
-
-Yo uses pointers (`*(T)`) for direct memory access, similar to C. Operations that dereference or do arithmetic on raw pointers require an explicit `unsafe(...)` wrap — see [Memory Safety](#memory-safety) below.
+The other way round, a C function used as a Yo function value is a raw operation (E1001 outside
+`unsafe(...)`). A call through a function value needs no `unsafe`, so the code that makes the value
+answers for every later call:
 
 ```yo
-// Pointer type: *(T)
-mut(x) := i32(1);
-mut(y) := i32(2);
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
 
-swap :: (fn(a : *i32, b : *i32) -> unit)(
-  unsafe({
-    tmp := a.*; // Dereference pointer
-    a.* = b.*;
-    b.* = tmp;
-  })
-);
-
-unsafe(swap(addr_of(x), addr_of(y))); // Pass pointers to x and y
-// Now x == 2, y == 1
+// SAFETY: toupper is defined for EOF and 0..=255, and 97 is one of them.
+upper := apply(unsafe(C.toupper), i32(97));
 ```
 
-For day-to-day in-place mutation, prefer the `name : &mut T` parameter form (see [Type Methods](./FUNCTIONS.md#type-methods)) — it lowers to the same `T*` ABI but stays safe and the caller lends the places with `&mut` (`swap(&mut x, &mut y)`) instead of taking raw addresses. Raw `*(T)` is reserved for FFI and the low-level cases this section covers.
+Where you cannot answer for them, pass a Yo function that checks its argument and makes the call. `upper :: C.toupper`
+makes no value. It is a second name of the C function, and a call of it is a C call.
 
-`addr_of(x)` where `x` is a `&T` parameter, or a place inside one (`addr_of(x.field)`), is error E0921: a `&T` parameter is passed as a copy of the caller's value, so its address is the callee's copy and dangles when the call returns. Code that needs the caller's address takes `x : *T` and the caller passes `addr_of(place)`, or takes `x : &mut T`, which is passed as a pointer. A capture of the parameter refers to the same copy, so `addr_of` of it in a closure, an `io.async` body or a generator (`x`, `{ y : x }`, `{ y : &x.f }`) is E0921 too. A function whose result may hold the reference (`&T`, `&mut T`, `Option(&T)`, or an `Impl(...)`: a closure, a future, an iterator) receives its `&T` parameters as pointers and keeps `addr_of`, in the bodies it returns as well; that is how the prelude's `Array` `Index` impl reaches the element. So is a `&T` whose `T` holds an `UnsafeCell` in its own storage (a `Cell`, a user cell): its address is the caller's, which is how `UnsafeCell.get` and `Cell.set` reach the caller's cell.
+## What the two backends do not share
 
-### Pointer Operations
+Yo compiles through LLVM IR or through C ([INSTALL.md](./INSTALL.md#c-or-llvm-ir---backend)), and a binding can work
+in one and not in the other. Where the LLVM backend cannot compile something, the build stops with E1510 and names it, and
+`--backend c` (`backend : .C` in `build.yo`) builds the program:
+
+| In your binding | LLVM backend | C backend |
+| --- | --- | --- |
+| a struct with a bit-field, by value | E1510 | works with clang; gcc may refuse it (E0638) |
+| a packed struct, by value | E1510 | works |
+| a vector type such as `__m128i`, by value | E1510 | works |
+| a write to a `bool` field over a C `int` | E1510; build a new struct value instead | works |
+| an array field of a C struct | works | the C compiler refuses it |
+
+A program that needs both an array field and one of the others wants a small C function for the part that its backend
+does not take.
+
+## Raw pointers
+
+`*T` is a raw pointer. Holding, storing, comparing and casting one is safe; looking through it is not. The full
+list of what needs `unsafe(...)` is in [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-what-goes-inside). In Yo code,
+prefer `&T`, `&mut T` and the collections; raw pointers are for C and for the inside of a data structure.
 
 ```yo
-// Create a pointer with addr_of
 mut(x) := i32(42);
-ptr := unsafe(addr_of(x)); // ptr: *(i32)
-// Dereference with .* (requires unsafe — may read invalid memory)
-value := unsafe(ptr.*); // value == 42
-// Modify through pointer (requires unsafe — could write to invalid memory)
-unsafe(ptr.* = i32(100)); // x is now 100
-// Pointer arithmetic (requires unsafe — could produce OOB address)
-arr := [i32(1), i32(2), i32(3), i32(4), i32(5)];
-first := unsafe(addr_of(arr(usize(0)))); // Pointer to first element
-third := unsafe(first.add(usize(2))); // Point to third element
-three := unsafe(third.*); // three == 3
-// Pointer casting (safe — just changes type label on the address)
-float_ptr := (*f32)(first); // Cast pointer to *(f32)
+p := unsafe(addr_of(x)); // p : *i32
+v := unsafe(p.*); // read: 42
+unsafe(p.* = i32(100)); // write: x is 100
+
+arr := [i32(1), i32(2), i32(3)];
+first := unsafe(addr_of(arr(usize(0))));
+third := unsafe(first.add(usize(2))); // two elements on
+three := unsafe(third.*); // 3
+
+bytes := (*u8)(first); // a cast changes the type only
 ```
 
-### Pointer Arithmetic and Comparison
+### Taking an address
 
-Pointer arithmetic uses methods — `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` — which require `unsafe(...)`. Pointer comparison uses the ordinary operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) via the `Eq`/`Ord` impls on `*(T)` and stays safe — comparing addresses can't violate memory safety. Note that `*(T) ==` compares ADDRESSES (identity), while a handle such as `Rc(T)` compares VALUES via its own `Eq` impl.
+`addr_of(x)` is the address of a binding, a field or an element. It is valid while that place exists and is not
+moved.
 
-```yo
-{ assert } :: import("std/assert");
+**`addr_of` of a `&T` parameter is E0921**, and so is that of a field of one or of a capture of one. A small `&T` is
+passed as a copy, and the address would be the copy's. Take `x : *T` or `x : &mut T` when you need the caller's
+address. Two kinds of `&T` parameter are always passed by address and may be used with `addr_of`: one of a function whose
+result can hold the reference, and one whose type holds an `UnsafeCell`.
 
-test("Pointer arithmetic", {
-  x := 12;
-  p := unsafe(addr_of(x));
+### Arithmetic and comparison
 
-  // Addition and subtraction (require unsafe — could produce
-  // out-of-bounds addresses):
-  q := unsafe(p.add(2)); // Advance pointer by 2 elements
-  z := unsafe(q.sub(2)); // Go back 2 elements
-  // Comparison operators (safe — addresses are just data):
-  assert(q > p); // q is after p
-  assert(p < q); // p is before q
-  assert(q >= p); // Greater or equal
-  assert(p <= q); // Less or equal
-  assert(z == p); // Equal (same address)
-  assert(p != q); // Not equal
-  // Pointer difference also requires unsafe (assumes both point
-  // into the same object):
-  diff := unsafe(q.offset_from(p)); // Distance: 2 elements
-  assert(diff == 2);
-});
-```
+| Call | Result |
+| --- | --- |
+| `p.add(n)`, `p.sub(n)` | the pointer `n` elements on, or back; `n : usize` |
+| `p.offset_from(q)` | the distance in elements, an `isize`; both must point into one allocation |
+| `p == q`, `p < q`, … | compares the addresses; safe |
+| `p.clone()` | the pointer again, not what it points to. A member of the pointee is `p.*.name` |
 
-### Pointer Operations Reference
+An element is `size_of(T)` bytes. A `*void`, a pointer to an opaque type and a `*[T]` have no element size, and
+arithmetic on them is E0639: cast to `*u8` first, and count in bytes. On a type of size 0, `add` and `sub` return
+the same pointer, and `offset_from` panics.
 
-Arithmetic (methods, require `unsafe(...)`):
+### Writing to fresh memory: `consume`
 
-- `p.add(n)` : Advance by `n` elements
-- `p.sub(n)` : Go back by `n` elements
-- `p.offset_from(q)` : Signed element distance (`isize`)
-
-An element is `size_of(T)` bytes, on every target:
-
-- On a pointee whose size is 0, `*unit` for one, `add` and `sub` give the pointer back (the count is still evaluated), and `offset_from` panics, because no count of elements separates two addresses.
-- `*void`, a pointer to an opaque extern type (`FILE : Type` in a `c_include`) and a pointer to an unsized type (`*[T]`, `*str`) have no size to count in: all three methods are a compile-time error (E0639). Cast first: `(*u8)(p).add(n)` counts in bytes.
-
-Comparison (ordinary operators via `Eq`/`Ord` on `*(T)`, safe):
-
-- `==` / `!=` : Address equality / inequality
-- `<` / `<=` / `>` / `>=` : Address ordering
-
-### The consume Function
-
-`consume` tells the compiler that you're initializing memory, not overwriting an existing value. This prevents attempting to drop uninitialized memory:
+`p.* = v` drops the old value at `p` and then writes the new one. Fresh memory has no old value, so there you write
+`consume(p.* = v)`, which drops nothing:
 
 ```yo
-// Without consume - Error: tries to drop uninitialized value
-ptr.* = some_value; // Danger!
-// With consume - OK: initialization, no drop
-consume(ptr.* = some_value);
-```
+{ malloc, free } :: import("std/libc/stdlib");
 
-On any other argument, `consume(x)` moves `x` (a later use is "use of moved value") and, since it returns `unit`, it is the value's last owner: an owned value is released at the consume, exactly as `drop(x)` releases it. A binding that does not own its value (a `&T` borrow) is only marked moved.
-
-For more pointer examples, see `tests/ptr.test.yo`.
-
-### Nullable Pointers
-
-Yo uses `Option(*(T))` for nullable pointers:
-
-```yo
-// malloc returns Option(*(void)) — it is NOT generic, so cast before use.
-some_ptr := unsafe(malloc(size_of(i32)));
 match(
-  some_ptr,
-  .Some(vp) => {
-    ptr := (*i32)(vp);
-    unsafe(consume(ptr.* = i32(42)));
-    unsafe(printf("value: %d\n", ptr.*));
-    unsafe(free(some_ptr));
+  unsafe(malloc(size_of(String))), // Option(*void): malloc may fail
+  .Some(raw) => {
+    p := (*String)(raw);
+    // SAFETY: the block is fresh and has the size of a String.
+    unsafe(consume(p.* = String.from("made by hand")));
+    unsafe(drop_in_place(p)); // free what the String owns
+    unsafe(free(.Some(raw))); // and then the block
   },
-  .None => {
-    unsafe(printf("Allocation failed\n"));
-  }
+  .None => ()
 );
 ```
 
-**Note**: Raw pointers are unsafe. Use `Rc`, `Arc`, `Box` and the owned collections for safe memory management whenever possible.
+On any other argument, `consume(x)` moves `x` and drops it, as `drop(x)` does.
 
-### `Option` of a handle is one pointer
+### Pointers that may be null
 
-`Option(T)` where `T` is a raw pointer OR a counted or boxed handle (`Rc`, `Arc`, `Box`) lowers to the bare pointer, with `NULL` as `.None`. The same niche applies to any two-variant enum with one fieldless variant and one single-field handle payload. There is no tag word and no extra padding: `size_of` is the pointer's own, and a `match` on such a value compiles to a NULL test.
+A `*T` is not null. Write `Option(*T)`, or `?*T`, for a C pointer that may be, and `match` on it. It is one machine word with
+`NULL` as `.None`, so it has C's layout in a parameter, a result and a field. `Option` of an `Rc`, an `Arc` or a `Box`
+is one word in the same way, and so is an enum with one such payload and one variant without any:
 
 ```yo
-sz_opt :: size_of(Option(*i32)); // == size_of(*i32) — the pointer itself
-sz_box :: size_of(Box(i32)); // == size_of(*u8)   — the handle itself
+sz_opt :: size_of(Option(*i32)); // == size_of(*i32)
 Tree :: enum(Empty, Node(child : Rc(Self)));
-sz_tree :: size_of(Tree); // == size_of(*u8)   — NULL is Empty
-```
-
-### Memory Safety
-
-For the user-facing guide, see [MEMORY_SAFETY.md](MEMORY_SAFETY.md) — covers the safe-by-default contract, `&mut T` parameters, `unsafe(...)` around every raw operation, `// SAFETY:` comment convention, `yo unsafe-report`, the preconditions of `unwrap` and `expect`, and the integer arithmetic rules (overflow, division by zero and out-of-range shifts abort).
-
-Ownership, moves and copies, `&T`/`&mut T` references and their origins, and the borrow rules the compiler checks are explained in [OWNERSHIP_AND_BORROWING.md](OWNERSHIP_AND_BORROWING.md).
-
-Yo's safety model is layered ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)):
-
-- **`Rc(T)`** is a reference-counted cell, automatically freed at its last handle (a cycle leaks unless a `Weak` breaks it). Memory-safe by construction.
-- **`Arc(T)`** provides atomic-RC ownership for thread-shared cases; a `Send` value is transferred to another thread by moving it.
-- **`*(T)` raw pointers** may be named and held in any file. Every operation that acts on one goes inside `unsafe(...)`; outside it the operation is E1001.
-
-`unsafe(...)` is a regular builtin call that takes exactly one expression. It is purely a compile-time marker — at codegen time it lowers to its inner expression, no runtime cost.
-
-```yo
-// Pointer deref requires unsafe:
-read :: (fn(p : *i32) -> i32)(unsafe(p.*));
-
-// Pointer arithmetic likewise:
-advance :: (fn(p : *i32, n : usize) -> *i32)(unsafe(p.add(n)));
-
-// Multi-statement unsafe with a block:
-write_and_read :: (fn(p : *i32, v : i32) -> i32)(
-  unsafe({
-    p.* = v;
-    p.*
-  })
-);
-
-// Pointer comparison (==, <, etc.) and *(T) casts (e.g., (*u8)(p))
-// stay safe — they don't dereference, so they're not gated.
-```
-
-**What requires `unsafe(...)`**: pointer dereference (`.*`), `consume(p.* = v)`, pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), `addr_of(x)`, a C call, a C function made a function value, `asm(...)`, a union member read, and a call that passes a raw pointer to a function whose signature takes one.
-
-**What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
-
-The unsafe surface is greppable: every `unsafe(` token marks a place where raw memory ops happen, and an `unsafe(...)` that wraps no raw operation is an error (E1002).
-
-For an at-a-glance audit, run `yo unsafe-report` (or `yo unsafe-report ./std` for stdlib alone). It lists every `unsafe(...)` site, `asm(...)` block and `extern(...)` declaration, with `file:line:col` jumps for editors. The `--json` flag emits machine-readable output for CI integrations. A path with no `.yo` file is an error (exit 1), not a clean "0 sites" report; `yo public-safe-report` does the same.
-
-```yo ignore
-main :: (fn() -> unit)({
-  x := i32(42);
-  p := addr_of(x); // error[E1001]: taking an address is a raw operation
-  v := unsafe(x); // error[E1002]: this `unsafe(...)` wraps no raw operation
-});
-```
-
-```yo
-main :: (fn() -> unit)({
-  x := i32(42);
-  p := unsafe(addr_of(x));
-  v := unsafe(p.*); // OK
-});
-```
-
-### `&mut` Parameters
-
-For in-place mutation without raw pointers, use a `name : &mut T` parameter. The `&mut` prefixes the parameter's type, and the parameter behaves like a binding to the caller's variable — reads access the current value, writes update the caller's storage. At codegen time `name : &mut T` lowers to `T*` in C; the caller lends the place with `&mut x` and the compiler passes its address.
-
-```yo
-{ assert } :: import("std/assert");
-
-swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({
-  tmp := a.*;
-  a.* = b.*;
-  b.* = tmp;
-});
-
-increment :: (fn(n : &mut i32) -> unit)({
-  n.* = (n.* + i32(1));
-});
-
-main :: (fn() -> unit)({
-  mut(x) := i32(1);
-  mut(y) := i32(2);
-  swap(&mut x, &mut y); // the call site lends each place with `&mut`
-  assert(x == i32(2), "swapped");
-  assert(y == i32(1), "swapped");
-
-  mut(counter) := i32(0);
-  increment(&mut counter);
-  increment(&mut counter);
-  assert(counter == i32(2), "incremented");
-});
-```
-
-A compile-time parameter carries the mode on its type (`comptime(x) : &mut T`). For chained calls, passing a `&mut T` parameter through to another function's `&mut T` parameter works as expected (the parameter already holds a borrow, so it is passed bare):
-
-```yo
-double :: (fn(n : &mut i32) -> unit)({
-  n.* = (n.* + n.*);
-});
-
-double_both :: (fn(x : &mut i32, y : &mut i32) -> unit)({
-  double(x); // passes the borrow through to double's `&mut` parameter
-  double(y);
-});
-```
-
-### RAII (Resource Acquisition Is Initialization)
-
-Yo manages memory automatically: an owned value is dropped at its owner's scope end, and a counted cell (`Rc`, `Arc`) is freed when its reference count reaches zero.
-
-```yo
-demo :: (fn() -> unit)({
-  x := String.from("World!"); // x owns the buffer
-  // ... use x ...
-  // At the end of the scope x is dropped and its buffer is freed
-});
+sz_tree :: size_of(Tree); // == size_of(*u8): NULL is Empty
 ```

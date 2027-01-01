@@ -51,6 +51,9 @@ export(main);
   but the program does not wait for it when `main` returns.
 - A panic in any thread ends the whole process, so `join` never reports one
   ([ERROR_HANDLING.md](./ERROR_HANDLING.md#a-panic-ends-the-process)).
+- A `Thread` has a stack of 2 MiB (1 MiB on Windows), and so has a worker of a
+  `ThreadPool`. On Linux and macOS `main` runs on the process's main thread, whose stack
+  is usually 8 MiB ([how deep a call can go](./FUNCTIONS.md#how-deep-a-call-can-go)).
 
 `available_parallelism()` is the number of hardware threads, `thread_id()` the OS's
 number for the calling thread, and `cpu_id()` the core it runs on right now (`-1` where

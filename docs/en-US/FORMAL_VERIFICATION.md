@@ -738,6 +738,11 @@ name. A value that changes across a loop is stated by an `invariant` over the
 loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
 
+`forall` and `exists` take one or more binders `name : Type` and then the condition.
+`forall` is a reserved name. `exists` is an ordinary one (`std/fs/file` exports a
+function `exists`): in a clause and in an `assert`, `exists(...)` is the quantifier
+when its first argument is a binder, and a call of the program's `exists` otherwise.
+
 An `assert` may read a ghost name, quantify or call a `logic` function. It is then
 specification as a whole and nothing of it runs, also where a part of its condition
 could; the run counts it `unchecked` and names the `assert` and the reason. Write two

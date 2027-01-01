@@ -1,11 +1,10 @@
 # The `yo context` command
 
-`yo context` is the agent context surface. With no arguments it prints the
-**context pack**, the curated, language-only guide that ships with the `yo`
-toolchain. With a query it looks the **API** up: the modules and items of the
-bundled standard library, of any directory, and of the project's
-dependencies. It is written for AI coding agents (which have no Yo in
-pretraining), but it is also the fastest orientation for a person.
+`yo context` tells an AI coding agent what it has to know to write Yo, in the
+version that is installed. With no arguments it prints the **context pack**, a short
+guide to the language. With a query it looks the **API** up: the modules and items of
+the bundled standard library, of any directory, and of the project's dependencies.
+For a person it is the fastest way in as well.
 
 ```bash
 yo context                                   # the pack (language guide)
@@ -32,12 +31,11 @@ context window. It covers **language facts only**:
 - ownership, failure (`Option`/`Result` and `try`), async and capabilities,
 - the toolchain loop (`yo check` after every edit, `yo test`, `yo fmt`).
 
-It deliberately carries **no API listings**. APIs change every release, and
-the pack must not drift with them; the queries below answer API questions
-from the toolchain itself.
+It holds **no lists of APIs**: the queries below answer those questions from the
+installed library itself.
 
 Output starts with a citation header naming the toolchain version and the
-pack revision, so an agent can cite what it read:
+pack's revision, so an agent can say what it read:
 
 ```text
 yo 0.3.0 — pack-version: 4
@@ -132,7 +130,9 @@ A miss prints up to three did-you-mean names on stderr:
 
 ```text
 yo: error: context: no module or item 'hashmap' in the corpus
-  Did you mean: std/collections/hash-map
+  Did you mean: HashMap
+  Did you mean: HashMapEntry
+  Did you mean: HashMapError
 ```
 
 ### JSON output
@@ -153,8 +153,8 @@ otherwise), `name`, `kind`, `signature` and `doc`.
 ## The index
 
 The first query builds an index of the corpus: one evaluation of the tree,
-the same work `yo doc` does (about 28 s for the bundled std). Later queries
-read it from the cache in milliseconds. It lives under the global yo cache
+the same work `yo doc` does (about a minute for the bundled std). Later queries
+read it from the cache and answer at once. It lives under the global yo cache
 (`yo cache path`), or `$YO_CONTEXT_CACHE`, as `context/<key>/`. The key is a
 digest of the corpus name, the index format, the toolchain version, and
 every indexed file's path and content, so editing any file, or upgrading
