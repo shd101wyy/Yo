@@ -62,7 +62,7 @@ assert(Shape.Circle(i32(5)) == .Circle(i32(5)), "same circle");
 
 ### Hash
 
-生成 `hash(self, &mut hasher)` —— Rust 风格的 `Hash` 方法，把值的"身份"字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(&value)` 用它对单个值求哈希。
+生成 `hash(self, &mut hasher)` —— Rust 风格的 `Hash` 方法，把值的“身份”字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(&value)` 用它对单个值求哈希。
 
 ```yo
 { hash_one, DefaultHasher } :: import("std/hash");
@@ -75,7 +75,7 @@ Point(i32(3), i32(4)).hash(&mut hasher);
 combined := hasher.finish();
 ```
 
-（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。没有 `Hash` 的字段在该值第一次被哈希的地方报错，而不是在 `derive` 那一行。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 按句柄持有的值渲染（[TRAITS.md](./TRAITS.md#解引用)）。
+（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。没有 `Hash` 的字段在该值第一次被哈希的地方报错，而不是在 `derive` 那一行。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 打印句柄所持有的值（[TRAITS.md](./TRAITS.md#解引用)）。
 
 ### Clone
 
@@ -112,13 +112,13 @@ d := (Config <: Default).default();
 // Config(retries : 0, verbose : false, name : "")
 ```
 
-每个字段类型都必须实现 `Default`。字段类型为泛型实例化（如 `ArrayList(i32)`、`Option(T)`）同样可用：派生通过结构体自身的字段列表取得字段类型，而非按名称引用，因此实现处无需任何额外的作用域引入。
+每个字段类型都必须实现 `Default`。字段类型为泛型实例化（如 `ArrayList(i32)`、`Option(T)`）同样可用：派生通过结构体自身的字段列表取得字段类型，而不是按名字引用它，因此不必把它引入 impl 所在的作用域。
 
 与 `Option.unwrap_or_default`、`Result.unwrap_or_default` 配合使用。
 
 ### Debug
 
-生成结构化渲染：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。类型名不带参数列表（[见下文](#泛型类型)）。于是一个类型可以同时拥有面向**开发者**的渲染和面向**用户**的 `Display`。
+生成结构化的文本表示：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。类型名不带参数列表（[见下文](#泛型类型)）。于是一个类型可以同时拥有面向**开发者**的表示和面向**用户**的 `Display`。
 
 ```yo
 derive(Point, Debug);
@@ -127,7 +127,7 @@ p := Point(i32(1), i32(2));
 // p.debug_string() 返回 "Point(1, 2)"
 ```
 
-`Display` 不能派生：结构化渲染**不是**面向用户的消息，错误类型会打印出 `JsonError.UnexpectedEnd`，而它想要的是 `unexpected end of input`。需要结构时用 `Debug`，需要文字消息时手写 `Display`（[见下文](#error)）。
+`Display` 不能派生：结构化表示**不是**面向用户的消息，否则错误类型会打印出 `JsonError.UnexpectedEnd`，而它想要的是 `unexpected end of input`。需要结构时用 `Debug`，需要文字消息时手写 `Display`（[见下文](#error)）。
 
 ## 多个 trait
 
@@ -141,7 +141,7 @@ derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug);
 
 ## 泛型类型
 
-泛型类型的 `derive` 先写绑定者 `generic(...)`，再写每个实例要满足的约束 `where(...)`，然后是类型和 trait。满足约束的实例就拥有派生的实现：
+泛型类型的 `derive` 先写类型参数 `generic(...)`，再写每个实例要满足的约束 `where(...)`，然后是类型和 trait。满足约束的实例就拥有派生的实现：
 
 ```yo
 { println, Debug } :: import("std/fmt");
