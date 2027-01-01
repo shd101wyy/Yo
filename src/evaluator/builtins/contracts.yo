@@ -11,6 +11,7 @@
 //! into runtime `assert(...)` / `comptime_assert(...)` calls wrapping the body
 //! (wired from calls/function-type.yo). The runtime assert callee is the
 //! dependency-free `cond(pred => (), true => __yo_panic(msg))` guard — see `_build_assert_call`.
+{ replace } :: import("std/mem");
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { StringBuilder, eprintln } :: import("std/fmt");
@@ -151,7 +152,9 @@ _evaluate_contract_marker :: (
     // name with no binding is an ordinary error (E0401).
     prev_ghost_flag := ctx.spec_context;
     ctx.spec_context = SpecContext.Spec;
+    prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(Rc.clone(cur_env)));
     result := evaluate_expression_raw(&arg, &cur_env, ctx);
+    ctx.clause_env = prev_clause_env;
     ctx.spec_context = prev_ghost_flag;
     evaluated := try(result);
     match(
