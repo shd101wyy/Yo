@@ -700,12 +700,21 @@ _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The functions are taken in the order of the source, and so are the rows that
 /// `each` gets: those of a function as soon as it is done, but for a row that a
 /// function not yet done may have one before (`_first_place`).
-prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, each : &mut Impl(FnMut(rows : &ArrayList(CheckRow)) -> unit), io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, each : &mut Impl(FnMut(rows : &ArrayList(CheckRow)) -> unit), io : Io, ensures(!which.is_empty() || r.rows.is_empty()), ensures(r.proved_at.len() == bodies.all.len())) -> (r : Proofs))({
   mut(all) := ArrayList(CheckRow).new();
   // The rows that wait for one that may stand before them, with their places.
   mut(held) := ArrayList(Tuple(String, CheckRow)).new();
+  mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
+  mut(ids_at) := ArrayList(ArrayList(String)).new();
+  for(&bodies.all, _ => {
+    proved_at.push(ArrayList(StmtId).new());
+    ids_at.push(ArrayList(String).new());
+  });
   if(which.is_empty(), {
-    return(no_proofs());
+    mut(none) := no_proofs();
+    none.proved_at = proved_at;
+    none.ids_at = ids_at;
+    return(none);
   });
   mut(judge) := _Judge.open(std_path, record, known, io);
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
@@ -715,12 +724,6 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   order := turns.iter().map(t => t.body).collect(ArrayList(usize));
   names := _names_of(bodies, &order);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
-  mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
-  mut(ids_at) := ArrayList(ArrayList(String)).new();
-  for(&bodies.all, _ => {
-    proved_at.push(ArrayList(StmtId).new());
-    ids_at.push(ArrayList(String).new());
-  });
   for(order.indices(), k => {
     found := body_obligations(bodies, order(k));
     judge.left = FUNCTION_WORK;
