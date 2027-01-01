@@ -491,10 +491,10 @@ export(main);
 
 ## Suspendable bodies: `gen` and `coro`
 
-- `gen({ caps }() => body)` is `Impl(Iterator(Item := Y))`: `for`, `next`,
+- `gen({ caps }() => body)` is `Impl(Iterator(Item :: Y))`: `for`, `next`,
   adapters. `yield(v)` hands `v` out; no parameter, no `return(v)` (E0943).
 - `coro((first : R) => { x := yield(v); .. })` is a
-  `Coroutine(R)(Yield := Y, Return := T)`. `c.resume(arg)` answers
+  `Coroutine(R)(Yield :: Y, Return :: T)`. `c.resume(arg)` answers
   `.Yielded(v)` or `.Complete(r)`; `first` takes the first argument,
   `yield(v)` the next. `return(v)` or a failed `try` completes it; resuming
   then panics. Park one as `Option(type_of(c))`.

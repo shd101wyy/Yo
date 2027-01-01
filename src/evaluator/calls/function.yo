@@ -557,7 +557,7 @@ _opaque_member_callee :: (
 });
 /// The type `sig` of a trait's member with `receiver`, a type parameter, in the
 /// receiver's slot: `Self` there has the parameter's bounds. `next : (fn(self :
-/// &mut Self) -> Option(A))`, called on an `I <: Iterator(Item := A)`, then says
+/// &mut Self) -> Option(A))`, called on an `I <: Iterator(Item :: A)`, then says
 /// what the `A` is of (`associated_origins`, `loans/relate.yo`).
 _received_as_bounded :: (fn(sig : &TypeValue, receiver : &Option(TypeValue), ensures(!is_function_type(sig) || is_function_type(&r))) -> (r : TypeValue))({
   bounds := match(receiver, .Some(Rc(.SomeT({ bounds : b }))) => Rc.clone(b), _ => return(Rc.clone(sig.*)));
@@ -9769,9 +9769,9 @@ _fv_order_is_permuted :: (fn(order : &ArrayList(usize)) -> bool)({
   false
 });
 /// The where-clause channel of `_fv_refine_closure_expected`: the type a
-/// `where(L <: Trait(Assoc := X))` constraint gives the binder `X` once `L` is
+/// `where(L <: Trait(Assoc :: X))` constraint gives the binder `X` once `L` is
 /// concretely bound in `se` — the associated type `Assoc` of `L`'s impl. A free
-/// generic function's `A` in `where(I <: Iterator(Item := A))` is fixed by no
+/// generic function's `A` in `where(I <: Iterator(Item :: A))` is fixed by no
 /// argument, so without this a closure checked against
 /// `F : (Fn(item : A) -> J)` saw `A` unresolved (Phase 2.6). The method path
 /// resolves the same thing in its Step-6c durable assoc binding.
@@ -9789,7 +9789,7 @@ _fv_where_assoc_binding :: (fn(name : &String, where_exprs : &ArrayList(AstExpr)
     if(!ast_expr_is_atom(&lhs), {
       continue;
     });
-    // An opaque target (an `Impl(Iterator(Item := i32))` result) is a type
+    // An opaque target (an `Impl(Iterator(Item :: i32))` result) is a type
     // of its own whose bound spells the associated type, not an unbound
     // variable.
     match(
@@ -11737,7 +11737,7 @@ _evaluate_funcval_runtime_call :: (
         resolved_ret = substitute(&mut s_ret, ret_type);
       });
     });
-    // An opaque result (`-> Impl(Iterator(Item := T))`) is a SomeT boundary
+    // An opaque result (`-> Impl(Iterator(Item :: T))`) is a SomeT boundary
     // `get_all_some_types` does not enter: its bound's binders resolve by
     // the same names, the wrapper keeping its identity
     // (issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md).
@@ -11821,7 +11821,7 @@ _evaluate_funcval_runtime_call :: (
   // also re-evaluate whenever
   // substitution left SomeTs behind — the same gate the MINT path uses
   // (helper.yo's rte block). That is the case for a forall bindable only by a
-  // where clause: `local_map_to`'s `where(Self <: Iterator(Item := A)),
+  // where clause: `local_map_to`'s `where(Self <: Iterator(Item :: A)),
   // where(F <: (Fn(a : A) -> B))` DOES bind A and B in the callee env (measured), but
   // substitution rewrites the DECLARED return's own SomeT copies, which are a
   // different lineage, so `LocalMapIter(Self, A, B, F)` kept raw SomeT ids and
@@ -19487,9 +19487,9 @@ _evaluate_function_call_unanchored :: (
         // helper.yo must run here too. Rejects e.g. `Mutex(NonSendObj)`
         // against `where(T <: Send)`.
         // A binder that ONLY a where-clause determines (`A` in
-        // `fn(generic(I, A), it : I, where(I <: Iterator(Item := A)))`) is not
+        // `fn(generic(I, A), it : I, where(I <: Iterator(Item :: A)))`) is not
         // bound by any argument, so it had no slot in `fresh_env`: the
-        // re-applied `Iterator(Item := A)` could not bind it and the check
+        // re-applied `Iterator(Item :: A)` could not bind it and the check
         // reported "Type … does not implement required trait Iterator" for a
         // type that plainly does (plans/archive/ASSOC_TYPE_BINDING_IN_FREE_FN_WHERE.md,
         // Phase 2.6). Give each still-unbound binder its signature SomeT as a
