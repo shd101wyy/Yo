@@ -5483,7 +5483,37 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
   // `s(i)` with `s := xs.as_mut()`: the element of what the reference refers to.
   if(crossed_index_mut && match(&root, .Some(v) => variable_holds_reference_value(v), .None => false), Option(Variable).None, root)
 });
-/// E0908: a write of `place` that goes through a `&` reference field
+/// `e` where `place` is the node `e.*`; `.None` for any other place. The `*` of a
+/// reference field or a reference binding is a mark on the read itself
+/// (`is_reference_deref_site`), and no node.
+_starred_object :: (fn(place : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(place))) -> (r : Option(AstExpr)))(
+  match(
+    place,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(
+      ast_expr_is_fn_call_of(place, BF_DOT, Option(usize).Some(usize(2))) && match(parts.get(usize(1)), .Some(star) => ast_expr_is_atom_of(star, "*"), .None => false),
+      parts.get(usize(0)).cloned(),
+      Option(AstExpr).None
+    ),
+    Rc(.Atom(..)) => Option(AstExpr).None
+  )
+);
+/// E0908 for a write at `tok` through `text`, a `&` reference that an element, a
+/// part, a payload or a call's result holds.
+_raise_write_through_shared_reference :: (fn(text : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
+  raise_flow_violation(
+    with_code(
+      format_error_message_with_help(
+        tok,
+        `Cannot write through \`${text}\`: it is a \`&\` reference, a read-only borrow of the place it refers to.`,
+        Option(String).Some(`hold a \`&mut\` reference there to write through it, or copy the value into a local first (\`q := ${text}.*;\`) and write the copy`)
+      ),
+      E_WRITE_THROUGH_BORROW
+    ),
+    ctx
+  )
+);
+/// E0908: a write of `place` that goes through a `&` reference: any `.*` of a
+/// `&T` on the path, up to a raw pointer or a cell, and a `&` reference field
 /// (`v.at.* = x`, `v.at.f = x` or `&mut v.at` with `at : &(T, p)`, decision
 /// 43 step 2 N1e-2). The field lends the place it refers to read-only, as a
 /// `&T` parameter does; a `&mut` field lends it writable. `lent_by_marker`:
@@ -5491,11 +5521,10 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
 /// receiver or a reference passed whole); when the place is the field
 /// itself, the message says that the lend is of the reference field.
 reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Token, lent_by_marker : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(g_reference_field_reads.with(_c_len_2) == usize(0), {
-    return(.Ok(()));
-  });
   (cur : AstExpr) = ast_rewritten_node(&ast_expr_strip_borrow_marker(place));
   (rw_top : bool) = true;
+  // What a raw pointer or a cell leads to is writable by its own rules.
+  (behind_handle : bool) = false;
   while(!ast_expr_is_atom(&cur), {
     match(
       reference_field_read_type(ast_expr_id(&cur)),
@@ -5532,6 +5561,23 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
         );
         return(.Ok(()));
       }),
+      .None => ()
+    );
+    match(
+      _starred_object(&cur),
+      .Some(object) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object)),
+        .Some(held) => match(
+          t_refine_inner(&held.ty()),
+          Rc(.Reference(_, is_mut, _)) => if(!is_mut.* && !behind_handle, {
+            return(_raise_write_through_shared_reference(&_place_text(&object), tok, ctx));
+          }),
+          _ => {
+            behind_handle = true;
+          }
+        ),
+        .None => ()
+      ),
       .None => ()
     );
     rw_top = false;
