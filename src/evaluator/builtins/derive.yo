@@ -407,9 +407,10 @@ _derive_clone_members :: (fn(shape : &_DeriveShape) -> String)({
 });
 /// The clone of a value that a header lays out. The Yo type may name a part of
 /// C's fields, so the copy is C's whole value, and the fields that have a clone
-/// of their own are made in it.
+/// of their own are made in it. The compiler answers for the raw operations of a
+/// generated body, which writes no `unsafe(...)` (E1003 for a type with a pointer).
 _derive_clone_of_a_header :: (fn(shape : &_DeriveShape, ensures(r.starts_with("clone : "))) -> (r : String))({
-  copy := "unsafe(__yo_return_self(self))";
+  copy := "__yo_return_self(self)";
   owned := match(
     shape,
     .Struct(fields) => fields.iter().filter(f => type_requires_explicit_copy(&f.ty)).map(f => f.name.clone()).collect(ArrayList(String)),
@@ -419,7 +420,7 @@ _derive_clone_of_a_header :: (fn(shape : &_DeriveShape, ensures(r.starts_with("c
     return(`clone : (self -> ${copy})`);
   });
   (mut(steps) : String) = `mut(__whole) := ${copy};`;
-  for(&owned, name => steps.push_str(`\n    unsafe(__yo_ptr_write(addr_of(__whole.${name}), self.${name}.clone()));`.as_str()));
+  for(&owned, name => steps.push_str(`\n    __yo_ptr_write(addr_of(__whole.${name}), self.${name}.clone());`.as_str()));
   `clone : (self -> {\n    ${steps}\n    __whole\n  })`
 });
 _derive_eq_members :: (fn(shape : &_DeriveShape) -> String)({
