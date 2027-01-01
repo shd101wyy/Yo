@@ -2,13 +2,13 @@
 
 **Severity:** S3: the pass alone accepts a program that the language's rule refuses. No memory is misused: the closure's
 bytes stay where they were, and the ten programs of the kind run clean under AddressSanitizer. No user can reach it while
-both checkers must accept. It has to be repaired before the tree checker is deleted (`plans/backlog/LOAN_FACTS_PASS.md` §8.5).
+both checkers must accept.
 
 **Found:** 2026-12-31, by a matrix of 149 programs that hide a value in a closure and use it later: ten of them.
 
 ## Reproducer
 
-`tests/origins/unsound/closure-moved-while-lent.yo`, listed in `tests/origins/BOTH-REFUSE.tsv`:
+`tests/origins/unsound/closure-moved-while-lent.yo`:
 
 ```yo ignore
   (k : Impl(Fn() -> i32)) = (() => i32(1));
@@ -28,5 +28,8 @@ record of such a closure, and writes `call eat(copy _2)`. A copy of a lent place
 
 ## Fix
 
-The operand of a closure that is passed or bound by value is a `Move` in the lowered body. What reads operands after the
-pass (the drops, the emitters) has to be looked at with it.
+The operand of a closure in a local that a by-value parameter takes is a `Move` in the lowered body (`_taken_by_value`,
+`src/evaluator/yir-build/calls.yo`), by the evaluator's own test of the type (`is_callable_value_type`). A binding is no such
+place: `b := k` copies a closure whose captures are all `Copy`, and `k` stays usable.
+
+Tests: `tests/origins/unsound/closure-moved-while-lent.yo` and `closure-moved-while-lent-pos.yo`.

@@ -74,8 +74,10 @@
 { is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
 { TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_function_type, is_source_location_type, is_unsized_str_type } :: import("../../types/guards.yo");
-{ BodyKind, CheckFail, CheckKind, ClauseId, Label, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt, StmtId } :: import("../../yir/body.yo");
+{ BodyKind, CheckFail, CheckKind, ClauseId, Label, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Rvalue, Stmt, StmtId } :: import("../../yir/body.yo");
 { operand_type, step_base } :: import("../../yir/place-type.yo");
+{ is_callable_value_type } :: import("../trait-checking.yo");
+{ type_is_bitwise_copy } :: import("../../types/utils.yo");
 { ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
 { get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
@@ -267,8 +269,10 @@ _mark_expansion :: (
 });
 /// `recv.clone()` of a `Copy` value: the receiver read as an operand, which
 /// is a value of its own wherever it goes (`&x.clone()` lends a temporary,
-/// not `x`). A `&str` receiver may be typed as the `str` it points at, and
-/// the clone is then the reference it is seen through.
+/// not `x`). A closure's is copied to a temporary: a by-value parameter moves
+/// the closure that it is given (`_taken_by_value`, calls.yo), and that is the
+/// clone. A `&str` receiver may be typed as the `str` it points at, and the
+/// clone is then the reference it is seen through.
 _lower_copy_clone :: (
   fn(lx : &mut Lower, written : &AstExpr, recv : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
@@ -276,7 +280,17 @@ _lower_copy_clone :: (
   recv_ty := try(lx.type_of(recv));
   if(!t_slot_is_borrow(&clone_ty) || t_slot_is_borrow(&recv_ty), {
     operand := try(lower_value(lx, recv));
-    return(.Ok(if(lx.reachable, Lowered.Value(operand : operand), Lowered.Never)));
+    if(!lx.reachable, {
+      return(.Ok(Lowered.Never));
+    });
+    if(!is_callable_value_type(&clone_ty) || type_is_bitwise_copy(Rc.clone(&clone_ty)), {
+      return(.Ok(Lowered.Value(operand : operand)));
+    });
+    t := lx.temp(&clone_ty, &ast_expr_token(written));
+    copied := lx.b.place_of(t);
+    p := lx.node_prov(written);
+    _s := lx.assign(copied, Rvalue.Use(operand : operand), p);
+    return(.Ok(Lowered.Value(operand : Operand.Copy(place : copied))));
   });
   place := try(lower_place(lx, recv));
   if(!lx.reachable, {
