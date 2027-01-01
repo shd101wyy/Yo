@@ -135,7 +135,7 @@ $ yo compile main.yo --backend c -o app
 - 有一件事只有 C 能做：按值传递、返回或读取 C 头文件中带位域的结构体。构建会以 E1510 停止并指出该结构体；
   请使用 `--backend c` 和 clang。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
-  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
+  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他 sanitizer 两者都可用。
 
 ### macOS
 
