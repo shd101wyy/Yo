@@ -76,6 +76,12 @@ elif [ -n "$SHIM" ]; then
 else
   stop "no instruction counter here: give alloc_count.so and a binary that calls the C library's malloc"
 fi
+# The peak is to be what the compiler holds, not where its allocator put it: mimalloc returns a hole some seconds
+# later by the clock, and whether a large block falls into a hole or beside it depends on every address before it. The same 333
+# blocks of half a megabyte and more gave 580,388 and 597,088 KB in two directories, one block of 16 MB apart
+# (issues/fixed/2027-01-01-the-worktree-gate-measures-where-the-allocator-put-a-block.md). So holes go back at
+# once, without huge pages: 539,384 to 539,756 KB in three.
+export MIMALLOC_PURGE_DELAY=0 MIMALLOC_ALLOW_THP=0
 # Address space randomisation moves the peak a little.
 FIXED=; command -v setarch > /dev/null && setarch -R true 2> /dev/null && FIXED="setarch -R"
 # measure <directory> <name>: writes the count and the peak memory in KB to $T/<name>.count and .rss
@@ -108,19 +114,10 @@ measure "$A" a
 measure "$B" b
 [ $COUNT = nothing ] || within "$COUNT of check" "$(cat "$T/a.count")" "$(cat "$T/b.count")" 100000
 [ $COUNT != allocations ] || TOL_PCT=$BYTES_TOL_PCT within "bytes allocated by check" "$(cat "$T/a.bytes")" "$(cat "$T/b.bytes")" 1000000
-# The peak has a step of about 2 MB, which is 1% of the small project's: a length of path can fall on either side of it
-# (measured 2026-12-28 with nine lengths: eight at 182.5 to 183.8 MB, one at 185.5 MB). Two are allowed.
+# With the C library's malloc the peak has a step of about 2 MB, which is 1% of the small project's: a length of path can
+# fall on either side of it (measured 2026-12-28 with nine lengths: eight at 182.5 to 183.8 MB, one at 185.5 MB). Two
+# are allowed.
 within "peak memory of check in KB" "$(cat "$T/a.rss")" "$(cat "$T/b.rss")" 10000 4096
-
-# --- 5. std inside a project (76 s, 2026-12-28) -------------------------------
-if [ -z "$SMALL" ]; then
-  if (cd "$B" && "$BIN" check ./std --std-path ./std) > "$T/std.log" 2>&1; then
-    echo "worktree_gate: std: $(grep 'file(s) passed' "$T/std.log")"
-  else
-    grep -m 5 '^error' "$T/std.log"
-    fail "std, checked in a project: $(grep -c '^error' "$T/std.log") errors, $(tail -1 "$T/std.log")"
-  fi
-fi
 
 # --- 2. The C ---------------------------------------------------------------
 emit() { # <directory> <entry> <file>

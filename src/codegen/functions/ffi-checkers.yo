@@ -4,7 +4,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
-{ is_function_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ is_bool_type, is_function_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalValue } :: import("../../value.yo");
@@ -127,6 +127,14 @@ _ffi_field_checker :: (
     }
   )
 });
+/// The parameter list and body of the checker of the address of a field: C has
+/// none of a bit-field, and the address of a field that is no `bool` in the
+/// header is no address of a `bool`.
+_ffi_address_checker :: (fn(check : &FfiCheck, owner : &TypeValue, context : &mut CodeGenContext, ensures(text.starts_with("(") && text.ends_with("}"))) -> (text : String))({
+  place := `p->${check.c_name}`;
+  kind := if(is_bool_type(&check.ty), ` _Static_assert(_Generic(${place}, _Bool: 1, default: 0), "the field is no bool in the header");`, String.new());
+  `(${get_type_string(owner, context)}* p) { (void)&${place};${kind} }`
+});
 /// The functions of headers that the program declares and uses: the C name of
 /// each, and the parameter list and the body of a C function that calls it.
 header_calls :: (fn(context : &mut CodeGenContext, ensures(calls.is_empty() || !context.ffi_checks.is_empty())) -> (calls : ArrayList(Tuple(String, String))))({
@@ -145,14 +153,14 @@ _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (
   headline := match(
     &check.form,
     .Field({ owner }) => `the field \`${check.token.*.value.*}\` of \`${type_to_string(owner)}\` does not match the C struct in ${check.header}`,
-    .Address({ owner }) => `a reference to the field \`${check.c_name}\` of \`${type_to_string(owner)}\`, which is a bit-field in ${check.header}`,
+    .Address({ owner }) => `a reference to the field \`${check.c_name}\` of \`${type_to_string(owner)}\`, which is a bit-field${if(is_bool_type(&check.ty), " or no `bool`", "")} in ${check.header}`,
     .Global => `\`${check.c_name}\` is not declared as ${check.header} declares it`,
     _ => `the function \`${check.c_name}\` is not declared as ${check.header} declares it`
   );
   help := match(
     &check.form,
     .Field(_) => String.from("give the field the header's type: a value must keep its value when it is read and when it is written"),
-    .Address(_) => String.from("a bit-field has no address: read it into a variable, lend the variable, and write the result back with `x.f = v`"),
+    .Address(_) => `${if(is_bool_type(&check.ty), "C has no `bool` at the address", "a bit-field has no address")}: read it into a variable, lend the variable, and write the result back with \`x.f = v\``,
     .Global => String.from("give it the header's type, or one that holds every value of it"),
     _ => String.from("each argument must keep its value in the header's parameter type, and the result in the declared one; a parameter the header needs as a constant is written `comptime(name) : T`")
   );
@@ -164,7 +172,8 @@ _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (
 /// calls the header's function and binds the result, reads the global
 /// (`T r = NAME;`), reads and writes the field of an adopted struct
 /// (`T r = p->f; p->f = a;`), or takes the address of one the program lends
-/// (E0968: C has no address of a bit-field). The pragma block raises the conversions that
+/// (E0968: C has no address of a bit-field, and another one of a `bool` that is
+/// an `int` there). The pragma block raises the conversions that
 /// can change a value to errors and ignores pointee qualifiers, so the C
 /// compiler refuses exactly a declaration whose value C would change
 /// (arguments into C, results and globals out, fields both ways) or whose
@@ -195,7 +204,7 @@ emit_ffi_header_checkers :: (
     rest := match(
       &check.form,
       .Field({ owner }) => _ffi_field_checker(&check, owner, context),
-      .Address({ owner }) => `(${get_type_string(owner, context)}* p) { (void)&p->${check.c_name}; }`,
+      .Address({ owner }) => _ffi_address_checker(&check, owner, context),
       .Global => `(void) { ${get_type_string(&check.ty, context)} r = ${check.c_name}; (void)r; }`,
       _ => _ffi_function_checker(&check, context)
     );
