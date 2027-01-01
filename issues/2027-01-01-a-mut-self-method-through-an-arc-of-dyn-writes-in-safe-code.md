@@ -106,3 +106,8 @@ parameter's mode and no mask.
 
 To be added with the fix, in `tests/`: each **accepted** row above under `comptime_expect_error`, and a `self : &Self`
 method through the same handle, which stays accepted.
+
+## The manual
+
+Two pages name this hole, in both languages: `TRAIT_OBJECTS.md` ("Places") and the introduction of
+`THREAD_SAFETY.md`. The fix takes both sentences out, and `&mut Self` through an `Arc` is an error again there.

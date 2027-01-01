@@ -4,7 +4,8 @@
 [PARALLELISM.md](./PARALLELISM.md)。
 
 这些规则的设计目标是这样一个保证：没有 `unsafe(...)` 的程序**没有数据竞争**。两个线程只能通过 `std/sync`
-的类型接触同一份可变数据，其他任何途径都是编译错误。这些规则建立在借用检查器之上，它经过测试，但没有被证明
+的类型接触同一份可变数据，其他任何途径都是编译错误，只有一种编译器不会拒绝：通过 `Arc(Dyn(...))` 调用 `&mut Self` 方法
+（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#位置b-与-size_of_val)）。这些规则建立在借用检查器之上，它经过测试，但没有被证明
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。
 
 ## 共享数据

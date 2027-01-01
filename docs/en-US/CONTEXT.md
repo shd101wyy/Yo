@@ -4,7 +4,7 @@
 version that is installed. With no arguments it prints the **context pack**, a short
 guide to the language. With a query it looks the **API** up: the modules and items of
 the bundled standard library, of any directory, and of the project's dependencies.
-For a person it is the fastest way in as well.
+It is a quick way in for a person as well.
 
 ```bash
 yo context                                   # the pack (language guide)

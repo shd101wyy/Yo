@@ -5,7 +5,9 @@ threads and send values between them is in [PARALLELISM.md](./PARALLELISM.md).
 
 The rules are designed to give this guarantee: a program without `unsafe(...)` has **no data
 race**. Two threads reach the same changeable data only through a type of `std/sync`, and every
-other way is a compile error. The rules rest on the borrow checker, which is tested and not proved
+other way is a compile error, except one that the compiler does not refuse: a `&mut Self` method
+called through an `Arc(Dyn(...))` ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md#places-b-and-size_of_val)).
+The rules rest on the borrow checker, which is tested and not proved
 ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
 
 ## Sharing Data
