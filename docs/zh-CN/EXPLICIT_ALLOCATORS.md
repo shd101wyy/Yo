@@ -6,15 +6,21 @@ Yo 的每个值都有唯一的所有者，所有者消失时值被销毁；共�
 分配器，统计某个库的每一次分配，或者给一个子系统单独的内存预算，而对象的用法和释放
 时机都不会改变。
 
+本页分为两半。前一半讲如何使用分配器：放置一个值、放置一个容器、选择进程堆。从[编写自己的分配器](#编写自己的分配器)
+开始的后一半讲如何编写分配器。
+
 - [模型](#模型)
 - [快速上手](#快速上手)
 - [放置：`alloc` 参数](#放置alloc-参数)
 - [容器](#容器)
 - [何时使用显式分配器](#何时使用显式分配器)
+- [std 的分配器：`std/heap`](#std-的分配器stdheap)
 - [进程堆：`global_allocator`](#进程堆global_allocator)
 - [线程与异步任务](#线程与异步任务)
 - [编写自己的分配器](#编写自己的分配器)
 - [底层 `Allocator` API](#底层-allocator-api)
+- [单一类型的对象池：`MemoryPool`](#单一类型的对象池memorypool)
+- [来源 arena：`Arena`](#来源-arenaarena)
 - [调试：泄漏报告](#调试泄漏报告)
 - [开销](#开销)
 - [限制](#限制)
@@ -31,7 +37,7 @@ Yo 的每个值都有唯一的所有者，所有者消失时值被销毁；共�
 
 Yo 不检查的是分配器自身相对于它的块的生命周期：它的上下文和 vtable 必须比它分配出去的每个块
 活得更久。`ctx` 指向的状态还必须比由它构造的每个 `Allocator` 值活得更久。`Allocator.from(&STATE)`
-只接受在整个程序期间存活的状态，因此没有什么需要承诺；`Allocator.from_raw(p)` 接受原始指针，
+只接受在整个程序期间存活的状态，因此没有什么需要承诺；`Allocator.from_raw(p)` 接受裸指针，
 承诺就由包住这个调用的 `unsafe(...)` 作出（见[编写自己的分配器](#编写自己的分配器)和
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#显式分配器)）。
 
@@ -43,7 +49,8 @@ Yo 不检查的是分配器自身相对于它的块的生命周期：它的上�
 
 `Allocator` 是一个值。`Allocator.global()` 是作为这种值的全局分配器，
 [编写自己的分配器](#编写自己的分配器)给出了一个计数分配器；下面的代码对两者的放置
-方式相同。
+方式相同。`Allocator` 的方法在 `std/allocator` 中：没有导入其他 std 模块的程序要写
+`import("std/allocator")` 才能使用 `Allocator.global()`。
 
 ```yo
 { println } :: import("std/fmt");
@@ -103,7 +110,8 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
   `Box(Dyn(...))`，`dyn(Rc.new(v, alloc : .Some(a)))` 放置一个共享的 `Rc(Dyn(...))`），
 - 插值字符串（用 `StringBuilder.new(alloc : .Some(a))` 构建一个被放置的字符串），
 - 闭包环境，
-- `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被 spawn 的任务块），
+- `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被 spawn 的任务块，
+  `BoxFuture.new(f, alloc : .Some(a))` 放置装箱的 Future），
 - 运行时自身的簿记（事件循环结构、线程池）。
 
 `Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。单元会记住 `a`：
@@ -122,7 +130,7 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
 | `ArrayList(T)`  | `new(alloc : …)`、`with_capacity(n, alloc : …)`  | `clone_in(a)`  |
 | `HashMap(K, V)` | `new(alloc : …)`、`with_capacity(n, alloc : …)`  | `clone_in(a)`  |
 | `HashSet(T)`    | `new(alloc : …)`、`with_capacity(n, alloc : …)`  |                |
-| `Deque(T)`      | `new(alloc : …)`                                 |                |
+| `Deque(T)`      | `new(alloc : …)`、`with_capacity(n, alloc : …)`  |                |
 | `StringBuilder` | `new(alloc : …)`、`with_capacity(n, alloc : …)`  | `clone_in(a)`  |
 | `String`        |                                                  | `clone_in(a)`  |
 
@@ -166,7 +174,18 @@ export(main);
 它不是通用的提速手段：通用堆的快速路径已经很快，在期待提速之前先
 测量。
 
-std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`ArenaAllocator`、`TlsfAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
+| 你想要 | 使用 |
+| --- | --- |
+| 整个程序换一个堆 | `global_allocator :: …`（[进程堆](#进程堆global_allocator)） |
+| 一轮工作的内存由下一轮复用 | `ArenaAllocator`；普通值可用由借用检查器检查的 `Arena` |
+| 一段工作完全不用堆 | 建立在数组上的 `FixedBufferAllocator` |
+| 先用一小块缓冲区，其余用堆 | `StackFallbackAllocator` |
+| 在固定区域内长期运行的工作负载 | `TlsfAllocator`，或用于整个程序的 `Tlsf` |
+| 测试内存耗尽时的行为 | `FailingAllocator` |
+| 看到每一次分配 | `LoggingAllocator` |
+| libc 堆的块，或整页内存 | `CAllocator`、`PageAllocator` |
+| 经由裸指针使用的大量同类型元素 | `MemoryPool(T)` |
+| 其他 | [自己编写](#编写自己的分配器) |
 
 ## std 的分配器：`std/heap`
 
@@ -322,7 +341,7 @@ export(main);
 - **arena 不借用缓冲区**，因此与 `FixedBufferAllocator` 不同，句柄可以被返回、存储
   或发送到其他线程。
 - **线程安全。** 后备分配器在 arena 的锁内被调用。
-- **需要编译器检查值的生命周期时**，请改用起源 arena（[起源 arena：`Arena`](#起源-arenaarena)）。
+- **需要编译器检查值的生命周期时**，请改用来源 arena（[来源 arena：`Arena`](#来源-arenaarena)）。
 
 ### `TlsfAllocator`（`std/heap/tlsf`）
 
@@ -513,13 +532,15 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-没有声明时，堆是 C 库的堆，即 `System` 所指的那个。
+没有声明时，堆是 C 库的堆，即 `System` 所指的那个。请写 `::`：`global_allocator := v`
+只是普通的模块级绑定，不会选择任何堆。
 
 - **这个值就是分配器的状态。** 编译器在任何代码运行之前把它作为静态变量
   `__yo_global_allocator` 输出一次：运行时和模块级初始化器都通过它分配。因此它必须
   在编译期已知、不含堆值，其中的指针必须是空指针、函数或 `::` 常量的 `addr_of`
   （E0961）。需要在运行时设置的状态（区域的头、映射）以"尚未"的形式存放，由第一次
-  调用在分配器自己的一次性协议下完成设置。
+  调用在分配器自己的一次性协议下完成设置。持有指针的字段请用以 `_` 开头的名字，否则 impl
+  中的 `unsafe(...)` 是 E1003。
 - **`addr_of(global_allocator)` 就是正在运行的静态变量。** 按值读取
   `global_allocator` 是 E0963：那会复制它声明时的状态。
 - **只有根模块能声明它**（在被导入的模块或库构建中是 E0960：库的块总是来自 C 库的
@@ -671,8 +692,9 @@ export(main);
   要写在 `unsafe(...)` 里。
 - **大小在编译期检查**：64 KiB（65,536 字节）到 4 GiB 减 17 字节（4,294,967,279），
   对所有目标都一样。
-- **耗尽是普通的、可复现的事件。** 区域无法满足的分配以
-  `out of memory: requested N bytes` 失败，所以小区域可以检验程序在极限处的行为。
+- **耗尽是普通的、可复现的事件。** 区域无法满足的分配会带着一条消息结束程序
+  （`out of memory: requested N bytes`，或容器自己的消息），容器的 `try_` 操作则把它报告出来，
+  所以小区域可以检验程序在极限处的行为。
 - **计数：** `TlsfAlloc(N)` 上的 `live_blocks`、`live_bytes`、`peak_bytes`、
   `allocations`、`capacity` 和 `report`，通过 `addr_of(global_allocator)` 读取。
   `report_at_exit : true` 时，进程退出时报告行写到 stderr：
@@ -750,7 +772,7 @@ export(main);
 
 ## 编写自己的分配器
 
-`Allocator` 是两个字：一个上下文指针和一张包含三个函数的表。这两者都不需要手写：
+从这里开始，本页面向实现分配器的代码，它们使用裸指针与 `unsafe(...)`。`Allocator` 是两个字：一个上下文指针和一张包含三个函数的表。这两者都不需要手写：
 在分配器的状态类型上实现 `AllocOps`（来自 `std/allocator`），再由一个“门”构造出这个值：
 
 ```yo ignore
@@ -780,7 +802,7 @@ AllocOps :: trait(
 
 | 调用 | 接受 | 检查 |
 | --- | --- | --- |
-| `Allocator.from(&STATE)` | 类型为 `Sync` 的模块级绑定（`::`，或不带 `mut` 的 `:=`） | 编译器拒绝局部变量（E0923）、`mut` 模块级绑定（E0916）以及非 `Sync` 的类型（E0602）。这样的状态与程序同寿，所以值和它的块可以去任何地方。 |
+| `Allocator.from(&STATE)` | 类型为 `Sync` 的模块级绑定（`::`，或不带 `mut` 的 `:=`） | 编译器拒绝局部变量（E0912）、`mut` 模块级绑定（E0916）以及非 `Sync` 的类型（E0602）。这样的状态与程序同寿，所以值和它的块可以去任何地方。 |
 | `Allocator.from_raw(p)` | 指向任意状态（局部变量、字段）的裸指针 | 不检查。状态必须比它交出的每个块、以及该值的每个副本活得更久，并且在两者存在期间不能移动。 |
 
 每个实现类型只有一张表，两个门共用它，所以同一状态上的两个值是 `same` 的。
@@ -904,7 +926,7 @@ export(main);
 - **单线程。** `create` 与 `destroy` 接收 `&mut self`。当 `T` 为 `Send` 时池也是 `Send`。
 - **不是 `Allocator`。** 池没有 `allocator()` 方法，所以不能把 `Box` 或容器放置在其中。
 
-## 起源 arena：`Arena`
+## 来源 arena：`Arena`
 
 `std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`。
 `alloc(v)` 把 `v` 复制到 arena 当前的块中，
@@ -957,11 +979,60 @@ export(main);
   `reset` 与 drop 释放内存块时不遍历它们，环也一样。
 - **内存块。** 第一个块 4096 字节；之后每块是最新块的 1.5 倍，或值所需的大小。块分配被
   拒绝时以内存不足 panic，与 `Box.new` 相同。drop 时所有内存块都归还给后备分配器。
-- **不是 `Allocator`。** 没有 `allocator()`：把 `Box` 或容器放置在 arena 中是
-  `ArenaAllocator` 的工作，它的误用在运行时 panic。
+- **不是 `Allocator`。** 没有 `allocator()`：`Box` 或容器应放置在 `ArenaAllocator` 中，
+  它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
 - **已知缺口。** 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；
   请就地使用结果，或在拥有 arena 的栈帧中分配。
+
+### `TrivialDrop`：`reset` 可以遗忘的值
+
+`where(T <: TrivialDrop)` 是 `Arena.alloc` 的约束：它接受可以不运行析构函数就被遗忘的值。这个标记由类型推导，
+从不手写实现：
+
+- 普通值、裸指针和引用是 `TrivialDrop`，由这样的部分组成的 struct、元组或 enum 也是；
+- `Box`、`Rc`、`Arc`、`String`、集合、带 `Drop` 实现的类型，以及任何持有它们的类型都不是。尚未确定的闭包类型
+  （裸的 `Impl(...)`）也不是。
+
+把 `T` 绑定到其他类型的调用是 E0950。
+
+```yo
+arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
+main :: (fn() -> unit)({
+  _n := arena_alloc(i32(1)); // i32 不拥有任何东西
+});
+export(main);
+```
+
+### 编写自己的 arena：`&self` 方法返回 `&mut`
+
+`Arena.alloc` 接受 `&self` 而返回 `&mut`，这样一次分配不会冻结 arena 而妨碍下一次。当 `&` 参数 `p` 的类型在自身存储中
+含有 `UnsafeCell` 时，`&mut(T, p)` 结果可以指出 `p`；否则在定义处就是 E0951。
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); both live and written;
+// arena.reset() while p is live is E0911.
+```
+
+在调用处：
+
+- 结果在 arena 上保留的借用是共享的，因此两个结果与对 arena 的读取可以共存。在某个结果存活时调用 `&mut self` 方法、
+  移动或丢弃 arena 是 E0911。
+- 结果还持有其他实参所持有的东西，因为该方法可能存下它们：`h := arena.alloc(H(r : s.as_str()))` 在 `h` 存活期间
+  冻结 `s`。临时值实参会被拒绝；函数返回借用了自己局部变量的 `arena.alloc(…)` 是 E0912。
+
+其余由该方法在其 unsafe 代码中保证：任何两个结果都不是同一位置；该位置只持有调用的实参所携带的东西；调用返回后 arena
+不再读取它，除非是为 `Escapable` 值运行析构函数。
 
 ## 调试：泄漏报告
 
@@ -984,7 +1055,7 @@ export(main);
 
 ## 限制
 
-- **两种 arena。** `ArenaAllocator`（[std 的分配器](#std-的分配器stdheap)）是一个误用时 panic 的 `Allocator`；起源 `Arena`（[起源 arena](#起源-arenaarena)）不是 `Allocator`，它的误用是编译错误。
+- **两种 arena。** `ArenaAllocator`（[std 的分配器](#std-的分配器stdheap)）是一个误用时 panic 的 `Allocator`；来源 `Arena`（[来源 arena](#来源-arenaarena)）不是 `Allocator`，它的误用是编译错误。
 - **超对齐的类型。** `Allocator.alloc`、容器和 `Box.new` 会按载荷的对齐申请，所以分配器
   可以满足任意 2 的幂的对齐，对齐超过 16 的类型的全局 `Box` 由对齐分配族提供。全局的
   `Rc`/`Arc` 单元只按 16 对齐，所以这种类型的 `Rc` 或 `Arc` 必须被放置。没有 Yo
