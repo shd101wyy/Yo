@@ -86,8 +86,8 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- 在 Linux 和 Windows 上，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 上，
-  不带 `--cc` 时 `yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个；都没有时使用自带的工具链。
+- 它在 Linux 和 Windows 上运行。在那里，不带 `--cc` 时 `yo` 就使用它，`--cc bundled` 是它的名字。在 macOS 上，
+  `yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个。
 - 机器上没有工具链时，第一次构建会下载它。`YO_OFFLINE=1` 时这是一个错误，错误信息会给出需要带来的文件。
 - `yo version install` 和 `yo upgrade` 安装的版本需要另一个工具链时会一并下载；`yo cache gc` 删除
   没有任何已安装版本使用的工具链。
@@ -101,11 +101,6 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   `undefined`。要得到可读的堆栈，请设置
   `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
   `yo test` 会自动设置。
-- 在 Mac 上，它还可以用 Apple 的 SDK 为 macOS（arm64 和 x86_64）构建。Apple 不允许分发 SDK，
-  所以它不在下载里：它随命令行工具（`xcode-select --install`）或 Xcode 安装，也可以用
-  `SDKROOT` 指定。为 Linux 构建的程序两者都不需要。`--sanitize address|thread|undefined`
-  可用于 Mac 自己的目标；要查找内存泄漏，请用 `address`，并在
-  `ASAN_OPTIONS=detect_leaks=1` 下运行程序。
 - 在 NixOS 上和 Nix shell 里，为本机构建的程序使用 Nix 的加载器和该 shell 的库链接。
 - 在 Alpine 等 musl 机器上，为本机构建的程序是静态的，因此只有 `.so` 形式的库需要 `--cc gcc` 或 `--cc clang`。
 - `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
@@ -141,9 +136,6 @@ $ xcode-select --install
 # 同时安装 pkgconf 用于系统库发现
 $ brew install pkgconf
 ```
-
-`--cc bundled` 用 [Yo 自己的工具链](#yo-自己的-c-工具链)代替 Apple 的 clang 编译。它的 SDK
-也来自同一个安装。
 
 或者通过 Homebrew 安装 LLVM：
 

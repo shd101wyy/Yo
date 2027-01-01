@@ -280,7 +280,32 @@ the warning, parameters and module-level bindings are never warned, and
 warnings never change the exit code. In the `json` render they arrive as JSON
 Lines with `"severity":"warning"`, in `short` as `warning:` lines.
 
-The second family is **module names**. `check` and `compile` warn once per
+The second family is **unused imports**: a name that a top-level
+`{ … } :: import("…")` binds and that the file never writes again —
+
+```text
+warning: unused import `B`
+ --> main.yo:1:6
+  |
+1 | { A, B } :: import("./lib.yo");
+  |      ^
+help: `yo fix main.yo --unused-imports` removes it, or rename it `B : _B` to keep it
+```
+
+It is read from the text of the file, so a use in a template string, in a
+contract clause, in a `test(...)` body or in a branch for another target
+counts. A name that appears only after a `.` (a member, a variant) is unused. A
+bound name that starts with `_` is silent, and so is a bare `import("…");`.
+The files of the command are warned about, and the modules they import that
+belong to their project (under its `yo.toml`).
+
+`yo fix <path> --unused-imports` removes the names, and plain `yo fix` does the
+same in a file that checks. A list left without a name becomes
+`import("…");`, because loading a module registers its `impl`s and runs its
+initializers. A list with a comment inside its braces is named and left as it
+is.
+
+The third family is **module names**. `check` and `compile` warn once per
 `.yo` file or directory they evaluated whose name holds `_` or an upper-case
 letter, when it is project-local: a `yo.toml` sits at or above it and it is not
 a dependency in the content store (a checkout's own `std` is project-local, an

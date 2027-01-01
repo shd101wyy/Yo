@@ -2354,6 +2354,17 @@ _member_sig :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), res
     )
   )
 );
+/// Whether the evaluator resolved the call `node` to a method that a reference
+/// type implements, `fn(self : & &Dyn(Tr))`: `b.m()` in a generic body, with
+/// `b : T` at `T := &Dyn(Tr)`, is that `T`'s and not the object's
+/// (issues/fixed/2027-01-01-a-generic-body-at-a-reference-to-a-dyn-calls-the-objects-method.md).
+_is_member_of_a_reference :: (fn(node : &AstExpr, ensures(!r || lookup_method_callee_type(ast_expr_id(node)).is_some())) -> (r : bool))(
+  match(lookup_method_callee_value(ast_expr_id(node)), .Some(value) => is_func_val(&value), .None => false) && match(
+    lookup_method_callee_type(ast_expr_id(node)),
+    .Some(ty) => match(sig_params(&ty).get(usize(0)).cloned(), .Some(slot) => (t_slot_is_borrow(&step_base(&slot)) && t_slot_is_borrow(&step_base(&t_slot_pointee(&step_base(&slot))))), .None => false),
+    .None => false
+  )
+);
 /// `recv.label(…)` where `recv` is a `Dyn` and `label` a slot of its vtable:
 /// `.None` when it is not, and the call is an ordinary one. `args` are the
 /// node's run-time arguments, of which the first is the receiver's.
@@ -2370,6 +2381,9 @@ _try_dyn_member :: (
 )({
   recv_ty := match(lx.info_opt(&member.recv), .Some(info) => info.ty(), .None => return(.Ok(.None)));
   dyn_ty := match(dyn_dispatch_receiver_type(&recv_ty), .Some(t) => t, .None => return(.Ok(.None)));
+  if(_is_member_of_a_reference(node), {
+    return(.Ok(.None));
+  });
   mut(nodes) := _tail(args);
   nodes.insert(usize(0), Rc.clone(member.recv));
   // `clone` returns the erased `Self`: a new `Dyn` of the receiver's type.
