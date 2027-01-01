@@ -681,8 +681,8 @@ _take_system_libraries :: (fn(registry : &mut BuildRegistry, dep_registry : &Bui
 /// Put the directory of its package before each path that the build file wrote
 /// for a C library.
 _anchor_c_library :: (fn(library : &mut BuildArtifact, package_dir : &String, ensures(library.c_sources.len() == old(library.c_sources.len()))) -> unit)({
-  library.c_sources = library.c_sources.iter().map(source => abs_under(package_dir, source)).collect(ArrayList(String));
-  library.include_paths = library.include_paths.iter().map(dir => abs_under(package_dir, dir)).collect(ArrayList(String));
+  library.c_sources = library.c_sources.iter().map({ dir : package_dir.clone() }(source) => abs_under(&dir, source)).collect(ArrayList(String));
+  library.include_paths = library.include_paths.iter().map({ dir : package_dir.clone() }(path) => abs_under(&dir, path)).collect(ArrayList(String));
 });
 /// Make the library `name` of the dependency `package`, whose build file in `dir`
 /// filled `dep_registry`, an artifact of this project, and with it the libraries
@@ -1040,7 +1040,7 @@ _with_needs_of_libraries :: (fn(registry : &BuildRegistry, program : &BuildArtif
 _with_system_libraries :: (
   fn(program : BuildArtifact, libraries : &ArrayList(BuildSystemLibrary), target : &String, verbose : bool, io : Io) -> Impl(Future(Result(BuildArtifact, AnyError)))
 )({
-  linked := libraries.iter().filter({ &program }(library) => program.linked_system_libs.contains(&library.name)).cloned().collect(ArrayList(BuildSystemLibrary));
+  linked := libraries.iter().filter({ names : program.linked_system_libs.clone() }(library) => names.contains(&library.name)).cloned().collect(ArrayList(BuildSystemLibrary));
   wasm := is_target_wasm(&parse_target(target).unwrap_or(host_target()));
   io.async({ program, linked, wasm, verbose }(e : Io) => {
     mut(out) := program;
