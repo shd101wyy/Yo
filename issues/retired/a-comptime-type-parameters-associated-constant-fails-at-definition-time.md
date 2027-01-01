@@ -2,7 +2,9 @@
 
 **Severity:** S2: a valid program is rejected.
 
-**Status: OPEN.** Found 2026-10-03 while documenting associated constants (agent-knowledge consolidation K1). **Measured on:** yo 0.2.49, `--std-path ./std`.
+**Retired (2026-12-31):** a generic body is now checked against its bounds: with `where(T <: Integer)` the constant is read and `a(u8)` is `8`. Pinned in `tests/comptime.test.yo`.
+
+**Status:** open when filed. Found 2026-10-03 while documenting associated constants (agent-knowledge consolidation K1). **Measured on:** yo 0.2.49, `--std-path ./std`.
 
 ## Symptom
 

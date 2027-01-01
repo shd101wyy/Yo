@@ -9,7 +9,7 @@ rather than `issues/fixed/` because one of TS's three call sites is deliberately
 still unwired — see "Remaining: the third site" at the end, which is a real finding
 in its own right.
 
-**Found** by answering the open question in `issues/yo-self-unwired-port-gaps.md`: is
+**Found** by answering the open question in `issues/retired/yo-self-unwired-port-gaps.md`: is
 `evaluator/ctfe/ctfe_analysis.yo`'s stub claim ("the analogous analysis is performed
 inline in `comptime_fn.yo`") equivalent to TS, or a real gap? It was a real gap.
 

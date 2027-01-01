@@ -64,7 +64,7 @@ of PR B (Q-A2: "do NOT generalize A2 in PR B").
 
 ## Related
 
-- `issues/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md`
+- `issues/fixed/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md`
 - `issues/fixed/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`
 - `issues/fixed/2026-11-22-a-shared-reference-field-read-bare-is-e0926-instead-of-a-copy.md`
 - `issues/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.md`
