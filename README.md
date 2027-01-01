@@ -53,10 +53,10 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows) and gets what is missing: git, and clang (on
-Linux and macOS a program needs clang 18 or newer, Apple clang 17, or `zig`; on
-Linux the script fetches Yo's own C toolchain when the release has one, and on
-macOS it asks for the Xcode Command Line Tools).
+`%LOCALAPPDATA%\Yo` on Windows) and
+[Yo's own C toolchain](./docs/en-US/INSTALL.md#yos-own-c-toolchain), so no C
+compiler has to be there. It installs git if it is missing; on macOS it says how
+to get Apple's Command Line Tools, whose SDK a program for macOS needs.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options: a specific `--version`, a `--prefix`, or `--from-source` on
 platforms without a prebuilt bundle (NixOS, Alpine). Manual setup of the C

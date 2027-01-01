@@ -28,7 +28,7 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 | `--prefix=<dir>`           | 安装前缀（默认 `$HOME/.local`）                        |
 | `--from-source`            | 从发布的单文件 `yo.c` 构建（见下文）                   |
 | `--no-deps`、`--no-verify` | 跳过系统软件包安装，跳过 hello-world 检查              |
-| `--no-toolchain`           | 不下载 Yo 自己的 C 工具链（Linux）                     |
+| `--no-toolchain`           | 不下载 Yo 自己的 C 工具链                              |
 | `-f`、`--force`            | 重新安装已经安装过的版本                               |
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
@@ -103,7 +103,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
   `yo test` 会自动设置。
 - 在 NixOS 上和 Nix shell 里，为本机构建的程序使用 Nix 的加载器和该 shell 的库链接。
-- 在 Alpine 等 musl 机器上，为本机构建的程序是静态的，因此只有 `.so` 形式的库需要 `--cc gcc` 或 `--cc clang`。
+- 在 Alpine 等 musl 机器上，为本机构建的程序是静态的，因此只有 `.so` 形式的库需要 `--cc clang`，或 `--backend c --cc gcc`。
 - `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
 
 #### C 还是 LLVM IR：`--backend`

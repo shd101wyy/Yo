@@ -9,8 +9,8 @@ The design is `plans/backlog/LLVM_BACKEND.md`; `src/README.md` maps the files of
 
 ## Which backend a program gets
 
-`--backend c|llvm`, else `YO_BACKEND=c|auto|llvm`, else the target's: LLVM for Linux and macOS, C for every other
-target (`src/backend.yo`). `auto` leaves a function that the printer cannot write to C; a build that a user asked for
+`--backend c|llvm`, else `YO_BACKEND=c|auto|llvm`, else the target's (`default_backend` in
+`src/backend.yo`). `auto` leaves a function that the printer cannot write to C; a build that a user asked for
 never falls back (E1510). `debugging.instructions.md` has the reports of `YO_EMIT_REPORT=1`.
 
 ## Rules
@@ -20,7 +20,7 @@ never falls back (E1510). `debugging.instructions.md` has the reports of `YO_EMI
 - **What only C can say stays C**: the runtime, mimalloc, every name of a `c_include`, a varargs body, `main`
   (`boundary.yo`, `probe.yo`).
 - **No flag, attribute or `unreachable` whose condition the printer has not established** (§3.6 of the plan).
-- **The text must be read by clang 18 and newer, Apple clang 17 and newer, and `zig cc`** (`text.yo` has the
+- **The text must be read by clang 17 and newer, Apple clang 16 and newer, and `zig cc`** (`text.yo` has the
   spellings that differ by version).
 - **A new form of YIR lands with both printers.**
 - The printers build a module through `writer.yo` alone.

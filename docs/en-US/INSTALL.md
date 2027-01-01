@@ -31,7 +31,7 @@ its options:
 | `--prefix=<dir>`           | Install prefix (default `$HOME/.local`)                   |
 | `--from-source`            | Build from the published single-file `yo.c` (see below)   |
 | `--no-deps`, `--no-verify` | Skip the system packages, skip the hello-world check      |
-| `--no-toolchain`           | Do not fetch Yo's own C toolchain (Linux)                 |
+| `--no-toolchain`           | Do not fetch Yo's own C toolchain                         |
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
@@ -122,7 +122,7 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 - On NixOS and in a Nix shell a program for the machine is linked with Nix's
   loader and with the libraries of the shell.
 - On Alpine and other musl machines a program for the machine is static, so a
-  library that is only there as a `.so` needs `--cc gcc` or `--cc clang`.
+  library that is only there as a `.so` needs `--cc clang`, or `--backend c --cc gcc`.
 - `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
 
 #### C or LLVM IR: `--backend`

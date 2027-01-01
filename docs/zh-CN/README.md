@@ -50,9 +50,10 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh
 irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
-脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`），并补齐缺少的
-依赖：git 和 clang（在 Linux 和 macOS 上，编译程序需要 clang 18 或更新版本、Apple clang 17 或 `zig`；
-Linux 上若该版本带有 Yo 自己的 C 工具链，脚本会获取它；macOS 上脚本会提示安装 Xcode 命令行工具）。`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help`
+脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`）和
+[Yo 自己的 C 工具链](./INSTALL.md#yo-自己的-c-工具链)，因此机器上无需已有 C 编译器。缺少 git 时脚本会安装它；
+在 macOS 上，它会说明如何安装 Apple 的命令行工具，macOS 程序需要其中的 SDK。
+`curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help`
 列出全部选项：指定版本 `--version`、安装前缀 `--prefix`，以及在没有预编译包的平台（NixOS、Alpine）上使用的
 `--from-source`。手动配置 C 工具链、升级与 WebAssembly：[INSTALL.md](./INSTALL.md)。
 
