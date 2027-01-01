@@ -1089,9 +1089,14 @@ test("a recursion that names its type runs", {
 // ---------------------------------------------------------------------------
 _result_drops :: AtomicI32.new(i32(0));
 _Counted :: struct(n : i32);
-impl(_Counted, Drop(drop : (fn(self : &mut Self) -> unit)({
-  _before := _result_drops.fetch_add(i32(1), MemoryOrder.SeqCst);
-})));
+impl(
+  _Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := _result_drops.fetch_add(i32(1), MemoryOrder.SeqCst);
+    })
+  )
+);
 _by_fn :: (fn(generic(F : Type), f : F, x : i32, where(F <: (Fn(i : i32) -> Option(String)))) -> String)(
   match(f(x), .Some(s) => s, .None => String.from("none"))
 );
@@ -1118,12 +1123,12 @@ _taken_apart :: (fn(generic(F : Type), f : F, where(F <: (Fn(i : i32) -> (String
   `${a} ${n}`
 });
 test("a match on the call of a local closure takes the result", {
-  some := (i : i32) => if(i > i32(0), Option(String).Some(i.to_string()), Option(String).None);
+  some := ((i : i32) => if(i > i32(0), Option(String).Some(i.to_string()), Option(String).None));
   assert(_by_fn(some, i32(7)) == "7", "an Fn parameter");
   assert(_by_fn(some, i32(0)) == "none", "its None");
   (mut(calls) : i32) = i32(0);
   assert(
-    _by_fn_mut({ &mut(calls) }(i : i32) => {
+    _by_fn_mut({ &mut calls }(i : i32) => {
       calls = (calls + i);
       if(i == i32(1), Result(String, String).Ok(String.from("ok")), .Err(String.from("err")))
     }) == "ok err",
@@ -1135,7 +1140,7 @@ test("a match on the call of a local closure takes the result", {
   assert(_copied(i => Option(i32).Some(i + i32(1))) == i32(5), "a result that is Copy");
   assert((_in_an_if(some, i32(8)) == "8") && (_in_an_if(some, i32(0)) == "no"), "in an if");
   assert(_taken_apart(i => (i.to_string(), i)) == "6 6", "taken apart by name");
-  local := (i : i32) => Option(String).Some(i.to_string());
+  local := ((i : i32) => Option(String).Some(i.to_string()));
   assert(match(local(i32(9)), .Some(s) => s, .None => String.new()) == "9", "a closure of its own type");
   before := _result_drops.load(MemoryOrder.SeqCst);
   assert(_counted(i => Option(_Counted).Some(_Counted(n : i))) == i32(5), "a result with a destructor");
@@ -1149,19 +1154,13 @@ test("find_map with a result that owns", {
   assert(found.unwrap_or(String.new()) == "2", "the second");
 });
 test("an element of a collection is not taken by a match", {
-  comptime_expect_error(
-    {
-      xs := ArrayList(Option(String)).new();
-      xs.push(.Some(String.from("a")));
-      _s := match(xs(usize(0)), .Some(s) => s, .None => String.new());
-    },
-    "an element of a collection"
-  );
-  comptime_expect_error(
-    {
-      ys := Array(Option(String), usize(1)).fill(.None);
-      _s := match(ys(usize(0)), .Some(s) => s, .None => String.new());
-    },
-    "an element of a collection"
-  );
+  comptime_expect_error({
+    xs := ArrayList(Option(String)).new();
+    xs.push(.Some(String.from("a")));
+    _s := match(xs(usize(0)), .Some(s) => s, .None => String.new());
+  }, "an element of a collection");
+  comptime_expect_error({
+    ys := Array(Option(String), usize(1)).fill(.None);
+    _s := match(ys(usize(0)), .Some(s) => s, .None => String.new());
+  }, "an element of a collection");
 });
