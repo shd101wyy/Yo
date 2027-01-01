@@ -9,7 +9,7 @@ log :: import("std/log");
 { env } :: import("std/env");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ RefCell } :: import("std/sync/refcell");
+{ Mutex } :: import("std/sync/mutex");
 /// `LEVEL|target|msg` for the level `l` — built the same way `Recorder` does,
 /// so the expectation does not hardcode `Level.to_string()`'s column padding
 /// (`"INFO "`, note the trailing space). That padding is the DEFAULT
@@ -25,15 +25,15 @@ _row :: (fn(l : log.Level, target : &String, msg : &String) -> String)({
 });
 /// A sink that keeps every record, so a test can look at it. The installed
 /// sink and the test both hold the record list, so it is shared: an
-/// `Rc(RefCell(...))` field, and `Recorder` clones the handle.
+/// `Arc(Mutex(...))` field, and `Recorder` clones the handle.
 Recorder :: struct(
-  lines : Rc(RefCell(ArrayList(String)))
+  lines : Arc(Mutex(ArrayList(String)))
 );
 derive(Recorder, Clone);
 impl(
   Recorder,
   new : (fn() -> Self)(
-    Self(lines : Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())))
+    Self(lines : Arc.new(Mutex(ArrayList(String)).new(ArrayList(String).new())))
   )
 );
 impl(
@@ -45,7 +45,7 @@ impl(
       row.push_str(target);
       row.push_str("|");
       row.push_str(msg);
-      self.lines.*.with_mut({ row }(l) => l.push(row));
+      self.lines.*.with_lock({ row }(l) => l.push(row.clone()));
     })
   )
 );
@@ -72,9 +72,9 @@ test("a Sink receives the record's parts", {
   log.log_target(log.Level.Warn, "mymod", `targeted message`);
   log.clear_sink();
   log.set_level(log.Level.Info);
-  assert(r.lines.*.with(l => l.len()) == usize(2), "both records arrived");
-  assert(r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Info, ``, `plain message`))), "level, empty target, message");
-  assert(r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Warn, `mymod`, `targeted message`))), "and the target when one was given");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(2), "both records arrived");
+  assert(r.lines.*.with_lock(l => (l(usize(0)) == _row(log.Level.Info, ``, `plain message`))), "level, empty target, message");
+  assert(r.lines.*.with_lock(l => (l(usize(1)) == _row(log.Level.Warn, `mymod`, `targeted message`))), "and the target when one was given");
 });
 test("the level filter still applies with a sink installed", {
   log.set_level(log.Level.Warn);
@@ -86,9 +86,9 @@ test("the level filter still applies with a sink installed", {
   log.error(`also kept`);
   log.clear_sink();
   log.set_level(log.Level.Info);
-  assert(r.lines.*.with(l => l.len()) == usize(2), "only the two at or above Warn");
-  assert(r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Warn, ``, `kept`))), "the warn record");
-  assert(r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Error, ``, `also kept`))), "the error record");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(2), "only the two at or above Warn");
+  assert(r.lines.*.with_lock(l => (l(usize(0)) == _row(log.Level.Warn, ``, `kept`))), "the warn record");
+  assert(r.lines.*.with_lock(l => (l(usize(1)) == _row(log.Level.Error, ``, `also kept`))), "the error record");
 });
 test("Off silences a sink completely", {
   log.set_level(log.Level.Off);
@@ -97,7 +97,7 @@ test("Off silences a sink completely", {
   log.error(`not delivered`);
   log.clear_sink();
   log.set_level(log.Level.Info);
-  assert(r.lines.*.with(l => l.len()) == usize(0), "nothing reached the sink");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(0), "nothing reached the sink");
 });
 test("clear_sink stops delivery to the old sink", {
   log.set_level(log.Level.Trace);
@@ -107,8 +107,8 @@ test("clear_sink stops delivery to the old sink", {
   log.clear_sink();
   log.info(`after`);
   log.set_level(log.Level.Info);
-  assert(r.lines.*.with(l => l.len()) == usize(1), "only the record logged while it was installed");
-  assert(r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Info, ``, `before`))), "the one before clearing");
+  assert(r.lines.*.with_lock(l => l.len()) == usize(1), "only the record logged while it was installed");
+  assert(r.lines.*.with_lock(l => (l(usize(0)) == _row(log.Level.Info, ``, `before`))), "the one before clearing");
 });
 test("init_from_env applies YO_LOG", {
   log.set_level(log.Level.Info);
@@ -132,3 +132,17 @@ test("init_from_env leaves the level alone when YO_LOG is unset or junk", {
   env.remove_var("YO_LOG");
   log.set_level(log.Level.Info);
 });
+// Every thread that logs runs the sink, so a sink may not hold an `Rc`.
+_Unsendable :: struct(count : Rc(i32));
+impl(
+  _Unsendable,
+  log.Sink(
+    write_line : (fn(self : &mut Self, level : log.Level, target : &str, msg : &str) -> unit)(())
+  )
+);
+comptime_expect_error(
+  _a_sink_with_an_rc :: (fn() -> unit)({
+    log.set_sink(dyn(Box.new(_Unsendable(count : Rc.new(i32(0))))));
+  }),
+  "Send"
+);

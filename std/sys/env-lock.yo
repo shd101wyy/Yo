@@ -1,0 +1,32 @@
+//! The lock of the process environment.
+//!
+//! The environment is one table that the C library owns: `setenv` may move the
+//! table and free a value while another thread reads it. Every function of std
+//! that reads or writes the table holds this lock: `std/env`'s `env`, the
+//! start of a child process, and `log.init_from_env`.
+//!
+//! C code that reads the environment by itself does not take it.
+//!
+//! ## Stability
+//!
+//! internal: for std's own modules.
+{ __YO_THREAD_SYNC_TYPE } :: import("../sync/mutex");
+extern(
+  "Yo",
+  __yo_mutex_create : (fn() -> __YO_THREAD_SYNC_TYPE),
+  __yo_mutex_lock : (fn(mutex : *__YO_THREAD_SYNC_TYPE) -> unit),
+  __yo_mutex_unlock : (fn(mutex : *__YO_THREAD_SYNC_TYPE) -> unit)
+);
+_environment := __yo_mutex_create();
+/// Take the lock. It is not recursive: nothing between this and
+/// `__yo_env_unlock` may use the environment, return or suspend.
+__yo_env_lock :: (fn() -> unit)(
+  // SAFETY: the mutex is a module global, which lives as long as the program.
+  unsafe(__yo_mutex_lock(addr_of(_environment)))
+);
+/// Release it.
+__yo_env_unlock :: (fn() -> unit)(
+  // SAFETY: as above.
+  unsafe(__yo_mutex_unlock(addr_of(_environment)))
+);
+export(__yo_env_lock, __yo_env_unlock);
