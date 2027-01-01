@@ -45,7 +45,7 @@ export(main);
 - 没有 `join` 就被丢弃的句柄会让线程分离：线程继续运行，但 `main` 返回时程序不会等它。
 - 任何线程中的 panic 都会结束整个进程，所以 `join` 从不报告 panic
   （[ERROR_HANDLING.md](./ERROR_HANDLING.md#panic-会结束整个进程)）。
-- `Thread` 的栈是 2 MiB（Windows 上是 1 MiB），`ThreadPool` 的工作线程也一样。在 Linux 和 macOS 上，`main` 运行在进程的主线程上，
+- `Thread` 的栈是 2 MiB，`ThreadPool` 的工作线程也一样。`main` 运行在进程的主线程上，
   它的栈通常是 8 MiB（[调用能有多深](./FUNCTIONS.md#调用能有多深)）。
 
 `available_parallelism()` 是硬件线程数，`thread_id()` 是操作系统给当前线程的编号，`cpu_id()`
