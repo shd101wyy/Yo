@@ -189,6 +189,15 @@ fields). One rule covers them (v0.2.95): before such a question is answered, the
 that could answer it are registered (`_register_pending_answers`, `src/evaluator/context.yo`). One that cannot be
 registered yet waits, and no answer given while one waits is remembered (`pending_answers_waited`).
 
+A fourth question is answered too early by a hit: which member a name means. `self.val()` that finds a trait's `val` is
+settled only when no other impl of the type gives one, its own, which hides the trait's, or a second trait's, which makes
+the call ambiguous. So a hit that is not the type's own asks for the rest first (v0.2.100): the member of the impl being
+evaluated (`in_flight_instance_members`, `src/evaluator/values/impl.yo`), and the impls and derives of the type further
+down the module that declare the name (`force_members_declared_later`, `src/evaluator/context.yo`). Left out are
+operators, where the operands choose between `Ord` and `ComptimeOrd`; other instances of a trait that was found
+(`Index(usize)` beside `Index(Range(usize))`), where the arguments do; the default of a trait, whose `Self.member` is its
+own trait's; and an impl below an import or a run-time binding that is still to run.
+
 ### 4.5 Retiring the shell pre-pass
 
 Once 4.3 exists, `_try_create_forward_shell` and the `__forward_shell`
