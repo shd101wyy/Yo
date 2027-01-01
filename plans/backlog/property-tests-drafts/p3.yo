@@ -1,0 +1,48 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Tape :: struct(_c : ArrayList(u64), _s : u64);
+impl(Tape,
+  next : (fn(self : &mut Self) -> u64)({
+    self._s = self._s.wrapping_add(u64(0x9E3779B97F4A7C15));
+    z := self._s;
+    z1 := (z ^ (z >> u64(30))).wrapping_mul(u64(0xBF58476D1CE4E5B9));
+    z2 := (z1 ^ (z1 >> u64(27))).wrapping_mul(u64(0x94D049BB133111EB));
+    z2 ^ (z2 >> u64(31))
+  }),
+  pick : (fn(self : &mut Self, n : u64) -> u64)({
+    v := (self.next() % n);
+    self._c.push(v);
+    v
+  })
+);
+Arbitrary :: trait(arbitrary : (fn(t : &mut Tape) -> Self));
+impl(i32, Arbitrary(arbitrary : (fn(t : &mut Tape) -> Self)(i32(t.pick(u64(100))))));
+impl(generic(T : Type), where(T <: Arbitrary), ArrayList(T), Arbitrary(
+  arbitrary : (fn(t : &mut Tape) -> Self)({
+    mut(xs) := ArrayList(T).new();
+    n := t.pick(u64(20));
+    (mut(i) : u64) = u64(0);
+    while(i < n, i = (i + u64(1)), { xs.push(T.arbitrary(t)); });
+    xs
+  })
+));
+count :: (fn(xs : &ArrayList(i32), v : i32, requires(v >= i32(0)), ensures(r <= xs.len())) -> (r : usize))({
+  (mut(n) : usize) = usize(0);
+  for(xs, x => { if(x.* == v, { n = (n + usize(1)); }); });
+  n
+});
+main :: (fn() -> unit)({
+  mut(t) := Tape(_c : ArrayList(u64).new(), _s : u64(7));
+  (mut(k) : usize) = usize(0);
+  (mut(tot) : usize) = usize(0);
+  (mut(rej) : usize) = usize(0);
+  while(k < usize(100000), k = (k + usize(1)), {
+    t._c.clear();
+    xs := ArrayList(i32).arbitrary(&mut t);
+    v := i32.arbitrary(&mut t);
+    if(!(v >= i32(50)), { rej = (rej + usize(1)); }, { tot = (tot + count(&xs, v)); });
+  });
+  println(`${tot} ${rej}`);
+});
+export(main);

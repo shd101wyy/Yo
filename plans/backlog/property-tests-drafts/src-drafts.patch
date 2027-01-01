@@ -1,0 +1,524 @@
+diff --git a/src/codegen/c/props-runtime.yo b/src/codegen/c/props-runtime.yo
+new file mode 100644
+index 0000000000..3f816116b1
+--- /dev/null
++++ b/src/codegen/c/props-runtime.yo
+@@ -0,0 +1,103 @@
++//! The C functions of `std/testing/props-runner`, in the program of
++//! `yo test --props` alone: the limits of a trial process, the file that its job
++//! comes from and its state goes to, and the count of its steps.
++//!
++//! A step is a branch of the C that the program's Yo became. The C compiler puts a call
++//! of `__sanitizer_cov_trace_pc` on each (`PROPS_COUNTS_STEPS`), which clang and gcc do.
++//! Without that flag nothing is counted, and the limit in seconds is the only one.
++{ Emitter } :: import("../../emitter.yo");
++/// The flag that makes the C compiler report each branch.
++PROPS_COUNTS_STEPS :: "-fsanitize-coverage=trace-pc";
++/// Whether this compile makes the program of `yo test --props`.
++(mut(g_makes_props) : bool) = false;
++set_makes_props :: (fn(on : bool, ensures(g_makes_props == on)) -> unit)({
++  g_makes_props = on;
++});
++makes_props :: (fn(ensures(r == g_makes_props)) -> (r : bool))(g_makes_props);
++emit_props_runtime :: (fn(emitter : &mut Emitter) -> unit)({
++  emitter.emit_string_line(
++    `
++// yo test --props: the process that runs the trials.
++#include <signal.h>
++#if defined(_WIN32)
++#include <direct.h>
++#include <io.h>
++#define __YO_PROPS_CHDIR _chdir
++#else
++#include <unistd.h>
++#include <sys/time.h>
++#define __YO_PROPS_CHDIR chdir
++#if !defined(__wasm__)
++#include <sys/resource.h>
++#endif
++#endif
++#if defined(__clang__)
++#define __YO_PROPS_UNCOUNTED __attribute__((no_sanitize("coverage")))
++#else
++#define __YO_PROPS_UNCOUNTED __attribute__((no_sanitize_coverage))
++#endif
++static FILE* __yo_props_file;
++static uint64_t __yo_props_left;
++// 0 while nothing is counted.
++static uint64_t __yo_props_limit;
++__YO_PROPS_UNCOUNTED static void __yo_props_write(const void* text, size_t size) {
++  fseek(__yo_props_file, 0, SEEK_SET);
++  fwrite(text, 1, size, __yo_props_file);
++  fflush(__yo_props_file);
++}
++__YO_PROPS_UNCOUNTED void __yo_props_note(uint8_t* text, size_t size) { __yo_props_write(text, size); }
++__YO_PROPS_UNCOUNTED void __sanitizer_cov_trace_pc(void) {
++  if (__yo_props_limit != 0 && --__yo_props_left == 0) {
++    __yo_props_limit = 0;
++    __yo_props_write("5", 1);
++    _Exit(70);
++  }
++}
++__YO_PROPS_UNCOUNTED void __yo_props_count(uint64_t steps) {
++  __yo_props_left = steps;
++  __yo_props_limit = steps;
++#if !defined(_WIN32) && !defined(__wasm__)
++  // For a call that blocks: it takes no steps.
++  static unsigned seconds;
++  if (seconds == 0) {
++    const char* given = getenv("YO_PROPS_SECONDS");
++    seconds = given == NULL ? 10 : (unsigned)atoi(given);
++  }
++  alarm(steps == 0 ? 0 : seconds);
++#endif
++}
++__YO_PROPS_UNCOUNTED void __yo_props_end(void) {
++  fflush(stdout);
++  exit(0);
++}
++__YO_PROPS_UNCOUNTED size_t __yo_props_start(uint8_t* room, size_t size) {
++  const char* name = getenv("YO_PROPS_FILE");
++  const char* dir = getenv("YO_PROPS_DIR");
++  __yo_props_file = name == NULL ? NULL : fopen(name, "r+b");
++  if (__yo_props_file == NULL) {
++    fprintf(stderr, "this program is a part of yo test --props and has no job\\n");
++    _Exit(71);
++  }
++  size_t n = fread(room, 1, size, __yo_props_file);
++  if (dir == NULL || __YO_PROPS_CHDIR(dir) != 0) {
++    fprintf(stderr, "yo test --props: no directory to work in\\n");
++    _Exit(71);
++  }
++#if !defined(_WIN32) && !defined(__wasm__)
++  struct rlimit none = {0, 0};
++  setrlimit(RLIMIT_CORE, &none);
++  // No file but the state grows past this, and the state never comes near it.
++  struct rlimit small = {1 << 20, 1 << 20};
++  setrlimit(RLIMIT_FSIZE, &small);
++#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
++  // AddressSanitizer reserves terabytes of addresses; there its own limits hold.
++  struct rlimit memory = {(rlim_t)6 << 30, (rlim_t)6 << 30};
++  setrlimit(RLIMIT_AS, &memory);
++#endif
++#endif
++  fclose(stdin);
++  return n;
++}`
++  );
++});
++export(PROPS_COUNTS_STEPS, set_makes_props, makes_props, emit_props_runtime);
+diff --git a/src/evaluator/builtins/contracts.yo b/src/evaluator/builtins/contracts.yo
+index 6c39eb0317..be0f9301cd 100644
+--- a/src/evaluator/builtins/contracts.yo
++++ b/src/evaluator/builtins/contracts.yo
+@@ -5848,6 +5848,30 @@ evaluate_clause_scope :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eva
+   record_lowering(ast_expr_id(expr), &evaluated);
+   .Ok(Rc.clone(expr.*))
+ });
++/// `__yo_clause_or(p, other)` (`BF_YO_CLAUSE_OR`): `p`, evaluated as a clause is, or
++/// `other` when it mentions something that never runs.
++evaluate_clause_or :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
++  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
++  outer := ctx.spec_context;
++  ctx.spec_context = SpecContext.Clause;
++  calls_before := pending_clause_calls();
++  held := evaluate_expression_raw(&args(usize(0)), env, ctx);
++  ctx.spec_context = outer;
++  _calls := take_clause_calls(calls_before);
++  clause := try(held);
++  evaluated := if(_contract_clause_runs(&args(usize(0)), &ctx.expr_info_table, false), clause, try(evaluate_expression_raw(&args(usize(1)), env, ctx)));
++  info := match(
++    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
++    .Some(i) => i,
++    .None => return(.Err(dyn(Box.new(format_error_message(&ast_expr_token(expr), `Failed to evaluate the contract clause '${ast_expr_to_string(expr)}'.`)))))
++  );
++  out_info := new_expr_info(env, info.ty());
++  out_info.set_value(info.value());
++  expr_info_set_lowered_to(&out_info, Option(AstExpr).Some(Rc.clone(evaluated)));
++  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
++  record_lowering(ast_expr_id(expr), &evaluated);
++  .Ok(Rc.clone(expr.*))
++});
+ /// What one `return(...)` of a contracted body checks.
+ _ReturnEnsures :: struct(
+   /// The spliced predicates after the `old(...)` hoist; each return site
+diff --git a/src/evaluator/exprs/dispatch.yo b/src/evaluator/exprs/dispatch.yo
+index 2a33100c3c..36c2614139 100644
+--- a/src/evaluator/exprs/dispatch.yo
++++ b/src/evaluator/exprs/dispatch.yo
+@@ -81,6 +81,7 @@ import("std/fmt");
+   transparent_operand_id,
+   BF_PRAGMA,
+   BF_YO_CLAUSE_SCOPE,
++  BF_YO_CLAUSE_OR,
+   BF_YO_LOOP_CHECK,
+   BF_REQUIRES,
+   BF_ENSURES,
+@@ -965,6 +966,8 @@ _evaluate_expression :: (
+           .Ok(try(evaluate_pragma(expr, env, ctx))),
+         ((__dk_len == usize(17)) && ast_expr_is_fn_call_of(expr, BF_YO_CLAUSE_SCOPE, .Some(usize(2)))) =>
+           .Ok(try(evaluate_clause_scope(expr, env, ctx))),
++        ((__dk_len == usize(14)) && ast_expr_is_fn_call_of(expr, BF_YO_CLAUSE_OR, .Some(usize(2)))) =>
++          .Ok(try(evaluate_clause_or(expr, env, ctx))),
+         ((__dk_len == usize(15)) && ast_expr_is_fn_call_of(expr, BF_YO_LOOP_CHECK, .Some(usize(1)))) =>
+           .Ok(try(evaluate_loop_check(expr, env, ctx))),
+         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_REQUIRES, .None)) =>
+diff --git a/src/evaluator/yir-build/kinds.yo b/src/evaluator/yir-build/kinds.yo
+index 2b117ddb72..a686eb4d30 100644
+--- a/src/evaluator/yir-build/kinds.yo
++++ b/src/evaluator/yir-build/kinds.yo
+@@ -77,6 +77,7 @@
+   BF_VA_START,
+   BF_REQUIRES,
+   BF_YO_CLAUSE_SCOPE,
++  BF_YO_CLAUSE_OR,
+   BF_YO_LOOP_CHECK,
+   BF_ENSURES,
+   BF_INVARIANT,
+@@ -599,6 +600,7 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Yi
+   _row(&mut t, BF_TRY_MATCH, YirKind.NotSeen(NotSeenWhy.Recorded));
+   _row(&mut t, BF_SOURCE_LOCATION, YirKind.NotSeen(NotSeenWhy.Recorded));
+   _row(&mut t, BF_YO_CLAUSE_SCOPE, YirKind.NotSeen(NotSeenWhy.Recorded));
++  _row(&mut t, BF_YO_CLAUSE_OR, YirKind.NotSeen(NotSeenWhy.Recorded));
+   _row(&mut t, BF_YO_LOOP_CHECK, YirKind.NotSeen(NotSeenWhy.Recorded));
+   _row(&mut t, BF_CALLER_LOCATION, YirKind.NotSeen(NotSeenWhy.Refused));
+   _row(&mut t, BK_ATOMIC, YirKind.NotSeen(NotSeenWhy.Refused));
+diff --git a/src/evaluator/yir-build/lowered.yo b/src/evaluator/yir-build/lowered.yo
+index 1fb33b6c18..300a570dbe 100644
+--- a/src/evaluator/yir-build/lowered.yo
++++ b/src/evaluator/yir-build/lowered.yo
+@@ -65,6 +65,7 @@
+   BF_TRY_MATCH,
+   BF_YO_AS,
+   BF_YO_CLAUSE_SCOPE,
++  BF_YO_CLAUSE_OR,
+   is_loop_check,
+   BK_ASSIGN,
+   BK_BEGIN,
+@@ -181,7 +182,7 @@ _record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none(
+     match(written, Rc(.Atom(..)) => true, Rc(.FnCall(..)) => false) => .None,
+     (ast_expr_is_fn_call_of(written, BF_TRY, one) || ast_expr_is_fn_call_of(written, BF_TRY_MATCH, one)) => .Some(RecordKind.Try),
+     ast_expr_is_fn_call_of(written, BF_SOURCE_LOCATION, Option(usize).Some(usize(0))) => .Some(RecordKind.SourceLocation),
+-    (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
++    (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_OR, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
+     ast_expr_is_fn_call_of(became, BK_TUPLE, Option(usize).Some(usize(0))) => .Some(RecordKind.UnrunAssert),
+     projection_call_tail_mode(written).is_some() => .Some(RecordKind.ResultCall),
+     (ast_expr_is_fn_call_of(written, BK_ASSIGN, two) || ast_expr_is_fn_call_of(written, BK_INIT_ASSIGN, two)) => _assignment_kind(written, became),
+diff --git a/src/expr.yo b/src/expr.yo
+index 55674d54e0..f20d11dcd4 100644
+--- a/src/expr.yo
++++ b/src/expr.yo
+@@ -293,6 +293,9 @@ BF_REQUIRES :: "requires";
+ /// clause was declared in (`evaluate_clause_scope`, builtins/contracts.yo).
+ /// It prints as `e` (`ast_expr_to_string`).
+ BF_YO_CLAUSE_SCOPE :: "__yo_clause_scope";
++/// `__yo_clause_or(p, other)`, in the program of `yo test --props` alone: `p` read as
++/// a clause where it can run, else `other`.
++BF_YO_CLAUSE_OR :: "__yo_clause_or";
+ BF_ENSURES :: "ensures";
+ BF_INVARIANT :: "invariant";
+ /// `__yo_loop_check(p)`: the run-time check of a loop's `invariant(p)`, written
+@@ -2066,7 +2069,7 @@ export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO
+ export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
+ export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG, BF_YO_STEP_TYPE);
+ export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
+-export(BF_YO_CLAUSE_SCOPE, BF_YO_LOOP_CHECK, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
++export(BF_YO_CLAUSE_SCOPE, BF_YO_CLAUSE_OR, BF_YO_LOOP_CHECK, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
+ export(BF_UNSAFE, BF_PRAGMA);
+ export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_THE, BF_DOWNCAST, BF_UPCAST);
+ export(BF_YO_DECR_RC, BF_YO_INCR_RC, BF_YO_DECR_RC_ATOMIC, BF_YO_INCR_RC_ATOMIC, BF_YO_DROP_IN_PLACE);
+diff --git a/src/prop-harness.yo b/src/prop-harness.yo
+new file mode 100644
+index 0000000000..bebfa838d7
+--- /dev/null
++++ b/src/prop-harness.yo
+@@ -0,0 +1,254 @@
++//! The program `yo test --props` compiles (plans/backlog/PROPERTY_TESTS.md §5): a file's own
++//! top-level expressions, and for each function that is taken one function that makes its
++//! arguments from a tape, asks its `requires` and calls it.
++//!
++//! The runner reads the same list from the same file (`prop_functions`), so a function
++//! has one number in both processes.
++{ String } :: import("std/string");
++{ AnyError } :: import("std/error");
++{ ArrayList } :: import("std/collections/array-list");
++{
++  AstExpr,
++  AstExprNode,
++  BF_DECREASES,
++  BF_ENSURES,
++  BF_LAW,
++  BF_REQUIRES,
++  BK_COLON,
++  BK_COMPTIME,
++  BK_CONST,
++  BK_EXPORT,
++  BK_FN,
++  BK_IMM,
++  BK_IMPL_LOWER,
++  BK_MUT,
++  ast_expr_as_written,
++  ast_expr_is_atom,
++  ast_expr_is_fn_call_of,
++  ast_expr_text,
++  ast_expr_token,
++  clone_expr_fresh_ids
++} :: import("./expr.yo");
++{ Token } :: import("./token.yo");
++{ generate_expr_from_code } :: import("./parser.yo");
++{ without_tests } :: import("./test-harness.yo");
++/// How a parameter takes its argument.
++Passed :: enum(ByValue, Shared, Exclusive);
++derive(Passed, Copy, Clone, Eq(Passed));
++PropParam :: struct(name : String, passed : Passed, ty : AstExpr);
++derive(PropParam, Clone);
++/// A function with a contract. `not_taken` says why no input is made for it, as far
++/// as its signature tells. A clause is `.0` of its list and its message is left out.
++PropFunction :: struct(
++  name : String,
++  at : Token,
++  params : ArrayList(PropParam),
++  requires : ArrayList(AstExpr),
++  ensures : ArrayList(AstExpr),
++  // It says that it ends.
++  measured : bool,
++  exported : bool,
++  not_taken : Option(String)
++);
++derive(PropFunction, Clone);
++/// The arguments of the call `e`, none for an atom.
++_args :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || r.is_empty())) -> (r : ArrayList(AstExpr)))(
++  match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
++);
++_two :: Option(usize).Some(usize(2));
++_any :: Option(usize).None;
++/// The arguments of the `fn(...)` and the result of the function literal `e`,
++/// `(fn(...) -> R)(body)`. A literal without a result has `.None` there.
++_signature :: (fn(e : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(e))) -> (r : Option(Tuple(ArrayList(AstExpr), Option(AstExpr)))))({
++  head := match(
++    e,
++    Rc(.FnCall(_, f, Rc(args), _, _)) => if(args.len() == usize(1), Rc.clone(f.*), return(.None)),
++    Rc(.Atom(..)) => return(.None)
++  );
++  _head_signature(&head)
++});
++/// `_signature` of the type `fn(...) -> R` itself.
++_head_signature :: (fn(head : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(head))) -> (r : Option(Tuple(ArrayList(AstExpr), Option(AstExpr)))))(
++  cond(
++    ast_expr_is_fn_call_of(head, BK_FN, _any) => .Some((_args(head), Option(AstExpr).None)),
++    ast_expr_is_fn_call_of(head, "->", _two) => {
++      sides := _args(head);
++      if(ast_expr_is_fn_call_of(&sides(usize(0)), BK_FN, _any), .Some((_args(&sides(usize(0))), Option(AstExpr).Some(Rc.clone(sides(usize(1)))))), .None)
++    },
++    true => .None
++  )
++);
++/// Whether one of `args` is a clause of the kind `head`.
++_has :: (fn(args : &ArrayList(AstExpr), head : &(str, static), ensures(!r || !args.is_empty())) -> (r : bool))(
++  args.iter().any(a => ast_expr_is_fn_call_of(a, head, _any))
++);
++/// The parameter that `e` declares, or why no argument is made for it.
++_param :: (fn(e : &AstExpr, ensures(match(&r, .Ok(p) => !p.name.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(PropParam, String)))({
++  if(ast_expr_is_fn_call_of(e, "?=", _two), return(recur(&_args(e)(usize(0)))));
++  if(!ast_expr_is_fn_call_of(e, BK_COLON, _two), return(.Err(`its parameter \`${ast_expr_as_written(e)}\` is not \`name : Type\``)));
++  sides := _args(e);
++  binder := sides(usize(0));
++  (passed, name) := cond(
++    ast_expr_is_atom(&binder) => (Passed.ByValue, ast_expr_text(&binder).*.clone()),
++    ast_expr_is_fn_call_of(&binder, BK_IMM, .Some(usize(1))) => (Passed.Shared, ast_expr_text(&_args(&binder)(usize(0))).*.clone()),
++    ast_expr_is_fn_call_of(&binder, BK_MUT, .Some(usize(1))) => (Passed.Exclusive, ast_expr_text(&_args(&binder)(usize(0))).*.clone()),
++    ast_expr_is_fn_call_of(&binder, BK_COMPTIME, _any) => return(.Err(`its parameter \`${ast_expr_as_written(&_args(&binder)(usize(0)))}\` is known at compile time`)),
++    true => return(.Err(`its parameter \`${ast_expr_as_written(e)}\` is not \`name : Type\``))
++  );
++  .Ok(PropParam(name : name, passed : passed, ty : Rc.clone(sides(usize(1)))))
++});
++_none_taken :: (fn(name : String, at : Token, why : String, requires(!why.is_empty()), ensures(r.not_taken.is_some())) -> (r : PropFunction))(
++  PropFunction(name : name, at : at, params : ArrayList(PropParam).new(), requires : ArrayList(AstExpr).new(), ensures : ArrayList(AstExpr).new(), measured : false, exported : false, not_taken : .Some(why))
++);
++/// The function `name` with the signature `sig`, `.None` when it has no contract.
++_function :: (fn(name : &String, at : &Token, sig : &Tuple(ArrayList(AstExpr), Option(AstExpr)), exported : bool, ensures(match(&r, .Some(f) => (f.name == name.*), .None => true))) -> (r : Option(PropFunction)))({
++  if(!_has(&sig.0, BF_REQUIRES) && !_has(&sig.0, BF_ENSURES), return(.None));
++  if(match(&sig.1, .Some(result) => (ast_expr_is_fn_call_of(result, BK_COMPTIME, _any) || ast_expr_as_written(result).contains("comptime(")), .None => false), {
++    return(.Some(_none_taken(name.clone(), Rc.clone(at.*), `it runs at compile time`)));
++  });
++  mut(f) := PropFunction(
++    name : name.clone(),
++    at : Rc.clone(at.*),
++    params : ArrayList(PropParam).new(),
++    requires : ArrayList(AstExpr).new(),
++    ensures : ArrayList(AstExpr).new(),
++    measured : _has(&sig.0, BF_DECREASES),
++    exported : exported,
++    not_taken : .None
++  );
++  for(&sig.0, a => {
++    cond(
++      ast_expr_is_fn_call_of(a, BF_REQUIRES, _any) => f.requires.push(Rc.clone(_args(a)(usize(0)))),
++      ast_expr_is_fn_call_of(a, BF_ENSURES, _any) => f.ensures.push(Rc.clone(_args(a)(usize(0)))),
++      (ast_expr_is_fn_call_of(a, BF_DECREASES, _any) || ast_expr_is_fn_call_of(a, "assumed", _any)) => (),
++      (ast_expr_is_fn_call_of(a, "generic", _any) || ast_expr_is_fn_call_of(a, "where", _any) || ast_expr_is_fn_call_of(a, "duck", _any)) => {
++        f.not_taken = .Some(`it is generic`);
++      },
++      true => match(
++        _param(a),
++        .Ok(p) => f.params.push(p),
++        .Err(why) => {
++          f.not_taken = .Some(why);
++        }
++      )
++    );
++  });
++  .Some(f)
++});
++/// The functions with a contract that `exprs`, a file's top level, defines, in the
++/// order of the file.
++prop_functions :: (fn(exprs : &ArrayList(AstExpr), ensures((exprs.len() > usize(0)) || r.is_empty())) -> (r : ArrayList(PropFunction)))({
++  mut(exported) := ArrayList(String).new();
++  for(exprs, e => if(ast_expr_is_fn_call_of(e, BK_EXPORT, _any), for(_args(e), a => exported.push(ast_expr_as_written(&a)))));
++  mut(out) := ArrayList(PropFunction).new();
++  for(exprs, e => {
++    cond(
++      ast_expr_is_fn_call_of(e, BK_CONST, _two) => {
++        sides := _args(e);
++        name := ast_expr_as_written(&sides(usize(0)));
++        at := ast_expr_token(&sides(usize(0)));
++        rhs := sides(usize(1));
++        cond(
++          ast_expr_is_fn_call_of(&rhs, BF_LAW, _any) => out.push(_none_taken(name, at, `it is a law`)),
++          true => match(_signature(&rhs), .Some(sig) => match(_function(&name, &at, &sig, exported.contains(&name)), .Some(f) => out.push(f), .None => ()), .None => ())
++        );
++      },
++      ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, _any) => _methods(e, &mut out),
++      true => ()
++    );
++  });
++  out
++});
++/// The methods with a contract of the `impl` `e`, or of a trait's part of one.
++_methods :: (fn(e : &AstExpr, out : &mut ArrayList(PropFunction), ensures(out.len() >= old(out.len()))) -> unit)(
++  for(_args(e), a => {
++    cond(
++      ast_expr_is_fn_call_of(&a, BK_COLON, _two) => {
++        sides := _args(&a);
++        name := ast_expr_as_written(&sides(usize(0)));
++        at := ast_expr_token(&sides(usize(0)));
++        match(_signature(&sides(usize(1))), .Some(sig) => if(_has(&sig.0, BF_REQUIRES) || _has(&sig.0, BF_ENSURES), out.push(_none_taken(name, at, `it is a method`))), .None => ());
++      },
++      // `Trait(member : …)` beside the type.
++      !ast_expr_is_atom(&a) => recur(&a, out),
++      true => ()
++    );
++  })
++);
++/// `e` with each atom `__yo_prop_node_<i>` replaced by a copy of `nodes(i)`.
++_filled :: (fn(e : &AstExpr, nodes : &ArrayList(AstExpr), ensures(!ast_expr_is_atom(&r) || ast_expr_is_atom(e))) -> (r : AstExpr))(
++  match(
++    e,
++    Rc(.Atom(_, tok)) => match(
++      tok.*.*.value.*.strip_prefix("__yo_prop_node_"),
++      .Some(digits) => clone_expr_fresh_ids(&nodes(digits.parse(usize).ok().unwrap())),
++      .None => Rc.clone(e.*)
++    ),
++    Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
++      mut(filled) := ArrayList(AstExpr).new();
++      for(args, a => filled.push(recur(a, nodes)));
++      Rc.new(AstExprNode.FnCall(id.*, recur(f, nodes), Rc.new(filled), infix.*, Rc.clone(tok.*)))
++    }
++  )
++);
++/// The definition that `code` writes, with `nodes` in their places.
++_defined :: (fn(code : &String, nodes : &ArrayList(AstExpr), ensures(match(&r, .Ok(e) => !ast_expr_is_atom(e), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))(
++  .Ok(_filled(&try(generate_expr_from_code(code)), nodes))
++);
++/// The two functions for `f`, number `k`: `__yo_prop_<k>`, which makes one trial, and
++/// `__yo_prop_<k>_accepts`, whose parameters are `f`'s and which says whether its
++/// `requires` hold. A clause that cannot run ends the trial there.
++_push_trial :: (fn(f : &PropFunction, k : usize, out : &mut ArrayList(AstExpr), ensures(r.is_err() || (out.len() == (old(out.len()) + usize(2))))) -> (r : Result(unit, AnyError)))({
++  mut(nodes) := ArrayList(AstExpr).new();
++  mut(params) := ArrayList(String).new();
++  mut(drawable) := String.new();
++  mut(draws) := String.new();
++  mut(passed) := ArrayList(String).new();
++  mut(shown) := ArrayList(String).new();
++  for(f.params.indices(), i => {
++    p := f.params.index(i);
++    mark := match(p.passed, .ByValue => "", .Shared => "&", .Exclusive => "&mut ");
++    nodes.push(Rc.clone(p.ty));
++    params.push(`${p.name} : ${mark}__yo_prop_node_${i}`);
++    drawable.push_str(`(!__yo_props.drawable(__yo_prop_node_${i})) => __yo_props.no_generator(u64(${i})), `.as_str());
++    draws.push_str(`mut(__yo_a${i}) := __yo_props.draw(__yo_prop_node_${i}, __yo_t); `.as_str());
++    passed.push(`${mark}__yo_a${i}`);
++    shown.push(`${mark}\${__yo_props.source_of(&__yo_a${i})}`);
++  });
++  clauses := f.params.len();
++  mut(holds) := ArrayList(String).new();
++  for(f.requires.indices(), i => {
++    nodes.push(Rc.clone(f.requires(i)));
++    holds.push(`__yo_clause_or(__yo_prop_node_${clauses + i}, __yo_props.unrun(u64(${i})))`);
++  });
++  asked := if(holds.is_empty(), `true`, holds.join(" && "));
++  out.push(try(_defined(&`__yo_prop_${k}_accepts :: (fn(${params.join(", ")}) -> bool)(${asked})`, &nodes)));
++  // `cond` leaves the other arms unevaluated after one that is known to be true.
++  out.push(
++    try(
++      _defined(
++        &`__yo_prop_${k} :: (fn(__yo_t : &mut __yo_props.Trial) -> unit)(cond(${drawable}true => { ${draws}if(__yo_t.is_shown(), { __yo_t.show(\`${f.name}(${shown.join(", ")})\`); }, { if(__yo_t.asks() && __yo_t.accepts(__yo_prop_${k}_accepts(${passed.join(", ")})), { ${draws}__yo_r := ${f.name}(${passed.join(", ")}); }); }); }))`,
++        &nodes
++      )
++    )
++  );
++  .Ok(())
++});
++/// The program for the functions of `exprs` that are taken.
++prop_harness_program :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) => (out.len() >= usize(4)), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
++  mut(out) := try(without_tests(exprs));
++  out.push(try(generate_expr_from_code(&`__yo_props :: import("std/testing/props-runner")`)));
++  fns := prop_functions(exprs);
++  mut(arms) := String.new();
++  for(fns.indices(), k => {
++    if(fns(k).not_taken.is_none(), {
++      try(_push_trial(fns.index(k), k, &mut out));
++      arms.push_str(`(__yo_k == usize(${k})) => __yo_prop_${k}(__yo_t), `.as_str());
++    });
++  });
++  out.push(try(generate_expr_from_code(&`__yo_prop_call :: (fn(__yo_k : usize, __yo_t : &mut __yo_props.Trial) -> unit)(cond(${arms}true => __yo_panic("yo test --props: no function has this number")))`)));
++  out.push(try(generate_expr_from_code(&`main :: (fn() -> unit)({ __yo_props.run(__yo_prop_call); })`)));
++  out.push(try(generate_expr_from_code(&`export(main)`)));
++  .Ok(out)
++});
++export(Passed, PropParam, PropFunction, prop_functions, prop_harness_program);
+diff --git a/src/test-harness.yo b/src/test-harness.yo
+index 0b60f20332..0884f68ab6 100644
+--- a/src/test-harness.yo
++++ b/src/test-harness.yo
+@@ -144,7 +144,7 @@ _selected_bodies :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(usize
+ /// The file's own top-level expressions, without its `test(...)` forms, its
+ /// `main` and `main` in an `export`, and with the import the harness's
+ /// functions read the environment through.
+-_without_tests :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) => (out.len() <= (exprs.len() + usize(1))), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
++without_tests :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) => (out.len() <= (exprs.len() + usize(1))), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
+   // Here, and not where the module is evaluated: the forms are gone by then.
+   try(reject_idle_tests(exprs));
+   mut(out) := ArrayList(AstExpr).new();
+@@ -213,7 +213,7 @@ _push_part_functions :: (fn(file : &String, exprs : &ArrayList(AstExpr), out : &
+ /// `YO_TEST_PART` names. The hollow gate covers those functions too
+ /// (`is_test_part_body`).
+ test_harness_program :: (fn(entry : &String, exprs : &ArrayList(AstExpr), selected : &ArrayList(usize), ensures(match(&r, .Ok(out) => (out.len() >= usize(3)), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
+-  mut(out) := try(_without_tests(exprs));
++  mut(out) := try(without_tests(exprs));
+   parts := g_test_parts.with(p => p.clone());
+   if(parts.is_empty(), {
+     out.push(try(_test_runner_fn(&String.from("main"), &_selected_bodies(exprs, selected))));
+@@ -256,10 +256,10 @@ test_harness_program :: (fn(entry : &String, exprs : &ArrayList(AstExpr), select
+ test_part_program :: (fn(path : &String, exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(.Some(out)) => (out.len() >= usize(3)), _ => true))) -> (r : Result(Option(ArrayList(AstExpr)), AnyError)))({
+   if(g_test_parts.with(p => p.is_empty()), return(.Ok(.None)));
+   file := canonical_module_path(path);
+-  mut(out) := try(_without_tests(exprs));
++  mut(out) := try(without_tests(exprs));
+   names := try(_push_part_functions(&file, exprs, &mut out));
+   if(names.is_empty(), return(.Ok(.None)));
+   out.push(try(generate_expr_from_code(&`export(${names.join(", ")})`)));
+   .Ok(.Some(out))
+ });
+-export(TestPart, set_test_parts, test_harness_program, test_part_program);
++export(TestPart, set_test_parts, without_tests, test_harness_program, test_part_program);

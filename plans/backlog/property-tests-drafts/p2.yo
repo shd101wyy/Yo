@@ -1,0 +1,23 @@
+Arb :: trait(a : (fn(self : &Self) -> i32));
+impl(i32, Arb(a : (fn(self : &Self) -> i32)(self.*)));
+fields_ok :: (fn(comptime(T) : Type, comptime(i) : usize) -> comptime(bool))({
+  fs :: Type.get_struct_fields(T);
+  cond(
+    (i >= fs.len()) => true,
+    true => {
+      f :: fs.get(i);
+      n :: f.name;
+      ft :: f.field_type;
+      first :: n.slice(0, 1);
+      cond(
+        (first == "_") => false,
+        !Type.impls(ft, Arb) => false,
+        true => fields_ok(T, i + usize(1))
+      )
+    }
+  )
+});
+Point :: struct(x : i32, y : i32);
+Priv :: struct(_x : i32);
+comptime_assert(fields_ok(Point, usize(0)), "point");
+comptime_assert(!fields_ok(Priv, usize(0)), "priv");

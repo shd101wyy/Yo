@@ -1,0 +1,63 @@
+{ Rng } :: import("std/rand");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Tape :: struct(_c : ArrayList(u64), _rng : Rng);
+impl(Tape,
+  new : (fn(seed : u64) -> Self)(Self(_c : ArrayList(u64).new(), _rng : Rng.new(seed))),
+  pick : (fn(self : &mut Self, n : u64) -> u64)({
+    v := if(n == u64(0), self._rng.next_u64(), self._rng.next_below(n));
+    self._c.push(v);
+    v
+  })
+);
+Arbitrary :: trait(
+  arbitrary : (fn(t : &mut Tape) -> Self),
+  source : (fn(self : &Self, out : &mut String) -> unit)
+);
+impl(i32, Arbitrary(
+  arbitrary : (fn(t : &mut Tape) -> Self)(i32(t.pick(u64(100)))),
+  source : (fn(self : &Self, out : &mut String) -> unit)({ out.push_str(`i32(${self.*})`.as_str()); })
+));
+impl(bool, Arbitrary(
+  arbitrary : (fn(t : &mut Tape) -> Self)(t.pick(u64(2)) == u64(1)),
+  source : (fn(self : &Self, out : &mut String) -> unit)({ out.push_str(`${self.*}`.as_str()); })
+));
+impl(generic(T : Type), where(T <: Arbitrary), ArrayList(T), Arbitrary(
+  arbitrary : (fn(t : &mut Tape) -> Self)({
+    mut(xs) := ArrayList(T).new();
+    n := t.pick(u64(4));
+    (mut(i) : u64) = u64(0);
+    while(i < n, i = (i + u64(1)), { xs.push(T.arbitrary(t)); });
+    xs
+  }),
+  source : (fn(self : &Self, out : &mut String) -> unit)({
+    out.push_str("ArrayList(");
+    out.push_str(Type.to_comptime_string(T));
+    out.push_str(").from([");
+    for(self, x => { x.source(out); out.push_str(", "); });
+    out.push_str("])");
+  })
+));
+Point :: struct(x : i32, y : i32);
+Priv :: struct(_x : i32);
+draw_field :: (fn(generic(F : Type), t : &mut Tape, name : &str, where(F <: Arbitrary)) -> F)(F.arbitrary(t));
+drawable :: (fn(comptime(T) : Type) -> comptime(bool))(Type.impls(T, Arbitrary));
+run1 :: (fn(t : &mut Tape) -> unit)({
+  if(drawable(ArrayList(i32)) && drawable(Priv), {
+     p := Point.nope(t);
+  }, {
+     println("skip: Point");
+  });
+  if(drawable(ArrayList(i32)), {
+     p := ArrayList(i32).arbitrary(t);
+     mut(s) := String.new(); p.source(&mut s); println(&s);
+     q := Type.build(Point, t, draw_field);
+     println(`${q.x}`);
+  });
+});
+main :: (fn() -> unit)({
+  mut(t) := Tape.new(u64(7));
+  run1(&mut t); run1(&mut t);
+});
+export(main);
