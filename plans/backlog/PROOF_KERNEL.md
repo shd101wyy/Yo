@@ -1164,7 +1164,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 >
 > 1. **Nothing in them can end a run** (the note in §11.2), in them or in a function that they call.
 > 2. **Nothing in them changes what is there after the check**: no write through a pointer or to a `mut` global, no drop with glue, no
->    C function, no `asm`, no call through a function value. The same holds for a function that they call.
+>    C function, no `asm`, no call through a function value. Nor do they do in C what YIR does not show: name a
+>    `thread_local` (its first use runs the initializer) or a name of a C header (it may be a macro), load or store a value of a type
+>    that only C knows (an atomic's load is an acquire) or reach into a struct that a header defines. The same holds for a function that they call.
 > 3. **A check among them goes on its own verdict.** Where it stays, the outer check stays, whole.
 > 4. **The copy of an `old(...)`** goes when no check reads it any more and both its own statements and its drop pass 1 and 2. A
 >    clone that allocates does not pass.
@@ -1174,7 +1176,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
 > *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
-> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report of
+> its next call finds it again. Each kind of statement is listed once, in `leaves_no_trace` (`src/yir/erase.yo`); what one does unseen
+> is the question `runs_unseen` (`src/yir/unseen.yo`), which the generator asks as well (2027-01-01,
+> `issues/fixed/2027-01-01-erasing-a-proved-check-takes-code-with-it-that-a-name-in-it-runs.md`). 4 is not built: every copy stays. The report of
 > a build that erases says why a proved check stays (`leave_out`, `src/verifier/prove.yo`).
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
