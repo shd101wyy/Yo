@@ -10,10 +10,13 @@
 { println } :: import("std/fmt");
 { Thread } :: import("std/thread");
 depth :: (fn(n : u64) -> u64)(
-  cond((n == u64(0)) => u64(0), true => {
-    r := depth(n - u64(1));
-    (r ^ n) + u64(1)
-  })
+  cond(
+    (n == u64(0)) => u64(0),
+    true => {
+      r := depth(n - u64(1));
+      (r ^ n) + u64(1)
+    }
+  )
 );
 main :: (fn() -> unit)({
   println(depth(u64(5000)).to_string());

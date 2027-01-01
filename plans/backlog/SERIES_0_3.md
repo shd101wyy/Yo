@@ -124,6 +124,9 @@ answer to that question of VERDICTS-128.
   literal ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-3) only if its eval LH-E shows a gain; the surface ratchet,
   its baseline taken at v0.3.0 ([`AUSTRAL_ADOPTION_CANDIDATES`](AUSTRAL_ADOPTION_CANDIDATES.md) AU16).
 - *std:* [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P3 (owned number formatting and parsing; its two S2s are closed, and it is the first half of [`FREESTANDING`](FREESTANDING.md) F2).
+- *Run time:* MT, `main` runs on the process's main thread with 64 MiB, a root asks for more with `main_stack_size`, and an exhausted stack
+  says so ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A2).
+- *Build:* NA, the builtins for C sources and frameworks, `build.target`, and link options of `yo test` (VERDICTS-142 §A1).
 
 **Waits for** v0.2.98 and v0.2.99, which print from YIR, for KE; `yo test --timeout` (SK10, in v0.2.93) as the step
 budget of `--props`, and `Type.build` (in v0.2.89).
@@ -184,7 +187,8 @@ can wait for is that the generated-program job and the probing lanes find no hol
   - a borrowed `for` over an array (N16), tuples of five or more (N5), a computed generic value in a user type
     constructor (N6).
 - *Language:* ASYNC_GENERATORS AG-2 and AG-3.
-- *std:* nothing: NO_LIBC_BY_DEFAULT P7 (Yo's own DNS resolver) left this release on 2027-01-01. Its two S2s are fixed by the helper thread, and it comes with LN2 if a program needs it (VERDICTS-141).
+- *Build:* NB, `build.c_library` and `build.framework` ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §A1).
+- *std:* CE-1, `TaskScope`, `map_concurrent` and `retry` ([`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) §3.10). NO_LIBC_BY_DEFAULT P7 (Yo's own DNS resolver) left this release on 2027-01-01. Its two S2s are fixed by the helper thread, and it comes with LN2 if a program needs it (VERDICTS-141).
 
 **Waits for** KE and `--props` as above; for *Fewer rounds*, TD-1's ranking and the evals corpus (AGENT_ONLY_POSITION
 §10, B4; `scripts/eval/surface` is its start).
@@ -330,12 +334,13 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
    (`std/async/executor`, the simulation executor `std/io/sim`, a blocking `Io`), then the root `global_io` and the
    strict check that a task waits only on its own executor (§16); a blocking await that nothing can complete panics
    ([question](../../issues/questions/2026-12-17-should-a-blocking-await-that-nothing-can-complete-stop-with-a-panic.md)).
-   *Gate:* EX-3's two in-tree executors.
+   What the simulated `Io` takes in is USER_DEFINED_IO_EXECUTORS §11.1. *Gate:* EX-3's two in-tree executors.
 5. **Fast programs.** [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md) CP0 (the counters), then CP2f (a range pass over
    the overflow and index guards, the measured integer-loop gap to Rust; it is a pass over YIR's `check` statements,
    so it follows v0.2.98); the cost of the run-time asserts that no proof erases, from
    v0.3.1's measurement on std. *Gate:* CP0's numbers,
-   published before and after.
+   published before and after. Then `std/simd`, from the first kernel of std that it makes faster than clang's own vectors
+   ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B3).
 6. **The floor.** Since 2027-01-01 ([`VERDICTS-141`](../verdicts/VERDICTS-141-no-libc-is-a-target-not-the-default.md))
    no libc is not the default on Linux, and there is no `--libc` flag and no flip (NO_LIBC_BY_DEFAULT P9 is void).
    The theme is [`FREESTANDING`](FREESTANDING.md) §8, one table for both plans: M1 (static musl gets Yo's own
@@ -346,7 +351,8 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
 7. **Packages.** The package boundary and the orphan rule decided
    ([question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md);
    LANGUAGE_FEATURE_CANDIDATES N2); a dependency is sealed unless its consumer lists more, the capability allow list
-   per package (ROC_ADOPTION_CANDIDATES RO1, on AGENT_ONLY_POSITION SG-2); PACKAGE_SOURCES_AND_MIRRORS stage 2
+   per package (ROC_ADOPTION_CANDIDATES RO1, on AGENT_ONLY_POSITION SG-2); the C flags that a dependency may set are a
+   list (VERDICTS-142 §A1); PACKAGE_SOURCES_AND_MIRRORS stage 2
    (tarball sources, a mirror chain, `yo cache export` and `yo cache verify`); the manifest's `yo` version is
    enforced ([question](../../issues/questions/manifest-package-yo-msrv-field-is-parsed-but-never-enforced.md)).
    *Gate:* all four before a package from outside exists.
@@ -371,7 +377,8 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
 - HTTP server keep-alive ([`ASYNC_DEADLINE_COMBINATOR`](ASYNC_DEADLINE_COMBINATOR.md));
 - [`RAW_AND_FENCED_STRING_LITERALS`](RAW_AND_FENCED_STRING_LITERALS.md);
 - JSON helpers over the shape forms ([`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) RF-J);
-- `TaskScope`, `try_join_all`, `retry` and `Backoff` ([`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) CE-1);
+- `display_width`, then `graphemes`; `inflate` and `gunzip` ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B1, §B2);
+- `Instant.now_on(io)`, the clock read beside a timer ([`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) §11.1);
 - `Wrapping(T)` and `Saturating(T)` (LANGUAGE_FEATURE_CANDIDATES N15), and the rows marked "std filler" in its §9;
 - typed HTTP and TLS errors
   ([question](../../issues/questions/2026-12-09-should-std-type-the-http-and-tls-errors.md));
@@ -403,4 +410,4 @@ ends. The proofs of §5 go before all of them, and so does what is left of the c
 | A threaded evaluator (PARALLEL_COMPILATION P5), a migrating executor (USER_DEFINED_IO_EXECUTORS EX-4), files, sockets and threads on Linux without a C library (FREESTANDING LN2 and LN3) | Each waits for the measurement or the program its plan names. Freestanding targets left this row on 2027-01-01: they are planned in [`FREESTANDING`](FREESTANDING.md). Windows without the CRT (NO_LIBC_BY_DEFAULT P10) was dropped that day (VERDICTS-141) |
 | The async runtime written in Yo ([`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) §5) | One epoll backend as an experiment, after FREESTANDING LN2 (it was "after NO_LIBC_BY_DEFAULT P9"; P9 is void) |
 | Async coroutines | Not planned ([`COROUTINES`](../reference/COROUTINES.md) Q7) |
-| The candidate catalogues ([`plans/README.md`](../README.md)) and LANGUAGE_FEATURE_CANDIDATES §2 (SIMD), §4 (rest and prefix patterns), §6 (`Soa`) and §9; the last section of [`FORMAL_VERIFICATION`](FORMAL_VERIFICATION.md) | Pull-only: an item enters a release when a release needs it |
+| The candidate catalogues ([`plans/README.md`](../README.md)) and LANGUAGE_FEATURE_CANDIDATES §4 (rest and prefix patterns), §6 (`Soa`) and §9; the last section of [`FORMAL_VERIFICATION`](FORMAL_VERIFICATION.md) | Pull-only: an item enters a release when a release needs it |
