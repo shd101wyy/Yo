@@ -12,7 +12,7 @@ probing lanes met, grouped by cause. Measured on develop `64f33c710`. Related op
 `issues/fixed/2026-10-29-e0920-calls-a-shared-projection-binding-a-mut-borrow.md`,
 `issues/2026-11-07-origin-mismatch-diagnostics-print-the-declared-type-without-its-origins.md`,
 `issues/2026-11-07-e0909-is-raised-with-three-meanings-under-one-registry-entry.md`,
-`issues/2026-11-07-yo-explain-e0911-e0912-e0910-teach-the-pre-decision-43-model.md`,
+`issues/fixed/2026-11-07-yo-explain-e0911-e0912-e0910-teach-the-pre-decision-43-model.md`,
 `issues/2026-11-10-e0926-prints-a-double-reference-for-a-reference-binding-bound-from-a-call.md`.
 
 ## 1. The place printed is not a place

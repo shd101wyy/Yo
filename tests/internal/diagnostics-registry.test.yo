@@ -71,6 +71,17 @@ _check_entry :: (fn(e : &Explain, label : &String) -> unit)({
   assert(e.why.len() > usize(0), `${label}: English why empty`);
   assert(e.why_zh.len() > usize(0), `${label}: Chinese why empty`);
 });
+/// An entry states the rule as it is: what a release changed is in the release
+/// notes (issues/fixed/2026-12-06-yo-explain-e0901-says-a-string-is-implicitly-copyable-and-e0009-narrates-a-release.md).
+_tells_no_history :: (fn(code : &String, text : &String) -> unit)({
+  (words : Array(&(str, static), usize(7))) = ["v0.2.", "was deleted", "were deleted", "this was an error", "Generation A", "已被删除", "成为错误之前"];
+  for(&words, w => assert(!text.contains(w.*), `${code}: the text tells history ("${w}")`));
+});
+test("no registry entry tells the history of its rule", {
+  for(registry_entries(), e => {
+    for(&[e.title.clone(), e.title_zh.clone(), e.summary.clone(), e.summary_zh.clone(), e.explanation.clone(), e.explanation_zh.clone(), e.why.clone(), e.why_zh.clone()], text => _tells_no_history(&e.code, text));
+  });
+});
 test("every code the classifier emits has a registry entry", {
   mut(codes) := ArrayList(String).new();
   codes.push(String.from(E_UNEXPECTED_TOKEN));

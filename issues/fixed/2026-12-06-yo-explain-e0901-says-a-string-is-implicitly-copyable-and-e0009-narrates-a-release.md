@@ -3,7 +3,7 @@
 **Severity:** S3: the offline explanation an agent reads to repair a diagnostic describes a copy rule the compiler no longer has. No program is miscompiled.
 
 - Filed: 2026-12-06 by lane `docs-sweep-1205` (the user-docs sweep), which leaves `src/` untouched.
-- Status: open.
+- Status: fixed (v0.3.0).
 - Reproduces with a develop-built binary at `271e3ef99` (E-3d lane, v0.2.83 tree).
 
 ## Reproducer
@@ -53,6 +53,9 @@ For a non-`Copy` type, `sink(x) : T` and `x : T` both move. A `Copy` argument to
 
 ## Fix
 
-- E0901: drop the parenthesis, or say that `sink(x) : T` takes the argument by value, as a plain parameter of a non-`Copy` type does.
-- E0009: keep the list of rejected spellings and their replacements, without the release number.
-- Test: a cli-case of `yo explain E0901` and `yo explain E0009` whose golden lacks both sentences.
+E0901 lost the parenthesis in an earlier change. E0009 lists what is not a spelling of Yo and what to write, with no release and no
+"deleted". The other entries that told what a release had changed (E0401, E0613, E0614, E0621, E0634, E0913, E0915, E0917, E0920,
+E0948) say the rule alone.
+
+`tests/internal/diagnostics-registry.test.yo` ("no registry entry tells the history of its rule") reads every text of every entry,
+and the cli-case `deleted-borrow-mode-words-are-e0009` prints E0009.

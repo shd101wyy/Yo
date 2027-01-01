@@ -2,7 +2,7 @@
 
 **Severity:** S3: the explanation forbids a program that compiles, so a reader restructures code that is right.
 
-- **Status:** open. The same in English and Chinese.
+- **Status:** fixed (v0.3.0). The same in English and Chinese.
 - **Found:** 2027-01-01, by the documentation pass for v0.3.0.
 
 ## Reproducer
@@ -37,4 +37,5 @@ its first one is wrong for `&h.*.items` with `h` an `Rc`. The Chinese page is it
 
 ## Fix
 
-Name the `Rc` beside the `Arc` in both languages of the entry, and re-record the CLI cases that print it.
+Both languages of the entry say that a shared borrow may pass through the dereference of an `Rc` or an `Arc`, and that a raw
+pointer and an index into a collection may not be on the way. No CLI case prints the entry.

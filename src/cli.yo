@@ -13829,7 +13829,7 @@ Usage:
 yo compile <file> [options]      Compile a '.yo' file
 Examples:
   $ yo compile main.yo -o app
-  $ yo compile main.yo -cc clang -o app
+  $ yo compile main.yo --cc clang -o app
   $ yo compile main.yo --target x86_64-unknown-linux-gnu -o app
   $ yo compile main.yo -l m -o app
   $ yo compile main.yo -I./include -L./lib -l mylib -o app
@@ -13837,8 +13837,8 @@ Examples:
   $ yo compile main.yo -g -o app_debug
   $ yo compile main.yo --optimize 2 -s --cflags='-march=native' -o app
   $ yo compile main.yo --optimize 2 --emit-chunks 16 -o app
-                                 Split the emitted C into 16 translation units
-                                 (opt-in; implies LTO, --no-chunk-lto opts out)
+                                 Compile the C in 16 units, with LTO
+                                 (--no-chunk-lto turns the LTO off)
 
 yo build [steps] [options]       Build project using build.yo
 Examples:
@@ -13868,13 +13868,13 @@ yo toolchain <path|install>      Manage the bundled C toolchain
 
 yo test [path] [options]         Run tests
 Example:
-  $ yo test                      Run all *.test.yo files in the workspace
+  $ yo test                      Run the *.test.yo files under the current directory
   $ yo test ./tests              Run all *.test.yo files in ./tests directory
   $ yo test ./some-file.yo       Run tests in some-file.yo
   $ yo test ./tests --list       List the tests without running them
   $ yo test ./tests --json       One JSON line per test, plus a summary line
 
-yo check <path>... [options]     Type-check without generating C
+yo check <path>... [options]     Type-check without generating code
 Examples:
   $ yo check ./src               Check every .yo file under ./src
   $ yo check main.yo --error-format json
@@ -13882,7 +13882,7 @@ Examples:
 
 yo fix [path] [options]          Apply the compiler's mechanical repairs
 Example:
-  $ yo fix ./src                 Rename misspelled names the compiler can name
+  $ yo fix ./src                 Repair each error that has exactly one repair
 
 yo fmt [paths...] [options]      Format Yo source files
 Examples:
@@ -13920,14 +13920,20 @@ yo public-safe-report [path]     List public fns that expose raw pointers
 
 yo --help                        Show this help message
 yo <subcommand> --help           Show help for a subcommand
-yo --version                     Show version number`,
+yo --version                     Show version number
+
+Options of every subcommand:
+  --error-format <fmt>           human, short, json or sarif (also YO_ERROR_FORMAT)
+  --color <when>                 auto, always or never (also YO_COLOR)
+  --lang <en|zh-CN>              Language of the help and of yo explain (also YO_LANG)
+  --std-path <dir>               Use this std library directory`,
       `
 用法：
 
 yo compile <file> [options]      编译 '.yo' 文件
 示例：
   $ yo compile main.yo -o app
-  $ yo compile main.yo -cc clang -o app
+  $ yo compile main.yo --cc clang -o app
   $ yo compile main.yo --target x86_64-unknown-linux-gnu -o app
   $ yo compile main.yo -l m -o app
   $ yo compile main.yo -I./include -L./lib -l mylib -o app
@@ -13935,8 +13941,8 @@ yo compile <file> [options]      编译 '.yo' 文件
   $ yo compile main.yo -g -o app_debug
   $ yo compile main.yo --optimize 2 -s --cflags='-march=native' -o app
   $ yo compile main.yo --optimize 2 --emit-chunks 16 -o app
-                                 把生成的 C 拆成 16 个翻译单元
-                                 （可选；隐含 LTO，--no-chunk-lto 可退出）
+                                 把 C 分成 16 个单元编译，并启用 LTO
+                                 （--no-chunk-lto 关闭 LTO）
 
 yo build [steps] [options]       使用 build.yo 构建项目
 示例：
@@ -13960,19 +13966,19 @@ yo add <spec>                    把依赖写入 yo.toml 并抓取
 
 yo remove <name>                 从 yo.toml 删除依赖
 yo install                       抓取 yo.toml 声明的依赖并写入 yo.lock
-yo update [name...]              在范围内重新解析依赖
+yo update [name...]              重新解析依赖（--latest 提升版本范围）
 yo cache <path|clean|gc>         管理全局依赖存储
 yo toolchain <path|install>      管理自带的 C 工具链
 
 yo test [path] [options]         运行测试
 示例：
-  $ yo test                      运行工作区内全部 *.test.yo 文件
+  $ yo test                      运行当前目录下的全部 *.test.yo 文件
   $ yo test ./tests              运行 ./tests 目录下的全部 *.test.yo 文件
   $ yo test ./some-file.yo       运行 some-file.yo 中的测试
   $ yo test ./tests --list       只列出测试，不运行
   $ yo test ./tests --json       每个测试一行 JSON，最后一行摘要
 
-yo check <path>... [options]     只做类型检查，不生成 C
+yo check <path>... [options]     只做类型检查，不生成代码
 示例：
   $ yo check ./src               检查 ./src 下的每个 .yo 文件
   $ yo check main.yo --error-format json
@@ -13980,7 +13986,7 @@ yo check <path>... [options]     只做类型检查，不生成 C
 
 yo fix [path] [options]          应用编译器已算出的机械修复
 示例：
-  $ yo fix ./src                 重命名编译器能指名的拼写错误
+  $ yo fix ./src                 修复每个只有唯一修法的错误
 
 yo fmt [paths...] [options]      格式化 Yo 源文件
 示例：
@@ -14018,7 +14024,13 @@ yo public-safe-report [path]     列出暴露裸指针的公开函数
 
 yo --help                        显示本帮助
 yo <subcommand> --help           显示子命令帮助
-yo --version                     显示版本号`
+yo --version                     显示版本号
+
+所有子命令都接受的选项：
+  --error-format <fmt>           human、short、json 或 sarif（亦可设 YO_ERROR_FORMAT）
+  --color <when>                 auto、always 或 never（亦可设 YO_COLOR）
+  --lang <en|zh-CN>              帮助与 yo explain 的语言（亦可设 YO_LANG）
+  --std-path <dir>               使用该标准库目录`
     ).as_str()
   );
   h
@@ -14179,9 +14191,7 @@ Options:
                             clang 17 or newer, zig or bundled (the default for Linux
                             and macOS), or as C (for the other targets)
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
-                            Use 2 for real builds, s to optimize for size.
-                            Any level above 0 also enables the LTO
-                            pairing that --emit-chunks requires.
+                            Use 2 for real builds, s to optimize for size
   -g, --debug-symbols       Emit debug symbols
   -s, --strip               Strip the output binary
   --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc, or bundled:
@@ -14194,24 +14204,28 @@ Options:
   -D, --define <N[=V]>      Preprocessor define for the C compile
   -I <dir> / -L <dir>       Include / library search path
   -l <name>                 Link a library
-  --extern <spec>           Extern library spec (pkg-config integration)
+  --extern <file>           Compile and link this file too: a C source, an object
+                            or a library (repeatable)
   --static                  Static link
   --static-library          Build a static library instead of an executable
   --shared-library          Build a shared library (lib<name>.dylib/.so/.dll)
-  --sanitize <kind>         Sanitizer (address|thread|undefined)
-  --disable-sanitize        Drop sanitizer flags added by defaults
+  --sanitize <kind>         Sanitizer (address|leak|thread|undefined)
+  --disable-sanitize        No effect: a compile has no sanitizer without --sanitize
   --max-frame-size <bytes>  Fail the C compile when an async frame is larger
-  --emit-c                  Print the generated C to stdout and stop
+  --emit-c                  Print the generated C to stdout too; with
+                            --skip-c-compiler the compile stops after it
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
   --emit-llvm <path>        With --backend llvm: write the LLVM IR to <path>, and the C
                             that belongs to it beside it (app.ll: app_chunk000.c, ...)
-  --emit-deps <path>        Write the files this compile read, one per line
+  --emit-deps <path>        Write the files this compile read, one per line with
+                            its SHA-256
   --report                  List every check of the entry file: proved, runs or cannot run
   --contracts-notice <path> Write the unchecked clauses to <path>, not to stderr (yo build reports them once)
   --verify-package <root>   Count the unchecked clauses of every module of the package at <root> (not std, not a dependency), not only the entry's (yo build passes it)
   --skip-c-compiler         Generate C but skip the C compile
   --skip-codegen            Evaluate only (no C generation)
-  --emit-chunks <n|auto>    Split emitted C into n translation units (implies LTO);
+  --emit-chunks <n|auto>    Split the C into n translation units, linked with LTO at
+                            --optimize 1 and above;
                             auto picks n from emitted size and core count (YO_JOBS overrides)
   --chunk-by <name|module>  Group chunked units by C name (default) or by defining module
                             (an edit then dirties only the edited module's units)
@@ -14249,8 +14263,7 @@ Examples:
   --backend <c|llvm>        函数的编译方式：LLVM IR（需要 clang 17 或更新版本、zig 或
                             bundled；Linux 和 macOS 的默认值）或 C（其他目标）
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
-                            真实构建请用 2，s 为优化体积。大于 0 的级别
-                            还会启用 --emit-chunks 所依赖的 LTO 配对。
+                            真实构建请用 2，s 为优化体积
   -g, --debug-symbols       生成调试符号
   -s, --strip               剥离输出二进制
   --cc, --c-compiler <cc>   使用的 C 编译器（clang|gcc|zig|emcc，或 bundled：
@@ -14263,24 +14276,25 @@ Examples:
   -D, --define <N[=V]>      C 编译阶段的预处理器宏定义
   -I <dir> / -L <dir>       头文件 / 库文件搜索路径
   -l <name>                 链接一个库
-  --extern <spec>           外部库规格（pkg-config 集成）
+  --extern <file>           同时编译并链接该文件：C 源文件、目标文件或库（可重复）
   --static                  静态链接
   --static-library          构建静态库而非可执行文件
   --shared-library          构建动态库（lib<name>.dylib/.so/.dll）
-  --sanitize <kind>         清理器（address|thread|undefined）
-  --disable-sanitize        去掉默认追加的清理器标志
+  --sanitize <kind>         清理器（address|leak|thread|undefined）
+  --disable-sanitize        没有作用：不写 --sanitize 时编译本来就没有清理器
   --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
-  --emit-c                  把生成的 C 打印到 stdout 然后停止
+  --emit-c                  同时把生成的 C 打印到 stdout；加上
+                            --skip-c-compiler 则在此之后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
   --emit-llvm <path>        与 --backend llvm 一起使用：把 LLVM IR 写到 <path>，
                             属于它的 C 写在旁边（app.ll：app_chunk000.c 等）
-  --emit-deps <path>        把本次编译读取的文件逐行写入该文件
+  --emit-deps <path>        把本次编译读取的文件写入该文件，每行一个，附 SHA-256
   --report                  列出入口文件的每一项检查：proved、runs 或 cannot run
   --contracts-notice <path> 把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
   --verify-package <root>   统计 <root> 处包的每个模块（不含 std 与依赖）中未检查的子句，而不只是入口的（yo build 会传入）
   --skip-c-compiler         只生成 C，跳过 C 编译
   --skip-codegen            只做求值（不生成 C）
-  --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元（隐含 LTO）；
+  --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元，--optimize 1 及以上时用 LTO 链接；
                             auto 按产物大小与核数选 n（可用 YO_JOBS 覆盖）
   --chunk-by <name|module>  分块按 C 名字（默认）或按定义模块分组
                             （按模块时一次编辑只使被改模块所在的单元失效）
@@ -14338,6 +14352,7 @@ Options:
   --profile                 Under --watch: one line per round, with its time
   -v, --verbose             Verbose output
   --std-path <dir>          Override the std library directory
+  -- <args>                 Pass the rest to the program that the run step starts
 
 Examples:
   $ yo build                Build all artifacts
@@ -14371,6 +14386,7 @@ Examples:
   --profile                 配合 --watch：每轮输出一行，包含该轮耗时
   -v, --verbose             详细输出
   --std-path <dir>          覆盖标准库目录
+  -- <args>                 其余参数传给 run 步骤启动的程序
 
 示例：
   $ yo build                构建全部产物
@@ -14383,7 +14399,8 @@ Examples:
       tr(
         `Usage: yo test [path] [options]
 
-Run *.test.yo files (a file, a directory tree, or the whole workspace).
+Run the *.test.yo files of a file or a directory tree (default: the current
+directory).
 
 Options:
   -b, --bail                Stop after the first failure
@@ -14403,7 +14420,8 @@ Options:
                             human output is suppressed
   --json-summary            Append the {"passed","failed","total"} line to the
                             human summary
-  -p, --parallel <n>        Accepted for compatibility (v1 runs sequentially)
+  -p, --parallel <n>        No effect: the files run one after another
+                            (YO_TEST_FORK runs several at a time)
   --timeout <seconds>       Stop a test that runs longer and report it as failed;
                             the tests after it still run (default 60, 0 = no
                             limit). The limit is on each test's run, not on the
@@ -14419,7 +14437,7 @@ Options:
   --disable-sanitize        Skip AddressSanitizer linkage
   --prove-checks            Prove what can be proved of every check first, and fail a
                             test that fails a proved one
-  -k, --keep-generated-files  Keep generated batch files
+  -k, --keep-generated-files  No effect: YO_KEEP_BATCH=1 keeps the generated files
   --profile                 Print per-phase timing
   --std-path <dir>          Override the std library directory
 
@@ -14436,14 +14454,14 @@ Environment:
                             the file is done; output stays in file order
 
 Examples:
-  $ yo test                       All tests in the workspace
+  $ yo test                       All tests under the current directory
   $ yo test ./tests --bail
   $ yo test ./tests/fs/temp.test.yo --test-name-pattern "Drop"
   $ yo test ./tests --list
   $ yo test ./tests/fs --json`,
         `用法：yo test [path] [options]
 
-运行 *.test.yo 文件（单个文件、目录树或整个工作区）。
+运行某个文件或目录树中的 *.test.yo 文件（默认：当前目录）。
 
 选项：
   -b, --bail                首次失败后停止
@@ -14459,7 +14477,8 @@ Examples:
                             （file、name、status、duration_ms；失败时附 message
                             与 output），最后一条 "summary" 事件；不打印人读输出
   --json-summary            在人读摘要后追加 {"passed","failed","total"} 一行
-  -p, --parallel <n>        仅为兼容保留（v1 顺序执行）
+  -p, --parallel <n>        没有作用：各文件依次运行
+                            （YO_TEST_FORK 可同时运行多个）
   --timeout <seconds>       运行超过该秒数的测试会被停止并记为失败，其后的测试
                             照常运行（默认 60，0 = 不限时）。限制的是每个测试的
                             运行时间，不含编译
@@ -14473,7 +14492,7 @@ Examples:
                             结束时仍有存活块的测试失败
   --disable-sanitize        跳过 AddressSanitizer 链接
   --prove-checks            先证明每一项能证明的检查；测试触发已证明的检查即失败
-  -k, --keep-generated-files  保留生成的批次文件
+  -k, --keep-generated-files  没有作用：YO_KEEP_BATCH=1 会保留生成的文件
   --profile                 打印分阶段耗时
   --std-path <dir>          覆盖标准库目录
 
@@ -14489,7 +14508,7 @@ Examples:
                             它的 fork 中运行，跑完即退出；输出保持文件顺序
 
 示例：
-  $ yo test                       工作区内的全部测试
+  $ yo test                       当前目录下的全部测试
   $ yo test ./tests --bail
   $ yo test ./tests/fs/temp.test.yo --test-name-pattern "Drop"
   $ yo test ./tests --list
@@ -14514,9 +14533,9 @@ Options:
                             name holds _ or upper case to kebab-case
                             (array_list.yo -> array-list.yo) and rewrite
                             the imports, [modules] entries and build.yo
-                            roots that reach them; an import that no
-                            longer resolves is pointed at the one module
-                            its kebab-case spelling reaches. Prints the
+                            roots that reach them; an import that does
+                            not resolve is pointed at the one module its
+                            kebab-case spelling reaches. Prints the
                             rename map
   --generic-bounds          Write the bounds the error E0634 asks for:
                             x + y in a generic body adds
@@ -14533,7 +14552,7 @@ Options:
                             unsafe(...) that wraps none (E1001, E1002).
                             Run it again until it reports nothing
   --sink                    Rewrite every sink(x) : T parameter to x : T
-                            (the sink word is deleted, E0009). Reads
+                            (sink is no word of Yo, E0009). Reads
                             tokens only, so a file that does not evaluate
                             is rewritten too
   --loop-clauses            Move the invariant(...) and the decreases(...)
@@ -14592,7 +14611,7 @@ Examples:
   --module-names            把名字含 _ 或大写字母的每个模块文件与目录重命名
                             为 kebab-case（array_list.yo -> array-list.yo），
                             并改写指向它们的 import、[modules] 条目与
-                            build.yo 的 root；不再能解析的 import 改为指向其
+                            build.yo 的 root；不能解析的 import 改为指向其
                             kebab-case 写法所指的唯一模块。打印重命名映射
   --generic-bounds          写出错误 E0634 要求的约束：泛型函数体中的
                             x + y 添加 where(T <: Add(T)(Output :: T))，
@@ -14606,8 +14625,8 @@ Examples:
                             unsafe(...)，并去掉不包含任何原始操作的
                             unsafe(...)（E1001、E1002）。请重复运行，直到
                             不再报告
-  --sink                    把每个 sink(x) : T 参数改写为 x : T（sink 已删除，
-                            E0009）。只读取词法单元，因此不能求值的文件也会
+  --sink                    把每个 sink(x) : T 参数改写为 x : T（Yo 没有 sink
+                            这个词，E0009）。只读取词法单元，因此不能求值的文件也会
                             被改写
   --loop-clauses            把位于循环体开头的 invariant(...) 与 decreases(...)
                             移到循环头部：
@@ -14650,10 +14669,10 @@ Examples:
       tr(
         `Usage: yo check <file-or-dir>... [options]
 
-Type-check .yo files with the evaluator only (no C generation). Every path
-is checked; the run fails when any file fails. Note the
-async state-machine restrictions are enforced in codegen, so check passes
-over them — use 'yo compile --skip-c-compiler' to catch that class.
+Type-check .yo files with the evaluator only (no code generation). Every
+path is checked; the run fails when any file fails. The restrictions on an
+async state machine are checked in code generation, so check passes over
+them: 'yo compile --skip-c-compiler' reports them.
 
 Options:
   --exclude <path>          Exclude a directory/file (repeatable)
@@ -14661,6 +14680,7 @@ Options:
   --format <text|json>      The form of the report
   --explain <fn>            With --report: the checks of one function, with the reasons
   --proofs-to <file>        With --report: write the accepted theorems in Lean's export format
+  --test-bodies             Report the errors in the bodies of tests too
   --watch                   Re-check on source changes
   --watch-once              One watch iteration (for scripting)
   --poll-ms <ms>            Watch poll interval
@@ -14673,10 +14693,9 @@ Examples:
   $ yo check ./std --exclude std/libc`,
         `用法：yo check <file-or-dir>... [options]
 
-只用求值器对 .yo 文件做类型检查（不生成 C）。每个路径都会检查，任一
-文件失败则整次运行失败。注意异步状态机的限制
-是在代码生成阶段检查的，check 会放过它们——这类问题请用
-'yo compile --skip-c-compiler' 来捕捉。
+只用求值器对 .yo 文件做类型检查（不生成代码）。每个路径都会检查，任一
+文件失败则整次运行失败。异步状态机的限制在代码生成阶段检查，check 会
+放过它们：'yo compile --skip-c-compiler' 会报告它们。
 
 选项：
   --exclude <path>          排除目录/文件（可重复）
@@ -14684,6 +14703,7 @@ Examples:
   --format <text|json>      报告的格式
   --explain <fn>            与 --report 同用：某个函数的检查及原因
   --proofs-to <file>        与 --report 同用：以 Lean 的导出格式写出被接受的定理
+  --test-bodies             同时报告测试体中的错误
   --watch                   源码变化时重新检查
   --watch-once              只做一轮监听检查（供脚本使用）
   --poll-ms <ms>            监听轮询间隔
@@ -15390,7 +15410,7 @@ Queries:
   yo context --list              Every module, one line each, with item counts
   yo context <module>            One module's items (a full path such as
                                  std/collections/array-list, a unique last
-                                 segment such as array_list, or a unique suffix)
+                                 segment such as array-list, or a unique suffix)
   yo context <module> <name>     One item's full entry; a method is <Type>.<name>
   yo context <name>              A name across the corpus: one hit prints its
                                  entry, several print the ranked list
@@ -15436,7 +15456,7 @@ Examples:
   yo context --list              列出全部模块，每行一个，附条目数
   yo context <module>            某个模块的条目（完整路径如
                                  std/collections/array-list、唯一的末段如
-                                 array_list，或唯一的后缀）
+                                 array-list，或唯一的后缀）
   yo context <module> <name>     某个条目的完整说明；方法写作 <Type>.<name>
   yo context <name>              在整个语料中查找名字：唯一命中时输出其说明，
                                  多个命中时输出排序后的列表

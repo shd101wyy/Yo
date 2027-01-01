@@ -1848,14 +1848,11 @@ _evaluate_property_access_node :: (
       },
       .None => ()
     );
-    // `v.*` where `v` is a BORROW (a `&T`/`&mut T` parameter or a local
-    // borrow `y := &x`): a borrow is a mode on the binding, not a type, and
-    // it reads as its value — `.*` on a borrow arrives with decision 43.
-    // Without this check the expression fell through to the property lookup,
-    // which left it with no ExprInfo (a scalar pointee), so the failure
-    // surfaced as the evaluator internal
-    // "check_if_function_parameter_matches_argument: arg has no ExprInfo" far
-    // from the `.*`, or as E0406 "No field `*` on S" for a struct pointee
+    // One `.*` too many on a BORROW (a `&T`/`&mut T` parameter or a local
+    // borrow `y := &x`): `v.*` has returned above with the value, so the
+    // second `.*` of `v.*.*` has nothing to read through. Without this check
+    // it falls through to the property lookup, which leaves it with no
+    // ExprInfo
     // (issues/fixed/2026-10-17-a-dereference-of-a-borrow-parameter-in-a-closure-reports-an-internal-error.md).
     // A type that DECLARES a field named `*` keeps the field read: that is
     // the atomic idiom (`AtomicBool :: atomic(ref(struct((*) : atomic_bool)))`
@@ -1878,8 +1875,8 @@ _evaluate_property_access_node :: (
                   with_code(
                     format_error_message_with_help(
                       ast_expr_token(expr),
-                      `\`${deref_b_name}\` is a \`${deref_b_mode}\` borrow: a borrow reads as its value, and \`.*\` does not apply to a borrow.`,
-                      Option(String).Some(`read the value directly — \`${deref_b_name}\` already is the value (\`${deref_b_name}.field\` for a field, \`${deref_b_name}(i)\` for an element); \`.*\` is for raw pointers (\`unsafe(p.*)\`), \`Deref\` wrappers (\`b.*\`) and a type's own \`*\` field (std's atomics)`)
+                      `One \`.*\` too many: \`${deref_b_name}\` is a \`${deref_b_mode}\` borrow, and \`${deref_b_name}.*\` is the value it refers to, with nothing behind it to read through.`,
+                      Option(String).Some(`write \`${deref_b_name}.*\` for the value, \`${deref_b_name}.field\` for a field and \`${deref_b_name}(i)\` for an element`)
                     ),
                     E_DEREF_OF_BORROW
                   )
