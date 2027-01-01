@@ -17,7 +17,7 @@
 { TypeValue, t_slot_pointee, t_slot_is_borrow, t_refine_inner, SharedList, shared_list } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name, bump_trait_impl_epoch } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type } :: import("../types/guards.yo");
+{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type, get_adopted_extern_c_type, register_adopted_extern_c_type, type_decl_id } :: import("../types/guards.yo");
 { type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 { TypeMark } :: import("../types/compatibility.yo");
@@ -1628,6 +1628,9 @@ ModuleWalkData :: struct(
   impls : ArrayList(PendingDef),
   /// index in begin_exprs → its entry (the walker's per-statement check).
   by_index : HashMap(usize, PendingDef),
+  /// The names that a `c_include` of the module declares as types, each with its
+  /// C spelling. A Yo type of one of them is laid out by the header.
+  header_types : HashMap(String, String),
   /// The statement that the walker is at; those above it have run or are in
   /// `defs`.
   reached : RefCell(usize),
@@ -3092,6 +3095,66 @@ _impl_receiver :: (fn(e : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(e
     Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
+/// The type that the `c_include` member `member` declares, `Name : Type` or
+/// `Name : c_type("<C spelling>")`: its name and its C spelling.
+header_type_member :: (fn(member : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(member))) -> (r : Option(Tuple(String, String))))({
+  if(!ast_expr_is_fn_call_of(member, BK_COLON, .Some(usize(2))), {
+    return(.None);
+  });
+  pair := match(member, Rc(.FnCall(_, _, Rc(pair), _, _)) => pair.clone(), Rc(.Atom(..)) => return(.None));
+  name := ast_expr_token(&pair(usize(0))).*.value.*.clone();
+  said := Rc.clone(pair(usize(1)));
+  if(ast_expr_is_atom(&said), {
+    return(if(ast_expr_token(&said).*.value.* == "Type", .Some((name.clone(), name)), .None));
+  });
+  if(!ast_expr_is_fn_call_of(&said, "c_type", .Some(usize(1))), {
+    return(.None);
+  });
+  quoted := match(&said, Rc(.FnCall(_, _, Rc(args), _, _)) => ast_expr_token(&args(usize(0))).*.value.*.clone(), Rc(.Atom(..)) => return(.None));
+  if((quoted.len() > usize(2)) && quoted.starts_with("\""), .Some((name, quoted.substring(usize(1), quoted.len() - usize(1)))), .None)
+});
+/// The types that the `c_include`s among the module-level statements `stmts`
+/// declare, by their names.
+_header_types_of :: (fn(stmts : &ArrayList(AstExpr), ensures(!stmts.is_empty() || r.is_empty())) -> (r : HashMap(String, String)))({
+  mut(found) := HashMap(String, String).new();
+  for(stmts, stmt => {
+    said := match(
+      stmt,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(stmt, BK_CONST, .Some(usize(2))), Rc.clone(args(usize(1))), Rc.clone(stmt.*)),
+      Rc(.Atom(..)) => Rc.clone(stmt.*)
+    );
+    if(ast_expr_is_fn_call_of(&said, BK_C_INCLUDE, .None), {
+      match(
+        &said,
+        Rc(.FnCall(_, _, Rc(members), _, _)) => for(
+          members,
+          member => match(
+            header_type_member(member),
+            .Some((name, c_name)) => {
+              _before := found.insert(name, c_name);
+            },
+            .None => ()
+          )
+        ),
+        Rc(.Atom(..)) => ()
+      );
+    });
+  });
+  found
+});
+/// The definition `def` of the walk `walk` is evaluated. A Yo type that a
+/// `c_include` of the module says a header lays out is the header's from here
+/// on, wherever the `c_include` stands: its size, the addresses of its fields
+/// and its derived impls are asked before the walk reaches the statement, which
+/// then adds the header's name.
+note_type_of_a_header :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
+  c_name := match(walk.*.*.header_types.get(&def.*.*.name).cloned(), .Some(found) => found, .None => return(()));
+  variable := match(def.*.*.variable(), .Some(found) => found, .None => return(()));
+  ty := match(variable.*.value().get(usize(0)), .Some(Rc(.TypeVal(found))) => Rc.clone(found), _ => return(()));
+  if(get_adopted_extern_c_type(&ty).is_none(), {
+    match(type_decl_id(&ty), .Some(id) => register_adopted_extern_c_type(&id, &c_name, &String.new()), .None => ());
+  });
+});
 /// The statements of a module as they are evaluated: an `impl` that holds several
 /// parts, the type's own members (`name : value`) and trait entries, is an `impl`
 /// for each part, with the binders, clauses and the receiver of the whole. A member
@@ -3586,6 +3649,7 @@ begin_module_walk :: (
       defs : defs.clone(),
       impls : impls,
       by_index : by_index,
+      header_types : _header_types_of(begin_exprs),
       reached : RefCell(usize).new(usize(0)),
       declaring : RefCell(Option(HashMap(String, ArrayList(usize)))).new(.None)
     )
@@ -4017,6 +4081,7 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
       if(!def.*.*.is_impl && def.*.*.variable().is_none(), {
         def.*.*.set_variable(module_frame_variable(walk, def.*.*.name.clone()));
       });
+      note_type_of_a_header(walk, def);
     },
     .Some(msg) => {
       def.*.*.set_state(PendingDefState.Failed);
@@ -4190,6 +4255,18 @@ resolve_pending_definition :: (fn(name : &String, module_path : &String) -> Pend
     )
   )
 );
+/// Evaluate the definition of the type `name` of the module at `module_path`
+/// when it stands below the `c_include` that names it. Returns the failure.
+define_type_of_a_header :: (fn(name : &String, module_path : &String, ensures(r.is_none() || !name.is_empty())) -> (r : Option(String)))({
+  walk := match(_active_walk_for(module_path), .Some(found) => found, .None => return(.None));
+  for(
+    &walk.*.defs,
+    def => if((def.*.*.name == name.*) && !def.*.*.is_impl && def.*.*.members().is_empty() && match(def.*.*.state(), .Unforced => true, _ => false), {
+      return(force_pending_def(&walk, def));
+    })
+  );
+  .None
+});
 /// Outcome of a method/trait-miss impl forcing (§4.4).
 PendingImplOutcome :: enum(NoneForced, Forced, Error(msg : String));
 /// Does the `impl(...)` statement `expr` declare a member labelled `label`:
@@ -5549,6 +5626,9 @@ export(
   finished_walk_expr_info_count,
   walk_pending_def_at,
   force_pending_def,
+  header_type_member,
+  define_type_of_a_header,
+  note_type_of_a_header,
   force_pending_count,
   def_key,
   def_key_module,

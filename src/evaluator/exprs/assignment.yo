@@ -83,7 +83,7 @@
 { flag_flow_violation, raise_flow_violation } :: import("../../types/flowability.yo");
 { is_opaque_impl_type, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, join_static_bit, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
-{ E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
+{ E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_RC_PAYLOAD_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
 { raise_fn_definition_capture } :: import("./identifer-and-operator.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
@@ -1173,15 +1173,109 @@ _d3_judge_local_borrows :: (
   });
   .Ok(())
 });
-/// `d3_check_pending` for a callee with no body to read: a `Dyn(Fn)` value or
-/// a function pointer. Its mutation mask is unknown, which counts as `all`, as
-/// an unresolvable body does, so a borrowed value lent to one of its `&mut`
+/// The entries of `pending` that a place in an atomic object or in a module-level
+/// global gave: for each entry the handle its place passes through, if it is an
+/// `atomic_hop` candidate that does. `.None` when none is left to judge.
+_d3_shared_places :: (
+  fn(pending : &ArrayList(D3PendingInout), ctx : &EvalContext, ensures(match(&hops, .Some(rs) => (rs.len() == pending.len()), .None => true))) -> (hops : Option(ArrayList(Option(AstExpr))))
+)({
+  // An `atomic_hop` entry is a candidate only: it counts when its evaluated
+  // place passes through an atomic object. Resolve those first, so a call
+  // whose candidates all fall away judges nothing.
+  (hop_receivers : ArrayList(Option(AstExpr))) = ArrayList(Option(AstExpr)).new();
+  (any_shared : bool) = false;
+  (hi : usize) = usize(0);
+  while(hi < pending.len(), hi = (hi + usize(1)), {
+    (hop_r : Option(AstExpr)) = Option(AstExpr).None;
+    match(
+      pending.get(hi).cloned(),
+      .Some(entry) => if(entry.borrow_error.is_none() && entry.lb_place.is_none(), {
+        if(entry.atomic_hop, {
+          hop_r = place_cell_hops(&entry.place, ctx).atomic_receiver.clone();
+          if(hop_r.is_some(), {
+            any_shared = true;
+          });
+        }, {
+          any_shared = true;
+        });
+      }),
+      .None => ()
+    );
+    hop_receivers.push(hop_r);
+  });
+  if(any_shared, .Some(hop_receivers), .None)
+});
+/// The atomic-object and global half of `d3_check_pending`. A place in an atomic
+/// object that a `&mut` parameter takes is an error in safe code, whatever the
+/// callee does with it, as one in an `Rc`'s payload is (`reject_write_through_rc`):
+/// the signature is what its callers may rely on. A place in a global is a write
+/// where `mask` says that the callee writes the parameter.
+_d3_judge_shared_places :: (
+  fn(pending : &ArrayList(D3PendingInout), hop_receivers : &ArrayList(Option(AstExpr)), mask : &ParamMutationMask, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  (i : usize) = usize(0);
+  while(i < pending.len(), {
+    match(
+      pending.get(i).cloned(),
+      .Some(entry) => if(entry.borrow_error.is_none() && (entry.lb_place.is_none() && (entry.global.is_none() || param_mutation_mask_hits(mask, entry.param_index))), {
+        match(
+          &entry.global,
+          .Some(gv) => try(_d1_record_write(&gv.*, ast_expr_token(&entry.place), entry.how.clone(), String.from(", which the callee may write through"))),
+          .None => {
+            (root_text : String) = entry.root_text.clone();
+            (root_type : String) = entry.root_type.clone();
+            (is_write : bool) = true;
+            if(entry.atomic_hop, {
+              match(
+                match(hop_receivers.get(i).cloned(), .Some(hr) => hr, .None => Option(AstExpr).None),
+                .Some(r) => {
+                  root_text = ast_expr_to_string(&r);
+                  root_type = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
+                },
+                .None => {
+                  is_write = false;
+                }
+              );
+            });
+            // Written inside `unsafe(...)`, the lend is vouched for
+            // (VERDICTS-112).
+            if(is_write && !unsafe_gate(&ast_expr_token(&entry.place), call, &String.from("writing through an atomic object"), false), {
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message(
+                          ast_expr_token(&entry.place),
+                          `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) outside \`unsafe(...)\`: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation: take the parameter as \`&T\` where the callee only reads it, or wrap the state in Arc(Mutex(T)).`
+                        ),
+                        E_RC_PAYLOAD_WRITE
+                      )
+                    )
+                  )
+                )
+              );
+            });
+          }
+        );
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  .Ok(())
+});
+/// `d3_check_pending` for a callee with no body to read: a `Dyn(Fn)` value, a
+/// function pointer or a method that a `Dyn` dispatches. Its mutation mask is
+/// unknown, which counts as `all`, as an unresolvable body does, so a borrowed value lent to one of its `&mut`
 /// parameters is E0908: the callee writes through the pointer into the
 /// borrowed copy, and the write is lost. A `&mut` argument is an exclusive
 /// access of its place against the live local borrows too: with no body to
 /// summarize, the callee may write it (audit A6, the bodyless half; the
-/// unknown mask is `all`, two-phase as any written `&mut` argument). The D3
-/// atomic entries keep needing a body.
+/// unknown mask is `all`, two-phase as any written `&mut` argument). So is a place
+/// in an atomic object or in a global: the signature says `&mut`, and the code
+/// behind it may write
+/// (issues/fixed/2027-01-01-a-mut-self-method-through-an-arc-of-dyn-writes-in-safe-code.md).
 d3_check_pending_unresolved_callee :: (
   fn(pending : &ArrayList(D3PendingInout), callee_text : &String, call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
@@ -1190,8 +1284,12 @@ d3_check_pending_unresolved_callee :: (
   });
   all_mask := ParamMutationMask(all : true, deep : ArrayList(bool).new(), shallow : ArrayList(bool).new(), lends_mut : ArrayList(bool).new());
   try(_d3_judge_borrow_errors(pending, Option(ParamMutationMask).Some(all_mask.clone()), callee_text, ctx));
-  try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, env, ctx));
-  .Ok(())
+  try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask.clone()), call, env, ctx));
+  match(
+    _d3_shared_places(pending, ctx),
+    .Some(hop_receivers) => _d3_judge_shared_places(pending, &hop_receivers, &all_mask, call, ctx),
+    .None => .Ok(())
+  )
 });
 _bits_by_declared :: (fn(by_slot : &ArrayList(bool), params : &CallParams, ensures(out.len() == params.comptime_flags.len())) -> (out : ArrayList(bool)))({
   bits := ArrayList(bool).with_capacity(params.comptime_flags.len());
@@ -1210,22 +1308,15 @@ _mask_by_declared :: (fn(by_slot : ParamMutationMask, params : &CallParams, ensu
   });
   ParamMutationMask(all : by_slot.all, deep : _bits_by_declared(&by_slot.deep, params), shallow : _bits_by_declared(&by_slot.shallow, params), lends_mut : _bits_by_declared(&by_slot.lends_mut, params))
 });
-/// D3 (`plans/reference/PARALLELISM_RULES.md`): an `inout` binding rooted in an
-/// atomic object is a data race iff the callee may WRITE through that
-/// parameter. `self : &mut Self` is also Yo's plain by-reference receiver
-/// (`Display`, `Hash`, `Sender.clone`, ...), so "every inout is a write" would
-/// reject printing an `Arc`'s value; the per-parameter mutation mask of
-/// `effects/mutation-summary.yo` (a MAY-analysis: a field/index store, an RC
-/// decrement, a mutating callee, or anything unresolvable) is what decides.
-/// The mask decides for EVERY callee, wherever it is defined: a prelude or
-/// std mutator (`Option.take`, `ArrayList.push`) writing a place under an
-/// `Arc` is the same race as a user function doing it, and trusting callees
-/// by their file let safe code write a shared payload
+/// The `&mut` arguments of a call whose callee is known, judged after the
+/// (specialized) callee is. D3 (`plans/reference/PARALLELISM_RULES.md`): a place in
+/// an atomic object is never lent `&mut` in safe code. For a borrowed value (E0908)
+/// and a module-level global (D1) the per-parameter mutation mask of
+/// `effects/mutation-summary.yo` decides (a MAY-analysis: a field or index store, an
+/// RC decrement, a mutating callee, or anything unresolvable), for every callee,
+/// wherever it is defined: `ArrayList.push` of a shared place is the same race as a
+/// user function doing it
 /// (issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md).
-/// `std/sync`'s handles take `self : Self` or `self : &Self` and write
-/// through C11 atomics or a lock, so no `&mut` binding reaches D3 from them;
-/// std's own internal writes are written inside `unsafe(...)` like any other.
-/// The summary target is the specialization when one exists.
 d3_check_pending :: (
   fn(pending : &ArrayList(D3PendingInout), callee_fid : &FuncId, callee_body : &AstExpr, call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
@@ -1257,82 +1348,9 @@ d3_check_pending :: (
   // through `ArrayList`'s raw pointers, which the analysis does not follow.
   try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid.text(), ctx));
   try(_d3_judge_local_borrows(pending, &borrow_mask, call, env, ctx));
-  // An `atomic_hop` entry is a candidate only: it counts when its evaluated
-  // place passes through an atomic object. Resolve those first, so a call
-  // whose candidates all fall away computes no mutation mask.
-  (hop_receivers : ArrayList(Option(AstExpr))) = ArrayList(Option(AstExpr)).new();
-  (needs_mask : bool) = false;
-  (hi : usize) = usize(0);
-  while(hi < pending.len(), hi = (hi + usize(1)), {
-    (hop_r : Option(AstExpr)) = Option(AstExpr).None;
-    match(
-      pending.get(hi).cloned(),
-      .Some(entry) => if(entry.borrow_error.is_none() && entry.lb_place.is_none(), {
-        if(entry.atomic_hop, {
-          hop_r = place_cell_hops(&entry.place, ctx).atomic_receiver.clone();
-          if(hop_r.is_some(), {
-            needs_mask = true;
-          });
-        }, {
-          needs_mask = true;
-        });
-      }),
-      .None => ()
-    );
-    hop_receivers.push(hop_r);
-  });
-  if(!needs_mask, {
-    return(.Ok(()));
-  });
+  hop_receivers := match(_d3_shared_places(pending, ctx), .Some(rs) => rs, .None => return(.Ok(())));
   mask := match(borrow_mask, .Some(bm) => bm, .None => _mask_by_declared(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table), &params));
-  (i : usize) = usize(0);
-  while(i < pending.len(), {
-    match(
-      pending.get(i).cloned(),
-      .Some(entry) => if(entry.borrow_error.is_none() && (entry.lb_place.is_none() && param_mutation_mask_hits(&mask, entry.param_index)), {
-        match(
-          &entry.global,
-          .Some(gv) => try(_d1_record_write(&gv.*, ast_expr_token(&entry.place), entry.how.clone(), String.from(", which the callee may write through"))),
-          .None => {
-            (root_text : String) = entry.root_text.clone();
-            (root_type : String) = entry.root_type.clone();
-            (is_write : bool) = true;
-            if(entry.atomic_hop, {
-              match(
-                match(hop_receivers.get(i).cloned(), .Some(hr) => hr, .None => Option(AstExpr).None),
-                .Some(r) => {
-                  root_text = ast_expr_to_string(&r);
-                  root_type = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
-                },
-                .None => {
-                  is_write = false;
-                }
-              );
-            });
-            // Written inside `unsafe(...)`, the lend is vouched for
-            // (VERDICTS-112).
-            if(is_write && !unsafe_gate(&ast_expr_token(&entry.place), call, &String.from("writing through an atomic object"), false), {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&entry.place),
-                        `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) outside \`unsafe(...)\`: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation — take the receiver by value (self : Self) for a read-only method, or wrap the state in Arc(Mutex(T)).`
-                      )
-                    )
-                  )
-                )
-              );
-            });
-          }
-        );
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  .Ok(())
+  _d3_judge_shared_places(pending, &hop_receivers, &mask, call, ctx)
 });
 // ---------------------------------------------------------------------------
 // throw_if_write_through_atomic_root
@@ -1371,9 +1389,12 @@ _throw_if_atomic_object_root :: (
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                ast_expr_token(place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+              with_code(
+                format_error_message(
+                  ast_expr_token(place),
+                  `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                ),
+                E_RC_PAYLOAD_WRITE
               )
             )
           )
@@ -1389,13 +1410,13 @@ _throw_if_atomic_object_root :: (
 /// (`match(&mut a.x, …)`) lets the code after it write the place, so a place
 /// in an atomic object, at its root or past a hop, is rejected in safe code
 /// as the write itself would be. Lending the root binding itself
-/// (`&mut a`) lends the handle, not the object behind it: a write through
+/// (`&mut a`, or `&mut r.*` with `r : &mut Arc(T)`) lends the handle, not the object behind it: a write through
 /// the borrow is judged where it happens.
 throw_if_mut_lend_through_atomic_object :: (
   fn(ev_place : &AstExpr, env : &Environment, how : String, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   bare := ast_expr_strip_borrow_marker(ev_place);
-  if(ast_expr_is_atom(&bare), {
+  if(_place_is_whole_binding(&bare, env), {
     return(.Ok(()));
   });
   root_expr := get_root_expr_of_place(&bare);
@@ -1416,9 +1437,12 @@ _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                ast_expr_token(ev_place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+              with_code(
+                format_error_message(
+                  ast_expr_token(ev_place),
+                  `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                ),
+                E_RC_PAYLOAD_WRITE
               )
             )
           )

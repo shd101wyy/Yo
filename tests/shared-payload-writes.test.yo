@@ -1,0 +1,129 @@
+// The payload of an `Rc` or an `Arc` is read-only through the handle: no place in it is
+// lent `&mut` in safe code, whatever the callee is and however it is reached
+// (issues/fixed/2027-01-01-a-mut-self-method-through-an-arc-of-dyn-writes-in-safe-code.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Mutex } :: import("std/sync/mutex");
+{ RefCell } :: import("std/sync/refcell");
+
+Counter :: trait(
+  bump : (fn(self : &mut Self) -> unit),
+  read : (fn(self : &Self) -> i64),
+  (twice : (fn(self : &mut Self) -> unit)) ?= (
+    self -> {
+      self.bump();
+      self.bump();
+    }
+  ),
+  // `&mut` in the signature decides, not what this body does.
+  (peek : (fn(self : &mut Self) -> i64)) ?= (self -> self.read()),
+  (doubled : (fn(self : &Self) -> i64)) ?= (self -> (self.read() * i64(2)))
+);
+P :: struct(n : i64, xs : ArrayList(i64), pair : [i64 ; 2]);
+impl(
+  P,
+  Counter(
+    bump : (
+      self -> {
+        self.n = (self.n + i64(1));
+      }
+    ),
+    read : (self -> self.n)
+  )
+);
+fresh :: (fn() -> P)(P(n : i64(1), xs : ArrayList(i64).new(), pair : [i64(1), i64(2)]));
+inc :: (fn(x : &mut i64) -> unit)({
+  x.* = (x.* + i64(1));
+});
+Shared :: Arc(Dyn(Counter, Send, Sync));
+Boxed :: Arc(Box(Dyn(Counter, Send, Sync)));
+Local :: Rc(Dyn(Counter));
+Holder :: struct(h : Shared, k : i32);
+
+// A method that a `Dyn` dispatches: a requirement, a default, and one that only reads.
+comptime_expect_error((fn(h : Shared) -> unit)(h.*.bump()), "on atomic object 'h'");
+comptime_expect_error((fn(h : Shared) -> unit)(h.*.twice()), "on atomic object 'h'");
+comptime_expect_error((fn(h : Shared) -> i64)(h.*.peek()), "on atomic object 'h'");
+comptime_expect_error((fn(h : &Shared) -> unit)(h.*.*.bump()), "on atomic object");
+comptime_expect_error((fn(h : Boxed) -> unit)(h.*.*.bump()), "on atomic object 'h'");
+comptime_expect_error((fn(w : &Holder) -> unit)(w.*.h.*.bump()), "on atomic object");
+comptime_expect_error((fn(h : Local) -> unit)(h.*.bump()), "in the payload of the `Rc` handle `h`");
+comptime_expect_error({
+  f :: (fn(h : Shared) -> unit)({
+    (g : Impl(Fn() -> unit)) = ({ h }() => h.*.bump());
+    g();
+  });
+}, "on atomic object 'h'");
+comptime_expect_error({
+  f :: (fn(generic(T : Type), h : &Arc(T), where(T <: Counter)) -> unit)(h.*.*.bump());
+  f(&Arc.new(fresh()));
+}, "on atomic object");
+
+// A method of a known type, whatever its body does.
+comptime_expect_error((fn(h : Arc(P)) -> unit)(h.*.bump()), "on atomic object 'h'");
+comptime_expect_error((fn(h : Arc(P)) -> i64)(h.*.peek()), "on atomic object 'h'");
+
+// A function pointer and a `Dyn(Fn)`.
+comptime_expect_error({
+  f :: (fn(h : Arc(P)) -> unit)({
+    (g : (fn(x : &mut i64) -> unit)) = inc;
+    g(&mut h.*.n);
+  });
+}, "rooted in atomic object 'h'");
+comptime_expect_error((fn(h : Arc(P), g : &Dyn(Fn(x : &mut i64) -> unit)) -> unit)(g.*(&mut h.*.n)), "rooted in atomic object 'h'");
+
+// A walk that lends each element `&mut`.
+comptime_expect_error((fn(h : Arc(P)) -> unit)(for(&mut h.*.xs, x => inc(x))), "on atomic object 'h'");
+comptime_expect_error((fn(h : Arc(P)) -> unit)(for(&mut h.*.pair, x => inc(x))), "on atomic object 'h'");
+comptime_expect_error((fn(h : Arc(P)) -> unit)(for(h.*.xs.iter_mut(), x => inc(x))), "on atomic object 'h'");
+
+// A function that hands the place out.
+comptime_expect_error((fn(h : &mut Arc(P)) -> &mut(i64, h))(&mut h.*.*.n), "a place in atomic object");
+comptime_expect_error((fn(h : &mut Rc(P)) -> &mut(i64, h))(&mut h.*.*.n), "in the payload of the `Rc` handle");
+comptime_expect_error((fn(h : &mut Shared) -> &mut(Dyn(Counter, Send, Sync), h))(&mut h.*.*), "a place in atomic object");
+
+// The handle itself is lent, and replaced.
+handle_of :: (fn(h : &mut Arc(P)) -> &mut(Arc(P), h))(&mut h.*);
+replace_handle :: (fn(h : &mut Arc(P)) -> unit)({
+  h.* = Arc.new(P(n : i64(9), xs : ArrayList(i64).new(), pair : [i64(0), i64(0)]));
+});
+
+test("A `&self` method reads through every handle", {
+  (shared : Shared) = dyn(Arc.new(fresh()));
+  (local : Local) = dyn(Rc.new(fresh()));
+  (inner : Box(Dyn(Counter, Send, Sync))) = dyn(Box.new(fresh()));
+  (boxed : Boxed) = Arc.new(inner);
+  w := Holder(h : Arc.clone(&shared), k : i32(0));
+  assert((shared.*.read() == i64(1)) && (shared.*.doubled() == i64(2)), "a Dyn in an Arc");
+  assert((local.*.read() == i64(1)) && (local.*.doubled() == i64(2)), "a Dyn in an Rc");
+  assert((boxed.*.*.read() == i64(1)) && (w.h.*.doubled() == i64(2)), "a Box in an Arc, and a field");
+  (g : Impl(Fn() -> i64)) = ({ shared }() => shared.*.read());
+  assert(g() == i64(1), "captured");
+});
+test("The doors write", {
+  behind := Arc.new(Mutex(P).new(fresh()));
+  behind.*.with_lock(p => p.bump());
+  assert(behind.*.with_lock(p => p.peek()) == i64(2), "a Mutex");
+  cell := Rc.new(RefCell(P).new(fresh()));
+  cell.*.with_mut(p => p.twice());
+  assert(cell.*.with(p => p.read()) == i64(3), "a RefCell");
+  mut(only) := Arc.new(fresh());
+  match(Arc.get_mut(&mut only), .Some(p) => p.*.bump(), .None => assert(false, "no other handle"));
+  assert(only.*.n == i64(2), "get_mut");
+  (mut(owned) : Box(Dyn(Counter))) = dyn(Box.new(fresh()));
+  owned.*.twice();
+  assert(owned.*.read() == i64(3), "a Box owns alone");
+});
+test("The handle itself is lent `&mut`", {
+  mut(h) := Arc.new(fresh());
+  other := Arc.clone(&h);
+  replace_handle(&mut h);
+  assert((h.*.n == i64(9)) && (other.*.n == i64(1)), "a new payload behind one handle");
+  lent := handle_of(&mut h);
+  lent.* = Arc.clone(&other);
+  (g : (fn(x : &mut Arc(P)) -> unit)) = replace_handle;
+  assert(h.*.n == i64(1), "through a projection");
+  g(&mut h);
+  m := &mut h;
+  assert(m.*.*.n == i64(9), "through a function pointer");
+});

@@ -135,28 +135,28 @@ rule's last text is `git show 3d3546a21:plans/reference/PARALLELISM_RULES.md`.
 `src/evaluator/exprs/assignment.yo`, called from the assignment arm and both argument-binding
 sites in `src/evaluator/calls/`.
 
-An expression whose ROOT binding is an atomic object (an `Arc`, a `Mutex`, any
-`atomic(ref(...))`) may not, in a file without the pragma, be:
+A place in the payload of an atomic object (an `Arc`) may not, outside `unsafe(...)`, be:
 
-- the target of `=`, whether a field (`a.*.n = v`) or an index (`a.*(0) = v`) — always;
-- an argument bound to an `inout(...)` parameter (`bump2(a.*)`), or the receiver of a method
-  whose `self` is `inout(self)` (`a.*.bump()`), **when the callee may write through that
-  parameter**. `inout` is also Yo's plain by-reference receiver (`Display`, `Hash`,
-  `Sender.clone`), so the decision comes from the callee's per-parameter mutation mask
-  (`src/evaluator/effects/mutation_summary.yo`: a field/index store, an RC decrement, a
-  mutating callee, or anything unresolvable — a MAY-analysis), taken after the specialized
-  callee is known. The mask decides for every callee, wherever it is defined: a prelude or std
-  mutator (`Option.take`, `ArrayList.push`) writing a place under an `Arc` is the same race as a
-  user function doing it, so a callee is not trusted for living in a pragma'd file
-  (`issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md`,
-  #1397). std's own internal writes are exempt where they happen, at the pragma'd CALLER
-  (`d3_record_inout_place`); `std/sync`'s handles take `self : Self` or `self : &Self`, so none
-  reaches this check. The same mask decides D1's `&mut` argument rooted in a module-level global.
+- the target of `=`, whether a field (`a.*.n = v`) or an index (`a.*(0) = v`);
+- lent `&mut`: an argument for a `&mut T` parameter (`bump2(&mut a.*)`), the receiver of a
+  `self : &mut Self` method (`a.*.bump()`), a local borrow, a capture, a `match` scrutinee, a
+  `for` over `&mut`, or the result of a function that returns `&mut`.
 
-`Mutex.with_lock`'s `inout(v)` is a PARAMETER root, not an atomic root, so writes through `v`
-stay legal; a local copy `c := a.*` is a value, so `c.bump()` stays legal; `${a.*.n}` and a
-read-only `inout(self)` method through an `Arc` stay legal. The diagnostic is the Phase O one,
-with "the callee may write through that inout parameter" on the call forms.
+The code is E0919, as for an `Rc` (decision 46 of `VALUES_AND_OWNERSHIP.md`). **The parameter's mode
+decides, since 2027-01-02 (v0.2.100).** Until then the callee's mutation mask did
+(`src/evaluator/effects/mutation-summary.yo`), because `self : &mut Self` was also the plain
+by-reference receiver of `Display` and `Hash`; those take `self : &Self` now. The mask left three ways
+open in safe code: a callee without a body (a method that a `Dyn` dispatches, a function pointer, a
+`Dyn(Fn)`) was not judged, a method that writes nothing but returns a `&mut` into its receiver
+(`iter_mut`) counted as a read, and so did a function that hands the place out
+(`issues/fixed/2027-01-01-a-mut-self-method-through-an-arc-of-dyn-writes-in-safe-code.md`). A callee is not
+trusted for the file it lives in
+(`issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md`).
+The mask still decides D1's `&mut` argument rooted in a module-level global, and E0908.
+
+`Mutex.with_lock`'s `v : &mut T` is a PARAMETER root, not an atomic root, so writes through `v` stay
+legal; a local copy `c := a.*` is a value, so `c.bump()` stays legal; a `self : &Self` method stays legal;
+`Arc.get_mut(&mut a)` and `Arc.make_mut(&mut a)` lend the handle.
 
 ## D4 — A closure type is `Send` iff its capture struct is, wherever the question is asked
 
