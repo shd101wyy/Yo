@@ -2,6 +2,8 @@
 
 **Severity:** S3 — wrong advice: a user who follows the help for E0901 writes a `ref(struct(...))` declaration, which #1707 already warns about and whose parse support v0.2.77 deletes, so the suggested fix becomes a hard error two releases later.
 
+**Fixed (2026-12-31):** the E0901 help no longer recommends `ref(struct(...))` with yo-b1c (961fe83f18); the repairing commit was not identified.
+
 Found by the README example-project rehearsal for v0.2.75 (http_server_demo_yo, a `TcpStream` captured by an `io.async` closure); present on develop d76eac577.
 
 ## What the user sees

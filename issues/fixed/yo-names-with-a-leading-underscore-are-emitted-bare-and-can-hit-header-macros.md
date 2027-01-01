@@ -4,9 +4,11 @@
 macro (`_LP64`, `_NSIG`, `_IOFBF` on glibc; `_U`, `_L`, `_N`, `_P`, `_X` in newlib's `<ctype.h>`)
 is replaced by the preprocessor; the C fails to compile, or computes with the macro's value.
 
+**Fixed (2026-12-31):** locals named `_GNU_SOURCE` and `__linux__` compile and run with yo-b1c (961fe83f18); the repairing commit was not identified. Pinned in `tests/basic.test.yo`.
+
 **Found:** 2026-10-02, reviewing `fix/header-macro-prefix`
 (`issues/fixed/emitted-c-identifiers-collide-with-header-macros.md`).
-**Status:** OPEN.
+**Status:** open when filed.
 
 ## Cause
 

@@ -50,3 +50,18 @@ _Nc :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
 comptime_assert(!Type.impls(_Nc(i32), Send), "every `_Nc(_)`");
 impl(_Ng2, !Send);
 impl(generic(T : Type), _Nc(T), !Send);
+
+// A method of an `Rc(RefCell(T))` alias called above its impl
+// (issues/fixed/2026-11-05-an-impl-on-an-rc-refcell-alias-is-not-forced-by-a-method-miss-above-it.md).
+{ RefCell } :: import("std/sync/refcell");
+_EnvData :: struct(n : usize);
+_Env :: Rc(RefCell(_EnvData));
+_read_env :: (fn(e : &_Env) -> usize)(e.env_n());
+impl(
+  _Env,
+  env_n : (fn(self : &Self) -> usize)(self.*.*.with(d => d.n))
+);
+test("an impl on a counted cell alias is found from above", {
+  e := Rc.new(RefCell(_EnvData).new(_EnvData(n : usize(7))));
+  assert(_read_env(&e) == usize(7), "the method below");
+});
