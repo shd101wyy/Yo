@@ -111,7 +111,7 @@
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, t_value_slot, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided, fn_result_pointee } :: import("../../types/definitions.yo");
 { type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
-{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, OPEN_VALUE_ARGUMENT, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind } :: import("../../types/creators.yo");
+{ type_value_tag, t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ, t_with_func_result, UNKNOWN_TYPE_RESULT, resolve_some_binder_kind, is_open_value_argument } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, is_unit_type, is_primitive_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact, are_member_types_identical } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
@@ -1341,8 +1341,8 @@ _root_shape_class :: (fn(t : &TypeValue) -> i32)(
 _instances_over_other_values :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || (type_id_or_empty(a) != type_id_or_empty(b)))) -> (r : bool))(
   match(
     a,
-    Rc(.Struct({ id : a_id, constructor_func_id : a_ctor })) => match(b, Rc(.Struct({ id : b_id, constructor_func_id : b_ctor })) => ((a_ctor.* == b_ctor.*) && nominal_values_differ(a_id, b_id)), _ => false),
-    Rc(.EnumT({ id : a_id })) => match(b, Rc(.EnumT({ id : b_id })) => (!enum_decls_differ(a_id, b_id) && nominal_values_differ(a_id, b_id)), _ => false),
+    Rc(.Struct({ id : a_id, constructor_func_id : a_ctor })) => match(b, Rc(.Struct({ id : b_id, constructor_func_id : b_ctor })) => ((a_ctor.* == b_ctor.*) && nominal_values_differ(a_id, b_id, false)), _ => false),
+    Rc(.EnumT({ id : a_id })) => match(b, Rc(.EnumT({ id : b_id })) => (!enum_decls_differ(a_id, b_id) && nominal_values_differ(a_id, b_id, false)), _ => false),
     _ => false
   )
 );
@@ -1734,7 +1734,7 @@ _any_type_has_some_type :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
 });
 /// Whether one of a trait's value arguments (`lookup_trait_value_args`) is open:
 /// a parameter whose value is not known.
-_has_open_value :: (fn(values : &ArrayList(String)) -> bool)(values.contains(&String.from(OPEN_VALUE_ARGUMENT)));
+_has_open_value :: (fn(values : &ArrayList(String)) -> bool)(values.iter().any(v => is_open_value_argument(v)));
 /// The value arguments of the trait instance `ty` (`Cap(N)`), the parameters
 /// that `bound` gives a value written as that value.
 _trait_values_under :: (fn(ty : &TypeValue, bound : &ValueBindings, ensures(!bound.names.is_empty() || (r.len() == lookup_trait_value_args(&type_id_or_empty(ty)).len()))) -> (r : ArrayList(String)))({

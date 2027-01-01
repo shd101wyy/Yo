@@ -635,6 +635,12 @@ EvalContext :: (
     /// contracted executable function, because nothing can cite a law
     /// (SPEC_AND_PROOF.md §4.2). A function body never inherits it.
     is_law_clause : bool,
+    /// The environment the clause being evaluated stands in: a `requires`,
+    /// `ensures`, `invariant` or `decreases` writes none of its bindings
+    /// (`reject_write_in_clause`). `.None` outside a clause and in an `assert`,
+    /// a statement, which may write. A closure written in the clause is part of
+    /// it; the body of a function the clause calls is not.
+    clause_env : Option(Environment),
     /// The argument of the `ghost(...)` statement being evaluated: when the
     /// call arm reaches that call, a callee that is not a lemma is reported as
     /// the statement's form error rather than as the callee's. An id, not a
@@ -730,6 +736,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_inside_io_async_call : false,
     spec_context : SpecContext.Exec,
     is_law_clause : false,
+    clause_env : Option(Environment).None,
     ghost_statement_call : Option(ExprId).None,
     ghost_binding_call : Option(ExprId).None,
     is_evaluating_generic_impl_specialization : false,
@@ -2408,6 +2415,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     spec_context : ctx.spec_context,
     is_law_clause : ctx.is_law_clause,
+    clause_env : ctx.clause_env.clone(),
     ghost_statement_call : ctx.ghost_statement_call,
     ghost_binding_call : ctx.ghost_binding_call,
     function_return_impl_concrete_type : ctx.function_return_impl_concrete_type.clone(),
@@ -5358,6 +5366,7 @@ create_function_body_evaluation_context :: (
     // A function body is never a law's clause, nor the argument of a ghost
     // statement or binding.
     is_law_clause : false,
+    clause_env : ctx.clause_env.clone(),
     ghost_statement_call : Option(ExprId).None,
     ghost_binding_call : Option(ExprId).None,
     is_in_function_call_checking_phase : ctx.is_in_function_call_checking_phase,

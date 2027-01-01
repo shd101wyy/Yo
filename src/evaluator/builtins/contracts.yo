@@ -11,6 +11,7 @@
 //! into runtime `assert(...)` / `comptime_assert(...)` calls wrapping the body
 //! (wired from calls/function-type.yo). The runtime assert callee is the
 //! dependency-free `cond(pred => (), true => __yo_panic(msg))` guard — see `_build_assert_call`.
+{ replace } :: import("std/mem");
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { StringBuilder, eprintln } :: import("std/fmt");
@@ -91,7 +92,9 @@ _evaluate_contract_marker :: (
     // name with no binding is an ordinary error (E0401).
     prev_ghost_flag := ctx.spec_context;
     ctx.spec_context = SpecContext.Spec;
+    prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(&cur_env)));
     result := evaluate_expression_raw(&arg, &cur_env, ctx);
+    ctx.clause_env = prev_clause_env;
     ctx.spec_context = prev_ghost_flag;
     evaluated := try(result);
     match(
@@ -2585,7 +2588,9 @@ evaluated_for_verify :: (
   calls_before := pending_clause_calls();
   prev_expected := ctx.expected_type.clone();
   ctx.expected_type = .None;
+  prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
   out := evaluate_expression_raw(p, env, ctx);
+  ctx.clause_env = prev_clause_env;
   ctx.expected_type = prev_expected;
   ctx.spec_context = prev_ghost_flag;
   calls := take_clause_calls(calls_before);
@@ -2668,11 +2673,8 @@ bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots :
     bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
   });
 });
-/// The diagnostic evaluation of a `decreases` measure. A lexicographic
-/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
-/// parser): each component is evaluated for its ExprInfo and the call node
-/// is kept, so the verifier reads the components back.
-evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+/// `evaluated_measure_for_verify`, in the clause's own environment.
+_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
   if(!ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None), {
     return(evaluated_spec_for_verify(dm, env, ctx));
   });
@@ -2681,6 +2683,16 @@ evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mu
     _ := try(evaluated_spec_for_verify(c, env, ctx));
   });
   .Ok(Rc.clone(dm.*))
+});
+/// The diagnostic evaluation of a `decreases` measure. A lexicographic
+/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
+/// parser): each component is evaluated for its ExprInfo and the call node
+/// is kept, so the verifier reads the components back.
+evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+  prev_clause_env := replace(&mut ctx.clause_env, Option(Environment).Some(snapshot_env(env)));
+  out := _evaluated_measure_for_verify(dm, env, ctx);
+  ctx.clause_env = prev_clause_env;
+  out
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass, or for the `unchecked` count of a build (PROOF_KERNEL K0).

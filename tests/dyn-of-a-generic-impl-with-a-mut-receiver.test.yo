@@ -1,0 +1,38 @@
+//! A `&mut Dyn(Trait)` of a type whose impl is generic, and whose values are moved
+//! (issues/fixed/2027-01-01-a-dyn-of-a-generic-impl-with-a-mut-receiver-is-e0908.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+Sink :: trait(put : (fn(self : &mut Self, n : i32) -> unit));
+put_two :: (fn(sink : &mut Dyn(Sink)) -> unit)({
+  sink.put(i32(3));
+  sink.put(i32(4));
+});
+All :: (fn(comptime(T) : Type) -> comptime(Type))(struct(items : ArrayList(i32), tag : T));
+impl(
+  generic(T : Type),
+  All(T),
+  Sink(
+    put : (
+      (self, n) -> {
+        self.items.push(n);
+      }
+    )
+  )
+);
+test("a generic type that owns a list", {
+  mut(sink) := All(bool)(items : ArrayList(i32).new(), tag : true);
+  put_two(dyn(&mut sink));
+  assert((sink.items.len() == usize(2)) && (sink.items(usize(1)) == i32(4)), "the list has both");
+});
+
+test("a boxed iterator that owns its list", {
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(4));
+  xs.push(i64(5));
+  (it : Box(Dyn(Iterator(Item :: i64)))) = dyn(Box.new(xs.into_iter()));
+  (mut(sum) : i64) = i64(0);
+  for(it, x => {
+    sum = (sum + x);
+  });
+  assert(sum == i64(9), "its items");
+});
