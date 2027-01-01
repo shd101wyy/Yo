@@ -918,7 +918,7 @@ _linked_static_libraries :: (fn(registry : &BuildRegistry, linked : &ArrayList(S
 /// what it excludes.
 _suite_files :: (fn(suite : &BuildTestSuite, project_dir : &String, io : Io) -> Impl(Future(ArrayList(String))))({
   root := abs_under(project_dir, &suite.root);
-  excluded := suite.exclude.iter().map(path => abs_under(project_dir, path)).collect(ArrayList(String));
+  excluded := suite.exclude.iter().map({ dir : project_dir.clone() }(path) => abs_under(&dir, path)).collect(ArrayList(String));
   io.async({ root, excluded }(e : Io) => {
     found := if(root.ends_with(".yo"), ArrayList(String).from([root.clone(),]), e.await(_cache_collect_yo_files(&root, e)));
     found.into_iter().filter({ excluded }(file) => !excluded.iter().any({ file }(path) => ((file.* == path.*) || file.starts_with(&`${path}/`)))).collect(ArrayList(String))
@@ -1001,7 +1001,7 @@ _link_libraries_of_imported_modules :: (
       l => match(
         registry.find_artifact(&l.library),
         .Some(found) => if(found.kind != ArtifactKind.CLibrary, {
-          return(.Err(dyn(Box.new(format_coded_error_with_help(E_MODULE_LINKS_A_YO_LIBRARY, links_a_yo_library(&source_display_path(&l.root), &l.library), String.from(LINK_THE_PROGRAM))))));
+          return(.Err(dyn(Box.new(format_coded_error_with_help(E_MODULE_LINKS_A_YO_LIBRARY, links_a_yo_library(&source_display_path(&l.root, &std_path), &l.library), String.from(LINK_THE_PROGRAM))))));
         }),
         .None => ()
       )
@@ -1030,8 +1030,9 @@ _link_libraries_of_imported_modules :: (
 _with_needs_of_libraries :: (fn(registry : &BuildRegistry, program : &BuildArtifact, ensures(r.linked_artifacts == program.linked_artifacts)) -> (r : BuildArtifact))({
   mut(out) := program.clone();
   for(_linked_static_libraries(registry, &program.linked_artifacts), i => {
-    for(&registry.artifacts(i).linked_system_libs, library => _push_unique_string(&mut out.linked_system_libs, library));
-    if(registry.artifacts(i).kind == ArtifactKind.CLibrary, for(&registry.artifacts(i).include_paths, dir => _push_unique_string(&mut out.include_paths, dir)));
+    linked := registry.artifacts(i).clone();
+    for(&linked.linked_system_libs, library => _push_unique_string(&mut out.linked_system_libs, library));
+    if(linked.kind == ArtifactKind.CLibrary, for(&linked.include_paths, dir => _push_unique_string(&mut out.include_paths, dir)));
   });
   out
 });
@@ -2775,7 +2776,7 @@ compile_c_library :: (
       .None => ()
     );
     optimize := optimize_level_for(&library_own.optimize);
-    cmd = cmd.arg("--optimize").arg(if(optimize.is_empty(), "0", optimize.as_str()));
+    cmd = cmd.arg("--optimize").arg(if(optimize.is_empty(), String.from("0"), optimize).as_str());
     if(level_wants_debug_symbols(&library_own.optimize), {
       cmd = cmd.arg("--debug-symbols");
     });
@@ -2809,7 +2810,7 @@ compile_c_library :: (
     stamp_path := `${output}.inputs-sha256`;
     before := e.await(_read_stamp(&stamp_path, e));
     there := e.await(exists(Path.new(archive.as_str()), e));
-    if(there && !stamp.is_empty() && (before == .Some(stamp)), {
+    if(there && !stamp.is_empty() && (before.unwrap_or(String.new()) == stamp), {
       println(`  (cached: inputs unchanged, skipping compile)`);
       return(.Ok(Result(unit, String).Ok(())));
     });

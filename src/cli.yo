@@ -5971,7 +5971,7 @@ _dependency_lines :: (fn(files : &ArrayList(String), started : i64, io : Io, ens
 /// that is interrupted leaves nothing beside the program, and
 /// `prune_shared_cache` removes what it left there.
 _headers_file_of :: (fn(plan : &CcPlan, io : Io, ensures(match(&r, .Some(path) => path.ends_with(".tmp"), .None => true))) -> (r : Option(String)))({
-  c_files := plan.argv.iter().filter(a => is_source_word(a)).count();
+  c_files := plan.argv.iter().filter(a => is_source_word(a.*)).count();
   asked := (!plan.deps_to.is_empty() || !plan.share.key.is_empty());
   if(asked && (plan.mode == _CC_PLAN_EXE) && (c_files == usize(1)) && plan.c_path.ends_with(".c"), shared_objects_dir(io).map(dir => partial_name(&`${dir}/headers`)), .None)
 });
@@ -6264,19 +6264,20 @@ _preprocess_all :: (
       cmd := _cc_command(cc, flags).arg("-E").arg("-dD").arg(sources(at).as_str());
       running.push(io.spawn(_preprocess(cmd, sources(at).clone(), io)));
     });
-    for(io.await(join_all(running, io)).into_iter(), one => all.push(try(one)));
+    for(io.await(join_all(running, io)).into_iter(), one => all.push(try(one.unwrap())));
   });
   .Ok(all)
 });
 /// E1513: what Objective-C needs and this build has not.
 _objective_c_problem :: (fn(source : &String, target : &TargetInfo, sysroot : &String, io : Io, ensures(r.is_none() || source.ends_with(".m"))) -> (r : Option(AnyError)))({
-  (message, help) := cond(
-    !is_objective_c(source) => return(.None),
-    !is_target_macos(target) => (`${source} is Objective-C, which is built for macOS alone, and the target is ${target.triple}`, String.from("leave the library out for another system: cond((build.platform_of(build.target) == Platform.Macos) => ..., true => ())")),
-    (sysroot.is_empty() && macos_sdk(io).is_none()) => (`${source} is Objective-C, which needs Apple's SDK, and it is not on this machine`, String.from("on a Mac, install Apple's Command Line Tools: xcode-select --install")),
-    true => return(.None)
-  );
-  .Some(dyn(Box.new(format_coded_error_with_help(E_OBJECTIVE_C, &message, help))))
+  if(!is_objective_c(source), return(.None));
+  if(!is_target_macos(target), {
+    return(.Some(dyn(Box.new(format_coded_error_with_help(E_OBJECTIVE_C, `${source} is Objective-C, which is built for macOS alone, and the target is ${target.triple}`, String.from("leave the library out for another system: cond((build.platform_of(build.target) == Platform.Macos) => ..., true => ())"))))));
+  });
+  if(sysroot.is_empty() && macos_sdk(io).is_none(), {
+    return(.Some(dyn(Box.new(format_coded_error_with_help(E_OBJECTIVE_C, `${source} is Objective-C, which needs Apple's SDK, and it is not on this machine`, String.from("on a Mac, install Apple's Command Line Tools: xcode-select --install"))))));
+  });
+  .None
 });
 /// `yo __c-library -o <archive> --emit-deps <file> [options] <source>...`:
 /// compile the sources of a `build.c_library`, each behind the object cache,
@@ -6384,7 +6385,7 @@ run_c_library_cmd :: (fn(argv : &ArrayList(String), io : Io, ensures(made.is_err
   (mut(si) : usize) = usize(0);
   while(si < sources.len(), si = (si + usize(1)), {
     source := sources(si).clone();
-    texts := made_of(si).files.iter().filter(f => !_is_system_header(f)).map(f => file_hash(f).unwrap_or(String.new())).collect(ArrayList(String));
+    texts := made_of(si).files.iter().filter(f => !_is_system_header(f.*)).map(f => file_hash(f).unwrap_or(String.new())).collect(ArrayList(String));
     object := match(
       &shared,
       .Some(dir) => `${dir}/${object_key(&identity, &flags, &cwd, &source, &sha256_hex(texts.join("\n").to_bytes()), &made_of(si).hash)}.o`,
@@ -8337,7 +8338,7 @@ run_compile :: (
   link_only_sources.extend(link_words(&cflag_words));
   own_inputs := cflag_inputs(&cflag_words);
   match(
-    own_inputs.iter().find(word => is_source_word(word)),
+    own_inputs.iter().find(word => is_source_word(word.*)),
     .Some(source) => if(static_library, return(.Err(dyn(Box.new(`compile: a static library is made from Yo alone, and --cflags names the C source ${source}. In a build file, make a C library of it, build.c_library(...), and link that`))))),
     .None => ()
   );
