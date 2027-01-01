@@ -27,3 +27,10 @@ So the trigger is the combination: an origin-generic future, a `&mut` capture of
 ## Root cause
 
 Not yet diagnosed. E1301 is raised where codegen releases an async block's captures and finds no registered capture struct type. For an origin-generic function whose body is deferred to call time, the capture struct is probably registered under a key that the release path does not look up.
+
+## Closed 2026-12-31
+
+No E1301 now: the same future compiles and runs clean under ASan and LLVM when it takes a value out of `dst` and puts it
+back (`tests/async/borrowing-future-stores-into-a-sibling.test.yo`). The reproducer's own store, of the other parameter's
+reference, is refused earlier by an origin error, because a captured reference loses its named origin
+([`a-reference-parameter-captured-by-copy-is-a-local-when-stored-through-the-callbacks-mut-parameter`](../2026-12-20-a-reference-parameter-captured-by-copy-is-a-local-when-stored-through-the-callbacks-mut-parameter.md)).
