@@ -26,6 +26,6 @@ The handle borrows its buffer, and `ticket` says which slot of the registry serv
 
 ## Fix
 
-`_ticket` and `_buf` are private to `std/heap` in all six. The program is E0405.
+`_ticket` and `_buf` are private to `std/heap` in all six. The program is E0406 (no field `ticket`).
 
 Test: `tests/arena-origin.test.yo` (`_swap_the_tickets`).
