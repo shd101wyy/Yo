@@ -1,0 +1,28 @@
+// expect: accept
+// An element `&mut Bag` is written through in every form.
+// issues/fixed/2027-01-01-a-place-is-written-through-a-shared-reference-that-an-element-holds.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Bag :: struct(n : i32);
+impl(
+  Bag,
+  bump : (fn(self : &mut Self) -> unit)({
+    self.n = i32(8);
+  })
+);
+set :: (fn(x : &mut Bag) -> unit)({
+  x.n = i32(8);
+});
+main :: (fn() -> unit)({
+  mut(c) := Bag(n : i32(7));
+  mut(l) := ArrayList(&mut(Bag, c)).new();
+  l.push(&mut c);
+  set(&mut l(usize(0)).*);
+  l(usize(0)).* = Bag(n : i32(9));
+  l(usize(0)).n = i32(10);
+  l(usize(0)).bump();
+  l.index_mut(usize(0)).*.*.n = i32(11);
+  match(l.get_mut(usize(0)), .Some(q) => set(&mut q.*.*), .None => ());
+  println("done");
+});
+export(main);
