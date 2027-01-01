@@ -4,6 +4,8 @@
 
 **Status:** BACKLOG — research/design (Fable, 2026-12-18); nothing adopted until the maintainer decides, except the error channel (next paragraph). Written at the maintainer's request: "I mean completely composable effects like in effect-ts. Is that possible to do? Can we ask Fable to audit that and make a backlog design doc? Also including the code examples and syntaxes." The maintainer added one constraint the same day, and this document treats it as a requirement, not a weight: "Let's make sure it won't break our verification. That's the bottom line."
 
+**Adopted 2027-01-01: CE-1, whose design is §3.10** ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md)). The rest of this document stays undecided.
+
 **Decided 2026-12-18 (maintainer, on the ruling VERDICTS-UNION-VS-ENUM, Fable 5.2): the error channel is a declared enum. Yo gets no union type former, `A | B`.** The ruling is recorded in §3.2, and its row is `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum`. It reverses this document's first draft, which proposed closed union types as piece CE-2. Everything else here is undecided.
 
 **The target.** [Effect](https://effect.website) (Effect-TS): `Effect<A, E, R>`, a lazy description of a program with a typed success `A`, a typed error channel `E` that unions when two effects compose, and a typed requirements channel `R`; services and layers; fibers with interruption; scopes; schedules; streams; a test clock. It is a different target from the one the coordinator's audit of the same day covered (deep handlers in the Koka and OCaml 5 sense): Effect has no handler that receives a continuation. It is a typed, lazy, fiber-based runtime.
@@ -403,23 +405,7 @@ One `yield*` stands for three things, and Yo writes each: `try` (this call may e
 
 **What Yo gives up, stated once.** A cleanup that needs I/O does not run on abort: a closing frame, a rollback sent over the wire. The pattern is the catalogue's: "a resource whose release needs I/O is owned by a task that is not aborted with its user" (a pool), with `close(io)` on the path that can wait and `Drop` as the synchronous fallback.
 
-**The one gap, measured.** Nothing in std owns a number of children known only at run time. In §4.3's program for today's Yo, the parent keeps its children in a value whose `Drop` aborts them, and joins them one at a time. When the parent is interrupted, the child whose handle had been moved into the `join` is detached, not aborted: it ran to its own end and released its connection after the parent had reported the interruption (`e3`: `release 3` prints after `interrupted`). K1 found the same trap on v0.2.82 (**read**). `TaskScope` waits on its children without giving them up, and `map_concurrent` is a loop over it:
-
-```yo ignore
-// std, designed (K1, FX4), not built.
-fan_out :: (fn(ids : ArrayList(i32), io : Io) -> Impl(Future(Result(i32, WorkError))))(
-  io.async({ ids }(io : Io) => {
-    // At most 2 in flight. The first `.Err` aborts and joins the rest. Aborting
-    // this task aborts every child: the scope is a local of this frame.
-    values := try(io.await(try_map_concurrent(ids, usize(2), { io }(id : i32) => work(id, io), io)));
-    mut(sum) := i32(0);
-    for(values, v => {
-      sum = (sum + v);
-    });
-    .Ok(sum)
-  })
-);
-```
+**The one gap, measured.** Nothing in std owns a number of children known only at run time. In §4.3's program for today's Yo, the parent keeps its children in a value whose `Drop` aborts them, and joins them one at a time. When the parent is interrupted, the child whose handle had been moved into the `join` is detached, not aborted: it ran to its own end and released its connection after the parent had reported the interruption (`e3`: `release 3` prints after `interrupted`). K1 found the same trap on v0.2.82 (**read**). `TaskScope` waits on its children without giving them up, and `map_concurrent` is a loop over it: §3.10.
 
 ### 3.6 Scope and `acquireRelease`
 
@@ -436,8 +422,7 @@ fan_out :: (fn(ids : ArrayList(i32), io : Io) -> Impl(Future(Result(i32, WorkErr
 
 ### 3.7 Schedule and retry, Stream, Ref, Queue
 
-- **Schedule.** An `Iterator(Item := Duration)`; the adapters are the algebra (FX2: `take` is `recurs`, `chain` is `andThen`, `zip` with `max` is `intersect`). `Backoff` is the one new type. **Measured** (`e2`): a 19-line `Backoff` iterator and a 32-line `retry` run today.
-- **Retry.** `retry(delays, op, io)`, where `op` is a closure that makes a fresh future per attempt. The signature writes the future as its own binder, `op : Impl(Fn() -> Fut)` with `where(Fut <: Future(Result(T, E)))` (**measured**; the direct form works since v0.2.96, `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md`). A policy that reads each failure is a `coro` (FX2).
+- **Schedule and retry.** An iterator of delays, `Backoff` and `retry`: §3.10. **Measured** (`e2`): a 19-line `Backoff` and a 32-line `retry` run.
 - **Timeout.** `timeout(f, d, io)` returns `Result(T, TimeoutError)`, so a fallible operand gives `Result(Result(T, E), TimeoutError)` and `try(try(…))` flattens it at the caller, into the caller's declared enum. The nesting keeps the operand's failures apart from the deadline's, which a flattened type would lose (§5.5 row 2).
 - **Stream.** The `Stream` trait and its adapters exist. An async `gen` (AG-1, v0.3.1) is the generator form. A `Sink` is a `coro` (FX12).
 - **Ref.** A `mut` local, a field of a service lent `&mut`, or `Rc(RefCell(T))` when several holders share it. On one loop thread a section with no `io.await` is atomic, so `Ref.update` needs no protocol.
@@ -472,6 +457,92 @@ test("a missing user is a 404", {
 - **A double is a named type today.** The handler literal `impl(closure)` (LEXICAL_HANDLERS LH-3, v0.3.1 if its eval shows a gain) makes a one-off double an expression.
 - **`TestClock`.** The virtual clock is `std/io/sim` (EX-3), and FX3 routes every clock read beside a timer through `io` so that it is complete. The clock is in the `Io`, not in the context: one thing owns time.
 - **What the verifier adds that Effect cannot.** A double is proved against the service's contract like any implementation. A double that breaks the interface is refuted at its `impl`, before any test runs (**measured** for a receiver inside today's subset, §5.2; a struct receiver is asserted at run time until gap G3 closes).
+
+### 3.10 CE-1, the std pieces: `TaskScope`, `map_concurrent`, `retry`
+
+**Adopted 2027-01-01 ([`VERDICTS-142`](../verdicts/VERDICTS-142-native-sources-the-main-thread-and-std-gaps.md) §B4). This section owns the design.**
+It was spread over K1 ([`KOTLIN_ADOPTION_CANDIDATES`](KOTLIN_ADOPTION_CANDIDATES.md)), FX2 and FX4
+([`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md)), which keep the evidence and point here. It adds
+no syntax and no compiler change.
+
+**`TaskScope(T)`** owns a number of children known only at run time. It is Kotlin's `coroutineScope` and `supervisorScope`, Effect's
+`forkIn(scope)` and `FiberSet`, and tokio's `JoinSet`.
+
+```yo ignore
+// std/async, designed, not built.
+fetch_all :: (fn(urls : ArrayList(String), io : Io) -> Impl(Future(Result(ArrayList(Page), HttpError))))(
+  io.async({ urls }(io : Io) => {
+    mut(scope) := TaskScope(Result(Page, HttpError)).new();
+    for(urls, url => scope.spawn(fetch(url, io), io));
+    // The first `.Err` aborts and joins the rest before this resolves.
+    io.await(scope.try_join_all(io))
+  })
+);
+```
+
+| Member | Meaning |
+| --- | --- |
+| `TaskScope(T).new()` | a move-only, `!Send` value that owns its children |
+| `scope.spawn(f, io)` | starts a child with `io.spawn`; the scope keeps the handle |
+| `scope.join_next(io)` | waits until any child has ended, lets go of it, and gives its `Option(T)`, `.None` for an aborted one; the outer `.None` when the scope is empty |
+| `scope.join_all(io)` | consumes the scope: `ArrayList(Option(T))` in the order of the spawns |
+| `scope.try_join_all(io)`, for `T = Result(U, E)` | `Result(ArrayList(U), E)`: the first `.Err` aborts the others and joins them |
+| `scope.abort_all()` | aborts every child now; a join after it returns when each has dropped its locals |
+| `Drop` | aborts every child still owned |
+
+- **The invariant.** When the scope value is gone, each child has ended or is aborted. An early `return`, a failed `try` and the abort of
+  the parent all drop the scope, so an abort goes down the tree with no `Job` tree in the run time.
+- **"After each has cleaned up" is the join, not the drop.** An aborted task runs nothing of its body; its live locals are dropped, newest first
+  (VERDICTS-83). `join_all`, `try_join_all`, and `abort_all` followed by `join_next` return after that. `Drop` cannot wait: a child whose
+  operation is in the kernel lives until the operation retires, which is safe because it owns what it captured (E0909).
+- **There is no cancellation token.** D9 of [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) stands: a cancellation that a task can read and
+  ignore is a second protocol beside `Drop`. What a token is passed for is done by who holds the scope: a view, a request or a connection keeps a
+  `TaskScope(unit)` as a field, and dropping it aborts its work.
+- **`join_next` is what K1 lacked.** A scope that lives long would keep the result of every child until the end; and `map_concurrent` needs "wait for any" in
+  any case.
+- **Two policies are two method names**, with no mode flag (K1's Q3). A dropped `JoinHandle` still detaches (K1's Q2). Children run on this thread; a
+  child that borrows is `io.spawn_scoped`'s business, and stays a number known at compile time.
+
+**`map_concurrent(items, limit, f, io)`** keeps at most `limit` children running and returns `ArrayList(Option(T))` in input order;
+**`try_map_concurrent`** returns `Result(ArrayList(U), E)`, and the first `.Err` starts no more, aborts and joins. Each is a loop over `spawn` and `join_next`.
+The limit belongs to the function and not to the scope: a scope with a limit would queue cold futures of different types and say who starts
+them (FX4's Q6; Blood's BL36 asks for the other, and the answer stays). There is no async semaphore, and no "inherit" that reads a limit from the surroundings.
+
+```yo ignore
+pages := try(io.await(try_map_concurrent(urls, usize(8), { io }(url : String) => fetch(url, io), io)));
+```
+
+**`retry(delays, op, io)`** (`std/async/retry`) awaits `op()`; on an `.Err` it takes the next delay, sleeps and tries again, and when the delays end
+it resolves to the last `.Err`. `retry_if(delays, op, keep_going, io)` stops at an error for which `keep_going(&e)` is false. **A policy is an
+`Iterator(Item := Duration)`**: `take` is Effect's `recurs`, `chain` is `andThen`, `zip` with `max` is `intersect`. There is no `Schedule` type, no blocking twin and
+no cron. The one new type is `Backoff`:
+
+```yo ignore
+// 100 ms, 200 ms, 400 ms, ... at most 5 s, each drawn below its nominal value, at most 6 delays (7 attempts).
+base := Backoff.exponential(Duration.from_millis(i64(100))).capped(Duration.from_secs(i64(5)));
+policy := base.jittered(Rng.new(seed)).take(usize(6));
+page := try(io.await(retry(policy, { url, io }() => fetch(url.as_str(), io), io)));
+
+retry :: (
+  fn(
+    generic(T : Type, E : Type, I : Type),
+    delays : I,
+    op : Impl(Fn() -> Impl(Future(Result(T, E)))),
+    io : Io,
+    where(I <: Iterator(Item := Duration))
+  ) -> Impl(Future(Result(T, E)))
+);
+```
+
+A policy of the user's own is a `gen` block. One that reads each failure (the server's own delay of a 429) is a `coro` from the error to the delay, and
+its driver, `retry_with`, is built when a caller needs it. An `op` owns what it needs: a borrowed local is E0909.
+
+**Who uses it in the tree:** the fan-out of `src/build-runner.yo`, which spawns all and joins; the fetches of `yo install`; the eight attempts of `_remove_batch_artifact`
+in `src/cli.yo`; the retry on a stale connection in `std/http/client.yo`.
+
+**Where and when.** `std/async/index.yo` and `std/async/retry.yo`, about 500 lines with tests; target v0.3.2, and any release before it that has room. Its tests: aborting the
+parent stops the children; an early `return`; a failed `try`; the first `.Err`; the order of the results; nesting; an empty scope; a scope of 10,000 children that end
+one by one with flat memory; all under ASan. SK1's check (a `Drop` body reaches no blocking await) and CE-D, the manual page, come with it.
 
 ## 4. Three programs, three ways
 
@@ -1271,7 +1342,7 @@ Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No pi
 | **CE-V2** | G2: a bound's member with an enum result in a generic body; the misleading "compiler defect" report | 0.5–1, E | with CE-0 | GCM-4 | `v06`'s `retry_sync` is `ok`; its wrong twin is refuted |
 | **CE-V3a** | The study for §5.4: EV-1 to EV-6 written as rules with a probe corpus on a verifier branch; the three open points answered | 1, E (a Fable study) | after S6c | CV-1b as built | A written ruling; a row for each rule |
 | **CE-V3b** | `Io` as an opaque value; `completes` on a future; the await frame | 2–3, E | 0.3.x, inside PD1's "suspended bodies" | CE-V3a | CE-0's programs with their async shells `ok` |
-| **CE-1** | std: `TaskScope` and `try_join_all` (K1); `map_concurrent` and `try_map_concurrent` (FX4); `Backoff`, `retry`, `retry_if` (FX2, adopted). SK1's check that a `Drop` body reaches no blocking await | 2–3, F and A | 0.3.1 | AFA-9 done | §4.3's proposed program runs under ASan and prints no line after `interrupted`; the abort corpus |
+| **CE-1** | std: `TaskScope`, `map_concurrent`, `retry` and `Backoff`, as §3.10 has them (adopted 2027-01-01, VERDICTS-142). SK1's check that a `Drop` body reaches no blocking await | 2–3, F and A | 0.3.2 | AFA-9 done | §4.3's proposed program runs under ASan and prints no line after `interrupted`; §3.10's tests |
 | **CE-D** | One manual page in both languages, "Composing capabilities": the three forms of §3.3, the fiber table, the scope table, and §4's programs as examples CI compiles | 1, D | with CE-1 | — | `scripts/check-docs.py` |
 | **CE-E** | The authorship eval, on LH-E's harness. Five tasks (§4's three, a two-service library function reused under a test context, a handler that narrows two failures). Two arms: one parameter per service, and a bounded context; both with declared enums. Three model sizes, ten samples per cell. Reported: first-attempt pass, repair rounds, lines, **the share of functions `ok` under `yo verify`**, the count of functions that are futures only because a callee is, how often a combining function falls to `AnyError` or to a `map_err` chain, and the repair rounds after an E0935 | 1, D | after CE-2′ and CE-1 | CE-2′ | The maintainer sets the thresholds before the run. The run also reads §3.2's reopening number |
 | **CE-2′** | **Landed in v0.2.97.** The diagnostics piece, with no new concept (§3.2). E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum. `A \| B` on two types gets a coded diagnostic with the same repair. `docs/*/ERROR_HANDLING.md` in both languages and the pack gain the widening and narrowing patterns | 0.5–1, A and D | no surface | — | A cli-case for each message (the `A \| B` case is the future check of the decision row); `u01` prints the skeleton; `scripts/check-docs.py` |
@@ -1298,7 +1369,7 @@ Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No pi
 | **Q2** | Adopt union types, or stay with FX1's declared enum and one `impl`? | **Decided by the maintainer, 2026-12-18:** stay with the declared enum. Reopen only on VERDICTS-103 §6's count, or if more than 15% of CE-E's combining functions still fall to `AnyError` or fail after one repair round (the maintainer sets the number), and then with a pattern syntax and a name that is not "union" designed first |
 | **Q5** | The shape of the `R` channel: service bounds with an accessor behind a blanket impl (§3.3), accessors called directly, or only the concrete record? | Teach the ladder and ship no framework. If CE-0 shows the accessor form proving after G4, prefer it: it is one statement less per service |
 | **Q6** | Should std export `Effect(T, E)` as a name for `Future(Result(T, E))`? | No. One spelling, and std is aligned to Rust's names. The alias works for a project that wants it (`p04`) |
-| **Q7** | Pull K1 (`TaskScope`) and FX4 (`map_concurrent`) into 0.3.1 as this plan's fiber piece? | Yes. It is the one place where today's Yo cannot write the Effect program correctly (§4.3), and it adds no syntax |
+| **Q7** | Pull K1 (`TaskScope`) and FX4 (`map_concurrent`) forward as this plan's fiber piece? | **Answered 2027-01-01 (VERDICTS-142):** yes, target v0.3.2; §3.10 |
 | **Q9** | Proving effect bodies (CE-V3): schedule the study now? | Yes, right after S6c. It is what turns "the sync core is proved" into "the handler is proved", and PD1 needs it whatever is decided here |
 | **Q10** | The words | Keep M6. The manual page is "Composing capabilities". "Effect" stays the name of the report (`yo effects`), not of a type or a feature |
 | **Q11** | An effectful cleanup on interruption, ever? | No (D9, §5.5 row 4). Write the owner-task pattern into the manual page |

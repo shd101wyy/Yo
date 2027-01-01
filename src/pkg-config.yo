@@ -183,7 +183,8 @@ _merge_into :: (fn(dst : &mut PkgConfigResult, src : &PkgConfigResult) -> unit)(
   _append_all(&mut dst.link_libraries, &src.link_libraries);
   _append_all(&mut dst.defines, &src.defines);
 });
-/// Check if `pkg-config` is available on this system.
+/// Whether `pkg-config` is available on this system. One that cannot be started is not
+/// (issues/fixed/2027-01-01-a-system-library-needs-pkg-config-in-spite-of-its-fallback.md).
 is_pkg_config_available :: (
   fn(
     io : Io
@@ -192,8 +193,7 @@ is_pkg_config_available :: (
   io.async((e : Io) => {
     mut(cmd) := Command.new("pkg-config");
     cmd = cmd.arg("--version");
-    status := try(e.await(cmd.status(e)));
-    .Ok(status.success())
+    .Ok(match(e.await(cmd.status(e)), .Ok(status) => status.success(), .Err(_) => false))
   })
 );
 /// Query pkg-config for a library's compile and link flags.

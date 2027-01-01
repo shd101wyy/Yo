@@ -10,7 +10,7 @@ import("std/fmt");
 { Error, AnyError, Context } :: import("std/error");
 // --- the shapes of GENERATORS.md §1 ----------------------------------------
 /// The even numbers below `n`: a capture and a local across the `yield`.
-evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+evens :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     mut(i) := i32(0);
     while(i < n, {
@@ -20,7 +20,7 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
   })
 );
 /// Every element of every row: two `for` cursors across the `yield`.
-flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item :: i32)))(
   gen({ rows }() => {
     for(rows, row => {
       for(row, x => {
@@ -33,7 +33,7 @@ Run :: struct(value : i32, count : usize);
 derive(Run, Copy, Clone);
 /// Runs of equal values, `[1, 1, 2]` to `(1, 2), (2, 1)`: state kept between
 /// items, and a last item after the loop.
-runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := Run)))(
+runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: Run)))(
   gen({ xs }() => {
     mut(i) := usize(0);
     while(i < xs.len(), {
@@ -49,7 +49,7 @@ runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := Run)))(
 );
 /// Chunks of `k` owned lists: an owned local built across iterations and
 /// moved out by the `yield`.
-chunks :: (fn(xs : &ArrayList(i32), k : usize) -> Impl(Iterator(Item := ArrayList(i32))))(
+chunks :: (fn(xs : &ArrayList(i32), k : usize) -> Impl(Iterator(Item :: ArrayList(i32))))(
   gen({ xs, k }() => {
     mut(cur) := ArrayList(i32).new();
     for(xs, x => {
@@ -65,7 +65,7 @@ chunks :: (fn(xs : &ArrayList(i32), k : usize) -> Impl(Iterator(Item := ArrayLis
   })
 );
 /// The words the generator owns: its source moved into the frame.
-owned_words :: (fn(words : ArrayList(String)) -> Impl(Iterator(Item := String)))(
+owned_words :: (fn(words : ArrayList(String)) -> Impl(Iterator(Item :: String)))(
   gen({ words }() => {
     for(words, w => {
       yield(w);
@@ -74,7 +74,7 @@ owned_words :: (fn(words : ArrayList(String)) -> Impl(Iterator(Item := String)))
 );
 /// Two sorted generators merged: generators held in the frame and stepped
 /// with `next()`.
-merge :: (fn(a : &ArrayList(i32), b : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+merge :: (fn(a : &ArrayList(i32), b : &ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ a, b }() => {
     mut(i) := usize(0);
     mut(j) := usize(0);
@@ -91,7 +91,7 @@ merge :: (fn(a : &ArrayList(i32), b : &ArrayList(i32)) -> Impl(Iterator(Item := 
   })
 );
 /// The natural numbers, never finished: the consumer stops.
-naturals :: (fn() -> Impl(Iterator(Item := u64)))(
+naturals :: (fn() -> Impl(Iterator(Item :: u64)))(
   gen(() => {
     mut(i) := u64(0);
     while(true, {
@@ -101,7 +101,7 @@ naturals :: (fn() -> Impl(Iterator(Item := u64)))(
   })
 );
 /// Ends early with `return()` from inside a loop.
-until_negative :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+until_negative :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ xs }() => {
     for(xs, x => {
       if(x.* < i32(0), {
@@ -111,7 +111,7 @@ until_negative :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
     });
   })
 );
-_collect_i32 :: (fn(it : Impl(Iterator(Item := i32))) -> ArrayList(i32))({
+_collect_i32 :: (fn(it : Impl(Iterator(Item :: i32))) -> ArrayList(i32))({
   mut(out) := ArrayList(i32).new();
   for(it, v => {
     out.push(v);
@@ -205,7 +205,7 @@ impl(
   )
 );
 /// A local live across the `yield` that owns a value with a `Drop`.
-holds_token :: (fn() -> Impl(Iterator(Item := i32)))(
+holds_token :: (fn() -> Impl(Iterator(Item :: i32)))(
   gen(() => {
     t := GenTok(id : i32(7));
     yield(t.id);
@@ -213,7 +213,7 @@ holds_token :: (fn() -> Impl(Iterator(Item := i32)))(
   })
 );
 /// A capture the frame owns.
-owns_token :: (fn(t : GenTok) -> Impl(Iterator(Item := i32)))(
+owns_token :: (fn(t : GenTok) -> Impl(Iterator(Item :: i32)))(
   gen({ t }() => {
     yield(t.id);
   })
@@ -230,7 +230,7 @@ test("dropping a suspended generator drops the locals it holds", {
 /// the setup pushes through a C local, an early `return` before the first
 /// `yield` drops that local, and the list enters the frame at the loop that
 /// suspends.
-built_then_walked :: (fn(n : i32, stop_early : bool) -> Impl(Iterator(Item := i32)))(
+built_then_walked :: (fn(n : i32, stop_early : bool) -> Impl(Iterator(Item :: i32)))(
   gen({ n, stop_early }() => {
     mut(toks) := ArrayList(GenTok).new();
     mut(j) := i32(0);
@@ -269,7 +269,7 @@ test("a list built before the first yield enters the frame there", {
 /// A `&mut` borrow taken before the first `yield` and used in the statement
 /// that suspends: the list is a frame field from its binding, so the push
 /// through the borrow is the frame's.
-lent_before_yield :: (fn() -> Impl(Iterator(Item := usize)))(
+lent_before_yield :: (fn() -> Impl(Iterator(Item :: usize)))(
   gen(() => {
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
@@ -292,7 +292,7 @@ test("a borrow taken before the first yield keeps the local in the frame", {
 /// `yield` and read on both sides of it: each view is a fat pair, stored in its
 /// frame field at the binding
 /// (issues/fixed/2026-12-16-a-str-or-slice-local-across-a-suspension-reads-as-empty.md).
-view_lengths :: (fn(src : &String) -> Impl(Iterator(Item := usize)))(
+view_lengths :: (fn(src : &String) -> Impl(Iterator(Item :: usize)))(
   gen({ src }() => {
     text := src.as_str();
     bytes := text.as_bytes();
@@ -350,7 +350,7 @@ test("a generator written in a generator body", {
 });
 // --- a generator behind a box ------------------------------------------------
 /// `0 .. n`: its frame is its type, so `Box.new` sizes the box by the frame.
-count_to :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+count_to :: (fn(n : i64) -> Impl(Iterator(Item :: i64)))(
   gen({ n }() => {
     mut(i) := i64(0);
     while(i < n, {
@@ -360,7 +360,7 @@ count_to :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
   })
 );
 test("a generator behind Box(Dyn(Iterator)) is stepped through its vtable", {
-  (mut(b) : Box(Dyn(Iterator(Item := i64)))) = dyn(Box.new(count_to(i64(3))));
+  (mut(b) : Box(Dyn(Iterator(Item :: i64)))) = dyn(Box.new(count_to(i64(3))));
   mut(s) := i64(0);
   while(true, {
     match(
@@ -377,7 +377,7 @@ test("a generator behind Box(Dyn(Iterator)) is stepped through its vtable", {
   assert(size_of(type_of(count_to(i64(0)))) > usize(8), "the box holds the whole frame");
 });
 /// One step through a lent `Dyn(Iterator)`.
-_next_through :: (fn(it : &mut Dyn(Iterator(Item := i64))) -> i64)(match(it.next(), .Some(v) => v, .None => i64(-1)));
+_next_through :: (fn(it : &mut Dyn(Iterator(Item :: i64))) -> i64)(match(it.next(), .Some(v) => v, .None => i64(-1)));
 // A generator local lent as `dyn(&mut g)`: its impl's `next` is the slot,
 // read on the generator type the `Impl(...)` result hides
 // (issues/fixed/2026-12-15-a-dyn-over-a-lent-impl-value-emits-a-vtable-without-its-wrappers.md).
@@ -391,7 +391,7 @@ test("a generator lent as a Dyn(Iterator) is stepped through its vtable", {
 // --- generic functions and borrowed items -----------------------------------
 /// Each element `k` times: a generator in a generic function, one generator
 /// type per specialization.
-repeat_each :: (fn(generic(T : Type), xs : &ArrayList(T), k : usize, where(T <: Clone)) -> Impl(Iterator(Item := T)))(
+repeat_each :: (fn(generic(T : Type), xs : &ArrayList(T), k : usize, where(T <: Clone)) -> Impl(Iterator(Item :: T)))(
   gen({ xs, k }() => {
     mut(i) := usize(0);
     while(i < xs.len(), i = (i + usize(1)), {
@@ -419,7 +419,7 @@ test("a generator in a generic function, at two types", {
   assert(len == usize(6), "ab ab c c");
 });
 /// References into a list the generator borrows from outside it.
-refs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(
+refs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: &i32)))(
   gen({ xs }() => {
     for(xs, x => {
       yield(x);
@@ -482,7 +482,7 @@ test("a gen body has no completion value (G3, E0943)", {
 // --- G7 at a call: the result keeps its reference arguments' loans -----------
 // issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md
 /// A generator that writes the list it borrows.
-_push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+_push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ buf }() => {
     buf.push(i32(42));
     yield(i32(buf.len()));
@@ -491,7 +491,7 @@ _push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
 /// A value inside an `Option`: a type variable may be a generator's type.
 _held :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
 /// A generator that reads the list it borrows.
-_read_all :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+_read_all :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ xs }() => {
     for(xs, x => {
       yield(x.*);
@@ -621,7 +621,7 @@ test("a local coroutine keeps its `&mut` capture's loan (G7, E0911)", {
   }, "`c` borrows `log` with `&mut` and is still live");
 });
 comptime_expect_error(
-  _g7_returns_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
+  _g7_returns_borrow_of_local :: (fn() -> Impl(Iterator(Item :: i32)))({
     mut(xs) := ArrayList(i32).new();
     gen({ &mut xs }() => {
       xs.push(i32(42));
@@ -631,7 +631,7 @@ comptime_expect_error(
   "Cannot return a value holding a reference to `xs`: `xs` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
-  _g7_returns_bound_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
+  _g7_returns_bound_borrow_of_local :: (fn() -> Impl(Iterator(Item :: i32)))({
     xs := ArrayList(i32).new();
     g := gen({ &xs }() => {
       yield(i32(xs.len()));
@@ -643,14 +643,14 @@ comptime_expect_error(
 /// A generator that borrows what the caller lent may be returned, bound or not
 /// (G7: a reference parameter's origin forwards), and so may one whose
 /// function states an `ensures`, which binds the result to a hidden name.
-_g7_forward_bound :: (fn(xs : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))({
+_g7_forward_bound :: (fn(xs : &mut ArrayList(i32)) -> Impl(Iterator(Item :: i32)))({
   g := gen({ ys : &mut xs.* }() => {
     ys.push(i32(5));
     yield(i32(ys.len()));
   });
   g
 });
-_g7_forward_checked :: (fn(xs : &mut ArrayList(i32), ensures(true)) -> Impl(Iterator(Item := i32)))({
+_g7_forward_checked :: (fn(xs : &mut ArrayList(i32), ensures(true)) -> Impl(Iterator(Item :: i32)))({
   g := gen({ ys : &mut xs.* }() => {
     ys.push(i32(7));
     yield(i32(ys.len()));
@@ -735,7 +735,7 @@ _tree5 :: (fn() -> ArrayList(TreeNode))({
 /// The generator borrows the tree, and the box carries that borrow: a box
 /// carries exactly its payload's origins (REFERENCES_AND_ORIGINS O4 row 4;
 /// issues/fixed/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
-in_order :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := i32)))(
+in_order :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ t, at }() => {
     if(at < i32(0), {
       return();
@@ -747,7 +747,7 @@ in_order :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := i32
   })
 );
 /// Two generator functions that walk each other, each through a box.
-evens_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+evens_down :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     if(n >= i32(0), {
       yield(n);
@@ -755,7 +755,7 @@ evens_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
     });
   })
 );
-odds_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+odds_down :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     if(n >= i32(0), {
       for(Box.new(evens_down(n - i32(1))), v => yield(v));
@@ -765,7 +765,7 @@ odds_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 /// The size of the subtree at `at`: each recursive generator is consumed by
 /// a loop that ends before the `yield`, so it is no field of the frame and
 /// needs no box.
-subtree_size :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := usize)))(
+subtree_size :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item :: usize)))(
   gen({ t, at }() => {
     if(at < i32(0), {
       return();
@@ -811,7 +811,7 @@ test("a box of an iterator is an iterator", {
     s = (s + v);
   });
   assert(s == i32(6), "0 + 2 + 4");
-  (b : Box(Dyn(Iterator(Item := i32)))) = dyn(Box.new(evens(i32(8))));
+  (b : Box(Dyn(Iterator(Item :: i32)))) = dyn(Box.new(evens(i32(8))));
   for(b, v => {
     s = (s + v);
   });
@@ -833,7 +833,7 @@ _digit :: (fn(b : u8) -> Result(i32, NumError))(
 );
 /// Each byte of `text` as a digit: `try` yields the first failure as an item
 /// and ends the generator.
-digits :: (fn(text : String) -> Impl(Iterator(Item := Result(i32, NumError))))(
+digits :: (fn(text : String) -> Impl(Iterator(Item :: Result(i32, NumError))))(
   gen({ text }() => {
     if(text.len() == usize(0), {
       yield(.Err(.Empty));
@@ -848,7 +848,7 @@ digits :: (fn(text : String) -> Impl(Iterator(Item := Result(i32, NumError))))(
   })
 );
 /// The same through a `From`: the failure is converted before it is yielded.
-wrapped_digits :: (fn(text : String) -> Impl(Iterator(Item := Result(i32, WrapError))))(
+wrapped_digits :: (fn(text : String) -> Impl(Iterator(Item :: Result(i32, WrapError))))(
   gen({ text }() => {
     mut(i) := usize(0);
     while(i < text.len(), {
@@ -892,7 +892,7 @@ test("try in a gen body yields the failure and ends the generator (G14)", {
 /// G15a: every item is below the bound the call began with, `old(limit.*)`,
 /// taken once when the generator is made.
 _below :: (
-  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item :: i32)))
 )(
   gen({ limit }() => {
     mut(i) := i32(0);
@@ -908,7 +908,7 @@ _checked_digits :: (
   fn(
     text : String,
     ensures(yields(g, r => match(&r, .Ok(d) => ((d.* >= i32(0)) && (d.* <= i32(9))), .Err(_) => true)))
-  ) -> (g : Impl(Iterator(Item := Result(i32, NumError))))
+  ) -> (g : Impl(Iterator(Item :: Result(i32, NumError))))
 )(
   gen({ text }() => {
     mut(i) := usize(0);
@@ -945,7 +945,7 @@ test("a yields clause is checked at each item, a try's failure included (G15a)",
 /// checked in the generator, and `old(limit.*)` is taken on entry, before the
 /// body lowers the bound (`issues/fixed/2026-12-13-a-yields-clause-nothing-checks-is-accepted-in-silence.md`).
 _below_after_a_statement :: (
-  fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item :: i32)))
 )({
   limit.* = (limit.* - i32(1));
   gen({ limit }() => {
@@ -965,7 +965,7 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
   assert((sum == i32(3)) && (n == i32(3)), "0 + 1 + 2, below the bound the call began with");
   comptime_expect_error({
     f :: (
-      fn(n : i32, ensures((n >= i32(0)) && yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32)))
+      fn(n : i32, ensures((n >= i32(0)) && yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item :: i32)))
     )(
       gen({ n }() => {
         yield(n);
@@ -975,7 +975,7 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
   }, "a `yields` clause is a whole `ensures(...)` argument");
   comptime_expect_error({
     f :: (
-      fn(n : i32, ensures(yields(g, v => forall((k : i32) => ((k < i32(0)) || (v >= i32(0))))))) -> (g : Impl(Iterator(Item := i32)))
+      fn(n : i32, ensures(yields(g, v => forall((k : i32) => ((k < i32(0)) || (v >= i32(0))))))) -> (g : Impl(Iterator(Item :: i32)))
     )(
       gen({ n }() => {
         yield(n);
@@ -984,7 +984,7 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
     _g := f(i32(1));
   }, "The `yields` clause cannot run: `forall`");
   comptime_expect_error({
-    f :: (fn(n : i32, ensures(yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32))))({
+    f :: (fn(n : i32, ensures(yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item :: i32))))({
       if(n < i32(0), {
         return(f(i32(0)));
       });
@@ -998,7 +998,7 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
   // the clause is about the parameter, its check at a `yield` would read the
   // capture (issues/fixed/2026-12-14-a-yields-clause-reads-a-capture-named-for-another-parameter.md).
   comptime_expect_error({
-    pick :: (fn(n : i32, m : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item := i32))))(
+    pick :: (fn(n : i32, m : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item :: i32))))(
       gen({ n : m }() => {
         yield(n);
       })
@@ -1007,7 +1007,7 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
   }, "the generator's `n` is a capture of something else");
 });
 test("a yields clause reads a parameter the generator captures as itself, `{ n : n }` (G15b)", {
-  pick :: (fn(n : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item := i32))))(
+  pick :: (fn(n : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item :: i32))))(
     gen({ n : n }() => {
       yield(n);
     })
@@ -1022,12 +1022,12 @@ test("a yields clause reads a parameter the generator captures as itself, `{ n :
 // `&str` capture's field held `&(param)`, a `__yo_str *`, and the C
 // did not compile
 // (issues/fixed/2026-12-15-a-gen-body-that-captures-a-str-reference-emits-invalid-c.md).
-_gen_str_len :: (fn(a : &str) -> Impl(Iterator(Item := usize)))(
+_gen_str_len :: (fn(a : &str) -> Impl(Iterator(Item :: usize)))(
   gen({ a }() => {
     yield(a.len());
   })
 );
-_gen_str_bytes :: (fn(a : &str) -> Impl(Iterator(Item := u8)))(
+_gen_str_bytes :: (fn(a : &str) -> Impl(Iterator(Item :: u8)))(
   gen({ a : &a.* }() => {
     mut(i) := usize(0);
     while(i < a.len(), {
@@ -1049,7 +1049,7 @@ test("a generator captures a &str parameter as the fat reference", {
 // A `&Dyn(Trait)` parameter is a fat pair, as a `&str` is: the generator keeps
 // it as it is, and no copy of an unsized referent is made
 // (issues/fixed/2026-12-16-a-gen-that-captures-a-dyn-reference-parameter-emits-invalid-c.md).
-_gen_shown_twice :: (fn(d : &Dyn(Display)) -> Impl(Iterator(Item := String)))(
+_gen_shown_twice :: (fn(d : &Dyn(Display)) -> Impl(Iterator(Item :: String)))(
   gen({ d }() => {
     yield(d.to_string());
     // A value read of the capture, as `error_chain`'s `.Some(err)` is.
@@ -1070,21 +1070,21 @@ test("a generator captures a &Dyn parameter as the fat reference", {
   });
   assert(n == usize(2), "two items");
 });
-// A generic function's or method's `Impl(Iterator(Item := T))` result: a
+// A generic function's or method's `Impl(Iterator(Item :: T))` result: a
 // caller's `next()` reads `Item` from the bound, which names the binder
 // (issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md).
 _GenBag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
 impl(
   generic(T : Type),
   _GenBag(T),
-  values : (fn(self : &Self) -> Impl(Iterator(Item := T)))(
+  values : (fn(self : &Self) -> Impl(Iterator(Item :: T)))(
     gen({ self }() => {
       for(&self.xs, x => {
         yield(x.*);
       });
     })
   ),
-  refs : (fn(self : &Self) -> Impl(Iterator(Item := &T)))(
+  refs : (fn(self : &Self) -> Impl(Iterator(Item :: &T)))(
     gen({ self }() => {
       for(&self.xs, x => {
         yield(x);
@@ -1092,7 +1092,7 @@ impl(
     })
   )
 );
-_gen_copies :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item := T)))(
+_gen_copies :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item :: T)))(
   gen({ xs }() => {
     for(xs, x => {
       yield(x.*);
@@ -1102,7 +1102,7 @@ _gen_copies :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item 
 // A generic free function's generator that yields references: its body's
 // slot spells the item `&T`
 // (issues/fixed/2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md).
-_gen_refs :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item := &T)))(
+_gen_refs :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item :: &T)))(
   gen({ xs }() => {
     for(xs, x => {
       yield(x);
@@ -1130,7 +1130,7 @@ test("next() on a generic function's or method's generator result", {
 // the middle of the frame
 // (issues/fixed/2026-12-16-a-coro-whose-resume-type-is-a-slice-reference-emits-invalid-c.md).
 _gen_slice_and_unit :: (fn(xs : &[u8], u : unit) -> usize)(xs.len());
-_gen_slice_lens :: (fn(xs : &[u8]) -> Impl(Iterator(Item := usize)))(
+_gen_slice_lens :: (fn(xs : &[u8]) -> Impl(Iterator(Item :: usize)))(
   gen({ xs }() => {
     n := _gen_slice_and_unit(xs, yield(usize(1)));
     yield(n);
@@ -1169,7 +1169,7 @@ test("an uncalled walk of a map's keys declares the entry tuple after its fields
 // function, read uninitialized on the next `next()` (`more` read false)
 // (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
 GenDestrPage :: struct(rows : ArrayList(i32), more : bool);
-_gen_destr_rows :: (fn() -> Impl(Iterator(Item := i32)))(
+_gen_destr_rows :: (fn() -> Impl(Iterator(Item :: i32)))(
   gen(() => {
     mut(first) := ArrayList(i32).new();
     first.push(i32(4));
@@ -1196,7 +1196,7 @@ test("a shorthand record destructure in a gen body is read after the next yield"
 // Each got no frame field; its read after the resume was a dead C local.
 // Another generator stepped in between reuses that stack.
 GenDestrPair :: struct(a : i32, b : bool);
-_gen_destr_pair :: (fn() -> Impl(Iterator(Item := i32)))(
+_gen_destr_pair :: (fn() -> Impl(Iterator(Item :: i32)))(
   gen(() => {
     page := GenDestrPair(a : i32(7), b : true);
     { a, b } := page;
@@ -1204,7 +1204,7 @@ _gen_destr_pair :: (fn() -> Impl(Iterator(Item := i32)))(
     yield(if(b, a, i32(-1)));
   })
 );
-_gen_destr_noise :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+_gen_destr_noise :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ n }() => {
     x := (n * i32(3));
     y := (n * i32(5));
@@ -1226,7 +1226,7 @@ test("a shorthand record destructure of plain values in a gen body is read after
 // (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
 _gen_ref_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
 _gen_val_twice :: (fn(x : i32) -> i32)(x * i32(2));
-_gen_ref_payload :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+_gen_ref_payload :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item :: i32)))(
   gen({ xs }() => {
     match(
       xs.get(usize(0)),
@@ -1250,7 +1250,7 @@ test("a reference match binding passed as a call argument after a yield reads it
 });
 _gen_dyn_len :: (fn(e : &Dyn(Error)) -> usize)(e.to_string().len());
 _gen_dyn_src :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
-_gen_error_lens :: (fn(top : &AnyError) -> Impl(Iterator(Item := usize)))(
+_gen_error_lens :: (fn(top : &AnyError) -> Impl(Iterator(Item :: usize)))(
   gen({ top }() => {
     mut(cur) := Option(&Dyn(Error)).Some(&top.*.*);
     while(true, {
@@ -1283,7 +1283,7 @@ test("a &Dyn match binding passed as a call argument after a yield reads its fra
 // The frame's state holds the number of every `yield`, not of the deepest arm:
 // 132 of them here, of which one run meets two
 // (issues/fixed/2026-12-30-a-generator-or-coroutine-with-128-yields-in-arms-loses-its-state.md).
-_gen_many_arms :: (fn(k : i32) -> Impl(Iterator(Item := i32)))(
+_gen_many_arms :: (fn(k : i32) -> Impl(Iterator(Item :: i32)))(
   gen({ k }() => {
     cond(
       (k == i32(0)) => yield(i32(0)),

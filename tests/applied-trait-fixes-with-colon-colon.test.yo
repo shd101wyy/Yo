@@ -162,13 +162,12 @@ _mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: bool)))(
 );
 _step :: (fn(s : CoroutineState(i64, bool)) -> i64)(match(s, .Yielded(m) => m, .Complete(b) => if(b, i64(1000), i64(2000))));
 _step_dyn :: (fn(c : &mut Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)), arg : i64) -> i64)(_step(c.resume(arg)));
-/// Both operators in one application fix the same two types.
-_step_mixed :: (fn(generic(C : Type), c : &mut C, arg : i64, where(C <: Coroutine(i64)(Yield :: i64, Return := bool))) -> i64)(_step(c.resume(arg)));
+_step_bound :: (fn(generic(C : Type), c : &mut C, arg : i64, where(C <: Coroutine(i64)(Yield :: i64, Return :: bool))) -> i64)(_step(c.resume(arg)));
 test("two associated types are fixed in one application", {
   mut(c) := _mean();
   assert(_step(c.resume(i64(2))) == i64(2), "the first");
   assert(_step(c.resume(i64(4))) == i64(3), "the mean of 2 and 4");
-  assert(_step_mixed(&mut c, i64(6)) == i64(4), "`::` beside `:=`");
+  assert(_step_bound(&mut c, i64(6)) == i64(4), "through a bound");
   assert(_step(c.resume(i64(-1))) == i64(1000), "the end");
   (mut(d) : Box(Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)))) = dyn(Box.new(_mean()));
   assert(_step_dyn(&mut d.*, i64(8)) == i64(8), "through a Dyn");
@@ -226,4 +225,15 @@ test("an `impl` gives an associated type with `:`", {
   comptime_expect_error(impl(_Holder, Iterator(Item :: i32)(Item : i32, next : (fn(self : &mut Self) -> Option(i32))(.None))), "gives the entry `Iterator` no member");
   comptime_expect_error(impl(_Holder, Add(_Holder)(Output :: _Holder)((+) : (fn(lhs : Self, rhs : _Holder) -> _Holder)(lhs))), "gives the entry `Add(_Holder)` no member");
   comptime_expect_error(impl(generic(T : Type), _HolderOf(T), Iterator(Item :: T)(next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+});
+test("another operator is E0645", {
+  comptime_expect_error(Type.impls(_Count, Iterator(Item := i32)), "fixes an associated type with `::`: `Iterator(Item :: i32)`");
+  comptime_expect_error(Type.impls(_Count, Iterator(Item = i32)), "fixes an associated type with `::`: `Iterator(Item :: i32)`");
+  comptime_expect_error(Type.impls(_Count, Iterator(Item == i32)), "fixes an associated type with `::`: `Iterator(Item :: i32)`");
+  comptime_expect_error(Type.impls(_Count, Iterator(Item : i32)), "fixes an associated type with `::`: `Iterator(Item :: i32)`");
+  comptime_expect_error(Type.impls(i32, Add(i32)(Output := i32)), "fixes an associated type with `::`");
+  comptime_expect_error((fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item := i32))) -> unit)(()), "fixes an associated type with `::`");
+  comptime_expect_error((fn(n : i32) -> Impl(Iterator(Item := i32)))(_count(n)), "fixes an associated type with `::`");
+  comptime_expect_error((fn(it : &mut Dyn(Iterator(Item = i32))) -> unit)(()), "fixes an associated type with `::`");
+  comptime_expect_error(impl(_Holder, Iterator(Item := i32)(next : (fn(self : &mut Self) -> Option(i32))(.None))), "fixes an associated type with `::`");
 });

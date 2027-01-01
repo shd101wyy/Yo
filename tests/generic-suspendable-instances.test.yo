@@ -4,21 +4,21 @@
 //! (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md).
 { assert } :: import("std/assert");
 import("std/fmt");
-first :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item := usize))) -> usize)(match(it.next(), .Some(v) => v, .None => usize(999)));
+first :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item :: usize))) -> usize)(match(it.next(), .Some(v) => v, .None => usize(999)));
 /// A `comptime` type parameter that only the body reads.
-sizes_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Iterator(Item := usize)))(
+sizes_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Iterator(Item :: usize)))(
   gen({ d }() => {
     yield(d + size_of(U));
   })
 );
 /// A `generic` type parameter, no capture.
-sizes_g :: (fn(generic(U : Type), t : U) -> Impl(Iterator(Item := usize)))(
+sizes_g :: (fn(generic(U : Type), t : U) -> Impl(Iterator(Item :: usize)))(
   gen(() => {
     yield(size_of(U));
   })
 );
 /// A `comptime` value parameter.
-nth :: (fn(comptime(N) : usize) -> Impl(Iterator(Item := usize)))(
+nth :: (fn(comptime(N) : usize) -> Impl(Iterator(Item :: usize)))(
   gen(() => {
     yield(N);
     yield(N + usize(1));
@@ -26,13 +26,13 @@ nth :: (fn(comptime(N) : usize) -> Impl(Iterator(Item := usize)))(
 );
 size_twice :: (fn(comptime(U) : Type) -> usize)(size_of(U) + size_of(U));
 /// The parameter is read by a nested call only.
-sizes_n :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item := usize)))(
+sizes_n :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item :: usize)))(
   gen({ d }() => {
     yield(d + size_twice(U));
   })
 );
 /// A generator over another instance's generator.
-sizes_o :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item := usize)))(
+sizes_o :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item :: usize)))(
   gen({ d }() => {
     for(sizes_c(U, d), v => {
       yield(v);
@@ -42,19 +42,19 @@ sizes_o :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item := usi
     });
   })
 );
-coro_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+coro_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Coroutine(usize)(Yield :: usize, Return :: usize)))(
   coro({ d }(a : usize) => {
     b := yield(d + a + size_of(U));
     b + size_of(U)
   })
 );
-coro_g :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+coro_g :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Coroutine(usize)(Yield :: usize, Return :: usize)))(
   coro({ d }(a : usize) => {
     b := yield(d + a + size_of(U));
     b + size_of(U)
   })
 );
-both :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(usize)(Yield := usize, Return := usize))) -> usize)({
+both :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(usize)(Yield :: usize, Return :: usize))) -> usize)({
   y := match(c.resume(usize(100)), .Yielded(v) => v, .Complete(_) => usize(0));
   z := match(c.resume(usize(200)), .Yielded(_) => usize(0), .Complete(v) => v);
   (y * usize(1000)) + z
@@ -64,7 +64,7 @@ Tagged :: (fn(comptime(U) : Type) -> comptime(Type))(struct(d : usize));
 impl(
   generic(U : Type),
   Tagged(U),
-  sizes : (fn(self : &Self, n : usize) -> Impl(Iterator(Item := usize)))(
+  sizes : (fn(self : &Self, n : usize) -> Impl(Iterator(Item :: usize)))(
     gen({ n }() => {
       yield(n + size_of(U));
     })
@@ -72,7 +72,7 @@ impl(
 );
 /// A recursion at another instance: its generator is that instance's, not the
 /// one being built.
-down :: (fn(comptime(N) : usize, stop : bool) -> Impl(Iterator(Item := usize)))(
+down :: (fn(comptime(N) : usize, stop : bool) -> Impl(Iterator(Item :: usize)))(
   gen({ stop }() => {
     yield(N);
     if(!stop, {

@@ -163,9 +163,8 @@ are the same:
   `ssize_t`) and a floating type for an integer parameter are refused.
 - Pointers must point to compatible types; `const` and the other qualifiers of
   the pointee are ignored, so `*char` passes for `const char *`. A function
-  pointer must match in full, and a C callback that takes a `const` pointer
-  (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
-  whose callback takes `void *`.
+  pointer must match in full: a C callback that takes a `const` pointer is
+  written with a `c_type` that says so ([below](#a-callback-with-const-parameters)).
 - A bit-field of an adopted struct is read (`f.high`), written (`f.high = v`),
   and lent with `&f.high` to a call that keeps no reference, which gets a copy.
   It has no address, so `&mut f.high` and a `&f.high` that is kept are error
@@ -182,6 +181,28 @@ are the same:
     _mm_shuffle_epi32 : (fn(a : __m128i, comptime(imm) : i32) -> __m128i)
   );
   ```
+
+### A callback with `const` parameters
+
+C takes `int (*)(const void *, const void *)` and `int (*)(void *, void *)` for two types. Name the
+`const` type with `c_type`, and point to that:
+
+```yo
+{ const_void, qsort } :: c_include(
+  "<stdlib.h>",
+  const_void : c_type("const void"),
+  qsort : (fn(base : *void, n : usize, size : usize, compare : (fn(a : *const_void, b : *const_void) -> i32)) -> unit)
+);
+
+ascending :: (fn(a : *const_void, b : *const_void) -> i32)({
+  // SAFETY: `qsort` passes the addresses of two elements of an array of `i32`.
+  x := unsafe((*i32)(a).*);
+  y := unsafe((*i32)(b).*);
+  cond((x < y) => i32(-1), (x > y) => i32(1), true => i32(0))
+});
+```
+
+`c_type("const uint8_t")` is the element of a `const uint8_t *` in the same way.
 
 The check runs where the C compiler does, in `yo compile`, `yo build` and
 `yo test`; `yo check` never opens the header. An unused declaration is not

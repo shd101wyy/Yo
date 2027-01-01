@@ -1,12 +1,14 @@
 import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ assert, panic } :: import("std/assert");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
 {
   parse_cflags,
   parse_ldflags_into,
   build_fallback,
   apply_system_library_metadata,
+  resolve_system_library,
   PkgConfigResult,
   BuildSystemLibrary
 } :: import("../../src/pkg-config.yo");
@@ -149,4 +151,18 @@ test("apply_system_library_metadata: empty defines leaves result unchanged", {
   r := _empty_for_test();
   r2 := apply_system_library_metadata(&lib, r);
   assert(r2.defines.len() == usize(0), "no defines added");
+});
+// ---------------------------------------------------------------------------
+// resolve_system_library
+// ---------------------------------------------------------------------------
+test("resolve_system_library: without pkg-config the fallback is used", {
+  before := env.var("PATH").expect("PATH is set");
+  assert(env.set_var("PATH", "no-such-directory"), "PATH is hidden");
+  lib := _make_lib(String.from("zlib"), String.from("inc"), String.from("lib"), String.from("z"));
+  found := io.await(resolve_system_library(lib, false, io));
+  assert(env.set_var("PATH", before.as_str()), "PATH is back");
+  r := found.expect("a pkg-config that is not there is no error");
+  assert((r.include_paths.len() == usize(1)) && (r.include_paths(usize(0)) == "inc"), "the fallback's include path");
+  assert((r.library_paths.len() == usize(1)) && (r.library_paths(usize(0)) == "lib"), "the fallback's library path");
+  assert((r.link_libraries.len() == usize(1)) && (r.link_libraries(usize(0)) == "z"), "the fallback's library");
 });

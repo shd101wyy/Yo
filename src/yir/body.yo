@@ -31,7 +31,7 @@
 { display_module_path, line_of_row } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
-{ first_type_visit, kept_free_some_types, resolution_chain_end } :: import("../types/utils.yo");
+{ first_type_visit, kept_free_some_types, resolution_chain_end, holds_open_length } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -2331,8 +2331,20 @@ _type_is_closed :: (fn(ty : &TypeValue, instances : &ArrayList(String), ensures(
   });
   true
 });
+/// Whether the constant `kind` is the size, the alignment or the id of a type that is
+/// not known: a variable's that `_type_is_closed` calls open, or `Array(u8, N)`'s, for
+/// which no local need have the type.
+measures_an_open_type :: (fn(kind : &ConstKind, instances : &ArrayList(String), ensures(!measures || !match(kind, .Value => true, .Made => true, _ => false))) -> (measures : bool))(
+  match(
+    kind,
+    (.SizeOf(of) | .AlignOf(of) | .TypeId(of)) => (!_type_is_closed(of, instances) || holds_open_length(of)),
+    .Value => false,
+    .Made => false
+  )
+);
 /// No local's type names an open type variable, the body's
-/// `future_instances` being none: what `Body.closed` says.
+/// `future_instances` being none, and no type that is measured is open: what
+/// `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   // Many locals share a type: each is read once.
   mut(met) := ArrayList(TypeValue).new();
@@ -2342,7 +2354,7 @@ body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize
       return(false);
     });
   });
-  true
+  !body.consts.iter().any({ body }(row) => measures_an_open_type(&row.kind, &body.future_instances))
 });
 /// No statement holds an `opaque` rvalue: what `Body.complete` says.
 body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > usize(0)))) -> (complete : bool))({
@@ -2393,4 +2405,4 @@ export(FrameState, Frame);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, fit, Body, empty_body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
-export(prov, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
+export(prov, prov_synth, BodyBuilder, body_is_closed, measures_an_open_type, body_is_complete);
