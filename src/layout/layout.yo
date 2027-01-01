@@ -30,8 +30,6 @@ ScalarTable :: struct(
   align_of_8 : usize,
   long_double_size : usize,
   long_double_align : usize,
-  /// Whether an `enum` with a value outside `int` and `unsigned int` is widened to 8 bytes.
-  enums_widen : bool,
   /// The size of an aggregate whose members take no room (`T data[0]`): 0,
   /// and 4 on the MSVC ABI, whatever its alignment.
   empty_aggregate : usize
@@ -62,7 +60,6 @@ scalar_table :: (fn(target : &TargetInfo, ensures((r.pointer == usize(4)) || (r.
     align_of_8 : cond(((target.arch == Arch.X86) && !windows) => usize(4), true => usize(8)),
     long_double_size : ld_size,
     long_double_align : cond((ld_size == usize(12)) => usize(4), (target.os == Os.Emscripten) => usize(8), true => ld_size),
-    enums_widen : !msvc,
     empty_aggregate : cond(msvc => usize(4), true => usize(0))
   )
 });
@@ -83,7 +80,7 @@ scalar_layout :: (fn(kind : ScalarKind, table : &ScalarTable, ensures((r.align >
     .CLongDouble => _sized(table.long_double_size, table.long_double_align),
     .Size => _sized(table.pointer, table.pointer),
     .Pointer => _sized(table.pointer, table.pointer),
-    .Tag(wide) => cond((wide && table.enums_widen) => _sized(usize(8), table.align_of_8), true => _sized(usize(4), usize(4)))
+    .Tag(wide) => cond(wide => _sized(usize(8), table.align_of_8), true => _sized(usize(4), usize(4)))
   )
 );
 /// `n` rounded up to a multiple of `align`.
