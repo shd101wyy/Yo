@@ -1,9 +1,9 @@
 # Philosophy and Inspiration
 
-**Yo** is a multi-paradigm, general-purpose, compiled programming language.
-Yo aims to be **Simple** and **Fast**: it compiles to native code through LLVM or C, and the goal is
-speed comparable to C.
+This page says why Yo is the way it is, and which languages and papers it learned from.
 
+**Yo** is a general-purpose, compiled programming language. It aims to be **simple** and
+**fast**: it compiles to native code through LLVM or C, and the goal is speed comparable to C.
 A model that has read `yo context` writes Yo.
 
 ## Philosophy
@@ -22,10 +22,10 @@ failure no tool catches.
 
 **Key Design Principles:**
 
-- **Simple syntax inspired by Lisp** (no keywords, minimal)
+- **Simple syntax inspired by Lisp** (control flow, functions and types are written as calls: `while(c, { … })`, `struct(x : i32)`)
 - **LLM-friendly syntax** (function, keyword, and prefix-operator calls always use immediate parentheses)
 - **First-class types** (types are values)
-- **Compile-time evaluation** (powerful `comptime` system)
+- **Compile-time evaluation** (functions with `comptime` parameters run in the compiler)
 - **Ownership and borrowing** (one owner per value, a move at the last use, `&T`/`&mut T` references checked at compile time; `Rc`/`Arc` for explicit sharing)
 
 **A few NO design choices:**

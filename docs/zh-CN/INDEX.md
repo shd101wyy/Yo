@@ -43,7 +43,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [ADVANCED_TYPES](./ADVANCED_TYPES.md)：高阶类型、GADTs 与类型状态。
 - [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result` 与 `try`、`Error` trait、`From` 与
   `AnyError`。
-- [MODULES](./MODULES.md)：`import`/`export`、模块级绑定与顺序无关的定义。
+- [MODULES](./MODULES.md)：`import`/`export`、互相导入的模块、模块级绑定，以及可以按任意顺序书写的定义。
 - [TESTING](./TESTING.md)：`test(...)`、断言、预期的编译错误与测试文件。
 - [STRINGS](./STRINGS.md)：以字节偏移索引的 UTF-8 字符串、`str`、`String` 与模板字符串。
 - [CTFE](./CTFE.md)：编译期函数求值与 `comptime` 值。
@@ -72,13 +72,13 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 ## 工具链
 
 - [CONTEXT](./CONTEXT.md)：`yo context`，面向智能体的上下文包与 API 索引。
-- [BUILD_SYSTEM](./BUILD_SYSTEM.md)：`build.yo`、构建步骤、交叉编译、`yo.toml` 依赖与工作区。
+- [BUILD_SYSTEM](./BUILD_SYSTEM.md)：`build.yo`、构建步骤、交叉编译、`yo.toml` 依赖、工作区与 `yo doc`。
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md)：诊断代码、输出格式、`yo explain` 与 `yo fix`。
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md)：`requires`/`ensures` 契约，
   在运行时检查；`--report` 显示哪些已被证明，
   `yo kernel check` 检查从 Lean 导出的证明。
 - [LSP](./LSP.md)：`yo lsp` 与编辑器配置。
-- [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md)：`.yo-version` 与 `yo version`。
+- [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md)：`.yo-version`、`yo version` 与 `yo upgrade`。
 
 ## 互操作与编译目标
 
@@ -106,7 +106,7 @@ yo build              # 构建所有产物（默认 "install" 步骤）
 yo build run          # 构建并运行可执行文件
 yo build test         # 运行测试
 yo build --list-steps # 列出可用的构建步骤
-yo build --cc zig     # 使用 zig 作为 C 编译器
+yo build --cc clang   # 使用系统的 clang，而不是 Yo 自己的工具链
 yo build --target wasm32-unknown-emscripten  # 交叉编译为 WASM（Emscripten）
 
 # 检查与测试，无需 build.yo
