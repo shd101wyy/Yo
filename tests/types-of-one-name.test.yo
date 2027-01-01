@@ -1,0 +1,88 @@
+//! Two declarations with one name are two types, also where a part of another type
+//! names them: in a function type, in a `Dyn(Fn(...))`, in an `Option`
+//! (issues/fixed/2027-01-01-two-unions-of-one-name-are-one-c-type.md).
+{ assert } :: import("std/assert");
+narrow :: import("./types-of-one-name/narrow.yo");
+wide :: import("./types-of-one-name/wide.yo");
+BIG :: u64(4294967300);
+size_in :: (fn(generic(T : Type), t : T) -> usize)({
+  _ := t;
+  size_of(T)
+});
+same :: (fn(generic(T : Type), t : T, n : i32) -> T)({
+  _ := n;
+  t
+});
+test("unions of two modules", {
+  x := narrow.Word.of(u32(3));
+  y := wide.Word.of(BIG);
+  assert((x.get() == u32(3)) && (y.get() == BIG), "each has its own fields");
+  assert((size_in(x) == usize(4)) && (size_in(y) == usize(8)), "each has its own size");
+});
+test("unions of two modules in an Option, a tuple and an array", {
+  (x : Option(narrow.Word)) = .Some(narrow.Word.of(u32(3)));
+  (y : Option(wide.Word)) = .Some(wide.Word.of(BIG));
+  assert((x.unwrap().get() == u32(3)) && (y.unwrap().get() == BIG), "in an Option");
+  s := size_of(Tuple(narrow.Word, u32));
+  t := size_of(Tuple(wide.Word, u32));
+  assert((s == usize(8)) && (t == usize(16)), "in a tuple");
+  a := size_of(Array(narrow.Word, usize(3)));
+  b := size_of(Array(wide.Word, usize(3)));
+  assert((a == usize(12)) && (b == usize(24)), "in an array");
+});
+in_i32 :: (fn(x : u32) -> usize)({
+  Local :: union(a : u32, b : i32);
+  l := Local(a : x);
+  usize(unsafe(l.a)) + size_of(Local)
+});
+in_i64 :: (fn(x : u64) -> u64)({
+  Local :: union(a : u64, b : i64);
+  l := Local(a : x);
+  unsafe(l.a) + u64(size_of(Local))
+});
+test("unions of two functions in one module", {
+  assert(in_i32(u32(3)) == usize(7), "four bytes");
+  assert(in_i64(BIG) == (BIG + u64(8)), "eight bytes");
+});
+test("function types over structs of one name", {
+  (x : Option(narrow.Read)) = .Some(narrow.read);
+  (y : Option(wide.Read)) = .Some(wide.read);
+  f := x.unwrap();
+  g := y.unwrap();
+  assert((f(narrow.Part(v : i32(1))) == i64(1)) && (g(wide.Part(v : i64(2), w : i64(3))) == i64(5)), "in an Option");
+  h := same(f, i32(0));
+  k := same(g, i32(0));
+  assert((h(narrow.Part(v : i32(1))) == i64(1)) && (k(wide.Part(v : i64(2), w : i64(3))) == i64(5)), "through a generic function");
+});
+Which :: trait(which : (fn(self : &Self) -> i32));
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(Held(narrow.Read), Which(which : (fn(self : &Self) -> i32)(i32(1))));
+impl(Held(wide.Read), Which(which : (fn(self : &Self) -> i32)(i32(2))));
+which :: (fn(generic(T : Type), t : &T, where(T <: Which)) -> i32)(t.which());
+test("an impl for each of two instances over a function type", {
+  f := Held(narrow.Read)(value : narrow.read);
+  g := Held(wide.Read)(value : wide.read);
+  assert((which(&f) == i32(1)) && (which(&g) == i32(2)), "each finds its own");
+});
+call_narrow :: (fn(f : Box(Dyn(Fn(q : narrow.Part) -> i64)), p : narrow.Part) -> i64)(f(p));
+call_wide :: (fn(f : Box(Dyn(Fn(q : wide.Part) -> i64)), p : wide.Part) -> i64)(f(p));
+test("closures behind a Dyn whose parameters share a name", {
+  k := i64(5);
+  assert(call_narrow(dyn(Box.new((q : narrow.Part) => (i64(q.v) + k))), narrow.Part(v : i32(1))) == i64(6), "one field");
+  assert(call_wide(dyn(Box.new((q : wide.Part) => (q.v + q.w + k))), wide.Part(v : i64(2), w : i64(3))) == i64(10), "two fields");
+});
+Made :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(made : (fn(self : &Self) -> i32)));
+Source :: struct(n : i32);
+impl(Source, Made(narrow.Read)(made : (fn(self : &Self) -> i32)(self.n + i32(1))));
+impl(Source, Made(wide.Read)(made : (fn(self : &Self) -> i32)(self.n + i32(2))));
+impl(Source, Made(narrow.Word)(made : (fn(self : &Self) -> i32)(self.n + i32(3))));
+impl(Source, Made(wide.Word)(made : (fn(self : &Self) -> i32)(self.n + i32(4))));
+made_narrow_read :: (fn(generic(S : Type), s : &S, where(S <: Made(narrow.Read))) -> i32)(s.made());
+made_wide_read :: (fn(generic(S : Type), s : &S, where(S <: Made(wide.Read))) -> i32)(s.made());
+made_narrow_word :: (fn(generic(S : Type), s : &S, where(S <: Made(narrow.Word))) -> i32)(s.made());
+made_wide_word :: (fn(generic(S : Type), s : &S, where(S <: Made(wide.Word))) -> i32)(s.made());
+test("one trait over two types of one name", {
+  s := Source(n : i32(10));
+  assert((made_narrow_read(&s) == i32(11)) && (made_wide_read(&s) == i32(12)), "over function types");
+  assert((made_narrow_word(&s) == i32(13)) && (made_wide_word(&s) == i32(14)), "over unions");
+});

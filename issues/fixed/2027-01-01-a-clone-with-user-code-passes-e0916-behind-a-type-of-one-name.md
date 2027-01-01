@@ -2,6 +2,8 @@
 
 **Severity:** S1 (a check is skipped without a message: the user code may free what the clone reads)
 
+**Fixed:** v0.2.100, with `tests/global-lend-of-one-name.test.yo`.
+
 **Since:** v0.2.97 at the latest; older releases were not tried.
 
 ```yo
@@ -20,11 +22,11 @@ export(main);
 This compiles. With the second struct under any other name it is E0916: a `clone()` may
 lend a `mut` global only when every `Clone` in it is derived or std's.
 
-## Workaround
-
-Give the type a name that no type of std has: then the `clone()` is E0916.
-
 ## Cause
 
 `_clone_runs_no_user_code_inner` (`src/evaluator/trait-checking.yo`) remembered the types
 that it had looked at by their printed names, and took the second `String` for the first.
+
+## Repair
+
+It remembers them by `type_key`.

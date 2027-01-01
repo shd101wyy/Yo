@@ -2,6 +2,8 @@
 
 **Severity:** S2 (a valid program is refused)
 
+**Fixed:** v0.2.100, with `tests/dyn-of-a-generic-impl-with-a-mut-receiver.test.yo`.
+
 **Since:** v0.2.97 at the latest; older releases were not tried. Seen by a reader of the
 prover's examples.
 
@@ -39,13 +41,13 @@ A type over an origin (`Adder(x)`, with a `&mut(i32, p)`) had the same text. It 
 still, as one without a generic impl is: a `Dyn(Sink)` holds only references that live as
 long as the program, E0912.
 
-## Workaround
-
-Write the `impl` for the instance, `impl(All(bool), Sink(…))`.
-
 ## Cause
 
 A method of a generic impl gets its vtable entry from a call that the evaluator makes up
 (`_generic_impl_method_for_dyn`, `src/evaluator/values/dyn.yo`). Its receiver was a
 variable that does not own its value, which reads as a `match` or `for` binding, and
 such a binding may not be lent `&mut`. The arguments after it were owned already.
+
+## Repair
+
+The receiver is an owned local too.
